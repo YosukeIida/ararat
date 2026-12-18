@@ -475,7 +475,9 @@ func clearArchiveConfirmationStartsAtTheFirstUnclippedLabel() throws {
 
 @Test @MainActor
 func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
-    _ = NSApplication.shared
+    let app = NSApplication.shared
+    let previousAppearance = app.appearance
+    defer { app.appearance = previousAppearance }
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = try WorkspaceStore.open(path: directory.appendingPathComponent("workspace.sqlite").path)
@@ -522,19 +524,24 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     library.layoutSubtreeIfNeeded()
     let button = library.clearArchiveButton
     let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-    func click(_ type: NSEvent.EventType) throws -> NSEvent {
-        try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    func click(at point: NSPoint, in window: NSWindow, handle: @escaping (NSEvent) -> Void) throws {
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let down = try event(.leftMouseDown)
+        let up = try event(.leftMouseUp)
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.eventTracking.rawValue as CFString) {
+            NSApp.postEvent(up, atStart: true)
+            handle(down)
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+        _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(1))
     }
     let cell = try #require(button.cell)
-    let down = try click(.leftMouseDown)
-    let up = try click(.leftMouseUp)
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.eventTracking.rawValue as CFString) {
-        NSApp.postEvent(up, atStart: true)
+    try click(at: point, in: window) { down in
         _ = cell.trackMouse(with: down, in: button.bounds, of: button, untilMouseUp: true)
-        CFRunLoopStop(CFRunLoopGetMain())
     }
-    _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(1))
     defer { window.endSheet(alert.window) }
     alert.window.contentView?.layoutSubtreeIfNeeded()
     try #require(alert.window.sheetParent === window)
@@ -551,6 +558,10 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     #expect(items.map(\.id) == library.filteredEntries.map(\.id))
     clip.requestedOrigins.removeAll()
     final class SheetNavigation: NSResponder {
+        override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
+        override func insertBacktab(_ sender: Any?) {
+            (nextResponder as? NSWindow)?.selectPreviousKeyView(sender)
+        }
         override func insertTab(_ sender: Any?) {
             (nextResponder as? NSWindow)?.selectNextKeyView(sender)
         }
@@ -558,17 +569,84 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: alert.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
                                            isARepeat: false, keyCode: 48))
+    func edgeColors() throws -> [NSColor] {
+        let layer = try #require(scroll.layer)
+        let width = Int(scroll.bounds.width), height = Int(scroll.bounds.height)
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext)
+        layer.render(in: context)
+        return try [(1, height / 2), (width - 2, height / 2), (width / 2, 1), (width / 2, height - 2)].map {
+            try #require(bitmap.colorAt(x: $0.0, y: $0.1))
+        }
+    }
     let navigation = SheetNavigation()
     navigation.nextResponder = alert.window
-    let previous = cancel.nextResponder
-    cancel.nextResponder = navigation
-    defer { cancel.nextResponder = previous }
-    cancel.interpretKeyEvents([tab])
+    let stack = try #require(cancel.superview)
+    let previous = stack.nextResponder
+    stack.nextResponder = navigation
+    defer { stack.nextResponder = previous }
+    let backtab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: alert.window.windowNumber, context: nil, characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
+                                               isARepeat: false, keyCode: 48))
+    func checkRing(_ appearance: NSAppearance) throws {
+        alert.window.displayIfNeeded()
+        #expect(alert.window.firstResponder === list)
+        let actual = try edgeColors()
+        let layer = try #require(scroll.layer)
+        #expect(layer.borderWidth > 0)
+        let original = layer.borderColor
+        defer { layer.borderColor = original }
+        appearance.performAsCurrentDrawingAppearance {
+            layer.borderColor = NSColor.keyboardFocusIndicatorColor.cgColor
+        }
+        let expected = try edgeColors()
+        #expect(actual == expected)
+    }
+    let light = try #require(NSAppearance(named: .aqua))
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    for (sheet, ambient) in [(light, dark), (dark, light)] {
+        app.appearance = ambient
+        alert.window.appearance = sheet
+        alert.window.displayIfNeeded()
+        let unfocused = try edgeColors()
+        ambient.performAsCurrentDrawingAppearance {
+            alert.window.firstResponder?.keyDown(with: tab)
+        }
+        try #require(alert.window.firstResponder === list)
+        #expect(list.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(scroll.documentVisibleRect.minY == 0)
+        #expect(clip.requestedOrigins.allSatisfy { $0.y == 0 })
+        let focused = try edgeColors()
+        #expect(zip(focused, unfocused).allSatisfy { $0 != $1 })
+        try checkRing(sheet)
+        alert.window.appearance = ambient
+        try checkRing(ambient)
+        alert.window.appearance = sheet
+        try checkRing(sheet)
+        scroll.layer?.borderColor = nil
+        NotificationCenter.default.post(name: NSColor.systemColorsDidChangeNotification, object: nil)
+        try checkRing(sheet)
+        alert.window.firstResponder?.keyDown(with: tab)
+        #expect(alert.buttons.contains { alert.window.firstResponder === $0 })
+        #expect(try edgeColors() == unfocused)
+        #expect(scroll.documentVisibleRect.minY == 0)
+    }
+    guard !app.isFullKeyboardAccessEnabled else { return }
+    for event in [tab, backtab] {
+        for _ in 0..<3 {
+            try #require(alert.window.firstResponder === cancel)
+            alert.window.firstResponder?.keyDown(with: event)
+            try #require(alert.window.firstResponder === list)
+            #expect(scroll.documentVisibleRect.minY == 0)
+            alert.window.firstResponder?.keyDown(with: event)
+            try #require(alert.window.firstResponder === cancel)
+        }
+    }
+    let location = list.convert(NSPoint(x: 12, y: 10), to: nil)
+    try click(at: location, in: alert.window) { alert.window.sendEvent($0) }
     try #require(alert.window.firstResponder === list)
-    #expect(list.selectedRange() == NSRange(location: 0, length: 0))
-    #expect(scroll.documentVisibleRect.minY == 0)
-    #expect(clip.requestedOrigins.allSatisfy { $0.y == 0 })
-    #expect(list.focusRingType == .exterior)
-    #expect(!list.focusRingMaskBounds.isEmpty)
-    #expect(scroll.documentVisibleRect.contains(list.focusRingMaskBounds))
+    alert.window.firstResponder?.keyDown(with: tab)
+    #expect(alert.window.firstResponder === cancel)
 }

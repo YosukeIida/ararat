@@ -761,16 +761,53 @@ private final class LibraryScrollView: NSScrollView {
 
 @MainActor
 public func beginArchiveDeleteSheet(_ alert: NSAlert, for window: NSWindow, completion: @escaping (NSApplication.ModalResponse) -> Void) {
-    let list = (alert.accessoryView as? NSScrollView)?.documentView as? NSTextView
+    let list = (alert.accessoryView as? NSScrollView)?.documentView as? ArchiveConfirmationTextView
     list?.isSelectable = false
-    alert.beginSheetModal(for: window, completionHandler: completion)
-    if let list {
-        alert.window.makeFirstResponder(alert.buttons.last)
+    let cancel = alert.buttons.last
+    let navigation = ArchiveConfirmationNavigation()
+    alert.beginSheetModal(for: window) { response in
+        if cancel?.nextResponder === navigation { cancel?.nextResponder = navigation.nextResponder }
+        completion(response)
+    }
+    if let list, let cancel {
+        alert.window.makeFirstResponder(cancel)
         list.isSelectable = true
+        list.cancelButton = cancel
+        navigation.cancel = cancel
+        navigation.nextResponder = cancel.nextResponder
+        cancel.nextResponder = navigation
+    }
+}
+
+private final class ArchiveConfirmationNavigation: NSResponder {
+    weak var cancel: NSButton?
+
+    override func keyDown(with event: NSEvent) {
+        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+              let cancel, let window = cancel.window, window.firstResponder === cancel, !cancel.canBecomeKeyView else {
+            super.keyDown(with: event)
+            return
+        }
+        if event.modifierFlags.contains(.shift) {
+            window.selectKeyView(preceding: cancel)
+        } else {
+            window.selectKeyView(following: cancel)
+        }
+    }
+}
+
+private final class ArchiveConfirmationScrollView: NSScrollView {
+    override func updateLayer() {
+        super.updateLayer()
+        (documentView as? ArchiveConfirmationTextView)?.refreshFocusRing()
     }
 }
 
 private final class ArchiveConfirmationTextView: NSTextView {
+    weak var cancelButton: NSButton?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func adjustScroll(_ newVisible: NSRect) -> NSRect {
         if let window, window.firstResponder === self, window.keyViewSelectionDirection != .directSelection {
             return visibleRect
@@ -778,17 +815,52 @@ private final class ArchiveConfirmationTextView: NSTextView {
         return super.adjustScroll(newVisible)
     }
 
-    override var focusRingMaskBounds: NSRect { visibleRect.insetBy(dx: 4, dy: 4) }
-    override func drawFocusRingMask() { NSBezierPath(rect: focusRingMaskBounds).fill() }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           (event.modifierFlags.contains(.shift) ? previousValidKeyView : nextValidKeyView) == nil,
+           let cancelButton, window?.makeFirstResponder(cancelButton) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        showFocusRing()
+        return true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshFocusRing()
+    }
+
+    @objc func refreshFocusRing(_ notification: Notification? = nil) {
+        if window?.firstResponder === self { showFocusRing() }
+    }
+
+    private func showFocusRing() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            enclosingScrollView?.layer?.borderColor = NSColor.keyboardFocusIndicatorColor.cgColor
+            enclosingScrollView?.layer?.borderWidth = 3
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        enclosingScrollView?.layer?.borderWidth = 0
+        return true
+    }
 }
 
 @MainActor
 public func clearArchiveList(_ labels: [String]) -> NSScrollView {
-    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+    let scroll = ArchiveConfirmationScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+    scroll.wantsLayer = true
     scroll.hasVerticalScroller = true
     scroll.tile()
     let list = ArchiveConfirmationTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
-    list.focusRingType = .exterior
+    NotificationCenter.default.addObserver(list, selector: #selector(ArchiveConfirmationTextView.refreshFocusRing),
+                                           name: NSColor.systemColorsDidChangeNotification, object: nil)
+    list.focusRingType = .none
     list.setAccessibilityLabel("Items to clear from Archive")
     list.isEditable = false
     list.isHorizontallyResizable = false
