@@ -85,6 +85,8 @@ impl Transport for Relay {
                 bytes(manifest),
                 array([]),
             ]))
+        } else if let Some(page) = super::bulk::history_range(tail, &self.logs) {
+            page
         } else if let Some(query) = tail.strip_prefix("blobs?") {
             self.stream(query)
         } else if let Some(query) = tail.strip_prefix("proofs?") {

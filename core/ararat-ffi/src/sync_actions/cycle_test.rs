@@ -49,7 +49,9 @@ fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) ->
         .parse()
         .unwrap();
     if MEASURE.load(SeqCst) {
-        let kind = if path.contains("blobs?names=") {
+        let kind = if path.contains("/log-range?") {
+            "logs"
+        } else if path.contains("blobs?names=") {
             "chunks"
         } else if path.contains("blobs?device=") {
             "tail"
@@ -693,7 +695,9 @@ fn receive_cost_and_interruption() {
         }
         tail = count;
         advance(61_000);
+        let start = mac.log.lock().unwrap().len();
         measure(&ws, count, false);
+        assert_eq!(mac.log.lock().unwrap()[start..].iter().any(|r|r.2.contains("/log-range?")), count > 10);
         assert_eq!(measure(&ws, count, true), (300, 3));
     }
     for _ in 0..500 {
@@ -701,16 +705,18 @@ fn receive_cost_and_interruption() {
     }
     advance(61_000);
     let before = mac.log.lock().unwrap().len();
-    let mut remaining = 20;
-    *mac.before.lock().unwrap() = Some(Box::new(move |_, _| {
-        remaining -= 1;
-        remaining == 0
+    let mut first_page = true;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        url.contains("/log-range?") && !std::mem::take(&mut first_page)
     }));
     assert!(cycle(&ws, false).is_err());
     *mac.before.lock().unwrap() = None;
+    let progress = ws.sync_check_progress().unwrap();
+    assert_eq!(progress.step, "logs");
+    assert!(progress.checked < progress.target && progress.waiting.is_some());
     let first = mac.log.lock().unwrap()[before..]
         .iter()
-        .find(|r| r.2.contains("?names="))
+        .find(|r| r.2.contains("/log-range?"))
         .unwrap()
         .2
         .clone();
@@ -799,10 +805,9 @@ fn receive_cost_and_interruption() {
     };
     advance(61_000);
     let before = mac.log.lock().unwrap().len();
-    let mut left = 20;
-    *mac.before.lock().unwrap() = Some(Box::new(move |_, _| {
-        left -= 1;
-        left == 0
+    let mut first_page = true;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        url.contains("/log-range?") && !std::mem::take(&mut first_page)
     }));
     assert_eq!(fresh().err().unwrap().0, "Relay request failed");
     *mac.before.lock().unwrap() = None;
@@ -811,7 +816,7 @@ fn receive_cost_and_interruption() {
     let log = mac.log.lock().unwrap();
     let first = log[before..]
         .iter()
-        .find(|r| r.2.contains("?names="))
+        .find(|r| r.2.contains("/log-range?"))
         .unwrap();
     assert_eq!(log[before..].iter().filter(|r| r.2 == first.2).count(), 1);
     drop(log);
@@ -1128,6 +1133,7 @@ fn browsing_during_receive() {
             editor.rename_space("w".into(), "home".into(), "Reading".into()).unwrap();
             editor.store.flush().unwrap();
         }
+        if url.contains("/log-range?") { advance(15_000); }
         while NOW.load(SeqCst) >= next {
             next += 15_000;
             let n = count.fetch_add(1, SeqCst);
@@ -1147,7 +1153,7 @@ fn browsing_during_receive() {
     mac.hook.lock().unwrap().take();
     let log = mac.log.lock().unwrap();
     let requests = &log[before..];
-    let first = &requests.iter().find(|r| r.2.contains("?names=")).unwrap().2;
+    let first = &requests.iter().find(|r| r.2.contains("/log-range?")).unwrap().2;
     assert_eq!(requests.iter().filter(|r| &r.2 == first).count(), 1);
     let elapsed = NOW.load(SeqCst) - start;
     eprintln!("500 logs in {elapsed} ms, {} visits, {} requests", visits.load(SeqCst), requests.len());

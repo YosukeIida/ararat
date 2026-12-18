@@ -7,6 +7,26 @@ impl Transport for Disk {
         if let Some(reply) = bulk::execute(&request, |part| self.execute(part)) {
             return reply;
         }
+        if let Some((_, query)) = request.url.split_once("/log-range?") {
+            let mut args = query.split('&').map(|p| p.split_once('=').unwrap().1);
+            let writer = args.next().unwrap();
+            let after: u64 = args.next().unwrap().parse().unwrap();
+            let end: u64 = args.next().unwrap().parse().unwrap();
+            let mut stmt = self
+                .0
+                .prepare("SELECT body FROM replies WHERE url=?1")
+                .unwrap();
+            let rows = (after + 1..=end).take(256).map(|seq| {
+                let body: Vec<u8> = stmt
+                    .query_row([format!("{writer}/{seq}")], |r| r.get(0))
+                    .unwrap();
+                array([uint(seq), bytes(body)])
+            });
+            return Ok(Response {
+                status: 200,
+                body: encode(&array([array(rows), Value::Null])),
+            });
+        }
         let body = self
             .0
             .query_row(
@@ -48,32 +68,10 @@ fn measure_history() {
         let prefix = format!("{ORIGIN}/v1/groups/{}/epochs/1", base64url(&GROUP));
         let mut state = genesis.state().clone();
         let mut base = epoch.base();
-        let mut page = Vec::new();
         for i in 1..=n {
             let log = seal_fields_at(&state, &epoch, &A, vec![], NOW + i as u64, base);
             apply(&mut state, &epoch, &log, NOW + i as u64);
-            page.push(array([
-                uint(i as u64),
-                bytes(log.header.name),
-                bytes(log.chain),
-            ]));
-            put(
-                format!("{prefix}/blobs/{}", base64url(&log.header.name)),
-                log.raw,
-            );
-            if page.len() == 32 || i == n {
-                put(
-                    format!(
-                        "{prefix}/blobs?device={}&after={}&limit=32",
-                        base64url(&device(&A)),
-                        i - page.len()
-                    ),
-                    encode(&array([
-                        page.last().unwrap().clone(),
-                        array(page.drain(..)),
-                    ])),
-                );
-            }
+            put(format!("{}/{i}", base64url(&device(&A))), log.raw);
             if i % 512 == 0 {
                 let periodic = snapshot::seal(
                     &epoch,
@@ -307,7 +305,7 @@ fn seeded_interleaved_writers_match_every_prefix_and_reject_each_damaged_object(
 #[ignore]
 fn four_thousand_tabs_keep_no_raw_bodies_after_ten_and_twenty_logs() {
     use ararat_core::sync::roster::Replacement;
-    let (epoch, genesis, _, lineage) = fixture();
+    let (epoch, genesis, initial, lineage) = fixture();
     let (_, mut local) = store(&temporary("tabs"), &A, &epoch, &genesis, "Default");
     local.create_space("w", "Home", "home").unwrap();
     local.create_tab("w", "https://example.test/").unwrap();
@@ -356,6 +354,47 @@ fn four_thousand_tabs_keep_no_raw_bodies_after_ten_and_twenty_logs() {
         apply(&mut state, &epoch, &log, NOW + i as u64);
         logs.push(log);
     }
+    let path = temporary("resume-cost");
+    let (db, _) = store(&path, &A, &epoch, &genesis, "Default");
+    let relay = Relay::fixture(
+        &epoch,
+        &state.heads(),
+        &initial,
+        &logs.iter().collect::<Vec<_>>(),
+    );
+    let client = Client::new(&relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let catch = CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, 1, "relay"),
+        relay_millis: NOW + 5,
+        recovery_approval: None,
+    };
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    for _ in 0..5 {
+        db.finish_check().unwrap();
+        let start = std::time::Instant::now();
+        let result = catch
+            .resume_prefix(&client, &state.heads(), false, &db)
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(result.state, state);
+        let bytes: i64 = sql
+            .query_row(
+                "SELECT length(body)+length(signature) FROM sync_resume",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        eprintln!("tabs=4000 bytes={bytes} replay_and_write={elapsed:?}");
+    }
+    db.finish_check().unwrap();
+    assert_eq!(
+        sql.query_row("SELECT count(*) FROM sync_resume", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     for i in 6..=20 {
         logs.push(append(&mut state, &epoch, &B, base, i));
         if i % 5 != 0 {
@@ -436,4 +475,271 @@ fn four_thousand_tabs_keep_no_raw_bodies_after_ten_and_twenty_logs() {
         }
         manifests.push((base64url(&base), latest.manifest));
     }
+}
+
+#[test]
+fn resume_signed_pages_across_reopen_and_recheck_damaged_state() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("resume");
+    let (db, ws) = store(&path, &A, &epoch, &genesis, "Default");
+    let pins = db.independent_pins().unwrap();
+    let mut state = genesis.state().clone();
+    let logs: Vec<_> = (1..=513)
+        .map(|i| append(&mut state, &epoch, &B, epoch.base(), i))
+        .collect();
+    let heads = state.heads();
+    let mut relay = Relay::fixture(&epoch, &heads, &snapshot, &[]);
+    let route = |after| {
+        format!(
+            "{ORIGIN}/v1/groups/{}/epochs/1/log-range?device={}&after={after}&through=513&chain={}",
+            base64url(&GROUP),
+            base64url(&device(&B)),
+            base64url(&heads[0].digest)
+        )
+    };
+    let page = |start: usize| {
+        encode(&array([
+            array(
+                logs.iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(256)
+                    .map(|(i, l)| array([uint(i as u64 + 1), bytes(&l.raw)])),
+            ),
+            Value::Null,
+        ]))
+    };
+    let catch = CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, 1, "relay"),
+        relay_millis: NOW,
+        recovery_approval: None,
+    };
+    let run = |relay: &Relay, db: &ararat_core::storage::Store, repair| {
+        let client = Client::new(relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        catch.resume_prefix(&client, &heads, repair, db)
+    };
+    relay.responses.insert(route(0), page(0));
+    assert!(run(&relay, &db, true).is_err());
+    assert_eq!(db.sync_check_progress().unwrap().checked, 256);
+    drop(db);
+    let (db, restored) = reopen(&path);
+    assert_eq!(ws.items, restored.items);
+    assert_eq!(db.independent_pins().unwrap(), pins);
+    relay.responses.remove(&route(0));
+    relay.responses.insert(route(256), page(256));
+    assert!(run(&relay, &db, true).is_err());
+    assert_eq!(db.sync_check_progress().unwrap().checked, 512);
+    drop(db);
+    let (db, _) = reopen(&path);
+    relay.responses.remove(&route(256));
+    relay.responses.insert(route(512), page(512));
+    let verified = run(&relay, &db, true).unwrap();
+    assert_eq!(verified.state, state);
+    assert!(run(&relay, &db, false).is_err());
+    let mut newer = pins.clone().unwrap();
+    newer.generation += 1;
+    let independent = sync_support::pins(&path);
+    let original = independent
+        .slot
+        .lock()
+        .unwrap()
+        .replace(serde_json::to_vec(&newer).unwrap());
+    assert!(run(&relay, &db, true).is_err());
+    *independent.slot.lock().unwrap() = original;
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    let mut body: Vec<u8> = sql
+        .query_row("SELECT body FROM sync_resume", [], |r| r.get(0))
+        .unwrap();
+    body[0] ^= 1;
+    sql.execute("UPDATE sync_resume SET body=?1", [body])
+        .unwrap();
+    relay.responses.insert(route(0), page(0));
+    relay.responses.insert(route(256), page(256));
+    assert_eq!(run(&relay, &db, true).unwrap().state, verified.state);
+    assert_eq!(db.independent_pins().unwrap(), pins);
+}
+
+#[test]
+fn rotation_reads_only_the_concurrent_append_and_checks_expiry_and_roster() {
+    use ararat_core::sync::transport::Lease;
+    let (epoch, genesis, snapshot, _) = fixture();
+    let mut state = genesis.state().clone();
+    let first = append(&mut state, &epoch, &B, epoch.base(), 1);
+    let before = Relay::fixture(&epoch, &state.heads(), &snapshot, &[&first]);
+    let catch = CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, 1, "relay"),
+        relay_millis: NOW,
+        recovery_approval: None,
+    };
+    let stage = || {
+        let client = Client::new(&before, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        catch.fetch_initial(&client, device(&A)).unwrap()
+    };
+    let staged = stage();
+    let second = append(&mut state, &epoch, &B, epoch.base(), 2);
+    let mut after = Relay::fixture(&epoch, &state.heads(), &snapshot, &[&second]);
+    after.insert(
+        "/v1/time",
+        encode(&array([uint(NOW / 1000), bytes(GENERATION)])),
+    );
+    let mut lease = Lease {
+        id: [1; 16],
+        checkpoint: epoch.base(),
+        heads: state.heads(),
+        expires: NOW / 1000 + 1800,
+    };
+    let check = |relay: &Relay, staged, lease: &Lease| {
+        let client = Client::new(relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        catch.rotation_state(&client, staged, lease)
+    };
+    assert_eq!(check(&after, staged, &lease).unwrap(), state);
+    let heads = after
+        .responses
+        .get_mut(&format!(
+            "{ORIGIN}/v1/groups/{}/epochs/1/blobs",
+            base64url(&GROUP)
+        ))
+        .unwrap();
+    let current = heads.clone();
+    let mut target = decode(heads, 4096).unwrap();
+    target.as_array_mut().unwrap()[1] = bytes([77; 32]);
+    *heads = encode(&target);
+    assert!(
+        check(&after, stage(), &lease)
+            .unwrap_err()
+            .0
+            .contains("roster")
+    );
+    after.insert(
+        &format!("/v1/groups/{}/epochs/1/blobs", base64url(&GROUP)),
+        current,
+    );
+    lease.expires = NOW / 1000;
+    assert!(check(&after, stage(), &lease).is_err());
+}
+
+#[test]
+fn resumed_proof_reaches_the_checkpoint_without_repeating_the_first_page() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("proof");
+    let (db, _) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut state = genesis.state().clone();
+    let logs: Vec<_> = (1..=513)
+        .map(|i| append(&mut state, &epoch, &A, epoch.base(), i))
+        .collect();
+    let checkpoint = periodic(&epoch, &mut state, 33);
+    let heads = state.heads();
+    let mut relay = Relay::fixture(&epoch, &heads, &checkpoint, &[]);
+    let catch = CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, 1, "relay"),
+        relay_millis: NOW + 513,
+        recovery_approval: None,
+    };
+    let route = |after| {
+        format!(
+            "{ORIGIN}/v1/groups/{}/epochs/1/proof-range?device={}&after={after}&through=513&chain={}",
+            base64url(&GROUP),
+            base64url(&device(&A)),
+            base64url(&heads[0].digest)
+        )
+    };
+    let page = |start: usize| {
+        encode(&array([
+            array(
+                logs.iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(512)
+                    .map(|(i, log)| {
+                        let mut v = decode(&log.raw, LOG_LIMIT + 512).unwrap();
+                        let fields = v.as_array_mut().unwrap();
+                        fields[2] = bytes(digest(fields[2].as_bytes().unwrap()));
+                        array([uint(i as u64 + 1), bytes(encode(&v))])
+                    }),
+            ),
+            Value::Null,
+        ]))
+    };
+    let run = |relay: &Relay, db: &ararat_core::storage::Store| {
+        let client = Client::new(relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        catch.receive(
+            &client,
+            db.independent_pins().unwrap().unwrap(),
+            true,
+            Some(db),
+        )
+    };
+    relay.responses.insert(route(0), page(0));
+    assert!(run(&relay, &db).is_err());
+    assert_eq!(db.sync_check_progress().unwrap().checked, 512);
+    drop(db);
+    let (db, _) = reopen(&path);
+    relay.responses.remove(&route(0));
+    relay.responses.insert(route(512), page(512));
+    assert_eq!(run(&relay, &db).unwrap().state(), &state);
+    assert!(db.sync_check_progress().is_none());
+    let sql = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(
+        sql.query_row("SELECT count(*) FROM sync_resume", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn preview_before_lease_preserves_checked_entries_across_a_day_and_an_append() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("preview");
+    let (db, _) = reopen(&path);
+    let mut state = genesis.state().clone();
+    let logs: Vec<_> = (1..=40)
+        .map(|i| append(&mut state, &epoch, &B, epoch.base(), i))
+        .collect();
+    let mut relay = Relay::fixture(&epoch, &state.heads(), &snapshot, &[]);
+    let route = format!(
+        "log-range?device={}&after=0&through=40&chain={}",
+        base64url(&device(&B)),
+        base64url(&state.heads()[0].digest)
+    );
+    relay.insert(
+        &format!("/v1/groups/{}/epochs/1/{route}", base64url(&GROUP)),
+        bulk::history_range(&route, &logs).unwrap(),
+    );
+    let key = epoch_key(&CONTENT, GROUP, 1, "relay");
+    let catch = CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &key,
+        relay_millis: NOW,
+        recovery_approval: None,
+    };
+    let client = Client::new(&relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let checked = catch
+        .preview(&client, None, device(&A), false, &db)
+        .unwrap();
+    assert_eq!(checked.state(), &state);
+    drop(db);
+    let (db, _) = reopen(&path);
+    let last = append(&mut state, &epoch, &B, epoch.base(), 41);
+    let mut relay = Relay::fixture(&epoch, &state.heads(), &snapshot, &[&last]);
+    relay
+        .responses
+        .retain(|url, _| !url.contains("/snapshots/"));
+    let client = Client::new(&relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A))
+        .unwrap()
+        .under_lease();
+    let next = CatchUp {
+        relay_millis: NOW + 86_400_000,
+        ..catch
+    };
+    let staged = next.preview(&client, None, device(&A), false, &db).unwrap();
+    assert_eq!(staged.state(), &state);
+    assert!(db.independent_pins().unwrap().is_none());
 }

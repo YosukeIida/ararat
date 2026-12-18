@@ -123,7 +123,7 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
     db.execute_batch("DROP INDEX sync_checkpoint_upload")
         .unwrap();
     world.reopen(0);
-    assert_eq!(version(), 9);
+    assert_eq!(version(), 10);
     assert!(sync_support::pins(&path).slot.lock().unwrap().is_none());
     assert_eq!(
         db.query_row("SELECT count(*) FROM sync_outbox", [], |row| row
@@ -186,7 +186,7 @@ fn records(db: &rusqlite::Connection) -> Vec<(String, String, String)> {
 }
 
 #[test]
-fn version_nine_keeps_local_edits_and_rolls_back_a_failed_reset() {
+fn version_ten_keeps_local_edits_and_rolls_back_a_failed_reset() {
     for removed in [false, true] {
         let (mut world, tab) = World::with_shared_tab();
         let mac = &mut world.macs[0];
@@ -229,7 +229,7 @@ fn version_nine_keeps_local_edits_and_rolls_back_a_failed_reset() {
         db.execute_batch("DROP TRIGGER fail_reset").unwrap();
         world.reopen(0);
         assert!(!world.macs[0].store().sync_enabled());
-        assert_eq!(version(), 9);
+        assert_eq!(version(), 10);
         assert_eq!(count("uncaptured_edits"), 0);
         assert_eq!(records(&db), before);
         assert!(pins.slot.lock().unwrap().is_none());
@@ -248,7 +248,7 @@ fn version_nine_keeps_local_edits_and_rolls_back_a_failed_reset() {
 }
 
 #[test]
-fn version_nine_without_sync_preserves_the_workspace() {
+fn version_ten_without_sync_preserves_the_workspace() {
     let path = sync_support::temporary("plain-nine");
     let (db, mut ws) = sync_support::reopen(&path);
     db.write_confirmed(ws.create_space("w", "Plain", "plain").unwrap())
@@ -265,7 +265,7 @@ fn version_nine_without_sync_preserves_the_workspace() {
 }
 
 #[test]
-fn version_nine_retries_legacy_cleanup_after_reset_commit() {
+fn version_ten_retries_legacy_cleanup_after_reset_commit() {
     let path = sync_support::temporary("interrupted-reset");
     drop(sync_support::reopen(&path));
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -274,7 +274,7 @@ fn version_nine_retries_legacy_cleanup_after_reset_commit() {
     let pins = sync_support::pins(&path);
     *pins.slot.lock().unwrap() = Some(vec![8]);
     drop(ararat_core::storage::Store::open(&path).unwrap());
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 9);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 10);
     assert!(pins.slot.lock().unwrap().is_some());
     pins.interrupt_cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(sync_support::reopen(&path));
@@ -285,4 +285,21 @@ fn version_nine_retries_legacy_cleanup_after_reset_commit() {
     *pins.slot.lock().unwrap() = Some(vec![9]);
     drop(sync_support::reopen(&path));
     assert_eq!(*pins.slot.lock().unwrap(), Some(vec![9]));
+}
+
+#[test]
+fn version_ten_adds_resume_without_resetting_a_version_nine_writer() {
+    let (mut world, _) = World::with_shared_tab();
+    let mac=&mut world.macs[0];
+    let pins=mac.store().independent_pins().unwrap();
+    mac.store=None;
+    let sql=rusqlite::Connection::open(&mac.path).unwrap();
+    sql.execute_batch("DROP TABLE sync_resume; PRAGMA user_version=9;").unwrap();
+    let before=records(&sql);
+    world.reopen(0);
+    assert_eq!(world.macs[0].store().independent_pins().unwrap(),pins);
+    assert!(world.macs[0].store().sync_enabled());
+    assert_eq!(records(&sql),before);
+    assert_eq!(sql.query_row("SELECT count(*) FROM sync_resume", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(sql.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),10);
 }

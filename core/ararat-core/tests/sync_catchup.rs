@@ -34,7 +34,7 @@ impl Transport for Relay {
             return reply;
         }
         assert!(
-            request
+            request.url == format!("{ORIGIN}/v1/time") || request
                 .headers
                 .iter()
                 .any(|(key, _)| key == "Ararat-Auth-Device-Proof")

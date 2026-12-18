@@ -120,6 +120,7 @@ impl Relay {
             }
             return Err(Error("unknown blob".into()));
         }
+        if let Some(page) = sync_support::bulk::history_range(route, &self.logs) { return Ok(page); }
         let query = route.strip_prefix("blobs?device=").unwrap();
         let (device, rest) = query.split_once("&after=").unwrap();
         let after: u64 = rest.split_once('&').unwrap().0.parse().unwrap();

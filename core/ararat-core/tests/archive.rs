@@ -286,7 +286,11 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     let survivor = Profile::Named("Profile 1".into());
     store.delete_profile("Default".into(), ProfileDeletionStep::Begin { fallback: "Profile 1".into(), rule_count: 0 }).unwrap();
     assert!(!Store::open(&path).unwrap().1.archive().iter().any(|item| item.id == "split-1"));
+    let resume = rusqlite::Connection::open(&path).unwrap();
+    resume.execute("INSERT INTO sync_resume VALUES (1, x'01', x'02')", []).unwrap();
     store.delete_profile("Default".into(), ProfileDeletionStep::Finish).unwrap();
+    assert_eq!(resume.query_row("SELECT count(*) FROM sync_resume", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+
     drop(store);
 
     let (store, mut reopened) = Store::open(&path).unwrap();
