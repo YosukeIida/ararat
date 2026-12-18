@@ -178,6 +178,11 @@ impl Catalog {
             }
         }
         if matches!(key.kind.as_str(), "item" | "last_selected") {
+            if status == "review" {
+                for folder in workspace.ancestors(&key.id).skip(1).filter(|i| matches!(i.kind, ItemKind::Folder)) {
+                    name = format!("{} › {name}", short(folder.display_title()));
+                }
+            }
             if workspace.is_archived(&key.id) {
                 name = format!("Archive › {name}");
             } else if let Some(space) = workspace.space_of(&key.id) {

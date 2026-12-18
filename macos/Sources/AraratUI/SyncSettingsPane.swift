@@ -249,7 +249,7 @@ struct SyncConnectionStatus: View {
             if pending.sealed > 0 {
                 Text(pending.sealed == 1 ? "1 edit waiting for confirmation" : "\(pending.sealed) edits waiting for confirmation")
             }
-            if (status.stalled || status.rejected) && pending.first != nil && !status.authorizationRefused {
+            if status.stalled && status.canRetry && pending.first != nil {
                 Text("Ararat tried several times. Your edits stay on this Mac. Choose Retry, and update Ararat on all your Macs if it happens again.")
             }
             if held > 0 {
@@ -442,6 +442,7 @@ struct SyncSettingsPane: View {
             if model.status.canRetry {
                 Button("Retry") { model.run { $0.retry() } }.disabled(model.busy || model.status.receiving)
             }
+            SyncHeldEdits(model: model)
             if let notice = model.status.invitationNotice {
                 Text(Self.statusMessage(notice)).foregroundStyle(.red).textSelection(.enabled)
                     .background { SettingsMarker(id: "sync-invitation-notice", text: Self.statusMessage(notice)) }

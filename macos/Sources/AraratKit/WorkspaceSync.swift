@@ -232,7 +232,18 @@ public struct WorkspaceSyncStatus: Sendable {
     }
 
     fileprivate var resetInterrupted = false
-    public var canRetry: Bool { resetInterrupted || (active && (error != nil || stalled || waitingForLease) && restoredWriter == nil) }
+    public var canRetry: Bool {
+        if resetInterrupted { return true }
+        guard active, receiveStarted == nil, !waitingForLease, retryAt == nil, dailyLimit == nil,
+              !storageFull, pending?.paused != true, restoredWriter == nil, !errorFromPairing, let error else { return false }
+        switch error {
+        case "Relay request failed", "Relay returned HTTP 408", "Relay returned HTTP 500",
+             "Relay returned HTTP 502", "Relay returned HTTP 503", "Relay returned HTTP 504", "database is locked":
+            return true
+        default:
+            return false
+        }
+    }
     public var connectionStatus: String {
         if reset != nil { return "Sync can’t continue on this Mac" }
         if restoredWriter?.removed == true && error == nil { return progress }
@@ -247,19 +258,21 @@ public struct WorkspaceSyncStatus: Sendable {
             return "Waiting to send"
         }
         if let pending, restoredWriter == nil {
+            if error == nil && !stalled && (!pending.reviews.isEmpty || pending.blocked + pending.oversized + pending.dependent > 0) {
+                return "Review unsent edits"
+            }
             if pending.queued + pending.sealed > 0 {
                 if rejected || stalled { return "Sending stopped" }
                 if error != nil || pending.queued > 0 { return "Waiting to send" }
                 return progress == "Sent" ? progress : "Waiting for confirmation"
             }
-            if pending.blocked + pending.oversized + pending.dependent > 0 { return "Some edits not sent" }
         }
         if progress == "Up to date" && (pending == nil || lastVerified == nil || error != nil || restoredWriter != nil) {
             return error == nil ? "Checking sync" : "Sync interrupted"
         }
         if error != nil && progress == "Checking…" { return "Sync interrupted" }
         if setupAvailable && !publishing && !active { return "Review Workspace Merge" }
-        return canRetry ? "Sync interrupted" : progress
+        return active && error != nil || resetInterrupted ? "Sync interrupted" : progress
     }
     public var dailyLimitMessage: String? {
         guard let dailyLimit, !authorizationRefused else { return nil }
@@ -693,7 +706,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func workspaceChanged() {
         DispatchQueue.main.async {
             guard self.displayed.showsPending else { return }
-            if self.displayed.pending?.queued == 0 { self.displayed.pending = nil }
+            if let pending = self.displayed.pending, pending.queued == 0 && pending.reviews.isEmpty { self.displayed.pending = nil }
             self.notify(.status(self.displayed))
             self.refreshDisplayedPending()
         }
@@ -753,6 +766,15 @@ public final class WorkspaceSync: @unchecked Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         return directory.appendingPathComponent(UUID().uuidString + ".sqlite").path
+    }
+
+    public func discardSyncEdit(id: String) throws {
+        let before = store.syncInstallCount()
+        let discarded = try store.discardSyncEdit(id: id)
+        if before != store.syncInstallCount() { installed() }
+        refreshPending()
+        emit(.status(status))
+        if !discarded { throw invalid("This item changed. Review the edits again.") }
     }
 
     public func retry() {

@@ -1583,17 +1583,25 @@ impl WorkspaceStore {
             visits_only: pending.visits_only, visits_first: pending.visits_first, queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized,
             paused: pending.paused, blocked: pending.blocked, dependent: pending.dependent,
             examples: pending.examples, first: pending.first,
+            reviews: pending.reviews.into_iter().map(|group| SyncHeldEdit {
+                id: group.id,
+                items: group.items.into_iter().map(|item| SyncHeldItem {
+                    kind: item.key.kind, id: item.key.id, label: item.label, address: item.address,
+                    shared_label: item.shared_label, deleted: item.deleted,
+                }).collect(),
+                reason: group.reason, detached: group.detached,
+            }).collect(),
         })
     }
 
-    pub fn sync_held_edits(&self) -> Result<Vec<SyncHeldEdit>, CoreError> {
-        Ok(self.store.sync_pending()?.reviews.into_iter().map(|group| SyncHeldEdit {
-            id: group.id,
-            items: group.items.into_iter().map(|item| SyncHeldItem {
-                kind: item.key.kind, id: item.key.id, label: item.label, address: item.address,
-            }).collect(),
-            reason: group.reason, detached: group.detached,
-        }).collect())
+    pub fn discard_sync_edit(&self, id: String) -> Result<bool, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let (discarded, current) = self.store.discard_sync_edit(id)?;
+        if **workspace != current {
+            self.install_received(&mut workspace, current);
+        }
+        Ok(discarded)
     }
 
     pub fn sync_attempts(&self) -> u64 {
@@ -2273,6 +2281,8 @@ pub struct SyncHeldItem {
     pub id: String,
     pub label: String,
     pub address: Option<String>,
+    pub shared_label: Option<String>,
+    pub deleted: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -2295,6 +2305,8 @@ pub struct SyncPending {
     pub examples: Vec<String>,
     pub first: Option<i64>,
     pub paused: bool,
+    #[uniffi(default = [])]
+    pub reviews: Vec<SyncHeldEdit>,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]

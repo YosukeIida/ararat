@@ -217,6 +217,8 @@ pub struct ReviewItem {
     pub key: Key,
     pub label: String,
     pub address: Option<String>,
+    pub shared_label: Option<String>,
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1387,13 +1389,20 @@ impl Store {
             let mut rows = query.query([])?;
             let mut examples: Vec<(Edit, String)> = Vec::new();
             let mut workspace = None;
+            let mut shared = None;
             while let Some(row) = rows.next()? {
                 let status: String = row.get(0)?;
                 let raw = row.get::<_, Vec<u8>>(1)?;
                 let mut edits: Vec<Edit> = serde_json::from_slice(&raw)?;
                 if status == "review" {
                     if workspace.is_none() { workspace = Some(storage::load(tx)?); }
-                    pending.reviews.push(review::group(workspace.as_ref().unwrap(), &raw, &edits)?);
+                    let local = workspace.as_ref().unwrap();
+                    if shared.is_none() {
+                        let state = load_state(tx)?;
+                        shared = Some((rebase::shared_view(local, &state)?, state));
+                    }
+                    let (view, state) = shared.as_ref().unwrap();
+                    pending.reviews.push(review::group(local, view, state, &raw, &edits)?);
                     continue;
                 }
                 if status == "blocked" {

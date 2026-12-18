@@ -80,7 +80,13 @@ pub(super) fn metadata(edits: &[Edit]) -> Result<&Review> {
     Ok(review)
 }
 
-pub(super) fn group(workspace: &Workspace, raw: &[u8], edits: &[Edit]) -> Result<ReviewGroup> {
+pub(super) fn group(
+    workspace: &Workspace,
+    shared: &Workspace,
+    state: &State,
+    raw: &[u8],
+    edits: &[Edit],
+) -> Result<ReviewGroup> {
     let review = metadata(edits)?;
     let mut latest = BTreeMap::new();
     for edit in edits {
@@ -88,7 +94,7 @@ pub(super) fn group(workspace: &Workspace, raw: &[u8], edits: &[Edit]) -> Result
             latest.insert((edit.key != review.root, &edit.key), edit);
         }
     }
-    let items = latest
+    let items: Vec<ReviewItem> = latest
         .values()
         .map(|edit| {
             let label = super::super::initial::review::pending_label(workspace, edit, "review")?;
@@ -104,22 +110,40 @@ pub(super) fn group(workspace: &Workspace, raw: &[u8], edits: &[Edit]) -> Result
                 })) => Some(url),
                 _ => None,
             };
+            let shared_label = state
+                .winning()
+                .get(&edit.key)
+                .and_then(|entry| entry.operation.body.as_ref())
+                .map(|body| {
+                    let current = Edit::between(edit.key.clone(), None, Some(body.clone()))?;
+                    super::super::initial::review::pending_label(shared, &current, "review")
+                })
+                .transpose()?;
             Ok(ReviewItem {
+                shared_label,
+                deleted: edit.after.is_none(),
                 key: edit.key.clone(),
                 label,
                 address,
             })
         })
         .collect::<Result<_>>()?;
+    let labels: Vec<_> = items
+        .iter()
+        .map(|item| (&item.label, &item.shared_label))
+        .collect();
+    let token = serde_json::to_vec(&(crypto::digest(raw), input(state, edits)?, labels))?;
     Ok(ReviewGroup {
-        id: wire::hex(&crypto::digest(raw)),
+        id: wire::hex(&crypto::digest(&token)),
         detached: review.detached,
-        items,
-        reason: if review.detached {
+        reason: if review.detached && items.first().is_some_and(|item| item.address.is_some()) {
+            "The original tab is gone from the group. Ararat won’t send this edit."
+        } else if review.detached {
             "The original item is gone from the group. Ararat won’t send this edit."
         } else {
             "Ararat couldn’t combine your edit with changes from another Mac. Other edits can still sync."
         }.into(),
+        items,
     })
 }
 
@@ -499,4 +523,82 @@ pub(super) fn refresh(
         }
     }
     Ok(replacements)
+}
+
+impl Store {
+    pub fn discard_sync_edit(&self, id: String) -> Result<(bool, Workspace)> {
+        let platform = self
+            .pins
+            .clone()
+            .ok_or_else(|| invalid("Independent sync pins are required"))?;
+        self.sync_transaction(move |tx| {
+            let pins = Pins::check(tx, Some(platform.as_ref()))?;
+            let local = storage::load(tx)?;
+            if is_fenced(tx)? || !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_configuration WHERE paused IS NULL)
+                 AND NOT EXISTS(SELECT 1 FROM sync_initial_publish)", [], |r| r.get::<_, bool>(0))?
+            {
+                return Ok((false, local));
+            }
+            let state = load_state(tx)?;
+            let clock = load_clock(tx)?;
+            if recover_edits(tx, None)? {
+                rebase_intents(tx, &local, &state, clock.millis, clock)?;
+                repair_local(tx, &state)?;
+                pins.write(tx, platform.as_ref())?;
+                return Ok((false, storage::load(tx)?));
+            }
+            let shared = rebase::shared_view(&local, &state)?;
+            let mut query = tx.prepare_cached(
+                "SELECT ordinal,intent FROM sync_outbox WHERE status='review' AND name IS NULL AND blob IS NULL")?;
+            let mut rows = query.query([])?;
+            let (ordinal, edits) = loop {
+                let Some(row) = rows.next()? else { return Ok((false, local)) };
+                let raw: Vec<u8> = row.get(1)?;
+                let edits: Vec<Edit> = serde_json::from_slice(&raw)?;
+                if group(&local, &shared, &state, &raw, &edits)?.id == id {
+                    break (row.get::<_, i64>(0)?, edits);
+                }
+            };
+            drop(rows);
+            let review = metadata(&edits)?;
+            if !review.detached && related(&unsigned(tx)?, &local, ordinal, &review.root)?
+                .iter().any(|(n, _)| *n != ordinal) {
+                return Ok((false, local));
+            }
+            if tx.execute("DELETE FROM sync_outbox WHERE ordinal=?1 AND status='review' AND blob IS NULL", [ordinal])? != 1 {
+                return Ok((false, local));
+            }
+            if !review.detached {
+                let visible = replay(tx, &local, &state)?.visible_records()?;
+                let retired = state.winning().keys().filter(|k| k.kind == "profile_deletion").map(|k| k.id.clone()).collect();
+                let mut ops = Vec::new();
+                let keys: BTreeSet<_> = edits.iter().map(|e| &e.key).collect();
+                for key in keys {
+                    if key.kind == "item" {
+                        tx.execute("DELETE FROM sync_selected WHERE former=?1", [&key.id])?;
+                        tx.execute("DELETE FROM sync_clear WHERE item=?1", [&key.id])?;
+                    }
+                    ops.extend(records::reflect(&local, &local, key, visible.get(key).map(Vec::as_slice), &retired, clock.millis)?);
+                }
+                storage::write_ops(tx, &ops, false)?;
+                repair_local(tx, &state)?;
+                let current = storage::load(tx)?;
+                let mut cleared = Vec::new();
+                for window in current.windows.values() {
+                    if window.selected.as_ref().is_some_and(|id| !current.items.contains_key(id) || current.is_archived(id)) {
+                        let mut window = window.clone();
+                        window.select(None);
+                        cleared.push(Op::Put(Record::Window(window)));
+                    }
+                }
+                storage::write_ops(tx, &cleared, false)?;
+                record_journal_position(tx)?;
+                separate_visits(tx)?;
+            }
+            let current = storage::load(tx)?;
+            pins.write(tx, platform.as_ref())?;
+            Ok((true, current))
+        })
+    }
 }
