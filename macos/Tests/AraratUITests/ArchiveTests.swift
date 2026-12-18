@@ -472,3 +472,71 @@ func clearArchiveConfirmationStartsAtTheFirstUnclippedLabel() throws {
         }
     }
 }
+
+@Test @MainActor
+func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
+    _ = NSApplication.shared
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try WorkspaceStore.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+    _ = try store.createSpace(windowId: "w", name: "Work", spaceId: "work")
+    let ids = try (0..<64).map { index in
+        try #require(store.createTab(windowId: "w", url: "https://example.test/\(index)").selectedId)
+    }
+    for id in ids.sorted() { _ = try store.archiveItem(windowId: "w", id: id) }
+    let library = LibraryView(frame: NSRect(x: 0, y: 0, width: 417, height: 720))
+    library.update(archive: store.snapshot(windowId: "w").archive)
+    let first = try #require(library.filteredEntries.first)
+    let items = try store.syncClearArchivePreview(windowId: "w")
+    let window = NSWindow(contentRect: library.bounds, styleMask: [], backing: .buffered, defer: false)
+    window.alphaValue = 0
+    window.animationBehavior = .none
+    window.setFrameOrigin(NSPoint(x: -50000, y: -50000))
+    defer { window.orderOut(nil) }
+    window.contentView = library
+    library.focusSearch()
+    try #require((window.firstResponder as? NSTextView)?.isFieldEditor == true)
+    let alert = NSAlert()
+    alert.messageText = "Clear Archive?"
+    alert.informativeText = "Only listed items still in Archive when you confirm will be deleted."
+    alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
+    alert.addButton(withTitle: "Cancel")
+    let scroll = clearArchiveList(items.map(\.label))
+    alert.accessoryView = scroll
+    alert.window.alphaValue = 0
+    alert.window.animationBehavior = .none
+    library.onClearArchive = { alert.beginSheetModal(for: window) { _ in } }
+    defer { library.onClearArchive = nil }
+    library.layoutSubtreeIfNeeded()
+    let button = library.clearArchiveButton
+    let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+    func click(_ type: NSEvent.EventType) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    }
+    let cell = try #require(button.cell)
+    let down = try click(.leftMouseDown)
+    let up = try click(.leftMouseUp)
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.eventTracking.rawValue as CFString) {
+        NSApp.postEvent(up, atStart: true)
+        _ = cell.trackMouse(with: down, in: button.bounds, of: button, untilMouseUp: true)
+        CFRunLoopStop(CFRunLoopGetMain())
+    }
+    _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(1))
+    defer { window.endSheet(alert.window) }
+    alert.window.contentView?.layoutSubtreeIfNeeded()
+    try #require(alert.window.sheetParent === window)
+    let list = try #require(scroll.documentView as? NSTextView)
+    let cancel = try #require(alert.buttons.last)
+    #expect(alert.window.firstResponder === cancel)
+    #expect(list.selectedRange() == NSRange(location: 0, length: 0))
+    #expect(list.accessibilityLabel() == "Items to clear from Archive")
+    #expect(cancel.keyEquivalent == "\u{1b}")
+    #expect(alert.buttons.first?.keyEquivalent != "\r")
+    #expect(items.first?.id == first.id)
+    #expect(scroll.documentVisibleRect.minY == 0)
+    #expect(list.string.components(separatedBy: "\n").first == first.url)
+    #expect(items.map(\.id) == library.filteredEntries.map(\.id))
+    alert.window.selectNextKeyView(nil)
+    #expect(alert.window.firstResponder === list)
+}

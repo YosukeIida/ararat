@@ -1100,6 +1100,8 @@ fn archived_split_count_matches_the_tabs_deleted() {
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None, None).unwrap();
     let archived = store.archive_item("test".into(), "split-1".into()).unwrap();
+    let listed = store.sync_clear_archive_preview("test".into()).unwrap();
+    assert_eq!(listed.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["split-1", "tab-a", "tab-b"]);
     let row = archived.archive.iter().find(|entry| entry.id == "split-1").unwrap();
     assert_eq!(row.tab_count, 2);
     store.delete_archive_item("test".into(), row.id.clone()).unwrap();
