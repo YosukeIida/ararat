@@ -20,6 +20,7 @@ const tests = cycle ? [
   "publication_lost_checkpoint_release",
   "receive_cost_and_interruption",
   "recovery_resumes_admission_without_adding_a_second_device",
+  "restored_copy_replacement",
 ].map(name => "sync_actions::cycle_test::" + name) : [
   checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
     : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",

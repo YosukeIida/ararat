@@ -1716,3 +1716,93 @@ fn recovery_resumes_admission_without_adding_a_second_device() {
     );
     assert!(!workspace.sync_pending().unwrap().paused);
 }
+
+#[test]
+#[ignore]
+fn restored_copy_replacement() {
+    let (ws, mac, group, mut peer, dir) = setup(1);
+    let credentials = group.credential_bytes().unwrap();
+    let path = dir.join("a.sqlite");
+    let copy = dir.join("older.sqlite");
+    drop(ws);
+    std::fs::copy(&path, &copy).unwrap();
+    let before = mac.pin_read().unwrap().unwrap();
+    let ws = open(&path, mac.clone());
+    advance(61_000);
+    peer.post(8).unwrap();
+    advance(61_000);
+    run_credential_sync(ws.clone(), credentials.clone(), mac.clone(), false).unwrap();
+    assert_ne!(before, mac.pin_read().unwrap().unwrap());
+    assert!(ws.sync_restored_writer().unwrap().is_none());
+    drop(ws);
+    std::fs::copy(copy, &path).unwrap();
+    let ws = open(&path, mac.clone());
+    let restored = ws.sync_restored_writer().unwrap().unwrap();
+    assert!(restored.pins_survived && !restored.removed);
+    let pins = mac.pin_read().unwrap();
+    advance(61_000);
+    assert!(run_credential_sync(ws.clone(), credentials.clone(), mac.clone(), true).is_err());
+    let backup = dir.join("review").to_string_lossy().into_owned();
+    ws.initial_sync_backup(backup.clone()).unwrap();
+    advance(61_000);
+    let saved = prepare_sync_replacement(ws.clone(), credentials.clone(), mac.clone()).unwrap();
+    assert_eq!(saved.old_device, restored.device);
+    assert_ne!(saved.new_device, saved.old_device);
+    let resume = |workspace| {
+        advance(61_000);
+        replace_sync_writer(
+            workspace,
+            credentials.clone(),
+            SyncReplacementReview {
+                old_device: saved.old_device.clone(),
+                new_device: saved.new_device.clone(),
+                candidate: saved.candidate.clone(),
+                predecessor: saved.predecessor.clone(),
+            },
+            mac.clone(),
+        )
+    };
+    mac.log.lock().unwrap().clear();
+    let requests = || {
+        mac.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, _, url, _)| url.ends_with("/membership"))
+            .count()
+    };
+    let mut submitted = false;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        let cut = submitted;
+        submitted |= url.ends_with("/membership");
+        cut
+    }));
+    assert!(resume(ws).is_err());
+    assert_eq!(requests(), 1);
+    *mac.before.lock().unwrap() = None;
+    let ws = open(&path, mac.clone());
+    let joined = resume(ws.clone()).unwrap();
+    assert_eq!(requests(), 1);
+    assert_eq!(
+        sync_credential_device(joined.credential_bytes().unwrap()).unwrap(),
+        saved.new_device
+    );
+    advance(61_000);
+    let preview = joined
+        .reenrollment_preview(
+            ws.clone(),
+            SyncEnrollmentPreview {
+                backup,
+                choices: "{}".into(),
+                prior_credentials: Some(credentials),
+            },
+            mac.clone(),
+        )
+        .unwrap();
+    assert!(!preview.preview_json.is_empty());
+    assert_eq!(mac.pin_read().unwrap(), pins);
+    assert_eq!(
+        ws.sync_restored_writer().unwrap().unwrap().device,
+        restored.device
+    );
+}
