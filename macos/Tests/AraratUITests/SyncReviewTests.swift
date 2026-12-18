@@ -495,6 +495,7 @@ import Testing
     let tab = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", address: "https://example.test",
                            sharedName: nil, sharedPlace: nil, deleted: false)
     let single = SyncDiscardConfirmation(group: SyncHeldEdit(id: "g", items: [tab], detached: false, reason: ""))
+    #expect(single.introduction == nil)
     #expect(single.title == "Discard this local edit?")
     #expect(single.result(tab).contains("will be removed"))
     #expect(single.warning == "You can’t undo this.")
@@ -521,7 +522,8 @@ import Testing
     #expect(multiple.action == "Discard 3 Local Edits")
     #expect(multiple.result(moved).contains("In the group · Archive › Research"))
     #expect(multiple.result(deleted).contains("will reappear"))
-    #expect(multiple.warning.hasSuffix("You can’t undo this."))
+    #expect(multiple.introduction == "This will undo all 3 edits shown below on this Mac.")
+    #expect(multiple.warning == "Other Macs won’t change. You can’t undo this.")
     var gone = group
     gone.detached = true
     #expect(SyncDiscardConfirmation(group: gone).result(moved) == moved.label)

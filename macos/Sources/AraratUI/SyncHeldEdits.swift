@@ -7,11 +7,13 @@ struct SyncDiscardConfirmation: Identifiable {
     var count: Int { group.items.count }
     var title: String { count == 1 ? "Discard this local edit?" : "Discard these \(count) local edits?" }
     var action: String { count == 1 ? "Discard Local Edit" : "Discard \(count) Local Edits" }
+    var introduction: String? {
+        count > 1 ? "This will undo all \(count) edits shown below on this Mac." : nil
+    }
     var warning: String {
         if count == 1, let item = group.items.first, item.address != nil, item.sharedName == nil,
            !item.deleted, !group.detached { return "You can’t undo this." }
-        let effect = count == 1 ? "" : "This will undo all \(count) edits shown below on this Mac. "
-        return effect + "Other Macs won’t change. You can’t undo this."
+        return "Other Macs won’t change. You can’t undo this."
     }
 
     func result(_ item: SyncHeldItem) -> String {
@@ -82,6 +84,7 @@ struct SyncHeldEdits: View {
         .sheet(item: $confirmation) { choice in
             VStack(alignment: .leading, spacing: 16) {
                 Text(verbatim: choice.title).font(.title2)
+                if let introduction = choice.introduction { Text(verbatim: introduction) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(choice.group.items.indices, id: \.self) { index in
