@@ -22,7 +22,12 @@ const ORIGIN: &str = "http://127.0.0.1:18759";
 const GENERATION: [u8; 16] = [43; 16];
 const OPERATOR: [u8; 32] = [66; 32];
 static MEASURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) -> (u16, Vec<u8>, Option<u64>) {
+fn send(
+    method: &str,
+    url: &str,
+    headers: Vec<(String, String)>,
+    body: &[u8],
+) -> (u16, Vec<u8>, Option<u64>) {
     use std::io::{Read, Write};
     REQS.fetch_add(1, SeqCst);
     advance(100);
@@ -42,12 +47,7 @@ fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) ->
     s.read_to_end(&mut r).unwrap();
     let b = r.split_off(r.windows(4).position(|p| p == b"\r\n\r\n").unwrap() + 4);
     let headers = std::str::from_utf8(&r).unwrap();
-    let status = headers
-        .split_whitespace()
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
     if MEASURE.load(SeqCst) {
         let kind = if path.contains("/log-range?") {
             "logs"
@@ -83,7 +83,9 @@ fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) ->
             b.len()
         );
     }
-    let retry = headers.lines().filter_map(|line| line.split_once(':'))
+    let retry = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
         .find(|(name, _)| name.eq_ignore_ascii_case("Retry-After"))
         .map(|(_, value)| value.trim().parse().unwrap());
     (status, b, retry)
@@ -100,6 +102,7 @@ pub struct Mac {
     roster: Mutex<Option<Vec<u8>>>,
     replay: std::sync::atomic::AtomicBool,
     busy: std::sync::atomic::AtomicBool,
+    prepare_conflict: std::sync::atomic::AtomicBool,
     hook: Mutex<Option<Hook>>,
     before: Mutex<Option<Box<dyn FnMut(&str, &str) -> bool + Send>>>,
     log: Mutex<Vec<(u64, String, String, u16)>>,
@@ -113,7 +116,9 @@ impl SyncPlatform for Mac {
     ) -> Result<Vec<String>, CoreError> {
         Ok((0..n).map(|i| format!("Profile {}", i + 1)).collect())
     }
-    fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
+    fn remove_legacy_sync(&self, _: Option<String>) -> bool {
+        true
+    }
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
         if let Some(check) = self.on_read.lock().unwrap().as_ref() {
             check();
@@ -141,6 +146,9 @@ impl SyncPlatform for Mac {
         if q.url.ends_with("/blobs") && self.forget.swap(false, SeqCst) {
             q.headers.insert("X-Test-Forget".into(), "1".into());
         }
+        if q.url.ends_with("/prepare") && self.prepare_conflict.swap(false, SeqCst) {
+            return Ok(SyncHttpResponse { status: 409, retry_after: None, body: vec![] });
+        }
         if self.busy.swap(false, SeqCst) {
             return Ok(SyncHttpResponse {
                 status: 429,
@@ -148,7 +156,10 @@ impl SyncPlatform for Mac {
                 body: vec![],
             });
         }
-        if q.method == "PUT" && q.url.contains("/blobs/") && let Some(delay) = self.refusal.lock().unwrap().take() {
+        if q.method == "PUT"
+            && q.url.contains("/blobs/")
+            && let Some(delay) = self.refusal.lock().unwrap().take()
+        {
             return Ok(SyncHttpResponse {
                 status: 507,
                 retry_after: None,
@@ -158,7 +169,8 @@ impl SyncPlatform for Mac {
         if q.method == "PUT" && self.quota.swap(false, SeqCst) {
             q.headers.insert("X-Test-Quota".into(), "1".into());
         }
-        let (status, body, retry_after) = send(&q.method, &q.url, q.headers.into_iter().collect(), &q.body);
+        let (status, body, retry_after) =
+            send(&q.method, &q.url, q.headers.into_iter().collect(), &q.body);
         if q.url.contains("/bootstrap?after=") {
             let mut roster = self.roster.lock().unwrap();
             if self.replay.swap(false, SeqCst) {
@@ -472,7 +484,11 @@ fn resume_append(accepted: bool) {
     advance(2_400_000);
     let ws = open(&dir.join("a.sqlite"), mac.clone());
     let renewed = group
-        .resume_initial(ws.sync_initial_lease().unwrap().unwrap(), mac.clone())
+        .resume_initial(
+            ws.clone(),
+            ws.sync_initial_lease().unwrap().unwrap(),
+            mac.clone(),
+        )
         .unwrap();
     assert_ne!(renewed.lease_id(), lease.lease_id());
     if accepted {
@@ -503,12 +519,16 @@ fn resume_append(accepted: bool) {
         .lock()
         .unwrap()
         .replace("/exclusive-lease".into());
-    assert!(group.resume_initial(id.clone(), mac.clone()).is_err());
+    assert!(
+        group
+            .resume_initial(ws.clone(), id.clone(), mac.clone())
+            .is_err()
+    );
     advance(601_000);
     assert!(
         matches!(group.initial_acquire(mac.clone()), Err(CoreError::Store { message }) if message.starts_with("Waiting for the exclusive sync lease."))
     );
-    let current = group.resume_initial(id, mac.clone()).unwrap();
+    let current = group.resume_initial(ws.clone(), id, mac.clone()).unwrap();
     assert_eq!(current.lease_id(), renewed.lease_id());
     for _ in 0..3 {
         match group
@@ -697,7 +717,12 @@ fn receive_cost_and_interruption() {
         advance(61_000);
         let start = mac.log.lock().unwrap().len();
         measure(&ws, count, false);
-        assert_eq!(mac.log.lock().unwrap()[start..].iter().any(|r|r.2.contains("/log-range?")), count > 10);
+        assert_eq!(
+            mac.log.lock().unwrap()[start..]
+                .iter()
+                .any(|r| r.2.contains("/log-range?")),
+            count > 10
+        );
         assert_eq!(measure(&ws, count, true), (300, 3));
     }
     for _ in 0..500 {
@@ -926,7 +951,8 @@ fn receive_cost_and_interruption() {
     .unwrap();
     assert!(error.to_string().contains("137 seconds"));
     advance(138_000);
-    ws.rename_space("w".into(), "home".into(), "Capacity".into()).unwrap();
+    ws.rename_space("w".into(), "home".into(), "Capacity".into())
+        .unwrap();
     ws.store.flush().unwrap();
     *mac.refusal.lock().unwrap() = Some(uint(300));
     let tail = cycle(&ws, true).unwrap();
@@ -940,7 +966,13 @@ fn receive_cost_and_interruption() {
     assert_eq!(cycle(&ws, false).unwrap().storage_full, None);
     assert_eq!(cycle(&ws, true).unwrap().storage_full, Some(false));
     advance(61_000);
-    let probes = mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/limits")).count();
+    let probes = mac
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.2.ends_with("/limits"))
+        .count();
     mac.quota.store(true, SeqCst);
     ws.rename_space("w".into(), "home".into(), "Quota".into())
         .unwrap();
@@ -1110,11 +1142,26 @@ fn receiving_a_folder_deletion_excludes_tab_moves_until_signing() {
 #[ignore]
 fn browsing_during_receive() {
     let (ws, mac, group, mut peer, _) = setup(3);
-    let cycle = || run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), true);
+    let cycle = || {
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            true,
+        )
+    };
     advance(61_000);
     cycle().unwrap();
-    let tab = ws.workspace.lock().unwrap().items.values()
-        .find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).unwrap().id.clone();
+    let tab = ws
+        .workspace
+        .lock()
+        .unwrap()
+        .items
+        .values()
+        .find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. }))
+        .unwrap()
+        .id
+        .clone();
     for _ in 0..500 {
         peer.post(8).unwrap();
     }
@@ -1130,14 +1177,23 @@ fn browsing_during_receive() {
     *mac.hook.lock().unwrap() = Some(Box::new(move |method, url, _, _| {
         if list && method == "GET" && url.ends_with("/blobs") {
             list = false;
-            editor.rename_space("w".into(), "home".into(), "Reading".into()).unwrap();
+            editor
+                .rename_space("w".into(), "home".into(), "Reading".into())
+                .unwrap();
             editor.store.flush().unwrap();
         }
-        if url.contains("/log-range?") { advance(15_000); }
+        if url.contains("/log-range?") {
+            advance(15_000);
+        }
         while NOW.load(SeqCst) >= next {
             next += 15_000;
             let n = count.fetch_add(1, SeqCst);
-            let ops = editor.workspace.lock().unwrap().set_tab_url(&tab, &format!("https://visit.test/{n}")).unwrap();
+            let ops = editor
+                .workspace
+                .lock()
+                .unwrap()
+                .set_tab_url(&tab, &format!("https://visit.test/{n}"))
+                .unwrap();
             editor.store.write_confirmed(ops).unwrap();
         }
     }));
@@ -1146,17 +1202,29 @@ fn browsing_during_receive() {
         assert!(!ws.sync_pending().unwrap().paused, "{:?}", result.err());
         match result {
             Ok(_) => break,
-            Err(CoreError::Store { message }) if message == "Local edits changed during sync. Try again." => advance(1000),
+            Err(CoreError::Store { message })
+                if message == "Local edits changed during sync. Try again." =>
+            {
+                advance(1000)
+            }
             Err(error) => panic!("{error:?}"),
         }
     }
     mac.hook.lock().unwrap().take();
     let log = mac.log.lock().unwrap();
     let requests = &log[before..];
-    let first = &requests.iter().find(|r| r.2.contains("/log-range?")).unwrap().2;
+    let first = &requests
+        .iter()
+        .find(|r| r.2.contains("/log-range?"))
+        .unwrap()
+        .2;
     assert_eq!(requests.iter().filter(|r| &r.2 == first).count(), 1);
     let elapsed = NOW.load(SeqCst) - start;
-    eprintln!("500 logs in {elapsed} ms, {} visits, {} requests", visits.load(SeqCst), requests.len());
+    eprintln!(
+        "500 logs in {elapsed} ms, {} visits, {} requests",
+        visits.load(SeqCst),
+        requests.len()
+    );
     assert!(visits.load(SeqCst) >= 2);
     assert!(elapsed < 180_000);
     assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
@@ -1166,15 +1234,26 @@ fn browsing_during_receive() {
 #[ignore]
 fn lease_blocks_writes_but_not_receive() {
     let (ws, mac, group, mut peer, _) = setup(1);
-    let cycle = |send| run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), send);
+    let cycle = |send| {
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            send,
+        )
+    };
     advance(61_000);
     cycle(true).unwrap();
     advance(61_000);
     cycle(true).unwrap();
     peer.refresh();
     peer.post(8).unwrap();
-    let lease = peer.client().acquire_initial(peer.epoch.roster_tip(), 0).unwrap();
-    ws.rename_space("w".into(), "home".into(), "Local".into()).unwrap();
+    let lease = peer
+        .client()
+        .acquire_initial(peer.epoch.roster_tip(), 0)
+        .unwrap();
+    ws.rename_space("w".into(), "home".into(), "Local".into())
+        .unwrap();
     ws.store.flush().unwrap();
     {
         let mut receive = ws.receive.lock().unwrap();
@@ -1205,8 +1284,12 @@ fn lease_blocks_writes_but_not_receive() {
     }
     advance(61_000);
     assert!(cycle(false).unwrap().heads_changed);
-    let lease = peer.client().acquire_initial(peer.epoch.roster_tip(), 0).unwrap();
-    ws.rename_space("w".into(), "home".into(), "Second".into()).unwrap();
+    let lease = peer
+        .client()
+        .acquire_initial(peer.epoch.roster_tip(), 0)
+        .unwrap();
+    ws.rename_space("w".into(), "home".into(), "Second".into())
+        .unwrap();
     ws.store.flush().unwrap();
     let checkpoint = cycle(true).unwrap();
     assert!(checkpoint.waiting_for_lease);
@@ -1221,7 +1304,14 @@ fn lease_blocks_writes_but_not_receive() {
 #[ignore]
 fn title_changes_on_every_request_allow_receive() {
     let (ws, mac, group, mut peer, _) = setup(1);
-    let cycle = || run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), false);
+    let cycle = || {
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            false,
+        )
+    };
     advance(61_000);
     cycle().unwrap();
     peer.refresh();
@@ -1231,14 +1321,23 @@ fn title_changes_on_every_request_allow_receive() {
     *mac.hook.lock().unwrap() = Some(Box::new(move |_, _, _, _| {
         advance(900);
         let mut w = editor.workspace.lock().unwrap();
-        let mut item = w.items.values().find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).unwrap().clone();
-        let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else { unreachable!() };
+        let mut item = w
+            .items
+            .values()
+            .find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. }))
+            .unwrap()
+            .clone();
+        let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else {
+            unreachable!()
+        };
         *saved_title = Some(NOW.load(SeqCst).to_string());
         let op = Op::Put(Record::Item(item));
         w.apply(&op);
         editor.store.write_confirmed(vec![op]).unwrap();
     }));
-    assert!(matches!(cycle(), Err(CoreError::Store { message }) if message == "Local edits changed during sync. Try again."));
+    assert!(
+        matches!(cycle(), Err(CoreError::Store { message }) if message == "Local edits changed during sync. Try again.")
+    );
     advance(1000);
     assert!(cycle().unwrap().heads_changed);
     mac.hook.lock().unwrap().take();
@@ -1247,12 +1346,16 @@ fn title_changes_on_every_request_allow_receive() {
     let writer = mac.clone();
     *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
         if url.ends_with("/blobs") {
-            let mut pins = ararat_core::sync::pins::Pins::decode(&writer.pin_read().unwrap().unwrap()).unwrap();
+            let mut pins =
+                ararat_core::sync::pins::Pins::decode(&writer.pin_read().unwrap().unwrap())
+                    .unwrap();
             pins.generation += 1;
             *writer.pins.lock().unwrap() = Some(serde_json::to_vec(&pins).unwrap());
         }
     }));
-    assert!(matches!(cycle(), Err(CoreError::Store { message }) if message == "Independent sync pins fence this incarnation"));
+    assert!(
+        matches!(cycle(), Err(CoreError::Store { message }) if message == "Independent sync pins fence this incarnation")
+    );
     mac.hook.lock().unwrap().take();
 }
 
@@ -1308,11 +1411,20 @@ fn twenty_thousand_unnamed_tabs() {
         log.len()
     );
     drop(log);
-    let cycle = |send| run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), send).unwrap();
+    let cycle = |send| {
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            send,
+        )
+        .unwrap()
+    };
     for n in 1..=3 {
         advance(61_000);
         eprintln!("phase send-{n}");
-        ws.rename_space("w".into(), "home".into(), format!("After {n}")).unwrap();
+        ws.rename_space("w".into(), "home".into(), format!("After {n}"))
+            .unwrap();
         ws.store.flush().unwrap();
         cycle(true);
         assert_eq!(ws.sync_pending().unwrap().queued, 0);
@@ -1332,7 +1444,11 @@ fn twenty_thousand_unnamed_tabs() {
         let before = mac.log.lock().unwrap().len();
         cycle(false);
         assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
-        assert!(!mac.log.lock().unwrap()[before..].iter().any(|r| r.2.contains("blobs?names=")));
+        assert!(
+            !mac.log.lock().unwrap()[before..]
+                .iter()
+                .any(|r| r.2.contains("blobs?names="))
+        );
     }
     eprintln!("phase unchanged");
     advance(61_000);
@@ -1359,20 +1475,34 @@ fn arc_reimport_before_sending_deletions() {
         ws.import_arc_sidebar(
             "w".into(),
             include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(),
-            None, None,
-            Some(include_str!("../../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()),
-            None, None,
-        ).unwrap();
+            None,
+            None,
+            Some(
+                include_str!("../../../ararat-core/tests/fixtures/link-routing-synthetic.json")
+                    .into(),
+            ),
+            None,
+            None,
+        )
+        .unwrap();
         ws.store.flush().unwrap();
     };
     let send = |ws: &Arc<WorkspaceStore>| {
         advance(5000);
-        run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), true).unwrap();
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            true,
+        )
+        .unwrap();
     };
     let drain = |ws: &Arc<WorkspaceStore>| {
         for _ in 0..30 {
             let pending = ws.sync_pending().unwrap();
-            if pending.queued + pending.sealed == 0 { return; }
+            if pending.queued + pending.sealed == 0 {
+                return;
+            }
             send(ws);
         }
         panic!("did not drain");
@@ -1382,12 +1512,17 @@ fn arc_reimport_before_sending_deletions() {
     peer.refresh();
     ws.delete_rule("w".into(), "meet".into()).unwrap();
     ws.delete_folder("w".into(), "folder-docs".into()).unwrap();
-    ws.live_delete_space("w".into(), "space-work".into()).unwrap();
+    ws.live_delete_space("w".into(), "space-work".into())
+        .unwrap();
     import(&ws);
-    ws.rename_space("w".into(), "space-work".into(), "Again".into()).unwrap();
-    ws.rename_folder("w".into(), "folder-docs".into(), "Restored folder".into()).unwrap();
+    ws.rename_space("w".into(), "space-work".into(), "Again".into())
+        .unwrap();
+    ws.rename_folder("w".into(), "folder-docs".into(), "Restored folder".into())
+        .unwrap();
     ws.move_rule("w".into(), "meet".into(), 1).unwrap();
-    let order = ws.workspace.lock().unwrap().routing_rules["meet"].order.clone();
+    let order = ws.workspace.lock().unwrap().routing_rules["meet"]
+        .order
+        .clone();
     for (kind, id, value) in [
         ("space_title", "space-work", "Old space"),
         ("item_title", "folder-docs", "Old folder"),
@@ -1418,4 +1553,87 @@ fn arc_reimport_before_sending_deletions() {
         let value: serde_json::Value = serde_json::from_slice(raw).unwrap();
         assert_eq!(value[field], expected);
     }
+}
+
+#[test]
+#[ignore]
+fn recovery_resumes_admission_without_adding_a_second_device() {
+    let (_, mac, group, _, _) = setup(1);
+    let phrase = group.recovery_phrase().unwrap();
+    let recover = |phrase: &str, saved: Option<Vec<u8>>| {
+        advance(61_000);
+        start_sync_recovery(
+            saved,
+            phrase.into(),
+            ORIGIN.into(),
+            GENERATION.to_vec(),
+            public_key(&OPERATOR).to_vec(),
+            mac.clone(),
+        )
+    };
+    let count = || {
+        restore_sync_group(group.credential_bytes().unwrap(), mac.clone())
+            .unwrap()
+            .epoch
+            .roster()
+            .active_devices()
+            .len()
+    };
+    let fresh = recover(&phrase, None).unwrap();
+    let key = fresh.candidate_credential().unwrap();
+    assert_eq!(count(), 2);
+    *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
+    assert!(recover(&phrase, Some(key.clone())).is_err());
+    mac.before.lock().unwrap().take();
+    assert!(recover("wrong phrase", Some(key.clone())).is_err());
+    let pending = recover(&phrase, Some(key.clone())).unwrap();
+    assert_eq!(pending.candidate_credential().unwrap(), key);
+    assert!(pending.joined_group().is_none());
+    assert_eq!(count(), 2);
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.contains("/bootstrap?")));
+    assert!(pending.add(mac.clone()).is_err());
+    drop(pending);
+    mac.before.lock().unwrap().take();
+    assert_eq!(count(), 3);
+    let resumed = recover(&phrase, Some(key.clone())).unwrap();
+    assert_eq!(resumed.candidate_credential().unwrap(), key);
+    mac.prepare_conflict.store(true, SeqCst);
+    let conflict = recover(&phrase, Some(key.clone())).unwrap();
+    assert!(!mac.prepare_conflict.load(SeqCst));
+    assert!(conflict.joined_group().is_some());
+    assert_eq!(conflict.candidate_credential().unwrap(), key);
+    let joined = resumed.joined_group().unwrap();
+    assert_eq!(count(), 3);
+    let adapter = Platform(mac.clone());
+    let client = joined.client(&adapter).unwrap();
+    let replacement = DeviceKeys::generate().unwrap();
+    let change = ararat_core::sync::membership::Proposal::replace(
+        &joined.epoch,
+        &joined.secrets,
+        &joined.device.keys,
+        &replacement,
+        None,
+    )
+    .unwrap();
+    client
+        .submit_membership(&change, client.time().unwrap())
+        .unwrap();
+    let new = recover(&phrase, Some(key.clone())).unwrap();
+    let new_key = new.candidate_credential().unwrap();
+    assert_ne!(new_key, key);
+    assert!(new.joined_group().is_none());
+    assert_eq!(count(), 3);
+    mac.lose_reply.lock().unwrap().replace("/devices".into());
+    new.add(mac.clone()).unwrap();
+    assert!(mac.lose_reply.lock().unwrap().is_none());
+    let again = recover(&phrase, Some(new_key.clone())).unwrap();
+    assert_eq!(again.candidate_credential().unwrap(), new_key);
+    assert!(again.joined_group().is_some());
+    assert_eq!(count(), 4);
+    let (_, _, other, _, _) = setup(1);
+    let different = recover(&other.recovery_phrase().unwrap(), Some(new_key.clone())).unwrap();
+    assert_ne!(different.candidate_credential().unwrap(), new_key);
+    assert!(different.joined_group().is_none());
+    assert_eq!(different.recovery_devices().len(), 2);
+    assert_eq!(count(), 4);
 }

@@ -303,6 +303,17 @@ impl Store {
             && staged.state.head(&attempt.header.device).is_none_or(|head| head.dot.seq < seq))
     }
 
+    pub(in crate::sync) fn unconfirmed_digest(tx: &Connection) -> Result<Option<Digest>> {
+        let sealed = tx.query_row(
+            "SELECT blob FROM sync_outbox WHERE blob IS NOT NULL ORDER BY ordinal LIMIT 1",
+            [], |r| r.get::<_, Vec<u8>>(0),
+        ).optional()?;
+        if let Some(blob) = sealed {
+            return Ok(Some(crypto::digest(&blob)));
+        }
+        Ok(Publish::read(tx)?.and_then(|p| p.sealed).map(|raw| crypto::digest(&raw)))
+    }
+
     pub fn sync_initial_lease(&self) -> Result<Option<Group>> {
         self.sync_transaction(|tx| Ok(Publish::read(tx)?.map(|pending| pending.lease)))
     }

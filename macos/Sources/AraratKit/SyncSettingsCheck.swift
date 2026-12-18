@@ -403,7 +403,7 @@ public enum SyncSettingsCheck {
         }
 
         Thread.sleep(forTimeInterval: 61)
-        let recovery = try SyncDeviceAction.generate().startRecovery(phrase: reenrolled.recoveryPhrase(), origin: origin,
+        let recovery = try startSyncRecovery(saved: nil, phrase: reenrolled.recoveryPhrase(), origin: origin,
             generation: generation, operator: deployment.operator, platform: unpinnedSlot)
         var streams = try recovery.recoveryStreams(platform: unpinnedSlot)
         for index in streams.indices { streams[index].keepThrough = 0 }

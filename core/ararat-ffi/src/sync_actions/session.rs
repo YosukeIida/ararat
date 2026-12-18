@@ -133,6 +133,7 @@ impl SyncGroupAction {
 
     pub fn resume_initial(
         &self,
+        workspace: Arc<WorkspaceStore>,
         id: Vec<u8>,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<Arc<SyncLeaseAction>, CoreError> {
@@ -140,7 +141,12 @@ impl SyncGroupAction {
         let client = self.client(&platform)?;
         let seconds = client.time()?;
         let lease = match client.renew_initial(sync_fixed(id)?, seconds) {
-            Err(error) if error.0 == "Relay returned HTTP 409" => self.acquire_initial_lease(&platform, &client)?,
+            Err(error) if error.0 == "Relay returned HTTP 409" => {
+                let clock = rotation::paced_clock(&platform, &client, u64::MAX, |_| Ok(()));
+                let reader = self.client(&platform)?.with_relay_clock(&clock);
+                self.stage(&reader, &workspace, None)?;
+                self.acquire_initial_lease(&platform, &client)?
+            }
             result => result?,
         };
         Ok(Arc::new(SyncLeaseAction {

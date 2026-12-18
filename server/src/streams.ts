@@ -104,10 +104,10 @@ export function range(db: RelayStorage, group: GroupRow, target: Extract<Route, 
   if (target.epoch !== BigInt(group.epoch)) {
     requireThat(proofs && target.epoch < BigInt(group.epoch), 409);
     const closed = proofScope(db, group, target);
-    requireThat(closed.end && target.through <= fromKey(closed.end), 409);
+    if (!closed.end || target.through > fromKey(closed.end)) return cbor([409n, "head"], 409);
     exclusion = closed.exclusion;
   }
-  requireThat(db.hasCutoff(epoch, target.device, target.through, target.chain), 409);
+  if (!db.hasCutoff(epoch, target.device, target.through, target.chain)) return cbor([409n, "head"], 409);
   const limit = proofs ? 512 : 256;
   const entries: Value[] = [];
   const last = target.after + BigInt(limit) < target.through ? target.after + BigInt(limit) : target.through;
@@ -120,7 +120,8 @@ export function range(db: RelayStorage, group: GroupRow, target: Extract<Route, 
   let accepted = target.after;
   for (const row of cursor) {
     const seq = fromKey(row.seq);
-    requireThat(seq === accepted + 1n && seq <= last, 409);
+    if (seq !== accepted + 1n) break;
+    requireThat(seq <= last, 409);
     const length = row.payload.byteLength;
     size += 1 + encode(seq).length + byteStringHeader(length).length + length;
     if (size + byteStringHeader(entries.length + 1).length > 2 * 1024 * 1024) {
@@ -132,7 +133,7 @@ export function range(db: RelayStorage, group: GroupRow, target: Extract<Route, 
     accepted = seq;
   }
   db.rowsRead += cursor.rowsRead;
-  requireThat(accepted === last, 409);
+  if (accepted !== last) return cbor([409n, "missing"], 409);
   return cbor([entries, exclusion]);
 }
 

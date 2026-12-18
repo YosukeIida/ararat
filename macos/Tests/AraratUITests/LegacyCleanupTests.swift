@@ -314,3 +314,28 @@ func pendingResetPreservesARecoveryCandidateCreatedAfterConfirmation() throws {
     try keys.remove(saved)
     #expect(current.items.isEmpty)
 }
+
+@Test
+func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
+    let current = LegacyItems()
+    let pins = MemorySlot(UUID().uuidString)
+    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: LegacyItems(),
+                             oldPins: MemorySlot(UUID().uuidString))
+    func candidate(_ group: Int) throws -> Data {
+        let key = Array(repeating: 1, count: 32)
+        return try JSONSerialization.data(withJSONObject: [
+            "origin": "https://example.test", "operator": key, "genesis": key,
+            "generation": Array(key.prefix(16)), "group": Array(repeating: group, count: 16),
+            "signing": key, "sealing": key
+        ], options: .sortedKeys)
+    }
+    try current.save(candidate(1), as: .recoveryCandidate)
+    let old = try keys.manifest()
+    let changed = try candidate(2)
+    try current.save(changed, as: .recoveryCandidate)
+    try keys.remove(old)
+    #expect(try current.read(.recoveryCandidate) == changed)
+    #expect(current.contains(.group))
+    try keys.remove(keys.manifest())
+    #expect(current.items.isEmpty)
+}

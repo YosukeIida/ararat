@@ -509,7 +509,16 @@ impl SyncGroupAction {
                 Err(e) => return Err(e.into()),
             }
         }
-        let (staged, now) = self.stage(&client, &workspace, Some(&mut guard))?;
+        let (staged, now) = match self.stage(&client, &workspace, Some(&mut guard)) {
+            Err(CoreError::Store { message }) if message == ararat_core::sync::catchup::RECHECK_BEFORE_LEASE => {
+                match client.release_initial(id, client.time()?) {
+                    Err(error) if error.0 == "Relay returned HTTP 409" => {}
+                    result => result?,
+                }
+                return Ok(SyncPublicationStep::NeedsLease);
+            }
+            result => result?,
+        };
         let lease = guard.clone();
         drop(guard);
         let mut local = workspace.workspace.lock().unwrap();
@@ -775,7 +784,8 @@ impl SyncJoinerChannel {
 
 #[derive(uniffi::Object)]
 pub struct SyncRecoveryAction {
-    group: SyncGroupAction,
+    group: Arc<SyncGroupAction>,
+    joined: bool,
     offer: ararat_core::sync::membership::RecoveryOffer,
 }
 
@@ -788,53 +798,113 @@ pub struct SyncRecoverySelection {
     pub frozen_cbor: Option<Vec<u8>>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, zeroize::ZeroizeOnDrop)]
+struct RecoveryCandidate {
+    origin: String,
+    generation: wire::Group,
+    operator: Device,
+    group: wire::Group,
+    genesis: Device,
+    signing: Device,
+    sealing: Device,
+}
+
 #[uniffi::export]
-impl SyncDeviceAction {
-    pub fn start_recovery(
-        &self,
-        phrase: String,
-        origin: String,
-        generation: Vec<u8>,
-        operator: Vec<u8>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Arc<SyncRecoveryAction>, CoreError> {
-        let phrase = Zeroizing::new(phrase);
-        let generation = sync_fixed(generation)?;
-        let operator = sync_fixed(operator)?;
-        let platform = Platform(platform);
-        let discovery = Client::new(
-            &platform,
-            &origin,
-            [0; 16],
-            generation,
-            self.keys.signing.clone(),
-        )?;
-        let seconds = discovery.time()?;
-        let offer = discovery.lookup_recovery(&phrase, seconds)?;
+pub fn start_sync_recovery(
+    saved: Option<Vec<u8>>,
+    phrase: String,
+    origin: String,
+    generation: Vec<u8>,
+    operator: Vec<u8>,
+    platform: Arc<dyn SyncPlatform>,
+) -> Result<Arc<SyncRecoveryAction>, CoreError> {
+    let phrase = Zeroizing::new(phrase);
+    let generation = sync_fixed(generation)?;
+    let operator = sync_fixed(operator)?;
+    let platform = Platform(platform);
+    let mut device = SyncDeviceAction::generate()?;
+    let discovery = Client::new(
+        &platform,
+        &origin,
+        [0; 16],
+        generation,
+        device.keys.signing.clone(),
+    )?;
+    let seconds = discovery.time()?;
+    let offer = discovery.lookup_recovery(&phrase, seconds)?;
+    if let Some(bytes) = saved.map(Zeroizing::new)
+        && let Ok(old) = serde_json::from_slice::<RecoveryCandidate>(&bytes)
+        && old.origin == origin
+        && old.generation == generation
+        && old.operator == operator
+        && old.group == offer.group
+        && old.genesis == offer.genesis
+    {
+        device = Arc::new(SyncDeviceAction {
+            keys: DeviceKeys {
+                signing: Zeroizing::new(old.signing),
+                sealing: Zeroizing::new(old.sealing),
+            },
+        });
+    }
+    let register = |device: &SyncDeviceAction| -> SyncResult<Epoch> {
         let client = Client::new(
             &platform,
             &origin,
             offer.group,
             generation,
-            self.keys.signing.clone(),
+            device.keys.signing.clone(),
         )?;
-        let epoch = client.begin_recovery(&offer, self.keys.candidate()?, &operator, seconds)?;
-        let group = SyncGroupAction {
-            epoch: Arc::new(epoch),
-            secrets: EpochSecrets {
-                content: offer.secrets.content.clone(),
-                recovery: offer.secrets.recovery.clone(),
-            },
-            device: Arc::new(SyncDeviceAction {
-                keys: DeviceKeys {
-                    signing: self.keys.signing.clone(),
-                    sealing: self.keys.sealing.clone(),
-                },
-            }),
-            origin,
-            operator,
-        };
-        Ok(Arc::new(SyncRecoveryAction { group, offer }))
+        match client.prepare_recovery(&offer, device.keys.candidate()?, None, seconds) {
+            Err(e) if matches!(e.0.as_str(), "Relay returned HTTP 403" | "Relay returned HTTP 409") => {}
+            result => {
+                result?;
+            }
+        }
+        client.recovery_epoch(&offer, &operator, seconds)
+    };
+    let mut epoch = register(&device)?;
+    let candidate = device.keys.candidate()?;
+    let joined = candidate.admitted(epoch.roster())?;
+    if !joined && epoch.roster().admission_revision(&candidate.id).is_some() {
+        device = SyncDeviceAction::generate()?;
+        epoch = register(&device)?;
+    }
+    let group = Arc::new(SyncGroupAction {
+        epoch: Arc::new(epoch),
+        secrets: EpochSecrets {
+            content: offer.secrets.content.clone(),
+            recovery: offer.secrets.recovery.clone(),
+        },
+        device,
+        origin,
+        operator,
+    });
+    Ok(Arc::new(SyncRecoveryAction {
+        group,
+        offer,
+        joined,
+    }))
+}
+
+#[uniffi::export]
+impl SyncRecoveryAction {
+    pub fn joined_group(&self) -> Option<Arc<SyncGroupAction>> {
+        self.joined.then(|| self.group.clone())
+    }
+
+    pub fn candidate_credential(&self) -> Result<Vec<u8>, CoreError> {
+        let group = &self.group;
+        serde_json::to_vec(&RecoveryCandidate {
+            origin: group.origin.clone(),
+            generation: group.epoch.generation(),
+            operator: group.operator,
+            group: self.offer.group,
+            genesis: self.offer.genesis,
+            signing: *group.device.keys.signing,
+            sealing: *group.device.keys.sealing,
+        })
+        .map_err(|_| invalid("Cannot encode sync credentials."))
     }
 }
 
@@ -898,6 +968,9 @@ impl SyncRecoveryAction {
     }
 
     pub fn add(&self, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
+        if let Some(group) = self.joined_group() {
+            return Ok(group);
+        }
         let platform = Platform(platform);
         let client = self.group.client(&platform)?;
         let keys = &self.group.device.keys;

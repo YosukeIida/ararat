@@ -8,13 +8,15 @@ use super::{
     merge::State,
     pins::Pins,
     snapshot::{self, Snapshot},
-    transport::Client,
+    transport::{Client, RANGE_HEAD, Target},
     wire::*,
 };
 
 mod resume;
 pub use resume::CheckProgress;
 use resume::Journal;
+
+pub const RECHECK_BEFORE_LEASE: &str = "Review the updated history before acquiring another lease.";
 
 pub struct CatchUp<'a> {
     pub epoch: &'a Epoch,
@@ -25,6 +27,7 @@ pub struct CatchUp<'a> {
 }
 
 pub struct Staged {
+    pub(super) history: Option<Digest>,
     pub acknowledgments: Vec<Device>,
     pub(super) retired: bool,
     pub notice: Option<String>,
@@ -123,6 +126,33 @@ enum Replay<'a> {
 }
 
 impl CatchUp<'_> {
+    fn with_target<T>(
+        &self,
+        client: &Client<'_>,
+        mut check: impl FnMut(Target, &mut Option<Head>) -> Result<T>,
+    ) -> Result<T> {
+        let read = || client.heads(self.epoch.epoch(), self.relay_millis / 1000, self.read_seed);
+        let target = read()?;
+        let checkpoint = target.checkpoint;
+        let mut rejected = None;
+        let first = check(target, &mut rejected);
+        if !matches!(&first, Err(e) if e.0 == RANGE_HEAD) {
+            return first;
+        }
+        let fresh = read()?;
+        let unchanged = match rejected {
+            Some(end) => fresh.heads.contains(&end),
+            None => fresh.checkpoint == checkpoint,
+        };
+        if !unchanged {
+            let second = check(fresh, &mut None);
+            if !matches!(&second, Err(e) if e.0 == RANGE_HEAD) {
+                return second;
+            }
+        }
+        Err(invalid("Log index contradicts the signed object"))
+    }
+
     pub fn fetch_initial(&self, client: &Client<'_>, device: Device) -> Result<Staged> {
         self.fetch(client, self.initial_pins(device), false)
     }
@@ -222,7 +252,7 @@ impl CatchUp<'_> {
     fn fetch_checkpoint(
         &self,
         client: &Client<'_>,
-        mut pins: Pins,
+        pins: Pins,
         has_pending: bool,
         use_epoch_base: bool,
         store: Option<&Store>,
@@ -240,8 +270,33 @@ impl CatchUp<'_> {
                 "Relay roster is behind or inconsistent with independent pins",
             ));
         }
+        self.with_target(client, |target, rejected| {
+            self.fetch_target(
+                client,
+                pins.clone(),
+                has_pending,
+                use_epoch_base,
+                store,
+                reuse,
+                target,
+                rejected,
+            )
+        })
+    }
+
+    fn fetch_target(
+        &self,
+        client: &Client<'_>,
+        mut pins: Pins,
+        has_pending: bool,
+        use_epoch_base: bool,
+        store: Option<&Store>,
+        reuse: bool,
+        target: Target,
+        rejected: &mut Option<Head>,
+    ) -> Result<Staged> {
+        let scope = self.epoch;
         let seconds = self.relay_millis / 1000;
-        let target = client.heads(scope.epoch(), seconds, self.read_seed)?;
         if target.roster != scope.roster_tip() || target.base != scope.base() {
             return Err(invalid(
                 "Relay target is inconsistent with the verified roster",
@@ -321,10 +376,9 @@ impl CatchUp<'_> {
                     client,
                     self,
                     &target.heads,
+                    Some(&pins),
                     (
                         "receive",
-                        &pins,
-                        has_pending,
                         target.checkpoint,
                         use_epoch_base,
                         reuse,
@@ -345,6 +399,7 @@ impl CatchUp<'_> {
                 false,
                 saved,
                 journal.as_ref(),
+                rejected,
             )?;
             let Downloaded {
                 cutoff: checkpoint_heads,
@@ -431,6 +486,7 @@ impl CatchUp<'_> {
                 ..
             } = data;
             Ok(Staged {
+                history: journal.as_ref().and_then(|j| j.history),
                 acknowledgments,
                 retired,
                 notice: None,
@@ -457,7 +513,6 @@ impl CatchUp<'_> {
         }
         if let Some(db) = store.filter(|_| long) {
             match &result {
-                Ok(_) if reuse || client.leased => db.finish_check()?,
                 Ok(_) => db.check_waiting("confirmation"),
                 Err(error) => db.check_waiting(&error.0),
             }
@@ -517,7 +572,8 @@ impl CatchUp<'_> {
         heads: &[Head],
     ) -> Result<Staged> {
         let saved = Some((staged.state.clone(), staged.raw.clone()));
-        let mut next = self.download(
+        let mut rejected = None;
+        let mut next = match self.download(
             client,
             staged.advertised,
             heads,
@@ -525,9 +581,24 @@ impl CatchUp<'_> {
             false,
             saved,
             None,
-        )?;
+            &mut rejected,
+        ) {
+            Err(e) if e.0 == RANGE_HEAD => {
+                let fresh =
+                    client.heads(self.epoch.epoch(), self.relay_millis / 1000, self.read_seed)?;
+                return Err(invalid(
+                    if rejected.is_some_and(|end| fresh.heads.contains(&end)) {
+                        "Log index contradicts the signed object"
+                    } else {
+                        "Exclusive checkpoint cut changed"
+                    },
+                ));
+            }
+            result => result?,
+        };
         next.links.extend(staged.links.clone());
         Ok(Staged {
+            history: staged.history,
             state: next.state,
             raw: next.raw,
             links: next.links,
@@ -572,7 +643,27 @@ impl CatchUp<'_> {
         confirmed_clock_repair: bool,
         store: Option<&Store>,
     ) -> Result<VerifiedPrefix> {
-        let target = client.heads(self.epoch.epoch(), self.relay_millis / 1000, self.read_seed)?;
+        self.with_target(client, |target, rejected| {
+            self.check_prefix(
+                client,
+                cutoff,
+                confirmed_clock_repair,
+                store,
+                target,
+                rejected,
+            )
+        })
+    }
+
+    fn check_prefix(
+        &self,
+        client: &Client<'_>,
+        cutoff: &[Head],
+        confirmed_clock_repair: bool,
+        store: Option<&Store>,
+        target: Target,
+        rejected: &mut Option<Head>,
+    ) -> Result<VerifiedPrefix> {
         if target.roster != self.epoch.roster_tip()
             || target.base != self.epoch.base()
             || cutoff.iter().any(|head| {
@@ -592,7 +683,8 @@ impl CatchUp<'_> {
                     client,
                     self,
                     cutoff,
-                    ("prefix", confirmed_clock_repair, &target.heads, cutoff),
+                    None,
+                    ("prefix", confirmed_clock_repair),
                 )
             })
             .transpose()?;
@@ -604,6 +696,7 @@ impl CatchUp<'_> {
             confirmed_clock_repair,
             None,
             journal.as_ref(),
+            rejected,
         );
         if let Some(db) = store {
             db.check_waiting(staged.as_ref().err().map_or("confirmation", |e| &e.0));
@@ -624,6 +717,7 @@ impl CatchUp<'_> {
         lift_clock: bool,
         saved: Option<(State, BTreeMap<Dot, Vec<u8>>)>,
         journal: Option<&Journal<'_>>,
+        rejected: &mut Option<Head>,
     ) -> Result<Downloaded> {
         let scope = self.epoch;
         let seconds = self.relay_millis / 1000;
@@ -642,9 +736,7 @@ impl CatchUp<'_> {
             .transpose()?
             .flatten();
         if client.leased && recovery && resumed.is_none() {
-            return Err(invalid(
-                "Review the updated history before acquiring another lease.",
-            ));
+            return Err(invalid(RECHECK_BEFORE_LEASE));
         }
         let mut data = if let Some(data) = resumed {
             data
@@ -720,6 +812,9 @@ impl CatchUp<'_> {
                 ready: VecDeque::new(),
             })
             .collect();
+        if client.leased && streams.iter().any(|stream| stream.ranged) {
+            return Err(invalid(RECHECK_BEFORE_LEASE));
+        }
         let mut checked = data
             .state
             .heads()
@@ -741,7 +836,10 @@ impl CatchUp<'_> {
                         break;
                     }
                     if stream.ready.is_empty() {
-                        self.fetch_batch(client, stream, after, lift_clock)?;
+                        if let Err(error) = self.fetch_batch(client, stream, after, lift_clock) {
+                            *rejected = Some(stream.terminal);
+                            return Err(error);
+                        }
                     }
                     let item = stream.ready.front().unwrap();
                     let hash = item.log.base;
@@ -767,11 +865,18 @@ impl CatchUp<'_> {
                     }
                     let item = stream.ready.pop_front().unwrap();
                     data.budget.charge(item.raw.len())?;
-                    data.state.admit_with_bound(
+                    if let Err(error) = data.state.admit_with_bound(
                         scope,
                         item.opened,
                         (!lift_clock).then_some(self.relay_millis),
-                    )?;
+                    ) {
+                        if error.0 == "Log predecessor or sequence mismatch"
+                            && let Some(j) = journal
+                        {
+                            j.discard()?;
+                        }
+                        return Err(error);
+                    }
                     if item.advertised.dot == stream.terminal.dot
                         && item.advertised != stream.terminal
                     {
@@ -800,11 +905,13 @@ impl CatchUp<'_> {
                     checked = checked.saturating_add(1);
                     since_save += 1;
                     if let Some(j) = journal
-                        && since_save == 256
+                        && since_save % 256 == 0
                     {
                         j.progress("logs", checked, None);
-                        j.save(&data)?;
-                        since_save = 0;
+                        if since_save == 1024 {
+                            j.save(&data)?;
+                            since_save = 0;
+                        }
                     }
                     progress = true;
                 }
@@ -947,9 +1054,7 @@ impl CatchUp<'_> {
         while after < target.dot.seq {
             let page = if target.dot.seq - start > 32 {
                 if client.leased {
-                    return Err(invalid(
-                        "Review the updated proofs before acquiring another lease.",
-                    ));
+                    return Err(invalid(RECHECK_BEFORE_LEASE));
                 }
                 let page =
                     client.proof_range(target, after, self.relay_millis / 1000, self.read_seed)?;

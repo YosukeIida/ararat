@@ -649,6 +649,11 @@ struct SyncSettingsPane: View {
                     let phrase = recoveryPhrase
                     recoveryPhrase = ""
                     model.run({ try $0.recoveryPreview(phrase: phrase, deployment: deployment) }) { review in
+                        guard let review else {
+                            model.recoveryDevices = nil
+                            model.recoveryMode = false
+                            return
+                        }
                         model.recoveryDevices = review.devices
                         model.recoveryReplacement = review
                         model.lost = []

@@ -930,12 +930,13 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func publish() throws {
+        if lease == nil { self.group = nil }
         let group = try requireGroup()
         var pending = try savedGroup
         status.blockedFolder = nil
         try checkProfiles(pending.newProfiles ?? [], existing: pending.newProfiles ?? [], publishing: true)
         if lease == nil, let id = try store.syncInitialLease() {
-            lease = try group.resumeInitial(id: id, platform: platform)
+            lease = try group.resumeInitial(workspace: store, id: id, platform: platform)
         }
         guard let lease else { throw invalid("The initial publication lease is unavailable.") }
         if pending.pendingRelease != lease.leaseId() {
@@ -1171,7 +1172,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func showPhrase() throws -> String { try requireGroup().recoveryPhrase() }
 
-    public func recoveryPreview(phrase: String, deployment: SyncDeployment) throws -> WorkspaceRecoveryReview {
+    public func recoveryPreview(phrase: String, deployment: SyncDeployment) throws -> WorkspaceRecoveryReview? {
         try resumeReset()
         _ = try slot.read()
         let restored = try store.syncRestoredWriter()
@@ -1182,17 +1183,21 @@ public final class WorkspaceSync: @unchecked Sendable {
         let path = try nextBackup()
         try store.initialSyncBackup(path: path)
         backup = path
-        let candidate: SyncDeviceAction
         let saved = try slot.read(.recoveryCandidate)
-        if let saved {
-            candidate = try SyncDeviceAction.restorePairingCredential(bytes: saved)
-        } else {
-            candidate = try SyncDeviceAction.generate()
-        }
-        let action = try candidate.startRecovery(phrase: phrase, origin: deployment.origin,
+        let action = try startSyncRecovery(saved: saved, phrase: phrase, origin: deployment.origin,
             generation: deployment.generation, operator: deployment.operator, platform: platform)
         recoveryRestored = restored == nil ? nil : try action.restoredId(workspace: store)
-        if saved == nil { try slot.save(candidate.pairingCredential(), as: .recoveryCandidate) }
+        let credential = try action.candidateCredential()
+        if saved != credential { try slot.save(credential, as: .recoveryCandidate) }
+        if let joined = action.joinedGroup() {
+            let started = beginFirstFetch(.recovery)
+            defer { endFirstFetch(started) }
+            recovery = nil
+            creator = false
+            _ = try preparePreview(joined, choices: "{}")
+            try slot.remove(.recoveryCandidate)
+            return nil
+        }
         recovery = action
         let devices = action.recoveryDevices()
         recordAdmissionDates(devices)

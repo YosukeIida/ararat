@@ -79,6 +79,7 @@ pub trait Transport {
 }
 
 pub(super) const CUT_MOVED: &str = "Checkpoint cut changed during publication";
+pub(super) const RANGE_HEAD: &str = "Relay rejected the fixed history end";
 pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
 #[derive(Debug, Clone)]
@@ -670,6 +671,10 @@ impl<'a> Client<'a> {
         seconds: u64,
     ) -> Result<crypto::Epoch> {
         self.prepare_recovery(offer, candidate, None, seconds)?;
+        self.recovery_epoch(offer, operator, seconds)
+    }
+
+    pub fn recovery_epoch(&self, offer: &RecoveryOffer, operator: &Device, seconds: u64) -> Result<crypto::Epoch> {
         let bootstrap = self.bootstrap(seconds, operator)?;
         let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
         if bootstrap.tip != epoch.roster_tip() || bootstrap.epoch != epoch.epoch() {
@@ -1067,9 +1072,7 @@ impl<'a> Client<'a> {
             "{}/{route}?device={}&after={after}&through={through}&chain={}",
             self.epoch_route(epoch), base64url(&device), base64url(&head.digest)
         );
-        let raw = self.execute(Method::Get, &path, Vec::new(), 2 * LOG_LIMIT, Some(Auth {
-            seconds, epoch: Some(epoch), read_key: Some(read_key), recovery: None,
-        }))?;
+        let raw = self.read(&path, epoch, seconds, read_key, 2 * LOG_LIMIT)?;
         let value = decode(&raw, 2 * LOG_LIMIT)?;
         let [page, excluded] = tuple(&value)?;
         let rows = list(page)?;
@@ -1281,12 +1284,17 @@ impl<'a> Client<'a> {
             return Err(invalid("Relay body exceeds its route limit"));
         }
         if response.status != 200 {
-            if response.status == 404
-                && method == Method::Get
-                && (target.contains("/blobs/")
-                    || target.contains("/blobs?names=")
-                    || target.contains("/snapshots/"))
-            {
+            let missing = match response.status {
+                404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
+                409 if method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?")) => {
+                    if response.body == encode(&array([uint(409), text("head")])) {
+                        return Err(invalid(RANGE_HEAD));
+                    }
+                    response.body == encode(&array([uint(409), text("missing")]))
+                }
+                _ => false,
+            };
+            if method == Method::Get && missing {
                 return Err(invalid(
                     "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
                 ));
@@ -1375,6 +1383,23 @@ mod tests {
                 body: vec![index],
             })
         }
+    }
+
+    #[test]
+    fn only_explicit_range_gaps_report_missing_data() {
+        let read = |reason| {
+            let relay = Bulk {
+                status: 409,
+                body: encode(&array([uint(409), reason])),
+                requests: Cell::new(0),
+            };
+            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
+            let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            client.proof_range(head, 0, 1, &[4; 32]).err().unwrap().0
+        };
+        assert_eq!(read(Value::Null), "Relay returned HTTP 409");
+        assert_eq!(read(text("head")), RANGE_HEAD);
+        assert_eq!(read(text("missing")), "Some sync data is missing, so this Mac can’t finish yet. Try again later.");
     }
 
     #[test]

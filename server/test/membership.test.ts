@@ -171,7 +171,11 @@ test("recovery renews the same candidate and frozen cut across midnight and comm
     const query = "?device=" + base64url(initial.author.id) + "&after=0&through=1&chain=" + base64url(log.chain);
     const auth = { epoch: 1n, read: newEpoch };
     const root = groupPath + "/epochs/1/";
-    await result(await send("GET", root + "log-range" + query, newcomer, undefined, auth), 409);
+    expect(await result(await send("GET", root + "log-range" + query, newcomer, undefined, auth), 409))
+      .toEqual([409n, null]);
+    const beyond = query.replace("through=1", "through=2");
+    expect(await result(await send("GET", root + "proof-range" + beyond, newcomer, undefined, auth), 409))
+      .toEqual([409n, "head"]);
     const range = await result(await send("GET", root + "proof-range" + query, newcomer, undefined, auth));
     expect(range).toEqual([[[1n, encode((links as Value[])[0])]], exclusion]);
     const epoch2 = groupPath + "/epochs/2";

@@ -25,7 +25,11 @@ test("range requests sign both boundaries and return the original signed bytes",
   await result(await send("GET", url + "&after=0", author, undefined, auth), 400);
   await result(await send("GET", url.replace("after=0", "after=2"), author, undefined, auth), 400);
   await result(await send("GET", url, author, undefined, { epoch: 1n }), 401);
-  await result(await send("GET", path("log-range", author.id, 0, 1, fill(32, 3)), author, undefined, auth), 409);
+  for (const kind of ["log-range", "proof-range"]) {
+    for (const end of [path(kind, author.id, 0, 1, fill(32, 3)), path(kind, author.id, 0, 2, one.chain)]) {
+      expect(await result(await send("GET", end, author, undefined, auth), 409)).toEqual([409n, "head"]);
+    }
+  }
   const two = await signedBlob(author, 1n, 1n, 2n, fill(32, 13), one.chain, initial.digest);
   await result(await append(author, 1n, two));
   expect(await result(await SELF.fetch(signed))).toEqual([[[1n, one.raw]], null]);
@@ -77,7 +81,16 @@ test("each page continues immediately after the last accepted entry", async () =
     expect(after).toBe(513);
   }
   await sql(db => { db.exec("DELETE FROM log WHERE seq = ?", u64key(2n).buffer); });
-  for (const kind of ["log-range", "proof-range"]) await result(await read(kind), 409);
+  for (const kind of ["log-range", "proof-range"]) {
+    expect(await result(await read(kind), 409)).toEqual([409n, "missing"]);
+  }
+});
+
+test("a missing final body leaves the signed end and its proof available", async () => {
+  const read = await fixture([100, 100]);
+  await sql(db => { db.exec("DELETE FROM blob WHERE name = (SELECT name FROM log WHERE seq = ?)", u64key(2n).buffer); });
+  expect(await result(await read("log-range"), 409)).toEqual([409n, "missing"]);
+  await result(await read("proof-range"));
 });
 
 test("the two MiB bound counts framing and never consumes a body that did not fit", async () => {

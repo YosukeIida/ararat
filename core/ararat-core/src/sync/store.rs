@@ -195,7 +195,7 @@ impl Scope {
     }
 }
 
-fn is_fenced(db: &Connection) -> Result<bool> {
+pub(super) fn is_fenced(db: &Connection) -> Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sync_fence)", [], |r| r.get(0))?)
 }
 
@@ -314,12 +314,20 @@ fn scan_pending(
 
 const LOCAL_EDIT: &str = "Local edits changed during sync. Try again.";
 
-fn check_read_pins(current: &Pins, expected: &Pins, reason: &str) -> Result<()> {
+fn check_read_pins(tx: &Transaction<'_>, current: &Pins, expected: &Pins, history: Option<Digest>, reason: &str) -> Result<()> {
     if current == expected {
         return Ok(());
     }
     if current.generation > expected.generation &&
         current == &(Pins { generation: current.generation, ..expected.clone() }) {
+        if let Some(token) = history {
+            tx.execute_batch(HISTORY)?;
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.sync_history
+                WHERE token = ?1 AND version = (SELECT data_version FROM pragma_data_version)
+                AND latest = (SELECT pins FROM sync_anchor WHERE only_row = 1))", [token], |r| r.get(0))? {
+                return Ok(());
+            }
+        }
         return Err(invalid(LOCAL_EDIT));
     }
     Err(invalid(reason))
@@ -484,8 +492,19 @@ fn write_edits(tx: &Transaction<'_>, ops: &[Op], storage: Option<&dyn PinStorage
         storage::write_ops(tx, ops, true)?;
     }
     if (!local && capture(tx, ops, platform)?) || recovered {
-        pins.write(tx, platform)?;
+        commit_edits(tx, pins, platform, recovered)?;
     }
+    Ok(())
+}
+
+fn commit_edits(tx: &Transaction<'_>, pins: Pins, platform: &dyn PinStorage, recovered: bool) -> Result<()> {
+    if recovered {
+        return pins.write(tx, platform);
+    }
+    let prior = Pins::mirror(tx)?;
+    pins.replace(tx, platform, prior.as_deref())?;
+    tx.execute("UPDATE temp.sync_history SET latest = (SELECT pins FROM sync_anchor WHERE only_row = 1)
+        WHERE latest = ?1 AND version = (SELECT data_version FROM pragma_data_version)", [prior])?;
     Ok(())
 }
 
@@ -503,12 +522,17 @@ fn detached_archive(mut item: records::ItemBody, stamp: u64) -> Result<Vec<u8>> 
     Ok(serde_json::to_vec(&item)?)
 }
 
+pub(super) const HISTORY: &str = "CREATE TEMP TABLE IF NOT EXISTS sync_history (
+    id INTEGER PRIMARY KEY, version INTEGER, token BLOB, latest BLOB
+)";
+
 const CHECKED: &str = "CREATE TEMP TABLE IF NOT EXISTS sync_checked (
     id INTEGER PRIMARY KEY, version INTEGER, installed INTEGER, checkpoint BLOB, frontier BLOB
 )";
 
 fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool> {
     tx.execute_batch(CHECKED)?;
+    tx.execute_batch(HISTORY)?;
     if tx.execute(
         "INSERT INTO temp.sync_checked (id, version) VALUES (1, (SELECT data_version FROM pragma_data_version))
          ON CONFLICT(id) DO UPDATE SET version = excluded.version WHERE version <> excluded.version",
@@ -1068,7 +1092,7 @@ impl Store {
                         WHERE installed = total_changes() - 1", [])?;
             let renewed = refresh_selected(tx, &sample, platform.as_ref())?;
             if corrected || renewed || recovered {
-                pins.write(tx, platform.as_ref())?;
+                commit_edits(tx, pins, platform.as_ref(), recovered)?;
             }
             Ok(())
         })
@@ -1427,7 +1451,7 @@ impl Store {
                 return Err(invalid("Verified state does not match independent pins"));
             }
             expected.generation = expected.generation.max(current.generation);
-            check_read_pins(&current, &expected, "Verified state does not match independent pins")?;
+            check_read_pins(tx, &current, &expected, None, "Verified state does not match independent pins")?;
             let mut raw = BTreeMap::new();
             let state = read_state(tx, Some(&mut raw))?;
             let retired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_retired_checkpoint WHERE hash = ?1)",
@@ -1705,7 +1729,7 @@ impl Store {
                 previous.genesis != epoch.genesis_hash() || previous.generation != epoch.generation() {
                 return Err(invalid("Frozen target no longer matches the durable writer"));
             }
-            check_read_pins(&pins, &staged.pins, "Frozen target no longer matches the durable writer")?;
+            check_read_pins(tx, &pins, &staged.pins, staged.history, "Frozen target no longer matches the durable writer")?;
             if epoch.latest_key(&previous.device).is_err() {
                 fence(tx, pins, platform.as_ref(), "Signed roster no longer admits this device")?;
                 return Ok(Err(invalid("Signed roster no longer admits this device")));

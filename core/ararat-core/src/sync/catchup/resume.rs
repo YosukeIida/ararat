@@ -32,6 +32,7 @@ impl Store {
 }
 
 pub(super) struct Journal<'a> {
+    pub(super) history: Option<Digest>,
     db: &'a Store,
     key: &'a Device,
     scope: Digest,
@@ -44,10 +45,45 @@ impl<'a> Journal<'a> {
         client: &'a Client<'_>,
         check: &CatchUp<'_>,
         heads: &[Head],
+        pins: Option<&Pins>,
         context: impl serde::Serialize,
     ) -> Result<Self> {
         let epoch = check.epoch;
-        let mirror = db.sync_transaction(|tx| Pins::mirror(tx))?;
+        let platform = db.pins.clone();
+        let mut expected = pins.cloned();
+        let signer = digest(&public_key(&client.signing));
+        let (identity, history, upload) = db.sync_transaction(move |tx| {
+            let mirror = Pins::mirror(tx)?;
+            let independent = platform.as_deref()
+                .ok_or_else(|| invalid("Independent sync pins are unavailable"))?.read()?;
+            let mut current = independent.as_deref().map(Pins::decode).transpose()?;
+            let upload = Store::unconfirmed_digest(tx)?;
+            if mirror != independent || crate::sync::store::is_fenced(tx)? {
+                if current.as_ref().is_some_and(|p| p.device == signer)
+                    || mirror.as_deref().map(Pins::decode).transpose()?.is_some_and(|p| p.device == signer) {
+                    return Err(invalid("Independent sync pins fence this incarnation"));
+                }
+                return Ok(((mirror, independent, expected), None, upload));
+            }
+            if current.as_ref().is_some_and(|p| p.device != signer) {
+                return Ok(((mirror, independent, expected), None, upload));
+            }
+            let history = if current.is_some() && expected == current {
+                tx.execute_batch(crate::sync::store::HISTORY)?;
+                Some(tx.query_row(
+                    "INSERT OR REPLACE INTO temp.sync_history VALUES
+                    (1, (SELECT data_version FROM pragma_data_version), randomblob(32), ?1) RETURNING token",
+                    [mirror], |r| r.get::<_, Digest>(0),
+                )?)
+            } else {
+                None
+            };
+            for pins in [&mut current, &mut expected].into_iter().flatten() {
+                pins.generation = 0;
+            }
+            let normalized = current.map(|p| serde_json::to_vec(&p)).transpose()?;
+            Ok(((None, normalized, expected), history, upload))
+        })?;
         let scope = digest(&serde_json::to_vec(&(
             epoch.generation(),
             epoch.group(),
@@ -55,12 +91,13 @@ impl<'a> Journal<'a> {
             epoch.roster_tip(),
             epoch.base(),
             check.recovery_approval,
-            mirror,
-            db.independent_pins()?,
+            identity,
+            upload,
             context,
         ))?);
         let target = heads.iter().fold(0u64, |n, h| n.saturating_add(h.dot.seq));
         Ok(Self {
+            history,
             db,
             key: &client.signing,
             scope,
@@ -112,6 +149,10 @@ impl<'a> Journal<'a> {
             target: target.unwrap_or(self.target),
             waiting: None,
         });
+    }
+
+    pub(super) fn discard(&self) -> Result<()> {
+        self.db.finish_check()
     }
 
     pub(super) fn save(&self, data: &Downloaded) -> Result<()> {

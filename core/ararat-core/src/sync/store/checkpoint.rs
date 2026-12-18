@@ -60,12 +60,13 @@ impl Store {
 
     fn check_checkpoint_cut(&self, staged: &Staged) -> Result<()> {
         let pins = staged.pins.clone();
+        let history = staged.history;
         let platform = self.pins.clone();
         let known_cut = pins.heads == staged.checkpoint_cutoff;
         let frontier = staged.checkpoint_frontier;
         self.sync_transaction(move |tx| {
             if pins.generation != 0 {
-                check_read_pins(&Pins::check(tx, platform.as_deref())?, &pins,
+                check_read_pins(tx, &Pins::check(tx, platform.as_deref())?, &pins, history,
                     "Checkpoint no longer matches the independent pins")?;
             }
             if Scope::read(tx)?.is_some() {
