@@ -137,7 +137,13 @@ func syncResetRestartsBeforeNetworkOrSetup() async throws {
 
 private final class ResetStore: WorkspaceStore, @unchecked Sendable {
     var proof: Data? = Data([1])
-    override func syncResetProof(credentials: Data, prior: Data?, platform: SyncPlatform) throws -> Data? { proof }
+    var unreachable = false
+    var requests = 0
+    override func syncResetProof(credentials: Data, prior: Data?, platform: SyncPlatform) throws -> Data? {
+        requests += 1
+        if unreachable { throw CoreError.Store(message: "Relay request failed") }
+        return proof
+    }
 }
 
 @Test @MainActor
@@ -224,8 +230,8 @@ func syncResetLeavesChangedCredentialsAndResumesNormalReview() async throws {
     }
 }
 
-@Test @MainActor
-func removedMacOffersResetWithInstalledDatabase() async throws {
+@Test(arguments: ["allowed", "refused", "unreachable"]) @MainActor
+func removedMacOffersResetWithInstalledDatabase(result: String) async throws {
     let root = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let path = root.appendingPathComponent("removed.sqlite").path
@@ -242,11 +248,41 @@ func removedMacOffersResetWithInstalledDatabase() async throws {
     try #require(sqlite3_open(path, &connection) == SQLITE_OK)
     defer { sqlite3_close(connection) }
     try #require(sqlite3_exec(connection, "INSERT INTO sync_removed VALUES (1)", nil, nil, nil) == SQLITE_OK)
+    if result == "refused" { store.proof = nil }
+    store.unreachable = result == "unreachable"
     let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
     defer { model.detach() }
-    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    let start = ContinuousClock.now
+    func tick(_ seconds: Int) async {
+        await withCheckedContinuation { done in
+            sync.perform({ $0.tick(now: start + .seconds(seconds)) }) { _ in done.resume() }
+        }
+    }
+    await tick(0)
+    if result != "allowed" {
+        #expect(model.status.connectionStatus == "This Mac was restored and can’t send edits yet")
+        #expect(model.status.error == nil)
+        #expect(model.status.reset == nil)
+        #expect(model.status.restoredWriter?.removed == true)
+        #expect(store.requests == 1)
+        let id = UUID()
+        sync.observe(id: id) { event in
+            if case .status(let status) = event {
+                #expect(status.connectionStatus != "Checking…")
+            }
+        }
+        defer { sync.observe(id: id, nil) }
+        store.proof = Data([1])
+        store.unreachable = false
+        await tick(5)
+        await tick(299)
+        #expect(store.requests == 1)
+        #expect(model.status.reset == nil)
+        await tick(300)
+        #expect(store.requests == 2)
+    }
     #expect(model.status.connectionStatus == "Sync can’t continue on this Mac")
     #expect(model.status.restoredWriter == nil)
     let reset = try #require(model.status.reset)

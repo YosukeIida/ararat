@@ -2430,6 +2430,16 @@ fn reset_before_setup(join: bool) {
     assert!(!allowed(&db, &removed, removed.roster_tip(), new));
     assert!(!allowed(&db, &removed, net.epoch.roster_tip(), old));
     assert!(allowed(&db, &removed, removed.roster_tip(), old));
+    let sql = rusqlite::Connection::open(&local).unwrap();
+    for (table, insert) in [
+        ("sync_outbox", "INSERT INTO sync_outbox(intent) VALUES (X'5B5D')"),
+        ("sync_checkpoint_release", "INSERT INTO sync_checkpoint_release VALUES (1, zeroblob(16))"),
+    ] {
+        sql.execute(insert, []).unwrap();
+        assert!(!allowed(&db, &removed, removed.roster_tip(), old));
+        sql.execute(&format!("DELETE FROM {table}"), []).unwrap();
+    }
+    drop(sql);
     let extra = DeviceKeys::generate().unwrap();
     let id = extra.candidate().unwrap().id;
     let admission = extra.admit(&AdmissionTarget::current(&removed), None).unwrap();
@@ -2487,9 +2497,13 @@ fn reset_before_setup(join: bool) {
 fn removed_mac_can_reset_with_its_installed_database() {
     use ararat_core::sync::pins::PinStorage;
     let path = temporary("removed");
-    let (db, _) = reopen(&path);
+    let (db, mut workspace) = reopen(&path);
+    arc_into(&db, &mut workspace);
     let mut net = network(&db);
     let mut local = drain(&net, &db, false).unwrap();
+    assert_eq!(db.sync_pending().unwrap().queued, 0);
+    db.write_confirmed(local.set_tab_url("tab-spec", "https://offline.test/").unwrap()).unwrap();
+    assert!(db.sync_pending().unwrap().queued > 0);
     let old = net.genesis.keys.candidate().unwrap().id;
     let rotation = Proposal::rotate(ararat_core::sync::membership::DeviceRotation {
         epoch: &net.joined, author: &net.peer, selection: RecoverySelection { lost: &[old], keep: &[] },
@@ -2504,6 +2518,18 @@ fn removed_mac_can_reset_with_its_installed_database() {
     assert!(db.begin_sync_reset(prior.clone(), vec![1]).is_err());
     assert!(db.fence_removed_sync(next.roster(), next.roster_tip(), next.epoch()).unwrap());
     assert!(allowed(&db));
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute("INSERT INTO sync_checkpoint_release VALUES (1, ?1)", [[7u8; 16]]).unwrap();
+    assert!(allowed(&db));
+    for (table, insert) in [
+        ("sync_initial_edit", "INSERT INTO sync_initial_edit(body) VALUES (X'5B5D')"),
+        ("sync_reset", "INSERT INTO sync_reset VALUES (1, X'01')"),
+    ] {
+        sql.execute(insert, []).unwrap();
+        assert!(!allowed(&db));
+        assert!(db.begin_sync_reset(sync_support::pins(&path).read().unwrap().unwrap(), vec![1]).is_err());
+        sql.execute(&format!("DELETE FROM {table}"), []).unwrap();
+    }
     db.write_confirmed(local.create_space("w", "Kept", "kept").unwrap()).unwrap();
     drop(db);
     let (db, _) = reopen(&path);
@@ -2516,5 +2542,9 @@ fn removed_mac_can_reset_with_its_installed_database() {
     db.begin_sync_reset(pins, vec![1]).unwrap();
     assert!(!db.sync_enabled());
     drop(db);
-    assert!(reopen(&path).1.spaces.iter().any(|s| s.title == "Kept"));
+    let (db, kept) = reopen(&path);
+    assert!(kept.spaces.iter().any(|s| s.title == "Kept"));
+    assert!(matches!(&kept.items["tab-spec"].kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://offline.test/"));
+    assert_eq!(db.sync_pending().unwrap().queued, 0);
+    assert_eq!(sql.query_row("SELECT count(*) FROM sync_checkpoint_release", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }

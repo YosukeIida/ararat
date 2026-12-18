@@ -455,3 +455,42 @@ func escapeCancelsSyncResetConfirmation() throws {
     #expect(window.performKeyEquivalent(with: escape))
     #expect(cancelled)
 }
+
+@Test @MainActor
+func escapeDismissesAttachedSyncResetSheetAfterEditingText() async throws {
+    _ = NSApplication.shared
+    let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [], backing: .buffered, defer: false)
+    let field = NSTextField(string: "Edited")
+    parent.contentView = field
+    let sheet = NSWindow()
+    for window in [parent, sheet] {
+        window.alphaValue = 0
+        window.animationBehavior = .none
+        window.setFrameOrigin(NSPoint(x: -50000, y: -50000))
+    }
+    defer {
+        if sheet.sheetParent === parent { parent.endSheet(sheet) }
+        sheet.contentViewController = nil
+        sheet.orderOut(nil)
+        parent.orderOut(nil)
+    }
+    try #require(parent.makeFirstResponder(field))
+    try #require((parent.firstResponder as? NSTextView)?.isFieldEditor == true)
+    var cancelled = false
+    sheet.contentViewController = NSHostingController(rootView: SyncResetConfirmation(unfinished: false) {
+        cancelled = true
+        parent.endSheet(sheet)
+    } confirm: {
+        Issue.record("Escape confirmed reset")
+    })
+    parent.beginSheet(sheet, completionHandler: nil)
+    try #require(parent.attachedSheet === sheet)
+    sheet.contentView?.layoutSubtreeIfNeeded()
+    let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53))
+    sheet.sendEvent(escape)
+    try await waitUntil { parent.attachedSheet == nil }
+    #expect(cancelled)
+    #expect(field.stringValue == "Edited")
+}
