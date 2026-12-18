@@ -846,6 +846,26 @@ fn resumed_proof_reaches_the_checkpoint_without_repeating_the_first_page() {
 }
 
 #[test]
+fn preview_reports_a_short_read_even_with_a_journal() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let (db, _) = reopen(&temporary("short-preview"));
+    let mut state = genesis.state().clone();
+    let log = append(&mut state, &epoch, &B, epoch.base(), 1);
+    let relay = Relay::fixture(&epoch, &state.heads(), &snapshot, &[&log]);
+    let client = Client::new(&relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, 1, "relay"),
+        relay_millis: NOW,
+        recovery_approval: None,
+    }
+    .preview(&client, None, device(&A), false, &db)
+    .unwrap();
+    assert_eq!(db.sync_check_progress().unwrap().step, "short");
+}
+
+#[test]
 fn preview_before_lease_preserves_checked_entries_across_a_day_and_an_append() {
     let (epoch, genesis, snapshot, _) = fixture();
     let path = temporary("preview");
@@ -877,6 +897,7 @@ fn preview_before_lease_preserves_checked_entries_across_a_day_and_an_append() {
         .preview(&client, None, device(&A), false, &db)
         .unwrap();
     assert_eq!(checked.state(), &state);
+    assert_eq!(db.sync_check_progress().unwrap().step, "logs");
     drop(db);
     let (db, _) = reopen(&path);
     let last = append(&mut state, &epoch, &B, epoch.base(), 41);
