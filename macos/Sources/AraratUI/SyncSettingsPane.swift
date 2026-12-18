@@ -675,6 +675,9 @@ struct SyncSettingsPane: View {
                 }
             }
             .disabled(recoveryPhrase.isEmpty)
+            if let reset = model.status.candidateReset {
+                Button("Reset Sync on This Mac…") { resetConfirmation = reset }
+            }
         }
     }
 

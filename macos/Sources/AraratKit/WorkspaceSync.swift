@@ -95,11 +95,12 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 public struct SyncReset: Sendable, Equatable {
     public let unfinished: Bool
     fileprivate let manifest: Data
-    fileprivate let proof: Data
+    fileprivate let proof: Data?
 }
 
 public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var reset: SyncReset?
+    public fileprivate(set) var candidateReset: SyncReset?
     public var active = false
     public var publishing = false
     public var reviewingPublication = false
@@ -570,15 +571,24 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func resetSync(_ expected: SyncReset) throws {
-        guard status.reset == expected else { throw invalid("Review sync on this Mac again.") }
+        let candidateOnly = expected.proof == nil
+        guard (candidateOnly ? status.candidateReset : status.reset) == expected else {
+            throw invalid("Review sync on this Mac again.")
+        }
+        status.candidateReset = nil
         status.reset = nil
         defer { nextSync = .now; emit(.status(status)) }
         status.progress = "Checking…"
         emit(.status(status))
         guard try resetKeys?.manifest() == expected.manifest else { throw invalid("The sync keys changed.") }
-        let (current, pins) = try verifiedReset(unfinished: expected.unfinished)
-        guard current == expected else { throw invalid("The sync keys or group changed.") }
-        try store.beginSyncReset(pins: pins, manifest: current.manifest)
+        if candidateOnly {
+            guard try verifiedCandidateReset() == expected else { throw invalid("The sync keys changed.") }
+            try store.beginCandidateReset(manifest: expected.manifest)
+        } else {
+            let (current, pins) = try verifiedReset(unfinished: expected.unfinished)
+            guard current == expected else { throw invalid("The sync keys or group changed.") }
+            try store.beginSyncReset(pins: pins, manifest: current.manifest)
+        }
         resetChecked = false
         group = nil
         genesis = nil
@@ -1239,6 +1249,37 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func showPhrase() throws -> String { try requireGroup().recoveryPhrase() }
 
+    private func verifiedCandidateReset() throws -> SyncReset? {
+        guard let resetKeys, !store.syncActive(), group == nil, genesis == nil, lease == nil,
+              pair == nil, recovery == nil, rotation == nil, replacement == nil,
+              try store.syncInitialLease() == nil, try platform.pinRead() == nil,
+              try slot.read(.recoveryCandidate) != nil,
+              try SyncCredentialItem.enrollment.allSatisfy({ try slot.read($0) == nil }),
+              try resetKeys.oldPins.pinRead() == nil,
+              try SyncCredentialItem.allCases.allSatisfy({ try resetKeys.legacy.read($0) == nil })
+        else { return nil }
+        return SyncReset(unfinished: false, manifest: try resetKeys.manifest(), proof: nil)
+    }
+
+    func recoveryCandidate<T>(_ start: (Data?) throws -> (T, Data)) throws -> T {
+        status.candidateReset = nil
+        recovery = nil
+        defer { emit(.status(status)) }
+        let saved = try slot.read(.recoveryCandidate)
+        do {
+            let (action, credential) = try start(saved)
+            guard try slot.read(.recoveryCandidate) == saved else { throw invalid("The sync keys changed.") }
+            if saved != credential {
+                if let saved { try checkRecoveryCandidate(saved: saved, next: credential) }
+                try slot.save(credential, as: .recoveryCandidate)
+            }
+            return action
+        } catch CoreError.Store(let message) where message == "This Mac is still joining another sync group. Enter that group’s recovery phrase to finish, or reset sync on this Mac to start over." {
+            status.candidateReset = try verifiedCandidateReset()
+            throw invalid(message)
+        }
+    }
+
     public func recoveryPreview(phrase: String, deployment: SyncDeployment) throws -> WorkspaceRecoveryReview? {
         try resumeReset()
         _ = try slot.read()
@@ -1250,12 +1291,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         let path = try nextBackup()
         try store.initialSyncBackup(path: path)
         backup = path
-        let saved = try slot.read(.recoveryCandidate)
-        let action = try startSyncRecovery(saved: saved, phrase: phrase, origin: deployment.origin,
-            generation: deployment.generation, operator: deployment.operator, platform: platform)
-        recoveryRestored = restored == nil ? nil : try action.restoredId(workspace: store)
-        let credential = try action.candidateCredential()
-        if saved != credential { try slot.save(credential, as: .recoveryCandidate) }
+        let action = try recoveryCandidate { saved in
+            let action = try startSyncRecovery(saved: saved, phrase: phrase, origin: deployment.origin,
+                generation: deployment.generation, operator: deployment.operator, platform: platform)
+            recoveryRestored = restored == nil ? nil : try action.restoredId(workspace: store)
+            return (action, try action.candidateCredential())
+        }
         if let joined = action.joinedGroup() {
             let started = beginFirstFetch(.recovery)
             defer { endFirstFetch(started) }

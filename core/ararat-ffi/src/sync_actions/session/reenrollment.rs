@@ -74,6 +74,10 @@ impl WorkspaceStore {
         Ok(self.store.begin_sync_reset(pins, manifest)?)
     }
 
+    pub fn begin_candidate_reset(&self, manifest: Vec<u8>) -> Result<(), CoreError> {
+        Ok(self.store.begin_candidate_reset(manifest)?)
+    }
+
     pub fn pending_sync_reset(&self) -> Result<Option<Vec<u8>>, CoreError> {
         Ok(self.store.pending_sync_reset()?)
     }

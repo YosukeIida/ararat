@@ -809,6 +809,28 @@ struct RecoveryCandidate {
     sealing: Device,
 }
 
+impl RecoveryCandidate {
+    fn check_group(&self, origin: &str, generation: wire::Group, operator: Device,
+                   group: wire::Group, genesis: Device) -> Result<(), CoreError> {
+        if self.origin != origin || self.generation != generation || self.operator != operator
+            || self.group != group || self.genesis != genesis
+        {
+            return Err(invalid("This Mac is still joining another sync group. Enter that group’s recovery phrase to finish, or reset sync on this Mac to start over."));
+        }
+        Ok(())
+    }
+}
+
+#[uniffi::export]
+pub fn check_recovery_candidate(saved: Vec<u8>, next: Vec<u8>) -> Result<(), CoreError> {
+    let Ok(old) = serde_json::from_slice::<RecoveryCandidate>(&Zeroizing::new(saved)) else {
+        return Ok(());
+    };
+    let new = serde_json::from_slice::<RecoveryCandidate>(&Zeroizing::new(next))
+        .map_err(|_| invalid("Invalid recovery candidate."))?;
+    old.check_group(&new.origin, new.generation, new.operator, new.group, new.genesis)
+}
+
 #[uniffi::export]
 pub fn start_sync_recovery(
     saved: Option<Vec<u8>>,
@@ -834,12 +856,8 @@ pub fn start_sync_recovery(
     let offer = discovery.lookup_recovery(&phrase, seconds)?;
     if let Some(bytes) = saved.map(Zeroizing::new)
         && let Ok(old) = serde_json::from_slice::<RecoveryCandidate>(&bytes)
-        && old.origin == origin
-        && old.generation == generation
-        && old.operator == operator
-        && old.group == offer.group
-        && old.genesis == offer.genesis
     {
+        old.check_group(&origin, generation, operator, offer.group, offer.genesis)?;
         device = Arc::new(SyncDeviceAction {
             keys: DeviceKeys {
                 signing: Zeroizing::new(old.signing),

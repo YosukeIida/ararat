@@ -148,13 +148,14 @@ impl Store {
         self.sync_transaction(|tx| Self::removed(tx))
     }
 
-    fn can_reset(tx: &Connection, pins: &[u8], scope: Option<Scope>) -> Result<bool> {
+    fn can_reset(tx: &Connection, pins: Option<&[u8]>, scope: Option<Scope>) -> Result<bool> {
         let mirror = Pins::mirror(tx)?;
         let eligible = match scope {
             None => mirror.is_none() && !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_outbox) OR EXISTS(SELECT 1 FROM sync_checkpoint_release)",
                 [], |r| r.get::<_, bool>(0))?,
             Some(scope) => {
+                let Some(pins) = pins else { return Ok(false) };
                 let anchor = Pins::decode(pins)?;
                 Self::removed(tx)? && mirror.as_deref() == Some(pins)
                     && scope.group == anchor.group && scope.device == anchor.device
@@ -179,7 +180,7 @@ impl Store {
             if let Some(scope) = &scope {
                 if !removal || scope.generation != generation || scope.genesis != genesis { return Ok(false); }
             }
-            Self::can_reset(tx, &raw, scope)
+            Self::can_reset(tx, Some(&raw), scope)
         })? { return Ok(false); }
         let pinned = roster.revision(pins.roster_revision)?;
         let latest = roster.tip();
@@ -203,9 +204,17 @@ impl Store {
     }
 
     pub fn begin_sync_reset(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<()> {
+        self.begin_reset(Some(pins), manifest)
+    }
+
+    pub fn begin_candidate_reset(&self, manifest: Vec<u8>) -> Result<()> {
+        self.begin_reset(None, manifest)
+    }
+
+    fn begin_reset(&self, pins: Option<Vec<u8>>, manifest: Vec<u8>) -> Result<()> {
         let platform = self.pins.clone().ok_or_else(|| invalid("Missing independent pins"))?;
         self.sync_transaction(move |tx| {
-            if !Self::can_reset(tx, &pins, Scope::read(tx)?)? || platform.read()? != Some(pins) || manifest.is_empty() {
+            if !Self::can_reset(tx, pins.as_deref(), Scope::read(tx)?)? || platform.read()? != pins || manifest.is_empty() {
                 return Err(invalid("The restored workspace changed."));
             }
             tx.execute("INSERT INTO sync_reset VALUES (1, ?1)", [manifest])?;
