@@ -1749,3 +1749,6 @@ fn only_the_final_generation_of_a_receipt_can_request_history_removal() {
 
 #[path = "sync_catchup/ranges.rs"]
 mod ranges;
+
+#[path = "sync_catchup/upgrade.rs"]
+mod upgrade;
