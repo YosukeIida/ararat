@@ -79,6 +79,7 @@ pub trait Transport {
 }
 
 pub(super) const CUT_MOVED: &str = "Checkpoint cut changed during publication";
+pub(super) const RANGE_HEAD: &str = "Relay rejected the fixed history end";
 pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
 #[derive(Debug, Clone)]
@@ -88,6 +89,11 @@ pub struct Target {
     pub base: Digest,
     pub checkpoint: Digest,
     acknowledgments: Value,
+}
+
+pub struct HistoryPage {
+    pub entries: Vec<Vec<u8>>,
+    pub exclusion: Option<(u64, u64, Vec<u8>)>,
 }
 
 pub struct Bootstrap {
@@ -107,6 +113,7 @@ pub struct Lease {
 
 pub struct Client<'a> {
     transport: &'a dyn Transport,
+    pub(super) leased: bool,
     download: Option<(&'a crate::storage::Store, Digest)>,
     origin: String,
     group: Group,
@@ -161,8 +168,14 @@ impl<'a> Client<'a> {
             generation,
             signing,
             relay_clock: None,
+            leased: false,
             download: None,
         })
+    }
+
+    pub fn under_lease(mut self) -> Self {
+        self.leased = true;
+        self
     }
 
     pub fn with_relay_clock(mut self, clock: &'a dyn Fn() -> Result<u64>) -> Self {
@@ -177,6 +190,7 @@ impl<'a> Client<'a> {
     ) -> Client<'b> {
         Client {
             transport: self.transport,
+            leased: self.leased,
             download: Some((store, scope)),
             origin: self.origin.clone(),
             group: self.group,
@@ -478,7 +492,7 @@ impl<'a> Client<'a> {
             body: if method == Method::Get { Vec::new() } else { encode(&body) },
             response_limit: 16 * 1024,
         })?;
-        if response.status != 200 { return Err(invalid(&format!("Relay returned HTTP {}", response.status))); }
+        if response.status != 200 { return Err(super::Error::http(response.status)); }
         decode(&response.body, 16 * 1024)
     }
 
@@ -657,6 +671,10 @@ impl<'a> Client<'a> {
         seconds: u64,
     ) -> Result<crypto::Epoch> {
         self.prepare_recovery(offer, candidate, None, seconds)?;
+        self.recovery_epoch(offer, operator, seconds)
+    }
+
+    pub fn recovery_epoch(&self, offer: &RecoveryOffer, operator: &Device, seconds: u64) -> Result<crypto::Epoch> {
         let bootstrap = self.bootstrap(seconds, operator)?;
         let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
         if bootstrap.tip != epoch.roster_tip() || bootstrap.epoch != epoch.epoch() {
@@ -1017,6 +1035,74 @@ impl<'a> Client<'a> {
             .collect()
     }
 
+    pub fn log_range(
+        &self,
+        head: Head,
+        after: u64,
+        seconds: u64,
+        read_key: &[u8; 32],
+    ) -> Result<HistoryPage> {
+        self.history_range(head, after, seconds, read_key, false)
+    }
+
+    pub fn proof_range(
+        &self,
+        head: Head,
+        after: u64,
+        seconds: u64,
+        read_key: &[u8; 32],
+    ) -> Result<HistoryPage> {
+        self.history_range(head, after, seconds, read_key, true)
+    }
+
+    fn history_range(
+        &self,
+        head: Head,
+        after: u64,
+        seconds: u64,
+        read_key: &[u8; 32],
+        proofs: bool,
+    ) -> Result<HistoryPage> {
+        let Dot { epoch, device, seq: through } = head.dot;
+        if through == 0 || after > through {
+            return Err(invalid("Invalid history range"));
+        }
+        let (route, limit) = if proofs { ("proof-range", 512) } else { ("log-range", 256) };
+        let path = format!(
+            "{}/{route}?device={}&after={after}&through={through}&chain={}",
+            self.epoch_route(epoch), base64url(&device), base64url(&head.digest)
+        );
+        let raw = self.read(&path, epoch, seconds, read_key, 2 * LOG_LIMIT)?;
+        let value = decode(&raw, 2 * LOG_LIMIT)?;
+        let [page, excluded] = tuple(&value)?;
+        let rows = list(page)?;
+        if rows.len() > limit || rows.is_empty() != (after == through) {
+            return Err(invalid("Invalid history page length"));
+        }
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in rows {
+            let [seq, body] = tuple(row)?;
+            let seq = natural(seq)?;
+            let body = binary(body)?;
+            if after.checked_add(entries.len() as u64 + 1) != Some(seq) || seq > through
+                || body.is_empty() || body.len() > LOG_LIMIT + 512 {
+                return Err(invalid("Invalid history page entry"));
+            }
+            entries.push(body.to_vec());
+        }
+        let exclusion = if excluded.is_null() {
+            None
+        } else {
+            let [first, last, signed] = tuple(excluded)?;
+            let (first, last, signed) = (natural(first)?, natural(last)?, binary(signed)?);
+            if !proofs || first > last || signed.is_empty() {
+                return Err(invalid("Invalid history exclusion"));
+            }
+            Some((first, last, signed.to_vec()))
+        };
+        Ok(HistoryPage { entries, exclusion })
+    }
+
     pub fn detached(
         &self,
         head: Head,
@@ -1198,12 +1284,17 @@ impl<'a> Client<'a> {
             return Err(invalid("Relay body exceeds its route limit"));
         }
         if response.status != 200 {
-            if response.status == 404
-                && method == Method::Get
-                && (target.contains("/blobs/")
-                    || target.contains("/blobs?names=")
-                    || target.contains("/snapshots/"))
-            {
+            let missing = match response.status {
+                404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
+                409 if method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?")) => {
+                    if response.body == encode(&array([uint(409), text("head")])) {
+                        return Err(invalid(RANGE_HEAD));
+                    }
+                    response.body == encode(&array([uint(409), text("missing")]))
+                }
+                _ => false,
+            };
+            if method == Method::Get && missing {
                 return Err(invalid(
                     "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
                 ));
@@ -1226,7 +1317,7 @@ impl<'a> Client<'a> {
                     "Sending is waiting for relay storage or write quota. Edits remain on this Mac.",
                 ));
             }
-            return Err(invalid(&format!("Relay returned HTTP {}", response.status)));
+            return Err(super::Error::http(response.status));
         }
         Ok(response.body)
     }
@@ -1276,7 +1367,7 @@ mod tests {
     impl Transport for Bulk {
         fn execute(&self, request: Request) -> Result<Response> {
             self.requests.update(|n| n + 1);
-            if request.url.contains("?names=") || request.url.ends_with("/limits") {
+            if request.url.contains("?names=") || request.url.contains("-range?") || request.url.ends_with("/limits") {
                 return Ok(Response {
                     status: self.status,
                     body: self.body.clone(),
@@ -1292,6 +1383,43 @@ mod tests {
                 body: vec![index],
             })
         }
+    }
+
+    #[test]
+    fn only_explicit_range_gaps_report_missing_data() {
+        let read = |reason| {
+            let relay = Bulk {
+                status: 409,
+                body: encode(&array([uint(409), reason])),
+                requests: Cell::new(0),
+            };
+            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
+            let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            client.proof_range(head, 0, 1, &[4; 32]).err().unwrap().0
+        };
+        assert_eq!(read(Value::Null), "Relay returned HTTP 409");
+        assert_eq!(read(text("head")), RANGE_HEAD);
+        assert_eq!(read(text("missing")), "Some sync data is missing, so this Mac can’t finish yet. Try again later.");
+    }
+
+    #[test]
+    fn ranges_stop_at_the_signed_head_and_reject_missing_or_repeated_entries() {
+        let read = |seqs: &[u64], end, after| {
+            let relay = Bulk {
+                status: 200,
+                body: encode(&array([array(seqs.iter().map(|&seq| array([uint(seq), bytes([7])]))), Value::Null])),
+                requests: Cell::new(0),
+            };
+            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: end }, digest: [5; 32] };
+            Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32]))
+                .unwrap().log_range(head, after, 1, &[4; 32])
+        };
+        assert!(read(&[], 5, 5).unwrap().entries.is_empty());
+        assert_eq!(read(&[4, 5], 6, 3).unwrap().entries, [vec![7], vec![7]]);
+        for seqs in [&[][..], &[3], &[5], &[4, 4], &[4, 6], &[4, 5, 6]] {
+            assert!(read(seqs, 5, 3).is_err());
+        }
+        assert!(read(&(1..=257).collect::<Vec<_>>(), 257, 0).is_err());
     }
 
     #[test]

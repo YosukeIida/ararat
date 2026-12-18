@@ -255,6 +255,29 @@ export class RelayStorage {
     requireThat(this.fits(metadata + payload, protection), 507);
   }
 
+  missingClaims(profile: string): Bytes[] {
+    if (!this.get("SELECT 1 FROM sqlite_schema WHERE name = 'limit_claim'")) {
+      return this.query<{ id: ArrayBuffer }>("SELECT id FROM device WHERE removed IS NULL ORDER BY id").map(row => bytes(row.id));
+    }
+    const rows = this.query<{ id: ArrayBuffer }>(
+      `SELECT d.id FROM device d LEFT JOIN limit_claim c ON d.id = c.device AND c.profile = ?
+       WHERE d.removed IS NULL AND c.device IS NULL ORDER BY d.id`, profile);
+    return rows.map(row => bytes(row.id));
+  }
+
+  claim(group: GroupRow, route: Route, auth: Proof, profile: string) {
+    this.query(`CREATE TABLE IF NOT EXISTS limit_claim (
+      device BLOB, profile TEXT, PRIMARY KEY (device, profile)
+    ) WITHOUT ROWID`);
+    const existing = this.get("SELECT 1 FROM limit_claim WHERE device = ? AND profile = ?", bind(auth.device), profile);
+    if (!existing) this.capacity(group, 96);
+    this.mutation(route, auth, existing ? 0 : 2);
+    if (!existing) {
+      this.query("INSERT INTO limit_claim VALUES (?, ?)", bind(auth.device), profile);
+      this.adjustMetadata(96);
+    }
+  }
+
   limits(group: GroupRow) {
     const budget = this.budget();
     const available = ordinaryLimit - this.storage.sql.databaseSize;

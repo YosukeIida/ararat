@@ -185,7 +185,7 @@ final class SyncSettingsModel: ObservableObject {
             self.busy = false
             switch result {
             case .success(let value): accept(value)
-            case .failure(CoreError.Store(let message)): self.error = message
+            case .failure(CoreError.Store(let message)), .failure(CoreError.Sync(let message, _)): self.error = message
             case .failure(let error): self.error = error.localizedDescription
             }
         }
@@ -234,15 +234,22 @@ struct SyncConnectionStatus: View {
     var body: some View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
+            .textSelection(.enabled)
+        if status.checkingHistory, let detail = status.historyDetail {
+            Text(detail).textSelection(.enabled)
+        }
+        if status.waitingForMac && status.error == nil && status.connectionStatus == "Waiting to send" {
+            Text(WorkspaceSyncStatus.otherMac).textSelection(.enabled)
+        }
         if let pending = status.pending {
             let held = pending.blocked + pending.oversized + pending.dependent
             if pending.queued > 0 {
-                Text(pending.queued == 1 ? "1 edit waiting" : "\(pending.queued) edits waiting")
+                Text(status.waitingEdits(pending.queued))
             }
             if pending.sealed > 0 {
                 Text(pending.sealed == 1 ? "1 edit waiting for confirmation" : "\(pending.sealed) edits waiting for confirmation")
             }
-            if (status.stalled || status.rejected) && pending.first != nil && !status.authorizationRefused {
+            if status.stalled && status.canRetry && pending.first != nil {
                 Text("Ararat tried several times. Your edits stay on this Mac. Choose Retry, and update Ararat on all your Macs if it happens again.")
             }
             if held > 0 {
@@ -261,7 +268,7 @@ struct SyncConnectionStatus: View {
                 }
             }
         }
-        if let error = status.error {
+        if let error = status.error, !status.checkingHistory {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
             let reason = status.active && error == "Relay request failed"
@@ -435,6 +442,7 @@ struct SyncSettingsPane: View {
             if model.status.canRetry {
                 Button("Retry") { model.run { $0.retry() } }.disabled(model.busy || model.status.receiving)
             }
+            SyncHeldEdits(model: model)
             if let notice = model.status.invitationNotice {
                 Text(Self.statusMessage(notice)).foregroundStyle(.red).textSelection(.enabled)
                     .background { SettingsMarker(id: "sync-invitation-notice", text: Self.statusMessage(notice)) }
@@ -649,6 +657,11 @@ struct SyncSettingsPane: View {
                     let phrase = recoveryPhrase
                     recoveryPhrase = ""
                     model.run({ try $0.recoveryPreview(phrase: phrase, deployment: deployment) }) { review in
+                        guard let review else {
+                            model.recoveryDevices = nil
+                            model.recoveryMode = false
+                            return
+                        }
                         model.recoveryDevices = review.devices
                         model.recoveryReplacement = review
                         model.lost = []
@@ -663,6 +676,9 @@ struct SyncSettingsPane: View {
                 }
             }
             .disabled(recoveryPhrase.isEmpty)
+            if let reset = model.status.candidateReset {
+                Button("Reset Sync on This Mac…") { resetConfirmation = reset }
+            }
         }
     }
 
@@ -820,6 +836,10 @@ struct SyncSettingsPane: View {
 
     nonisolated static func statusMessage(_ error: String) -> String {
         switch error {
+        case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
+            WorkspaceSyncStatus.otherMac
+        case "This sync incarnation is fenced", "Writer fenced":
+            WorkspaceSyncStatus.restored
         case "Unsupported sync envelope version": "Sync is paused. Update Ararat to continue."
         case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
         case "Relay returned HTTP 429": "The sync server is busy. Ararat will retry automatically."

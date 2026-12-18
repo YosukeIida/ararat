@@ -27,10 +27,19 @@ pub fn command_bar_pasted_text(text: String) -> String {
     ararat_core::command_bar::pasted_text(&text)
 }
 
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum SyncFailureKind {
+    TemporaryNetwork,
+    TemporaryDatabase,
+    InterruptedReset,
+    Other,
+}
+
 #[derive(Debug, uniffi::Error)]
 pub enum CoreError {
     Import { message: String },
     Store { message: String },
+    Sync { message: String, kind: SyncFailureKind },
     Edit { message: String },
     Live { message: String },
     NewerData { message: String },
@@ -40,7 +49,7 @@ impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CoreError::Import { message } => write!(f, "import failed: {message}"),
-            CoreError::Store { message } => write!(f, "store failed: {message}"),
+            CoreError::Store { message } | CoreError::Sync { message, .. } => write!(f, "store failed: {message}"),
             CoreError::Edit { message } => write!(f, "edit failed: {message}"),
             CoreError::NewerData { message } => f.write_str(message),
             CoreError::Live { message } => write!(f, "live failed: {message}"),
@@ -61,7 +70,19 @@ impl From<OpenError> for CoreError {
 
 impl From<StoreError> for CoreError {
     fn from(error: StoreError) -> Self {
-        Self::Store { message: error.0 }
+        use ararat_core::storage::StoreFailure;
+        let kind = match error.1 {
+            StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
+            StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
+            StoreFailure::DatabaseBusy | StoreFailure::HttpRefusal | StoreFailure::Other => return Self::Store { message: error.0 },
+        };
+        Self::Sync { message: error.0, kind }
+    }
+}
+
+impl CoreError {
+    fn interrupted_reset(error: StoreError) -> Self {
+        Self::Sync { message: error.0, kind: SyncFailureKind::InterruptedReset }
     }
 }
 
@@ -198,11 +219,11 @@ impl ararat_core::sync::pins::PinStorage for Platform {
         self.0.remove_legacy_sync(backup)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, ararat_core::storage::StoreError> {
-        self.0.pin_read().map_err(|_| ararat_core::storage::StoreError("Independent pins unavailable".into()))
+        self.0.pin_read().map_err(|_| ararat_core::storage::StoreError::new("Independent pins unavailable".into()))
     }
     fn compare_and_set(&self, expected: Option<&[u8]>, next: &[u8]) -> Result<(), ararat_core::storage::StoreError> {
         self.0.pin_advance(expected.map(<[u8]>::to_vec), next.to_vec())
-            .map_err(|_| ararat_core::storage::StoreError("Independent writer advance failed".into()))
+            .map_err(|_| ararat_core::storage::StoreError::new("Independent writer advance failed".into()))
     }
     fn clock(&self) -> Option<ararat_core::sync::clock::Reading> {
         self.0.clock().map(|clock| ararat_core::sync::clock::Reading { boot: clock.boot, monotonic_millis: clock.monotonic_millis })
@@ -214,10 +235,10 @@ impl Platform {
         let reply = self.0.request(SyncHttpRequest {
             method: request.method.as_str().into(), url: request.url,
             headers: request.headers.into_iter().collect(), body: request.body, response_limit: request.response_limit as u64,
-        }).map_err(|_| StoreError("Relay request failed".into()))?;
+        }).map_err(|_| StoreError::network())?;
         if reply.status >= 400 && reply.retry_after.is_none() && !reply.body.is_empty()
             && std::str::from_utf8(&reply.body).is_ok() {
-            return Err(StoreError("Relay request failed".into()));
+            return Err(StoreError::network());
         }
         Ok(reply)
     }
@@ -227,7 +248,7 @@ impl ararat_core::sync::transport::Transport for Platform {
     fn execute(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<ararat_core::sync::transport::Response> {
         let result = self.send(request)?;
         if result.status >= 400 && result.status != 409 && let Some(delay) = result.retry_after {
-            return Err(StoreError(format!("Sync is busy. Retry in {delay} seconds.")));
+            return Err(StoreError::new(format!("Sync is busy. Retry in {delay} seconds.")));
         }
         Ok(ararat_core::sync::transport::Response { status: result.status, body: result.body })
     }
@@ -331,7 +352,7 @@ impl WorkspaceStore {
             Ok(staged) => staged,
             Err(error) => {
                 if reenrollment.is_none() && network.failure.borrow().is_none() {
-                    self.store.pause_sync(error.0.clone())?;
+                    self.store.pause_sync(&error)?;
                 }
                 return Err(error.into());
             }
@@ -344,12 +365,12 @@ impl WorkspaceStore {
         let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
             adapter.0.allocate_profiles(count, registered, existing).map_err(|error| {
                 let reason = match error {
-                    CoreError::Store { message } => message,
+                    CoreError::Store { message } | CoreError::Sync { message, .. } => message,
                     other => other.to_string(),
                 };
-                if count == 0 { return StoreError(reason); }
+                if count == 0 { return StoreError::new(reason); }
                 let noun = if count == 1 { "profile" } else { "profiles" };
-                StoreError(format!("Could not set up {count} synced {noun}. {reason}"))
+                StoreError::new(format!("Could not set up {count} synced {noun}. {reason}"))
             })
         })?;
         let relay_millis = relay_now()?;
@@ -410,7 +431,7 @@ impl WorkspaceStore {
             });
         }
         if let Some(reason) = network.failure.take() {
-            return Err(StoreError(reason).into());
+            return Err(reason.into());
         }
         let waiting_for_lease = network.waiting_for_lease.get();
         if probe { receive.next_limits = Some((scope, now.saturating_add(3600))); }
@@ -1583,7 +1604,25 @@ impl WorkspaceStore {
             visits_only: pending.visits_only, visits_first: pending.visits_first, queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized,
             paused: pending.paused, blocked: pending.blocked, dependent: pending.dependent,
             examples: pending.examples, first: pending.first,
+            reviews: pending.reviews.into_iter().map(|group| SyncHeldEdit {
+                id: group.id,
+                items: group.items.into_iter().map(|item| SyncHeldItem {
+                    kind: item.key.kind, id: item.key.id, label: item.label, address: item.address,
+                    shared_name: item.shared_name, shared_place: item.shared_place, deleted: item.deleted,
+                }).collect(),
+                reason: group.reason, detached: group.detached,
+            }).collect(),
         })
+    }
+
+    pub fn discard_sync_edit(&self, id: String) -> Result<bool, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let (discarded, current) = self.store.discard_sync_edit(id)?;
+        if **workspace != current {
+            self.install_received(&mut workspace, current);
+        }
+        Ok(discarded)
     }
 
     pub fn sync_attempts(&self) -> u64 {
@@ -2258,6 +2297,25 @@ pub struct SpaceSnapshot {
 }
 
 #[derive(uniffi::Record)]
+pub struct SyncHeldItem {
+    pub kind: String,
+    pub id: String,
+    pub label: String,
+    pub address: Option<String>,
+    pub shared_name: Option<String>,
+    pub shared_place: Option<String>,
+    pub deleted: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncHeldEdit {
+    pub id: String,
+    pub items: Vec<SyncHeldItem>,
+    pub detached: bool,
+    pub reason: String,
+}
+
+#[derive(uniffi::Record)]
 pub struct SyncPending {
     pub visits_only: bool,
     pub visits_first: bool,
@@ -2269,6 +2327,8 @@ pub struct SyncPending {
     pub examples: Vec<String>,
     pub first: Option<i64>,
     pub paused: bool,
+    #[uniffi(default = [])]
+    pub reviews: Vec<SyncHeldEdit>,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]

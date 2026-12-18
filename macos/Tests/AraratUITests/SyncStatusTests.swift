@@ -14,11 +14,20 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         initial ? Data(repeating: 7, count: 16) : try super.syncInitialLease()
     }
     private var delay = false
+    private var sample: SyncCheckProgress?
+    func report(_ progress: SyncCheckProgress) { lock.withLock { sample = progress } }
+    override func syncCheckProgress() -> SyncCheckProgress? {
+        lock.withLock { sample } ?? super.syncCheckProgress()
+    }
     let reading = DispatchSemaphore(value: 0)
     let finish = DispatchSemaphore(value: 0)
 
     func turnOff() { lock.withLock { enabled = false } }
     func delayRead() { lock.withLock { delay = true } }
+    func resumeRead() {
+        lock.withLock { delay = false }
+        finish.signal()
+    }
     override func syncActive() -> Bool { lock.withLock { enabled } && super.syncActive() }
 
     override func syncPending() throws -> SyncPending {
@@ -73,6 +82,7 @@ func syncStatusDuringReceive() async throws {
     let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
     let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: try FixtureCredentials(store: store), installed: {})
+    store.report(SyncCheckProgress(step: "short", checked: 1, target: 2, waiting: nil))
     let before = SyncSettingsModel(sync: sync)
     #expect(before.status.connectionStatus == "Checking…")
     var notices: [String] = []
@@ -93,6 +103,9 @@ func syncStatusDuringReceive() async throws {
     #expect(during.status.connectionStatus != "Sync is off")
     try await Task.sleep(for: .seconds(3))
     #expect(before.status.connectionStatus == "Receiving edits…")
+    #expect(during.status.connectionStatus == "Receiving edits…")
+    try await waitUntil { during.status.check?.step == "short" }
+    #expect(!during.status.checkingHistory && during.status.historyDetail == nil)
     #expect(during.status.connectionStatus == "Receiving edits…")
     #expect(notices.contains("Receiving edits…"))
 
@@ -127,7 +140,12 @@ func syncStatusDuringReceive() async throws {
     try await Task.sleep(for: .milliseconds(150))
     #expect(!during.status.active && during.status.pending == nil)
     during.detach()
+}
 
+@Test @MainActor
+func syncStatusDisabledSession() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
     let session = WorkspaceSession()
     _ = try session.openRegularStore(path: root.appendingPathComponent("disabled.sqlite").path)
     let disabled = SyncSettingsModel(sync: try #require(session.workspaceSync))
@@ -278,6 +296,72 @@ private final class StatusSlot: SyncCredentialSlot, @unchecked Sendable {
     var saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data)
     if full { saved.storageFull = true }
     return (path, platform, store, StatusSlot([.group: try JSONEncoder().encode(saved)]))
+}
+
+@Test @MainActor
+func syncStatusHistoryDuringBlockedReceive() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let resume = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    platform.onRequest = {
+        entered.signal()
+        _ = resume.wait(timeout: .now() + 12)
+    }
+    defer { resume.signal(); store.resumeRead() }
+    store.report(SyncCheckProgress(step: "logs", checked: 256, target: 800, waiting: nil))
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let first = SyncSettingsModel(sync: sync)
+    let second = SyncSettingsModel(sync: sync)
+    first.attach()
+    defer { first.detach(); second.detach() }
+    sync.perform({ $0.retry() }) { _ in }
+    let wait: @Sendable () -> Bool = { entered.wait(timeout: .now() + 2) == .success }
+    let started = await Task.detached { wait() }.value
+    try #require(started)
+    #expect(!first.status.checkingHistory)
+    try await waitUntil { first.status.checkingHistory }
+    #expect(first.status.connectionStatus == "Checking history…")
+    #expect(first.status.historyDetail?.hasPrefix("256 of 800 changes checked.") == true)
+    first.detach()
+    store.delayRead()
+    second.attach()
+    first.attach()
+    let reading: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 1) == .success }
+    let blocked = await Task.detached { reading() }.value
+    try #require(blocked)
+    store.report(SyncCheckProgress(step: "logs", checked: 512, target: 800, waiting: nil))
+    let message = "512 of 800 changes checked. You can quit Ararat or close your Mac. The check will continue from here."
+    try await waitUntil { second.status.historyDetail == message && first.status.historyDetail == message }
+    #expect(second.status.waitingEdits(2) == "2 edits waiting. They’ll be sent when the check finishes.")
+    store.report(SyncCheckProgress(step: "proofs", checked: 64, target: 128, waiting: nil))
+    try await waitUntil { first.status.check?.step == "proofs" }
+    #expect(first.status.connectionStatus == "Checking history…")
+    #expect(first.status.historyDetail == nil)
+    store.resumeRead()
+    resume.signal()
+    try await waitUntil { second.status.error != nil }
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(first.status.check == nil && second.status.check == nil)
+}
+
+@Test func syncStatusHistoryMessages() {
+    var status = WorkspaceSyncStatus()
+    status.check = SyncCheckProgress(step: "logs", checked: 0, target: 0, waiting: nil)
+    status.checkPurpose = .recovery
+    #expect(status.historyHeading == "Checking history for recovery…")
+    #expect(status.historyDetail == "If you quit, you’ll need to enter your recovery phrase again. The check continues from here.")
+    status.checkPurpose = .replacement
+    status.check?.target = 800
+    status.check?.checked = 512
+    #expect(status.historyHeading == "Checking history before replacing this Mac’s key…")
+    #expect(status.historyDetail == "512 of 800 changes checked.")
+    status.error = "Waiting for the exclusive sync lease. It expires in 137 seconds unless renewed."
+    #expect(status.connectionStatus == "Waiting to send")
+    #expect(SyncSettingsPane.statusMessage(status.error!) == "Another Mac is updating the group. Your edits will be sent when it finishes.")
+    status.error = nil
+    status.waitingForLease = true
+    #expect(status.connectionStatus == "Waiting to send")
 }
 
 @Test @MainActor

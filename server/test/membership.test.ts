@@ -4,12 +4,13 @@ import { expect, test } from "vitest";
 
 import { binary, base64url, decode, encode, hash, tuple, type Value } from "../src/wire";
 import {
-  addition, admitSeed, append, epochSeed, fill, group, groupPath, identity, locator, manifest, paced,
+  addition, admitSeed, append, claim, claims, epochSeed, fill, group, groupPath, identity, locator, manifest, paced,
   prepare, recoverySeed, relay, result, rootLease, send, sign, signedBlob, sql, stageChunk, started,
 } from "./support";
 
 test("the pair reservation binds the sponsor, joiner key, role and ordinal to one consumed invitation", async () => {
   const initial = await started();
+  await result(await claim(initial.author, initial.tip));
   const incoming = await identity(fill(32, 95));
   const id = fill(16, 2);
   const target = "/v1/pair/" + base64url(id);
@@ -37,6 +38,10 @@ test("the pair reservation binds the sponsor, joiner key, role and ordinal to on
   await result(await send("POST", groupPath + "/membership", initial.author, rejected.body), 403);
   const proposal = await addition(initial.statement, initial.tip, initial.author, incoming, id);
   expect(await result(await send("POST", groupPath + "/membership", initial.author, proposal.body))).toEqual([2n, proposal.tip]);
+  expect(await claims(initial.author)).toEqual([proposal.tip, "history-v2", [incoming.id]]);
+  await result(await claim(initial.author, initial.tip), 409);
+  await result(await claim(incoming, initial.tip), 409);
+  expect(await result(await claim(incoming, proposal.tip))).toEqual([proposal.tip, "history-v2", []]);
   await result(await send("GET", target, null, undefined, { slot: token }), 404);
   const [, tip, , box] = tuple(await result(await send("GET", groupPath + "/bootstrap?after=1", incoming)), 5);
   expect([tip, box]).toEqual([proposal.tip, proposal.handoff]);
@@ -46,6 +51,7 @@ test("the pair reservation binds the sponsor, joiner key, role and ordinal to on
 
 test("replacement must use the stored final head and old keys only receive their capped bootstrap", async () => {
   const initial = await started();
+  await result(await claim(initial.author, initial.tip));
   const second = await identity(fill(32, 95));
   const third = await identity(fill(32, 96));
   const fourth = await identity(fill(32, 97));
@@ -53,8 +59,15 @@ test("replacement must use the stored final head and old keys only receive their
   await result(await append(initial.author, 1n, log));
   const wrong = await addition(initial.statement, initial.tip, initial.author, second, null, null);
   await result(await send("POST", groupPath + "/membership", initial.author, wrong.body), 409);
+  const range = groupPath + "/epochs/1/log-range?device=" + base64url(initial.author.id) +
+    "&after=0&through=1&chain=" + base64url(log.chain);
+  const fetchRange = () => send("GET", range, initial.author, undefined, { epoch: 1n, read: epochSeed });
+  await result(await fetchRange());
   const one = await addition(initial.statement, initial.tip, initial.author, second, null, [1n, initial.author.id, 1n, log.chain]);
   await result(await send("POST", groupPath + "/membership", initial.author, one.body));
+  expect(await claims(second)).toEqual([one.tip, "history-v2", [second.id]]);
+  await result(await fetchRange(), 403);
+  await result(await claim(initial.author, one.tip), 403);
   const two = await addition(one.statement, one.tip, second, third, null, null);
   await result(await send("POST", groupPath + "/membership", second, two.body));
   const three = await addition(two.statement, two.tip, third, fourth, null, null);
@@ -74,6 +87,7 @@ test("replacement must use the stored final head and old keys only receive their
 test("recovery renews the same candidate and frozen cut across midnight and commits the signed exclusion once", async () => {
   await paced(async advance => {
     const initial = await started();
+    await result(await claim(initial.author, initial.tip));
     const utc = Math.floor(Date.now() / 1000) % 86400;
     advance((86400 - utc - 90 + 86400) % 86400);
     const log = await signedBlob(initial.author, 1n, 1n, 1n, fill(32, 13), null, initial.initial.digest);
@@ -139,8 +153,13 @@ test("recovery renews the same candidate and frozen cut across midnight and comm
       expect([400, 401, 403]).toContain(rejected.status);
     }
     expect(await changes()).toBe(before);
+    const used = await sql(db => db.exec<{ ordinary: number }>("SELECT ordinary FROM day_budget").one().ordinary);
+    await sql(db => { db.exec("UPDATE day_budget SET ordinary = 50000"); });
     const receipt = tuple(await result(await publish(statement, signature)), 2);
     const rotation = receipt[1];
+    expect(await sql(db => db.exec<{ ordinary: number }>("SELECT ordinary FROM day_budget").one().ordinary)).toBe(50000);
+    await sql(db => { db.exec("UPDATE day_budget SET ordinary = ?", used); });
+    expect(await claims(newcomer, 2n, newEpoch)).toEqual([rotation, "history-v2", [newcomer.id]]);
     expect(receipt[0]).toBe(2n);
     const oldRecovery = "/v1/recovery/" + base64url(locator);
     await result(await send("GET", oldRecovery, null, undefined, { locator, recovery: recoverySeed }), 401);
@@ -149,6 +168,16 @@ test("recovery renews the same candidate and frozen cut across midnight and comm
     const [links, exclusion] = tuple(await result(await send("GET", proofs, newcomer, undefined, { epoch: 1n, read: newEpoch })), 2);
     expect((links as Value[]).length).toBe(1);
     expect(tuple(exclusion, 3).slice(0, 2)).toEqual([1n, 1n]);
+    const query = "?device=" + base64url(initial.author.id) + "&after=0&through=1&chain=" + base64url(log.chain);
+    const auth = { epoch: 1n, read: newEpoch };
+    const root = groupPath + "/epochs/1/";
+    expect(await result(await send("GET", root + "log-range" + query, newcomer, undefined, auth), 409))
+      .toEqual([409n, null]);
+    const beyond = query.replace("through=1", "through=2");
+    expect(await result(await send("GET", root + "proof-range" + beyond, newcomer, undefined, auth), 409))
+      .toEqual([409n, "head"]);
+    const range = await result(await send("GET", root + "proof-range" + query, newcomer, undefined, auth));
+    expect(range).toEqual([[[1n, encode((links as Value[])[0])]], exclusion]);
     const epoch2 = groupPath + "/epochs/2";
     const ack = encode([newcomer.id, rotation, sign(newcomer.key, ["ararat-sync/v1/epoch-ack", group, 2n, rotation, newcomer.id])]);
     await result(await send("POST", epoch2 + "/ack", newcomer, ack, { epoch: 2n }));

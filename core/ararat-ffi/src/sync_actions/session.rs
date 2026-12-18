@@ -64,7 +64,7 @@ impl WorkspaceStore {
             Some(Fenced) => "Writer fenced",
             Some(Paused) => "Sync paused",
             Some(Unsealed) => "Waiting to send",
-            Some(Oversized) => "Some edits not sent",
+            Some(Oversized) => "Review unsent edits",
             None => "Up to date",
         }
         .into())
@@ -133,6 +133,7 @@ impl SyncGroupAction {
 
     pub fn resume_initial(
         &self,
+        workspace: Arc<WorkspaceStore>,
         id: Vec<u8>,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<Arc<SyncLeaseAction>, CoreError> {
@@ -140,7 +141,12 @@ impl SyncGroupAction {
         let client = self.client(&platform)?;
         let seconds = client.time()?;
         let lease = match client.renew_initial(sync_fixed(id)?, seconds) {
-            Err(error) if error.0 == "Relay returned HTTP 409" => self.acquire_initial_lease(&platform, &client)?,
+            Err(error) if error.0 == "Relay returned HTTP 409" => {
+                let clock = rotation::paced_clock(&platform, &client, u64::MAX, |_| Ok(()));
+                let reader = self.client(&platform)?.with_relay_clock(&clock);
+                self.stage(&reader, &workspace, None)?;
+                self.acquire_initial_lease(&platform, &client)?
+            }
             result => result?,
         };
         Ok(Arc::new(SyncLeaseAction {
@@ -257,6 +263,9 @@ impl SyncGroupAction {
         let client = self.client(adapter)?;
         let mut snapshot_id = [0; 16];
         getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
+        let clock = rotation::paced_clock(adapter, &client, u64::MAX, |_| Ok(()));
+        let reader = self.client(adapter)?.with_relay_clock(&clock);
+        let (staged, _) = self.stage(&reader, workspace, None)?;
         let seconds = client.time()?;
         let lease = client.acquire_rotation(self.epoch.roster_tip(), snapshot_id, seconds)?;
         let proposal = (|| {
@@ -264,11 +273,12 @@ impl SyncGroupAction {
             let candidate = self.device.keys.candidate()?;
             let clock = rotation::paced_clock(adapter, &client, 1500, |now| client.renew_rotation(lease_id, candidate, None, now));
             let paced = self.client(adapter)?.with_relay_clock(&clock);
-            let (staged, _) = self.stage(&paced, workspace, None)?;
-            if !staged.matches_lease(&lease) {
-                return Err(invalid("The frozen rotation target changed."));
-            }
-            Ok(Proposal::rotate(DeviceRotation {
+            let seed = epoch_key(&self.secrets.content, self.epoch.group(), self.epoch.epoch(), "relay");
+            let state = CatchUp {
+                epoch: &self.epoch, previous: None, read_seed: &seed,
+                relay_millis: seconds.saturating_mul(1000), recovery_approval: None,
+            }.rotation_state(&paced, staged, &lease)?;
+            let proposal = Proposal::rotate(DeviceRotation {
                 epoch: &self.epoch,
                 author: &self.device.keys,
                 selection: RecoverySelection {
@@ -277,8 +287,10 @@ impl SyncGroupAction {
                 },
                 lease: lease.id,
                 snapshot_id,
-                cut: staged.state(),
-            })?)
+                cut: &state,
+            })?;
+            workspace.store.finish_check()?;
+            Ok(proposal)
         })();
         let proposal = match proposal {
             Ok(proposal) => proposal,
@@ -556,7 +568,7 @@ impl SyncDeviceAction {
         deployment: &SyncDeployment,
     ) -> SyncResult<Client<'a>> {
         let generation = deployment.generation.as_slice().try_into().map_err(|_| {
-            ararat_core::storage::StoreError("Invalid deployment generation".into())
+            ararat_core::storage::StoreError::new("Invalid deployment generation".into())
         })?;
         Client::new(
             adapter,

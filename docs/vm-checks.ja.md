@@ -855,7 +855,6 @@ VMの終了検査で`screen-settings-about+png`（ゲスト引数`--ararat-scree
 
 ```sh
 set -e
-macos/scripts/build-core.sh
 guest=$(direnv exec . env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   CPATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/include \
   macos/scripts/build-vm-update.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app")

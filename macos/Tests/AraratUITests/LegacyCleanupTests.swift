@@ -293,3 +293,117 @@ func removedMacOffersResetWithInstalledDatabase(result: String) async throws {
     #expect(try current.read() == nil)
     #expect(try pins.pinRead() == nil)
 }
+
+@Test
+func pendingResetPreservesARecoveryCandidateCreatedAfterConfirmation() throws {
+    let current = LegacyItems()
+    let legacy = LegacyItems()
+    try current.remove(.recoveryCandidate)
+    try legacy.remove(.recoveryCandidate)
+    let pins = MemorySlot(UUID().uuidString)
+    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: legacy,
+                             oldPins: MemorySlot(UUID().uuidString))
+    let json = try JSONSerialization.jsonObject(with: keys.manifest())
+    var pending = try #require(json as? [String: Any])
+    pending["candidates"] = nil
+    let saved = try JSONSerialization.data(withJSONObject: pending)
+    try current.save(Data([1]), as: .recoveryCandidate)
+    try keys.remove(saved)
+    #expect(current.contains(.group))
+    try current.remove(.recoveryCandidate)
+    try keys.remove(saved)
+    #expect(current.items.isEmpty)
+}
+
+@Test
+func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
+    let current = LegacyItems()
+    let pins = MemorySlot(UUID().uuidString)
+    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: LegacyItems(),
+                             oldPins: MemorySlot(UUID().uuidString))
+    func candidate(_ group: Int) throws -> Data {
+        let key = Array(repeating: 1, count: 32)
+        return try JSONSerialization.data(withJSONObject: [
+            "origin": "https://example.test", "operator": key, "genesis": key,
+            "generation": Array(key.prefix(16)), "group": Array(repeating: group, count: 16),
+            "signing": key, "sealing": key
+        ], options: .sortedKeys)
+    }
+    try current.save(candidate(1), as: .recoveryCandidate)
+    let old = try keys.manifest()
+    let changed = try candidate(2)
+    try current.save(changed, as: .recoveryCandidate)
+    try keys.remove(old)
+    #expect(try current.read(.recoveryCandidate) == changed)
+    #expect(current.contains(.group))
+    try keys.remove(keys.manifest())
+    #expect(current.items.isEmpty)
+}
+
+@Test @MainActor
+func recoveryCandidateSurvivesAnotherPhraseUntilConfirmedReset() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("candidate.sqlite").path
+    let pins = MemorySlot(path)
+    let current = LegacyItems()
+    let legacy = LegacyItems()
+    current.items.removeAll()
+    legacy.items.removeAll()
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy,
+                             oldPins: MemorySlot(path + "-old"))
+    let db = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+    let sync = WorkspaceSync(store: db, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    func candidate(_ group: Int) throws -> Data {
+        let key = Array(repeating: group, count: 32)
+        let values: [String: Any] = [
+            "origin": "https://example.test", "operator": Array(repeating: 1, count: 32), "genesis": key,
+            "generation": Array(repeating: 1, count: 16), "group": Array(key.prefix(16)),
+            "signing": key, "sealing": key
+        ]
+        return try JSONSerialization.data(withJSONObject: values, options: .sortedKeys)
+    }
+    let a = try candidate(1)
+    let b = try candidate(2)
+    try sync.recoveryCandidate { _ in ((), a) }
+    func refuseB() async throws -> SyncReset {
+        let error: String? = await withCheckedContinuation { done in
+            sync.perform({ try $0.recoveryCandidate { _ in ((), b) } }) { result in
+                if case .failure(CoreError.Store(let message)) = result { done.resume(returning: message) }
+                else { done.resume(returning: nil) }
+            }
+        }
+        #expect(error == "This Mac is still joining another sync group. Enter that group’s recovery phrase to finish, or reset sync on this Mac to start over.")
+        #expect(try current.read(.recoveryCandidate) == a)
+        return try #require(model.status.candidateReset)
+    }
+    let stale = try await refuseB()
+    try sync.recoveryCandidate { saved in
+        #expect(saved == a)
+        return ((), a)
+    }
+    #expect(throws: (any Error).self) { try sync.resetSync(stale) }
+    let changed = try await refuseB()
+    try current.save(Data([3]), as: .recoveryCandidate)
+    #expect(throws: (any Error).self) { try sync.resetSync(changed) }
+    #expect(try current.read(.recoveryCandidate) == Data([3]))
+    try current.save(a, as: .recoveryCandidate)
+    let reset = try await refuseB()
+    current.interrupt = .recoveryCandidate
+    #expect(throws: (any Error).self) { try sync.resetSync(reset) }
+    #expect(try db.pendingSyncReset() != nil)
+    current.interrupt = nil
+    let restarted = WorkspaceSync(store: db, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
+    let result: Result<Void, Error> = await withCheckedContinuation { done in
+        restarted.perform({ try $0.recoveryCandidate { saved in
+            #expect(saved == nil)
+            return ((), b)
+        } }) { done.resume(returning: $0) }
+    }
+    try result.get()
+    #expect(try db.pendingSyncReset() == nil)
+    #expect(try current.read(.recoveryCandidate) == b)
+}

@@ -580,6 +580,14 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     );
     origin.sync_mark_sent(sent.header.name).unwrap();
     sync.append(&sent, 0).unwrap();
+    if client.origin == LOOPBACK {
+        let head = sync.heads(1, 0, &client.relay_seed).unwrap().heads[0];
+        let logs = sync.log_range(head, 0, 0, &client.relay_seed).unwrap();
+        assert_eq!(logs.entries, [sent.raw.clone()]);
+        let proofs = sync.proof_range(head, 0, 0, &client.relay_seed).unwrap();
+        assert_eq!(digest(&proofs.entries[0]), head.digest);
+        assert!(proofs.exclusion.is_none());
+    }
     let staged = CatchUp {
         epoch: &epoch,
         previous: None,

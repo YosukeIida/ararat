@@ -229,7 +229,7 @@ public final class KeyBindingsModel: ObservableObject {
             errorCommand = command
             if let core = error as? CoreError {
                 switch core {
-                case .Edit(let message), .Import(let message), .Store(let message), .Live(let message), .NewerData(let message): self.error = message
+                case .Edit(let message), .Import(let message), .Store(let message), .Sync(let message, _), .Live(let message), .NewerData(let message): self.error = message
                 }
             } else { self.error = error.localizedDescription }
             completion(.failure(error))

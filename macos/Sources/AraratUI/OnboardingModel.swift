@@ -355,7 +355,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
             case .success(let prepared):
                 self.prepared = prepared
                 self.stage = .defaultBrowser
-            case .failure(CoreError.Store(let message)):
+            case .failure(CoreError.Store(let message)), .failure(CoreError.Sync(let message, _)):
                 self.stage = .importUnavailable(message)
             case .failure(let error):
                 self.stage = .importUnavailable(error.localizedDescription)
@@ -605,7 +605,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     private static func errorStage(_ error: Error) -> Stage {
         switch error as? CoreError {
-        case .Store(let message):
+        case .Store(let message), .Sync(let message, _):
             return .error(message, mayHaveImported: true)
         case .Edit(let message), .Import(let message), .Live(let message), .NewerData(let message):
             return .error(message, mayHaveImported: false)

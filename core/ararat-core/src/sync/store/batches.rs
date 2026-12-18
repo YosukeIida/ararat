@@ -265,18 +265,7 @@ pub(super) fn cut(
             rest.extend(unit.into_iter().map(|i| &edits[i]));
         }
     }
-    tx.execute(
-        "UPDATE sync_outbox SET ordinal = -ordinal WHERE ordinal > ?1",
-        [ordinal],
-    )?;
-    tx.execute(
-        "UPDATE sync_outbox SET ordinal = 1 - ordinal WHERE ordinal < 0",
-        [],
-    )?;
-    tx.execute(
-        "UPDATE sync_visit_boundary SET ordinal = ordinal + 1 WHERE ordinal >= ?1",
-        [ordinal],
-    )?;
+    make_room(tx, ordinal, 1)?;
     tx.execute(
         "UPDATE sync_outbox SET intent = ?1 WHERE ordinal = ?2",
         params![serde_json::to_vec(&prefix)?, ordinal],
@@ -286,4 +275,20 @@ pub(super) fn cut(
         params![ordinal + 1, serde_json::to_vec(&rest)?],
     )?;
     Ok(true)
+}
+
+pub(super) fn make_room(tx: &Transaction<'_>, ordinal: i64, count: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE sync_outbox SET ordinal = -ordinal WHERE ordinal > ?1",
+        [ordinal],
+    )?;
+    tx.execute(
+        "UPDATE sync_outbox SET ordinal = ?1 - ordinal WHERE ordinal < 0",
+        [count],
+    )?;
+    tx.execute(
+        "UPDATE sync_visit_boundary SET ordinal = ordinal + ?2 WHERE ordinal >= ?1",
+        [ordinal, count],
+    )?;
+    Ok(())
 }

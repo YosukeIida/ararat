@@ -254,6 +254,10 @@ impl Epoch {
     }
 
     pub fn open(&self, raw: &[u8], expected_name: &Digest) -> Result<Opened> {
+        self.open_named(raw, Some(expected_name))
+    }
+
+    pub(super) fn open_named(&self, raw: &[u8], expected_name: Option<&Digest>) -> Result<Opened> {
         let blob = decode(raw, LOG_LIMIT + 512)?;
         let [header_value, nonce, sealed, signature] = tuple(&blob)?;
         let header_version = number(&tuple::<11>(header_value)?[0])?;
@@ -276,7 +280,7 @@ impl Epoch {
             &signature_input(header_value, nonce, sealed_hash),
             &signature,
         )?;
-        if &header.name != expected_name || header.name != self.keys.name(&header) {
+        if expected_name.is_some_and(|name| *name != header.name) || header.name != self.keys.name(&header) {
             return Err(invalid("Blob name mismatch"));
         }
         if header_version != 1 {

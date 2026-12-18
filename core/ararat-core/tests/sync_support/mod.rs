@@ -62,14 +62,14 @@ impl PinStorage for MemoryPins {
         self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut slot = self.slot.lock().unwrap();
         if slot.as_deref() != expected {
-            return Err(StoreError("Independent sync pins changed".into()));
+            return Err(StoreError::new("Independent sync pins changed".into()));
         }
         *slot = Some(next.to_vec());
         if self
             .fail_after_write
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(StoreError(
+            return Err(StoreError::new(
                 "Interrupted after updating independent pins".into(),
             ));
         }

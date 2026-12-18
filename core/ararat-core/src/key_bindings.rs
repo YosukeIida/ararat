@@ -198,7 +198,7 @@ pub(crate) fn validate_sync_command(id: &str) -> crate::sync::Result<()> {
     if id.len() > 64 || !id.starts_with(|c: char| c.is_ascii_lowercase())
         || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     {
-        return Err(crate::storage::StoreError("Invalid command name".into()));
+        return Err(crate::storage::StoreError::new("Invalid command name".into()));
     }
     Ok(())
 }
@@ -207,7 +207,7 @@ pub(crate) fn validate_sync_binding(key: &KeyCombination) -> crate::sync::Result
     if !key.command && !key.control && !key.option || key.key.chars().count() != 1
         || key.key.chars().any(|c| c.is_ascii_uppercase() || c.is_control() && !matches!(c, '\t' | '\r' | '\u{1b}' | '\u{7f}'))
     {
-        return Err(crate::storage::StoreError("Invalid key combination".into()));
+        return Err(crate::storage::StoreError::new("Invalid key combination".into()));
     }
     Ok(())
 }

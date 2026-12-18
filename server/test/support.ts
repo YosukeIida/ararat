@@ -179,3 +179,12 @@ export async function paced<T>(run: (advance: (seconds: number) => void) => Prom
     source.mockRestore();
   }
 }
+
+export function claim(sender: Device, tip: Bytes, nonce?: Bytes) {
+  return send("POST", groupPath + "/epochs/1/limit-claims", sender,
+    encode([generation, group, 1n, tip, "history-v2"]), { epoch: 1n, nonce });
+}
+
+export async function claims(sender: Device, epoch = 1n, read = epochSeed) {
+  return result(await send("GET", groupPath + "/epochs/" + epoch + "/limit-claims", sender, undefined, { epoch, read }));
+}

@@ -190,7 +190,7 @@ pub(crate) fn backfill_profile_ownership(tx: &Transaction<'_>, mut ws: Workspace
     let mut ops = Vec::new();
     for directory in directories {
         if ws.logical_profile_id(&directory).is_some() || !Profile::regular_directory(&directory) { continue; }
-        let profile_id = ws.fresh_profile_id().map_err(|e| StoreError(e.0))?;
+        let profile_id = ws.fresh_profile_id().map_err(|e| StoreError::new(e.0))?;
         let binding = Op::Put(Record::ProfileBinding { directory: directory.clone(), profile_id });
         ws.apply(&binding);
         if ws.profile_deletions.get(&directory) == Some(&ProfileDeletionState::Confirmed) {
@@ -223,9 +223,9 @@ pub(crate) fn backfill_profile_ownership(tx: &Transaction<'_>, mut ws: Workspace
 
 pub(crate) fn purge(tx: &Transaction<'_>, ws: &Workspace, target: &str) -> Result<Vec<Op>, StoreError> {
     let fallback = ws.profile_deletions.get(target).and_then(ProfileDeletionState::fallback)
-        .ok_or_else(|| StoreError("No pending profile deletion.".into()))?;
+        .ok_or_else(|| StoreError::new("No pending profile deletion.".into()))?;
     if ws.spaces.iter().any(|s| s.profile.directory() == target) || !ws.is_deletion_fallback(fallback) {
-        return Err(StoreError("Profile ownership changed during deletion.".into()));
+        return Err(StoreError::new("Profile ownership changed during deletion.".into()));
     }
     let ownership = SpaceOwnership::read(tx, ws)?;
     let now = i64::MAX;

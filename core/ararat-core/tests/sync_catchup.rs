@@ -34,7 +34,7 @@ impl Transport for Relay {
             return reply;
         }
         assert!(
-            request
+            request.url == format!("{ORIGIN}/v1/time") || request
                 .headers
                 .iter()
                 .any(|(key, _)| key == "Ararat-Auth-Device-Proof")
@@ -43,7 +43,7 @@ impl Transport for Relay {
             .get(&request.url)
             .cloned()
             .map(|body| Response { status: 200, body })
-            .ok_or_else(|| StoreError(format!("Unexpected endpoint {}", request.url)))
+            .ok_or_else(|| StoreError::new(format!("Unexpected endpoint {}", request.url)))
     }
 }
 
@@ -959,30 +959,9 @@ fn recovery_candidates_cross_retired_admissions_and_the_initiating_device() {
     );
 }
 
-#[test]
-fn rotation_installs_old_frontiers_and_rebases_a_pending_edit_to_sequence_one() {
-    use ararat_core::sync::crypto::{public_key, sign};
-    let (epoch, genesis, _, mut lineage) = fixture();
-    let path = temporary("rotation");
-    let (origin, mut local) = store(&path, &A, &epoch, &genesis, "Default");
-    origin
-        .write_confirmed(local.create_space("owner", "One", "one").unwrap())
-        .unwrap();
-    let first = seal_outbox(&origin, &epoch);
-    origin
-        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW)
-        .unwrap();
-    origin
-        .write_confirmed(
-            local
-                .create_tab("owner", "https://example.test/pending")
-                .unwrap(),
-        )
-        .unwrap();
-    let cut = origin.sync_state().unwrap();
-    let next_secret = [76; 32];
+fn rotate_cut(epoch: &Epoch, cut: &State, mut lineage: Vec<Vec<u8>>, next_secret: [u8; 32]) -> (Arc<Epoch>, Snapshot) {
     let replacement =
-        snapshot::seal_rotation(&epoch, &cut, &next_secret, [77; 16], &A, None).unwrap();
+        snapshot::seal_rotation(epoch, cut, &next_secret, [77; 16], &A, None).unwrap();
     let old = decode(lineage.last().unwrap(), 4096).unwrap();
     let old = old.as_array().unwrap();
     let mut next = old[0].as_array().unwrap().clone();
@@ -1017,6 +996,30 @@ fn rotation_installs_old_frontiers_and_rebases_a_pending_edit_to_sequence_one() 
     let rotated = Arc::new(
         Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &next_secret).unwrap(),
     );
+    (rotated, replacement)
+}
+
+#[test]
+fn rotation_installs_old_frontiers_and_rebases_a_pending_edit_to_sequence_one() {
+    let (epoch, genesis, _, lineage) = fixture();
+    let path = temporary("rotation");
+    let (origin, mut local) = store(&path, &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(local.create_space("owner", "One", "one").unwrap())
+        .unwrap();
+    let first = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW)
+        .unwrap();
+    origin
+        .write_confirmed(
+            local
+                .create_tab("owner", "https://example.test/pending")
+                .unwrap(),
+        )
+        .unwrap();
+    let cut = origin.sync_state().unwrap();
+    let (rotated, replacement) = rotate_cut(&epoch, &cut, lineage, [76; 32]);
     let fake = Relay::fixture(&rotated, &[], &replacement, &[]);
     let stage = fake
         .stage(&rotated, origin.independent_pins().unwrap().unwrap(), false)
@@ -1746,3 +1749,9 @@ fn only_the_final_generation_of_a_receipt_can_request_history_removal() {
         assert_eq!(installed.history_purges.values().filter(|(_, tab, _)| tab == &id).count(), n - 1);
     }
 }
+
+#[path = "sync_catchup/ranges.rs"]
+mod ranges;
+
+#[path = "sync_catchup/upgrade.rs"]
+mod upgrade;

@@ -339,7 +339,10 @@ pub(crate) fn rows<'a>(
     Ok(out)
 }
 
-pub(super) fn reapply_settings(edit: &Edit, current: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+pub(super) fn reapply_settings(
+    edit: &Edit,
+    current: Option<&[u8]>,
+) -> std::result::Result<Option<Vec<u8>>, ApplyError> {
     let defaults = serde_json::to_vec(&Settings::default())?;
     let values = |raw: Option<&[u8]>| parts("settings", raw.unwrap_or(&defaults));
     let before = values(edit.before.as_deref())?;
@@ -349,7 +352,8 @@ pub(super) fn reapply_settings(edit: &Edit, current: Option<&[u8]>) -> Result<Op
             merged.insert(key, value);
         }
     }
-    let settings: Settings = serde_json::from_slice(&join("settings", merged)?)?;
+    let settings: Settings = serde_json::from_slice(&join("settings", merged)?)
+        .map_err(|e| edit.conflict(current, e.into()))?;
     Ok((settings != Settings::default())
         .then(|| serde_json::to_vec(&settings))
         .transpose()?)

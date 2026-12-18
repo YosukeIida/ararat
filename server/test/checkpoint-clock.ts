@@ -42,7 +42,10 @@ export class Relay extends BaseRelay {
 export default {
   async fetch(request: Request, env: Env) {
     setClock(request);
-    const response = await worker.fetch(request, { ...env, SOURCE_LIMIT: source });
+    const relay = request.headers.has("X-Test-Second-Group")
+      ? { getByName: (key: string) => env.RELAY.getByName(key + "-second") } as Env["RELAY"]
+      : env.RELAY;
+    const response = await worker.fetch(request, { ...env, RELAY: relay, SOURCE_LIMIT: source });
     return request.url.includes("?names=") ? new Response(await response.arrayBuffer(), response) : response;
   },
 };

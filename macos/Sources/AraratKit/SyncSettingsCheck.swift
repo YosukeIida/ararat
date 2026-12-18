@@ -92,7 +92,7 @@ public enum SyncSettingsCheck {
             try run(root: root)
             print(#"{"check":"syncsettings","ok":true,"profiles":2,"synthetic_pins":true}"#)
             return 0
-        } catch CoreError.Store(let message) {
+        } catch CoreError.Store(let message), CoreError.Sync(let message, _) {
             FileHandle.standardError.write(Data((name + ": " + message + "\n").utf8))
             return 1
         } catch {
@@ -403,13 +403,14 @@ public enum SyncSettingsCheck {
         }
 
         Thread.sleep(forTimeInterval: 61)
-        let recovery = try SyncDeviceAction.generate().startRecovery(phrase: reenrolled.recoveryPhrase(), origin: origin,
+        let recovery = try startSyncRecovery(saved: nil, phrase: reenrolled.recoveryPhrase(), origin: origin,
             generation: generation, operator: deployment.operator, platform: unpinnedSlot)
         var streams = try recovery.recoveryStreams(platform: unpinnedSlot)
         for index in streams.indices { streams[index].keepThrough = 0 }
-        let cut = try recovery.verifyRecoveryCut(streams: streams, resetClock: true, platform: unpinnedSlot)
+        let cut = try recovery.verifyRecoveryCut(workspace: unpinned, streams: streams, resetClock: true, platform: unpinnedSlot)
         let recoveryStage = root.appendingPathComponent("recovery-rotation").path
         let recoveryJob = try recovery.beginRecoveryUpload(
+            workspace: unpinned,
             selection: SyncRecoverySelection(lost: [review.newDevice], keep: [], cutoffCbor: cut.cutoff,
                                              resetMillis: cut.resetMillis, frozenCbor: cut.frozen),
             directory: recoveryStage, platform: unpinnedSlot)

@@ -90,6 +90,8 @@ require_new_tag
 repo="$(gh repo view "$(git remote get-url origin)" --json nameWithOwner --jq .nameWithOwner)"
 [[ "$repo" == "$release_repo" ]] || die "expected origin to be $release_repo"
 
+ARARAT_BUILD_VERSION="$(date -u +%Y%m%d%H%M)"
+export ARARAT_BUILD_VERSION
 nix develop ./nix --no-update-lock-file -c "$scripts/build-core.sh"
 (cd macos && swift build -c release)
 [[ "$(git rev-parse --verify HEAD)" == "$head" ]] || die "HEAD changed during the build"
@@ -99,7 +101,6 @@ out="$(mktemp -d "$PWD/.scratch/ararat-release.XXXXXX")"
 source_archive="$out/Ararat-source.tar.xz"
 zip="$out/$archive_name"
 ARARAT_VERSION="$release_version" \
-  ARARAT_BUILD_VERSION="$(date -u +%Y%m%d%H%M)" \
   ARARAT_CORRESPONDING_SOURCE_URL="https://github.com/$repo/releases/download/$tag/${source_archive##*/}" \
   "$scripts/bundle-app.sh" --release "$engine" "$out"
 notarize+=("$out/$app_name.app")

@@ -14,7 +14,7 @@ struct Interrupt {
 impl PinStorage for Interrupt {
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
         if self.fail.swap(false, Ordering::SeqCst) {
-            return Err(StoreError("Keychain unavailable".into()));
+            return Err(StoreError::new("Keychain unavailable".into()));
         }
         self.pins.read()
     }

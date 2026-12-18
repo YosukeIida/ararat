@@ -10,7 +10,7 @@ use super::{
     wire::{self, Clock, Coordinate, Device, Digest, Dot, Head, Key, Log, Operation, Value, Verb},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Batch {
     pub head: Head,
     pub log: Log,
@@ -45,8 +45,9 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct State {
+    #[serde(skip)]
     rows: std::sync::OnceLock<std::sync::Arc<BTreeMap<Key, Entry>>>,
     pub(super) batches: BTreeMap<Dot, Batch>,
     heads: BTreeMap<Device, Head>,
@@ -534,17 +535,11 @@ impl State {
     }
 
     pub(super) fn snapshot_value_at(&self, base: Option<Digest>, floor: Clock) -> Value {
-        let mut retained = BTreeMap::<Dot, BTreeSet<Key>>::new();
-        for (key, entries) in self.frontiers() {
-            for entry in entries {
-                retained.entry(entry.dot).or_default().insert(key.clone());
-            }
-        }
         wire::array([
             wire::optional(base),
             wire::array(self.heads.values().map(Head::value)),
             floor.value(),
-            wire::array(retained.into_iter().map(|(dot, keys)| {
+            wire::array(self.retained().into_iter().map(|(dot, keys)| {
                 let mut log = self.batches[&dot].log.clone();
                 log.operations.retain(|op| keys.contains(&op.key));
                 wire::array([
@@ -555,6 +550,27 @@ impl State {
                 ])
             })),
         ])
+    }
+
+    fn retained(&self) -> BTreeMap<Dot, BTreeSet<Key>> {
+        let mut retained = BTreeMap::<Dot, BTreeSet<Key>>::new();
+        for (key, entries) in self.frontiers() {
+            for entry in entries {
+                retained.entry(entry.dot).or_default().insert(key.clone());
+            }
+        }
+        retained
+    }
+
+    pub(super) fn advance_checkpoint(&mut self, hash: Digest) {
+        let retained = self.retained();
+        self.set_checkpoint(self.epoch, hash, self.high_water(), self.heads());
+        self.batches.retain(|dot, batch| {
+            let Some(keys) = retained.get(dot) else { return false };
+            batch.log.operations.retain(|op| keys.contains(&op.key));
+            batch.log.operations.shrink_to_fit();
+            true
+        });
     }
 
     pub(super) fn from_snapshot(value: &Value, scope: SnapshotCut<'_>) -> Result<Self> {

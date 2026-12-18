@@ -97,7 +97,47 @@ export function stream(db: RelayStorage, group: GroupRow, target: Page): Respons
   return cbor([head ? link(head) : [0n, null, null], rows.map(link)]);
 }
 
-export function proofs(db: RelayStorage, group: GroupRow, target: Page): Response {
+export function range(db: RelayStorage, group: GroupRow, target: Extract<Route, { through: bigint }>): Response {
+  const epoch = Number(target.epoch);
+  const proofs = target.kind === "proof-range";
+  let exclusion: Value = null;
+  if (target.epoch !== BigInt(group.epoch)) {
+    requireThat(proofs && target.epoch < BigInt(group.epoch), 409);
+    const closed = proofScope(db, group, target);
+    if (!closed.end || target.through > fromKey(closed.end)) return cbor([409n, "head"], 409);
+    exclusion = closed.exclusion;
+  }
+  if (!db.hasCutoff(epoch, target.device, target.through, target.chain)) return cbor([409n, "head"], 409);
+  const limit = proofs ? 512 : 256;
+  const entries: Value[] = [];
+  const last = target.after + BigInt(limit) < target.through ? target.after + BigInt(limit) : target.through;
+  const source = proofs ? "l.detached AS payload FROM log l" :
+    "b.body AS payload FROM log l JOIN blob b ON b.epoch = l.epoch AND b.name = l.name";
+  const cursor = db.storage.sql.exec<{ seq: ArrayBuffer; payload: ArrayBuffer }>(
+    `SELECT l.seq, ${source} WHERE l.epoch = ? AND l.device = ? AND l.seq > ? AND l.seq <= ? ORDER BY l.seq LIMIT ?`,
+    epoch, bind(target.device), bind(u64key(target.after)), bind(u64key(last)), limit);
+  let size = encode([[], exclusion]).length - 1;
+  let accepted = target.after;
+  for (const row of cursor) {
+    const seq = fromKey(row.seq);
+    if (seq !== accepted + 1n) break;
+    requireThat(seq <= last, 409);
+    const length = row.payload.byteLength;
+    size += 1 + encode(seq).length + byteStringHeader(length).length + length;
+    if (size + byteStringHeader(entries.length + 1).length > 2 * 1024 * 1024) {
+      requireThat(entries.length > 0, 413);
+      db.rowsRead += cursor.rowsRead;
+      return cbor([entries, exclusion]);
+    }
+    entries.push([seq, bytes(row.payload)]);
+    accepted = seq;
+  }
+  db.rowsRead += cursor.rowsRead;
+  if (accepted !== last) return cbor([409n, "missing"], 409);
+  return cbor([entries, exclusion]);
+}
+
+function proofScope(db: RelayStorage, group: GroupRow, target: Scope & { device: Bytes }) {
   requireThat(target.epoch <= BigInt(group.epoch), 409);
   const epoch = Number(target.epoch);
   let end = db.head(epoch, target.device)?.seq;
@@ -115,6 +155,11 @@ export function proofs(db: RelayStorage, group: GroupRow, target: Page): Respons
       exclusion = [kept + 1n, frozen.sequence, bytes(signed.entry)];
     }
   }
+  return { epoch, end, exclusion };
+}
+
+export function proofs(db: RelayStorage, group: GroupRow, target: Page): Response {
+  const { epoch, end, exclusion } = proofScope(db, group, target);
   const links = end ? db.query<{ detached: ArrayBuffer }>(`SELECT detached FROM log WHERE epoch = ? AND device = ?
     AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`, epoch, bind(target.device), bind(u64key(target.after)), end,
     Number(target.limit)) : [];

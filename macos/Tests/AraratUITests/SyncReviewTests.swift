@@ -314,12 +314,12 @@ import Testing
     #expect(current.answers.first?.key.id == "b")
 }
 
-@Test func failedProfileSetupOffersRetryUntilSyncSucceeds() {
+@Test func unclassifiedProfileFailureDoesNotOfferRetry() {
     var status = WorkspaceSyncStatus()
     status.active = true
     status.progress = "Up to date"
     status.error = "Could not create an empty profile."
-    #expect(status.canRetry)
+    #expect(!status.canRetry)
     #expect(status.connectionStatus != "Up to date")
     status.error = nil
     #expect(!status.canRetry)
@@ -378,7 +378,7 @@ import Testing
     #expect(status.connectionStatus == "Sending stopped")
     status.error = nil
     status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 0, sealed: 0, oversized: 1, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
-    #expect(status.connectionStatus == "Some edits not sent")
+    #expect(status.connectionStatus == "Review unsent edits")
 }
 
 @Test func onlyRepeatedConnectedAttemptsAtTheSameEditStopSending() {
@@ -393,7 +393,7 @@ import Testing
     }
     status.recordAttempt(first: 7, now: start.advanced(by: .seconds(30)))
     #expect(status.connectionStatus == "Sending stopped")
-    #expect(status.canRetry)
+    #expect(!status.canRetry)
     status.pending?.first = 8
     status.recordAttempt(first: 7, now: start.advanced(by: .seconds(45)))
     #expect(status.connectionStatus == "Waiting to send")
@@ -413,11 +413,11 @@ import Testing
     status.progress = "Up to date"
     status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 0, sealed: 0, oversized: 0, blocked: 2, dependent: 0,
                                  examples: ["Travel", "Rail"], first: nil, paused: false)
-    #expect(status.connectionStatus == "Some edits not sent")
+    #expect(status.connectionStatus == "Update Ararat")
     status.pending?.blocked = 0
     status.pending?.paused = false
     status.pending?.dependent = 1
-    #expect(status.connectionStatus == "Some edits not sent")
+    #expect(status.connectionStatus == "Review unsent edits")
     status.pending?.dependent = 0
     status.pending?.sealed = 1
     #expect(status.connectionStatus == "Waiting for confirmation")
@@ -441,4 +441,90 @@ import Testing
     #expect(status.connectionStatus == "Sending stopped")
     status.pending?.queued = 0
     #expect(status.connectionStatus == "Sending stopped")
+}
+
+@Test func syncHeldEditsWithPendingWorkAndConnectionFailures() {
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    let item = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", address: "https://example.test",
+                            sharedName: "Research", sharedPlace: "Archive", deleted: false)
+    let group = SyncHeldEdit(id: "g", items: [item], detached: false, reason: "")
+    status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 1, sealed: 0, oversized: 0, blocked: 0,
+                                 dependent: 0, examples: [], first: 7, paused: false, reviews: [group])
+    #expect(status.connectionStatus == "Review unsent edits")
+    #expect(!status.canRetry)
+    status.pending?.blocked = 1
+    #expect(status.connectionStatus == "Review unsent edits")
+    status.pending?.queued = 0
+    #expect(status.connectionStatus == "Review unsent edits")
+    status.pending?.reviews = []
+    #expect(status.connectionStatus == "Update Ararat")
+    status.pending?.blocked = 0
+    status.pending?.reviews = [group]
+    #expect(status.connectionStatus == "Review unsent edits")
+    status.recordFailure(CoreError.Store(message: "Relay request failed"))
+    #expect(!status.canRetry)
+    for kind in [SyncFailureKind.temporaryNetwork, .temporaryDatabase] {
+        status.recordFailure(CoreError.Sync(message: "changed wording", kind: kind))
+        #expect(status.canRetry)
+        status.retryAt = Date.distantFuture
+        #expect(!status.canRetry)
+        status.retryAt = nil
+    }
+    for error in ["Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 409",
+                  "Relay returned HTTP 429", "Relay returned HTTP 507", "Invalid signature"] {
+        status.error = error
+        #expect(!status.canRetry)
+        #expect(status.connectionStatus != "Review unsent edits")
+    }
+    status.recordFailure(CoreError.Sync(message: "Relay request failed", kind: .other))
+    #expect(!status.canRetry)
+    status.recordFailure(CoreError.Store(message: "key removal failed"), resetting: true)
+    #expect(status.canRetry)
+    status.recordFailure(CoreError.Sync(message: "reset", kind: .interruptedReset))
+    #expect(status.canRetry)
+    status.error = nil
+    #expect(!status.canRetry)
+    status.pending?.paused = true
+    status.recordFailure(CoreError.Sync(message: "offline", kind: .temporaryNetwork))
+    #expect(!status.canRetry)
+    #expect(status.connectionStatus == "Sending stopped")
+}
+
+@Test func syncDiscardConfirmationIdentifiesEveryEffect() {
+    let tab = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", address: "https://example.test",
+                           sharedName: nil, sharedPlace: nil, deleted: false)
+    let single = SyncDiscardConfirmation(group: SyncHeldEdit(id: "g", items: [tab], detached: false, reason: ""))
+    #expect(single.introduction == nil)
+    #expect(single.title == "Discard this local edit?")
+    #expect(single.result(tab).contains("will be removed"))
+    #expect(single.warning == "You can’t undo this.")
+    var moved = tab
+    moved.id = "b"
+    moved.sharedPlace = "Archive"
+    moved.sharedName = "Research"
+    let restored = SyncDiscardConfirmation(group: SyncHeldEdit(id: "m", items: [moved], detached: false, reason: ""))
+    #expect(restored.result(moved) == "“Research” will return to Archive on this Mac.")
+    #expect(restored.warning == "Other Macs won’t change. You can’t undo this.")
+    var renamed = moved
+    renamed.sharedName = "Research 2"
+    renamed.sharedPlace = "Work"
+    let peer = SyncDiscardConfirmation(group: SyncHeldEdit(id: "r", items: [renamed], detached: false, reason: ""))
+    #expect(peer.result(renamed) == "“Research 2” will return to Work on this Mac.")
+    renamed.sharedName = "Research › 2"
+    renamed.sharedPlace = "Work › Papers"
+    #expect(peer.result(renamed) == "“Research › 2” will return to Work › Papers on this Mac.")
+    var deleted = moved
+    deleted.id = "c"
+    deleted.deleted = true
+    let group = SyncHeldEdit(id: "h", items: [tab, moved, deleted], detached: false, reason: "")
+    let multiple = SyncDiscardConfirmation(group: group)
+    #expect(multiple.action == "Discard 3 Local Edits")
+    #expect(multiple.result(moved).contains("In the group · Archive › Research"))
+    #expect(multiple.result(deleted).contains("will reappear"))
+    #expect(multiple.introduction == "This will undo all 3 edits shown below on this Mac.")
+    #expect(multiple.warning == "Other Macs won’t change. You can’t undo this.")
+    var gone = group
+    gone.detached = true
+    #expect(SyncDiscardConfirmation(group: gone).result(moved) == moved.label)
 }

@@ -863,9 +863,13 @@ fn a_re_enrolled_mac_gets_a_repaired_tree() {
         .unwrap();
     let staged = stage(&world, &next, B, store);
     let approval = next.roster_tip();
+    let resume = rusqlite::Connection::open(&world.macs[1].path).unwrap();
+    resume.execute("INSERT INTO sync_resume VALUES (1, x'01', x'02')", []).unwrap();
     let workspace = store
         .install_reenrollment(next.clone(), staged, device(&replacement), approval)
         .unwrap();
+
+    assert_eq!(resume.query_row("SELECT count(*) FROM sync_resume", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     workspace.check_tree().unwrap();
     assert_eq!(shown(&workspace), shown(&world.macs[0].workspace));
     let shared = tab(&workspace, SHARED);

@@ -10,7 +10,6 @@ mkdir -p "$scratch"
 [[ ! -L "$scratch" ]] || { echo "Expected a worktree-local .scratch directory" >&2; exit 1; }
 unset ARARAT_SIGNING_IDENTITY ARARAT_FEED_URL ARARAT_CORRESPONDING_SOURCE_URL ARARAT_ED_PUBLIC_KEY
 swift package --package-path "$package" resolve >&2
-swift build --package-path "$package" --scratch-path "$scratch/sparkle-build" -Xswiftc -DARARAT_SPARKLE_VM --product Ararat >&2
 
 work="$(mktemp -d "$scratch/update.XXXXXX")"
 printf "Preparing %s\n" "$work" >&2
@@ -34,7 +33,10 @@ SWIFT
 )"
 export ARARAT_ED_PUBLIC_KEY
 for version in 1000 1001; do
-  ARARAT_VERSION="0.0.1-preview.$((version - 999))" ARARAT_BUILD_VERSION="$version" \
+  export ARARAT_BUILD_VERSION="$version"
+  "$scripts/build-core.sh" >&2
+  swift build --package-path "$package" --scratch-path "$scratch/sparkle-build" -Xswiftc -DARARAT_SPARKLE_VM --product Ararat >&2
+  ARARAT_VERSION="0.0.1-preview.$((version - 999))" \
     "$scripts/bundle-app.sh" --vm-update "$1" "$work/$version" >&2
   app="$work/$version/Ararat Preview.app"
   plist="$app/Contents/Info.plist"

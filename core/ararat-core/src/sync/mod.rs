@@ -12,12 +12,12 @@ pub mod roster;
 pub mod snapshot;
 pub mod transport;
 pub mod wire;
-pub use store::{InitialRole, Pending, Publication, PublicationStep, WriterState};
+pub use store::{InitialRole, Pending, ReviewGroup, ReviewItem, Publication, PublicationStep, WriterState};
 pub(crate) mod store;
 
 pub use crate::storage::StoreError as Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(super) fn invalid(message: &str) -> Error {
-    crate::storage::StoreError(message.into())
+    crate::storage::StoreError::new(message.into())
 }

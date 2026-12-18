@@ -208,6 +208,9 @@ fn run(
         }
     }
     w.converge()?;
+    for mac in &w.macs {
+        assert!(mac.store().sync_pending().unwrap().reviews.is_empty());
+    }
     Ok(true)
 }
 
@@ -342,6 +345,7 @@ fn restore_arriving_while_an_archive_is_queued_or_signed() {
                 w.converge().unwrap();
                 for i in 0..2 {
                     w.reopen(i);
+                    assert!(w.macs[i].store().sync_pending().unwrap().reviews.is_empty());
                     assert_eq!(
                         w.macs[i].workspace.is_archived(&tab),
                         signed.is_none_or(|(first, _)| first == 0)

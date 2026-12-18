@@ -3604,7 +3604,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       report(error)
       let reason: String
       switch error as? CoreError {
-      case .Store: reason = "Couldn’t save the changes."
+      case .Store, .Sync: reason = "Couldn’t save the changes."
       case .Edit: reason = "The archive selection is unavailable."
       default: reason = "Try again."
       }

@@ -118,8 +118,8 @@ erDiagram
 | Table | Column | Meaning |
 | --- | --- | --- |
 | `sync_outbox` | `ordinal` | Dispatch order, oldest first |
-| `sync_outbox` | `intent` | JSON array of edits in one pending batch |
-| `sync_outbox` | `status` | Send state (`queued`, `sealed`, `uncertain`, `accepted`, `oversized`, `blocked`) |
+| `sync_outbox` | `intent` | JSON array of edits in one pending batch or review group. The first edit of a review group records the failed key, batch lengths, shared input digest, build number and whether the item is gone |
+| `sync_outbox` | `status` | Send state (`queued`, `sealed`, `uncertain`, `accepted`, `large`, `dependent`, `blocked`, `review`) |
 | `sync_outbox` | `name` | Object name from the sealed header, or NULL before sealing |
 | `sync_outbox` | `blob` | Sealed bytes for transmission or retry, or NULL before sealing |
 

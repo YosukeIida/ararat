@@ -95,8 +95,11 @@ fn held_edits(db: &Connection) -> Result<Vec<Edit>> {
     Ok(held)
 }
 
-fn held_keys(db: &Connection) -> Result<BTreeSet<Key>> {
-    Ok(held_edits(db)?.into_iter().map(|edit| edit.key).collect())
+fn held_keys(db: &Connection) -> Result<initial::HeldKeys> {
+    Ok(initial::HeldKeys {
+        blocked: held_edits(db)?.into_iter().map(|edit| edit.key).collect(),
+        review: review::keys(db)?,
+    })
 }
 
 fn read_backup(path: &std::path::Path) -> Result<Workspace> {
@@ -148,13 +151,14 @@ impl Store {
         self.sync_transaction(|tx| Self::removed(tx))
     }
 
-    fn can_reset(tx: &Connection, pins: &[u8], scope: Option<Scope>) -> Result<bool> {
+    fn can_reset(tx: &Connection, pins: Option<&[u8]>, scope: Option<Scope>) -> Result<bool> {
         let mirror = Pins::mirror(tx)?;
         let eligible = match scope {
             None => mirror.is_none() && !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_outbox) OR EXISTS(SELECT 1 FROM sync_checkpoint_release)",
                 [], |r| r.get::<_, bool>(0))?,
             Some(scope) => {
+                let Some(pins) = pins else { return Ok(false) };
                 let anchor = Pins::decode(pins)?;
                 Self::removed(tx)? && mirror.as_deref() == Some(pins)
                     && scope.group == anchor.group && scope.device == anchor.device
@@ -179,7 +183,7 @@ impl Store {
             if let Some(scope) = &scope {
                 if !removal || scope.generation != generation || scope.genesis != genesis { return Ok(false); }
             }
-            Self::can_reset(tx, &raw, scope)
+            Self::can_reset(tx, Some(&raw), scope)
         })? { return Ok(false); }
         let pinned = roster.revision(pins.roster_revision)?;
         let latest = roster.tip();
@@ -203,9 +207,17 @@ impl Store {
     }
 
     pub fn begin_sync_reset(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<()> {
+        self.begin_reset(Some(pins), manifest)
+    }
+
+    pub fn begin_candidate_reset(&self, manifest: Vec<u8>) -> Result<()> {
+        self.begin_reset(None, manifest)
+    }
+
+    fn begin_reset(&self, pins: Option<Vec<u8>>, manifest: Vec<u8>) -> Result<()> {
         let platform = self.pins.clone().ok_or_else(|| invalid("Missing independent pins"))?;
         self.sync_transaction(move |tx| {
-            if !Self::can_reset(tx, &pins, Scope::read(tx)?)? || platform.read()? != Some(pins) || manifest.is_empty() {
+            if !Self::can_reset(tx, pins.as_deref(), Scope::read(tx)?)? || platform.read()? != pins || manifest.is_empty() {
                 return Err(invalid("The restored workspace changed."));
             }
             tx.execute("INSERT INTO sync_reset VALUES (1, ?1)", [manifest])?;
@@ -301,6 +313,17 @@ impl Store {
         };
         Ok(attempt.header.checkpoint == Some(staged.checkpoint)
             && staged.state.head(&attempt.header.device).is_none_or(|head| head.dot.seq < seq))
+    }
+
+    pub(in crate::sync) fn unconfirmed_digest(tx: &Connection) -> Result<Option<Digest>> {
+        let sealed = tx.query_row(
+            "SELECT blob FROM sync_outbox WHERE blob IS NOT NULL ORDER BY ordinal LIMIT 1",
+            [], |r| r.get::<_, Vec<u8>>(0),
+        ).optional()?;
+        if let Some(blob) = sealed {
+            return Ok(Some(crypto::digest(&blob)));
+        }
+        Ok(Publish::read(tx)?.and_then(|p| p.sealed).map(|raw| crypto::digest(&raw)))
     }
 
     pub fn sync_initial_lease(&self) -> Result<Option<Group>> {
@@ -428,7 +451,7 @@ impl Store {
                     return Err(invalid("Restored writer or independent anchor changed"));
                 }
                 tx.execute_batch(
-                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox WHERE status <> 'blocked'; DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download;
+                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox WHERE status NOT IN ('blocked','review'); DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download; DELETE FROM sync_resume;
                      DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload; DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
                      DELETE FROM sync_clear; DELETE FROM sync_clear_cursor; DELETE FROM sync_selected;
                      DELETE FROM sync_local_key;",
@@ -713,7 +736,7 @@ impl Store {
                 .as_deref()
                 .ok_or_else(|| invalid("Independent sync pins are required"))?;
             let pins = Pins::check(tx, Some(platform))?;
-            tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit; DELETE FROM sync_download; DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload;")?;
+            tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit; DELETE FROM sync_download; DELETE FROM sync_resume; DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload;")?;
             progress.discard_review()?;
             pins.write(tx, platform)
         })
@@ -825,6 +848,7 @@ fn install_initial(
             if !progress.preview.local_only.contains(&intent.key) {
                 pending.insert(intent.key.clone());
                 let mut edit = Edit::between(intent.key, intent.before, intent.after)?;
+                edit.extra = intent.extra;
                 edit.stamp = intent.stamp;
                 edit.owner_millis = intent.owner_millis;
                 mapped.push(edit);

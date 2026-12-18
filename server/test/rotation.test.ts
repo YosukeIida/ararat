@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { expect, test } from "vitest";
 import { base64url, binary, chunkBytes, encode, hash, tuple, type Value, type Bytes } from "../src/wire";
-import { append, checkpoint, relay, fill, groupPath, manifest, openStage, paced, result, rootLease, send, sign, signedBlob, sql, stageChunk, started } from "./support";
+import { append, checkpoint, claim, claims, relay, fill, groupPath, manifest, openStage, paced, result, rootLease, send, sign, signedBlob, sql, stageChunk, started } from "./support";
 
 const budget = () => sql(db => db.exec<{ ordinary: number; protection: number }>("SELECT * FROM day_budget").toArray()[0]);
 type A = Awaited<ReturnType<typeof started>>;
@@ -201,3 +201,16 @@ test("a physical limit without obsolete snapshots refuses an append", async () =
   expect(await result(await append(a.author, 1n, log), 409)).toEqual([409n, 0n]);
   expect(await remaining()).toBe(0);
 }, 60000);
+
+test("a limit claim follows the surviving key through rotation with no ordinary budget", async () => {
+  await paced(async advance => {
+    const a = await started();
+    await result(await claim(a.author, a.tip));
+    await sql(db => { db.exec("UPDATE day_budget SET ordinary = 50000"); });
+    const st = await rotate(a, { epoch: 1n, revision: 1n, tip: a.tip, statement: a.statement,
+      base: a.initial.digest }, fill(16, 79), 1, advance, 100);
+    expect(await claims(a.author, st.epoch, st.read)).toEqual([st.tip, "history-v2", []]);
+    await result(await claim(a.author, a.tip), 409);
+    expect((await budget()).ordinary).toBe(50000);
+  });
+});

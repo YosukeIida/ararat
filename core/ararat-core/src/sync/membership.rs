@@ -29,6 +29,14 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    pub fn admitted(&self, roster: &Roster) -> Result<bool> {
+        let Some(member) = roster.tip().members.get(&self.id) else { return Ok(false); };
+        if member.sign != self.sign || member.seal != self.seal {
+            return Err(invalid("Recovery candidate keys disagree with the signed roster"));
+        }
+        Ok(true)
+    }
+
     pub fn value(self) -> Value {
         array([bytes(self.id), bytes(self.sign), bytes(self.seal)])
     }

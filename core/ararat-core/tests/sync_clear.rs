@@ -473,12 +473,15 @@ fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
     assert!(preview(&w).is_empty());
     w.macs[0].store = None;
     let db = rusqlite::Connection::open(&w.macs[0].path).unwrap();
+    db.execute("INSERT INTO sync_resume VALUES (1, x'01', x'02')", []).unwrap();
     db.execute_batch(
         "INSERT INTO sync_previous_local VALUES (x'01', x'0203', x'0405');
         PRAGMA user_version=8",
     )
     .unwrap();
     w.reopen(0);
+
+    assert_eq!(db.query_row("SELECT count(*) FROM sync_resume", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     assert_eq!(clear_rows(&w, 0), (0, 0));
     assert!(w.macs[0].workspace.is_archived(&ids[64]));
     assert_eq!(preview(&w), vec![ids[64].clone()]);

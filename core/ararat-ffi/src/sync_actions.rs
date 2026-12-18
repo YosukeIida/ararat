@@ -317,7 +317,7 @@ impl SyncGroupAction {
             recovery_approval: None,
         };
         let pins = store.store.independent_pins()?;
-        let stage = catchup.restart(client, pins.clone(), self.device.keys.candidate()?.id, pins.is_some(), &store.store)?;
+        let stage = catchup.preview(client, pins.clone(), self.device.keys.candidate()?.id, pins.is_some(), &store.store)?;
         if let Some(lease) = publication {
             if store.store.sync_initial_lease()? != Some(lease.id) && !stage.matches_lease(lease) {
                 return Err(invalid("Renewed lease differs from the verified cut"));
@@ -422,8 +422,12 @@ impl SyncGroupAction {
         let client = self.client(&platform)?;
         let lease = lease.lease.lock().unwrap().clone();
         let clock = paced_clock(&platform, &client, 1200, |now| client.renew_initial(lease.id, now).map(|_| ()));
-        let client = self.client(&platform)?.with_relay_clock(&clock);
-        let (staged, now) = self.stage(&client, &workspace, None)?;
+        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
+        let (staged, now) = self.stage(&client, &workspace, None).inspect_err(|_| {
+            if let Ok(now) = client.time() {
+                let _ = client.release_initial(lease.id, now);
+            }
+        })?;
         let request = Publication {
             role: if approved.creator {
                 InitialRole::Creator
@@ -452,7 +456,7 @@ impl SyncGroupAction {
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<(), CoreError> {
         let platform = Platform(platform);
-        let client = self.client(&platform)?;
+        let client = self.client(&platform)?.under_lease();
         let (staged, now) = self.stage(&client, &workspace, None)?;
         let mut lease = lease.lease.lock().unwrap();
         let mut id = [0; 16];
@@ -497,7 +501,7 @@ impl SyncGroupAction {
             |now| client.renew_initial(id, now).map(|_| ()),
             burst,
         );
-        let client = self.client(&platform)?.with_relay_clock(&clock);
+        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
         if guard.expires <= client.time()?.saturating_add(1200) {
             match client.renew_initial(id, client.time()?) {
                 Ok(renewed) => *guard = renewed,
@@ -505,7 +509,16 @@ impl SyncGroupAction {
                 Err(e) => return Err(e.into()),
             }
         }
-        let (staged, now) = self.stage(&client, &workspace, Some(&mut guard))?;
+        let (staged, now) = match self.stage(&client, &workspace, Some(&mut guard)) {
+            Err(CoreError::Store { message }) if message == ararat_core::sync::catchup::RECHECK_BEFORE_LEASE => {
+                match client.release_initial(id, client.time()?) {
+                    Err(error) if error.0 == "Relay returned HTTP 409" => {}
+                    result => result?,
+                }
+                return Ok(SyncPublicationStep::NeedsLease);
+            }
+            result => result?,
+        };
         let lease = guard.clone();
         drop(guard);
         let mut local = workspace.workspace.lock().unwrap();
@@ -555,7 +568,7 @@ impl SyncGroupAction {
         let client = self.client(&platform)?;
         let id = lease.id;
         let clock = paced_clock(&platform, &client, 1200, |now| client.renew_initial(id, now).map(|_| ()));
-        let client = self.client(&platform)?.with_relay_clock(&clock);
+        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
         let (staged, now) = self.stage(&client, &workspace, None)?;
         Ok(workspace.store.sync_reapprove_initial(
             self.epoch.clone(),
@@ -771,7 +784,8 @@ impl SyncJoinerChannel {
 
 #[derive(uniffi::Object)]
 pub struct SyncRecoveryAction {
-    group: SyncGroupAction,
+    group: Arc<SyncGroupAction>,
+    joined: bool,
     offer: ararat_core::sync::membership::RecoveryOffer,
 }
 
@@ -784,53 +798,131 @@ pub struct SyncRecoverySelection {
     pub frozen_cbor: Option<Vec<u8>>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, zeroize::ZeroizeOnDrop)]
+struct RecoveryCandidate {
+    origin: String,
+    generation: wire::Group,
+    operator: Device,
+    group: wire::Group,
+    genesis: Device,
+    signing: Device,
+    sealing: Device,
+}
+
+impl RecoveryCandidate {
+    fn check_group(&self, origin: &str, generation: wire::Group, operator: Device,
+                   group: wire::Group, genesis: Device) -> Result<(), CoreError> {
+        if self.origin != origin || self.generation != generation || self.operator != operator
+            || self.group != group || self.genesis != genesis
+        {
+            return Err(invalid("This Mac is still joining another sync group. Enter that group’s recovery phrase to finish, or reset sync on this Mac to start over."));
+        }
+        Ok(())
+    }
+}
+
 #[uniffi::export]
-impl SyncDeviceAction {
-    pub fn start_recovery(
-        &self,
-        phrase: String,
-        origin: String,
-        generation: Vec<u8>,
-        operator: Vec<u8>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Arc<SyncRecoveryAction>, CoreError> {
-        let phrase = Zeroizing::new(phrase);
-        let generation = sync_fixed(generation)?;
-        let operator = sync_fixed(operator)?;
-        let platform = Platform(platform);
-        let discovery = Client::new(
-            &platform,
-            &origin,
-            [0; 16],
-            generation,
-            self.keys.signing.clone(),
-        )?;
-        let seconds = discovery.time()?;
-        let offer = discovery.lookup_recovery(&phrase, seconds)?;
+pub fn check_recovery_candidate(saved: Vec<u8>, next: Vec<u8>) -> Result<(), CoreError> {
+    let Ok(old) = serde_json::from_slice::<RecoveryCandidate>(&Zeroizing::new(saved)) else {
+        return Ok(());
+    };
+    let new = serde_json::from_slice::<RecoveryCandidate>(&Zeroizing::new(next))
+        .map_err(|_| invalid("Invalid recovery candidate."))?;
+    old.check_group(&new.origin, new.generation, new.operator, new.group, new.genesis)
+}
+
+#[uniffi::export]
+pub fn start_sync_recovery(
+    saved: Option<Vec<u8>>,
+    phrase: String,
+    origin: String,
+    generation: Vec<u8>,
+    operator: Vec<u8>,
+    platform: Arc<dyn SyncPlatform>,
+) -> Result<Arc<SyncRecoveryAction>, CoreError> {
+    let phrase = Zeroizing::new(phrase);
+    let generation = sync_fixed(generation)?;
+    let operator = sync_fixed(operator)?;
+    let platform = Platform(platform);
+    let mut device = SyncDeviceAction::generate()?;
+    let discovery = Client::new(
+        &platform,
+        &origin,
+        [0; 16],
+        generation,
+        device.keys.signing.clone(),
+    )?;
+    let seconds = discovery.time()?;
+    let offer = discovery.lookup_recovery(&phrase, seconds)?;
+    if let Some(bytes) = saved.map(Zeroizing::new)
+        && let Ok(old) = serde_json::from_slice::<RecoveryCandidate>(&bytes)
+    {
+        old.check_group(&origin, generation, operator, offer.group, offer.genesis)?;
+        device = Arc::new(SyncDeviceAction {
+            keys: DeviceKeys {
+                signing: Zeroizing::new(old.signing),
+                sealing: Zeroizing::new(old.sealing),
+            },
+        });
+    }
+    let register = |device: &SyncDeviceAction| -> SyncResult<Epoch> {
         let client = Client::new(
             &platform,
             &origin,
             offer.group,
             generation,
-            self.keys.signing.clone(),
+            device.keys.signing.clone(),
         )?;
-        let epoch = client.begin_recovery(&offer, self.keys.candidate()?, &operator, seconds)?;
-        let group = SyncGroupAction {
-            epoch: Arc::new(epoch),
-            secrets: EpochSecrets {
-                content: offer.secrets.content.clone(),
-                recovery: offer.secrets.recovery.clone(),
-            },
-            device: Arc::new(SyncDeviceAction {
-                keys: DeviceKeys {
-                    signing: self.keys.signing.clone(),
-                    sealing: self.keys.sealing.clone(),
-                },
-            }),
-            origin,
-            operator,
-        };
-        Ok(Arc::new(SyncRecoveryAction { group, offer }))
+        match client.prepare_recovery(&offer, device.keys.candidate()?, None, seconds) {
+            Err(e) if matches!(e.0.as_str(), "Relay returned HTTP 403" | "Relay returned HTTP 409") => {}
+            result => {
+                result?;
+            }
+        }
+        client.recovery_epoch(&offer, &operator, seconds)
+    };
+    let mut epoch = register(&device)?;
+    let candidate = device.keys.candidate()?;
+    let joined = candidate.admitted(epoch.roster())?;
+    if !joined && epoch.roster().admission_revision(&candidate.id).is_some() {
+        device = SyncDeviceAction::generate()?;
+        epoch = register(&device)?;
+    }
+    let group = Arc::new(SyncGroupAction {
+        epoch: Arc::new(epoch),
+        secrets: EpochSecrets {
+            content: offer.secrets.content.clone(),
+            recovery: offer.secrets.recovery.clone(),
+        },
+        device,
+        origin,
+        operator,
+    });
+    Ok(Arc::new(SyncRecoveryAction {
+        group,
+        offer,
+        joined,
+    }))
+}
+
+#[uniffi::export]
+impl SyncRecoveryAction {
+    pub fn joined_group(&self) -> Option<Arc<SyncGroupAction>> {
+        self.joined.then(|| self.group.clone())
+    }
+
+    pub fn candidate_credential(&self) -> Result<Vec<u8>, CoreError> {
+        let group = &self.group;
+        serde_json::to_vec(&RecoveryCandidate {
+            origin: group.origin.clone(),
+            generation: group.epoch.generation(),
+            operator: group.operator,
+            group: self.offer.group,
+            genesis: self.offer.genesis,
+            signing: *group.device.keys.signing,
+            sealing: *group.device.keys.sealing,
+        })
+        .map_err(|_| invalid("Cannot encode sync credentials."))
     }
 }
 
@@ -894,6 +986,9 @@ impl SyncRecoveryAction {
     }
 
     pub fn add(&self, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
+        if let Some(group) = self.joined_group() {
+            return Ok(group);
+        }
         let platform = Platform(platform);
         let client = self.group.client(&platform)?;
         let keys = &self.group.device.keys;
@@ -911,19 +1006,13 @@ impl SyncRecoveryAction {
 
 impl SyncRecoveryAction {
     fn prepare_rotation(
-        &self, selection: SyncRecoverySelection, client: &Client<'_>, adapter: &Platform,
+        &self, workspace: &WorkspaceStore, selection: SyncRecoverySelection, client: &Client<'_>, adapter: &Platform,
     ) -> Result<(Lease, ararat_core::sync::membership::Proposal), CoreError> {
         use ararat_core::sync::membership::{Proposal, RecoveryRotation, RecoverySelection};
         let seconds = client.time()?;
+        client.prepare_recovery(&self.offer, self.group.device.keys.candidate()?, None, seconds)?;
         let mut snapshot_id = [0; 16];
         getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
-        let lease = client.acquire_recovery_rotation(&self.offer, snapshot_id, seconds)?;
-        let staged = (|| {
-        if let Some(frozen) = &selection.frozen_cbor
-            && wire::decode_heads(frozen)? != lease.heads
-        {
-            return Err(invalid("The frozen heads changed. Review the recovery cut again."));
-        }
         let now = seconds
             .checked_mul(1000)
             .ok_or_else(|| invalid("Relay time overflow."))?;
@@ -944,9 +1033,8 @@ impl SyncRecoveryAction {
         let keys = &self.group.device.keys;
         let candidate = keys.candidate()?;
         let id = candidate.id;
-        let author = self.offer.authorization();
         let clock = session::rotation::paced_clock(adapter, client, 480, |now| {
-            client.renew_rotation(lease.id, candidate, Some(&author), now)
+            client.prepare_recovery(&self.offer, candidate, None, now).map(|_| ())
         });
         let paced = self.group.client(adapter)?.with_relay_clock(&clock);
         let lost = selection
@@ -967,34 +1055,56 @@ impl SyncRecoveryAction {
         if floor.is_some_and(|floor| floor.millis > now.saturating_add(300_000)) {
             return Err(invalid("The confirmed clock floor is ahead of relay time."));
         }
-        let state = if let Some(cutoff) = selection.cutoff_cbor {
-            let cut =
-                catchup.verified_prefix(&paced, &wire::decode_heads(&cutoff)?, floor.is_some())?;
-            if cut.frozen != lease.heads {
-                return Err(invalid("The frozen recovery heads changed."));
+        enum Cut {
+            Reviewed(ararat_core::sync::catchup::VerifiedPrefix),
+            Current(Staged),
+        }
+        let cut = match (selection.cutoff_cbor, selection.frozen_cbor) {
+            (Some(cutoff), Some(frozen)) => {
+                let cut = catchup.resume_prefix(&paced, &wire::decode_heads(&cutoff)?, floor.is_some(), &workspace.store)?;
+                if cut.frozen != wire::decode_heads(&frozen)? {
+                    return Err(invalid("The frozen heads changed. Review the recovery cut again."));
+                }
+                Cut::Reviewed(cut)
             }
-            cut.state
-        } else {
-            let cut = catchup.fetch_reenrollment(&paced, None, id)?;
-            if !cut.matches_lease(&lease) {
-                return Err(invalid("The frozen recovery target changed."));
-            }
-            cut.state().clone()
+            (None, None) if floor.is_none() => Cut::Current(catchup.preview(&paced, None, id, false, &workspace.store)?),
+            _ => return Err(invalid("Review the recovery cut before rotating.")),
         };
-        let proposal = Proposal::recover_rotate(RecoveryRotation {
-            epoch,
-            secrets: &self.offer.secrets,
-            candidate: keys,
-            selection: RecoverySelection {
-                lost: &lost,
-                keep: &keep,
-            },
-            lease: lease.id,
-            snapshot_id,
-            cut: &state,
-            frozen: &lease.heads,
-            floor,
-        })?;
+        let lease = client.acquire_recovery_rotation(&self.offer, snapshot_id, client.time()?)?;
+        let author = self.offer.authorization();
+        let lease_id = lease.id;
+        let clock = paced_clock(adapter, client, 480, |now| {
+            client.renew_rotation(lease_id, candidate, Some(&author), now)
+        });
+        let paced = self.group.client(adapter)?.with_relay_clock(&clock);
+        let staged = (|| {
+            let state = match cut {
+                Cut::Reviewed(cut) if cut.frozen == lease.heads => {
+                    catchup.check_frozen(&paced, &lease, client.time()?)?;
+                    cut.state
+                }
+                Cut::Reviewed(_) => return Err(invalid("The frozen heads changed. Review the recovery cut again.")),
+                Cut::Current(stage) => catchup.rotation_state(&paced, stage, &lease)?,
+            };
+            let now = client.time()?;
+            if now >= lease.expires || floor.is_some_and(|v| v.millis > now.saturating_mul(1000).saturating_add(300_000)) {
+                return Err(invalid("Review recovery again. The lease or clock changed."));
+            }
+            let proposal = Proposal::recover_rotate(RecoveryRotation {
+                epoch,
+                secrets: &self.offer.secrets,
+                candidate: keys,
+                selection: RecoverySelection {
+                    lost: &lost,
+                    keep: &keep,
+                },
+                lease: lease.id,
+                snapshot_id,
+                cut: &state,
+                frozen: &lease.heads,
+                floor,
+            })?;
+            workspace.store.finish_check()?;
             Ok(proposal)
         })();
         match staged {
