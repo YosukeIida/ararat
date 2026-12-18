@@ -423,18 +423,33 @@ impl<'a> Rebase<'a> {
                 continue;
             }
             let mut after = edit.reapply(current)?;
+            let mut reorder_only = false;
             if (edit.before.is_none() || edit.fields.iter().any(|field| field == "membership"))
                 && let (Some(mut item), Some(former)) = (
-                item_body(&edit.key, after.as_deref())?,
-                item_body(&edit.key, current)?,
-            ) && (item.same_placement(&former)
-                || self.only_reorders_where_it_was(&edit, &former)?)
+                    item_body(&edit.key, after.as_deref())?,
+                    item_body(&edit.key, current)?,
+                )
             {
-                item.membership = former.membership;
-                after = Some(serde_json::to_vec(&item)?);
+                let place = &item.membership.parent;
+                let different_parent =
+                    former.membership.parent.is_some() && former.membership.parent != *place;
+                let reordered = different_parent
+                    && (edit.reorder_only
+                        || item_body(&edit.key, edit.before.as_deref())?
+                            .is_some_and(|before| before.membership.parent == *place));
+                let shown = self.view.items.get(&edit.key.id);
+                if item.same_placement(&former)
+                    || reordered && shown.is_none_or(|item| item.membership.parent != *place)
+                {
+                    item.membership = former.membership;
+                    after = Some(serde_json::to_vec(&item)?);
+                } else {
+                    reorder_only = reordered;
+                }
             }
             let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
             let mut rebased = Edit::between(edit.key, shared, after)?;
+            rebased.reorder_only = reorder_only;
             rebased.stamp = edit.stamp;
             rebased.owner_millis = edit.owner_millis;
             rebased.extra = edit.extra;
@@ -511,21 +526,6 @@ impl<'a> Rebase<'a> {
         }
         *edits = kept;
         Ok(())
-    }
-
-    fn only_reorders_where_it_was(&self, edit: &Edit, shared: &records::ItemBody) -> Result<bool> {
-        let (Some(before), Some(after)) = (
-            item_body(&edit.key, edit.before.as_deref())?,
-            item_body(&edit.key, edit.after.as_deref())?,
-        ) else {
-            return Ok(false);
-        };
-        let place = before.membership.parent;
-        let shown = self.view.items.get(&edit.key.id);
-        Ok(place == after.membership.parent
-            && shared.membership.parent.is_some()
-            && shared.membership.parent != place
-            && shown.is_none_or(|item| item.membership.parent != place))
     }
 
     fn hold_dependents(&mut self, edits: &mut Vec<Edit>) -> Result<()> {

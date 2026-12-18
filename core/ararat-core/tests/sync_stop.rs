@@ -352,3 +352,22 @@ fn restore_arriving_while_an_archive_is_queued_or_signed() {
         }
     }
 }
+
+#[test]
+fn changing_space_identity_is_refused_before_it_can_block_sync() {
+    let mut w = World::new(2);
+    let mut changed = w.macs[0]
+        .workspace
+        .spaces
+        .iter()
+        .find(|s| s.id == "home")
+        .unwrap()
+        .clone();
+    std::mem::swap(&mut changed.today, &mut changed.pinned);
+    let result = w.macs[0]
+        .store()
+        .write_confirmed(vec![Op::Put(Record::Space(changed))]);
+    assert_eq!(result.unwrap_err().0, "Cannot change entity identity");
+    w.reopen(0);
+    w.assert_both_still_send();
+}

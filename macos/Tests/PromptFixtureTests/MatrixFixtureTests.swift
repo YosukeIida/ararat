@@ -245,6 +245,22 @@ func privateSwitcherThumbnailStaysInMemoryAndNavigationInvalidatesIt() async thr
     #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
 }
 
+@Test @MainActor
+func closingPrivateTabWhileReserveIsPendingDropsTheImageAndCancelsCapture() async throws {
+    let (adapter, fake, host, tab) = try privateThumbnailFixture(in: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { adapter.shutdown() }
+    let item = try #require(tab.itemId)
+    let api = try #require(tab as? any ARTabAPI)
+    adapter.windowHost(host, captureSwitcherThumbnailsForTabs: [api])
+    try #require(fake.thumbnailCompletions.count == 1)
+    _ = fake.thumbnailCompletions.removeFirst().finish(NSImage(size: NSSize(width: 156, height: 104)), false)
+    try #require(adapter.switcherThumbnail(item: item, live: tab.liveId) != nil)
+    adapter.windowHost(host, reserveSwitcherThumbnailForTab: api, afterDelay: 0.05)
+    _ = try adapter.session.queue.sync { try adapter.session.store?.liveClose(item: item) }
+    try await matrixWait { adapter.switcherThumbnail(item: item, live: tab.liveId) == nil }
+    #expect(fake.thumbnailCompletions.isEmpty)
+}
+
 enum SwitcherReserveFailure: CaseIterable {
     case visible, hidden, navigated, navigatedAfterScheduling, replacedAfterScheduling, cached, cachedAfterScheduling
 }

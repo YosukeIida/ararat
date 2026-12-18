@@ -11,10 +11,24 @@ fn combinations(kind: &str, id: &str, values: Vec<Value>) -> usize {
     }
     let start = std::time::Instant::now();
     let mut failures = 0;
-    let mut unreachable = 0;
+    let mut refused = 0;
     for (i, before) in rows.iter().enumerate() {
         for (j, after) in rows.iter().enumerate() {
-            let edit = Edit::between(key.clone(), before.clone(), after.clone()).unwrap();
+            let edit = match Edit::between(key.clone(), before.clone(), after.clone()) {
+                Ok(edit) => edit,
+                Err(error) => {
+                    assert_eq!(kind, "space");
+                    assert_eq!(error.0, "Cannot change entity identity");
+                    let op = Operation {
+                        key: key.clone(),
+                        verb: Verb::Put,
+                        body: after.clone(),
+                    };
+                    assert_eq!(expand(&op, before.as_deref()).unwrap_err().0, error.0);
+                    refused += rows.len();
+                    continue;
+                }
+            };
             for (k, shared) in rows.iter().enumerate() {
                 let result = edit.reapply(shared.as_deref()).and_then(|body| {
                     if let Some(raw) = body {
@@ -23,19 +37,6 @@ fn combinations(kind: &str, id: &str, values: Vec<Value>) -> usize {
                     Ok(())
                 });
                 if let Err(error) = result {
-                    if kind == "space" && error.0 == "Invalid schema-1 space" {
-                        let op = Operation {
-                            key: key.clone(),
-                            verb: Verb::Put,
-                            body: after.clone(),
-                        };
-                        assert_eq!(
-                            expand(&op, before.as_deref()).unwrap_err().0,
-                            "Cannot change entity identity"
-                        );
-                        unreachable += 1;
-                        continue;
-                    }
                     if failures < 3 {
                         eprintln!("{kind} {i}/{j}/{k}: {error:?}");
                     }
@@ -45,22 +46,18 @@ fn combinations(kind: &str, id: &str, values: Vec<Value>) -> usize {
         }
     }
     eprintln!(
-        "{kind}: {} triples, {unreachable} unreachable space identity changes, {failures} failures in {:?}",
+        "{kind}: {} triples, {refused} refused before queueing, {failures} failures in {:?}",
         rows.len().pow(3),
         start.elapsed()
     );
     if kind == "space" {
-        assert_eq!(
-            unreachable, 192,
-            "ordinary edits cannot change the pinned or today root"
-        );
+        assert_eq!(refused, 1560);
     }
     failures
 }
 
 #[test]
-#[ignore = "exhaustive record matrix"]
-fn valid_rows_reapply_except_unreachable_space_identity_changes() {
+fn valid_rows_reapply_or_the_identity_change_is_refused_before_queueing() {
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("../../../tests/fixtures/sync-v1/records.json")).unwrap();
     let rows = |kind: &str| {

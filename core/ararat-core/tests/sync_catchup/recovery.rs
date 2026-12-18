@@ -2508,6 +2508,36 @@ fn rejoining_after_deletion_does_not_question_an_unchanged_tab() {
 }
 
 #[test]
+fn a_new_space_shows_its_profiles_archive_again_on_both_macs() {
+    let (mut world, mut macs, tab) = archive_pair(false);
+    let ops = macs[0].ws.archive_item(&tab).unwrap();
+    macs[0].write(ops);
+    world.settle(&mut macs).unwrap();
+    let ops = macs[0].ws.delete_space("work").unwrap();
+    macs[0].write(ops);
+    world.settle(&mut macs).unwrap();
+    for (m, directory) in macs.iter().zip(["Profile 1", "Profile 7"]) {
+        let view = m.store().sync_archive_view(m.ws.clone()).unwrap();
+        assert_eq!(view.archive_display_profile(&tab), Some(Profile::from_directory(directory)));
+        assert!(view.is_regular_profile(directory));
+        assert!(!view.spaces.iter().any(|space| space.profile.directory() == directory));
+    }
+    other_space(&mut macs[1]);
+    world.settle(&mut macs).unwrap();
+    for (m, directory) in macs.iter_mut().zip(["Profile 1", "Profile 7"]) {
+        let mut view = m.store().sync_archive_view(m.ws.clone()).unwrap();
+        view.repair_tree();
+        let profile = Profile::from_directory(directory);
+        assert!(view.archive().iter().any(|row| row.id == tab));
+        assert!(view.archive_visible_in(&tab, Some(&profile)));
+        assert!(!view.archive_visible_in(&tab, Some(&Profile::Default)));
+        view.restore_item("w", &tab).unwrap();
+        assert_eq!(view.shown_space("w"), Some("other"));
+        assert_eq!(view.selected("w"), Some(tab.as_str()));
+    }
+}
+
+#[test]
 fn a_new_space_and_restart_leave_archived_items_alone() {
     for split in [false, true] {
         let (mut world, mut macs, tab) = archive_pair(split);

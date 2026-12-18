@@ -190,25 +190,32 @@ func syncStatusShortReceiveKeepsFocusAndQueuesTheClick() async throws {
 }
 
 @Test @MainActor
-func syncStatusLeftoverMarksPermitSetupOrReview() async throws {
+func syncStatusLeftoverMarksOfferRestoreOnlyWithGroupCredentials() async throws {
     for item in SyncCredentialItem.allCases {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-        defer { try? FileManager.default.removeItem(atPath: path) }
+        let root = try testTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("local.sqlite").path
         let platform = MemorySlot(path)
-        let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+        defer { try? platform.removePins() }
+        _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: platform)
+        let fixture = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
         let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
-        store.turnOff()
+        #expect(!store.syncActive())
         var credentials = try FixtureCredentials(store: store)
         credentials.marker = item
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: credentials, installed: {})
         let model = SyncSettingsModel(sync: sync)
+        #expect(model.status.connectionStatus == "Checking…")
         model.attach()
         await withCheckedContinuation { done in
             sync.perform({ $0.retry() }) { _ in done.resume() }
         }
         #expect(model.status.connectionStatus != "Checking…")
         if item == .group {
-            #expect(model.status.setupAvailable)
+            #expect(!model.status.setupAvailable)
+            #expect(model.status.restoredWriter?.pinsSurvived == true)
+            #expect(!model.status.canSetUp)
+            #expect(model.status.connectionStatus == "This Mac was restored and can’t send edits yet")
         } else {
             #expect(model.status.connectionStatus == "Sync is off")
             #expect(!model.status.rotating && !model.status.replacing && !model.status.resumingPairing)
@@ -287,10 +294,64 @@ func syncStatusAnotherStatusDoesNotBringBackAnOldCount() async throws {
     sync.workspaceChanged()
     let now = try store.syncPending().queued
     try await waitUntil { model.status.pending?.queued == now }
+    store.delayRead()
+    defer { store.finish.signal() }
     await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
-    try await Task.sleep(for: .seconds(1))
+    let wait: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 2) == .success }
+    let started = await Task.detached { wait() }.value
+    try #require(started)
+    #expect(model.status.connectionStatus == "Waiting to send")
     #expect(model.status.pending?.queued == now)
     model.detach()
+}
+
+@Test @MainActor
+func syncStatusCancellingPairingClearsItsError() async throws {
+    let (path, platform, store, _) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.turnOff()
+    let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 3, count: 16),
+                                    operator: Data(repeating: 4, count: 32))
+    let saved = try WorkspaceSync.approvedPair(deployment: deployment, rendezvous: Data(repeating: 5, count: 16),
+        device: SyncDeviceAction.generate(),
+        reservation: SyncReservedPairing(slot: Data(repeating: 6, count: 16), expires: 4_000_000_000, now: 1),
+        message: Data([1]), backup: "")
+    let slot = StatusSlot([.pairing: saved])
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    try #require(model.status.resumingPairing && model.status.error != nil)
+    await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
+    #expect(!model.status.resumingPairing && model.status.error == nil)
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(model.status.canSetUp && model.status.connectionStatus == "Sync is off")
+    #expect(model.status.error == nil)
+}
+
+@Test @MainActor
+func syncStatusReplacementDropsTheOldCountBeforeReviewAndPublication() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    try await waitUntil { model.status.pending?.queued == 1 }
+    store.turnOff()
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(model.status.connectionStatus == "Review Workspace Merge")
+    #expect(model.status.pending == nil)
+    store.initial = true
+    var counts: [UInt64] = []
+    let seen = model.$status.sink { if let pending = $0.pending { counts.append(pending.queued) } }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    seen.cancel()
+    #expect(model.status.publishing)
+    #expect(counts.isEmpty)
 }
 
 @Test @MainActor
@@ -305,6 +366,9 @@ func syncStatusAnErrorStaysWhenTheUnfinishedStepIsGone() async throws {
     await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
     await Task.yield()
     let first = model.status.error
+    try slot.save(Data(), as: .pairing)
+    await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
+    #expect(model.status.error == first)
     try slot.remove(.rotation)
     await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
     await Task.yield()
@@ -373,4 +437,60 @@ func syncStatusStartingPairingOrRotationEndsSetup() async throws {
     #expect(!queued.canSetUp)
     queued.rotating = false
     #expect(!queued.canSetUp)
+}
+
+@Test @MainActor
+func escapeCancelsSyncResetConfirmation() throws {
+    _ = NSApplication.shared
+    var cancelled = false
+    let host = NSHostingView(rootView: SyncResetConfirmation(unfinished: false, cancel: { cancelled = true },
+                                                              confirm: { Issue.record("Escape confirmed reset") }))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 504, height: 260), styleMask: [], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53))
+    #expect(window.performKeyEquivalent(with: escape))
+    #expect(cancelled)
+}
+
+@Test @MainActor
+func escapeDismissesAttachedSyncResetSheetAfterEditingText() async throws {
+    _ = NSApplication.shared
+    let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [], backing: .buffered, defer: false)
+    let field = NSTextField(string: "Edited")
+    parent.contentView = field
+    let sheet = NSWindow()
+    for window in [parent, sheet] {
+        window.alphaValue = 0
+        window.animationBehavior = .none
+        window.setFrameOrigin(NSPoint(x: -50000, y: -50000))
+    }
+    defer {
+        if sheet.sheetParent === parent { parent.endSheet(sheet) }
+        sheet.contentViewController = nil
+        sheet.orderOut(nil)
+        parent.orderOut(nil)
+    }
+    try #require(parent.makeFirstResponder(field))
+    try #require((parent.firstResponder as? NSTextView)?.isFieldEditor == true)
+    var cancelled = false
+    sheet.contentViewController = NSHostingController(rootView: SyncResetConfirmation(unfinished: false) {
+        cancelled = true
+        parent.endSheet(sheet)
+    } confirm: {
+        Issue.record("Escape confirmed reset")
+    })
+    parent.beginSheet(sheet, completionHandler: nil)
+    try #require(parent.attachedSheet === sheet)
+    sheet.contentView?.layoutSubtreeIfNeeded()
+    let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53))
+    sheet.sendEvent(escape)
+    try await waitUntil { parent.attachedSheet == nil }
+    #expect(cancelled)
+    #expect(field.stringValue == "Edited")
 }

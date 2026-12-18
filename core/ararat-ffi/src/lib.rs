@@ -92,10 +92,44 @@ impl SyncPageChanges {
     }
 }
 
+struct WorkspaceState {
+    model: Workspace,
+    thumbnails: Option<ararat_core::command_bar::ThumbnailIndex>,
+}
+
+impl From<Workspace> for WorkspaceState {
+    fn from(model: Workspace) -> Self { Self { model, thumbnails: None } }
+}
+
+impl std::ops::Deref for WorkspaceState {
+    type Target = Workspace;
+    fn deref(&self) -> &Workspace { &self.model }
+}
+
+impl std::ops::DerefMut for WorkspaceState {
+    fn deref_mut(&mut self) -> &mut Workspace {
+        self.thumbnails = None;
+        &mut self.model
+    }
+}
+
+impl WorkspaceState {
+    fn update_thumbnails(&mut self, ops: &[Op]) {
+        let Some(index) = &mut self.thumbnails else { return };
+        for op in ops {
+            match op {
+                Op::Put(Record::LastSelected { item, at }) => index.select(item, *at),
+                Op::Put(Record::Window(_) | Record::FolderState { .. } | Record::SectionState { .. }) => {}
+                _ => { self.thumbnails = None; return; }
+            }
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct WorkspaceStore {
     store: Store,
-    workspace: Mutex<Workspace>,
+    workspace: Mutex<WorkspaceState>,
     live: Mutex<ararat_core::live::Live>,
     private: bool,
     sync_installs: AtomicU64,
@@ -150,7 +184,7 @@ pub struct ClearArchiveItem {
 #[uniffi::export(foreign)]
 pub trait SyncPlatform: Send + Sync {
     fn allocate_profiles(&self, count: u64, registered: Vec<String>, existing: Vec<String>) -> Result<Vec<String>, CoreError>;
-    fn remove_legacy_sync(&self);
+    fn remove_legacy_sync(&self, backup: Option<String>) -> bool;
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError>;
     fn pin_advance(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError>;
     fn clock(&self) -> Option<SyncClockReading>;
@@ -160,8 +194,8 @@ pub trait SyncPlatform: Send + Sync {
 struct Platform(Arc<dyn SyncPlatform>);
 
 impl ararat_core::sync::pins::PinStorage for Platform {
-    fn remove_legacy_sync(&self) {
-        self.0.remove_legacy_sync();
+    fn remove_legacy_sync(&self, backup: Option<String>) -> bool {
+        self.0.remove_legacy_sync(backup)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, ararat_core::storage::StoreError> {
         self.0.pin_read().map_err(|_| ararat_core::storage::StoreError("Independent pins unavailable".into()))
@@ -204,11 +238,15 @@ fn sync_fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], CoreError> {
 }
 
 impl WorkspaceStore {
+    fn displayed_snapshot(&self, view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+        snapshot_with_clear(view, window_id, &self.store.waiting_clear())
+    }
+
     fn create_tab_locked(&self, workspace: &mut Workspace, window_id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
         let ops = workspace.create_tab(&window_id, &url)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     fn receive_cycle(&self, cycle: SyncCycle, platform: Arc<dyn SyncPlatform>, send: bool) -> Result<sync_actions::Received, CoreError> {
@@ -320,12 +358,12 @@ impl WorkspaceStore {
             let current = if let Some(approval) = reenrollment {
                 let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
                 self.store.sync_record_sample(sample.clone())?;
-                current
+                Some(current)
             } else {
-                self.store.install_sync(epoch.clone(), staged, relay_millis)?
+                self.store.install_sync_if_changed(epoch.clone(), staged, relay_millis)?
             };
-            if *workspace != current { self.install_received(&mut workspace, current); }
-            if let Some(current) = self.store.sync_advance_clear()? && *workspace != current {
+            if let Some(current) = current && **workspace != current { self.install_received(&mut workspace, current); }
+            if let Some(current) = self.store.sync_advance_clear()? && **workspace != current {
                 self.install_received(&mut workspace, current);
             }
             if send && network.delay.get().is_none() && network.quota.get().is_none() && network.failure.borrow().is_none()
@@ -436,24 +474,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into()).into()), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -495,13 +533,16 @@ impl WorkspaceStore {
         let ops = workspace.set_archive_after(profile, value.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn snapshot(&self, window_id: String) -> WorkspaceSnapshot {
-        let workspace = self.workspace.lock().unwrap().clone();
-        let view = self.store.sync_archive_view(workspace.clone()).unwrap_or(workspace);
-        snapshot(view, &window_id)
+        let (workspace, waiting) = {
+            let workspace = self.workspace.lock().unwrap();
+            (workspace.clone(), self.store.waiting_clear())
+        };
+        let view = self.store.snapshot_archive_view(workspace.clone()).unwrap_or(workspace);
+        snapshot_with_clear(view, &window_id, &waiting)
     }
 
     pub fn folder_drag_rows(&self, window_id: String, folder_id: String) -> Vec<Row> {
@@ -547,7 +588,7 @@ impl WorkspaceStore {
         let ops = workspace.move_pane(&item_id, forward)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn convert_split(&self, window_id: String, split_id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -557,7 +598,7 @@ impl WorkspaceStore {
         let ops = workspace.convert_split(&split_id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U25d: Add Left/Right Split. The new pane opens the New Tab page; the caller selects it
@@ -569,7 +610,7 @@ impl WorkspaceStore {
         let (ops, change) = workspace.add_split_pane(&item_id, side.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(SplitChange { snapshot: snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
+        Ok(SplitChange { snapshot: self.displayed_snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
     }
 
     // U25d: Separate Tab from Split. The pane becomes its own Today row right after the split
@@ -581,7 +622,7 @@ impl WorkspaceStore {
         let ops = workspace.separate_pane(&item_id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U25d: drag-to-split. The dragged row takes the dropped side of the shown row.
@@ -593,7 +634,7 @@ impl WorkspaceStore {
         let (ops, change) = workspace.make_split(&dragged_id, &target_id, side.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(SplitChange { snapshot: snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
+        Ok(SplitChange { snapshot: self.displayed_snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
     }
 
     #[uniffi::method(default(local_state_json = None))]
@@ -697,7 +738,7 @@ impl WorkspaceStore {
                 };
                 return Ok(ImportResult {
                     workspace_refusal: Some(format!("Workspace was not imported. It would {reason} while sync is on. If you already imported it on another Mac, you don't need to import it here. Otherwise, {action} in Arc and import again.")),
-                    snapshot: snapshot(workspace.clone(), &window_id),
+                    snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
                     report: import::ImportReport::default().into(),
                     favicon_profiles: Vec::new(),
                 });
@@ -708,8 +749,8 @@ impl WorkspaceStore {
         if changes_loaded_tab {
             return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
         }
-        *workspace = next;
-        Ok(ImportResult { workspace_refusal: None, snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
+        **workspace = next;
+        Ok(ImportResult { workspace_refusal: None, snapshot: self.displayed_snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
     }
 
     pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
@@ -729,7 +770,7 @@ impl WorkspaceStore {
         let op = workspace.rename_profile(directory, &name)?;
         self.store.write(vec![op]);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn register_regular_profiles(&self, directories: Vec<String>) -> Result<(), CoreError> {
@@ -746,7 +787,7 @@ impl WorkspaceStore {
         ops.extend(next.register_profile_bindings(reused, true)?);
         if !ops.is_empty() {
             self.store.write_confirmed(ops)?;
-            *workspace = next;
+            **workspace = next;
         }
         Ok(())
     }
@@ -861,7 +902,7 @@ impl WorkspaceStore {
         let ops = workspace.add_rule(rule.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn edit_rule(&self, window_id: String, rule: Rule) -> Result<WorkspaceSnapshot, CoreError> {
@@ -870,7 +911,7 @@ impl WorkspaceStore {
         let ops = workspace.edit_rule(rule.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn delete_rule(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -879,7 +920,7 @@ impl WorkspaceStore {
         let ops = workspace.delete_rule(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn move_rule(&self, window_id: String, id: String, index: u32) -> Result<WorkspaceSnapshot, CoreError> {
@@ -888,7 +929,7 @@ impl WorkspaceStore {
         let ops = workspace.move_rule(&id, index as usize)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_default_destination(&self, window_id: String, destination: Destination) -> Result<WorkspaceSnapshot, CoreError> {
@@ -897,15 +938,16 @@ impl WorkspaceStore {
         let ops = workspace.set_default_destination(destination.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn select_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.select_item(&window_id, &id)?;
+        let ops = workspace.model.select_item(&window_id, &id)?;
+        workspace.update_thumbnails(&ops);
         self.store.write(ops);
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn show_space(&self, window_id: String, space_id: String) -> Result<(), CoreError> {
@@ -945,8 +987,8 @@ impl WorkspaceStore {
             _ => {}
         }
         self.store.write(ops);
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        **workspace = next;
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn show_space_selecting_tab(&self, window_id: String, space_id: String, item_id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -961,8 +1003,8 @@ impl WorkspaceStore {
         if !valid { return Err(CoreError::Edit { message: "Tab is not visible in the requested space".into() }); }
         ops.extend(next.select_item(&window_id, &item_id)?);
         self.store.write(ops);
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        **workspace = next;
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn recent_space_for_profile(&self, window_id: String, profile: Profile) -> Option<String> {
@@ -1080,7 +1122,7 @@ impl WorkspaceStore {
         let ops = workspace.close_item(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1088,8 +1130,8 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap();
         let mut next = workspace.clone();
         self.store.write_confirmed(next.archive_item(&id)?)?;
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        **workspace = next;
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn sync_clear_archive_preview(&self, window_id: String) -> Result<Vec<ClearArchiveItem>, CoreError> {
@@ -1112,7 +1154,7 @@ impl WorkspaceStore {
         if let Some(current) = self.store.confirm_clear(items.into_iter().map(|item| item.id).collect())? {
             self.install_received(&mut workspace, current);
         }
-        Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
+        Ok(self.displayed_snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
     }
 
     pub fn archive_little_window(&self, window_id: String, profile: String, url: String, title: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1122,7 +1164,7 @@ impl WorkspaceStore {
         let ops = workspace.archive_little_window(&window_id, &profile, &url, &title)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     #[uniffi::method(default(profile = None))]
@@ -1135,11 +1177,11 @@ impl WorkspaceStore {
                 .unwrap_or_default().as_millis() as u64;
             next.renew_expired(&id, now)
         } else {
-            next.restore_item_in_profile(&window_id, &id, profile.as_deref())?
+            next.restore_listed_item(&window_id, &id, profile.as_deref(), &self.store.waiting_clear())?
         };
         self.store.write_confirmed(ops)?;
-        *workspace = next;
-        Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
+        **workspace = next;
+        Ok(self.displayed_snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
     }
 
     pub fn initial_space_profile(&self) -> Option<String> {
@@ -1159,8 +1201,8 @@ impl WorkspaceStore {
         let mut ops = next.register_profile_bindings(vec![directory], false)?;
         ops.extend(next.create_space(&window_id, &name, &space_id)?);
         self.store.write_confirmed(ops)?;
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        **workspace = next;
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn create_space_in_profile(&self, window_id: String, name: String, space_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1173,8 +1215,8 @@ impl WorkspaceStore {
         for op in &space_ops { next.apply(op); }
         ops.extend(space_ops);
         self.store.write_confirmed(ops)?;
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        **workspace = next;
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn rename_space(&self, window_id: String, space_id: String, name: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1183,7 +1225,7 @@ impl WorkspaceStore {
         let ops = workspace.rename_space(&space_id, &name)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_space_icon(&self, window_id: String, space_id: String, icon: Option<String>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1192,7 +1234,7 @@ impl WorkspaceStore {
         let ops = workspace.set_space_icon(&space_id, icon)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_space_look(&self, window_id: String, space_id: String, look: Option<Look>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1201,7 +1243,7 @@ impl WorkspaceStore {
         let ops = workspace.set_space_look(&space_id, look.map(Into::into))?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn move_space(&self, window_id: String, space_id: String, index: u32) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1210,14 +1252,14 @@ impl WorkspaceStore {
         let ops = workspace.move_space(&space_id, index as usize)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn delete_archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut view = self.store.sync_archive_view(workspace.clone())?;
-        let ops = view.delete_archive_item(&id)?;
+        let ops = view.delete_listed_archive_item(&id, &self.store.waiting_clear())?;
         self.store.write_confirmed(ops.clone())?;
         let mut live = self.live.lock().unwrap();
         self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
@@ -1225,7 +1267,7 @@ impl WorkspaceStore {
             _ => None,
         }).collect());
         for op in &ops { workspace.apply(op); }
-        Ok(snapshot(view, &window_id))
+        Ok(self.displayed_snapshot(view, &window_id))
     }
 
     pub fn move_item(&self, window_id: String, id: String, container: String, index: u32, open_folder: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1235,7 +1277,7 @@ impl WorkspaceStore {
         let ops = workspace.move_item(&id, &container, index as usize, open_folder)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn duplicate_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1244,7 +1286,7 @@ impl WorkspaceStore {
         let ops = workspace.duplicate_item(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn create_folder(&self, window_id: String, id: String, name: String, container: String, index: u32, wrapping: Vec<String>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1253,7 +1295,7 @@ impl WorkspaceStore {
         let ops = workspace.create_folder(&id, &name, &container, index as usize, &wrapping)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn rename_folder(&self, window_id: String, id: String, name: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1262,7 +1304,7 @@ impl WorkspaceStore {
         let ops = workspace.rename_folder(&id, &name)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn delete_folder(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1271,7 +1313,7 @@ impl WorkspaceStore {
         let ops = workspace.delete_folder(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn rename_tab(&self, window_id: String, id: String, title: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1280,7 +1322,7 @@ impl WorkspaceStore {
         let ops = workspace.rename_tab(&id, &title)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_folder_collapsed(&self, window_id: String, id: String, collapsed: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1289,7 +1331,7 @@ impl WorkspaceStore {
         let ops = workspace.set_folder_collapsed(&id, collapsed)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_section_collapsed(&self, window_id: String, space_id: String, collapsed: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1298,7 +1340,7 @@ impl WorkspaceStore {
         let ops = workspace.set_section_collapsed(&space_id, collapsed)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // Read on its own rather than in SpaceSnapshot: the record is per space and the
@@ -1315,7 +1357,7 @@ impl WorkspaceStore {
         let (ops, batch) = workspace.clear_today(&space_id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(ClearTodayResult { snapshot: snapshot(workspace.clone(), &window_id),
+        Ok(ClearTodayResult { snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             batch: (!self.private).then(|| std::sync::Arc::new(ClearTodayUndo { batch, selected })) })
     }
 
@@ -1363,7 +1405,7 @@ impl WorkspaceStore {
         let ops = workspace.set_new_tab_row_shown(shown);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27c: the Spaces pane's scroll direction. The same synced record as the New Tab row
@@ -1374,7 +1416,7 @@ impl WorkspaceStore {
         let ops = workspace.set_space_scroll_direction(direction.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27d: the Appearance pane's Tooltips switch (D4). The same synced settings record as the
@@ -1385,7 +1427,7 @@ impl WorkspaceStore {
         let ops = workspace.set_tooltips_shown(shown);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn flush(&self) -> Result<(), CoreError> {
@@ -1414,7 +1456,7 @@ impl WorkspaceStore {
         let ops = workspace.set_little_window_open_in(open_in.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_little_window_close_after(&self, window_id: String, close_after: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1423,7 +1465,7 @@ impl WorkspaceStore {
         let ops = workspace.set_little_window_close_after(close_after);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27k: the Appearance pane's Theme (D5). The same synced settings record as the switches
@@ -1434,7 +1476,7 @@ impl WorkspaceStore {
         let ops = workspace.set_theme(theme.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27w W1: the Websites pane's eight defaults, the same synced settings record. The pane
@@ -1451,7 +1493,7 @@ impl WorkspaceStore {
         let ops = workspace.set_site_defaults(defaults);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27p P2/P3: the Privacy pane's cookies, GPC and history retention, the same synced
@@ -1463,7 +1505,7 @@ impl WorkspaceStore {
         let ops = workspace.set_privacy(privacy.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // P5b: the General pane's When Ararat opens, the same synced settings record. The app reads
@@ -1475,7 +1517,7 @@ impl WorkspaceStore {
         let ops = workspace.set_startup(startup.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_warn_before_quitting(&self, window_id: String, warn: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1484,7 +1526,7 @@ impl WorkspaceStore {
         let ops = workspace.set_warn_before_quitting(warn);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // P5b: the General pane's download folder and ask-each-file switch, a device record (F3: the
@@ -1632,7 +1674,7 @@ impl WorkspaceStore {
         let mut next_live = live.clone();
         let (ops, commands) = next_live.archive_split(&mut next, &item)?;
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         *live = next_live;
         Ok(commands.into_iter().map(|(live_id, command)| LiveCloseTarget { live_id, command: command.into() }).collect())
     }
@@ -1645,7 +1687,7 @@ impl WorkspaceStore {
         let mut next_live = live.clone();
         let (ops, command) = next_live.archive(&mut next, &item)?;
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         *live = next_live;
         live.command_sent(&command);
         Ok(command.into())
@@ -1661,14 +1703,14 @@ impl WorkspaceStore {
             let mut live = self.live.lock().unwrap();
             self.sync_page_changes.lock().unwrap().discard(&mut live, expired);
             drop(live);
-            return Ok(Some(LiveBatch { snapshot: snapshot(view, &window_id), targets: Vec::new() }));
+            return Ok(Some(LiveBatch { snapshot: self.displayed_snapshot(view, &window_id), targets: Vec::new() }));
         }
         let (ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
         if ops.is_empty() { return Ok(None); }
         self.store.write(ops);
         self.store.flush()?;
         Ok(Some(LiveBatch {
-            snapshot: snapshot(workspace.clone(), &window_id),
+            snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             targets: targets.into_iter().map(|(live_id, command)| LiveCloseTarget { live_id, command: command.into() }).collect(),
         }))
     }
@@ -1680,7 +1722,7 @@ impl WorkspaceStore {
         self.store.write(ops);
         self.store.flush()?;
         Ok(LiveBatch {
-            snapshot: snapshot(workspace.clone(), &window_id),
+            snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             targets: targets.into_iter().map(|(live_id, command)| LiveCloseTarget { live_id, command: command.into() }).collect(),
         })
     }
@@ -1698,11 +1740,11 @@ impl WorkspaceStore {
         let has_items = if self.private { !ops.is_empty() } else { !batch.items.is_empty() };
         if has_items {
             self.store.write_confirmed(ops)?;
-            *workspace = next_workspace;
+            **workspace = next_workspace;
             *live = next_live;
         }
         Ok(LiveClearToday {
-            snapshot: snapshot(workspace.clone(), &window_id),
+            snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             has_items,
             batch: (!self.private).then(|| std::sync::Arc::new(ClearTodayUndo { batch, selected })),
             targets: targets.into_iter()
@@ -1719,8 +1761,8 @@ impl WorkspaceStore {
             matches!(op, ararat_core::model::Op::Put(ararat_core::model::Record::Window(state))
                 if state.id == window_id && state.selected.as_ref() == Some(id)))).cloned();
         self.store.write_confirmed(ops)?;
-        *workspace = next;
-        let mut result = snapshot(workspace.clone(), &window_id);
+        **workspace = next;
+        let mut result = self.displayed_snapshot(workspace.clone(), &window_id);
         if restored_selection.is_some() { result.selected_id = restored_selection; }
         Ok(result)
     }
@@ -1729,7 +1771,8 @@ impl WorkspaceStore {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut live = self.live.lock().unwrap();
-        let (ops, outcome) = live.apply(&mut workspace, transaction.into());
+        let (ops, outcome) = live.apply(&mut workspace.model, transaction.into());
+        workspace.update_thumbnails(&ops);
         if let Some(error) = &outcome.error { return Err(error.clone().into()); }
         self.store.write(ops);
         let mut outcome: LiveApplyOutcome = outcome.into();
@@ -2251,9 +2294,17 @@ pub struct WorkspaceSnapshot {
     pub has_archived_items: bool,
     #[uniffi(default = None)]
     pub suggested_profile: Option<String>,
+    #[uniffi(default = [])]
+    pub spaceless_archives: Vec<SpacelessArchive>,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
+pub struct SpacelessArchive {
+    pub profile: WorkspaceProfile,
+    pub tab_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WorkspaceProfile {
     pub directory: String,
     pub name: String,
@@ -2757,13 +2808,17 @@ thread_local! {
     static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+fn snapshot(view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+    snapshot_with_clear(view, window_id, &Default::default())
+}
+
+fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::collections::HashSet<String>) -> WorkspaceSnapshot {
     #[cfg(test)]
     SNAPSHOTS.set(SNAPSHOTS.get() + 1);
     view.repair_tree();
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
     let mut tree = None;
-    let archived = view.archive();
+    let archived = view.archive_except(waiting);
     let has_archived_items = !archived.is_empty();
     let suggested_profile = if view.spaces.is_empty() {
         archived.iter().find_map(|item| {
@@ -2772,29 +2827,44 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
                 .then(|| profile.directory().to_owned())
         })
     } else { None };
-    let archive = archived.into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
+    let profiles: Vec<_> = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
+        directory: directory.into(), name: view.profile_display_name(directory).into(),
+    }).collect();
+    let mut spaceless_archives: Vec<_> = profiles.iter()
+        .filter(|p| !view.is_private() && !view.spaces.iter().any(|space| space.profile.directory() == p.directory))
+        .map(|p| SpacelessArchive { profile: p.clone(), tab_count: 0 }).collect();
+    let archive = archived.into_iter().filter_map(|item| {
+        let visible = view.archive_visible_in(&item.id, profile);
+        let summary = if visible { None } else {
+            if spaceless_archives.is_empty() || view.item_profile_is_retired(&item.id) { return None; }
+            let owner = view.archive_display_profile(&item.id)?;
+            Some(spaceless_archives.iter_mut().find(|row| row.profile.directory == owner.directory())?)
+        };
         let members: Vec<_> = if matches!(item.kind, ItemKind::Split { .. }) {
             tree.get_or_insert_with(|| SidebarTree::new(&view)).archived_members(&item.id)
         } else { Vec::new() }.into_iter()
+            .filter(|member| !waiting.contains(&member.id))
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
+        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + members.len() as u32;
+        if let Some(row) = summary {
+            row.tab_count += tab_count;
+            return None;
+        }
         let (title, url) = match &item.kind {
             ItemKind::Tab { url, .. } => (item.display_title().to_string(), url.clone()),
             _ => (members.iter().map(|(title, _)| *title).collect::<Vec<_>>().join(" / "), members.first().map(|(_, url)| url.to_string()).unwrap_or_default()),
         };
-        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + members.len() as u32;
         let restore_profiles = view.restore_profiles(&item.id).map(|directories| directories.into_iter().map(|directory|
             WorkspaceProfile { directory: directory.into(), name: view.profile_display_name(directory).into() }).collect());
-        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count, restore_profiles }
+        Some(ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count, restore_profiles })
     }).collect();
+    spaceless_archives.retain(|row| row.tab_count > 0);
     view.collapse_splits();
     let tree = SidebarTree::new(&view);
     // The window's current row, so a collapsed holder (folder or pinned section) keeps it
     // visible in this window's rows.
     let current = view.selected(window_id);
-    let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
-        directory: directory.into(), name: view.profile_display_name(directory).into(),
-    }).collect();
-    WorkspaceSnapshot { archive, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, spaceless_archives, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {
@@ -2876,6 +2946,36 @@ fn row(ws: &Workspace, tree: &SidebarTree, depth: usize, sibling_index: usize, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_selection_reuses_the_tree_and_receive_drops_deleted_items() {
+        use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
+        let path = std::env::temp_dir().join(format!("ararat-thumbnails-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
+        let tabs: Vec<_> = (0..9).map(|i| store.create_tab("one".into(), format!("https://{i}.example")).unwrap().selected_id.unwrap()).collect();
+        let eligible = || store.switcher_thumbnail_spaces("one".into()).into_iter().find(|s| s.id == "work").unwrap().items;
+        assert_eq!(eligible().len(), 6);
+        for id in &tabs {
+            store.select_item("one".into(), id.clone()).unwrap();
+            CHILDREN_SCANS.set(0);
+            CHILDREN_BY_PARENT_SCANS.set(0);
+            let items = eligible();
+            assert_eq!((CHILDREN_SCANS.get(), CHILDREN_BY_PARENT_SCANS.get()), (0, 0));
+            assert_eq!(items.last(), Some(id));
+            assert_eq!(items.len(), 6);
+            assert_eq!(items[..5], store.recent_tabs("one".into(), None).iter().map(|row| match &row.target { SuggestionTarget::Tab { id, .. } => id.clone(), _ => unreachable!() }).collect::<Vec<_>>());
+        }
+        let mut local = store.workspace.lock().unwrap();
+        let mut received = local.clone();
+        received.archive_item(&tabs[8]).unwrap();
+        received.delete_archive_item(&tabs[8]).unwrap();
+        store.install_received(&mut local, received);
+        drop(local);
+        assert!(!eligible().contains(&tabs[8]));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn private_transactions_validate_before_epoch_and_live_closes_remove_rows() {
@@ -3782,17 +3882,26 @@ impl WorkspaceStore {
     }
 
     pub fn switcher_thumbnail_spaces(&self, window_id: String) -> Vec<SwitcherThumbnailSpace> {
-        use ararat_core::command_bar::switcher_thumbnail_items;
-        let mut workspace = self.workspace.lock().unwrap().clone();
-        workspace.repair_tree();
-        workspace.spaces.iter().map(|space| SwitcherThumbnailSpace {
-            id: space.id.clone(),
-            profile: match &space.profile {
-                ararat_core::model::Profile::Default => "Default".into(),
-                ararat_core::model::Profile::Named(name) => name.clone(),
-            },
-            items: switcher_thumbnail_items(&workspace, &window_id, space),
-        }).collect()
+        use ararat_core::command_bar::ThumbnailIndex;
+        let mut state = self.workspace.lock().unwrap();
+        let WorkspaceState { model, thumbnails } = &mut *state;
+        let spaces = |workspace: &Workspace, index: &ThumbnailIndex| {
+            workspace.spaces.iter().map(|space| SwitcherThumbnailSpace {
+                id: space.id.clone(),
+                profile: match &space.profile {
+                    ararat_core::model::Profile::Default => "Default".into(),
+                    ararat_core::model::Profile::Named(name) => name.clone(),
+                },
+                items: index.items(workspace, &window_id, space),
+            }).collect()
+        };
+        if let Some(index) = thumbnails { return spaces(model, index); }
+        let mut view = model.clone();
+        let reusable = view.repair_tree().is_empty();
+        let index = ThumbnailIndex::new(&view);
+        let result = spaces(&view, &index);
+        if reusable { *thumbnails = Some(index); }
+        result
     }
 
     pub fn create_external_tab(&self, window_id: String, space: String, profile: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -3816,6 +3925,6 @@ impl WorkspaceStore {
         let ops = workspace.set_tab_url(&id, &url)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 }

@@ -14,6 +14,49 @@ private func creationSnapshot() -> WorkspaceSnapshot {
 }
 
 @Test @MainActor
+func archiveOffersNewSpaceForTheProfileUntilASpaceArrives() throws {
+    _ = NSApplication.shared
+    var snapshot = creationSnapshot()
+    let work = WorkspaceProfile(directory: "Profile 1", name: "Work")
+    snapshot.profiles = [WorkspaceProfile(directory: "Research", name: "Research"), work]
+    snapshot.spacelessArchives = [SpacelessArchive(profile: work, tabCount: 3)]
+    let privateSidebar = SidebarView(snapshot: snapshot)
+    privateSidebar.privateWindow = true
+    privateSidebar.setLibraryOpen(true)
+    #expect(!privateSidebar.libraryOpen)
+    let sidebar = SidebarView(snapshot: snapshot)
+    sidebar.setLibraryOpen(true)
+    let library = try #require(creationDescendants(sidebar).compactMap { $0 as? LibraryView }.first)
+    #expect(!library.clearArchiveButton.isEnabled)
+    #expect(library.filteredEntries.isEmpty)
+    #expect(library.table.numberOfRows == 1)
+    library.setSearchQuery("Work")
+    #expect(library.table.enclosingScrollView?.isHidden == true)
+    library.setSearchQuery("")
+    let row = try #require(library.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    #expect(row.accessibilityLabel() == "Work has 3 archived tabs.")
+    let button = try #require(creationDescendants(row).compactMap { $0 as? NSButton }.first)
+    #expect(button.title == "New Space…")
+    button.performClick(nil)
+    #expect(sidebar.createSpaceOpen && !sidebar.libraryOpen)
+    let page = try #require(creationDescendants(sidebar).compactMap { $0 as? CreateSpaceView }.first)
+    #expect(page.directory == work.directory)
+    sidebar.setLibraryOpen(true)
+    snapshot.spacelessArchives = []
+    sidebar.update(snapshot: snapshot)
+    #expect(library.table.enclosingScrollView?.isHidden == true)
+    snapshot.archive = [ArchiveEntry(id: "a", title: "Work", url: "https://example.test", lifecycleChangedAt: 1, tabCount: 1)]
+    snapshot.spacelessArchives = [SpacelessArchive(profile: work, tabCount: 1)]
+    sidebar.update(snapshot: snapshot)
+    #expect(library.table.numberOfRows == 3)
+    let last = try #require(library.table.view(atColumn: 0, row: 2, makeIfNecessary: true))
+    #expect(last.accessibilityLabel() == "Work has 1 archived tab.")
+    library.setSearchQuery("Work")
+    #expect(library.table.numberOfRows == 2)
+    #expect(library.filteredEntries == snapshot.archive)
+}
+
+@Test @MainActor
 func newSpaceMenuCancelEscapeAndReturnUseTheCreationPage() throws {
     _ = NSApplication.shared
     let sidebar = SidebarView(snapshot: creationSnapshot())

@@ -392,10 +392,13 @@ impl World {
             self.checkpoint(index, staged.state())?;
             return self.receive(index);
         }
-        mac.workspace = mac
+        if let Some(workspace) = mac
             .store()
-            .install_sync(epoch.clone(), staged, now)
-            .map_err(at("install"))?;
+            .install_sync_if_changed(epoch.clone(), staged, now)
+            .map_err(at("install"))?
+        {
+            mac.workspace = workspace;
+        }
         self.note_profiles_without_spaces(index);
         Ok(())
     }

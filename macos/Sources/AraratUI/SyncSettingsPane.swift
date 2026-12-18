@@ -142,7 +142,16 @@ final class SyncSettingsModel: ObservableObject {
         sync.observe(id: observerID) { [weak self] event in
             guard let self else { return }
             switch event {
-            case .status(let status): self.status = status
+            case .status(let status):
+                if status.reset != nil {
+                    preview = nil
+                    choices = SyncSettingsChoices()
+                    replacement = nil
+                    error = nil
+                    provision = nil
+                    rootMode = nil
+                }
+                self.status = status
             case .preview(let preview, let answers):
                 do {
                     self.choices = try SyncSettingsChoices.restored(preview, answers: answers)
@@ -267,6 +276,35 @@ struct SyncConnectionStatus: View {
     }
 }
 
+struct SyncResetConfirmation: View {
+    let unfinished: Bool
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
+        let warning = unfinished ? " If this is the only Mac in the group, you won’t be able to use this group again." : ""
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Reset sync on this Mac?").font(.headline)
+            Text("Ararat will delete the sync keys and settings on this Mac. Your tabs and unsent edits will stay on this Mac. Other Macs won’t change.\(warning) You can then set up sync again.")
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.defaultAction)
+                Button("Reset Sync on This Mac", role: .destructive, action: confirm)
+            }
+            .background {
+                Button("", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(24)
+        .frame(width: 504)
+        .onExitCommand(perform: cancel)
+    }
+}
+
 struct SyncSettingsPane: View {
 
 
@@ -278,6 +316,7 @@ struct SyncSettingsPane: View {
     @State private var pairingLink = ""
     @State private var pairingCode = ""
     @State private var phraseStored = false
+    @State private var resetConfirmation: SyncReset?
     @State private var restoreConfirmation = false
 
     init(sync: WorkspaceSync) {
@@ -291,7 +330,13 @@ struct SyncSettingsPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.cardGap) {
             statusCard
-            if model.status.rotating || model.status.replacing || model.status.resumingPairing {}
+            if let reset = model.status.reset {
+                card("Restore sync") {
+                    Text(reset.unfinished ? "This group didn’t finish its first sync." : "This Mac was removed from the sync group.")
+                    Button("Reset Sync on This Mac…") { resetConfirmation = reset }
+                }
+            }
+            else if model.status.rotating || model.status.replacing || model.status.resumingPairing {}
             else if let preview = model.preview { previewCard(preview) }
             else if let devices = model.recoveryDevices { recoveryCard(devices) }
             else if model.status.setupAvailable && (!model.status.publishing || model.status.reviewingPublication) {
@@ -316,10 +361,30 @@ struct SyncSettingsPane: View {
         }
         .background { SettingsMarker(id: "sync-settings") }
         .onAppear { model.attach() }
+        .onChange(of: model.status.reset) { _, reset in
+            resetConfirmation = nil
+            if reset != nil {
+                recoveryPhrase = ""
+                pairingLink = ""
+                pairingCode = ""
+                generation = ""
+                operatorKey = ""
+            }
+        }
         .onDisappear {
             model.detach()
             recoveryPhrase = ""
             pairingCode = ""
+        }
+        .sheet(isPresented: Binding(
+            get: { resetConfirmation != nil }, set: { if !$0 { resetConfirmation = nil } }
+        )) {
+            if let reset = resetConfirmation {
+                SyncResetConfirmation(unfinished: reset.unfinished, cancel: { resetConfirmation = nil }) {
+                    resetConfirmation = nil
+                    model.run { try $0.resetSync(reset) }
+                }
+            }
         }
         .confirmationDialog("Treat this workspace as a restored copy?", isPresented: $restoreConfirmation) {
             Button("Fence Restored Writer") { model.run({ try $0.fenceRestoredCopy() }) }

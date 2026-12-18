@@ -3577,13 +3577,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       case .failure(let error): self.showArchiveDeleteResult(.failure(error))
       case .success(let items):
         guard !items.isEmpty else { return }
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
-        scroll.hasVerticalScroller = true
-        let list = NSTextView(frame: scroll.bounds)
-        list.isEditable = false
-        list.string = items.map(\.label).joined(separator: "\n")
-        scroll.documentView = list
-        alert.accessoryView = scroll
+        alert.accessoryView = clearArchiveList(items.map(\.label))
         alert.informativeText = "Only listed items still in Archive when you confirm will be deleted."
         self.confirmArchiveDelete(alert) { [weak self] in
           self?.workspace?.clearArchive(items: items) { [weak self] in self?.showArchiveDeleteResult($0) }
@@ -3595,7 +3589,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   private func confirmArchiveDelete(_ alert: NSAlert, perform: @escaping () -> Void) {
     guard let window = host?.window(), window.attachedSheet == nil else { return }
     archiveConfirmation = alert
-    alert.beginSheetModal(for: window) { [weak self] response in
+    beginArchiveDeleteSheet(alert, for: window) { [weak self] response in
       self?.archiveConfirmation = nil
       guard response == .alertFirstButtonReturn else { return }
       perform()

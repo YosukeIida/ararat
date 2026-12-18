@@ -1,6 +1,7 @@
 // Why not store local window state separately: lifecycle and selection must commit together,
 // while only synced records enter the journal (architecture 5.2).
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::model::{Kind, LittleWindowDevice, Op, Profile, ProfileDeletionState, Record, Workspace};
 use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
@@ -23,8 +24,37 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
 pub const SCHEMA_VERSION: i64 = 9;
+pub(crate) const CLEAR_SYNC: &str = "
+    DELETE FROM uncaptured_edits;
+    DELETE FROM sync_configuration;
+    DELETE FROM sync_outbox;
+    DELETE FROM sync_log;
+    DELETE FROM sync_anchor;
+    DELETE FROM sync_download;
+    DELETE FROM sync_retired_checkpoint;
+    DELETE FROM sync_checkpoint_release;
+    DELETE FROM sync_checkpoint_retry;
+    DELETE FROM sync_checkpoint_upload;
+    DELETE FROM sync_checkpoint_progress;
+    DELETE FROM sync_checkpoint;
+    DELETE FROM sync_fence;
+    DELETE FROM sync_removed;
+    DELETE FROM sync_time;
+    DELETE FROM sync_clear;
+    DELETE FROM sync_clear_cursor;
+    DELETE FROM sync_selected;
+    DELETE FROM sync_pair_anchor;
+    DELETE FROM sync_initial_publish;
+    DELETE FROM sync_initial_edit;
+    DELETE FROM sync_local_key;
+    DELETE FROM sync_visit_boundary;
+    DROP TABLE IF EXISTS sync_journal_cursor;
+";
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
+CREATE TABLE IF NOT EXISTS sync_reset (id INTEGER PRIMARY KEY CHECK(id = 1), manifest BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
 CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
@@ -129,7 +159,26 @@ pub enum ProfileDeletionStep {
     Finish,
 }
 
+#[derive(Default)]
+struct ClearQueue {
+    changes: Mutex<Option<u64>>,
+    ids: Mutex<Arc<HashSet<String>>>,
+}
+
+impl ClearQueue {
+    fn refresh(&self, conn: &Connection, pins: Option<&dyn PinStorage>) {
+        let now = Some(conn.total_changes());
+        let mut seen = self.changes.lock().unwrap();
+        if *seen == now { return; }
+        let ids = crate::sync::store::waiting_clear(conn, pins);
+        *seen = now.filter(|_| ids.is_ok());
+        *self.ids.lock().unwrap() = Arc::new(ids.unwrap_or_default());
+    }
+}
+
 pub struct Store {
+    pub(crate) archive: Arc<Mutex<Option<crate::sync::archive::CachedView>>>,
+    clear_queue: Arc<ClearQueue>,
     tx: Option<Sender<Msg>>,
     error: Arc<Mutex<Option<String>>>,
     writer: Option<JoinHandle<()>>,
@@ -138,6 +187,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn waiting_clear(&self) -> Arc<HashSet<String>> {
+        self.clear_queue.ids.lock().unwrap().clone()
+    }
+
     pub fn open(path: &Path) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, None, None)
     }
@@ -203,42 +256,25 @@ impl Store {
             }
             let reset = (2..9).contains(&current_version);
             if reset {
-                tx.execute_batch(
-                    "
-                    DELETE FROM uncaptured_edits;
-                    DELETE FROM sync_configuration;
-                    DELETE FROM sync_outbox;
-                    DELETE FROM sync_log;
-                    DELETE FROM sync_anchor;
-                    DELETE FROM sync_download;
-                    DELETE FROM sync_retired_checkpoint;
-                    DELETE FROM sync_checkpoint_release;
-                    DELETE FROM sync_checkpoint_retry;
-                    DELETE FROM sync_checkpoint_upload;
-                    DELETE FROM sync_checkpoint_progress;
-                    DELETE FROM sync_checkpoint;
-                    DELETE FROM sync_fence;
-                    DELETE FROM sync_removed;
-                    DELETE FROM sync_time;
-                    DELETE FROM sync_clear;
-                    DELETE FROM sync_clear_cursor;
-                    DELETE FROM sync_selected;
-                    DELETE FROM sync_pair_anchor;
-                    DELETE FROM sync_initial_publish;
-                    DELETE FROM sync_initial_edit;
-                    DELETE FROM sync_local_key;
-                    DELETE FROM sync_visit_boundary;
-                    DROP TABLE IF EXISTS sync_journal_cursor;
-                ",
-                )?;
+                #[derive(serde::Deserialize)]
+                struct Publication { backup: String }
+                let backup = tx.query_row("SELECT body FROM sync_initial_publish", [], |row| {
+                    let body: Vec<u8> = row.get(0)?;
+                    Ok(serde_json::from_slice::<Publication>(&body).ok().map(|p| p.backup))
+                }).optional()?.flatten();
+                tx.execute("INSERT OR REPLACE INTO legacy_sync_cleanup VALUES (1, ?1)", [backup])?;
+                tx.execute_batch(CLEAR_SYNC)?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
-            if reset && let Some(storage) = &pins {
-                storage.remove_legacy_sync();
-            }
         } else {
             conn.execute_batch(SCHEMA)?;
+        }
+        if let Some(storage) = &pins
+            && let Some(backup) = conn.query_row("SELECT backup FROM legacy_sync_cleanup", [], |row| row.get(0)).optional()?
+            && storage.remove_legacy_sync(backup)
+        {
+            conn.execute("DELETE FROM legacy_sync_cleanup", [])?;
         }
         if conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'oversized')", [], |row| row.get::<_, bool>(0))? {
             conn.execute("UPDATE sync_outbox SET status = 'queued' WHERE status = 'oversized'", [])?;
@@ -260,18 +296,21 @@ impl Store {
             }
         }
 
+        let clear_queue = Arc::new(ClearQueue::default());
+        clear_queue.refresh(&conn, pins.as_deref());
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
+            let clear_queue = clear_queue.clone();
             let error = error.clone();
             let pins = pins.clone();
-            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired))?
+            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
@@ -311,11 +350,14 @@ impl Store {
         apply: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError> + Send + 'static) -> Result<T, StoreError> {
         if self.is_private() { return Err(StoreError("Sync is unavailable in private workspaces".into())); }
         let (reply, result) = mpsc::channel();
+        let clear_queue = self.clear_queue.clone();
+        let pins = self.pins.clone();
         self.send(Msg::Sync(Box::new(move |conn| {
             let result = conn.and_then(|conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let output = apply(&tx)?;
                 tx.commit()?;
+                clear_queue.refresh(conn, pins.as_deref());
                 Ok(output)
             });
             let _ = reply.send(result);
@@ -405,7 +447,7 @@ fn write_repair(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
 
 // The deadline counts from the first unflushed op and later writes do not move it, so steady
 // editing still commits every BATCH_WINDOW.
-fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>, mut unrepaired: bool) {
+fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>, mut unrepaired: bool, clear_queue: Arc<ClearQueue>) {
     let mut pending = Vec::new();
     let mut due = unrepaired.then(|| Instant::now() + BATCH_WINDOW);
     let mut backoff = BATCH_WINDOW;
@@ -435,6 +477,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     Ok(conflict)
                 });
                 *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
+                clear_queue.refresh(&conn, pins);
                 let _ = ack.send(result);
                 pending.is_empty()
             }
@@ -467,6 +510,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     Ok(ops)
                 });
                 *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
+                clear_queue.refresh(&conn, pins);
                 let _ = reply.send(result);
                 pending.is_empty()
             }
@@ -482,6 +526,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 // Why not retry everything: a failed confirmed write must stay unapplied.
                 if result.is_err() { pending.truncate(queued); }
                 let drained = pending.is_empty();
+                clear_queue.refresh(&conn, pins);
                 let _ = ack.send(result);
                 drained
             }
@@ -491,6 +536,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 return;
             }
         };
+        clear_queue.refresh(&conn, pins);
         if result && !unrepaired {
             due = None;
             backoff = BATCH_WINDOW;

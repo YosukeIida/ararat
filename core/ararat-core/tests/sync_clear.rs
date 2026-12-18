@@ -17,6 +17,7 @@ fn archive_many(world: &mut World, tag: &str, n: usize) -> Vec<Id> {
         }
         ops
     });
+    ids.sort_unstable();
     ids
 }
 fn clear_rows(w: &World, mac: usize) -> (i64, i64) {
@@ -75,6 +76,27 @@ fn finish(w: &mut World) {
     assert_eq!(clear_rows(w, 0), (0, 0));
 }
 
+fn preview(w: &World) -> Vec<Id> {
+    let m = &w.macs[0];
+    m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap()
+}
+
+#[test]
+fn confirmation_records_ids_in_order_even_when_the_list_is_reversed() {
+    let mut w = World::new(2);
+    let ids = archive_many(&mut w, "order", 65);
+    w.converge().unwrap();
+    assert!(clear(&mut w, ids.iter().rev().cloned().collect()));
+    let db = rusqlite::Connection::open(&w.macs[0].path).unwrap();
+    let recorded = db.prepare("SELECT item FROM sync_clear ORDER BY ordinal").unwrap()
+        .query_map([], |row| row.get::<_, String>(0)).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(recorded, ids);
+    let remaining = w.macs[0].workspace.archive();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, ids[64]);
+}
+
 #[test]
 fn a_waiting_tab_can_return_locally_or_on_another_mac() {
     for second in [false, true] {
@@ -96,6 +118,7 @@ fn a_waiting_tab_can_return_locally_or_on_another_mac() {
             if second {
                 assert!(!clear(&mut w, vec![back.clone()]));
             }
+            assert!(!preview(&w).contains(back));
             w.macs[mac].edit(|x| x.restore_item("w", back).unwrap());
             w.reopen(mac);
             finish(&mut w);
@@ -181,6 +204,7 @@ fn waiting_expiry_is_rechecked_at_relay_time() {
         );
         assert!(clear(&mut w, first));
         assert!(!clear(&mut w, vec![tab.clone()]));
+        assert!(!preview(&w).contains(&tab));
         match action {
             "extend" => {
                 w.macs[0].edit(|x| x.set_archive_after(Profile::Default, ArchiveAfter::Days7))
@@ -253,6 +277,7 @@ fn a_second_confirmation_includes_a_recreated_archive_row() {
     w.send(1);
     w.receive(0).unwrap();
     assert!(w.macs[0].workspace.is_archived(back));
+    assert!(preview(&w).contains(back));
     clear(&mut w, vec![back.clone()]);
     finish(&mut w);
     for m in &w.macs {
@@ -316,16 +341,30 @@ fn a_split_stays_together_on_either_side_of_the_clear_boundary() {
     for before in 61..=64 {
         for position in 0..3 {
             let mut w = World::new(2);
-            let mut ids = archive_many(&mut w, "old", before);
-            let a = w.macs[0].open_tab("https://a.test");
-            let b = w.macs[0].open_tab("https://b.test");
-            w.macs[0].edit(|x| x.make_split(&a, &b, SplitSide::Right).unwrap().0);
-            let split = w.macs[0].workspace.outermost_split(&a).unwrap();
-            w.macs[0].open_tab("https://keep.test");
-            w.macs[0].edit(|x| x.archive_item(&split).unwrap());
+            let keep = w.macs[0].open_tab("https://keep.test");
+            let ids: Vec<_> = (0..before + 3).map(|i| format!("row-{i:03}")).collect();
+            let split = &ids[before + position];
+            w.macs[0].edit(|x| {
+                let mut ops = Vec::new();
+                for (i, id) in ids.iter().enumerate() {
+                    let mut item = x.items[&keep].clone();
+                    item.id = id.clone();
+                    item.membership.order = format!("V{i:08}z");
+                    if id == split {
+                        item.kind = ItemKind::Split { orientation: Orientation::Horizontal, width_factors: vec![] };
+                    } else if i >= before {
+                        item.membership.parent = Some(split.clone());
+                    }
+                    let op = Op::Put(Record::Item(item));
+                    x.apply(&op);
+                    ops.push(op);
+                }
+                for id in ids[..before].iter().chain([split]) {
+                    ops.extend(x.archive_item(id).unwrap());
+                }
+                ops
+            });
             w.converge().unwrap();
-            ids.extend([a, b]);
-            ids.insert(before + position, split);
             restart_and_check(&mut w, ids);
         }
     }
@@ -374,10 +413,10 @@ fn clear_includes_a_nested_split_and_tabs_under_an_archived_folder() {
         .store()
         .sync_clear_preview(m.workspace.clone(), Some(&Profile::Default))
         .unwrap();
-    assert_eq!(ids.len(), 135);
+    assert_eq!(ids.len(), 136);
     restart_and_check(&mut w, ids);
     for mac in &w.macs {
-        assert!(mac.workspace.items.contains_key("f"));
+        assert!(!mac.workspace.items.contains_key("f"));
         assert!(mac.workspace.items.contains_key(&keep));
     }
 }
@@ -431,6 +470,7 @@ fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
     let ids = archive_many(&mut w, "old", 65);
     w.converge().unwrap();
     assert!(clear(&mut w, ids.clone()));
+    assert!(preview(&w).is_empty());
     w.macs[0].store = None;
     let db = rusqlite::Connection::open(&w.macs[0].path).unwrap();
     db.execute_batch(
@@ -441,6 +481,7 @@ fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
     w.reopen(0);
     assert_eq!(clear_rows(&w, 0), (0, 0));
     assert!(w.macs[0].workspace.is_archived(&ids[64]));
+    assert_eq!(preview(&w), vec![ids[64].clone()]);
     assert!(
         ids[..64]
             .iter()
@@ -450,4 +491,159 @@ fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
         "SELECT EXISTS(SELECT 1 FROM sync_previous_local WHERE revision=x'01' AND records=x'0203' AND intents=x'0405')",
         [], |row| row.get::<_, bool>(0)
     ).unwrap());
+}
+
+#[test]
+fn clearing_a_deleted_space_includes_its_empty_and_nested_folders() {
+    for first in [0, 1] {
+        let mut w = World::new(2);
+        w.macs[0].edit(|x| x.create_space("w", "Trip", "trip").unwrap());
+        for (id, parent) in [("outer", "trip:pinned"), ("inner", "outer"), ("empty", "outer")] {
+            w.macs[0].edit(|x| x.create_folder(id, id, parent, 0, &[]).unwrap());
+        }
+        let tab = w.macs[0].open_tab("https://old.test");
+        w.macs[0].edit(|x| x.move_item(&tab, "inner", 0, false).unwrap());
+        w.macs[0].edit(|x| x.show_space("w", "home").unwrap());
+        let keep = w.macs[0].open_tab("https://keep.test");
+        w.converge().unwrap();
+        for mac in &mut w.macs { mac.edit(|x| x.set_folder_collapsed("inner", true).unwrap()); }
+        w.macs[0].edit(|x| x.delete_space("trip").unwrap());
+        w.converge().unwrap();
+        let m = &w.macs[0];
+        let mut ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        assert_eq!(ids[0], tab);
+        let mut expected = vec![tab, "empty".into(), "inner".into(), "outer".into()];
+        expected.sort();
+        let before = m.workspace.items.len();
+        assert!(clear(&mut w, ids.clone()));
+        ids.sort_unstable();
+        w.reopen(0);
+        w.macs[1].edit(|x| x.rename_tab(&keep, "Kept").unwrap());
+        w.send(first);
+        w.send(1 - first);
+        finish(&mut w);
+        for mac in &w.macs {
+            let left: Vec<_> = expected.iter().filter(|id| mac.workspace.items.contains_key(*id)).collect();
+            assert!(left.is_empty(), "listed {ids:?}, left {left:?}");
+            assert!(!mac.workspace.folder_collapsed.contains_key("inner"));
+            assert_eq!(ids, expected);
+            assert_eq!(before - mac.workspace.items.len(), ids.len());
+            assert!(mac.workspace.items.contains_key(&keep));
+        }
+    }
+}
+
+#[test]
+fn clearing_an_archived_tab_leaves_its_live_folder_and_a_concurrent_arrival() {
+    for first in [0, 1] {
+        let mut w = World::new(2);
+        w.macs[0].edit(|x| x.create_folder("f", "Live", "home:pinned", 0, &[]).unwrap());
+        let old = w.macs[0].open_tab("https://old.test");
+        let arriving = w.macs[0].open_tab("https://new.test");
+        w.macs[0].edit(|x| x.move_item(&old, "f", 0, false).unwrap());
+        w.macs[0].edit(|x| x.archive_item(&old).unwrap());
+        w.converge().unwrap();
+        let m = &w.macs[0];
+        let ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        assert_eq!(ids, [old.clone()]);
+        w.macs[1].edit(|x| x.move_item(&arriving, "f", 0, false).unwrap());
+        assert!(clear(&mut w, ids));
+        w.reopen(0);
+        w.send(first);
+        w.send(1 - first);
+        finish(&mut w);
+        for mac in &w.macs {
+            assert!(!mac.workspace.items.contains_key(&old));
+            assert!(mac.workspace.items.contains_key("f"));
+            assert_eq!(mac.workspace.items[&arriving].membership.parent.as_deref(), Some("f"));
+            assert!(!mac.workspace.is_archived(&arriving));
+        }
+    }
+}
+
+#[test]
+fn a_tab_moved_into_the_deleted_space_during_clear_survives() {
+    for first in [0, 1] {
+        let mut w = World::new(2);
+        w.macs[0].edit(|x| x.create_space("w", "Trip", "trip").unwrap());
+        w.macs[0].edit(|x| x.create_folder("f", "Old", "trip:pinned", 0, &[]).unwrap());
+        let old = w.macs[0].open_tab("https://old.test");
+        w.macs[0].edit(|x| x.move_item(&old, "f", 0, false).unwrap());
+        w.macs[0].edit(|x| x.show_space("w", "home").unwrap());
+        let arriving = w.macs[0].open_tab("https://new.test");
+        w.converge().unwrap();
+        w.macs[1].edit(|x| x.move_item(&arriving, "f", 0, false).unwrap());
+        w.macs[0].edit(|x| x.delete_space("trip").unwrap());
+        w.send(0);
+        let m = &w.macs[0];
+        let ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        assert!(clear(&mut w, ids));
+        w.reopen(0);
+        w.sign_without_seeing_each_other([first, 1 - first]);
+        finish(&mut w);
+        for mac in &w.macs {
+            assert!(!mac.workspace.items.contains_key(&old));
+            assert!(mac.workspace.items.contains_key(&arriving));
+            assert!(!mac.workspace.is_archived(&arriving));
+        }
+    }
+}
+
+#[test]
+fn clearing_without_sync_removes_only_the_archived_folders_in_this_profile() {
+    let path = sync_support::temporary("local-clear");
+    let (store, mut ws) = ararat_core::storage::Store::open(&path).unwrap();
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_space("w", "Trip", "trip").unwrap();
+    ws.create_folder("empty", "Old", "trip:pinned", 0, &[]).unwrap();
+    ws.set_folder_collapsed("empty", true).unwrap();
+    ws.delete_space("trip").unwrap();
+    store.write_confirmed(ws.to_ops()).unwrap();
+    assert!(store.sync_clear_preview(ws.clone(), Some(&Profile::Named("Other".into()))).unwrap().is_empty());
+    let ids = store.sync_clear_preview(ws, Some(&Profile::Default)).unwrap();
+    assert_eq!(ids, ["empty"]);
+    store.confirm_clear(ids).unwrap().unwrap();
+    drop(store);
+    let (_, ws) = ararat_core::storage::Store::open(&path).unwrap();
+    assert!(!ws.items.contains_key("empty"));
+    assert!(!ws.folder_collapsed.contains_key("empty"));
+}
+
+#[test]
+fn final_page_no_longer_expired_does_not_hide_a_later_archive() {
+    let mut w = World::new(2);
+    let first = archive_many(&mut w, "a", 1);
+    w.macs[0].edit(|x| x.set_archive_after(Profile::Default, ArchiveAfter::Hours12));
+    let tab = w.macs[0].open_tab("https://expire.test");
+    w.macs[0].open_tab("https://selected.test");
+    w.converge().unwrap();
+    w.clock += 13 * 3_600_000;
+    w.receive(0).unwrap();
+    assert!(clear(&mut w, first));
+    assert!(!clear(&mut w, vec![tab.clone()]));
+    w.send(0);
+    assert!(w.macs[0].store().waiting_clear().contains(&tab));
+    *sync_support::pins(&w.macs[0].path).reading.lock().unwrap() = None;
+    assert!(w.macs[0].store().sync_advance_clear().unwrap().is_none());
+    assert_eq!(clear_rows(&w, 0), (0, 0));
+    w.set_clocks();
+    w.macs[0].edit(|x| x.archive_item(&tab).unwrap());
+    assert!(preview(&w).contains(&tab));
+}
+
+#[test]
+fn the_next_confirmation_omits_waiting_folders() {
+    let mut w = World::new(2);
+    let first = archive_many(&mut w, "a", 1);
+    w.macs[0].edit(|x| x.create_space("w", "Trip", "trip").unwrap());
+    w.macs[0].edit(|x| x.create_folder("empty", "Empty", "trip:pinned", 0, &[]).unwrap());
+    w.macs[0].edit(|x| x.delete_space("trip").unwrap());
+    w.converge().unwrap();
+    assert!(clear(&mut w, first));
+    assert_eq!(preview(&w), ["empty"]);
+    assert!(!clear(&mut w, vec!["empty".into()]));
+    assert!(preview(&w).is_empty());
+    w.reopen(0);
+    assert!(preview(&w).is_empty());
+    finish(&mut w);
 }

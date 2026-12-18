@@ -77,7 +77,7 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     pub fn sync_writer_state(&self) -> Result<Option<SyncWriterState>, CoreError> {
@@ -104,7 +104,7 @@ mod tests {
 
     impl SyncPlatform for Slot {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
-        fn remove_legacy_sync(&self) {}
+        fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             if self.1.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(CoreError::Store { message: "unreadable".into() });
@@ -185,7 +185,7 @@ mod tests {
         let mut received = local.clone();
         edit(&mut received);
         store.install_received(&mut local, received.clone());
-        assert_eq!(*local, received);
+        assert_eq!(**local, received);
         drop(local);
         assert!(store.pending_history_purges().unwrap().is_empty());
         let mut closed = store.take_sync_page_changes().closed;
@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(store.take_sync_page_changes().closed, [page.clone()]);
         store.live_auto_archive("second".into(), 0).unwrap();
         assert!(store.take_sync_page_changes().closed.is_empty());
-        assert_eq!(*store.workspace.lock().unwrap(), before);
+        assert_eq!(**store.workspace.lock().unwrap(), before);
         assert_eq!(store.store.sync_pending().unwrap(), pending);
         assert_eq!(store.store.independent_pins().unwrap(), pins);
         for (id, live) in [(a, pa), (b, pb), (selected, ps), (renewed, pr)] {
@@ -456,7 +456,7 @@ mod tests {
 
     impl SyncPlatform for Cycling {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
-        fn remove_legacy_sync(&self) {}
+        fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             self.edit_once_received();
             self.pins.pin_read()
@@ -751,7 +751,7 @@ mod tests {
                 assert!(matches!(store.import_arc_sidebar("w".into(), both, None, None, None, None, None), Err(CoreError::Import { .. })));
                 assert_eq!(Store::open(&path).unwrap().1, loaded);
             } else {
-                assert_eq!(*store.workspace.lock().unwrap(), before, "{mode}");
+                assert_eq!(**store.workspace.lock().unwrap(), before, "{mode}");
                 assert!(result.workspace_refusal.unwrap().contains("profile of Home,"));
                 assert!(result.favicon_profiles.is_empty());
                 assert_eq!(store.last_error(), None);
@@ -761,7 +761,7 @@ mod tests {
                     let both = ARC.replace("Profile 1", "Profile 8").replace(r#""default": true"#,
                         r#""custom": { "_0": { "directoryBasename": "Profile 8" } }"#);
                     assert!(arc(&store, &both).workspace_refusal.unwrap().contains("Queued and 1 other space,"));
-                    assert_eq!(*store.workspace.lock().unwrap(), before);
+                    assert_eq!(**store.workspace.lock().unwrap(), before);
                     store.live_open("w".into(), "tab-spec".into(), "https://example.test".into()).unwrap();
                     assert!(arc(&store, &both).workspace_refusal.is_some());
                 }
@@ -784,7 +784,7 @@ mod tests {
         let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
         for label in ["before", "after"] {
             let (store, workspace) = Store::open_pinned(&path(label), None, Arc::new(Platform(Arc::new(Slot::default())))).unwrap();
-            let second = WorkspaceStore { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() };
+            let second = WorkspaceStore { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() };
             let ops = ["Default", "Profile 9"].into_iter().zip([ProfileId([4; 16]), id]).flat_map(|(directory, profile_id)| [
                 Op::Put(Record::ProfileName { directory: directory.into(), value: ProfileName { name: directory.into(), user_renamed: true } }),
                 Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id }),
@@ -796,11 +796,11 @@ mod tests {
                 assert_eq!(arc(&second, ARC).snapshot.spaces.len(), 2);
             }
             let received = second.store.receive_sync(epoch.clone(), sealed.header.name, sealed.raw.clone(), now + 1000).unwrap();
-            *second.workspace.lock().unwrap() = received.clone();
+            **second.workspace.lock().unwrap() = received.clone();
             if label == "after" {
                 assert_eq!(received.spaces.iter().find(|s| s.id == "space-home").unwrap().profile.directory(), "Profile 9");
                 arc(&second, ARC);
-                assert_eq!(*second.workspace.lock().unwrap(), received);
+                assert_eq!(**second.workspace.lock().unwrap(), received);
                 let local = ARC.replace("Profile 1", "Profile 9").replace("tab-mail", "accepted");
                 arc(&second, &local);
                 assert!(second.workspace.lock().unwrap().items.contains_key("accepted"));
@@ -897,8 +897,65 @@ mod tests {
         }
     }
 
-    fn restored_import_after_removal(survived: bool) {
+    fn bootstrap_for_restore(slot: &Slot, removed: bool) -> Vec<u8> {
         use ararat_core::sync::{membership::{OperatorAction, OperatorStatement}, wire::*};
+        let (epoch, _) = fixture_epoch().unwrap();
+        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
+        if removed { lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
+            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
+        }).unwrap()); }
+        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
+        let origin = "https://relay.test";
+        let operator = [66; 32];
+        let genesis = digest(&lineage[0]);
+        let signature = OperatorStatement {
+            kind: OperatorAction::Provision, origin: origin.into(), generation: GENERATION, group: GROUP, roster: Some(genesis),
+        }.sign(&operator);
+        let proof = array([text(origin), bytes(GENERATION), bytes(GROUP), bytes(genesis), bytes(signature)]);
+        *slot.2.lock().unwrap() = vec![
+            encode(&array([uint(next.epoch()), bytes(next.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
+            encode(&array([uint(1_796_000_000), bytes(GENERATION)])),
+        ].into_iter().map(|body| SyncHttpResponse { status: 200, retry_after: None, body }).collect();
+        serde_json::to_vec(&serde_json::json!({
+            "origin": origin, "generation": GENERATION, "group": GROUP, "genesis": public_key(&DEVICE_SEED),
+            "operator": public_key(&operator), "signing": DEVICE_SEED, "sealing": CONTENT,
+            "content": CONTENT, "recovery": CONTENT, "epoch": epoch.epoch(),
+        })).unwrap()
+    }
+
+    #[test]
+    fn restore_before_setup_reviews_the_current_key_without_reactivating_it() {
+        let dir = std::env::temp_dir().join(format!("before-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slot = Arc::new(Slot::default());
+        drop(WorkspaceStore::open_sync_pins_fixture(dir.join("live.sqlite").display().to_string(), slot.clone()).unwrap());
+        let pins = slot.pin_read().unwrap();
+        let path = dir.join("local.sqlite").display().to_string();
+        let local = WorkspaceStore::open_pinned_browser(path.clone(), false, slot.clone()).unwrap();
+        let old = local.sync_restored_writer().unwrap().unwrap().device;
+        let credentials = bootstrap_for_restore(&slot, false);
+        assert!(local.sync_reset_proof(credentials, None, slot.clone()).unwrap().is_none());
+        let credentials = bootstrap_for_restore(&slot, true);
+        assert!(local.sync_reset_proof(credentials.clone(), None, slot.clone()).unwrap().is_none());
+        let credentials = bootstrap_for_restore(&slot, false);
+        *slot.2.lock().unwrap()[0].body.last_mut().unwrap() ^= 1;
+        assert!(local.sync_reset_proof(credentials.clone(), None, slot.clone()).is_err());
+        slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
+        assert!(local.sync_reset_proof(credentials, None, slot.clone()).is_err());
+        let credentials = bootstrap_for_restore(&slot, false);
+        let review = crate::sync_actions::prepare_sync_replacement(local.clone(), credentials, slot.clone()).unwrap();
+        assert_eq!(review.old_device, old);
+        assert_ne!(review.new_device, old);
+        drop(local);
+        let local = WorkspaceStore::open_pinned_browser(path, false, slot.clone()).unwrap();
+        assert!(!local.sync_active());
+        assert_eq!(local.sync_restored_writer().unwrap().unwrap().device, old);
+        assert_eq!(slot.pin_read().unwrap(), pins);
+        drop(local);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn restored_import_after_removal(survived: bool) {
         let dir = std::env::temp_dir().join(format!("arc-restore-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("copy.sqlite");
@@ -915,28 +972,7 @@ mod tests {
         let changed = ARC.replace("Profile 1", "Profile 8");
         assert!(arc(&restored, &changed).workspace_refusal.is_some());
 
-        let (epoch, _) = fixture_epoch().unwrap();
-        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
-        lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
-            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
-        }).unwrap());
-        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
-        let origin = "https://relay.test";
-        let operator = [66; 32];
-        let genesis = digest(&lineage[0]);
-        let signature = OperatorStatement {
-            kind: OperatorAction::Provision, origin: origin.into(), generation: GENERATION, group: GROUP, roster: Some(genesis),
-        }.sign(&operator);
-        let proof = array([text(origin), bytes(GENERATION), bytes(GROUP), bytes(genesis), bytes(signature)]);
-        *slot.2.lock().unwrap() = vec![
-            encode(&array([uint(next.epoch()), bytes(next.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
-            encode(&array([uint(1_796_000_000), bytes(GENERATION)])),
-        ].into_iter().map(|body| SyncHttpResponse { status: 200, retry_after: None, body }).collect();
-        let credentials = serde_json::to_vec(&serde_json::json!({
-            "origin": origin, "generation": GENERATION, "group": GROUP, "genesis": public_key(&DEVICE_SEED),
-            "operator": public_key(&operator), "signing": DEVICE_SEED, "sealing": CONTENT,
-            "content": CONTENT, "recovery": CONTENT, "epoch": epoch.epoch(),
-        })).unwrap();
+        let credentials = bootstrap_for_restore(&slot, true);
         let result = crate::sync_actions::prepare_sync_replacement(restored.clone(), credentials, slot.clone());
         assert!(matches!(result, Err(CoreError::Store { message }) if message == "Signed roster no longer admits this device"));
         assert!(arc(&restored, &changed).workspace_refusal.is_none());
@@ -1030,6 +1066,161 @@ mod tests {
         review_sample(&store, 60_000_000);
         store.create_space("w".into(), "One".into(), "one".into()).unwrap();
         (store, path)
+    }
+
+    fn queued_clear(name: &str, count: usize) -> (Arc<WorkspaceStore>, std::path::PathBuf, Arc<Slot>) {
+        let path = std::env::temp_dir().join(format!("ararat-clear-{name}-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let store = WorkspaceStore::open_sync_pins_fixture(path.to_string_lossy().into(), slot.clone()).unwrap();
+        review_sample(&store, 60_000_000);
+        store.create_space("w".into(), "One".into(), "one".into()).unwrap();
+        let id = store.create_tab("w".into(), "https://example.test/".into()).unwrap().selected_id.unwrap();
+        let open = store.workspace.lock().unwrap().items[&id].clone();
+        store.archive_item("w".into(), id.clone()).unwrap();
+        let mut workspace = store.workspace.lock().unwrap();
+        let archived = workspace.items[&id].clone();
+        let mut ops = Vec::new();
+        for i in 1..count {
+            let mut tab = if i < 3064 { archived.clone() } else { open.clone() };
+            tab.id = format!("!queued-{i:05}");
+            tab.membership.order = format!("V{i:08}z");
+            let op = Op::Put(Record::Item(tab));
+            workspace.apply(&op);
+            ops.push(op);
+        }
+        store.store.write_confirmed(ops).unwrap();
+        drop(workspace);
+        (store, path, slot)
+    }
+
+    #[test]
+    fn a_pane_shown_alone_can_be_restored_and_deleted() {
+        for delete in [false, true] {
+            let (store,path,_) = queued_clear(if delete { "delete-pane" } else { "restore-pane" },70);
+            let a = store.create_tab("w".into(), "https://a.test".into()).unwrap().selected_id.unwrap();
+            let b = store.create_tab("w".into(), "https://b.test".into()).unwrap().selected_id.unwrap();
+            let split = store.make_split("w".into(), a.clone(), b.clone(), crate::SplitSide::Left).unwrap().split;
+            store.archive_item("w".into(), split.clone()).unwrap();
+            let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+            let first = listed.into_iter().filter(|i| i.id != b).collect();
+            let shown = store.confirm_sync_clear_archive("w".into(), first).unwrap();
+            let waiting = store.store.waiting_clear();
+            assert!(waiting.contains(&split) && waiting.contains(&a));
+            assert_eq!(shown.archive.len(),1);
+            assert_eq!(shown.archive[0].id,b);
+            if delete {
+                store.delete_archive_item("w".into(), b.clone()).unwrap();
+                assert!(!store.workspace.lock().unwrap().items.contains_key(&b));
+            } else {
+                let restored = store.restore_item("w".into(), b.clone(), None).unwrap();
+                assert_eq!(restored.selected_id.as_ref(),Some(&b));
+                assert!(!store.workspace.lock().unwrap().is_archived(&b));
+            }
+            drop(store);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_waiting_members_disappear_from_folders_and_splits() {
+        let path = std::env::temp_dir().join(format!("ararat-partial-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+        store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        for id in ["tab-spec", "split-1"] {
+            store.archive_item("w".into(), id.into()).unwrap();
+        }
+        let mut view = store.workspace.lock().unwrap().clone();
+        let mut other = view.items["tab-spec"].clone();
+        other.id = "another".into();
+        other.membership.order = "Z".into();
+        view.items.insert(other.id.clone(), other);
+        let waiting = ["tab-spec".to_string(), "tab-a".to_string()].into_iter().collect();
+        let shown = crate::snapshot_with_clear(view.clone(), "w", &waiting);
+        assert_eq!(shown.archive.len(), 2);
+        assert!(shown.archive.iter().any(|row| row.id == "another"));
+        let split = shown.archive.iter().find(|row| row.id == "split-1").unwrap();
+        assert_eq!(split.tab_count, 1);
+        assert_eq!(split.title, view.items["tab-b"].display_title());
+        let mut waiting = waiting;
+        waiting.insert("split-1".into());
+        let shown = crate::snapshot_with_clear(view, "w", &waiting);
+        assert!(shown.archive.iter().any(|row| row.id == "tab-b"));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_restored_waiting_tab_can_be_selected_and_archived_again() {
+        let (store, path, _) = queued_clear("restore", 70);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        let id = listed.last().unwrap().id.clone();
+        store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        let restored = store.restore_item("w".into(), id.clone(), None).unwrap();
+        assert_eq!(restored.selected_id.as_ref(), Some(&id));
+        let shown = store.archive_item("w".into(), id.clone()).unwrap();
+        assert_eq!(shown.archive.len(), 1);
+        assert_eq!(shown.archive[0].id, id);
+        let again = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].id, id);
+        assert!(store.confirm_sync_clear_archive("w".into(), again).unwrap().archive.is_empty());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn waiting_archive_retries_after_an_unreadable_pin() {
+        let (store, path, slot) = queued_clear("retry", 70);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        drop(store);
+        slot.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
+        assert_eq!(store.snapshot("w".into()).archive.len(), 6);
+        slot.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        store.store.flush().unwrap();
+        assert!(store.snapshot("w".into()).archive.is_empty());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn confirmed_archive_is_hidden_across_restart_and_returns_on_fence() {
+        let (store, path, slot) = queued_clear("restart", 70);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(listed.len(), 70);
+        let after = store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        assert!(after.archive.is_empty() && !after.has_archived_items);
+        assert!(store.sync_clear_archive_preview("w".into()).unwrap().is_empty());
+        let edited = store.create_tab("w".into(), "https://example.test/new".into()).unwrap();
+        assert!(edited.archive.is_empty());
+        drop(store);
+        let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot).unwrap();
+        assert!(store.snapshot("w".into()).archive.is_empty());
+        store.store.fence_restored_sync().unwrap();
+        assert_eq!(store.snapshot("w".into()).archive.len(), 6);
+        assert_eq!(store.sync_clear_archive_preview("w".into()).unwrap().len(), 6);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn snapshot_with_three_thousand_waiting() {
+        let (store, path, _) = queued_clear("cost", 4064);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(listed.len(), 3064);
+        store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        let current = store.workspace.lock().unwrap().clone();
+        assert_eq!(current.items.values().filter(|item| matches!(item.kind, ararat_core::model::ItemKind::Tab { .. })).count(), 4000);
+        assert_eq!(current.archive().len(), 3000);
+        for _ in 0..12 {
+            let start = std::time::Instant::now();
+            let snap = store.snapshot("w".into());
+            eprintln!("clear snapshot rows={} us={}", snap.archive.len(), start.elapsed().as_micros());
+        }
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 
     fn review_sample(store: &WorkspaceStore, relay_millis: u64) {

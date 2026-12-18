@@ -787,6 +787,11 @@ public final class SidebarView: NSView {
         return library.filteredEntries.count
     }
 
+    private func updateLibrary() {
+        library.update(archive: snapshot.archive, spaceless: privateWindow ? [] : snapshot.spacelessArchives)
+        tooltip.capture(in: library)
+    }
+
     public func setLibraryOpen(_ open: Bool, scrolling: Bool = false, downloads: Bool = false) {
         // A private workspace has no Library archive page.
         if privateWindow && open { return }
@@ -805,8 +810,7 @@ public final class SidebarView: NSView {
         if open && library.superview == nil { addSubview(library, positioned: .below, relativeTo: libraryButton) }
         if !open && !scrolling { library.removeFromSuperview() }
         library.isHidden = !open
-        library.update(archive: snapshot.archive)
-        tooltip.capture(in: library)
+        updateLibrary()
         mainColumn.isHidden = open || createSpaceOpen || noSpaceArchive != nil
         libraryButton.libraryOpen = open
         updateDockSelection()
@@ -1612,10 +1616,15 @@ public final class SidebarView: NSView {
         textLeadingAfterBadge.forEach { $0.isActive = false }
         textLeadingAfterGear.forEach { $0.isActive = false }
         library.isHidden = true
-        library.update(archive: snapshot.archive)
-        tooltip.capture(in: library)
+        updateLibrary()
         library.autoresizingMask = [.width, .height]
         library.onRestore = { [weak self] id in self?.onRestore?(id) }
+        library.onNewSpace = { [weak self] directory in
+            guard let self, !self.privateWindow,
+                  self.snapshot.spacelessArchives.contains(where: { $0.profile.directory == directory }) else { return }
+            self.setCreateSpaceOpen(true)
+            self.creation.choose(from: self.snapshot.profiles, preferred: directory)
+        }
         library.onClearArchive = { [weak self] in self?.onClearArchive?() }
         library.onDelete = { [weak self] id in self?.onArchiveDelete?(id) }
         library.onExit = { [weak self] in self?.setLibraryOpen(false) }
@@ -2028,9 +2037,8 @@ public final class SidebarView: NSView {
             updateSpaceDock()
             tooltip.capture(in: dock)
         }
-        if previous?.snapshot.archive != snapshot.archive {
-            library.update(archive: snapshot.archive)
-            tooltip.capture(in: library)
+        if previous?.snapshot.archive != snapshot.archive || previous?.snapshot.spacelessArchives != snapshot.spacelessArchives {
+            updateLibrary()
         }
         if previous == nil { tooltip.capture(in: self) }
         if listChanged || selectionChanged { showPendingPinHint() }
@@ -2995,8 +3003,7 @@ public final class SidebarView: NSView {
             if library.isHidden || library.superview == nil { libraryLookSpaceID = snapshotSpace?.id }
             if library.superview == nil { addSubview(library, positioned: .below, relativeTo: libraryButton); library.frame = bounds }
             library.isHidden = false
-            library.update(archive: snapshot.archive)
-            tooltip.capture(in: library)
+            updateLibrary()
         }
         if (libraryOpen && offset < 0) || (createSpaceOpen && offset > 0) { mainColumn.isHidden = noSpaceArchive != nil }
         showingScrollPages = true

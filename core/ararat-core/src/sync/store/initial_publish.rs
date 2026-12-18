@@ -140,10 +140,125 @@ impl Store {
         })
     }
 
+    fn removed(tx: &Connection) -> Result<bool> {
+        Ok(is_fenced(tx)? && tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_removed)", [], |r| r.get(0))?)
+    }
+
+    pub fn sync_removed(&self) -> Result<bool> {
+        self.sync_transaction(|tx| Self::removed(tx))
+    }
+
+    fn can_reset(tx: &Connection, pins: &[u8], scope: Option<Scope>) -> Result<bool> {
+        let mirror = Pins::mirror(tx)?;
+        let eligible = match scope {
+            None => mirror.is_none() && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_outbox) OR EXISTS(SELECT 1 FROM sync_checkpoint_release)",
+                [], |r| r.get::<_, bool>(0))?,
+            Some(scope) => {
+                let anchor = Pins::decode(pins)?;
+                Self::removed(tx)? && mirror.as_deref() == Some(pins)
+                    && scope.group == anchor.group && scope.device == anchor.device
+            }
+        };
+        Ok(eligible && Publish::read(tx)?.is_none()
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_initial_edit) OR EXISTS(SELECT 1 FROM sync_reset)",
+                [], |r| r.get::<_, bool>(0))?)
+    }
+
+    pub fn sync_reset_allowed(
+        &self, roster: &Roster, tip: Digest, epoch: u64, old: Device, replacement: Option<(Device, &Staged)>,
+    ) -> Result<bool> {
+        let Some(raw) = self.pins.as_ref().ok_or_else(|| invalid("Missing independent pins"))?.read()? else { return Ok(false); };
+        let pins = Pins::decode(&raw)?;
+        let removal = replacement.is_none();
+        let generation = roster.generation;
+        let genesis = roster.revisions[0].hash;
+        if !self.sync_transaction(move |tx| {
+            let scope = Scope::read(tx)?;
+            if let Some(scope) = &scope {
+                if !removal || scope.generation != generation || scope.genesis != genesis { return Ok(false); }
+            }
+            Self::can_reset(tx, &raw, scope)
+        })? { return Ok(false); }
+        let pinned = roster.revision(pins.roster_revision)?;
+        let latest = roster.tip();
+        if pins.group != roster.group || pins.device != old || pinned.hash != pins.roster_hash
+            || pinned.epoch != pins.epoch || pinned.base != pins.base || !pinned.members.contains_key(&old)
+            || latest.hash != tip || latest.epoch != epoch || latest.members.contains_key(&old)
+        {
+            return Ok(false);
+        }
+        let Some((new, staged)) = replacement else {
+            return Ok(roster.revisions.windows(2).rev()
+                .find(|r| r[0].members.contains_key(&old))
+                .is_some_and(|r| r[1].replacement.is_none()));
+        };
+        Ok(old == crypto::digest(&roster.genesis_key)
+            && roster.permits_reenrollment(old, new, tip)
+            && latest.replacement == Some((old, staged.state.head(&old)))
+            && !roster.revisions.iter().any(|r| r.recovery.is_some())
+            && staged.roster == tip && staged.pins == pins
+            && !staged.state.winners().contains_key(&Key::v1("initial_ready", "workspace")))
+    }
+
+    pub fn begin_sync_reset(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<()> {
+        let platform = self.pins.clone().ok_or_else(|| invalid("Missing independent pins"))?;
+        self.sync_transaction(move |tx| {
+            if !Self::can_reset(tx, &pins, Scope::read(tx)?)? || platform.read()? != Some(pins) || manifest.is_empty() {
+                return Err(invalid("The restored workspace changed."));
+            }
+            tx.execute("INSERT INTO sync_reset VALUES (1, ?1)", [manifest])?;
+            tx.execute_batch(storage::CLEAR_SYNC)?;
+            tx.execute("DELETE FROM legacy_sync_cleanup", [])?;
+            Ok(())
+        })?;
+        self.sync_active.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn pending_sync_reset(&self) -> Result<Option<Vec<u8>>> {
+        self.sync_transaction(|tx| Ok(tx.query_row("SELECT manifest FROM sync_reset", [], |r| r.get(0)).optional()?))
+    }
+
+    pub fn finish_sync_reset(&self, manifest: Vec<u8>) -> Result<()> {
+        self.sync_transaction(move |tx| {
+            if tx.execute("DELETE FROM sync_reset WHERE manifest = ?1", [manifest])? != 1 {
+                return Err(invalid("The pending sync reset changed."));
+            }
+            Ok(())
+        })
+    }
+
+    fn pins_without_installation(&self) -> Result<Option<Pins>> {
+        let platform = self.pins.clone();
+        self.sync_transaction(move |tx| {
+            if Scope::read(tx)?.is_some() || Publish::read(tx)?.is_some() || Pins::mirror(tx)?.is_some() {
+                return Ok(None);
+            }
+            let Some(platform) = platform else { return Ok(None); };
+            platform.read()?.as_deref().map(Pins::decode).transpose()
+        })
+    }
+
+    pub fn sync_replacement_device(&self) -> Result<Option<Device>> {
+        if self.sync_enabled() {
+            return self.sync_restored_device();
+        }
+        Ok(self.pins_without_installation()?.map(|pins| pins.device))
+    }
+
     pub fn sync_check_restored_group(&self, epoch: &Epoch) -> Result<Device> {
         let group = epoch.group();
         let generation = epoch.generation();
         let genesis = epoch.genesis_hash();
+        if !self.sync_enabled() {
+            let pins = self.pins_without_installation()?.ok_or_else(|| invalid("Missing restored writer"))?;
+            if pins.group != group || epoch.roster_revision(&pins.roster_hash) != Some(pins.roster_revision) {
+                return Err(invalid("Recovery belongs to a different restored workspace"));
+            }
+            return Ok(pins.device);
+        }
         let device = self.sync_restored_device()?.ok_or_else(|| invalid("Re-enrollment requires a fenced writer"))?;
         self.sync_transaction(move |tx| {
             let old = Scope::read(tx)?.ok_or_else(|| invalid("Missing restored writer"))?;
@@ -261,7 +376,7 @@ impl Store {
                 device,
             } = request;
             let existing = Scope::read(tx)?;
-            if existing.is_some() != reenrollment.is_some() || Publish::read(tx)?.is_some() {
+            if (existing.is_some() && !replacing) || Publish::read(tx)?.is_some() {
                 return Err(invalid(
                     "The workspace already has a sync installation or publication",
                 ));
@@ -297,14 +412,17 @@ impl Store {
             }
             let prior = platform.read()?;
             let mut pins = if let Some((proof, expected)) = reenrollment {
-                let old = existing.ok_or_else(|| invalid("Missing restored writer"))?;
                 let pinned = prior.as_deref().map(Pins::decode).transpose()?;
-                let replaced = pinned.as_ref().map_or(old.device, |pins| pins.device);
+                let mirror = Pins::mirror(tx)?;
+                let replaced = match &existing {
+                    Some(old) if old.group == epoch.group() && old.generation == epoch.generation()
+                        && old.genesis == epoch.genesis_hash() => pinned.as_ref().map_or(old.device, |pins| pins.device),
+                    None if mirror.is_none() => pinned.as_ref().ok_or_else(|| invalid("Missing restored writer"))?.device,
+                    _ => return Err(invalid("Restored workspace changed")),
+                };
                 if pinned != expected
-                    || pinned.as_ref().is_some_and(|pins| pins.group != old.group)
-                    || (!is_fenced(tx)? && prior.is_some() && prior == Pins::mirror(tx)?)
-                    || old.group != epoch.group() || old.generation != epoch.generation()
-                    || old.genesis != epoch.genesis_hash()
+                    || pinned.as_ref().is_some_and(|pins| pins.group != epoch.group())
+                    || (!is_fenced(tx)? && prior.is_some() && prior == mirror)
                     || !epoch.roster().permits_reenrollment(replaced, device, proof)
                 {
                     return Err(invalid("Restored writer or independent anchor changed"));

@@ -374,11 +374,21 @@ fn a_held_archive_deletion_does_not_stop_the_next_page_of_clear() {
     let (mut w, id, _) = future_tab();
     w.macs[0].edit(|x| x.archive_item(&id).unwrap());
     let mut ids = vec![id.clone()];
-    for i in 0..64 {
-        let tab = w.macs[0].open_tab(&format!("https://clear{i}.test"));
-        w.macs[0].edit(|x| x.archive_item(&tab).unwrap());
-        ids.push(tab);
-    }
+    let template = w.macs[0].open_tab("https://clear.test");
+    w.macs[0].edit(|x| {
+        let mut ops = Vec::new();
+        for i in 0..64 {
+            let mut tab = x.items[&template].clone();
+            tab.id = format!("row-{i:03}");
+            tab.membership.order = format!("V{i:08}z");
+            ids.push(tab.id.clone());
+            let op = Op::Put(Record::Item(tab));
+            x.apply(&op);
+            ops.push(op);
+            ops.extend(x.archive_item(&ids[i + 1]).unwrap());
+        }
+        ops
+    });
     w.send(0);
     w.receive(1).unwrap();
     w.macs[0].workspace = w.macs[0]

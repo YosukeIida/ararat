@@ -40,6 +40,7 @@ pub const PROFILE: ProfileId = ProfileId([4; 16]);
 
 #[derive(Default)]
 pub struct MemoryPins {
+    pub interrupt_cleanup: std::sync::atomic::AtomicBool,
     pub reads: std::sync::atomic::AtomicUsize,
     pub writes: std::sync::atomic::AtomicUsize,
     pub slot: Mutex<Option<Vec<u8>>>,
@@ -48,8 +49,9 @@ pub struct MemoryPins {
 }
 
 impl PinStorage for MemoryPins {
-    fn remove_legacy_sync(&self) {
+    fn remove_legacy_sync(&self, _backup: Option<String>) -> bool {
         self.slot.lock().unwrap().take();
+        !self.interrupt_cleanup.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -291,5 +293,20 @@ pub fn note(id: &str) -> Operation {
         key: Key::v1("ext_item_note", id),
         verb: Verb::Put,
         body: Some(NOTE.to_vec()),
+    }
+}
+
+pub fn assert_snapshot_archive(db: &Store, ws: &Workspace) {
+    let expected = db.sync_archive_view(ws.clone()).unwrap();
+    for _ in 0..2 {
+        let mut actual = db.snapshot_archive_view(ws.clone()).unwrap();
+        let mut reference = expected.clone();
+        let purges = |view: &mut Workspace| {
+            let mut values: Vec<_> = view.history_purges.drain().map(|(_, value)| value).collect();
+            values.sort_by_key(|(_, item, at)| (item.clone(), *at));
+            values
+        };
+        assert_eq!(purges(&mut actual), purges(&mut reference));
+        assert_eq!(actual, reference);
     }
 }

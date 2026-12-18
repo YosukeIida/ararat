@@ -15,6 +15,7 @@ struct Net {
     joined: Arc<Epoch>,
     genesis: Genesis,
     peer: DeviceKeys,
+    rosters: Vec<Vec<u8>>,
 }
 
 fn publish(
@@ -83,6 +84,11 @@ fn fresh_network() -> Net {
         state: State::default(),
         logs: Vec::new(),
     }));
+    let rosters = vec![genesis.roster.clone()];
+    admit_peer(relay, epoch, genesis, rosters)
+}
+
+fn admit_peer(relay: LocalRelay, epoch: Arc<Epoch>, genesis: Genesis, mut rosters: Vec<Vec<u8>>) -> Net {
     let peer = DeviceKeys::generate().unwrap();
     let target = AdmissionTarget::current(&epoch);
     let proposal = Proposal::add(
@@ -92,9 +98,10 @@ fn fresh_network() -> Net {
         None,
     )
     .unwrap();
+    rosters.push(proposal.roster);
     let joined = Arc::new(
         Epoch::verify_roster(
-            &[genesis.roster.clone(), proposal.roster],
+            &rosters,
             target.group,
             GENERATION,
             target.genesis,
@@ -108,6 +115,7 @@ fn fresh_network() -> Net {
         joined,
         genesis,
         peer,
+        rosters,
     }
 }
 
@@ -2126,4 +2134,417 @@ fn the_other_import_of_the_same_tab_is_compared_normally() {
 #[test]
 fn a_newer_field_in_the_other_import_still_holds_the_tab() {
     renewed_hold("tab-spec", false, Some(2), 2);
+}
+
+#[test]
+fn fresh_imports_share_one_archive_after_deleting_work() {
+    for nested in [false, true] {
+        for again in [false, true] {
+            let setup = |first| {
+                move |db: &Store, w: &mut Workspace| {
+                    db.write_confirmed(w.create_space("owner", "Space", first).unwrap())
+                        .unwrap();
+                    arc_into(db, w);
+                    if nested {
+                        db.write_confirmed(
+                            w.move_item("split-1", "folder-docs", 0, false).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    db.write_confirmed(w.delete_space("space-work").unwrap()).unwrap();
+                    let item = w.items.get_mut("folder-docs").unwrap();
+                    item.lifecycle_changed_at = if first == "first-b" { NOW } else { NOW - 1000 };
+                    db.write_confirmed(vec![Op::Put(Record::Item(item.clone()))]).unwrap();
+                }
+            };
+            let (net, a, wa, b, wb, backup) = two(setup("first-a"), setup("first-b"));
+            let right = if again {
+                approve_again(&net, &a, wa.clone(), b, &wb, backup, true)
+            } else {
+                let choices = Choices {
+                    profiles: pairs(&wb, &wa),
+                    ..Default::default()
+                };
+                publish(&net, &b, backup, true, choices, 9).unwrap()
+            };
+            let left = drain(&net, &a, false).unwrap();
+            let archived = |w: &Workspace| {
+                w.items
+                    .iter()
+                    .filter(|(id, _)| w.is_archived(id))
+                    .map(|(id, item)| (id.clone(), item.membership.parent.clone()))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let net = admit_peer(net.relay, net.joined, net.genesis, net.rosters);
+            net.relay.lock().epoch = net.joined.clone();
+            let (c, mut wc) = open("third-mac");
+            setup("first-c")(&c, &mut wc);
+            let backup = temporary("third-backup");
+            c.sync_backup(backup.clone()).unwrap();
+            let choices = Choices {
+                profiles: pairs(&wc, &left),
+                ..Default::default()
+            };
+            let third = publish(&net, &c, backup, true, choices, 11).unwrap();
+            let after = drain(&net, &a, false).unwrap();
+            for w in [&left, &right, &third, &after] {
+                for id in ["folder-docs", "tab-spec", "split-1", "tab-a", "tab-b"] {
+                    assert!(w.is_archived(id));
+                }
+                assert_eq!(w.items["folder-docs"].lifecycle_changed_at, NOW);
+                assert_eq!(archived(w), archived(&wa), "{nested} {again}");
+            }
+        }
+    }
+}
+
+#[test]
+fn fresh_imports_review_archive_edits_after_deleting_work() {
+    use ararat_core::model::ItemKind;
+    let setup = |first| {
+        move |db: &Store, w: &mut Workspace| {
+            db.write_confirmed(w.create_space("owner", "Space", first).unwrap())
+                .unwrap();
+            arc_into(db, w);
+            if first == "first-b" {
+                db.write_confirmed(w.rename_folder("folder-docs", "Local").unwrap())
+                    .unwrap();
+                db.write_confirmed(w.set_tab_url("tab-spec", "https://local.test/").unwrap())
+                    .unwrap();
+            }
+            db.write_confirmed(w.delete_space("space-work").unwrap())
+                .unwrap();
+        }
+    };
+    let (net, a, wa, b, wb, backup) = two(setup("first-a"), setup("first-b"));
+    let mut choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let preview = b
+        .sync_initial_preview(&net.joined, &staged, &backup, &choices)
+        .unwrap();
+    let asked: Vec<_> = preview
+        .conflicts
+        .iter()
+        .map(|c| (c.key.id.as_str(), c.field.as_str()))
+        .collect();
+    assert_eq!(asked, [("folder-docs", "title"), ("tab-spec", "kind.url")]);
+    for c in preview.conflicts {
+        choices.values.push(Resolution {
+            key: c.key,
+            field: c.field,
+            choice: if c.keep_both {
+                Choice::KeepBoth
+            } else {
+                Choice::Local
+            },
+        });
+    }
+    let right = publish(&net, &b, backup, true, choices, 9).unwrap();
+    let left = drain(&net, &a, false).unwrap();
+    for w in [&left, &right] {
+        assert_eq!(w.items["folder-docs"].title.as_deref(), Some("Local"));
+        for page in ["https://docs.example.com/spec", "https://local.test/"] {
+            assert!(w.items.values().any(|i| w.is_archived(&i.id)
+                && matches!(&i.kind, ItemKind::Tab { url, .. } if url == page)));
+        }
+    }
+}
+
+#[test]
+fn archived_tab_in_an_existing_space_still_asks_about_a_move() {
+    let setup = |moved| {
+        move |db: &Store, w: &mut Workspace| {
+            arc_into(db, w);
+            if moved {
+                db.write_confirmed(w.move_item("tab-spec", "pin-work", 0, false).unwrap())
+                    .unwrap();
+            }
+            db.write_confirmed(w.archive_item("tab-spec").unwrap())
+                .unwrap();
+        }
+    };
+    let (net, _a, wa, b, wb, backup) = two(setup(false), setup(true));
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let preview = b
+        .sync_initial_preview(&net.joined, &staged, &backup, &choices)
+        .unwrap();
+    assert_eq!(preview.conflicts.len(), 1);
+    assert_eq!(preview.conflicts[0].key, Key::v1("item", "tab-spec"));
+    assert_eq!(preview.conflicts[0].field, "membership");
+}
+
+#[test]
+fn restore_before_setup_replaces_only_the_pinned_writer() {
+    for interrupt in [true, false] {
+        replace_after_restore(interrupt);
+    }
+}
+
+fn replace_after_restore(interrupt: bool) {
+    let path = temporary("live");
+    let (live, _) = reopen(&path);
+    let net = network(&live);
+    let old = net.genesis.keys.candidate().unwrap().id;
+    let pinned = live.independent_pins().unwrap();
+    drop(live);
+    let local = temporary("before");
+    let open_local = || Store::open_pinned(&local, None, sync_support::pins(&path)).unwrap();
+    let (db, mut workspace) = open_local();
+    db.write_confirmed(workspace.create_space("w", "Kept", "kept").unwrap()).unwrap();
+    assert_eq!(db.independent_pins().unwrap(), pinned);
+    assert!(!db.sync_enabled());
+    assert!(db.sync_check_restored_group(&fresh_network().epoch).is_err());
+    assert_eq!(db.sync_check_restored_group(&net.epoch).unwrap(), old);
+    let new = net.peer.candidate().unwrap().id;
+    let head = net.relay.lock().state.head(&old);
+    let change = Proposal::replace(&net.epoch, &net.genesis.secrets, &net.genesis.keys, &net.peer, head).unwrap();
+    let epoch = Arc::new(Epoch::verify_roster(
+        &[net.genesis.roster.clone(), change.roster], net.epoch.group(), GENERATION,
+        AdmissionTarget::current(&net.epoch).genesis, &net.genesis.secrets.content,
+    ).unwrap());
+    net.relay.lock().epoch = epoch.clone();
+    let backup = temporary("review");
+    db.sync_backup(backup.clone()).unwrap();
+    drop(db);
+    let (db, _) = open_local();
+    let client = Client::new(&net.relay, ORIGIN, epoch.group(), GENERATION, net.peer.signing.clone()).unwrap();
+    let read = epoch_key(&net.genesis.secrets.content, epoch.group(), epoch.epoch(), "relay");
+    let fetch = || CatchUp {
+        epoch: &epoch, previous: None, read_seed: &read, relay_millis: NOW, recovery_approval: Some(epoch.roster_tip()),
+    }.fetch_reenrollment(&client, pinned.clone(), new).unwrap();
+    assert!(db.sync_reenrollment_cut(&epoch, fetch(), new, [0; 32]).is_err());
+    assert!(!db.sync_reset_allowed(epoch.roster(), epoch.roster_tip(), epoch.epoch(), old, Some((new, &fetch()))).unwrap());
+    let staged = db.sync_reenrollment_cut(&epoch, fetch(), new, epoch.roster_tip()).unwrap();
+    let preview = db.sync_initial_preview(&epoch, &staged, &backup, &Choices::default()).unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    sync_support::pins(&path).fail_after_write.store(interrupt, std::sync::atomic::Ordering::SeqCst);
+    let result = db.sync_begin_reenrollment(epoch.clone(), fetch(), Publication {
+        role: InitialRole::Joiner, lease: lease.clone(), approval: preview.approved_content,
+        choices: Choices::default(), backup, device: new,
+    }, epoch.roster_tip(), NOW);
+    drop(db);
+    if interrupt {
+        assert!(result.unwrap_err().0.contains("Interrupted after updating independent pins"));
+        let (db, recovered) = open_local();
+        assert!(!db.sync_enabled());
+        assert_eq!(db.sync_initial_lease().unwrap(), None);
+        assert_eq!(db.sync_replacement_device().unwrap(), Some(new));
+        assert!(recovered.spaces.iter().any(|space| space.title == "Kept"));
+        return;
+    }
+    result.unwrap();
+    loop {
+        let (db, _) = open_local();
+        assert_eq!(db.independent_pins().unwrap().unwrap().device, new);
+        assert!(db.sync_check_restored_group(&epoch).is_err());
+        let staged = stage(&net.relay, &db, &epoch, &net.genesis.secrets, &net.peer);
+        match db.sync_initial_step(epoch.clone(), staged, lease.clone(), net.peer.signing.clone(), NOW).unwrap() {
+            PublicationStep::Append(log) => append(&net.relay, &epoch, &net.peer, &log),
+            PublicationStep::Installed(w) => {
+                assert!(w.spaces.iter().any(|space| space.title == "Kept"));
+                assert!(db.sync_enabled());
+                break;
+            }
+            _ => panic!("unexpected publication step"),
+        }
+    }
+}
+
+#[test]
+fn sync_reset_requires_signed_removal_or_unfinished_creator_replacement() {
+    for join in [true, false] {
+        reset_before_setup(join);
+    }
+}
+
+fn reset_before_setup(join: bool) {
+    use ararat_core::model::ItemKind;
+    let path = temporary("creator");
+    let (live, _) = reopen(&path);
+    let net = fresh_network();
+    let old = net.genesis.keys.candidate().unwrap().id;
+    let backup = temporary("creator-backup");
+    live.sync_backup(backup.clone()).unwrap();
+    let first = stage(&net.relay, &live, &net.epoch, &net.genesis.secrets, &net.genesis.keys);
+    let preview = live.sync_initial_preview(&net.epoch, &first, &backup, &Choices::default()).unwrap();
+    sync_support::pins(&path).fail_after_write.store(join, std::sync::atomic::Ordering::SeqCst);
+    let result = live.sync_begin_initial(net.epoch.clone(), first, Publication {
+        role: InitialRole::Creator, lease: net.relay.lock().lease([7; 16]),
+        approval: preview.approved_content, choices: Choices::default(), backup, device: old,
+    }, NOW);
+    assert_eq!(result.is_err(), join);
+    assert_eq!(live.sync_initial_lease().unwrap().is_none(), join);
+    let local = temporary("local");
+    let open = || Store::open_pinned(&local, Some(false), sync_support::pins(&path)).unwrap();
+    let (db, mut workspace) = open();
+    db.write_confirmed(workspace.create_space("w", "Kept", "kept").unwrap()).unwrap();
+    db.write_confirmed(workspace.create_tab("w", "https://kept.test/").unwrap()).unwrap();
+    let genesis = AdmissionTarget::current(&net.epoch).genesis;
+    let change = Proposal::replace(&net.epoch, &net.genesis.secrets, &net.genesis.keys, &net.peer, None).unwrap();
+    let epoch = Arc::new(Epoch::verify_roster(
+        &[net.genesis.roster.clone(), change.roster], net.epoch.group(), GENERATION,
+        genesis, &net.genesis.secrets.content,
+    ).unwrap());
+    net.relay.lock().epoch = epoch.clone();
+    let new = net.peer.candidate().unwrap().id;
+    let client = Client::new(&net.relay, ORIGIN, epoch.group(), GENERATION, net.peer.signing.clone()).unwrap();
+    let read = epoch_key(&net.genesis.secrets.content, epoch.group(), epoch.epoch(), "relay");
+    let staged = CatchUp {
+        epoch: &epoch, previous: None, read_seed: &read, relay_millis: NOW, recovery_approval: Some(epoch.roster_tip()),
+    }.fetch_reenrollment(&client, db.independent_pins().unwrap(), new).unwrap();
+    assert!(!db.sync_reset_allowed(epoch.roster(), epoch.roster_tip(), 1, old, None).unwrap());
+    assert!(db.sync_reset_allowed(epoch.roster(), epoch.roster_tip(), 1, old, Some((new, &staged))).unwrap());
+    let backup = temporary("restored-backup");
+    db.sync_backup(backup.clone()).unwrap();
+    let reviewed = CatchUp {
+        epoch: &epoch, previous: None, read_seed: &read, relay_millis: NOW, recovery_approval: Some(epoch.roster_tip()),
+    }.fetch_reenrollment(&client, db.independent_pins().unwrap(), new).unwrap();
+    let cut = db.sync_reenrollment_cut(&epoch, reviewed, new, epoch.roster_tip()).unwrap();
+    let preview = db.sync_initial_preview(&epoch, &cut, &backup, &Choices::default()).unwrap();
+    let error = db.sync_begin_reenrollment(epoch.clone(), staged, Publication {
+        role: InitialRole::Joiner, lease: net.relay.lock().lease([8; 16]),
+        approval: preview.approved_content, choices: Choices::default(), backup, device: new,
+    }, epoch.roster_tip(), NOW).unwrap_err();
+    assert_eq!(error.0, "The verified group is not ready for this initial publication role");
+    let rotation = Proposal::recover_rotate(RecoveryRotation {
+        epoch: &net.epoch, secrets: &net.genesis.secrets, candidate: &net.peer,
+        lease: [65; 16], snapshot_id: [66; 16], selection: RecoverySelection { lost: &[old], keep: &[] },
+        cut: &State::default(), frozen: &[], floor: None,
+    }).unwrap();
+    let mut history = vec![net.genesis.roster.clone(), rotation.roster];
+    let secrets = rotation.rotation.unwrap().secrets;
+    let verify = |history: &[Vec<u8>], secrets: &EpochSecrets| {
+        Epoch::verify_roster(history, net.epoch.group(), GENERATION, genesis, &secrets.content).unwrap()
+    };
+    let removed = verify(&history, &secrets);
+    let allowed = |db: &Store, e: &Epoch, tip, device| db.sync_reset_allowed(e.roster(), tip, e.epoch(), device, None).unwrap();
+    assert!(!allowed(&db, &net.epoch, net.epoch.roster_tip(), old));
+    assert_eq!(allowed(&live, &removed, removed.roster_tip(), old), join);
+    assert!(!allowed(&db, &removed, removed.roster_tip(), new));
+    assert!(!allowed(&db, &removed, net.epoch.roster_tip(), old));
+    assert!(allowed(&db, &removed, removed.roster_tip(), old));
+    let sql = rusqlite::Connection::open(&local).unwrap();
+    for (table, insert) in [
+        ("sync_outbox", "INSERT INTO sync_outbox(intent) VALUES (X'5B5D')"),
+        ("sync_checkpoint_release", "INSERT INTO sync_checkpoint_release VALUES (1, zeroblob(16))"),
+    ] {
+        sql.execute(insert, []).unwrap();
+        assert!(!allowed(&db, &removed, removed.roster_tip(), old));
+        sql.execute(&format!("DELETE FROM {table}"), []).unwrap();
+    }
+    drop(sql);
+    let extra = DeviceKeys::generate().unwrap();
+    let id = extra.candidate().unwrap().id;
+    let admission = extra.admit(&AdmissionTarget::current(&removed), None).unwrap();
+    history.push(Proposal::add(&removed, &secrets, admission, None).unwrap().roster);
+    let added = verify(&history, &secrets);
+    assert!(allowed(&db, &added, added.roster_tip(), old));
+    assert!(!allowed(&db, &added, removed.roster_tip(), old));
+    for lost in [vec![], vec![id]] {
+        let keep = if lost.is_empty() { vec![id] } else { vec![] };
+        let rotation = Proposal::rotate(ararat_core::sync::membership::DeviceRotation {
+            epoch: &added, author: &net.peer, selection: RecoverySelection { lost: &lost, keep: &keep },
+            lease: [67; 16], snapshot_id: [68; 16], cut: &State::default(),
+        }).unwrap();
+        history.push(rotation.roster);
+        let later = verify(&history, &rotation.rotation.unwrap().secrets);
+        assert_eq!(later.roster().active_devices().iter().any(|(device, _)| *device == id), lost.is_empty());
+        assert!(allowed(&db, &later, later.roster_tip(), old));
+        history.pop();
+    }
+    use ararat_core::sync::pins::PinStorage;
+    let pins = sync_support::pins(&path).read().unwrap().unwrap();
+    assert!(db.begin_sync_reset(vec![], vec![1]).is_err());
+    assert!(db.pending_sync_reset().unwrap().is_none());
+    db.begin_sync_reset(pins, vec![1]).unwrap();
+    drop(db);
+    let (db, workspace) = open();
+    assert!(workspace.spaces.iter().any(|s| s.title == "Kept"));
+    assert_eq!(db.pending_sync_reset().unwrap(), Some(vec![1]));
+    assert!(db.finish_sync_reset(vec![2]).is_err());
+    sync_support::pins(&path).slot.lock().unwrap().take();
+    db.finish_sync_reset(vec![1]).unwrap();
+    assert_eq!(db.pending_sync_reset().unwrap(), None);
+    drop(db);
+    let (db, local) = open();
+    let kept = |w: &Workspace| w.items.values().any(|i| matches!(&i.kind, ItemKind::Tab { url, .. } if url == "https://kept.test/"));
+    assert!(kept(&local));
+    let (peer, mut peer_workspace) = self::open("reset-peer");
+    peer.write_confirmed(peer_workspace.create_space("w", "Peer", "peer").unwrap()).unwrap();
+    let (writer, reader) = if join { (&peer, &db) } else { (&db, &peer) };
+    let fresh = network(writer);
+    let remote = drain(&fresh, writer, false).unwrap();
+    let backup = temporary("new-join");
+    reader.sync_backup(backup.clone()).unwrap();
+    let reader_workspace = if join { &local } else { &peer_workspace };
+    let choices = Choices { profiles: pairs(reader_workspace, &remote), ..Default::default() };
+    let joined = publish(&fresh, reader, backup, true, choices, 9).unwrap();
+    let other = drain(&fresh, writer, false).unwrap();
+    for w in [&joined, &other] {
+        assert!(w.spaces.iter().any(|s| s.title == "Kept"));
+        assert!(kept(w));
+    }
+}
+
+#[test]
+fn removed_mac_can_reset_with_its_installed_database() {
+    use ararat_core::sync::pins::PinStorage;
+    let path = temporary("removed");
+    let (db, mut workspace) = reopen(&path);
+    arc_into(&db, &mut workspace);
+    let mut net = network(&db);
+    let mut local = drain(&net, &db, false).unwrap();
+    assert_eq!(db.sync_pending().unwrap().queued, 0);
+    db.write_confirmed(local.set_tab_url("tab-spec", "https://offline.test/").unwrap()).unwrap();
+    assert!(db.sync_pending().unwrap().queued > 0);
+    let old = net.genesis.keys.candidate().unwrap().id;
+    let rotation = Proposal::rotate(ararat_core::sync::membership::DeviceRotation {
+        epoch: &net.joined, author: &net.peer, selection: RecoverySelection { lost: &[old], keep: &[] },
+        lease: [67; 16], snapshot_id: [68; 16], cut: &net.relay.lock().state,
+    }).unwrap();
+    net.rosters.push(rotation.roster);
+    let next = Epoch::verify_roster(&net.rosters, net.epoch.group(), GENERATION,
+        AdmissionTarget::current(&net.epoch).genesis, &rotation.rotation.unwrap().secrets.content).unwrap();
+    let allowed = |db: &Store| db.sync_reset_allowed(next.roster(), next.roster_tip(), next.epoch(), old, None).unwrap();
+    let prior = sync_support::pins(&path).read().unwrap().unwrap();
+    assert!(!allowed(&db));
+    assert!(db.begin_sync_reset(prior.clone(), vec![1]).is_err());
+    assert!(db.fence_removed_sync(next.roster(), next.roster_tip(), next.epoch()).unwrap());
+    assert!(allowed(&db));
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute("INSERT INTO sync_checkpoint_release VALUES (1, ?1)", [[7u8; 16]]).unwrap();
+    assert!(allowed(&db));
+    for (table, insert) in [
+        ("sync_initial_edit", "INSERT INTO sync_initial_edit(body) VALUES (X'5B5D')"),
+        ("sync_reset", "INSERT INTO sync_reset VALUES (1, X'01')"),
+    ] {
+        sql.execute(insert, []).unwrap();
+        assert!(!allowed(&db));
+        assert!(db.begin_sync_reset(sync_support::pins(&path).read().unwrap().unwrap(), vec![1]).is_err());
+        sql.execute(&format!("DELETE FROM {table}"), []).unwrap();
+    }
+    db.write_confirmed(local.create_space("w", "Kept", "kept").unwrap()).unwrap();
+    drop(db);
+    let (db, _) = reopen(&path);
+    assert!(allowed(&db));
+    let pins = sync_support::pins(&path).read().unwrap().unwrap();
+    *sync_support::pins(&path).slot.lock().unwrap() = Some(prior.clone());
+    assert!(!allowed(&db));
+    assert!(db.begin_sync_reset(prior, vec![1]).is_err());
+    *sync_support::pins(&path).slot.lock().unwrap() = Some(pins.clone());
+    db.begin_sync_reset(pins, vec![1]).unwrap();
+    assert!(!db.sync_enabled());
+    drop(db);
+    let (db, kept) = reopen(&path);
+    assert!(kept.spaces.iter().any(|s| s.title == "Kept"));
+    assert!(matches!(&kept.items["tab-spec"].kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://offline.test/"));
+    assert_eq!(db.sync_pending().unwrap().queued, 0);
+    assert_eq!(sql.query_row("SELECT count(*) FROM sync_checkpoint_release", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }

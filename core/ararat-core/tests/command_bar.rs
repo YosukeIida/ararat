@@ -794,7 +794,7 @@ fn thumbnail_eligibility_tracks_the_recent_tabs_and_selection_until_close_or_arc
     for (rank, tab) in tabs.iter().chain(&hidden_tabs).enumerate() {
         ws.last_selected.insert(tab.clone(), rank as u64 + 1);
     }
-    let eligibility = |ws: &ararat_core::model::Workspace| command_bar::switcher_thumbnail_items(ws, "one", &space);
+    let eligibility = |ws: &ararat_core::model::Workspace| command_bar::ThumbnailIndex::new(ws).items(ws, "one", &space);
     let expected: Vec<_> = tabs[2..7].iter().rev().chain([&tabs[7]]).cloned().collect();
     assert_eq!(eligibility(&ws), expected);
     ws.close_item(&tabs[6]).unwrap();
@@ -802,7 +802,7 @@ fn thumbnail_eligibility_tracks_the_recent_tabs_and_selection_until_close_or_arc
     let expected: Vec<_> = tabs[..5].iter().rev().chain([&tabs[7]]).cloned().collect();
     assert_eq!(eligibility(&ws), expected);
     let expected: Vec<_> = hidden_tabs[2..].iter().rev().cloned().collect();
-    assert_eq!(command_bar::switcher_thumbnail_items(&ws, "one", &hidden_space), expected);
+    assert_eq!(command_bar::ThumbnailIndex::new(&ws).items(&ws, "one", &hidden_space), expected);
 }
 
 #[test]

@@ -9,6 +9,7 @@ use ararat_core::sync::{
 pub struct SyncRestoredWriter {
     pub device: Vec<u8>,
     pub pins_survived: bool,
+    pub removed: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -33,13 +34,60 @@ pub fn sync_credential_device(bytes: Vec<u8>) -> Result<Vec<u8>, CoreError> {
 
 #[uniffi::export]
 impl WorkspaceStore {
+    pub fn sync_reset_proof(
+        &self, credentials: Vec<u8>, prior: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let adapter = Platform(platform.clone());
+        let Some(prior) = prior else {
+            let saved = Credentials::read(credentials)?;
+            let old = digest(&public_key(&saved.signing));
+            let (bootstrap, roster) = saved.verified_bootstrap(&adapter)?;
+            let allowed = self.store.sync_reset_allowed(&roster, bootstrap.tip, bootstrap.epoch, old, None)?;
+            return Ok(allowed.then(|| bootstrap.tip.to_vec()));
+        };
+        let prior = Credentials::read(prior)?;
+        let old = digest(&public_key(&prior.signing));
+        let group = restore_sync_group(credentials, platform)?;
+        let epoch = &group.epoch;
+        if prior.group != epoch.group() || prior.generation != epoch.generation()
+            || prior.epoch != epoch.epoch() || old != digest(&prior.genesis)
+        {
+            return Ok(None);
+        }
+        let client = group.client(&adapter)?;
+        let new = group.device.keys.candidate()?.id;
+        let seed = epoch_key(&group.secrets.content, epoch.group(), epoch.epoch(), "relay");
+        let staged = CatchUp {
+            epoch, previous: None, read_seed: &seed,
+            relay_millis: client.time()?.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow."))?,
+            recovery_approval: Some(epoch.roster_tip()),
+        }.fetch_reenrollment(&client, self.store.independent_pins()?, new)?;
+        let allowed = self.store.sync_reset_allowed(
+            epoch.roster(), epoch.roster_tip(), epoch.epoch(), old, Some((new, &staged)),
+        )?;
+        Ok(allowed.then(|| epoch.roster_tip().to_vec()))
+    }
+
+    pub fn begin_sync_reset(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<(), CoreError> {
+        Ok(self.store.begin_sync_reset(pins, manifest)?)
+    }
+
+    pub fn pending_sync_reset(&self) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.store.pending_sync_reset()?)
+    }
+
+    pub fn finish_sync_reset(&self, manifest: Vec<u8>) -> Result<(), CoreError> {
+        Ok(self.store.finish_sync_reset(manifest)?)
+    }
+
     pub fn sync_restored_writer(&self) -> Result<Option<SyncRestoredWriter>, CoreError> {
-        let Some(device) = self.store.sync_restored_device()? else {
+        let Some(device) = self.store.sync_replacement_device()? else {
             return Ok(None);
         };
         Ok(Some(SyncRestoredWriter {
             device: device.to_vec(),
             pins_survived: self.store.independent_pins()?.is_some(),
+            removed: self.store.sync_removed()?,
         }))
     }
 
@@ -79,7 +127,7 @@ pub fn replace_sync_writer(
     let replacement = SyncDeviceAction::restore_pairing_credential(review.candidate)?;
     let new = replacement.keys.candidate()?.id;
     let old_device = digest(&public_key(&old.signing));
-    if Some(old_device) != workspace.store.sync_restored_device()?
+    if Some(old_device) != workspace.store.sync_replacement_device()?
         || review.old_device != old_device
         || review.new_device != new
     {
@@ -332,9 +380,13 @@ impl SyncGroupAction {
             )?)
         })();
         if result.is_err() && workspace.store.sync_initial_lease()? != Some(lease.id)
-            && let Ok(now) = client.time()
         {
-            let _ = client.release_initial(lease.id, now);
+            let released = client.time().and_then(|now| client.release_initial(lease.id, now));
+            if matches!(&result, Err(CoreError::Store { message })
+                if message == "The verified group is not ready for this initial publication role")
+            {
+                released?;
+            }
         }
         result
     }

@@ -16,20 +16,22 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     var onShowDownloads: (() -> Void)?
     var onRestore: ((String) -> Void)?
     var onClearArchive: (() -> Void)?
+    var onNewSpace: ((String) -> Void)?
     var onDelete: ((String) -> Void)?
     var onExit: (() -> Void)?
     var onScroll: ((NSEvent, NSScrollView?) -> Bool)?
     private(set) var filteredEntries: [ArchiveEntry] = []
     private enum ListRow: Equatable {
-        enum ID: Hashable { case day(Date), entry(String) }
-        case heading(Date, String), entry(ArchiveEntry)
+        enum ID: Hashable { case day(Date), entry(String), profile(String) }
+        case heading(Date, String), entry(ArchiveEntry), summary(SpacelessArchive)
         var id: ID {
             switch self {
             case .heading(let day, _): return .day(day)
             case .entry(let entry): return .entry(entry.id)
+            case .summary(let row): return .profile(row.profile.directory)
             }
         }
-        var isEntry: Bool { if case .entry = self { return true }; return false }
+        var isHeading: Bool { if case .heading = self { return true }; return false }
     }
     let table = ArchiveTableView()
     private let scroll = LibraryScrollView()
@@ -61,6 +63,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     private let now: () -> Date
     private let calendar: Calendar
     private var archive: [ArchiveEntry] = []
+    private var spaceless: [SpacelessArchive] = []
     private var dayObserver: (any NSObjectProtocol)?
 
     init(frame: NSRect, now: @escaping () -> Date = Date.init, calendar: Calendar = .autoupdatingCurrent) {
@@ -127,7 +130,8 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         clearArchiveButton.previousTarget = { [weak self] in self?.lastFocusTarget() }
         clearArchiveButton.previousFocus = { [weak self] in
             guard let self else { return }
-            if let entry = self.filteredEntries.last { self.focus(id: entry.id, part: 2) }
+            if let button = self.summaryButton(at: self.listRows.count - 1) { self.window?.makeFirstResponder(button) }
+            else if let entry = self.filteredEntries.last { self.focus(id: entry.id, part: 2) }
             else { self.window?.makeFirstResponder(self.search) }
         }
         back.previousFocus = { [weak self] in
@@ -229,8 +233,9 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
             } else if oldValue && !isHidden { reloadIfVisible() }
         }
     }
-    func update(archive: [ArchiveEntry]) {
-        guard self.archive != archive || renderedDay != calendar.startOfDay(for: now()) else { return }
+    func update(archive: [ArchiveEntry], spaceless: [SpacelessArchive] = []) {
+        guard self.archive != archive || self.spaceless != spaceless || renderedDay != calendar.startOfDay(for: now()) else { return }
+        self.spaceless = spaceless
         self.archive = archive
         clearArchiveButton.isEnabled = !archive.isEmpty
         needsGrouping = true
@@ -245,7 +250,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     func controlTextDidChange(_ notification: Notification) { rebuild() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            if let entry = filteredEntries.first { focus(id: entry.id) } else { window?.makeFirstResponder(back) }
+            if let entry = filteredEntries.first { focus(id: entry.id) } else { window?.makeFirstResponder(firstFocusTarget()) }
             return true
         }
         if commandSelector == #selector(NSResponder.insertBacktab(_:)) { window?.makeFirstResponder(archiveButton); return true }
@@ -283,6 +288,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
                 }
                 archiveRows.append(.entry(entry))
             }
+            archiveRows.append(contentsOf: spaceless.map(ListRow.summary))
             needsGrouping = false
             renderedDay = today
         }
@@ -291,6 +297,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         for row in archiveRows {
             switch row {
             case .heading: heading = row
+            case .summary: if query.isEmpty { listRows.append(row) }
             case .entry(let entry):
                 guard query.isEmpty || entry.title.range(of: query, options: .caseInsensitive) != nil || entry.url.range(of: query, options: .caseInsensitive) != nil else { continue }
                 if let pending = heading { listRows.append(pending); heading = nil }
@@ -348,7 +355,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         NSAnimationContext.endGrouping()
         table.enumerateAvailableRowViews { rowView, index in
             guard self.tableRows.indices.contains(index) else { return }
-            rowView.isGroupRowStyle = !self.tableRows[index].isEntry
+            rowView.isGroupRowStyle = self.tableRows[index].isHeading
             for view in rowView.subviews { self.configure(view, at: index) }
         }
         needsReload = false
@@ -359,13 +366,13 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
 
     func numberOfRows(in tableView: NSTableView) -> Int { tableRows.count }
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
-        if case .entry = tableRows[row] { return false }; return true
+        tableRows[row].isHeading
     }
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
         if case .entry = tableRows[row] { return true }; return false
     }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .entry = tableRows[row] { return SidebarMetrics.archiveRowPitch }; return SidebarMetrics.archiveHeadingHeight
+        tableRows[row].isHeading ? SidebarMetrics.archiveHeadingHeight : SidebarMetrics.archiveRowPitch
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         switch tableRows[row] {
@@ -388,6 +395,12 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
             }
             cell.update(entry: entry)
             return cell
+        case .summary:
+            let identifier = NSUserInterfaceItemIdentifier("archive-profile")
+            let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? ArchiveProfileRow ?? ArchiveProfileRow(frame: .zero)
+            cell.identifier = identifier
+            configure(cell, at: row)
+            return cell
         case .heading:
             let identifier = NSUserInterfaceItemIdentifier("archive-heading")
             let cell: ArchiveHeadingView
@@ -400,6 +413,18 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     private func configure(_ view: NSView, at row: Int) {
         switch tableRows[row] {
         case .entry(let entry): (view as? ArchiveRowView)?.update(entry: entry)
+        case .summary(let summary):
+            guard let cell = view as? ArchiveProfileRow else { return }
+            cell.update(summary)
+            cell.button.target = self
+            cell.button.action = #selector(newSpace(_:))
+            cell.button.navigate = { [weak self] backwards in
+                guard let self else { return }
+                let target = self.summaryButton(at: row + (backwards ? -1 : 1))
+                if let target { self.window?.makeFirstResponder(target) }
+                else if backwards, let entry = self.filteredEntries.last { self.focus(id: entry.id, part: 2) }
+                else { self.window?.makeFirstResponder(backwards ? self.search : (self.clearArchiveButton.isEnabled ? self.clearArchiveButton : self.back)) }
+            }
         case .heading(_, let title):
             guard let cell = view as? ArchiveHeadingView else { return }
             guard cell.label.stringValue != title else { return }
@@ -437,8 +462,17 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         focusedID = id; focusedPart = part
         if let cell = cell(id: id, scroll: true) { window?.makeFirstResponder(cell.focusTarget(part)) }
     }
-    private func firstFocusTarget() -> NSView? { filteredEntries.first.flatMap { cell(id: $0.id) } ?? back }
-    private func lastFocusTarget() -> NSView? { filteredEntries.last.flatMap { cell(id: $0.id)?.focusTarget(2) } ?? search }
+    @objc private func newSpace(_ sender: NSButton) {
+        let row = table.row(for: sender)
+        guard listRows.indices.contains(row), case .summary(let summary) = listRows[row] else { return }
+        onNewSpace?(summary.profile.directory)
+    }
+    private func summaryButton(at row: Int) -> NSButton? {
+        guard listRows.indices.contains(row), case .summary = listRows[row] else { return nil }
+        return (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? ArchiveProfileRow)?.button
+    }
+    private func firstFocusTarget() -> NSView? { filteredEntries.first.flatMap { cell(id: $0.id) } ?? summaryButton(at: 0) ?? back }
+    private func lastFocusTarget() -> NSView? { summaryButton(at: listRows.count - 1) ?? filteredEntries.last.flatMap { cell(id: $0.id)?.focusTarget(2) } ?? search }
     private func restoreVisibleFocus() {
         guard window?.firstResponder === table, let id = focusedID,
               let index = filteredEntries.firstIndex(where: { $0.id == id }),
@@ -455,7 +489,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         guard let index = filteredEntries.firstIndex(where: { $0.id == id }) else { return nil }
         let next = index + (backwards ? -1 : 1)
         if filteredEntries.indices.contains(next) { return cell(id: filteredEntries[next].id)?.focusTarget(backwards ? 2 : 0) }
-        return backwards ? search : (clearArchiveButton.isEnabled ? clearArchiveButton : back)
+        return backwards ? search : (summaryButton(at: entryRows[index] + 1) ?? (clearArchiveButton.isEnabled ? clearArchiveButton : back))
     }
     private func navigateTable(with event: NSEvent) -> Bool {
         switch event.keyCode {
@@ -662,6 +696,52 @@ final class ArchiveTableView: NSTableView {
     override func keyDown(with event: NSEvent) { if navigate?(event) != true { super.keyDown(with: event) } }
     override func layout() { super.layout(); didLayout?() }
 }
+private final class ArchiveProfileButton: SidebarDockButton {
+    var navigate: ((Bool) -> Void)?
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 48 { navigate?(event.modifierFlags.contains(.shift)) }
+        else { super.keyDown(with: event) }
+    }
+    override func becomeFirstResponder() -> Bool {
+        scrollToVisible(bounds)
+        return super.becomeFirstResponder()
+    }
+}
+
+private final class ArchiveProfileRow: NSView {
+    let button = ArchiveProfileButton(title: "New Space…", target: nil, action: nil)
+    private let name = NSTextField(labelWithString: "")
+    private let count = NSTextField(labelWithString: "")
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        name.font = .systemFont(ofSize: SidebarMetrics.libraryFontSize)
+        name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        count.font = .systemFont(ofSize: SidebarMetrics.archiveURLSize)
+        count.textColor = .secondaryLabelColor
+        name.setAccessibilityHidden(true)
+        count.setAccessibilityHidden(true)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        for view in [name, count, button] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        NSLayoutConstraint.activate([
+            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.archiveRowInset),
+            name.bottomAnchor.constraint(equalTo: centerYAnchor),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -SidebarMetrics.archiveRowInset),
+            count.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            count.topAnchor.constraint(equalTo: centerYAnchor),
+            button.trailingAnchor.constraint(equalTo: trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    func update(_ summary: SpacelessArchive) {
+        name.stringValue = summary.profile.name
+        count.stringValue = summary.tabCount == 1 ? "1 archived tab" : "\(summary.tabCount) archived tabs"
+        setAccessibilityLabel("\(name.stringValue) has \(count.stringValue).")
+    }
+}
+
 private final class ArchiveHeadingView: NSTableCellView {
     let label = NSTextField(labelWithString: "")
     override init(frame: NSRect) {
@@ -677,4 +757,53 @@ private final class LibraryScrollView: NSScrollView {
     override func scrollWheel(with event: NSEvent) {
         if onScroll?(event) != true { super.scrollWheel(with: event) }
     }
+}
+
+@MainActor
+public func beginArchiveDeleteSheet(_ alert: NSAlert, for window: NSWindow, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+    let list = (alert.accessoryView as? NSScrollView)?.documentView as? NSTextView
+    list?.isSelectable = false
+    alert.beginSheetModal(for: window, completionHandler: completion)
+    if let list {
+        alert.window.makeFirstResponder(alert.buttons.last)
+        list.isSelectable = true
+    }
+}
+
+private final class ArchiveConfirmationTextView: NSTextView {
+    override func adjustScroll(_ newVisible: NSRect) -> NSRect {
+        if let window, window.firstResponder === self, window.keyViewSelectionDirection != .directSelection {
+            return visibleRect
+        }
+        return super.adjustScroll(newVisible)
+    }
+
+    override var focusRingMaskBounds: NSRect { visibleRect.insetBy(dx: 4, dy: 4) }
+    override func drawFocusRingMask() { NSBezierPath(rect: focusRingMaskBounds).fill() }
+}
+
+@MainActor
+public func clearArchiveList(_ labels: [String]) -> NSScrollView {
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+    scroll.hasVerticalScroller = true
+    scroll.tile()
+    let list = ArchiveConfirmationTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    list.focusRingType = .exterior
+    list.setAccessibilityLabel("Items to clear from Archive")
+    list.isEditable = false
+    list.isHorizontallyResizable = false
+    list.isVerticallyResizable = true
+    list.autoresizingMask = [.width]
+    list.textContainerInset = NSSize(width: 6, height: 6)
+    list.textContainer?.widthTracksTextView = true
+    scroll.documentView = list
+    list.string = labels.joined(separator: "\n")
+    if let manager = list.layoutManager, let container = list.textContainer {
+        manager.ensureLayout(for: container)
+        let height = ceil(manager.usedRect(for: container).maxY) + 2 * list.textContainerInset.height
+        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(height, scroll.contentSize.height)))
+    }
+    list.setSelectedRange(NSRange(location: 0, length: 0))
+    scroll.contentView.scroll(to: .zero)
+    return scroll
 }

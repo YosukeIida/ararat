@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::Ordering;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -320,7 +320,7 @@ fn check_read_pins(current: &Pins, expected: &Pins, reason: &str) -> Result<()> 
     Err(invalid(reason))
 }
 
-fn sample(db: &Connection) -> Result<Option<Sample>> {
+pub(super) fn sample(db: &Connection) -> Result<Option<Sample>> {
     let raw: Option<Vec<u8>> = db
         .query_row("SELECT sample FROM sync_time", [], |r| r.get(0))
         .optional()?;
@@ -416,10 +416,23 @@ pub(crate) fn write(
     prune_clear(tx, storage, None)
 }
 
+fn queued_clear(db: &Connection) -> Result<Vec<String>> {
+    let mut query = db.prepare_cached("SELECT item FROM sync_clear WHERE ordinal > (SELECT staged FROM sync_clear_cursor)")?;
+    Ok(query.query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+pub(crate) fn waiting_clear(db: &Connection, platform: Option<&dyn PinStorage>) -> Result<HashSet<String>> {
+    let ids = queued_clear(db)?;
+    if ids.is_empty() || is_fenced(db)? || Scope::read(db)?.is_none() {
+        return Ok(HashSet::new());
+    }
+    Pins::check(db, platform)?;
+    Ok(ids.into_iter().collect())
+}
+
 fn prune_clear(tx: &Transaction<'_>, platform: Option<&dyn PinStorage>, workspace: Option<&Workspace>) -> Result<()> {
-    let mut query = tx.prepare_cached("SELECT item FROM sync_clear WHERE ordinal > (SELECT staged FROM sync_clear_cursor)")?;
-    let waiting = query.query_map([], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let waiting = queued_clear(tx)?;
     if waiting.is_empty() { return Ok(()); }
     let view = clear_view(tx, platform, workspace)?;
     let mut remove = tx.prepare_cached("DELETE FROM sync_clear WHERE item = ?1")?;
@@ -485,12 +498,14 @@ fn detached_archive(mut item: records::ItemBody, stamp: u64) -> Result<Vec<u8>> 
     Ok(serde_json::to_vec(&item)?)
 }
 
+const CHECKED: &str = "CREATE TEMP TABLE IF NOT EXISTS sync_checked (
+    id INTEGER PRIMARY KEY, version INTEGER, installed INTEGER, checkpoint BLOB, frontier BLOB
+)";
+
 fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool> {
-    tx.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS sync_checked (id INTEGER PRIMARY KEY, version INTEGER)",
-    )?;
+    tx.execute_batch(CHECKED)?;
     if tx.execute(
-        "INSERT INTO temp.sync_checked VALUES (1, (SELECT data_version FROM pragma_data_version))
+        "INSERT INTO temp.sync_checked (id, version) VALUES (1, (SELECT data_version FROM pragma_data_version))
          ON CONFLICT(id) DO UPDATE SET version = excluded.version WHERE version <> excluded.version",
         [],
     )? == 0 {
@@ -1044,6 +1059,8 @@ impl Store {
                 "INSERT OR REPLACE INTO sync_time VALUES (1, ?1)",
                 [serde_json::to_vec(&sample)?],
             )?;
+            tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1
+                        WHERE installed = total_changes() - 1", [])?;
             let renewed = refresh_selected(tx, &sample, platform.as_ref())?;
             if corrected || renewed || recovered {
                 pins.write(tx, platform.as_ref())?;
@@ -1077,26 +1094,36 @@ impl Store {
         profile: Option<&Profile>,
     ) -> Result<Vec<String>> {
         let mut view = self.sync_archive_view(workspace)?;
-        Ok(Self::archive_ids(&mut view, |view, id| view.archive_visible_in(id, profile)).into_iter().collect())
+        Ok(Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile)))
     }
 
-    fn archive_ids(view: &mut Workspace, include: impl Fn(&Workspace, &str) -> bool) -> BTreeSet<String> {
+    fn archive_ids(view: &mut Workspace, waiting: &HashSet<String>, include: impl Fn(&Workspace, &str) -> bool) -> Vec<String> {
         view.repair_tree();
         let tree = SidebarTree::new(view);
-        let mut ids = BTreeSet::new();
+        let mut ids = Vec::new();
         for root in view
-            .archive()
+            .archive_except(waiting)
             .into_iter()
             .filter(|item| include(view, &item.id))
         {
-            ids.insert(root.id.clone());
+            ids.push(&root.id);
             ids.extend(
                 tree.archived_members(&root.id)
                     .into_iter()
-                    .map(|item| item.id.clone()),
+                    .filter(|item| !waiting.contains(&item.id))
+                    .map(|item| &item.id),
             );
         }
-        ids
+        let folders = ids.len();
+        ids.extend(view.items.values().filter(|item| {
+            !waiting.contains(&item.id) && matches!(item.kind, ItemKind::Folder)
+                && view.is_archived(&item.id)
+                && (!view.item_profile_is_blocked(&item.id) || view.item_profile_is_retired(&item.id))
+                && include(view, &item.id)
+        }).map(|item| &item.id));
+        ids[folders..].sort_unstable();
+        let mut seen = HashSet::new();
+        ids.into_iter().filter(|id| seen.insert(*id)).cloned().collect()
     }
 
     pub fn confirm_clear(&self, items: Vec<String>) -> Result<Option<Workspace>> {
@@ -1114,7 +1141,7 @@ impl Store {
             if let Some(mut items) = listed {
                 let synced = Scope::read(tx)?.is_some();
                 let mut view = if synced { clear_view(tx, platform.as_deref(), None)? } else { storage::load(tx)? };
-                let archived = Self::archive_ids(&mut view, |_, _| true);
+                let archived: HashSet<_> = Self::archive_ids(&mut view, &Default::default(), |_, _| true).into_iter().collect();
                 items.retain(|id| archived.contains(id));
                 if items.is_empty() {
                     return Ok(None);
@@ -1124,6 +1151,7 @@ impl Store {
                     write(tx, &ops, platform.as_deref())?;
                     return Ok(Some(storage::load(tx)?));
                 }
+                items.sort_unstable();
                 confirmed = Some(view);
                 tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0) ON CONFLICT(only_row) DO NOTHING", [])?;
                 let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1)
@@ -1209,12 +1237,7 @@ impl Store {
                         }
                     }
                 }
-                let mut ops = local.archive_delete_ops(&ids);
-                for id in ids {
-                    if local.folder_collapsed.contains_key(&id) {
-                        ops.push(Op::Delete(Kind::FolderState, id));
-                    }
-                }
+                let ops = local.archive_delete_ops(&ids);
                 tx.execute(
                     "UPDATE sync_clear_cursor SET verified = ?1, staged = ?2",
                     params![verified, last],
@@ -1645,6 +1668,26 @@ impl Store {
         staged: Staged,
         relay_millis: u64,
     ) -> Result<Workspace> {
+        self.install(epoch, staged, relay_millis, false)?
+            .ok_or_else(|| invalid("Missing installed workspace"))
+    }
+
+    pub fn install_sync_if_changed(
+        &self,
+        epoch: std::sync::Arc<Epoch>,
+        staged: Staged,
+        relay_millis: u64,
+    ) -> Result<Option<Workspace>> {
+        self.install(epoch, staged, relay_millis, true)
+    }
+
+    fn install(
+        &self,
+        epoch: std::sync::Arc<Epoch>,
+        staged: Staged,
+        relay_millis: u64,
+        skip_idle: bool,
+    ) -> Result<Option<Workspace>> {
         let platform = self
             .pins
             .clone()
@@ -1661,6 +1704,22 @@ impl Store {
             if epoch.latest_key(&previous.device).is_err() {
                 fence(tx, pins, platform.as_ref(), "Signed roster no longer admits this device")?;
                 return Ok(Err(invalid("Signed roster no longer admits this device")));
+            }
+            tx.execute_batch(CHECKED)?;
+            if skip_idle && !staged.confirmed_recovery && !staged.retired && staged.directories.is_empty()
+                && previous.epoch == epoch.epoch() && pins.roster_hash == staged.roster
+                && pins.heads == staged.checkpoint_cutoff && pins.heads == staged.state.heads()
+                && tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.sync_checked
+                    WHERE version = (SELECT data_version FROM pragma_data_version)
+                    AND installed = total_changes() AND checkpoint = ?1 AND frontier = ?2)",
+                    params![staged.checkpoint, staged.checkpoint_frontier], |r| r.get::<_, bool>(0))?
+            {
+                let clock = load_clock(tx)?.advance(Some(staged.state.high_water()), relay_millis, previous.device)?;
+                clock.advance(None, relay_millis, previous.device)?;
+                save_clock(tx, clock)?;
+                pins.write(tx, platform.as_ref())?;
+                tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1", [])?;
+                return Ok(Ok(None));
             }
             if pins.heads == staged.checkpoint_cutoff &&
                 load_state(tx)?.frontier_digest() != staged.checkpoint_frontier {
@@ -1709,11 +1768,13 @@ impl Store {
             let state = &staged.state;
             let clock = if previous.epoch == epoch.epoch() { load_clock(tx)? } else { state.high_water() };
             let clock = clock.advance(Some(state.high_water()), relay_millis, previous.device)?;
+            let mut stable = false;
             let local = if staged.confirmed_recovery {
                 replace_local_cut(tx, &staged, staged.roster)?
             } else {
                 let mut local = storage::load(tx)?;
                 let pending = pending_keys(tx)?;
+                stable = pending.is_empty() && staged.directories.is_empty() && !staged.retired;
                 bind_profiles(tx, &staged, &mut local, &pending)?;
                 storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
                 rebase_intents(tx, &local, state, relay_millis, clock.advance(None, relay_millis, previous.device)?)?;
@@ -1736,7 +1797,15 @@ impl Store {
             pins.roster_revision = epoch.revision();
             pins.heads = state.heads();
             pins.write(tx, platform.as_ref())?;
-            Ok(Ok(workspace))
+            if stable && local == workspace && tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sync_outbox)
+                    AND NOT EXISTS(SELECT 1 FROM sync_clear_cursor)
+                    AND NOT EXISTS(SELECT 1 FROM sync_selected)", [], |r| r.get::<_, bool>(0))?
+            {
+                tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1,
+                            checkpoint = ?1, frontier = ?2", params![staged.checkpoint, state.frontier_digest()])?;
+            }
+            Ok(Ok(Some(workspace)))
         })?
     }
 
@@ -2009,7 +2078,7 @@ impl Store {
     }
 }
 
-fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
+pub(super) fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
     let mut query = db.prepare_cached(
         "SELECT intent FROM sync_outbox WHERE blob IS NULL ORDER BY ordinal",
     )?;
@@ -2213,7 +2282,8 @@ fn deleted_items(state: &State) -> BTreeSet<String> {
 
 fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &State, mut after: Workspace) -> Result<Workspace> {
     let mut removed: Vec<_> = before.items.values()
-        .filter(|item| matches!(item.kind, ItemKind::Tab { .. }) && !after.items.contains_key(&item.id))
+        .filter(|item| (matches!(item.kind, ItemKind::Tab { .. }) || before.folder_collapsed.contains_key(&item.id))
+            && !after.items.contains_key(&item.id))
         .map(|item| item.id.clone()).collect();
     if removed.is_empty() { return Ok(after); }
     let deleted = deleted_items(state);
@@ -2222,6 +2292,7 @@ fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &State, 
     let ops: Vec<_> = before.archive_delete_ops(&removed).into_iter().filter(|op| match op {
         Op::Put(Record::HistoryPurge { .. }) => true,
         Op::Delete(Kind::HistoryProfile, id) => after.history_profiles.contains_key(id),
+        Op::Delete(Kind::FolderState, id) => after.folder_collapsed.contains_key(id),
         _ => false,
     }).collect();
     if !ops.is_empty() {

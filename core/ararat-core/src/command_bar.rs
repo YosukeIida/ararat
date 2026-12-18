@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use crate::key_bindings::KeyCombination;
 use crate::model::{Id, Item, ItemKind, Lifecycle, Workspace};
@@ -491,19 +492,58 @@ fn recent_tabs_in_space<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEnd
     rows.into_iter().take(limit).map(|(_, suggestion)| suggestion).collect()
 }
 
-pub fn switcher_thumbnail_items(ws: &Workspace, window: &str, space: &crate::model::Space) -> Vec<Id> {
-    let current = ws.selected(window).filter(|id| {
-        ws.is_in_space(id, &space.id)
-    });
-    let limit = SWITCHER_LIMIT + usize::from(current.is_none());
-    let mut items: Vec<_> = recent_tabs_in_space(ws, space, current, None, limit, |parent| ws.children(parent))
-        .into_iter().filter_map(|row| match row.target {
-            Target::Tab { id, .. } => Some(id),
-            _ => None,
-        }).collect();
-    items.extend(current.filter(|id| ws.items.get(*id).is_some_and(
-        |item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. }))).map(str::to_owned));
-    items
+type ThumbnailRank = (Reverse<Option<u64>>, usize);
+
+#[derive(Default)]
+pub struct ThumbnailIndex {
+    order: HashMap<Id, BTreeSet<ThumbnailRank>>,
+    positions: HashMap<Id, (Id, ThumbnailRank)>,
+    tabs: Vec<Id>,
+}
+
+impl ThumbnailIndex {
+    pub fn new(ws: &Workspace) -> Self {
+        let children = ws.children_by_parent();
+        let mut index = Self::default();
+        for space in &ws.spaces {
+            let order = index.order.entry(space.id.clone()).or_default();
+            for root in [&space.pinned, &space.today] {
+                let mut stack = children.get(root.as_str()).into_iter().flatten().rev().copied().collect::<Vec<_>>();
+                while let Some(item) = stack.pop() {
+                    if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue; }
+                    stack.extend(children.get(item.id.as_str()).into_iter().flatten().rev().copied());
+                    if !matches!(item.kind, ItemKind::Tab { .. }) { continue; }
+                    let rank = (Reverse(ws.last_selected.get(&item.id).copied()), index.tabs.len());
+                    index.tabs.push(item.id.clone());
+                    index.positions.insert(item.id.clone(), (space.id.clone(), rank));
+                    order.insert(rank);
+                }
+            }
+        }
+        index
+    }
+
+    pub fn select(&mut self, item: &str, at: u64) {
+        if let Some((space, rank)) = self.positions.get_mut(item) {
+            let order = self.order.get_mut(space).unwrap();
+            order.remove(rank);
+            rank.0 = Reverse(Some(at));
+            order.insert(*rank);
+        }
+    }
+
+    pub fn items(&self, ws: &Workspace, window: &str, space: &crate::model::Space) -> Vec<Id> {
+        let current = ws.selected(window).filter(|id| ws.is_in_space(id, &space.id));
+        let split = current.and_then(|id| ws.outermost_split(id));
+        let limit = SWITCHER_LIMIT + usize::from(current.is_none());
+        let mut items: Vec<_> = self.order[&space.id].iter().map(|(_, pos)| &self.tabs[*pos])
+            .filter(|id| Some(id.as_str()) != current &&
+                !split.as_ref().is_some_and(|s| ws.outermost_split(id).as_ref() == Some(s)))
+            .take(limit).cloned().collect();
+        items.extend(current.filter(|id| ws.items.get(*id).is_some_and(
+            |item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. }))).map(str::to_owned));
+        items
+    }
 }
 
 pub fn rank(query: &str, sources: &[&dyn Source]) -> Vec<Suggestion> {

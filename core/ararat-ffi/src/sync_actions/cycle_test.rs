@@ -111,7 +111,7 @@ impl SyncPlatform for Mac {
     ) -> Result<Vec<String>, CoreError> {
         Ok((0..n).map(|i| format!("Profile {}", i + 1)).collect())
     }
-    fn remove_legacy_sync(&self) {}
+    fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
         if let Some(check) = self.on_read.lock().unwrap().as_ref() {
             check();
@@ -648,7 +648,7 @@ pub fn open(path: &std::path::Path, mac: Arc<Mac>) -> Arc<WorkspaceStore> {
         ararat_core::storage::Store::open_pinned(path, None, Arc::new(Platform(mac))).unwrap();
     Arc::new(WorkspaceStore {
         store,
-        workspace: Mutex::new(workspace),
+        workspace: Mutex::new(workspace.into()),
         live: Mutex::new(ararat_core::live::Live::new()),
         private: false,
         sync_attempts: Default::default(),

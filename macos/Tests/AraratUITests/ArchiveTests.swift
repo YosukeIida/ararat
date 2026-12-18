@@ -445,3 +445,130 @@ func archiveRowAnnouncesProfileSelectionAndDispatchesTheSameRestoreID() throws {
     #expect(row.accessibilityPerformPress())
     #expect(restored == entry.id)
 }
+
+@Test @MainActor
+func clearArchiveConfirmationStartsAtTheFirstUnclippedLabel() throws {
+    for count in [1, 3000] {
+        let labels = (0..<count).map { "First letter \($0)" }
+        let scroll = clearArchiveList(labels)
+        scroll.layoutSubtreeIfNeeded()
+        let list = try #require(scroll.documentView as? NSTextView)
+        #expect(list.accessibilityLabel() == "Items to clear from Archive")
+        let manager = try #require(list.layoutManager)
+        let container = try #require(list.textContainer)
+        manager.ensureLayout(for: container)
+        let first = manager.boundingRect(forGlyphRange: NSRange(location: 0, length: 1), in: container)
+            .offsetBy(dx: list.textContainerOrigin.x, dy: list.textContainerOrigin.y)
+        let visible = scroll.documentVisibleRect
+        #expect(first.minX >= visible.minX + 8)
+        #expect(visible.contains(first))
+        #expect(list.string == labels.joined(separator: "\n"))
+        #expect(list.frame.width <= scroll.contentSize.width)
+        #expect(list.selectedRange().location == 0)
+        if count > 1 {
+            #expect(list.frame.height > visible.height)
+            let last = manager.boundingRect(forGlyphRange: NSRange(location: manager.numberOfGlyphs - 1, length: 1), in: container)
+            #expect(last.maxY + list.textContainerOrigin.y <= list.frame.height)
+        }
+    }
+}
+
+@Test @MainActor
+func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
+    _ = NSApplication.shared
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try WorkspaceStore.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+    _ = try store.createSpace(windowId: "w", name: "Work", spaceId: "work")
+    let ids = try (0..<64).map { index in
+        try #require(store.createTab(windowId: "w", url: "https://example.test/\(index)").selectedId)
+    }
+    for id in ids.sorted() { _ = try store.archiveItem(windowId: "w", id: id) }
+    let library = LibraryView(frame: NSRect(x: 0, y: 0, width: 417, height: 720))
+    library.update(archive: store.snapshot(windowId: "w").archive)
+    let first = try #require(library.filteredEntries.first)
+    let items = try store.syncClearArchivePreview(windowId: "w")
+    let window = NSWindow(contentRect: library.bounds, styleMask: [], backing: .buffered, defer: false)
+    window.alphaValue = 0
+    window.animationBehavior = .none
+    window.setFrameOrigin(NSPoint(x: -50000, y: -50000))
+    defer { window.orderOut(nil) }
+    window.contentView = library
+    library.focusSearch()
+    try #require((window.firstResponder as? NSTextView)?.isFieldEditor == true)
+    let alert = NSAlert()
+    alert.messageText = "Clear Archive?"
+    alert.informativeText = "Only listed items still in Archive when you confirm will be deleted."
+    alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
+    alert.addButton(withTitle: "Cancel")
+    final class RecordingClipView: NSClipView {
+        var requestedOrigins: [NSPoint] = []
+
+        override func scroll(to point: NSPoint) {
+            requestedOrigins.append(point)
+            super.scroll(to: point)
+        }
+    }
+    let scroll = clearArchiveList(items.map(\.label))
+    let document = scroll.documentView
+    let clip = RecordingClipView(frame: scroll.contentView.frame)
+    scroll.contentView = clip
+    scroll.documentView = document
+    alert.accessoryView = scroll
+    alert.window.alphaValue = 0
+    alert.window.animationBehavior = .none
+    library.onClearArchive = { beginArchiveDeleteSheet(alert, for: window) { _ in } }
+    defer { library.onClearArchive = nil }
+    library.layoutSubtreeIfNeeded()
+    let button = library.clearArchiveButton
+    let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+    func click(_ type: NSEvent.EventType) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    }
+    let cell = try #require(button.cell)
+    let down = try click(.leftMouseDown)
+    let up = try click(.leftMouseUp)
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.eventTracking.rawValue as CFString) {
+        NSApp.postEvent(up, atStart: true)
+        _ = cell.trackMouse(with: down, in: button.bounds, of: button, untilMouseUp: true)
+        CFRunLoopStop(CFRunLoopGetMain())
+    }
+    _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(1))
+    defer { window.endSheet(alert.window) }
+    alert.window.contentView?.layoutSubtreeIfNeeded()
+    try #require(alert.window.sheetParent === window)
+    let list = try #require(scroll.documentView as? NSTextView)
+    let cancel = try #require(alert.buttons.last)
+    #expect(alert.window.firstResponder === cancel)
+    #expect(list.selectedRange() == NSRange(location: 0, length: 0))
+    #expect(list.accessibilityLabel() == "Items to clear from Archive")
+    #expect(cancel.keyEquivalent == "\u{1b}")
+    #expect(alert.buttons.first?.keyEquivalent != "\r")
+    #expect(items.first?.id == first.id)
+    #expect(scroll.documentVisibleRect.minY == 0)
+    #expect(list.string.components(separatedBy: "\n").first == first.url)
+    #expect(items.map(\.id) == library.filteredEntries.map(\.id))
+    clip.requestedOrigins.removeAll()
+    final class SheetNavigation: NSResponder {
+        override func insertTab(_ sender: Any?) {
+            (nextResponder as? NSWindow)?.selectNextKeyView(sender)
+        }
+    }
+    let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: alert.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                                           isARepeat: false, keyCode: 48))
+    let navigation = SheetNavigation()
+    navigation.nextResponder = alert.window
+    let previous = cancel.nextResponder
+    cancel.nextResponder = navigation
+    defer { cancel.nextResponder = previous }
+    cancel.interpretKeyEvents([tab])
+    try #require(alert.window.firstResponder === list)
+    #expect(list.selectedRange() == NSRange(location: 0, length: 0))
+    #expect(scroll.documentVisibleRect.minY == 0)
+    #expect(clip.requestedOrigins.allSatisfy { $0.y == 0 })
+    #expect(list.focusRingType == .exterior)
+    #expect(!list.focusRingMaskBounds.isEmpty)
+    #expect(scroll.documentVisibleRect.contains(list.focusRingMaskBounds))
+}

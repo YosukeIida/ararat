@@ -134,7 +134,7 @@ public struct SyncPinsCheck {
         func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
             try inner.allocateProfiles(count: count, registered: registered, existing: existing)
         }
-        func removeLegacySync() {}
+        func removeLegacySync(backup: String?) -> Bool { true }
         func pinRead() throws -> Data? { try inner.pinRead() }
         func pinAdvance(expected: Data?, next: Data) throws {
             try inner.pinAdvance(expected: expected, next: next)

@@ -59,22 +59,21 @@ fn insertion_key<T>(rows: &[&T], index: usize, id: &str, position: fn(&T) -> (&s
     let prefix = &left[start..];
     let suffix = &right[..end];
     let mut ops = Vec::new();
+    let slots = 2 * (prefix.len() + suffix.len());
     let key = if prefix.len() < suffix.len() {
-        let mut lower = left[..start].last().map(|row| position(row).0.to_owned());
-        for row in prefix {
-            let key = key_between(lower.as_deref(), hi);
+        let lower = left[..start].last().map(|row| position(row).0);
+        let keys = crate::order::between_many(lower, hi, slots);
+        for (row, key) in prefix.iter().zip(keys.iter().step_by(2)) {
             ops.push(Op::Put(put(row, key.clone())));
-            lower = Some(key);
         }
-        key_between(lower.as_deref(), Some(&key_between(lower.as_deref(), hi)))
+        keys[2 * prefix.len() - 1].clone()
     } else {
-        let mut upper = right.get(end).map(|row| position(row).0.to_owned());
-        for row in suffix.iter().rev() {
-            let key = key_between(lo, upper.as_deref());
+        let upper = right.get(end).map(|row| position(row).0);
+        let keys = crate::order::between_many(lo, upper, slots);
+        for (row, key) in suffix.iter().rev().zip(keys.iter().rev().step_by(2)) {
             ops.push(Op::Put(put(row, key.clone())));
-            upper = Some(key);
         }
-        key_between(Some(&key_between(lo, upper.as_deref())), upper.as_deref())
+        keys[slots - 2 * suffix.len()].clone()
     };
     Ok((key, ops))
 }
@@ -645,11 +644,9 @@ impl Workspace {
         };
         self.check_destination(&folder, container)?;
         ops.push(Op::Put(Record::Item(folder)));
-        let mut previous = None;
-        for mut item in ordered {
+        for (order, mut item) in crate::order::spaced(ordered.len()).zip(ordered) {
             item.membership.previous_parent = item.membership.parent.replace(id.into());
-            item.membership.order = crate::order::key_between(previous.as_deref(), None);
-            previous = Some(item.membership.order.clone());
+            item.membership.order = order;
             ops.push(Op::Put(Record::Item(item)));
         }
         Ok(self.commit_edit(ops))
@@ -1068,11 +1065,15 @@ impl Workspace {
     }
 
     pub fn archive(&self) -> Vec<&crate::model::Item> {
+        self.archive_except(&HashSet::new())
+    }
+
+    pub fn archive_except(&self, waiting: &HashSet<Id>) -> Vec<&crate::model::Item> {
         let mut items: Vec<_> = self
             .items
             .values()
             .filter(|item| {
-                self.is_archived(&item.id)
+                !waiting.contains(&item.id) && self.is_archived(&item.id)
                     && (!self.item_profile_is_blocked(&item.id)
                         || self.item_profile_is_retired(&item.id))
                     && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
@@ -1080,9 +1081,9 @@ impl Workspace {
                         || self
                             .outline_entries(&item.id)
                             .iter()
-                            .any(|(_, child, _)| matches!(child.kind, ItemKind::Tab { .. })))
+                            .any(|(_, child, _)| !waiting.contains(&child.id) && matches!(child.kind, ItemKind::Tab { .. })))
                     && !self.ancestors(&item.id).skip(1).any(|ancestor| {
-                        ancestor.profile_id == item.profile_id
+                        !waiting.contains(&ancestor.id) && ancestor.profile_id == item.profile_id
                             && matches!(ancestor.kind, ItemKind::Split { .. })
                             && self.is_archived(&ancestor.id)
                     })
@@ -1202,7 +1203,11 @@ impl Workspace {
     }
 
     pub fn delete_archive_item(&mut self, id: &str) -> Result<Vec<Op>, EditError> {
-        if !self.archive_entry_exists(id) {
+        self.delete_listed_archive_item(id, &HashSet::new())
+    }
+
+    pub fn delete_listed_archive_item(&mut self, id: &str, waiting: &HashSet<Id>) -> Result<Vec<Op>, EditError> {
+        if !self.archive_entry_exists(id, waiting) {
             return Err(EditError(format!("item {id} is not an archive entry")));
         }
         let mut view = self.clone();
@@ -1218,6 +1223,7 @@ impl Workspace {
         ops.extend(self.history_purge_ops(&ops));
         for id in ids {
             ops.push(Op::Delete(Kind::HistoryProfile, id.clone()));
+            if self.folder_collapsed.contains_key(id) { ops.push(Op::Delete(Kind::FolderState, id.clone())); }
             if self.last_selected.contains_key(id) { ops.push(Op::Delete(Kind::LastSelected, id.clone())); }
         }
         ops
@@ -1238,7 +1244,8 @@ impl Workspace {
         ops
     }
 
-    fn archive_entry_exists(&self, id: &str) -> bool {
+    fn archive_entry_exists(&self, id: &str, waiting: &HashSet<Id>) -> bool {
+        if !waiting.is_empty() && self.archive_except(waiting).iter().any(|item| item.id == id) { return true; }
         if self.archive().iter().any(|item| item.id == id) { return true; }
         let mut view = self.clone();
         view.repair_tree();
@@ -1257,7 +1264,11 @@ impl Workspace {
     }
 
     pub fn restore_item_in_profile(&mut self, window: &str, id: &str, directory: Option<&str>) -> Result<Vec<Op>, EditError> {
-        if !self.archive_entry_exists(id) {
+        self.restore_listed_item(window, id, directory, &HashSet::new())
+    }
+
+    pub fn restore_listed_item(&mut self, window: &str, id: &str, directory: Option<&str>, waiting: &HashSet<Id>) -> Result<Vec<Op>, EditError> {
+        if !self.archive_entry_exists(id, waiting) {
             return Err(EditError(format!("item {id} is not an archived tab")));
         }
         let mut item = self.items[id].clone();
@@ -1900,32 +1911,45 @@ impl Workspace {
     }
 
     pub(crate) fn derive_sync_archive(&self, now: u64, pending: &std::collections::BTreeSet<Id>) -> Result<Self, EditError> {
+        Ok(self.sync_archive_expiry(now, pending)?.0)
+    }
+
+    pub(crate) fn sync_archive_expiry(&self, now: u64, pending: &std::collections::BTreeSet<Id>) -> Result<(Self, u64, u64), EditError> {
         let mut view = self.clone();
+        let mut first = u64::MAX;
+        let mut next_expiry = u64::MAX;
         view.repair_tree();
         let protected = view.archive_selection_protection();
         let mut expired = std::collections::HashMap::new();
         let mut outlines = Vec::new();
         for space in &view.spaces {
             let threshold = view.archive_after.get(&space.profile).copied().unwrap_or_default().millis() / 60_000;
+            first = first.min(now / 60_000 + threshold + 1);
             let outline = view.outline_entries(&space.today);
             for (_, item, _) in &outline {
-                if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) ||
-                    protected.contains(&item.id) || view.ancestors(&item.id).any(|p| pending.contains(&p.id)) {
+                if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) {
                     continue;
                 }
                 let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).max()
                     .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
-                if (now / 60_000).saturating_sub(last) > threshold {
-                    expired.insert(item.id.as_str(), (last + threshold + 1).saturating_mul(60_000));
+                let expiry = last + threshold + 1;
+                first = first.min(expiry);
+                if protected.contains(&item.id) || view.ancestors(&item.id).any(|p| pending.contains(&p.id)) {
+                    continue;
+                }
+                if now / 60_000 >= expiry {
+                    expired.insert(item.id.as_str(), expiry * 60_000);
+                } else {
+                    next_expiry = next_expiry.min(expiry);
                 }
             }
             outlines.push(outline);
         }
-        if expired.is_empty() { return Ok(view); }
+        if expired.is_empty() { return Ok((view, first, next_expiry)); }
         view.check_tree().map_err(EditError)?;
         let mut next = view.clone();
         next.archive_expired(outlines, expired)?;
-        Ok(next)
+        Ok((next, first, next_expiry))
     }
 
     pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {

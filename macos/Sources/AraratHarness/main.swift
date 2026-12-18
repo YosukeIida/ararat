@@ -429,10 +429,11 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             guard let self, case .success(let items) = result, !items.isEmpty else { return }
             let alert = NSAlert()
             alert.messageText = "Clear Archive?"
-            alert.informativeText = "Only listed items still in Archive when you confirm will be deleted.\n" + items.map(\.label).joined(separator: "\n")
+            alert.informativeText = "Only listed items still in Archive when you confirm will be deleted."
+            alert.accessoryView = clearArchiveList(items.map(\.label))
             alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
-            alert.beginSheetModal(for: window) { [weak self] response in
+            beginArchiveDeleteSheet(alert, for: window) { [weak self] response in
                 guard response == .alertFirstButtonReturn, let self else { return }
                 self.adapter.clearArchive(items: items) { [weak self] result in _ = self?.publish(result) }
             }

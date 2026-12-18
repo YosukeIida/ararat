@@ -1021,7 +1021,7 @@ fn rotation_installs_old_frontiers_and_rebases_a_pending_edit_to_sequence_one() 
     let stage = fake
         .stage(&rotated, origin.independent_pins().unwrap().unwrap(), false)
         .unwrap();
-    let workspace = origin.install_sync(rotated.clone(), stage, NOW).unwrap();
+    let workspace = origin.install_sync_if_changed(rotated.clone(), stage, NOW).unwrap().unwrap();
     assert_eq!(workspace.spaces[0].title, "One");
     let rebased = seal_outbox(&origin, &rotated);
     assert_eq!(rebased.header.coordinate, Coordinate::Log(1));
@@ -1068,10 +1068,10 @@ fn a_selected_tombstone_creates_one_local_replacement_across_replay_and_restart(
     );
     apply(&mut remote, &epoch, &delete, NOW + 1);
     let relay = Relay::fixture(&epoch, &remote.heads(), &snapshot, &[&first, &tab, &delete]);
-    let staged = relay
-        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
-        .unwrap();
-    let installed = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
+    let prior = Relay::fixture(&epoch, &[end(&tab)], &snapshot, &[&first, &tab]);
+    assert!(ordinary(&origin, &prior, &epoch, NOW).is_some());
+    assert!(ordinary(&origin, &prior, &epoch, NOW).is_none());
+    let installed = ordinary(&origin, &relay, &epoch, NOW + 1).unwrap();
     let replacement = installed.selected("owner").unwrap().to_owned();
     let purges = installed.history_purges.clone();
     assert_eq!(purges.len(), 1);
@@ -1143,6 +1143,7 @@ fn a_selected_page_without_a_space_stays_pending_until_a_compatible_space_arrive
         .unwrap();
     let mut installed = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
     assert!(installed.spaces.is_empty());
+    for _ in 0..3 { assert!(ordinary(&origin, &relay, &epoch, NOW + 1).is_some()); }
     assert_eq!(origin.sync_pending().unwrap().queued, 0);
     drop(origin);
     installed.create_space("owner", "Two", "two").unwrap();
@@ -1344,7 +1345,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
     let workspace = origin
         .install_sync(epoch.clone(), staged, NOW + 17)
         .unwrap();
-    let frozen = origin
+    let mut frozen = origin
         .sync_clear_preview(workspace, Some(&ararat_core::model::Profile::Default))
         .unwrap();
     assert_eq!(frozen.len(), 20_000);
@@ -1381,6 +1382,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
     assert_eq!(remaining.last().unwrap().lifecycle_changed_at, 64);
     assert_eq!(second_page.history_purges.len(), 128);
     let state = origin.sync_state().unwrap();
+    frozen.sort_unstable();
     let mut remaining: Vec<_> = frozen
         .iter()
         .skip(64)
@@ -1483,6 +1485,29 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
     );
 }
 
+fn ordinary(
+    db: &ararat_core::storage::Store,
+    relay: &Relay,
+    epoch: &Arc<Epoch>,
+    now: u64,
+) -> Option<ararat_core::model::Workspace> {
+    let client = Client::new(relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let staged = CatchUp {
+        epoch,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, epoch.epoch(), "relay"),
+        relay_millis: now,
+        recovery_approval: None,
+    }
+    .receive(&client, db.independent_pins().unwrap().unwrap(), false, Some(db))
+    .unwrap();
+    db.install_sync_if_changed(epoch.clone(), prepare(db, staged, false), now)
+        .unwrap()
+}
+
+#[path = "sync_catchup/idle.rs"]
+mod idle;
+
 #[path = "sync_catchup/unqueued.rs"]
 mod unqueued;
 
@@ -1506,14 +1531,12 @@ fn profile_added_after_pairing_appears_with_its_space_and_tabs() {
         .unwrap();
     let install = |reader: &ararat_core::storage::Store, logs: &[&Sealed]| {
         let relay = Relay::fixture(&epoch, &[end(logs.last().unwrap())], &snapshot, logs);
-        let staged = relay
-            .stage(&epoch, reader.independent_pins().unwrap().unwrap(), false)
-            .unwrap();
-        reader
-            .install_sync(epoch.clone(), prepare(reader, staged, false), NOW)
-            .unwrap()
+        ordinary(reader, &relay, &epoch, NOW).unwrap()
     };
     assert_eq!(install(&reader, &[&first]).spaces[0].id, "home");
+    let idle = Relay::fixture(&epoch, &[end(&first)], &snapshot, &[&first]);
+    assert!(ordinary(&reader, &idle, &epoch, NOW).is_some());
+    assert!(ordinary(&reader, &idle, &epoch, NOW).is_none());
 
     let mut ops = ws
         .register_profile_bindings(vec!["Profile 1".into()], false)

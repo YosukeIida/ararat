@@ -651,6 +651,7 @@ pub(super) fn preview_with_mapping(
         .map(|(key, _)| key)
         .collect();
     let mut collision_ids = BTreeSet::new();
+    let mut shared_archive = BTreeSet::new();
     let mut extra_panes = BTreeMap::new();
     for (id, item) in &local_items {
         let key = Key::v1("item", id);
@@ -668,13 +669,20 @@ pub(super) fn preview_with_mapping(
             || remote_owners.contains_key(id)
             || deleted.contains(&key);
         let compatible = remote_items.get(id).is_some_and(|peer| {
-            std::mem::discriminant(&peer.kind) == std::mem::discriminant(&item.kind)
-                && item.state == peer.state
-                && inherited_archive(item, &local_items) == inherited_archive(peer, remote_items)
-                && mapping.record_profile(&key, &item.profile)
-                    == remote_mapping.record_profile(&key, &peer.profile)
-                && local_owners.get(id).map(|space| mapping.id(space))
-                    == remote_owners.get(id).cloned()
+            let archived = inherited_archive(item, &local_items);
+            if std::mem::discriminant(&peer.kind) != std::mem::discriminant(&item.kind)
+                || item.state != peer.state
+                || archived != inherited_archive(peer, remote_items)
+                || mapping.record_profile(&key, &item.profile)
+                    != remote_mapping.record_profile(&key, &peer.profile)
+            {
+                return false;
+            }
+            if archived && local.space_of(id).is_none() {
+                shared_archive.insert(id.clone());
+                return true;
+            }
+            local_owners.get(id).map(|space| mapping.id(space)) == remote_owners.get(id).cloned()
         });
         if keep_both || original_exclusions.contains(&key) || collides && !compatible {
             collision_ids.insert(id.clone());
@@ -773,6 +781,7 @@ pub(super) fn preview_with_mapping(
             local_only.insert(Key::v1("item", &mapping.id(&key.id)));
         }
     }
+    align_orders(&mut remapped, &comparison)?;
     let mut additions: Projection = changed_remote
         .keys()
         .map(|key| (key.clone(), comparison[key].clone()))
@@ -792,13 +801,10 @@ pub(super) fn preview_with_mapping(
             let mut left: Value = serde_json::from_slice(&value)?;
             let right: Value = serde_json::from_slice(remote_raw)?;
             if key.kind == "item" {
-                if left["state"] == "archived"
-                    && !remote_owners.contains_key(&key.id)
-                    && left["membership"]["parent"].as_str().is_some_and(|id| {
-                        remote_items.contains_key(id) && !remote_owners.contains_key(id)
-                    })
-                {
-                    left["membership"] = right["membership"].clone();
+                if shared_archive.contains(&key.id) {
+                    for field in ["membership", "source_today"] {
+                        left[field] = right[field].clone();
+                    }
                 }
                 if left["state"] != right["state"] {
                     for field in ["state", "membership", "source_today", "archived_at"] {
@@ -1059,6 +1065,97 @@ fn spaces(records: &Projection) -> Result<BTreeMap<String, records::SpaceBody>> 
             Ok((key.id.clone(), space))
         })
         .collect()
+}
+
+fn align_orders(local: &mut Projection, remote: &Projection) -> Result<()> {
+    type Groups = BTreeMap<(String, Option<String>), Vec<(String, Key)>>;
+    fn groups(records: &Projection) -> Result<Groups> {
+        let mut groups = Groups::new();
+        for (key, raw) in records {
+            if key.schema != 1 || !matches!(key.kind.as_str(), "item" | "space" | "routing_rule") {
+                continue;
+            }
+            let body: Value = serde_json::from_slice(raw)?;
+            let place = if key.kind == "item" { &body["membership"] } else { &body };
+            let Some(order) = place["order"].as_str() else { continue };
+            let parent = place["parent"].as_str().map(str::to_owned);
+            groups
+                .entry((key.kind.clone(), parent))
+                .or_default()
+                .push((order.to_owned(), key.clone()));
+        }
+        Ok(groups)
+    }
+    if remote.is_empty() {
+        return Ok(());
+    }
+    let shared = groups(remote)?;
+    for (parent, mut rows) in groups(local)? {
+        let Some(others) = shared.get(&parent) else { continue };
+        let keys: BTreeMap<_, _> = others.iter().map(|(order, key)| (key, order.as_str())).collect();
+        rows.sort();
+        let anchors: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, key))| keys.get(key).map(|&order| (i, order, key)))
+            .collect();
+        if !anchors.windows(2).all(|w| (w[0].1, w[0].2) < (w[1].1, w[1].2))
+            || anchors.iter().all(|&(i, order, _)| rows[i].0 == order)
+        {
+            continue;
+        }
+        let mut write = |key: &Key, order: &str| -> Result<()> {
+            let raw = local.get_mut(key).unwrap();
+            let mut body: Value = serde_json::from_slice(raw)?;
+            let place = if key.kind == "item" {
+                &mut body["membership"]
+            } else {
+                &mut body
+            };
+            place["order"] = Value::String(order.to_owned());
+            *raw = serde_json::to_vec(&body)?;
+            Ok(())
+        };
+        let mut start = 0;
+        let mut lower: Option<(&str, &Key)> = None;
+        let mut deferred = Vec::new();
+        for upper in anchors.into_iter().map(Some).chain(std::iter::once(None)) {
+            let end = upper.map_or(rows.len(), |(i, _, _)| i);
+            let gap = rows[start..end].iter().map(|(_, key)| key);
+            let lo = lower.map(|(order, _)| order);
+            let hi = upper.map(|(_, order, _)| order);
+            if let (Some((a, left)), Some((_, b, right))) = (lower, upper)
+                && a == b
+            {
+                let mut previous = left;
+                for key in gap {
+                    if deferred.is_empty() && previous < key && key < right {
+                        write(key, a)?;
+                        previous = key;
+                    } else {
+                        deferred.push(key);
+                    }
+                }
+            } else {
+                let bound = if deferred.is_empty() {
+                    hi
+                } else {
+                    others.iter().map(|(k, _)| k.as_str()).filter(|&k| Some(k) > lo).min()
+                };
+                deferred.extend(gap);
+                let orders = crate::order::between_many(lo, bound, deferred.len());
+                for (key, order) in deferred.drain(..).zip(orders) {
+                    write(key, &order)?;
+                }
+            }
+            if let Some((i, order, key)) = upper {
+                write(key, order)?;
+                lower = Some((order, key));
+                start = i + 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn items(records: &Projection) -> Result<BTreeMap<String, ItemBody>> {
@@ -1599,5 +1696,229 @@ fn initial_publication_rejects_duplicate_names_before_rewriting() {
     ] {
         let op = Operation { key: Key::v1(kind, &"04".repeat(16)), verb: Verb::Put, body: Some(raw.as_bytes().to_vec()) };
         assert!(publication_operations(vec![op], &Projection::new(), Clock::default()).is_err());
+    }
+}
+
+#[test]
+fn initial_order_preserves_both_lists_between_common_rows() {
+    fn list(ids: &str, keys: &str) -> Projection {
+        ids.chars()
+            .zip(keys.chars())
+            .map(|(id, order)| {
+                (
+                    Key::v1("space", &id.to_string()),
+                    serde_json::to_vec(&serde_json::json!({"order":order})).unwrap(),
+                )
+            })
+            .collect()
+    }
+    let original = list("xabyzcw", "ABCDEFG");
+    for remote in [list("arbc", "UVWX"), list("ambnc", "12345")] {
+        let mut local = original.clone();
+        align_orders(&mut local, &remote).unwrap();
+        for (key, value) in &remote {
+            if let Some(raw) = local.get(key) {
+                assert_eq!(raw, value);
+            }
+        }
+        let mut merged = remote.clone();
+        merged.extend(local);
+        let mut rows: Vec<_> = merged
+            .iter()
+            .map(|(k, v)| {
+                (
+                    serde_json::from_slice::<Value>(v).unwrap()["order"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    k.id.as_str(),
+                )
+            })
+            .collect();
+        rows.sort();
+        for side in [&original, &remote] {
+            let ids: Vec<_> = rows
+                .iter()
+                .filter(|(_, id)| side.contains_key(&Key::v1("space", id)))
+                .map(|(_, id)| *id)
+                .collect();
+            assert_eq!(
+                ids.concat(),
+                if side == &original {
+                    "xabyzcw"
+                } else if side.len() == 4 {
+                    "arbc"
+                } else {
+                    "ambnc"
+                }
+            );
+        }
+    }
+    let tied = list("acefg", "VVVWX");
+    let mut local = list("abczeg", "123456");
+    align_orders(&mut local, &tied).unwrap();
+    let order = |id| {
+        serde_json::from_slice::<Value>(&local[&Key::v1("space", id)]).unwrap()["order"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(order("b"), "V");
+    assert!(order("z").as_str() > "V" && order("z").as_str() < "W");
+    for id in ["a", "c", "e", "g"] {
+        let k = Key::v1("space", id);
+        assert_eq!(local[&k], tied[&k]);
+    }
+    let mut changed = original.clone();
+    align_orders(&mut changed, &list("cba", "UVX")).unwrap();
+    assert_eq!(changed, original);
+}
+
+#[test]
+fn second_approval_places_the_local_space_between_updated_neighbours() {
+    let mut local = Workspace::default();
+    local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    for id in ["a", "x", "b"] {
+        local.create_space("w", id, id).unwrap();
+    }
+    let mut shared = local.clone();
+    shared.spaces.remove(1);
+    let mut state = State::default();
+    let mut previous = None;
+    for (seq, lo, hi) in [(1, "A", "B"), (2, "X", "Y")] {
+        shared.spaces[0].order = lo.into();
+        shared.spaces[1].order = hi.into();
+        publish_for_preview(&mut state, &shared, seq);
+        let p = preview_with_mapping(
+            [1; 16],
+            &local,
+            &state,
+            &Choices::default(),
+            previous.as_ref(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert!(p.ready(), "{:?}", p.conflicts);
+        let spaces: Vec<_> = p.batches.iter().flatten().filter(|op| op.key.kind == "space").collect();
+        assert_eq!(spaces.len(), 1);
+        assert_eq!(spaces[0].key.id, "x");
+        let body: records::SpaceBody = serde_json::from_slice(spaces[0].body.as_ref().unwrap()).unwrap();
+        assert!(lo < body.order.as_str() && body.order.as_str() < hi);
+        previous = Some(p);
+    }
+}
+
+#[cfg(test)]
+fn publish_for_preview(state: &mut State, shared: &Workspace, seq: u64) {
+    use crate::sync::merge::Batch;
+    let device = [1; 32];
+    let clock = Clock {
+        millis: seq,
+        counter: 0,
+        device,
+    };
+    let current = remote_records(state);
+    let ops = records::project(shared)
+        .unwrap()
+        .into_iter()
+        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "item"))
+        .map(|(key, raw)| Operation {
+            key,
+            verb: if seq == 1 { Verb::Create } else { Verb::Put },
+            body: Some(raw),
+        })
+        .collect();
+    state.load_batch(Batch {
+        head: Head {
+            dot: Dot { epoch: 1, device, seq },
+            digest: [seq as u8; 32],
+        },
+        log: Log {
+            base: [0; 32],
+            dependencies: state.heads(),
+            clock,
+            operations: publication_operations(ops, &current, clock)
+                .unwrap()
+                .iter()
+                .flat_map(|op| records::expand(op, current.get(&op.key).map(Vec::as_slice)).unwrap())
+                .collect(),
+        },
+    });
+}
+
+#[test]
+fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
+    use crate::model::SplitSide;
+    for case in ["tab", "folder", "pane", "local folder", "group folder"] {
+        let mut local = Workspace::default();
+        local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+        local.create_space("w", "Home", "home").unwrap();
+        let [left, right, child] = ["left", "right", "child"].map(|name| {
+            local.create_tab("w", &format!("https://{name}.test")).unwrap();
+            let id = local.selected("w").unwrap().to_owned();
+            local.move_item(&id, "home:pinned", 0, false).unwrap();
+            id
+        });
+        let row = if case == "folder" {
+            local.create_folder("row", "Row", "home:pinned", 0, &[child.clone()]).unwrap();
+            "row"
+        } else {
+            &child
+        };
+        let target = if case == "pane" {
+            local.make_split(&right, &left, SplitSide::Right).unwrap().1.split
+        } else {
+            local.create_folder("target", "Target", "home:pinned", 0, &[left.clone(), right.clone()]).unwrap();
+            "target".to_owned()
+        };
+        let mut shared = local.clone();
+        if case == "local folder" {
+            local.create_folder("only", "Only here", "home:pinned", 0, &[]).unwrap();
+            local.move_item(row, "only", 0, false).unwrap();
+        } else {
+            for (id, a, b) in [(&left, "A", "X"), (&right, "B", "Y")] {
+                local.items.get_mut(id).unwrap().membership.order = a.into();
+                shared.items.get_mut(id).unwrap().membership.order = b.into();
+            }
+            if case == "pane" {
+                local.make_split(row, &left, SplitSide::Right).unwrap();
+            } else {
+                local.move_item(row, &target, 1, false).unwrap();
+            }
+        }
+        if case == "group folder" {
+            shared.create_folder("other", "Other", "home:pinned", 0, &[]).unwrap();
+            shared.move_item(row, "other", 0, false).unwrap();
+        } else if case != "folder" {
+            shared.move_item(row, "home:today", 0, false).unwrap();
+        }
+        let mut state = State::default();
+        publish_for_preview(&mut state, &shared, 1);
+        let question = preview([1; 16], &local, &state, &Choices::default()).unwrap();
+        assert!(question.conflicts.iter().any(|c| c.key.id == row && c.field == "membership"), "{case}: {:?}", question.conflicts);
+        for (choice, expected) in [(Choice::Remote, &shared), (Choice::Local, &local)] {
+            let mut choices = question.choices.clone();
+            choices.values.extend(question.conflicts.iter().map(|c| Resolution {
+                key: c.key.clone(), field: c.field.clone(), choice: choice.clone(),
+            }));
+            let result = preview([1; 16], &local, &state, &choices).unwrap();
+            assert!(result.ready(), "{case}: {:?}", result.conflicts);
+            let mut merged = remote_records(&state);
+            for op in result.batches.iter().flatten() {
+                merged.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            let after = items(&merged).unwrap();
+            let parent = expected.items[row].membership.parent.as_deref().unwrap();
+            assert_eq!(after[row].membership.parent.as_deref(), Some(parent));
+            if case == "folder" {
+                assert_eq!(after[&child].membership.parent.as_deref(), Some(row));
+            }
+            let mut rows: Vec<_> = after.iter().filter(|(_, item)| item.membership.parent.as_deref() == Some(parent))
+                .map(|(id, item)| (&item.membership.order, id)).collect();
+            rows.sort();
+            let actual: Vec<_> = rows.iter().map(|(_, id)| id.as_str()).collect();
+            let wanted: Vec<_> = expected.children(parent).iter().map(|item| item.id.as_str()).collect();
+            assert_eq!(actual, wanted, "{case} {choice:?}");
+        }
     }
 }
