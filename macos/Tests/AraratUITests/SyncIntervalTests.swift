@@ -172,7 +172,7 @@ import Testing
     var status = WorkspaceSyncStatus()
     status.active = true
     status.waitingForLease = true
-    #expect(status.canRetry)
+    #expect(!status.canRetry)
     var pace = SyncPace(now: start)
     pace.writesAfter = start + .seconds(1800)
     pace.retryAfter = start + .seconds(60)

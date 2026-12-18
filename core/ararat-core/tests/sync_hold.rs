@@ -261,6 +261,14 @@ fn deletion_and_recreation_never_receive_the_saved_edit() {
             Some("Mine")
         );
     }
+    let store = w.macs[0].store();
+    let group = store.sync_pending().unwrap().reviews.remove(0);
+    let before = w.macs[0].workspace.clone();
+    let (discarded, after) = store.discard_sync_edit(group.id).unwrap();
+    assert!(discarded);
+    assert_eq!(after, before);
+    w.reopen(0);
+    assert!(w.macs[0].store().sync_pending().unwrap().reviews.is_empty());
 }
 
 #[cfg(feature = "test-counts")]
@@ -470,4 +478,219 @@ fn deleting_a_folder_waits_for_the_move_out_but_not_the_reverse() {
             Some(if fail_move { "folder" } else { "home:pinned" })
         );
     }
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn discard_restores_the_verified_value_without_sending_an_undo() {
+    let (mut w, id) = World::with_shared_tab();
+    w.macs[0].edit(|x| x.rename_tab(&id, "Local").unwrap());
+    force(&w.macs[0], &id);
+    w.macs[1].edit(|x| x.rename_tab(&id, "Peer").unwrap());
+    w.send(1);
+    w.receive(0).unwrap();
+    let store = w.macs[0].store();
+    let group = store.sync_pending().unwrap().reviews.remove(0);
+    assert!(
+        group.items[0]
+            .shared_label
+            .as_ref()
+            .unwrap()
+            .contains("Peer")
+    );
+    let frontier = store.sync_state().unwrap().heads();
+    let (discarded, view) = store.discard_sync_edit(group.id.clone()).unwrap();
+    assert!(discarded);
+    assert_eq!(view.items[&id].title.as_deref(), Some("Peer"));
+    assert!(!store.discard_sync_edit(group.id).unwrap().0);
+    w.reopen(0);
+    w.converge().unwrap();
+    assert_eq!(w.macs[0].store().sync_state().unwrap().heads(), frontier);
+    assert!(w.macs[0].store().sync_pending().unwrap().reviews.is_empty());
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn stale_confirmation_after_either_side_changes_cannot_discard() {
+    for writer in 0..2 {
+        let (mut w, id) = World::with_shared_tab();
+        w.macs[0].edit(|x| x.rename_tab(&id, "Local").unwrap());
+        force(&w.macs[0], &id);
+        w.settle().unwrap();
+        let old = w.macs[0].store().sync_pending().unwrap().reviews.remove(0);
+        w.macs[writer].edit(|x| x.rename_tab(&id, "Changed").unwrap());
+        w.settle().unwrap();
+        let store = w.macs[0].store();
+        assert!(!store.discard_sync_edit(old.id.clone()).unwrap().0);
+        let new = store.sync_pending().unwrap().reviews.remove(0);
+        assert_ne!(old.id, new.id);
+        assert!(store.discard_sync_edit(new.id).unwrap().0);
+    }
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn discarding_a_new_tab_keeps_a_second_review_and_a_queued_sibling() {
+    let (mut w, id) = World::with_shared_tab();
+    let new = w.macs[0].open_tab("https://only-local.test");
+    w.macs[0].edit(|x| x.rename_tab(&id, "Held").unwrap());
+    for tab in [&id, &new] {
+        force(&w.macs[0], tab);
+    }
+    w.settle().unwrap();
+    let other = w.macs[0].open_tab("https://sent.test");
+    let store = w.macs[0].store();
+    let pending = store.sync_pending().unwrap();
+    assert_eq!(pending.reviews.len(), 2);
+    let group = pending
+        .reviews
+        .iter()
+        .find(|g| g.items[0].key.id == new)
+        .unwrap();
+    assert_eq!(
+        group.items[0].address.as_deref(),
+        Some("https://only-local.test")
+    );
+    assert!(group.items[0].shared_label.is_none());
+    let (discarded, view) = store.discard_sync_edit(group.id.clone()).unwrap();
+    assert!(discarded);
+    assert!(!view.items.contains_key(&new));
+    assert!(view.items.contains_key(&other));
+    assert_eq!(view.items[&id].title.as_deref(), Some("Held"));
+    w.reopen(0);
+    w.settle().unwrap();
+    assert_eq!(w.macs[0].store().sync_pending().unwrap().reviews.len(), 1);
+    assert!(!w.macs[1].workspace.items.contains_key(&new));
+    assert!(w.macs[1].workspace.items.contains_key(&other));
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn discarded_local_deletion_reappears_and_survives_restart() {
+    let (mut w, id) = World::with_shared_tab();
+    w.macs[0].edit(|x| x.archive_item(&id).unwrap());
+    w.converge().unwrap();
+    w.macs[0].edit(|x| x.delete_archive_item(&id).unwrap());
+    force(&w.macs[0], &id);
+    w.settle().unwrap();
+    let store = w.macs[0].store();
+    let group = store.sync_pending().unwrap().reviews.remove(0);
+    assert!(group.items[0].deleted);
+    assert!(
+        store
+            .discard_sync_edit(group.id)
+            .unwrap()
+            .1
+            .is_archived(&id)
+    );
+    w.reopen(0);
+    w.converge().unwrap();
+    assert!(w.macs[0].workspace.is_archived(&id));
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn discard_of_a_failed_move_preserves_the_folder_and_siblings() {
+    let (mut w, id) = World::with_shared_tab();
+    let other = w.macs[0].open_tab("https://other.test");
+    w.converge().unwrap();
+    w.macs[0].edit(|x| {
+        x.create_folder(
+            "folder",
+            "Reading",
+            "home:pinned",
+            0,
+            &[id.clone(), other.clone()],
+        )
+        .unwrap()
+    });
+    force(&w.macs[0], &id);
+    w.settle().unwrap();
+    let store = w.macs[0].store();
+    let group = store.sync_pending().unwrap().reviews.remove(0);
+    assert!(group.items[0].label.contains("Reading ›"));
+    assert!(
+        !group.items[0]
+            .shared_label
+            .as_ref()
+            .unwrap()
+            .contains("Reading ›")
+    );
+    let (discarded, view) = store.discard_sync_edit(group.id).unwrap();
+    assert!(discarded);
+    assert_eq!(
+        view.items[&id].membership.parent.as_deref(),
+        Some("home:today")
+    );
+    assert_eq!(
+        view.items[&other].membership.parent.as_deref(),
+        Some("folder")
+    );
+    w.reopen(0);
+    w.converge().unwrap();
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn discard_split_is_atomic_across_an_interrupted_write() {
+    let (mut w, id) = World::with_shared_tab();
+    let other = w.macs[0].open_tab("https://other.test");
+    w.converge().unwrap();
+    w.macs[0].edit(|x| x.make_split(&id, &other, SplitSide::Right).unwrap().0);
+    force(&w.macs[0], &id);
+    w.settle().unwrap();
+    let store = w.macs[0].store();
+    let group = store.sync_pending().unwrap().reviews.remove(0);
+    let pins = store.independent_pins().unwrap();
+    let db = Connection::open(&w.macs[0].path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_discard AFTER DELETE ON sync_outbox WHEN OLD.status='review' BEGIN SELECT RAISE(ABORT, 'interrupted'); END;").unwrap();
+    assert!(store.discard_sync_edit(group.id.clone()).is_err());
+    assert_eq!(store.independent_pins().unwrap(), pins);
+    assert_eq!(store.sync_pending().unwrap().reviews, vec![group.clone()]);
+    db.execute_batch("DROP TRIGGER fail_discard").unwrap();
+    let (discarded, view) = store.discard_sync_edit(group.id).unwrap();
+    assert!(discarded);
+    for key in [&id, &other] {
+        assert_eq!(
+            view.items[key].membership.parent,
+            w.macs[1].workspace.items[key].membership.parent
+        );
+    }
+    w.reopen(0);
+    w.converge().unwrap();
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn discard_rechecks_shared_content_even_with_identical_intent_and_label() {
+    let (mut w, id) = World::with_shared_tab();
+    w.macs[0].edit(|x| x.rename_tab(&id, "Local").unwrap());
+    force(&w.macs[0], &id);
+    w.settle().unwrap();
+    let store = w.macs[0].store();
+    let old = store.sync_pending().unwrap().reviews.remove(0);
+    let db = Connection::open(&w.macs[0].path).unwrap();
+    let raw: Vec<u8> = db
+        .query_row(
+            "SELECT intent FROM sync_outbox WHERE status='review'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    w.macs[1].edit(|x| x.move_item(&id, "home:pinned", 0, false).unwrap());
+    w.settle().unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE sync_outbox SET intent=? WHERE status='review'",
+            [raw]
+        )
+        .unwrap(),
+        1
+    );
+    let store = w.macs[0].store();
+    let updated = store.sync_pending().unwrap().reviews.remove(0);
+    assert_eq!(old.items, updated.items);
+    assert_ne!(old.id, updated.id);
+    assert!(!store.discard_sync_edit(old.id).unwrap().0);
+    assert_eq!(store.sync_pending().unwrap().reviews, vec![updated]);
 }
