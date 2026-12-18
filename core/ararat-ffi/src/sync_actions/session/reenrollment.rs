@@ -9,6 +9,7 @@ use ararat_core::sync::{
 pub struct SyncRestoredWriter {
     pub device: Vec<u8>,
     pub pins_survived: bool,
+    pub removed: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -86,6 +87,7 @@ impl WorkspaceStore {
         Ok(Some(SyncRestoredWriter {
             device: device.to_vec(),
             pins_survived: self.store.independent_pins()?.is_some(),
+            removed: self.store.sync_removed()?,
         }))
     }
 

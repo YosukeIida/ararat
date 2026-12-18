@@ -276,6 +276,35 @@ struct SyncConnectionStatus: View {
     }
 }
 
+struct SyncResetConfirmation: View {
+    let unfinished: Bool
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
+        let warning = unfinished ? " If this is the only Mac in the group, you won’t be able to use this group again." : ""
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Reset sync on this Mac?").font(.headline)
+            Text("Ararat will delete the sync keys and settings on this Mac. Your tabs and unsent edits will stay on this Mac. Other Macs won’t change.\(warning) You can then set up sync again.")
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.defaultAction)
+                Button("Reset Sync on This Mac", role: .destructive, action: confirm)
+            }
+            .background {
+                Button("", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(24)
+        .frame(width: 504)
+        .onExitCommand(perform: cancel)
+    }
+}
+
 struct SyncSettingsPane: View {
 
 
@@ -347,16 +376,15 @@ struct SyncSettingsPane: View {
             recoveryPhrase = ""
             pairingCode = ""
         }
-        .alert("Reset sync on this Mac?", isPresented: Binding(
+        .sheet(isPresented: Binding(
             get: { resetConfirmation != nil }, set: { if !$0 { resetConfirmation = nil } }
-        ), presenting: resetConfirmation) { reset in
-            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
-            Button("Reset Sync on This Mac", role: .destructive) {
-                model.run { try $0.resetSync(reset) }
+        )) {
+            if let reset = resetConfirmation {
+                SyncResetConfirmation(unfinished: reset.unfinished, cancel: { resetConfirmation = nil }) {
+                    resetConfirmation = nil
+                    model.run { try $0.resetSync(reset) }
+                }
             }
-        } message: { reset in
-            let warning = reset.unfinished ? " If this is the only Mac in the group, you won’t be able to use this group again." : ""
-            Text("Ararat will delete the sync keys and settings on this Mac. Your tabs and unsent edits will stay on this Mac. Other Macs won’t change.\(warning) You can then set up sync again.")
         }
         .confirmationDialog("Treat this workspace as a restored copy?", isPresented: $restoreConfirmation) {
             Button("Fence Restored Writer") { model.run({ try $0.fenceRestoredCopy() }) }

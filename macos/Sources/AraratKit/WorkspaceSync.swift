@@ -472,7 +472,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func verifiedReset(unfinished: Bool) throws -> (SyncReset, Data) {
         let changed = invalid("Sync changed. Review this workspace again.")
-        guard let resetKeys, !store.syncActive(), !status.publishing, !status.waitingForLease,
+        guard let resetKeys, !status.publishing, !status.waitingForLease,
               !status.rotating, !status.replacing, !status.resumingPairing,
               status.retryAt == nil, lease == nil, recovery == nil, rotation == nil,
               replacement == nil, pair == nil, try store.syncInitialLease() == nil,
@@ -497,6 +497,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         defer { emit(.status(status)) }
         nextSync = .now
         status.reset = try verifiedReset(unfinished: unfinished).0
+        status.restoredWriter = nil
+        status.membershipAvailable = false
         nextSync = .now + Self.resetCheckInterval
         status.error = nil
         pendingPreview = nil
@@ -800,6 +802,9 @@ public final class WorkspaceSync: @unchecked Sendable {
                    try store.syncWriterState() == .accepted {
                     try cycle(send: true)
                 }
+            } else if status.restoredWriter?.removed == true && !reenrolling {
+                try offerReset(unfinished: false)
+                return
             } else if status.restoredWriter != nil {
                 status.membershipAvailable = false
                 status.progress = "This Mac was restored and can’t send edits yet"
@@ -811,6 +816,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             emit(.status(status))
         } catch {
             status.receiveStarted = nil
+            if message(error) == "Signed roster no longer admits this device",
+               (try? offerReset(unfinished: false)) != nil { return }
             failed(error, retrying: retrying)
         }
     }
