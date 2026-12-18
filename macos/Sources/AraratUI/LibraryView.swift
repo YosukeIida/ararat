@@ -770,12 +770,25 @@ public func beginArchiveDeleteSheet(_ alert: NSAlert, for window: NSWindow, comp
     }
 }
 
+private final class ArchiveConfirmationTextView: NSTextView {
+    override func adjustScroll(_ newVisible: NSRect) -> NSRect {
+        if let window, window.firstResponder === self, window.keyViewSelectionDirection != .directSelection {
+            return visibleRect
+        }
+        return super.adjustScroll(newVisible)
+    }
+
+    override var focusRingMaskBounds: NSRect { visibleRect.insetBy(dx: 4, dy: 4) }
+    override func drawFocusRingMask() { NSBezierPath(rect: focusRingMaskBounds).fill() }
+}
+
 @MainActor
 public func clearArchiveList(_ labels: [String]) -> NSScrollView {
     let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
     scroll.hasVerticalScroller = true
     scroll.tile()
-    let list = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    let list = ArchiveConfirmationTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    list.focusRingType = .exterior
     list.setAccessibilityLabel("Items to clear from Archive")
     list.isEditable = false
     list.isHorizontallyResizable = false
