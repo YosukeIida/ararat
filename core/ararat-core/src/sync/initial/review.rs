@@ -74,7 +74,7 @@ pub(in crate::sync) fn pending_label(
     workspace: &Workspace,
     edit: &records::Edit,
     status: &str,
-) -> Result<String> {
+) -> Result<(String, String)> {
     let key = &edit.key;
     let mut rows = BTreeMap::new();
     if let Some(raw) = edit.after.as_ref().or(edit.before.as_ref()) {
@@ -84,7 +84,8 @@ pub(in crate::sync) fn pending_label(
         rows,
         owner: BTreeMap::new(),
     };
-    Ok(catalog.pending_label(workspace, key, status))
+    let name = catalog.label(key);
+    Ok((catalog.pending_label(workspace, key, status, name.clone()), name))
 }
 
 struct Catalog {
@@ -153,8 +154,7 @@ impl Catalog {
         short(text)
     }
 
-    fn pending_label(&self, workspace: &Workspace, key: &Key, status: &str) -> String {
-        let mut name = self.label(key);
+    fn pending_label(&self, workspace: &Workspace, key: &Key, status: &str, mut name: String) -> String {
         if key.kind == "last_selected"
             && let Some(item) = workspace.items.get(&key.id)
         {

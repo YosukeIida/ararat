@@ -92,6 +92,15 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
     }
 }
 
+extension CoreError {
+    public var storeMessage: String? {
+        switch self {
+        case .Store(let message), .Sync(let message, _): message
+        default: nil
+        }
+    }
+}
+
 public struct SyncReset: Sendable, Equatable {
     public let unfinished: Bool
     fileprivate let manifest: Data
@@ -197,7 +206,19 @@ public struct WorkspaceSyncStatus: Sendable {
     public var firstVerified: [Data: Date] = [:]
     public var epoch: UInt64 = 1
     public var pinsPresent: Bool?
-    public var error: String?
+    public var error: String? {
+        didSet { failureKind = .other }
+    }
+    private(set) var failureKind: SyncFailureKind = .other
+
+    mutating func recordFailure(_ error: Error, resetting: Bool = false) {
+        self.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        if case let CoreError.Sync(_, kind) = error {
+            failureKind = kind
+        } else if resetting {
+            failureKind = .interruptedReset
+        }
+    }
     fileprivate var errorFromPairing = false
     public var invitationNotice: String?
     private var attempts: (first: Int64, since: ContinuousClock.Instant, count: Int)?
@@ -231,17 +252,14 @@ public struct WorkspaceSyncStatus: Sendable {
         return code == 507 || (400..<500).contains(code) && ![408, 409, 425, 429].contains(code)
     }
 
-    fileprivate var resetInterrupted = false
+    fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
-        if resetInterrupted { return true }
-        guard active, receiveStarted == nil, !waitingForLease, retryAt == nil, dailyLimit == nil,
-              !storageFull, pending?.paused != true, restoredWriter == nil, !errorFromPairing, let error else { return false }
-        switch error {
-        case "Relay request failed", "Relay returned HTTP 408", "Relay returned HTTP 500",
-             "Relay returned HTTP 502", "Relay returned HTTP 503", "Relay returned HTTP 504", "database is locked":
-            return true
-        default:
-            return false
+        switch failureKind {
+        case .interruptedReset: return true
+        case .temporaryNetwork, .temporaryDatabase:
+            return active && receiveStarted == nil && !waitingForLease && retryAt == nil && dailyLimit == nil &&
+                !storageFull && pending?.paused != true && restoredWriter == nil && !errorFromPairing
+        case .other: return false
         }
     }
     public var connectionStatus: String {
@@ -258,8 +276,9 @@ public struct WorkspaceSyncStatus: Sendable {
             return "Waiting to send"
         }
         if let pending, restoredWriter == nil {
-            if error == nil && !stalled && (!pending.reviews.isEmpty || pending.blocked + pending.oversized + pending.dependent > 0) {
-                return "Review unsent edits"
+            if error == nil && !stalled {
+                if !pending.reviews.isEmpty || pending.oversized + pending.dependent > 0 { return "Review unsent edits" }
+                if pending.blocked > 0 && pending.queued + pending.sealed == 0 { return "Update Ararat" }
             }
             if pending.queued + pending.sealed > 0 {
                 if rejected || stalled { return "Sending stopped" }
@@ -525,8 +544,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             resetChecked = true
         } catch {
             status = WorkspaceSyncStatus()
-            status.error = message(error)
-            status.resetInterrupted = true
+            status.recordFailure(error, resetting: true)
             emit(.status(status))
             throw error
         }
@@ -699,8 +717,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func invalid(_ message: String) -> CoreError { .Store(message: message) }
 
     private func message(_ error: Error) -> String {
-        if case let CoreError.Store(message) = error { return message }
-        return error.localizedDescription
+        (error as? CoreError)?.storeMessage ?? error.localizedDescription
     }
 
     public func workspaceChanged() {
@@ -746,7 +763,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             emit(.status(status))
             return
         }
-        status.error = reason
+        status.recordFailure(error)
         status.errorFromPairing = pairing
         if retrying, status.error == "Some sync data is missing, so this Mac can’t finish yet. Try again later." {
             status.error = "Some sync data is missing, so this Mac can’t finish syncing yet. Ararat keeps trying."

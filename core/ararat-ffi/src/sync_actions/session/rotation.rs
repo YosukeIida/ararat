@@ -47,7 +47,7 @@ pub(crate) fn paced_clock_with_burst<'a>(
         }
         let reading = platform
             .clock()
-            .ok_or_else(|| StoreError("Continuous clock unavailable.".into()))?;
+            .ok_or_else(|| StoreError::new("Continuous clock unavailable.".into()))?;
         let known = sample
             .borrow()
             .as_ref()
@@ -58,7 +58,7 @@ pub(crate) fn paced_clock_with_burst<'a>(
                 let millis = client
                     .time()?
                     .checked_mul(1000)
-                    .ok_or_else(|| StoreError("Relay time overflow.".into()))?;
+                    .ok_or_else(|| StoreError::new("Relay time overflow.".into()))?;
                 sample.replace(Some(Sample {
                     reading,
                     relay_millis: millis,

@@ -97,7 +97,8 @@ pub(super) fn group(
     let items: Vec<ReviewItem> = latest
         .values()
         .map(|edit| {
-            let label = super::super::initial::review::pending_label(workspace, edit, "review")?;
+            let (label, name) =
+                super::super::initial::review::pending_label(workspace, edit, "review")?;
             let raw = edit.after.as_deref().or(edit.before.as_deref());
             let address = match raw
                 .map(|raw| records::parse(&edit.key, raw))
@@ -117,10 +118,12 @@ pub(super) fn group(
                 .map(|body| {
                     let current = Edit::between(edit.key.clone(), None, Some(body.clone()))?;
                     super::super::initial::review::pending_label(shared, &current, "review")
+                        .map(|(label, _)| label)
                 })
                 .transpose()?;
             Ok(ReviewItem {
                 shared_label,
+                name,
                 deleted: edit.after.is_none(),
                 key: edit.key.clone(),
                 label,

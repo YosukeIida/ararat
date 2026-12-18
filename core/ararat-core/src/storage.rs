@@ -73,24 +73,56 @@ CREATE TABLE IF NOT EXISTS journal (
 );
 ";
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct StoreError(pub String);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreFailure {
+    TemporaryNetwork,
+    HttpRefusal,
+    DatabaseBusy,
+    SyncDatabaseBusy,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreError(pub String, pub StoreFailure);
+
+impl StoreError {
+    pub fn new(message: String) -> Self {
+        Self(message, StoreFailure::Other)
+    }
+
+    pub fn network() -> Self {
+        Self("Relay request failed".into(), StoreFailure::TemporaryNetwork)
+    }
+
+    pub fn http(status: u16) -> Self {
+        let kind = match status {
+            408 | 500 | 502 | 503 | 504 => StoreFailure::TemporaryNetwork,
+            _ => StoreFailure::HttpRefusal,
+        };
+        Self(format!("Relay returned HTTP {status}"), kind)
+    }
+}
 
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
-        StoreError(e.to_string())
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        if matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)) {
+            Self(e.to_string(), StoreFailure::DatabaseBusy)
+        } else {
+            Self::new(e.to_string())
+        }
     }
 }
 
 impl From<serde_json::Error> for StoreError {
     fn from(e: serde_json::Error) -> Self {
-        StoreError(e.to_string())
+        StoreError::new(e.to_string())
     }
 }
 
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
-        StoreError(e.to_string())
+        StoreError::new(e.to_string())
     }
 }
 
@@ -131,7 +163,7 @@ fn probe_version(path: &Path) -> Result<(), OpenError> {
         fs::copy(wal, dir.path().join("workspace.sqlite-wal"))?;
         check_version(&Connection::open(copy)?)?;
     } else {
-        let mut uri = url::Url::from_file_path(path).map_err(|_| StoreError("Invalid workspace path".into()))?;
+        let mut uri = url::Url::from_file_path(path).map_err(|_| StoreError::new("Invalid workspace path".into()))?;
         uri.set_query(Some("immutable=1"));
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
         check_version(&Connection::open_with_flags(uri.as_str(), flags)?)?;
@@ -210,10 +242,10 @@ impl Store {
         let mut conn = Connection::open(path)?;
         let version = check_version(&conn)?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
-        if version < 2 && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into()).into()); }
+        if version < 2 && (version != 0 || existing) { return Err(StoreError::new("unsupported database version; use a new database".into()).into()); }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if mode != "wal" {
-            return Err(StoreError(format!("journal_mode is {mode}, not wal")).into());
+            return Err(StoreError::new(format!("journal_mode is {mode}, not wal")).into());
         }
         // FULL rather than NORMAL: it also survives power loss, at one fsync per batch.
         conn.execute_batch("PRAGMA synchronous = FULL;")?;
@@ -341,14 +373,14 @@ impl Store {
     }
 
     pub fn write_import(&self, ops: Vec<Op>, changes_space: bool, loaded: bool, now: u64) -> Result<Option<ImportConflict>, StoreError> {
-        if self.is_private() { return Err(StoreError("Import requires a regular workspace.".into())); }
+        if self.is_private() { return Err(StoreError::new("Import requires a regular workspace.".into())); }
         let (ack, done) = mpsc::channel();
         self.send(Msg::Import(ops, changes_space, loaded, now, ack));
         done.recv().expect("storage writer stopped")
     }
 
     pub fn delete_profile(&self, target: String, step: ProfileDeletionStep) -> Result<Vec<Op>, StoreError> {
-        if self.tx.is_none() { return Err(StoreError("Cannot delete profiles in a private workspace.".into())); }
+        if self.tx.is_none() { return Err(StoreError::new("Cannot delete profiles in a private workspace.".into())); }
         let (ack, done) = mpsc::channel();
         self.send(Msg::DeleteProfile { target, step, reply: ack });
         done.recv().expect("storage writer stopped")
@@ -356,9 +388,16 @@ impl Store {
 
     pub(crate) fn is_private(&self) -> bool { self.tx.is_none() }
 
+    fn sync_failure(&self, mut error: StoreError) -> StoreError {
+        if error.1 == StoreFailure::DatabaseBusy && self.sync_enabled() {
+            error.1 = StoreFailure::SyncDatabaseBusy;
+        }
+        error
+    }
+
     pub(crate) fn sync_transaction<T: Send + 'static>(&self,
         apply: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError> + Send + 'static) -> Result<T, StoreError> {
-        if self.is_private() { return Err(StoreError("Sync is unavailable in private workspaces".into())); }
+        if self.is_private() { return Err(StoreError::new("Sync is unavailable in private workspaces".into())); }
         let (reply, result) = mpsc::channel();
         let clear_queue = self.clear_queue.clone();
         let pins = self.pins.clone();
@@ -372,11 +411,11 @@ impl Store {
             });
             let _ = reply.send(result);
         })));
-        result.recv().expect("storage writer stopped")
+        result.recv().expect("storage writer stopped").map_err(|error| self.sync_failure(error))
     }
 
     pub fn sync_backup(&self, path: std::path::PathBuf) -> Result<Workspace, StoreError> {
-        if self.is_private() { return Err(StoreError("Sync is unavailable in private workspaces".into())); }
+        if self.is_private() { return Err(StoreError::new("Sync is unavailable in private workspaces".into())); }
         let (reply, result) = mpsc::channel();
         self.send(Msg::Sync(Box::new(move |source| {
             let copied = source.and_then(|source| {
@@ -397,7 +436,7 @@ impl Store {
             });
             let _ = reply.send(copied);
         })));
-        result.recv().expect("storage writer stopped")
+        result.recv().expect("storage writer stopped").map_err(|error| self.sync_failure(error))
     }
 
     // The last failed commit, cleared by the next successful one. The adapter shows it to the user.
@@ -434,7 +473,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Workspace, StoreError> {
             let cause = if predates_lifecycle {
                 "this database predates lifecycle; delete it or re-import".to_string()
             } else { error.to_string() };
-            StoreError(format!("record {}/{id}: {cause}", kind.as_str()))
+            StoreError::new(format!("record {}/{id}: {cause}", kind.as_str()))
         })?;
         workspace.apply(&Op::Put(record));
     }
@@ -498,15 +537,15 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     let ws = load(&tx)?;
                     let ops = match step {
                         ProfileDeletionStep::Begin { fallback, rule_count } => {
-                            ws.check_deletion_target(&target).map_err(|e| StoreError(e.0))?;
+                            ws.check_deletion_target(&target).map_err(|e| StoreError::new(e.0))?;
                             if !ws.is_deletion_fallback(&fallback) || ws.profile_deletion_rule_count(&target) != rule_count {
-                                return Err(StoreError("The affected profiles or routes changed. Confirm deletion again.".into()));
+                                return Err(StoreError::new("The affected profiles or routes changed. Confirm deletion again.".into()));
                             }
                             vec![Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Pending(fallback) })]
                         }
                         ProfileDeletionStep::Cancel { registered } => {
                             if !matches!(ws.profile_deletions.get(&target), Some(ProfileDeletionState::Pending(_))) {
-                                return Err(StoreError("No pending profile deletion.".into()));
+                                return Err(StoreError::new("No pending profile deletion.".into()));
                             }
                             vec![if registered { Op::Delete(Kind::ProfileDeletion, target) }
                                 else { Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Blocked }) }]
@@ -578,7 +617,7 @@ fn deletion_revision(conn: &Connection) -> Result<i64, StoreError> {
 }
 
 fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: i64) -> Result<(), StoreError> {
-    if deletion_revision(tx)? != expected { return Err(StoreError("A profile was deleted in another session. Reopen this workspace.".into())); }
+    if deletion_revision(tx)? != expected { return Err(StoreError::new("A profile was deleted in another session. Reopen this workspace.".into())); }
     Ok(())
 }
 
@@ -598,7 +637,7 @@ pub(crate) fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op], journaled: b
         let mut journal = tx.prepare_cached("INSERT INTO journal (kind, id, body) VALUES (?1, ?2, ?3)")?;
         for op in ops {
             if matches!(op, Op::Delete(Kind::RetiredProfile, _)) {
-                return Err(StoreError("A logical profile retirement is permanent.".into()));
+                return Err(StoreError::new("A logical profile retirement is permanent.".into()));
             }
             let (kind, id, body) = match op {
                 Op::Put(record) => (record.kind(), record.id(), Some(record.body())),
@@ -609,7 +648,7 @@ pub(crate) fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op], journaled: b
                     (kind='profile_binding' AND ((id=?1 AND body<>?2) OR (id<>?1 AND body=?2)))
                     OR (kind='retired_profile' AND id=?2))",
                     params![id, body], |row| row.get(0))?;
-                if conflicts { return Err(StoreError("The logical profile or directory cannot be rebound.".into())); }
+                if conflicts { return Err(StoreError::new("The logical profile or directory cannot be rebound.".into())); }
             }
             match &body {
                 Some(body) => put.execute(params![kind.as_str(), id, body])?,

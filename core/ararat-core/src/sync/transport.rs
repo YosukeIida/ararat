@@ -492,7 +492,7 @@ impl<'a> Client<'a> {
             body: if method == Method::Get { Vec::new() } else { encode(&body) },
             response_limit: 16 * 1024,
         })?;
-        if response.status != 200 { return Err(invalid(&format!("Relay returned HTTP {}", response.status))); }
+        if response.status != 200 { return Err(super::Error::http(response.status)); }
         decode(&response.body, 16 * 1024)
     }
 
@@ -1317,7 +1317,7 @@ impl<'a> Client<'a> {
                     "Sending is waiting for relay storage or write quota. Edits remain on this Mac.",
                 ));
             }
-            return Err(invalid(&format!("Relay returned HTTP {}", response.status)));
+            return Err(super::Error::http(response.status));
         }
         Ok(response.body)
     }

@@ -38,7 +38,7 @@ pub(crate) struct CycleTransport<'a> {
     pub quota: Cell<Option<u64>>,
     pub delay: Cell<Option<u64>>,
     pub waiting_for_lease: Cell<bool>,
-    pub failure: RefCell<Option<String>>,
+    pub failure: RefCell<Option<StoreError>>,
 }
 
 impl CycleTransport<'_> {
@@ -46,14 +46,14 @@ impl CycleTransport<'_> {
         let reading = self
             .adapter
             .clock()
-            .ok_or_else(|| StoreError("Continuous clock unavailable".into()))?;
+            .ok_or_else(|| StoreError::new("Continuous clock unavailable".into()))?;
         if let Some(ms) = self.sample.borrow().now(&reading) {
             return Ok(ms);
         }
         let relay_millis = client
             .time()?
             .checked_mul(1000)
-            .ok_or_else(|| StoreError("Relay time overflow".into()))?;
+            .ok_or_else(|| StoreError::new("Relay time overflow".into()))?;
         self.sample.replace(Sample {
             reading,
             relay_millis,
@@ -83,7 +83,7 @@ impl CycleTransport<'_> {
 impl Transport for CycleTransport<'_> {
     fn execute(&self, request: Request) -> SyncResult<Response> {
         if let Some(reason) = self.failure.borrow().as_ref() {
-            return Err(StoreError(reason.clone()));
+            return Err(reason.clone());
         }
         let charge = if request.method == Method::Get {
             0
@@ -100,13 +100,13 @@ impl Transport for CycleTransport<'_> {
         };
         self.receive.requests.update(|n| n + 1);
         let reply = self.adapter.send(request).inspect_err(|e| {
-            self.failure.replace(Some(e.0.clone()));
+            self.failure.replace(Some(e.clone()));
         })?;
         if reply.status == 429 || (!matches!(reply.status, 409 | 507) && reply.status >= 400 && reply.retry_after.is_some()) {
             let delay = reply.retry_after.unwrap_or(60);
-            let reason = format!("Sync is busy. Retry in {delay} seconds.");
+            let reason = StoreError::new(format!("Sync is busy. Retry in {delay} seconds."));
             self.failure.replace(Some(reason.clone()));
-            return Err(StoreError(reason));
+            return Err(reason);
         }
         if reply.status == 507 && charge > 0 {
             if let Some(delay) = reply.retry_after {

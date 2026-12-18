@@ -64,7 +64,7 @@ impl WorkspaceStore {
             Some(Fenced) => "Writer fenced",
             Some(Paused) => "Sync paused",
             Some(Unsealed) => "Waiting to send",
-            Some(Oversized) => "Some edits not sent",
+            Some(Oversized) => "Review unsent edits",
             None => "Up to date",
         }
         .into())
@@ -568,7 +568,7 @@ impl SyncDeviceAction {
         deployment: &SyncDeployment,
     ) -> SyncResult<Client<'a>> {
         let generation = deployment.generation.as_slice().try_into().map_err(|_| {
-            ararat_core::storage::StoreError("Invalid deployment generation".into())
+            ararat_core::storage::StoreError::new("Invalid deployment generation".into())
         })?;
         Client::new(
             adapter,

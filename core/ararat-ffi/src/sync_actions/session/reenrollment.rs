@@ -79,11 +79,11 @@ impl WorkspaceStore {
     }
 
     pub fn pending_sync_reset(&self) -> Result<Option<Vec<u8>>, CoreError> {
-        Ok(self.store.pending_sync_reset()?)
+        self.store.pending_sync_reset().map_err(CoreError::interrupted_reset)
     }
 
     pub fn finish_sync_reset(&self, manifest: Vec<u8>) -> Result<(), CoreError> {
-        Ok(self.store.finish_sync_reset(manifest)?)
+        self.store.finish_sync_reset(manifest).map_err(CoreError::interrupted_reset)
     }
 
     pub fn sync_restored_writer(&self) -> Result<Option<SyncRestoredWriter>, CoreError> {

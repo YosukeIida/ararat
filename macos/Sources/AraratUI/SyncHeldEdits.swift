@@ -8,6 +8,8 @@ struct SyncDiscardConfirmation: Identifiable {
     var title: String { count == 1 ? "Discard this local edit?" : "Discard these \(count) local edits?" }
     var action: String { count == 1 ? "Discard Local Edit" : "Discard \(count) Local Edits" }
     var warning: String {
+        if count == 1, let item = group.items.first, item.address != nil, item.sharedLabel == nil,
+           !item.deleted, !group.detached { return "You can’t undo this." }
         let effect = count == 1 ? "" : "This will undo all \(count) edits shown below on this Mac. "
         return effect + "Other Macs won’t change. You can’t undo this."
     }
@@ -18,7 +20,19 @@ struct SyncDiscardConfirmation: Identifiable {
         guard let shared = item.sharedLabel else {
             return "“\(item.label)” will be removed from this Mac. It hasn’t synced to the group."
         }
-        return "On this Mac · \(item.label)\nIn the group · \(shared)"
+        if count == 1 {
+            let suffix = " › " + item.name
+            let destination = shared.hasSuffix(suffix) ? String(shared.dropLast(suffix.count)) : shared
+            return "“\(item.name)” will return to \(destination) on this Mac."
+        }
+        return item.comparison
+    }
+}
+
+private extension SyncHeldItem {
+    var comparison: String {
+        guard let sharedLabel else { return label }
+        return "On this Mac · \(label)\nIn the group · \(sharedLabel)"
     }
 }
 
@@ -41,7 +55,7 @@ struct SyncHeldEdits: View {
             ForEach(reviews, id: \.id) { group in
                 if let first = group.items.first {
                     Divider()
-                    Text(verbatim: first.label).fontWeight(.medium).textSelection(.enabled)
+                    Text(verbatim: group.detached || first.deleted ? first.label : first.comparison).fontWeight(.medium).textSelection(.enabled)
                     Text(verbatim: group.reason)
                     if group.detached {
                         if let address = first.address {
@@ -110,7 +124,8 @@ private struct RelatedEdits: View {
 
     private var labels: some View {
         ForEach(group.items.indices.dropFirst(), id: \.self) { index in
-            Text(verbatim: group.items[index].label)
+            let item = group.items[index]
+            Text(verbatim: group.detached || item.deleted ? item.label : item.comparison)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

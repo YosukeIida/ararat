@@ -92,7 +92,7 @@ public enum SyncSettingsCheck {
             try run(root: root)
             print(#"{"check":"syncsettings","ok":true,"profiles":2,"synthetic_pins":true}"#)
             return 0
-        } catch CoreError.Store(let message) {
+        } catch CoreError.Store(let message), CoreError.Sync(let message, _) {
             FileHandle.standardError.write(Data((name + ": " + message + "\n").utf8))
             return 1
         } catch {

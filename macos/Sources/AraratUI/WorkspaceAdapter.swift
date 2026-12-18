@@ -92,7 +92,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
                                                   localStateJson: files.localState)
             } catch CoreError.Import(let message) {
                 throw CoreError.Import(message: "StorableSidebar.json: \(message)")
-            } catch CoreError.Store(let message) {
+            } catch CoreError.Store(let message), CoreError.Sync(let message, _) {
                 throw CoreError.Store(message: "Ararat could not save the imported changes yet and will retry saving them. \(message)")
             }
         }, completion: completion)
@@ -357,7 +357,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
                         return try store.createTab(windowId: self.windowID, url: url)
                     } catch let error as CoreError {
                         // A failed flush leaves the new row selected in memory and its write queued.
-                        if case .Store = error, let row = store.selectedItem(windowId: self.windowID), row != previous {
+                        if error.storeMessage != nil, let row = store.selectedItem(windowId: self.windowID), row != previous {
                             _ = try? self.discardProvisionalTab(row, in: store)
                         }
                         throw error
@@ -382,7 +382,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         if isPrivate { return try store.closeItem(windowId: windowID, id: id) }
         do {
             _ = try store.closeItem(windowId: windowID, id: id)
-        } catch CoreError.Store {
+        } catch CoreError.Store, CoreError.Sync {
             // Closing changes the in-memory lifecycle before the flush.
         }
         return try store.deleteArchiveItem(windowId: windowID, id: id)

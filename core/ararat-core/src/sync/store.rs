@@ -191,7 +191,7 @@ impl Scope {
                 row.get(0)
             })?;
         if let Some(message) = paused {
-            return Err(crate::storage::StoreError(message));
+            return Err(crate::storage::StoreError::new(message));
         }
         Ok(scope)
     }
@@ -216,6 +216,7 @@ pub enum WriterState {
 pub struct ReviewItem {
     pub key: Key,
     pub label: String,
+    pub name: String,
     pub address: Option<String>,
     pub shared_label: Option<String>,
     pub deleted: bool,
@@ -1443,7 +1444,7 @@ impl Store {
             if !examples.is_empty() {
                 let workspace = match workspace { Some(ws) => ws, None => storage::load(tx)? };
                 for (edit, status) in examples {
-                    pending.examples.push(super::initial::review::pending_label(&workspace, &edit, &status)?);
+                    pending.examples.push(super::initial::review::pending_label(&workspace, &edit, &status)?.0);
                 }
             }
             Ok(pending)
@@ -1563,12 +1564,14 @@ impl Store {
             .transpose()
     }
 
-    pub fn pause_sync(&self, reason: String) -> Result<()> {
-        if reason == LOCAL_EDIT || reason == "Relay request failed" || reason.starts_with("Relay returned HTTP ")
-            || reason == super::transport::SNAPSHOT_CLEANUP
+    pub fn pause_sync(&self, error: &super::Error) -> Result<()> {
+        if error.1 != crate::storage::StoreFailure::Other
+            || error.0 == LOCAL_EDIT
+            || error.0 == super::transport::SNAPSHOT_CLEANUP
         {
             return Ok(());
         }
+        let reason = error.0.clone();
         let platform = self
             .pins
             .clone()

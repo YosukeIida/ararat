@@ -19,5 +19,5 @@ pub use crate::storage::StoreError as Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(super) fn invalid(message: &str) -> Error {
-    crate::storage::StoreError(message.into())
+    crate::storage::StoreError::new(message.into())
 }
