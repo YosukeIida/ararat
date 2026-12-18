@@ -59,9 +59,14 @@ test("replacement must use the stored final head and old keys only receive their
   await result(await append(initial.author, 1n, log));
   const wrong = await addition(initial.statement, initial.tip, initial.author, second, null, null);
   await result(await send("POST", groupPath + "/membership", initial.author, wrong.body), 409);
+  const range = groupPath + "/epochs/1/log-range?device=" + base64url(initial.author.id) +
+    "&after=0&through=1&chain=" + base64url(log.chain);
+  const fetchRange = () => send("GET", range, initial.author, undefined, { epoch: 1n, read: epochSeed });
+  await result(await fetchRange());
   const one = await addition(initial.statement, initial.tip, initial.author, second, null, [1n, initial.author.id, 1n, log.chain]);
   await result(await send("POST", groupPath + "/membership", initial.author, one.body));
   expect(await claims(second)).toEqual([one.tip, "history-v2", [second.id]]);
+  await result(await fetchRange(), 403);
   await result(await claim(initial.author, one.tip), 403);
   const two = await addition(one.statement, one.tip, second, third, null, null);
   await result(await send("POST", groupPath + "/membership", second, two.body));
@@ -163,6 +168,12 @@ test("recovery renews the same candidate and frozen cut across midnight and comm
     const [links, exclusion] = tuple(await result(await send("GET", proofs, newcomer, undefined, { epoch: 1n, read: newEpoch })), 2);
     expect((links as Value[]).length).toBe(1);
     expect(tuple(exclusion, 3).slice(0, 2)).toEqual([1n, 1n]);
+    const query = "?device=" + base64url(initial.author.id) + "&after=0&through=1&chain=" + base64url(log.chain);
+    const auth = { epoch: 1n, read: newEpoch };
+    const root = groupPath + "/epochs/1/";
+    await result(await send("GET", root + "log-range" + query, newcomer, undefined, auth), 409);
+    const range = await result(await send("GET", root + "proof-range" + query, newcomer, undefined, auth));
+    expect(range).toEqual([[[1n, encode((links as Value[])[0])]], exclusion]);
     const epoch2 = groupPath + "/epochs/2";
     const ack = encode([newcomer.id, rotation, sign(newcomer.key, ["ararat-sync/v1/epoch-ack", group, 2n, rotation, newcomer.id])]);
     await result(await send("POST", epoch2 + "/ack", newcomer, ack, { epoch: 2n }));

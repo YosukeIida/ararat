@@ -31,6 +31,7 @@ export type Route =
   | (Epoch & { kind: "append" | "blob" | "manifest"; name: Bytes })
   | (Epoch & { kind: "heads" | "ack" | "limits" | "claim" | "claims" })
   | (Epoch & { kind: "bulk"; names: Bytes[] })
+  | (Epoch & { kind: "log-range" | "proof-range"; device: Bytes; after: bigint; through: bigint; chain: Bytes })
   | (Epoch & { kind: "stream" | "proofs"; device: Bytes; after: bigint; limit: bigint });
 
 export function bodyLimit(route: Route): number {
@@ -92,7 +93,7 @@ export function route(request: Request, origin: string): Route {
     return { ...scope, kind: "chunk", stage: id(staged[1], 16, 404), index: Number(index) };
   }
 
-  const path = /^epochs\/([^/]+)\/(blobs|snapshots|proofs|ack|limits|limit-claims)(?:\/([A-Za-z0-9_-]+))?$/.exec(rest);
+  const path = /^epochs\/([^/]+)\/(blobs|snapshots|proofs|ack|limits|limit-claims|log-range|proof-range)(?:\/([A-Za-z0-9_-]+))?$/.exec(rest);
   requireThat(path, 404);
   const epoch = { ...scope, epoch: decimal(path[1], 1n) };
   if (path[3]) {
@@ -101,6 +102,15 @@ export function route(request: Request, origin: string): Route {
     if (method === "GET") return { ...epoch, kind: path[2] === "blobs" ? "blob" : "manifest", name };
     requireThat(method === "PUT" && path[2] === "blobs", 404);
     return { ...epoch, kind: "append", name };
+  }
+  if (path[2] === "log-range" || path[2] === "proof-range") {
+    requireThat(method === "GET", 404);
+    const range = /^\?device=([A-Za-z0-9_-]+)&after=([^&]+)&through=([^&]+)&chain=([A-Za-z0-9_-]+)$/.exec(url.search);
+    requireThat(range);
+    const after = decimal(range[2], 0n);
+    const through = decimal(range[3], 1n);
+    requireThat(after <= through);
+    return { ...epoch, kind: path[2], device: id(range[1], 32), after, through, chain: id(range[4], 32) };
   }
   if (path[2] === "limit-claims" && !url.search && (method === "POST" || method === "GET")) {
     return { ...epoch, kind: method === "POST" ? "claim" : "claims" };
@@ -151,7 +161,7 @@ export function recoveryReadProof(request: Request) {
 }
 
 export function epochRead(target: Route): boolean {
-  return ["blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs"].includes(target.kind);
+  return ["blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
 }
 
 export function proof(request: Request, target: Route): Proof {

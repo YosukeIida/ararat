@@ -159,10 +159,11 @@ export class Relay extends DurableObject<Env> {
     if (epochRead(target)) {
       const current = recheck();
       requireThat("epoch" in target, 500);
-      if (target.kind !== "proofs") requireThat(target.epoch === BigInt(current.epoch), 409);
+      if (target.kind !== "proofs" && target.kind !== "proof-range") requireThat(target.epoch === BigInt(current.epoch), 409);
       switch (target.kind) {
         case "limits": return cbor(db.limits(current));
         case "heads": return cbor(streams.currentHeads(db, current));
+        case "log-range": case "proof-range": return streams.range(db, current, target);
         case "stream": return streams.stream(db, current, target);
         case "proofs": return streams.proofs(db, current, target);
         case "blob": return streams.readBlob(db, current, target.name);

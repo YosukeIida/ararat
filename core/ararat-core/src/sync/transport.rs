@@ -90,6 +90,11 @@ pub struct Target {
     acknowledgments: Value,
 }
 
+pub struct HistoryPage {
+    pub entries: Vec<Vec<u8>>,
+    pub exclusion: Option<(u64, u64, Vec<u8>)>,
+}
+
 pub struct Bootstrap {
     pub epoch: u64,
     pub tip: Digest,
@@ -1017,6 +1022,74 @@ impl<'a> Client<'a> {
             .collect()
     }
 
+    pub fn log_range(
+        &self,
+        head: Head,
+        after: u64,
+        seconds: u64,
+        read_key: &[u8; 32],
+    ) -> Result<HistoryPage> {
+        self.history_range(head, after, seconds, read_key, false)
+    }
+
+    pub fn proof_range(
+        &self,
+        head: Head,
+        after: u64,
+        seconds: u64,
+        read_key: &[u8; 32],
+    ) -> Result<HistoryPage> {
+        self.history_range(head, after, seconds, read_key, true)
+    }
+
+    fn history_range(
+        &self,
+        head: Head,
+        after: u64,
+        seconds: u64,
+        read_key: &[u8; 32],
+        proofs: bool,
+    ) -> Result<HistoryPage> {
+        let Dot { epoch, device, seq: through } = head.dot;
+        if through == 0 || after > through {
+            return Err(invalid("Invalid history range"));
+        }
+        let (route, limit) = if proofs { ("proof-range", 512) } else { ("log-range", 256) };
+        let path = format!(
+            "{}/{route}?device={}&after={after}&through={through}&chain={}",
+            self.epoch_route(epoch), base64url(&device), base64url(&head.digest)
+        );
+        let raw = self.read(&path, epoch, seconds, read_key, 2 * LOG_LIMIT)?;
+        let value = decode(&raw, 2 * LOG_LIMIT)?;
+        let [page, excluded] = tuple(&value)?;
+        let rows = list(page)?;
+        if rows.len() > limit || rows.is_empty() != (after == through) {
+            return Err(invalid("Invalid history page length"));
+        }
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in rows {
+            let [seq, body] = tuple(row)?;
+            let seq = natural(seq)?;
+            let body = binary(body)?;
+            if after.checked_add(entries.len() as u64 + 1) != Some(seq) || seq > through
+                || body.is_empty() || body.len() > LOG_LIMIT + 512 {
+                return Err(invalid("Invalid history page entry"));
+            }
+            entries.push(body.to_vec());
+        }
+        let exclusion = if excluded.is_null() {
+            None
+        } else {
+            let [first, last, signed] = tuple(excluded)?;
+            let (first, last, signed) = (natural(first)?, natural(last)?, binary(signed)?);
+            if !proofs || first > last || signed.is_empty() {
+                return Err(invalid("Invalid history exclusion"));
+            }
+            Some((first, last, signed.to_vec()))
+        };
+        Ok(HistoryPage { entries, exclusion })
+    }
+
     pub fn detached(
         &self,
         head: Head,
@@ -1276,7 +1349,7 @@ mod tests {
     impl Transport for Bulk {
         fn execute(&self, request: Request) -> Result<Response> {
             self.requests.update(|n| n + 1);
-            if request.url.contains("?names=") || request.url.ends_with("/limits") {
+            if request.url.contains("?names=") || request.url.contains("-range?") || request.url.ends_with("/limits") {
                 return Ok(Response {
                     status: self.status,
                     body: self.body.clone(),
@@ -1292,6 +1365,26 @@ mod tests {
                 body: vec![index],
             })
         }
+    }
+
+    #[test]
+    fn ranges_stop_at_the_signed_head_and_reject_missing_or_repeated_entries() {
+        let read = |seqs: &[u64], end, after| {
+            let relay = Bulk {
+                status: 200,
+                body: encode(&array([array(seqs.iter().map(|&seq| array([uint(seq), bytes([7])]))), Value::Null])),
+                requests: Cell::new(0),
+            };
+            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: end }, digest: [5; 32] };
+            Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32]))
+                .unwrap().log_range(head, after, 1, &[4; 32])
+        };
+        assert!(read(&[], 5, 5).unwrap().entries.is_empty());
+        assert_eq!(read(&[4, 5], 6, 3).unwrap().entries, [vec![7], vec![7]]);
+        for seqs in [&[][..], &[3], &[5], &[4, 4], &[4, 6], &[4, 5, 6]] {
+            assert!(read(seqs, 5, 3).is_err());
+        }
+        assert!(read(&(1..=257).collect::<Vec<_>>(), 257, 0).is_err());
     }
 
     #[test]
