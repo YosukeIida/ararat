@@ -501,7 +501,19 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     alert.informativeText = "Only listed items still in Archive when you confirm will be deleted."
     alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
     alert.addButton(withTitle: "Cancel")
+    final class RecordingClipView: NSClipView {
+        var requestedOrigins: [NSPoint] = []
+
+        override func scroll(to point: NSPoint) {
+            requestedOrigins.append(point)
+            super.scroll(to: point)
+        }
+    }
     let scroll = clearArchiveList(items.map(\.label))
+    let document = scroll.documentView
+    let clip = RecordingClipView(frame: scroll.contentView.frame)
+    scroll.contentView = clip
+    scroll.documentView = document
     alert.accessoryView = scroll
     alert.window.alphaValue = 0
     alert.window.animationBehavior = .none
@@ -537,6 +549,26 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     #expect(scroll.documentVisibleRect.minY == 0)
     #expect(list.string.components(separatedBy: "\n").first == first.url)
     #expect(items.map(\.id) == library.filteredEntries.map(\.id))
-    alert.window.selectNextKeyView(nil)
-    #expect(alert.window.firstResponder === list)
+    clip.requestedOrigins.removeAll()
+    final class SheetNavigation: NSResponder {
+        override func insertTab(_ sender: Any?) {
+            (nextResponder as? NSWindow)?.selectNextKeyView(sender)
+        }
+    }
+    let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: alert.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                                           isARepeat: false, keyCode: 48))
+    let navigation = SheetNavigation()
+    navigation.nextResponder = alert.window
+    let previous = cancel.nextResponder
+    cancel.nextResponder = navigation
+    defer { cancel.nextResponder = previous }
+    cancel.interpretKeyEvents([tab])
+    try #require(alert.window.firstResponder === list)
+    #expect(list.selectedRange() == NSRange(location: 0, length: 0))
+    #expect(scroll.documentVisibleRect.minY == 0)
+    #expect(clip.requestedOrigins.allSatisfy { $0.y == 0 })
+    #expect(list.focusRingType == .exterior)
+    #expect(!list.focusRingMaskBounds.isEmpty)
+    #expect(scroll.documentVisibleRect.contains(list.focusRingMaskBounds))
 }
