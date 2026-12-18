@@ -151,7 +151,9 @@ impl Store {
     fn can_reset(tx: &Connection, pins: &[u8], scope: Option<Scope>) -> Result<bool> {
         let mirror = Pins::mirror(tx)?;
         let eligible = match scope {
-            None => mirror.is_none(),
+            None => mirror.is_none() && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_outbox) OR EXISTS(SELECT 1 FROM sync_checkpoint_release)",
+                [], |r| r.get::<_, bool>(0))?,
             Some(scope) => {
                 let anchor = Pins::decode(pins)?;
                 Self::removed(tx)? && mirror.as_deref() == Some(pins)
@@ -160,8 +162,7 @@ impl Store {
         };
         Ok(eligible && Publish::read(tx)?.is_none()
             && !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_outbox) OR EXISTS(SELECT 1 FROM sync_initial_edit)
-                    OR EXISTS(SELECT 1 FROM sync_checkpoint_release) OR EXISTS(SELECT 1 FROM sync_reset)",
+                "SELECT EXISTS(SELECT 1 FROM sync_initial_edit) OR EXISTS(SELECT 1 FROM sync_reset)",
                 [], |r| r.get::<_, bool>(0))?)
     }
 

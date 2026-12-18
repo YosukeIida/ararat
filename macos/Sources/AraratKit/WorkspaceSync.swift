@@ -146,7 +146,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var canSetUp = false
     public var lastVerified: Date?
     public var pending: SyncPending?
-    fileprivate var showsPending: Bool { active && !setupAvailable && !publishing }
+    fileprivate var showsPending: Bool { active && !setupAvailable && !publishing && reset == nil }
     public var deployment: SyncDeployment?
     public var devices: [SyncDeviceStatus] = []
     public var firstVerified: [Data: Date] = [:]
@@ -190,6 +190,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var canRetry: Bool { resetInterrupted || (active && (error != nil || stalled || waitingForLease) && restoredWriter == nil) }
     public var connectionStatus: String {
         if reset != nil { return "Sync can’t continue on this Mac" }
+        if restoredWriter?.removed == true && error == nil { return progress }
         if storageFull { return "Sending stopped" }
         if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
         if authorizationRefused { return "Sending stopped" }
@@ -488,6 +489,24 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private static let resetCheckInterval = Duration.seconds(300)
+    private static let restoredHeading = "This Mac was restored and can’t send edits yet"
+
+    private func checkRemovedWriter(_ writer: SyncRestoredWriter, at now: ContinuousClock.Instant) {
+        status.receiveStarted = nil
+        status.membershipAvailable = false
+        status.setupAvailable = false
+        status.error = nil
+        status.reset = try? verifiedReset(unfinished: false).0
+        if status.reset == nil {
+            status.restoredWriter = writer
+            status.progress = Self.restoredHeading
+        } else {
+            status.restoredWriter = nil
+            pendingPreview = nil
+        }
+        nextSync = now + Self.resetCheckInterval
+        emit(.status(status))
+    }
 
     func offerReset(unfinished: Bool) throws {
         status.receiveStarted = nil
@@ -674,19 +693,22 @@ public final class WorkspaceSync: @unchecked Sendable {
         sendProgress = ""
     }
 
-    private func tick(flush: Bool = false, force: Bool = false) {
+    func tick(flush: Bool = false, force: Bool = false, now: ContinuousClock.Instant = .now) {
         guard !status.resetInterrupted || force, (try? resumeReset()) != nil else { return }
         if let reset = status.reset {
-            guard pace.active, ContinuousClock.now >= nextSync else { return }
+            guard pace.active, now >= nextSync else { return }
+            if !reset.unfinished, let writer = try? store.syncRestoredWriter(), writer.removed {
+                checkRemovedWriter(writer, at: now)
+                return
+            }
             if (try? verifiedReset(unfinished: reset.unfinished).0) == reset {
-                nextSync = .now + Self.resetCheckInterval
+                nextSync = now + Self.resetCheckInterval
                 return
             }
             status.reset = nil
             emit(.status(status))
-            nextSync = .now
+            nextSync = now
         }
-        let now = ContinuousClock.now
         if status.expireWait(at: Date()) { emit(.status(status)) }
         guard pace.ready(at: now) else { return }
         let heartbeat = now >= nextPair
@@ -802,12 +824,12 @@ public final class WorkspaceSync: @unchecked Sendable {
                    try store.syncWriterState() == .accepted {
                     try cycle(send: true)
                 }
-            } else if status.restoredWriter?.removed == true && !reenrolling {
-                try offerReset(unfinished: false)
+            } else if let writer = status.restoredWriter, writer.removed && !reenrolling {
+                checkRemovedWriter(writer, at: now)
                 return
             } else if status.restoredWriter != nil {
                 status.membershipAvailable = false
-                status.progress = "This Mac was restored and can’t send edits yet"
+                status.progress = Self.restoredHeading
             }
             status.receiveStarted = nil
             status.error = nil
@@ -817,7 +839,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         } catch {
             status.receiveStarted = nil
             if message(error) == "Signed roster no longer admits this device",
-               (try? offerReset(unfinished: false)) != nil { return }
+               let writer = try? store.syncRestoredWriter(), writer.removed {
+                checkRemovedWriter(writer, at: now)
+                return
+            }
             failed(error, retrying: retrying)
         }
     }
@@ -1239,7 +1264,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         do {
             review = try prepareSyncReplacement(workspace: store, credentials: saved.credentials, platform: platform)
         } catch CoreError.Store(let message) where message == "Signed roster no longer admits this device" {
-            try offerReset(unfinished: false)
+            if let writer = try store.syncRestoredWriter(), writer.removed {
+                checkRemovedWriter(writer, at: .now)
+            } else {
+                try offerReset(unfinished: false)
+            }
             return nil
         }
         replacement = SavedReplacement(prior: saved.credentials, backup: backup, old: review.oldDevice,
