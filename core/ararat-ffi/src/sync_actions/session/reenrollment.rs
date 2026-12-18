@@ -272,7 +272,12 @@ impl SyncGroupAction {
             relay_millis: now,
             recovery_approval: recovery,
         };
-        let staged = catchup.preview(client, pins, self.device.keys.candidate()?.id, false, &workspace.store)?;
+        let device = self.device.keys.candidate()?.id;
+        let staged = if recovery.is_none() {
+            catchup.fetch_reenrollment(client, pins, device)?
+        } else {
+            catchup.preview(client, pins, device, false, &workspace.store)?
+        };
         Ok((staged, now))
     }
 }
