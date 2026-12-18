@@ -1407,7 +1407,7 @@ impl Store {
         })
     }
 
-    pub(super) fn verified_tail(&self, epoch: &Epoch, pins: &mut Pins, checkpoint: Digest)
+    pub(super) fn verified_tail(&self, epoch: &Epoch, pins: &mut Pins, checkpoint: Digest, replay: bool)
         -> Result<Option<(State, BTreeMap<Dot, Vec<u8>>, bool)>> {
         if pins.epoch != epoch.epoch() {
             return Ok(None);
@@ -1427,7 +1427,7 @@ impl Store {
             let state = read_state(tx, Some(&mut raw))?;
             let retired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_retired_checkpoint WHERE hash = ?1)",
                 [checkpoint.as_slice()], |row| row.get(0))?;
-            let tail = ((state.checkpoint == Some(checkpoint) || retired) && state.heads() == current.heads)
+            let tail = ((replay || state.checkpoint == Some(checkpoint) || retired) && state.heads() == current.heads)
                 .then_some((state, raw, retired));
             Ok((current.generation, tail))
         })?;

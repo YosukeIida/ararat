@@ -1,5 +1,5 @@
 use crate::storage::Store;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::{
     Result,
@@ -56,7 +56,36 @@ pub struct VerifiedPrefix {
     pub frozen: Vec<Head>,
 }
 
+struct Budget {
+    entries: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    const HISTORY: Self = Self {
+        entries: 100_000,
+        bytes: 224 * LOG_LIMIT,
+    };
+    const TAIL: Self = Self {
+        entries: 1024,
+        bytes: 8 * LOG_LIMIT,
+    };
+
+    fn charge(&mut self, size: usize) -> Result<()> {
+        if size > LOG_LIMIT + 512 {
+            return Err(invalid("Log exceeds its byte limit"));
+        }
+        if self.entries == 0 || self.bytes < size + 128 {
+            return Err(invalid("Frozen target exceeds the checkpoint tail budget"));
+        }
+        self.entries -= 1;
+        self.bytes -= size + 128;
+        Ok(())
+    }
+}
+
 struct Downloaded {
+    checked: usize,
     cutoff: Vec<Head>,
     frontier: Digest,
     state: State,
@@ -69,6 +98,18 @@ struct Fetched {
     advertised: Head,
     raw: Vec<u8>,
     log: Log,
+}
+
+struct Stream {
+    terminal: Head,
+    index: VecDeque<(Head, Digest)>,
+    ready: VecDeque<Fetched>,
+}
+
+enum Replay<'a> {
+    Tail,
+    Retired(&'a Pins),
+    Prefix,
 }
 
 impl CatchUp<'_> {
@@ -149,7 +190,7 @@ impl CatchUp<'_> {
     ) -> Result<Staged> {
         match self.fetch_checkpoint(client, pins.clone(), pending, false, store, reuse) {
             Err(error) if error.0 == snapshot::RETIRED_CHECKPOINT_AUTHOR => {
-                self.fetch_checkpoint(client, pins, pending, true, store, false)
+                self.fetch_checkpoint(client, pins, pending, true, store, reuse)
             }
             result => result,
         }
@@ -192,7 +233,7 @@ impl CatchUp<'_> {
         let mut retired = use_epoch_base && target.checkpoint != target.base;
         let saved = if let Some((state, raw, known_retired)) = store
             .filter(|_| reuse && pins.generation != 0)
-            .map(|db| db.verified_tail(scope, &mut pins, checkpoint))
+            .map(|db| db.verified_tail(scope, &mut pins, target.checkpoint, use_epoch_base))
             .transpose()?
             .flatten()
         {
@@ -201,7 +242,8 @@ impl CatchUp<'_> {
                 for head in &pins.heads {
                     scope.roster().verify_replacement_head(*head)?;
                 }
-                if checkpoint != scope.base() && !retired {
+                let checkpoint = state.basis(scope);
+                if checkpoint != scope.base() && !known_retired {
                     let manifest =
                         client.manifest(scope.epoch(), checkpoint, seconds, self.read_seed)?;
                     let cut = snapshot::historical_cut(scope, &manifest, checkpoint)?;
@@ -210,7 +252,7 @@ impl CatchUp<'_> {
                     }
                     let value = decode(&manifest, CHUNK_LIMIT)?;
                     let [statement, _] = tuple(&value)?;
-                    retired = scope
+                    retired |= scope
                         .latest_key(&fixed(&tuple::<11>(statement)?[3])?)
                         .is_err();
                 }
@@ -239,28 +281,36 @@ impl CatchUp<'_> {
         };
         let result = (|| {
             let Downloaded {
+                checked: mut proof_count,
                 cutoff: checkpoint_heads,
                 frontier,
-                state,
+                mut state,
                 mut links,
-                raw,
+                mut raw,
             } = self.download(
                 reader,
                 checkpoint,
                 &target.heads,
-                use_epoch_base,
+                if use_epoch_base {
+                    Replay::Retired(&pins)
+                } else {
+                    Replay::Tail
+                },
                 false,
                 saved,
             )?;
-            if use_epoch_base && target.checkpoint != target.base {
+            if use_epoch_base
+                && target.checkpoint != target.base
+                && state.basis(scope) != target.checkpoint
+            {
                 let manifest =
                     reader.manifest(scope.epoch(), target.checkpoint, seconds, self.read_seed)?;
                 let cut = snapshot::historical_cut(scope, &manifest, target.checkpoint)?;
-                if (state.basis(scope) != target.checkpoint && cut != target.heads)
-                    || cut.iter().any(|h| links.get(&h.dot) != Some(&h.digest))
-                {
+                if cut != target.heads {
                     return Err(invalid("Retired checkpoint contradicts replayed streams"));
                 }
+                state.advance_checkpoint(target.checkpoint);
+                raw.clear();
             }
             let pin_cut = if pins.epoch == scope.epoch() {
                 checkpoint_heads.clone()
@@ -294,7 +344,7 @@ impl CatchUp<'_> {
                     .iter()
                     .find(|head| head.dot.device == pin.dot.device);
                 if let Some(head) = checkpoint.filter(|head| head.dot.seq >= pin.dot.seq) {
-                    self.prove(reader, *head, Some(*pin), &mut links)?;
+                    self.prove(reader, *head, Some(*pin), &mut links, &mut proof_count)?;
                 } else if links.get(&pin.dot) != Some(&pin.digest) {
                     return Err(invalid("Relay target does not cover the independent pin"));
                 }
@@ -305,7 +355,7 @@ impl CatchUp<'_> {
                     .iter()
                     .find(|head| head.dot.device == pins.device)
             {
-                self.prove(reader, *head, None, &mut links)?;
+                self.prove(reader, *head, None, &mut links, &mut proof_count)?;
             }
             let old_cutoff = if pins.epoch == scope.epoch() {
                 target.heads
@@ -317,13 +367,13 @@ impl CatchUp<'_> {
                 retired,
                 notice: None,
                 pins,
+                checkpoint: state.basis(scope),
                 state,
                 old_cutoff,
                 links,
                 raw,
                 roster: target.roster,
                 advertised: target.checkpoint,
-                checkpoint,
                 checkpoint_cutoff: checkpoint_heads,
                 checkpoint_frontier: frontier,
                 directories: BTreeMap::new(),
@@ -347,7 +397,8 @@ impl CatchUp<'_> {
         heads: &[Head],
     ) -> Result<Staged> {
         let saved = Some((staged.state.clone(), staged.raw.clone()));
-        let mut next = self.download(client, staged.advertised, heads, false, false, saved)?;
+        let mut next =
+            self.download(client, staged.advertised, heads, Replay::Tail, false, saved)?;
         next.links.extend(staged.links.clone());
         Ok(Staged {
             state: next.state,
@@ -391,7 +442,7 @@ impl CatchUp<'_> {
             client,
             self.epoch.base(),
             cutoff,
-            true,
+            Replay::Prefix,
             confirmed_clock_repair,
             None,
         )?;
@@ -406,7 +457,7 @@ impl CatchUp<'_> {
         client: &Client<'_>,
         checkpoint: Digest,
         heads: &[Head],
-        recovery: bool,
+        replay: Replay<'_>,
         lift_clock: bool,
         saved: Option<(State, BTreeMap<Dot, Vec<u8>>)>,
     ) -> Result<Downloaded> {
@@ -446,117 +497,103 @@ impl CatchUp<'_> {
                 state.frontier_digest(),
             )
         };
-        let mut fetched = Vec::new();
-        let prior = raw.len();
-        let mut total = raw.values().map(|body| body.len() + 128).sum::<usize>();
-        for terminal in heads {
-            let mut after = state.head(&terminal.dot.device).map_or(0, |p| p.dot.seq);
-            while after < terminal.dot.seq {
-                let page = client.stream(
-                    scope.epoch(),
-                    terminal.dot.device,
-                    after,
-                    seconds,
-                    self.read_seed,
-                )?;
-                let before = after;
-                let count = page.partition_point(|(head, _)| head.dot.seq <= terminal.dot.seq);
-                for batch in page[..count].chunks(8) {
-                    let names = batch.iter().map(|(_, name)| *name).collect::<Vec<_>>();
-                    let bodies = client.bodies(scope.epoch(), &names, seconds, self.read_seed)?;
-                    for (&(indexed, name), raw) in batch.iter().zip(bodies) {
-                        if raw.len() > LOG_LIMIT + 512 {
-                            return Err(invalid("Log exceeds its byte limit"));
-                        }
-                        total += raw.len() + 128;
-                        if prior + fetched.len() >= if recovery { 100_000 } else { 1024 }
-                            || total
-                                > if recovery {
-                                    224 * LOG_LIMIT
-                                } else {
-                                    8 * LOG_LIMIT
-                                }
-                        {
-                            return Err(invalid(
-                                "Frozen target exceeds the checkpoint tail budget",
-                            ));
-                        }
-                        let opened = scope.open(&raw, &name)?;
-                        if opened.header.device != indexed.dot.device
-                            || opened.header.coordinate != Coordinate::Log(indexed.dot.seq)
-                            || opened.chain != indexed.digest
-                        {
-                            return Err(invalid("Log index contradicts the signed object"));
-                        }
-                        let log = Log::parse(&decode(&opened.payload, LOG_LIMIT - 4)?)?;
-                        if !lift_clock
-                            && log.clock.millis > self.relay_millis.saturating_add(5 * 60_000)
-                        {
-                            return Err(invalid("Frozen target contains a quarantined future HLC"));
-                        }
-                        fetched.push(Fetched {
-                            opened,
-                            raw,
-                            advertised: indexed,
-                            log,
-                        });
-                        after = indexed.dot.seq;
-                    }
-                }
-                if after == before {
-                    return Err(invalid("Frozen target lost a stream page"));
-                }
-            }
-        }
-        let mut cuts = BTreeMap::new();
-        if recovery {
-            for log in &fetched {
-                let hash = log.log.base;
-                if hash != checkpoint && !cuts.contains_key(&hash) {
-                    let raw = client.manifest(scope.epoch(), hash, seconds, self.read_seed)?;
-                    cuts.insert(hash, snapshot::historical_cut(scope, &raw, hash)?);
-                }
-            }
-        }
+        let mut streams: Vec<_> = heads
+            .iter()
+            .map(|&terminal| Stream {
+                terminal,
+                index: VecDeque::new(),
+                ready: VecDeque::new(),
+            })
+            .collect();
         let mut links = BTreeMap::new();
-        while !fetched.is_empty() {
-            let before = fetched.len();
-            let mut waiting = Vec::new();
-            for item in fetched {
-                let dot = item.advertised.dot;
-                if item.log.base != state.basis(scope)
-                    || state
-                        .head(&dot.device)
-                        .map_or(Some(1), |p| p.dot.seq.checked_add(1))
-                        != Some(dot.seq)
-                    || item.log.dependencies.iter().any(|dep| {
+        let recovery = !matches!(replay, Replay::Tail);
+        let mut budget = if recovery {
+            Budget::HISTORY
+        } else {
+            Budget::TAIL
+        };
+        for body in raw.values() {
+            budget.charge(body.len())?;
+        }
+        let before = budget.entries;
+        let mut cuts = BTreeMap::new();
+        loop {
+            let mut progress = false;
+            let mut blocked = false;
+            for stream in &mut streams {
+                let device = stream.terminal.dot.device;
+                loop {
+                    let after = state.head(&device).map_or(0, |h| h.dot.seq);
+                    if after >= stream.terminal.dot.seq {
+                        break;
+                    }
+                    if stream.ready.is_empty() {
+                        self.fetch_batch(client, stream, after, lift_clock, &mut budget)?;
+                    }
+                    let item = stream.ready.front().unwrap();
+                    let hash = item.log.base;
+                    if hash != state.basis(scope) {
+                        if recovery && hash != checkpoint && !cuts.contains_key(&hash) {
+                            let manifest =
+                                client.manifest(scope.epoch(), hash, seconds, self.read_seed)?;
+                            cuts.insert(
+                                hash,
+                                Some(snapshot::historical_cut(scope, &manifest, hash)?),
+                            );
+                        }
+                        blocked = true;
+                        break;
+                    }
+                    if item.log.dependencies.iter().any(|dep| {
                         state
                             .head(&dep.dot.device)
                             .is_none_or(|p| p.dot.seq < dep.dot.seq)
-                    })
-                {
-                    waiting.push(item);
-                    continue;
+                    }) {
+                        blocked = true;
+                        break;
+                    }
+                    let item = stream.ready.pop_front().unwrap();
+                    state.admit_with_bound(
+                        scope,
+                        item.opened,
+                        (!lift_clock).then_some(self.relay_millis),
+                    )?;
+                    let dot = item.advertised.dot;
+                    let keep = match replay {
+                        Replay::Prefix => false,
+                        Replay::Tail => true,
+                        Replay::Retired(pins) => {
+                            let pin = pins.heads.iter().find(|p| p.dot.device == device);
+                            pin.is_some_and(|p| p.dot == dot)
+                                || (device == pins.device
+                                    && pin.map_or(0, |p| p.dot.seq).checked_add(1) == Some(dot.seq))
+                        }
+                    };
+                    if keep {
+                        links.insert(dot, item.advertised.digest);
+                    }
+                    if !matches!(replay, Replay::Prefix) {
+                        raw.insert(dot, item.raw);
+                    }
+                    progress = true;
                 }
-                state.admit_with_bound(
-                    scope,
-                    item.opened,
-                    (!lift_clock).then_some(self.relay_millis),
-                )?;
-                links.insert(dot, item.advertised.digest);
-                raw.insert(dot, item.raw);
             }
-            if waiting.len() == before {
-                let heads = state.heads();
+            if !blocked {
+                break;
+            }
+            if progress {
+                cuts.retain(|_, cut| cut.is_some());
+            } else {
+                let current = state.heads();
                 let next = cuts
                     .iter()
-                    .find(|(_, cut)| **cut == heads)
+                    .find(|(_, cut)| cut.as_ref() == Some(&current))
                     .map(|(hash, _)| *hash)
                     .ok_or_else(|| invalid("Frozen target has missing causal dependencies"))?;
-                cuts.remove(&next);
-                state.set_checkpoint(scope.epoch(), next, state.high_water(), heads);
+                cuts.insert(next, None);
+                state.advance_checkpoint(next);
+                raw.clear();
             }
-            fetched = waiting;
         }
         if heads != state.heads() {
             return Err(invalid(
@@ -564,6 +601,7 @@ impl CatchUp<'_> {
             ));
         }
         Ok(Downloaded {
+            checked: before - budget.entries,
             cutoff,
             frontier,
             state,
@@ -572,14 +610,67 @@ impl CatchUp<'_> {
         })
     }
 
+    fn fetch_batch(
+        &self,
+        client: &Client<'_>,
+        stream: &mut Stream,
+        after: u64,
+        lift_clock: bool,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        let scope = self.epoch;
+        let seconds = self.relay_millis / 1000;
+        if stream.index.is_empty() {
+            let page = client.stream(
+                scope.epoch(),
+                stream.terminal.dot.device,
+                after,
+                seconds,
+                self.read_seed,
+            )?;
+            stream.index.extend(
+                page.into_iter()
+                    .take_while(|(h, _)| h.dot.seq <= stream.terminal.dot.seq),
+            );
+        }
+        if stream.index.is_empty() {
+            return Err(invalid("Frozen target lost a stream page"));
+        }
+        let names: Vec<_> = stream.index.iter().take(8).map(|(_, name)| *name).collect();
+        let bodies = client.bodies(scope.epoch(), &names, seconds, self.read_seed)?;
+        for ((indexed, name), raw) in stream.index.drain(..names.len()).zip(bodies) {
+            budget.charge(raw.len())?;
+            let opened = scope.open(&raw, &name)?;
+            if opened.header.device != indexed.dot.device
+                || opened.header.coordinate != Coordinate::Log(indexed.dot.seq)
+                || opened.chain != indexed.digest
+            {
+                return Err(invalid("Log index contradicts the signed object"));
+            }
+            let log = Log::parse(&decode(&opened.payload, LOG_LIMIT - 4)?)?;
+            if !lift_clock && log.clock.millis > self.relay_millis.saturating_add(5 * 60_000) {
+                return Err(invalid("Frozen target contains a quarantined future HLC"));
+            }
+            stream.ready.push_back(Fetched {
+                opened,
+                raw,
+                advertised: indexed,
+                log,
+            });
+        }
+        Ok(())
+    }
+
     fn prove(
         &self,
         client: &Client<'_>,
         target: Head,
         starting: Option<Head>,
         links: &mut BTreeMap<Dot, Digest>,
+        checked: &mut usize,
     ) -> Result<()> {
         if starting == Some(target) {
+            *checked += 1;
             links.insert(target.dot, target.digest);
             return Ok(());
         }
@@ -594,7 +685,8 @@ impl CatchUp<'_> {
                 })
                 .ok_or_else(|| invalid("Prior epoch key is required for detached proof"))?
         };
-        let mut after = starting.map_or(0, |p| p.dot.seq);
+        let start = starting.map_or(0, |p| p.dot.seq);
+        let mut after = start;
         let mut previous = starting.map(|p| p.digest);
         while after < target.dot.seq {
             let page = client.detached(target, after, self.relay_millis / 1000, self.read_seed)?;
@@ -610,16 +702,17 @@ impl CatchUp<'_> {
                 {
                     return Err(invalid("Detached proof contradicts the independent prefix"));
                 }
-                if links
-                    .insert(head.dot, head.digest)
-                    .is_some_and(|old| old != head.digest)
-                {
+                if links.get(&head.dot).is_some_and(|old| *old != head.digest) {
                     return Err(invalid("Conflicting detached proof"));
+                }
+                *checked += 1;
+                if after == start {
+                    links.insert(head.dot, head.digest);
                 }
                 after = head.dot.seq;
                 previous = Some(head.digest);
             }
-            if before == after || links.len() > 100_000 {
+            if before == after || *checked > Budget::HISTORY.entries {
                 return Err(invalid("Detached proof is missing or too long"));
             }
         }
@@ -629,4 +722,19 @@ impl CatchUp<'_> {
         links.insert(target.dot, target.digest);
         Ok(())
     }
+}
+
+#[test]
+fn history_budget_includes_framing_and_does_not_reset_at_a_cut() {
+    let mut count = Budget::HISTORY;
+    count.entries -= 99_999;
+    count.charge(1024).unwrap();
+    assert!(count.charge(1024).is_err());
+    let mut bytes = Budget::HISTORY;
+    for _ in 0..223 {
+        bytes.charge(LOG_LIMIT - 128).unwrap();
+    }
+    assert!(bytes.charge(LOG_LIMIT - 127).is_err());
+    bytes.charge(LOG_LIMIT - 128).unwrap();
+    assert!(bytes.charge(1).is_err());
 }
