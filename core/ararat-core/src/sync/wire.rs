@@ -329,7 +329,7 @@ impl Operation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Log {
     pub base: Digest,
     pub dependencies: Vec<Head>,

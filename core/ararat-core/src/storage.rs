@@ -23,7 +23,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 pub(crate) const CLEAR_SYNC: &str = "
     DELETE FROM uncaptured_edits;
     DELETE FROM sync_configuration;
@@ -31,6 +31,7 @@ pub(crate) const CLEAR_SYNC: &str = "
     DELETE FROM sync_log;
     DELETE FROM sync_anchor;
     DELETE FROM sync_download;
+    DELETE FROM sync_resume;
     DELETE FROM sync_retired_checkpoint;
     DELETE FROM sync_checkpoint_release;
     DELETE FROM sync_checkpoint_retry;
@@ -177,6 +178,7 @@ impl ClearQueue {
 }
 
 pub struct Store {
+    pub(crate) check_progress: Mutex<Option<crate::sync::catchup::CheckProgress>>,
     pub(crate) archive: Arc<Mutex<Option<crate::sync::archive::CachedView>>>,
     clear_queue: Arc<ClearQueue>,
     tx: Option<Sender<Msg>>,
@@ -306,11 +308,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { check_progress: Default::default(), archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { check_progress: Default::default(), archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
@@ -501,7 +503,10 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                             vec![if registered { Op::Delete(Kind::ProfileDeletion, target) }
                                 else { Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Blocked }) }]
                         }
-                        ProfileDeletionStep::Finish => crate::profile_deletion::purge(&tx, &ws, &target)?,
+                        ProfileDeletionStep::Finish => {
+                            tx.execute("DELETE FROM sync_resume", [])?;
+                            crate::profile_deletion::purge(&tx, &ws, &target)?
+                        }
                     };
                     tx.execute("INSERT OR REPLACE INTO profile_deletion_revision VALUES (1, ?1)", [deletion_revision + 1])?;
                     crate::sync::store::write(&tx, &ops, pins)?;

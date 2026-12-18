@@ -10,7 +10,7 @@ use super::{
     wire::{self, Clock, Coordinate, Device, Digest, Dot, Head, Key, Log, Operation, Value, Verb},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Batch {
     pub head: Head,
     pub log: Log,
@@ -45,8 +45,9 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct State {
+    #[serde(skip)]
     rows: std::sync::OnceLock<std::sync::Arc<BTreeMap<Key, Entry>>>,
     pub(super) batches: BTreeMap<Dot, Batch>,
     heads: BTreeMap<Device, Head>,

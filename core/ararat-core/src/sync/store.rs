@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS sync_anchor (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
     pins BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_resume (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    body BLOB NOT NULL,
+    signature BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sync_download (
     scope BLOB NOT NULL,
     path TEXT PRIMARY KEY,
@@ -2424,7 +2429,7 @@ fn restore_selected(
 }
 
 fn install_cut(tx: &Transaction<'_>, staged: &Staged, epoch: &Epoch, device: Device) -> Result<()> {
-    tx.execute("DELETE FROM sync_download", [])?;
+    tx.execute_batch("DELETE FROM sync_download; DELETE FROM sync_resume;")?;
     record_journal_position(tx)?;
     tx.execute("DELETE FROM sync_retired_checkpoint", [])?;
     if staged.needs_active_author() {

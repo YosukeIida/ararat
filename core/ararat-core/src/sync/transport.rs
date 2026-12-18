@@ -112,6 +112,7 @@ pub struct Lease {
 
 pub struct Client<'a> {
     transport: &'a dyn Transport,
+    pub(super) leased: bool,
     download: Option<(&'a crate::storage::Store, Digest)>,
     origin: String,
     group: Group,
@@ -166,8 +167,14 @@ impl<'a> Client<'a> {
             generation,
             signing,
             relay_clock: None,
+            leased: false,
             download: None,
         })
+    }
+
+    pub fn under_lease(mut self) -> Self {
+        self.leased = true;
+        self
     }
 
     pub fn with_relay_clock(mut self, clock: &'a dyn Fn() -> Result<u64>) -> Self {
@@ -182,6 +189,7 @@ impl<'a> Client<'a> {
     ) -> Client<'b> {
         Client {
             transport: self.transport,
+            leased: self.leased,
             download: Some((store, scope)),
             origin: self.origin.clone(),
             group: self.group,
@@ -1059,7 +1067,9 @@ impl<'a> Client<'a> {
             "{}/{route}?device={}&after={after}&through={through}&chain={}",
             self.epoch_route(epoch), base64url(&device), base64url(&head.digest)
         );
-        let raw = self.read(&path, epoch, seconds, read_key, 2 * LOG_LIMIT)?;
+        let raw = self.execute(Method::Get, &path, Vec::new(), 2 * LOG_LIMIT, Some(Auth {
+            seconds, epoch: Some(epoch), read_key: Some(read_key), recovery: None,
+        }))?;
         let value = decode(&raw, 2 * LOG_LIMIT)?;
         let [page, excluded] = tuple(&value)?;
         let rows = list(page)?;
