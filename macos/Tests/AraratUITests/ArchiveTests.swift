@@ -475,7 +475,9 @@ func clearArchiveConfirmationStartsAtTheFirstUnclippedLabel() throws {
 
 @Test @MainActor
 func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
-    _ = NSApplication.shared
+    let app = NSApplication.shared
+    let previousAppearance = app.appearance
+    defer { app.appearance = previousAppearance }
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = try WorkspaceStore.open(path: directory.appendingPathComponent("workspace.sqlite").path)
@@ -558,17 +560,68 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: alert.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
                                            isARepeat: false, keyCode: 48))
+    func edgeColors() throws -> [NSColor] {
+        let layer = try #require(scroll.layer)
+        let width = Int(scroll.bounds.width), height = Int(scroll.bounds.height)
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)?.cgContext)
+        layer.render(in: context)
+        return try [(1, height / 2), (width - 2, height / 2), (width / 2, 1), (width / 2, height - 2)].map {
+            try #require(bitmap.colorAt(x: $0.0, y: $0.1))
+        }
+    }
     let navigation = SheetNavigation()
     navigation.nextResponder = alert.window
     let previous = cancel.nextResponder
     cancel.nextResponder = navigation
     defer { cancel.nextResponder = previous }
-    cancel.interpretKeyEvents([tab])
-    try #require(alert.window.firstResponder === list)
-    #expect(list.selectedRange() == NSRange(location: 0, length: 0))
-    #expect(scroll.documentVisibleRect.minY == 0)
-    #expect(clip.requestedOrigins.allSatisfy { $0.y == 0 })
-    #expect(list.focusRingType == .exterior)
-    #expect(!list.focusRingMaskBounds.isEmpty)
-    #expect(scroll.documentVisibleRect.contains(list.focusRingMaskBounds))
+    func checkRing(_ appearance: NSAppearance) throws {
+        alert.window.displayIfNeeded()
+        #expect(alert.window.firstResponder === list)
+        let actual = try edgeColors()
+        let layer = try #require(scroll.layer)
+        #expect(layer.borderWidth > 0)
+        let original = layer.borderColor
+        defer { layer.borderColor = original }
+        appearance.performAsCurrentDrawingAppearance {
+            layer.borderColor = NSColor.keyboardFocusIndicatorColor.cgColor
+        }
+        let expected = try edgeColors()
+        #expect(actual == expected)
+    }
+    let light = try #require(NSAppearance(named: .aqua))
+    let dark = try #require(NSAppearance(named: .darkAqua))
+    for (sheet, ambient) in [(light, dark), (dark, light)] {
+        app.appearance = ambient
+        alert.window.appearance = sheet
+        alert.window.displayIfNeeded()
+        let unfocused = try edgeColors()
+        ambient.performAsCurrentDrawingAppearance {
+            if sheet === light {
+                cancel.interpretKeyEvents([tab])
+            } else {
+                alert.window.makeFirstResponder(list)
+            }
+        }
+        try #require(alert.window.firstResponder === list)
+        #expect(list.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(scroll.documentVisibleRect.minY == 0)
+        #expect(clip.requestedOrigins.allSatisfy { $0.y == 0 })
+        let focused = try edgeColors()
+        #expect(zip(focused, unfocused).allSatisfy { $0 != $1 })
+        try checkRing(sheet)
+        alert.window.appearance = ambient
+        try checkRing(ambient)
+        alert.window.appearance = sheet
+        try checkRing(sheet)
+        scroll.layer?.borderColor = nil
+        NotificationCenter.default.post(name: NSColor.systemColorsDidChangeNotification, object: nil)
+        try checkRing(sheet)
+        list.keyDown(with: tab)
+        #expect(alert.buttons.contains { alert.window.firstResponder === $0 })
+        #expect(try edgeColors() == unfocused)
+        #expect(scroll.documentVisibleRect.minY == 0)
+    }
 }
