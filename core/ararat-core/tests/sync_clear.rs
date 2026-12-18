@@ -17,6 +17,7 @@ fn archive_many(world: &mut World, tag: &str, n: usize) -> Vec<Id> {
         }
         ops
     });
+    ids.sort_unstable();
     ids
 }
 fn clear_rows(w: &World, mac: usize) -> (i64, i64) {
@@ -78,6 +79,22 @@ fn finish(w: &mut World) {
 fn preview(w: &World) -> Vec<Id> {
     let m = &w.macs[0];
     m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap()
+}
+
+#[test]
+fn confirmation_records_ids_in_order_even_when_the_list_is_reversed() {
+    let mut w = World::new(2);
+    let ids = archive_many(&mut w, "order", 65);
+    w.converge().unwrap();
+    assert!(clear(&mut w, ids.iter().rev().cloned().collect()));
+    let db = rusqlite::Connection::open(&w.macs[0].path).unwrap();
+    let recorded = db.prepare("SELECT item FROM sync_clear ORDER BY ordinal").unwrap()
+        .query_map([], |row| row.get::<_, String>(0)).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(recorded, ids);
+    let remaining = w.macs[0].workspace.archive();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, ids[64]);
 }
 
 #[test]
@@ -324,16 +341,30 @@ fn a_split_stays_together_on_either_side_of_the_clear_boundary() {
     for before in 61..=64 {
         for position in 0..3 {
             let mut w = World::new(2);
-            let mut ids = archive_many(&mut w, "old", before);
-            let a = w.macs[0].open_tab("https://a.test");
-            let b = w.macs[0].open_tab("https://b.test");
-            w.macs[0].edit(|x| x.make_split(&a, &b, SplitSide::Right).unwrap().0);
-            let split = w.macs[0].workspace.outermost_split(&a).unwrap();
-            w.macs[0].open_tab("https://keep.test");
-            w.macs[0].edit(|x| x.archive_item(&split).unwrap());
+            let keep = w.macs[0].open_tab("https://keep.test");
+            let ids: Vec<_> = (0..before + 3).map(|i| format!("row-{i:03}")).collect();
+            let split = &ids[before + position];
+            w.macs[0].edit(|x| {
+                let mut ops = Vec::new();
+                for (i, id) in ids.iter().enumerate() {
+                    let mut item = x.items[&keep].clone();
+                    item.id = id.clone();
+                    item.membership.order = format!("V{i:08}z");
+                    if id == split {
+                        item.kind = ItemKind::Split { orientation: Orientation::Horizontal, width_factors: vec![] };
+                    } else if i >= before {
+                        item.membership.parent = Some(split.clone());
+                    }
+                    let op = Op::Put(Record::Item(item));
+                    x.apply(&op);
+                    ops.push(op);
+                }
+                for id in ids[..before].iter().chain([split]) {
+                    ops.extend(x.archive_item(id).unwrap());
+                }
+                ops
+            });
             w.converge().unwrap();
-            ids.extend([a, b]);
-            ids.insert(before + position, split);
             restart_and_check(&mut w, ids);
         }
     }
@@ -479,11 +510,13 @@ fn clearing_a_deleted_space_includes_its_empty_and_nested_folders() {
         w.macs[0].edit(|x| x.delete_space("trip").unwrap());
         w.converge().unwrap();
         let m = &w.macs[0];
-        let ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        let mut ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        assert_eq!(ids[0], tab);
         let mut expected = vec![tab, "empty".into(), "inner".into(), "outer".into()];
         expected.sort();
         let before = m.workspace.items.len();
         assert!(clear(&mut w, ids.clone()));
+        ids.sort_unstable();
         w.reopen(0);
         w.macs[1].edit(|x| x.rename_tab(&keep, "Kept").unwrap());
         w.send(first);

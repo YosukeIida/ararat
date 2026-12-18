@@ -1345,7 +1345,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
     let workspace = origin
         .install_sync(epoch.clone(), staged, NOW + 17)
         .unwrap();
-    let frozen = origin
+    let mut frozen = origin
         .sync_clear_preview(workspace, Some(&ararat_core::model::Profile::Default))
         .unwrap();
     assert_eq!(frozen.len(), 20_000);
@@ -1382,6 +1382,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
     assert_eq!(remaining.last().unwrap().lifecycle_changed_at, 64);
     assert_eq!(second_page.history_purges.len(), 128);
     let state = origin.sync_state().unwrap();
+    frozen.sort_unstable();
     let mut remaining: Vec<_> = frozen
         .iter()
         .skip(64)

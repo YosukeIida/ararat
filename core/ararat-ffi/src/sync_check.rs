@@ -1082,7 +1082,7 @@ mod tests {
         let mut ops = Vec::new();
         for i in 1..count {
             let mut tab = if i < 3064 { archived.clone() } else { open.clone() };
-            tab.id = format!("queued-{i:05}");
+            tab.id = format!("!queued-{i:05}");
             tab.membership.order = format!("V{i:08}z");
             let op = Op::Put(Record::Item(tab));
             workspace.apply(&op);
@@ -1102,9 +1102,10 @@ mod tests {
             let split = store.make_split("w".into(), a.clone(), b.clone(), crate::SplitSide::Left).unwrap().split;
             store.archive_item("w".into(), split.clone()).unwrap();
             let listed = store.sync_clear_archive_preview("w".into()).unwrap();
-            let (last, mut first): (Vec<_>, Vec<_>) = listed.into_iter().filter(|i| i.id != b).partition(|i| i.id == split || i.id == a);
-            first.extend(last);
+            let first = listed.into_iter().filter(|i| i.id != b).collect();
             let shown = store.confirm_sync_clear_archive("w".into(), first).unwrap();
+            let waiting = store.store.waiting_clear();
+            assert!(waiting.contains(&split) && waiting.contains(&a));
             assert_eq!(shown.archive.len(),1);
             assert_eq!(shown.archive[0].id,b);
             if delete {
