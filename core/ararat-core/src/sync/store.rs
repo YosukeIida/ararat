@@ -1151,6 +1151,7 @@ impl Store {
                     write(tx, &ops, platform.as_deref())?;
                     return Ok(Some(storage::load(tx)?));
                 }
+                items.sort_unstable();
                 confirmed = Some(view);
                 tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0) ON CONFLICT(only_row) DO NOTHING", [])?;
                 let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1)
