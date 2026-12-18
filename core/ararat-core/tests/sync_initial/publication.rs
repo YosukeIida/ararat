@@ -2461,6 +2461,7 @@ fn reset_before_setup(join: bool) {
     }
     use ararat_core::sync::pins::PinStorage;
     let pins = sync_support::pins(&path).read().unwrap().unwrap();
+    assert!(db.begin_candidate_reset(vec![1]).is_err());
     assert!(db.begin_sync_reset(vec![], vec![1]).is_err());
     assert!(db.pending_sync_reset().unwrap().is_none());
     db.begin_sync_reset(pins, vec![1]).unwrap();
@@ -2547,4 +2548,20 @@ fn removed_mac_can_reset_with_its_installed_database() {
     assert!(matches!(&kept.items["tab-spec"].kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://offline.test/"));
     assert_eq!(db.sync_pending().unwrap().queued, 0);
     assert_eq!(sql.query_row("SELECT count(*) FROM sync_checkpoint_release", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn candidate_reset_preserves_the_local_workspace_and_resumes_after_reopening() {
+    let path = temporary("candidate-reset");
+    let (db, ws) = occupied(&path, "Kept", "https://example.test/kept");
+    assert!(db.begin_candidate_reset(vec![]).is_err());
+    db.begin_candidate_reset(vec![42]).unwrap();
+    assert!(db.begin_candidate_reset(vec![43]).is_err());
+    drop(db);
+    let (db, after) = reopen(&path);
+    assert_eq!(ws.items, after.items);
+    assert!(after.spaces.iter().any(|s| s.title == "Kept"));
+    assert_eq!(db.pending_sync_reset().unwrap(), Some(vec![42]));
+    db.finish_sync_reset(vec![42]).unwrap();
+    assert!(db.pending_sync_reset().unwrap().is_none());
 }

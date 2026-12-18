@@ -147,7 +147,11 @@ impl SyncPlatform for Mac {
             q.headers.insert("X-Test-Forget".into(), "1".into());
         }
         if q.url.ends_with("/prepare") && self.prepare_conflict.swap(false, SeqCst) {
-            return Ok(SyncHttpResponse { status: 409, retry_after: None, body: vec![] });
+            return Ok(SyncHttpResponse {
+                status: 409,
+                retry_after: None,
+                body: vec![],
+            });
         }
         if self.busy.swap(false, SeqCst) {
             return Ok(SyncHttpResponse {
@@ -1558,7 +1562,7 @@ fn arc_reimport_before_sending_deletions() {
 #[test]
 #[ignore]
 fn recovery_resumes_admission_without_adding_a_second_device() {
-    let (_, mac, group, _, _) = setup(1);
+    let (workspace, mac, group, _, dir) = setup(1);
     let phrase = group.recovery_phrase().unwrap();
     let recover = |phrase: &str, saved: Option<Vec<u8>>| {
         advance(61_000);
@@ -1624,16 +1628,83 @@ fn recovery_resumes_admission_without_adding_a_second_device() {
     assert!(new.joined_group().is_none());
     assert_eq!(count(), 3);
     mac.lose_reply.lock().unwrap().replace("/devices".into());
-    new.add(mac.clone()).unwrap();
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.contains("/bootstrap?")));
+    assert!(new.add(mac.clone()).is_err());
+    mac.before.lock().unwrap().take();
     assert!(mac.lose_reply.lock().unwrap().is_none());
-    let again = recover(&phrase, Some(new_key.clone())).unwrap();
-    assert_eq!(again.candidate_credential().unwrap(), new_key);
-    assert!(again.joined_group().is_some());
     assert_eq!(count(), 4);
     let (_, _, other, _, _) = setup(1);
-    let different = recover(&other.recovery_phrase().unwrap(), Some(new_key.clone())).unwrap();
-    assert_ne!(different.candidate_credential().unwrap(), new_key);
-    assert!(different.joined_group().is_none());
-    assert_eq!(different.recovery_devices().len(), 2);
+    let b = other.recovery_phrase().unwrap();
+    let refused = recover(&b, Some(new_key.clone())).err().unwrap();
+    assert!(matches!(refused, CoreError::Store { message } if message ==
+        "This Mac is still joining another sync group. Enter that group’s recovery phrase to finish, or reset sync on this Mac to start over."));
+    let again = recover(&phrase, Some(new_key.clone())).unwrap();
+    assert_eq!(again.candidate_credential().unwrap(), new_key);
+    let orphan = again
+        .joined_group()
+        .unwrap()
+        .device
+        .keys
+        .candidate()
+        .unwrap()
+        .id;
     assert_eq!(count(), 4);
+    drop(again);
+    let different = recover(&b, None).unwrap();
+    assert_ne!(different.candidate_credential().unwrap(), new_key);
+    assert_eq!(different.recovery_devices().len(), 2);
+    let joined_b = different.add(mac.clone()).unwrap();
+    assert_eq!(joined_b.epoch.roster().active_devices().len(), 3);
+    assert_eq!(count(), 4);
+
+    advance(61_000);
+    let owner = restore_sync_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
+    let lost = vec![orphan.to_vec()];
+    let keep = owner
+        .removal_candidates(lost.clone())
+        .unwrap()
+        .into_iter()
+        .filter(|id| id != &lost[0])
+        .collect();
+    let directory = dir.join("remove").to_string_lossy().into_owned();
+    let mut job = owner
+        .begin_rotation_upload(
+            workspace.clone(),
+            lost,
+            keep,
+            directory.clone(),
+            mac.clone(),
+        )
+        .unwrap();
+    let credentials = loop {
+        match advance_sync_rotation(job, directory.clone(), mac.clone()).unwrap() {
+            SyncRotationStep::Progress { job: next, .. } => job = next,
+            SyncRotationStep::Finished { credentials } => break credentials,
+            SyncRotationStep::Expired => panic!("removal expired"),
+        }
+    };
+    advance(61_000);
+    let active = restore_sync_group(credentials.clone(), mac.clone()).unwrap();
+    assert_eq!(active.epoch.roster().active_devices().len(), 3);
+    assert!(
+        !active
+            .epoch
+            .roster()
+            .active_devices()
+            .iter()
+            .any(|(id, _)| *id == orphan)
+    );
+    let receipt = run_credential_sync(
+        workspace.clone(),
+        owner.credential_bytes().unwrap(),
+        mac.clone(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(receipt.group.epoch.roster_tip(), active.epoch.roster_tip());
+    assert_eq!(
+        workspace.store.independent_pins().unwrap().unwrap().epoch,
+        active.epoch.epoch()
+    );
+    assert!(!workspace.sync_pending().unwrap().paused);
 }
