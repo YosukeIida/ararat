@@ -3589,7 +3589,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   private func confirmArchiveDelete(_ alert: NSAlert, perform: @escaping () -> Void) {
     guard let window = host?.window(), window.attachedSheet == nil else { return }
     archiveConfirmation = alert
-    alert.beginSheetModal(for: window) { [weak self] response in
+    beginArchiveDeleteSheet(alert, for: window) { [weak self] response in
       self?.archiveConfirmation = nil
       guard response == .alertFirstButtonReturn else { return }
       perform()

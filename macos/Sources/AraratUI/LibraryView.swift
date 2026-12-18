@@ -760,6 +760,17 @@ private final class LibraryScrollView: NSScrollView {
 }
 
 @MainActor
+public func beginArchiveDeleteSheet(_ alert: NSAlert, for window: NSWindow, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+    let list = (alert.accessoryView as? NSScrollView)?.documentView as? NSTextView
+    list?.isSelectable = false
+    alert.beginSheetModal(for: window, completionHandler: completion)
+    if let list {
+        alert.window.makeFirstResponder(alert.buttons.last)
+        list.isSelectable = true
+    }
+}
+
+@MainActor
 public func clearArchiveList(_ labels: [String]) -> NSScrollView {
     let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
     scroll.hasVerticalScroller = true

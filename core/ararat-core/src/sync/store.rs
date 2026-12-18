@@ -1094,33 +1094,36 @@ impl Store {
         profile: Option<&Profile>,
     ) -> Result<Vec<String>> {
         let mut view = self.sync_archive_view(workspace)?;
-        Ok(Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile)).into_iter().collect())
+        Ok(Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile)))
     }
 
-    fn archive_ids(view: &mut Workspace, waiting: &HashSet<String>, include: impl Fn(&Workspace, &str) -> bool) -> BTreeSet<String> {
+    fn archive_ids(view: &mut Workspace, waiting: &HashSet<String>, include: impl Fn(&Workspace, &str) -> bool) -> Vec<String> {
         view.repair_tree();
         let tree = SidebarTree::new(view);
-        let mut ids = BTreeSet::new();
+        let mut ids = Vec::new();
         for root in view
             .archive_except(waiting)
             .into_iter()
             .filter(|item| include(view, &item.id))
         {
-            ids.insert(root.id.clone());
+            ids.push(&root.id);
             ids.extend(
                 tree.archived_members(&root.id)
                     .into_iter()
                     .filter(|item| !waiting.contains(&item.id))
-                    .map(|item| item.id.clone()),
+                    .map(|item| &item.id),
             );
         }
+        let folders = ids.len();
         ids.extend(view.items.values().filter(|item| {
             !waiting.contains(&item.id) && matches!(item.kind, ItemKind::Folder)
                 && view.is_archived(&item.id)
                 && (!view.item_profile_is_blocked(&item.id) || view.item_profile_is_retired(&item.id))
                 && include(view, &item.id)
-        }).map(|item| item.id.clone()));
-        ids
+        }).map(|item| &item.id));
+        ids[folders..].sort_unstable();
+        let mut seen = HashSet::new();
+        ids.into_iter().filter(|id| seen.insert(*id)).cloned().collect()
     }
 
     pub fn confirm_clear(&self, items: Vec<String>) -> Result<Option<Workspace>> {
@@ -1138,7 +1141,7 @@ impl Store {
             if let Some(mut items) = listed {
                 let synced = Scope::read(tx)?.is_some();
                 let mut view = if synced { clear_view(tx, platform.as_deref(), None)? } else { storage::load(tx)? };
-                let archived = Self::archive_ids(&mut view, &Default::default(), |_, _| true);
+                let archived: HashSet<_> = Self::archive_ids(&mut view, &Default::default(), |_, _| true).into_iter().collect();
                 items.retain(|id| archived.contains(id));
                 if items.is_empty() {
                     return Ok(None);

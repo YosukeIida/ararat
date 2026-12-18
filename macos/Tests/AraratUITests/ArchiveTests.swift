@@ -505,7 +505,7 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     alert.accessoryView = scroll
     alert.window.alphaValue = 0
     alert.window.animationBehavior = .none
-    library.onClearArchive = { alert.beginSheetModal(for: window) { _ in } }
+    library.onClearArchive = { beginArchiveDeleteSheet(alert, for: window) { _ in } }
     defer { library.onClearArchive = nil }
     library.layoutSubtreeIfNeeded()
     let button = library.clearArchiveButton
