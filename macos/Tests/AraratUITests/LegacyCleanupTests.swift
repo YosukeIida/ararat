@@ -1,3 +1,4 @@
+import SQLite3
 import Foundation
 import Testing
 @testable import AraratKit
@@ -221,4 +222,38 @@ func syncResetLeavesChangedCredentialsAndResumesNormalReview() async throws {
         #expect(model.status.error == nil)
         #expect(model.status.restoredWriter?.pinsSurvived == true)
     }
+}
+
+@Test @MainActor
+func removedMacOffersResetWithInstalledDatabase() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("removed.sqlite").path
+    let pins = MemorySlot(path)
+    let current = LegacyItems()
+    current.items.removeAll()
+    let saved = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([1]), backup: "", creator: false))
+    try current.save(saved)
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: LegacyItems(), oldPins: MemorySlot(path + "-old"))
+    let db = try WorkspaceStore.openSyncPinsFixture(path: path, platform: pins)
+    let store = ResetStore(unsafeFromHandle: db.uniffiCloneHandle())
+    try store.fenceSyncRestore()
+    var connection: OpaquePointer?
+    try #require(sqlite3_open(path, &connection) == SQLITE_OK)
+    defer { sqlite3_close(connection) }
+    try #require(sqlite3_exec(connection, "INSERT INTO sync_removed VALUES (1)", nil, nil, nil) == SQLITE_OK)
+    let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(model.status.connectionStatus == "Sync can’t continue on this Mac")
+    #expect(model.status.restoredWriter == nil)
+    let reset = try #require(model.status.reset)
+    #expect(!reset.unfinished)
+    #expect(try current.read() == saved)
+    try sync.resetSync(reset)
+    #expect(!db.syncActive())
+    #expect(try current.read() == nil)
+    #expect(try pins.pinRead() == nil)
 }

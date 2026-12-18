@@ -2482,3 +2482,39 @@ fn reset_before_setup(join: bool) {
         assert!(kept(w));
     }
 }
+
+#[test]
+fn removed_mac_can_reset_with_its_installed_database() {
+    use ararat_core::sync::pins::PinStorage;
+    let path = temporary("removed");
+    let (db, _) = reopen(&path);
+    let mut net = network(&db);
+    let mut local = drain(&net, &db, false).unwrap();
+    let old = net.genesis.keys.candidate().unwrap().id;
+    let rotation = Proposal::rotate(ararat_core::sync::membership::DeviceRotation {
+        epoch: &net.joined, author: &net.peer, selection: RecoverySelection { lost: &[old], keep: &[] },
+        lease: [67; 16], snapshot_id: [68; 16], cut: &net.relay.lock().state,
+    }).unwrap();
+    net.rosters.push(rotation.roster);
+    let next = Epoch::verify_roster(&net.rosters, net.epoch.group(), GENERATION,
+        AdmissionTarget::current(&net.epoch).genesis, &rotation.rotation.unwrap().secrets.content).unwrap();
+    let allowed = |db: &Store| db.sync_reset_allowed(next.roster(), next.roster_tip(), next.epoch(), old, None).unwrap();
+    let prior = sync_support::pins(&path).read().unwrap().unwrap();
+    assert!(!allowed(&db));
+    assert!(db.begin_sync_reset(prior.clone(), vec![1]).is_err());
+    assert!(db.fence_removed_sync(next.roster(), next.roster_tip(), next.epoch()).unwrap());
+    assert!(allowed(&db));
+    db.write_confirmed(local.create_space("w", "Kept", "kept").unwrap()).unwrap();
+    drop(db);
+    let (db, _) = reopen(&path);
+    assert!(allowed(&db));
+    let pins = sync_support::pins(&path).read().unwrap().unwrap();
+    *sync_support::pins(&path).slot.lock().unwrap() = Some(prior.clone());
+    assert!(!allowed(&db));
+    assert!(db.begin_sync_reset(prior, vec![1]).is_err());
+    *sync_support::pins(&path).slot.lock().unwrap() = Some(pins.clone());
+    db.begin_sync_reset(pins, vec![1]).unwrap();
+    assert!(!db.sync_enabled());
+    drop(db);
+    assert!(reopen(&path).1.spaces.iter().any(|s| s.title == "Kept"));
+}

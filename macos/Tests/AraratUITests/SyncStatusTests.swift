@@ -438,3 +438,20 @@ func syncStatusStartingPairingOrRotationEndsSetup() async throws {
     queued.rotating = false
     #expect(!queued.canSetUp)
 }
+
+@Test @MainActor
+func escapeCancelsSyncResetConfirmation() throws {
+    _ = NSApplication.shared
+    var cancelled = false
+    let host = NSHostingView(rootView: SyncResetConfirmation(unfinished: false, cancel: { cancelled = true },
+                                                              confirm: { Issue.record("Escape confirmed reset") }))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 504, height: 260), styleMask: [], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53))
+    #expect(window.performKeyEquivalent(with: escape))
+    #expect(cancelled)
+}
