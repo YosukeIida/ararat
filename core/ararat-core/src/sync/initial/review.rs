@@ -184,6 +184,9 @@ impl Catalog {
                 name = format!("{} › {name}", short(&space.title));
             }
         }
+        if status == "review" {
+            return name;
+        }
         let reason = match status {
             "blocked" => "This edit stays on this Mac. Update Ararat on this Mac to choose whether to send it.",
             "dependent" => "Waiting for an item that is too large.",

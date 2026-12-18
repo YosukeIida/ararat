@@ -1,4 +1,5 @@
 use super::*;
+use records::ApplyError;
 use crate::{
     model::{Hlc, Lifecycle},
     sync::merge::References,
@@ -27,74 +28,138 @@ pub(super) fn rebase_intents(
     now: u64,
     next: Clock,
 ) -> Result<()> {
-    let mut query =
-        tx.prepare_cached("SELECT ordinal, intent, status FROM sync_outbox ORDER BY ordinal")?;
-    let rows: Vec<(i64, Vec<u8>, String)> = query
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<std::result::Result<_, _>>()?;
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let mut rebase = Rebase::new(local, state, now, next)?;
-    let mut touched = BTreeSet::new();
-    for (ordinal, raw, status) in rows {
-        let original: Vec<Edit> = serde_json::from_slice(&raw)?;
-        if matches!(status.as_str(), "sealed" | "accepted" | "uncertain") {
-            let items = original.iter().filter(|edit| edit.key.kind == "item");
-            touched.extend(items.map(|edit| edit.key.clone()));
-            rebase.settle(original)?;
+    let mut refreshed = false;
+    let mut replacements = BTreeMap::new();
+    loop {
+        let mut query =
+            tx.prepare_cached("SELECT ordinal, intent, status FROM sync_outbox ORDER BY ordinal")?;
+        let rows: Vec<(i64, Vec<u8>, String)> = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if !refreshed && rows.iter().any(|(_, _, status)| status == "review") {
+            replacements = review::refresh(tx, local, state)?;
+            refreshed = true;
             continue;
         }
-        touched.extend(original.iter().map(|edit| edit.key.clone()));
-        let edits = rebase.row(original)?;
-        touched.extend(edits.iter().map(|edit| edit.key.clone()));
-        if edits.is_empty() {
-            tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
-        } else {
+        let mut rebase = Rebase::new(local, state, now, next)?;
+        let mut updates = Vec::new();
+        let mut failed = None;
+        let mut replaced = BTreeSet::new();
+        let mut reviews = Vec::new();
+        let mut touched = BTreeSet::new();
+        for (ordinal, raw, status) in rows {
+            let mut original: Vec<Edit> = serde_json::from_slice(&raw)?;
+            if matches!(status.as_str(), "sealed" | "accepted" | "uncertain") {
+                let items = original.iter().filter(|edit| edit.key.kind == "item");
+                touched.extend(items.map(|edit| edit.key.clone()));
+                rebase.settle(original)?;
+                continue;
+            }
+            if status == "review" {
+                reviews.push(original);
+                continue;
+            }
+            if !matches!(
+                status.as_str(),
+                "queued" | "blocked" | "large" | "dependent"
+            ) {
+                return Err(invalid("Invalid durable writer state"));
+            }
+            touched.extend(original.iter().map(|edit| edit.key.clone()));
+            if !replacements.is_empty() {
+                original.retain_mut(|edit| {
+                    let Some((start, latest)) = replacements.get(&edit.key) else {
+                        return true;
+                    };
+                    if ordinal < *start {
+                        return true;
+                    }
+                    if !replaced.insert(edit.key.clone()) {
+                        return false;
+                    }
+                    *edit = latest.clone();
+                    true
+                });
+            }
+            let edits = match rebase.row(original) {
+                Ok(edits) => edits,
+                Err(ApplyError::Conflict(key, _)) => {
+                    failed = Some((ordinal, key));
+                    break;
+                }
+                Err(ApplyError::Invalid(error)) => return Err(error),
+            };
+            touched.extend(edits.iter().map(|edit| edit.key.clone()));
+            updates.push((
+                ordinal,
+                (!edits.is_empty())
+                    .then(|| serde_json::to_vec(&edits))
+                    .transpose()?,
+            ));
+            rebase.note_creations(&edits);
+            rebase
+                .settled
+                .extend(edits.into_iter().map(|edit| (edit.key, edit.after)));
+        }
+        if let Some((ordinal, key)) = failed {
+            review::hold(tx, local, state, ordinal, key)?;
+            refreshed = true;
+            continue;
+        }
+        for (ordinal, raw) in updates {
+            if let Some(raw) = raw {
+                tx.execute(
+                    "UPDATE sync_outbox SET intent = ?1, status = 'queued' WHERE ordinal = ?2",
+                    params![raw, ordinal],
+                )?;
+            } else {
+                tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
+            }
+        }
+        for edits in reviews {
+            touched.extend(edits.iter().map(|e| e.key.clone()));
+            if !review::metadata(&edits)?.detached {
+                rebase.settle(edits)?;
+            }
+        }
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for edit in rebase.held.values().filter(|edit| changes_something(edit)) {
+            let unit = rebase.large.get(&edit.key);
+            let status = if unit.is_some() {
+                "large"
+            } else if rebase.waiting.contains(&edit.key) {
+                "dependent"
+            } else {
+                "blocked"
+            };
+            groups
+                .entry((status == "dependent", status, unit))
+                .or_default()
+                .push(edit);
+        }
+        for ((_, status, unit), mut edits) in groups {
+            edits.sort_by_key(|edit| Some(&edit.key) != unit);
             tx.execute(
-                "UPDATE sync_outbox SET intent = ?1, status = 'queued' WHERE ordinal = ?2",
-                params![serde_json::to_vec(&edits)?, ordinal],
+                "INSERT INTO sync_outbox (intent, status) VALUES (?1, ?2)",
+                params![serde_json::to_vec(&edits)?, status],
             )?;
         }
-        rebase.note_creations(&edits);
-        rebase
-            .settled
-            .extend(edits.into_iter().map(|edit| (edit.key, edit.after)));
+        let mut ops = Vec::new();
+        for key in &touched {
+            ops.extend(records::reflect(
+                local,
+                local,
+                key,
+                rebase.current(key),
+                &rebase.refs.retired,
+                now,
+            )?);
+        }
+        return storage::write_ops(tx, &ops, false);
     }
-    let mut groups = BTreeMap::<_, Vec<_>>::new();
-    for edit in rebase.held.values().filter(|edit| changes_something(edit)) {
-        let unit = rebase.large.get(&edit.key);
-        let status = if unit.is_some() {
-            "large"
-        } else if rebase.waiting.contains(&edit.key) {
-            "dependent"
-        } else {
-            "blocked"
-        };
-        groups
-            .entry((status == "dependent", status, unit))
-            .or_default()
-            .push(edit);
-    }
-    for ((_, status, unit), mut edits) in groups {
-        edits.sort_by_key(|edit| Some(&edit.key) != unit);
-        tx.execute(
-            "INSERT INTO sync_outbox (intent, status) VALUES (?1, ?2)",
-            params![serde_json::to_vec(&edits)?, status],
-        )?;
-    }
-    let mut ops = Vec::new();
-    for key in &touched {
-        ops.extend(records::reflect(
-            local,
-            local,
-            key,
-            rebase.current(key),
-            &rebase.refs.retired,
-            now,
-        )?);
-    }
-    storage::write_ops(tx, &ops, false)
 }
 
 pub(super) fn replay<'a>(
@@ -102,39 +167,61 @@ pub(super) fn replay<'a>(
     local: &'a Workspace,
     state: &State,
 ) -> Result<Rebase<'a>> {
-    let mut replay = Rebase::new(local, state, 0, Clock::default())?;
-    let mut query = tx.prepare_cached("SELECT intent, status FROM sync_outbox ORDER BY ordinal")?;
-    let mut rows = query.query([])?;
-    while let Some(row) = rows.next()? {
-        let (raw, status): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
-        let mut removed = false;
-        for mut edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
-            if edit.newer {
-                replay.opaque.insert(edit.key.clone());
-            } else if status == "queued" {
-                edit.after = edit.reapply(replay.shared(&edit.key))?;
+    'retry: loop {
+        let mut replay = Rebase::new(local, state, 0, Clock::default())?;
+        let mut query =
+            tx.prepare_cached("SELECT intent, status, ordinal FROM sync_outbox ORDER BY ordinal")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let (raw, status): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
+            let mut removed = false;
+            let edits = serde_json::from_slice::<Vec<Edit>>(&raw)?;
+            if status == "review" && review::metadata(&edits)?.detached {
+                continue;
             }
-            removed |= match edit.key.kind.as_str() {
-                "profile_deletion" => true,
-                "space" => edit.after.is_none(),
-                "item" => {
-                    edit.after.is_none()
-                        && replay
-                            .view
-                            .items
-                            .get(&edit.key.id)
-                            .is_some_and(|item| !matches!(item.kind, ItemKind::Tab { .. }))
+            for mut edit in edits {
+                if edit.newer {
+                    replay.opaque.insert(edit.key.clone());
+                } else if status == "queued" {
+                    edit.after = match edit.reapply(replay.shared(&edit.key)) {
+                        Ok(after) => after,
+                        Err(ApplyError::Invalid(error)) => return Err(error),
+                        Err(ApplyError::Conflict(key, error)) => {
+                            if edit.generation.is_some()
+                                && edit.generation
+                                    != replay.generations.get(&edit.entity_key()).copied()
+                            {
+                                return Err(error);
+                            }
+                            let ordinal = row.get(2)?;
+                            drop(rows);
+                            review::hold(tx, local, state, ordinal, key)?;
+                            continue 'retry;
+                        }
+                    };
                 }
-                _ => false,
-            };
-            replay.settle(vec![edit])?;
+                removed |= match edit.key.kind.as_str() {
+                    "profile_deletion" => true,
+                    "space" => edit.after.is_none(),
+                    "item" => {
+                        edit.after.is_none()
+                            && replay
+                                .view
+                                .items
+                                .get(&edit.key.id)
+                                .is_some_and(|item| !matches!(item.kind, ItemKind::Tab { .. }))
+                    }
+                    _ => false,
+                };
+                replay.settle(vec![edit])?;
+            }
+            if removed {
+                replay.view.repair_tree();
+            }
         }
-        if removed {
-            replay.view.repair_tree();
-        }
+        replay.view.repair_tree();
+        return Ok(replay);
     }
-    replay.view.repair_tree();
-    Ok(replay)
 }
 
 pub(super) fn repair_local(tx: &Transaction<'_>, state: &State) -> Result<()> {
@@ -366,7 +453,7 @@ impl<'a> Rebase<'a> {
         Ok(())
     }
 
-    fn row(&mut self, original: Vec<Edit>) -> Result<Vec<Edit>> {
+    fn row(&mut self, original: Vec<Edit>) -> std::result::Result<Vec<Edit>, ApplyError> {
         let affected: BTreeSet<_> = original
             .iter()
             .filter_map(|edit| self.large.get(&edit.key))
@@ -391,16 +478,7 @@ impl<'a> Rebase<'a> {
                 || self.held.get(&edit.key).is_some_and(|previous| previous.newer)
             {
                 if let Some(previous) = self.held.remove(&edit.key) {
-                    let mut combined = Edit::between(edit.key, previous.before, edit.after)?;
-                    combined.generation = previous.generation;
-                    combined.stamp = edit.stamp;
-                    combined.extra = previous.extra;
-                    combined.extra.extend(edit.extra);
-                    combined.owner_millis = match (previous.owner_millis, edit.owner_millis) {
-                        (Some([first, _]), Some([_, last])) => Some([first, last]),
-                        (a, b) => a.or(b),
-                    };
-                    edit = combined;
+                    edit = previous.through(edit)?;
                 }
                 edit.newer = true;
                 let superseded = !visible_hold(&edit) && edit.before.as_deref() != self.shared(&edit.key);

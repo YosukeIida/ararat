@@ -329,7 +329,13 @@ pub fn preview(
     remote: &State,
     choices: &Choices,
 ) -> Result<Preview> {
-    preview_with_mapping(group, local, remote, choices, None, &BTreeSet::new())
+    preview_with_mapping(group, local, remote, choices, None, &HeldKeys::default())
+}
+
+#[derive(Default)]
+pub(super) struct HeldKeys {
+    pub blocked: BTreeSet<Key>,
+    pub review: BTreeSet<Key>,
 }
 
 pub(super) fn preview_with_mapping(
@@ -338,7 +344,7 @@ pub(super) fn preview_with_mapping(
     remote: &State,
     choices: &Choices,
     previous: Option<&Preview>,
-    held: &BTreeSet<Key>,
+    held: &HeldKeys,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
@@ -364,11 +370,11 @@ pub(super) fn preview_with_mapping(
     }
     let local_version = review_version(&source, Some(local))?;
     let original = source.clone();
-    let held: BTreeSet<_> = held.iter().filter(|key| {
+    let held: BTreeSet<_> = held.blocked.iter().filter(|key| {
         remote.opaque_key(key)
             || previous.is_none_or(|preview| preview.held.contains(*key))
                 && remote.winning().contains_key(*key)
-    }).cloned().collect();
+    }).chain(&held.review).cloned().collect();
     let missing: Vec<_> = held.iter().filter(|key| {
         matches!(key.kind.as_str(), "item" | "space")
             && source.contains_key(*key) && !shown.contains_key(*key)
@@ -1795,7 +1801,7 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
             &state,
             &Choices::default(),
             previous.as_ref(),
-            &BTreeSet::new(),
+            &HeldKeys::default(),
         )
         .unwrap();
         assert!(p.ready(), "{:?}", p.conflicts);

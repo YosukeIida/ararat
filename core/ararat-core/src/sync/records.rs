@@ -465,6 +465,41 @@ pub fn project(workspace: &Workspace) -> Result<Projection> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Review {
+    pub root: Key,
+    pub lengths: Vec<usize>,
+    pub input: super::wire::Digest,
+    pub build: u64,
+    pub detached: bool,
+}
+
+#[derive(Debug)]
+pub(super) enum ApplyError {
+    Conflict(Key, super::Error),
+    Invalid(super::Error),
+}
+
+impl From<super::Error> for ApplyError {
+    fn from(error: super::Error) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+impl From<serde_json::Error> for ApplyError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Invalid(error.into())
+    }
+}
+
+impl ApplyError {
+    pub(super) fn error(self) -> super::Error {
+        match self {
+            Self::Invalid(error) | Self::Conflict(_, error) => error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Edit {
     pub key: Key,
     pub before: Option<Vec<u8>>,
@@ -478,6 +513,8 @@ pub struct Edit {
     pub(super) newer: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) reorder_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) review: Option<Box<Review>>,
     #[serde(flatten)]
     pub(super) extra: BTreeMap<String, serde_json::Value>,
 }
@@ -506,7 +543,11 @@ impl Edit {
         } else {
             Vec::new()
         };
-        if key.kind == "space" && fields.iter().any(|name| matches!(name.as_str(), "pinned" | "today")) {
+        if key.kind == "space"
+            && fields
+                .iter()
+                .any(|name| matches!(name.as_str(), "pinned" | "today"))
+        {
             return Err(invalid("Cannot change entity identity"));
         }
         Ok(Self {
@@ -519,8 +560,22 @@ impl Edit {
             newer: false,
             reorder_only: false,
             owner_millis: None,
+            review: None,
             extra: BTreeMap::new(),
         })
+    }
+
+    pub(super) fn through(self, last: Self) -> Result<Self> {
+        let mut combined = Self::between(self.key, self.before, last.after)?;
+        combined.generation = self.generation;
+        combined.stamp = last.stamp;
+        combined.extra = self.extra;
+        combined.extra.extend(last.extra);
+        combined.owner_millis = match (self.owner_millis, last.owner_millis) {
+            (Some([first, _]), Some([_, last])) => Some([first, last]),
+            (a, b) => a.or(b),
+        };
+        Ok(combined)
     }
 
     pub(super) fn starts_generation(&self) -> bool {
@@ -541,6 +596,16 @@ impl Edit {
         clock: Clock,
         current: Option<&[u8]>,
     ) -> Result<Operation> {
+        self.checked_operation(verb, clock, current)
+            .map_err(ApplyError::error)
+    }
+
+    pub(super) fn checked_operation(
+        &self,
+        verb: Verb,
+        clock: Clock,
+        current: Option<&[u8]>,
+    ) -> std::result::Result<Operation, ApplyError> {
         let mut body = self.reapply(current)?;
         if let Some(raw) = &body
             && let Some(Body::Item(mut item)) = parse(&self.key, raw)?
@@ -566,7 +631,39 @@ impl Edit {
         })
     }
 
-    pub(super) fn reapply(&self, current: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+    fn conflict(&self, current: Option<&[u8]>, error: super::Error) -> ApplyError {
+        let validate = || -> Result<()> {
+            for raw in [self.before.as_deref(), self.after.as_deref(), current]
+                .into_iter()
+                .flatten()
+            {
+                parse(&self.key, raw)?.ok_or_else(|| invalid("Unknown local edit"))?;
+            }
+            let edit = Self::between(self.key.clone(), self.before.clone(), self.after.clone())?;
+            if edit.fields != self.fields {
+                return Err(invalid("Damaged local edit fields"));
+            }
+            Ok(())
+        };
+        match validate() {
+            Ok(()) => ApplyError::Conflict(self.key.clone(), error),
+            Err(error) => ApplyError::Invalid(error),
+        }
+    }
+
+    pub(super) fn reapply(
+        &self,
+        current: Option<&[u8]>,
+    ) -> std::result::Result<Option<Vec<u8>>, ApplyError> {
+        #[cfg(feature = "test-counts")]
+        if self
+            .extra
+            .get("force_invalid_overlay")
+            .and_then(|value| value.as_bool())
+            == Some(true)
+        {
+            return Err(self.conflict(current, invalid("Forced invalid overlay")));
+        }
         if self.key.kind == "settings" {
             return fields::reapply_settings(self, current);
         }
@@ -635,11 +732,22 @@ impl Edit {
             result["source_today"] = archived["source_today"].clone();
             result["state"] = "archived".into();
         }
+        #[cfg(feature = "test-counts")]
+        if self
+            .extra
+            .get("force_invalid_overlay")
+            .and_then(|value| value.as_str())
+            == Some("merged")
+        {
+            result["membership"] = serde_json::Value::Null;
+        }
         let body = serde_json::to_vec(&result)?;
-        Ok(Some(match parse(&self.key, &body)? {
-            Some(typed) => serde_json::to_vec(&typed)?,
-            None => body,
-        }))
+        Ok(Some(
+            match parse(&self.key, &body).map_err(|e| self.conflict(Some(current), e))? {
+                Some(typed) => serde_json::to_vec(&typed)?,
+                None => body,
+            },
+        ))
     }
 }
 

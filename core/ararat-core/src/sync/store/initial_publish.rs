@@ -95,8 +95,11 @@ fn held_edits(db: &Connection) -> Result<Vec<Edit>> {
     Ok(held)
 }
 
-fn held_keys(db: &Connection) -> Result<BTreeSet<Key>> {
-    Ok(held_edits(db)?.into_iter().map(|edit| edit.key).collect())
+fn held_keys(db: &Connection) -> Result<initial::HeldKeys> {
+    Ok(initial::HeldKeys {
+        blocked: held_edits(db)?.into_iter().map(|edit| edit.key).collect(),
+        review: review::keys(db)?,
+    })
 }
 
 fn read_backup(path: &std::path::Path) -> Result<Workspace> {
@@ -448,7 +451,7 @@ impl Store {
                     return Err(invalid("Restored writer or independent anchor changed"));
                 }
                 tx.execute_batch(
-                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox WHERE status <> 'blocked'; DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download; DELETE FROM sync_resume;
+                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox WHERE status NOT IN ('blocked','review'); DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download; DELETE FROM sync_resume;
                      DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload; DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
                      DELETE FROM sync_clear; DELETE FROM sync_clear_cursor; DELETE FROM sync_selected;
                      DELETE FROM sync_local_key;",
@@ -845,6 +848,7 @@ fn install_initial(
             if !progress.preview.local_only.contains(&intent.key) {
                 pending.insert(intent.key.clone());
                 let mut edit = Edit::between(intent.key, intent.before, intent.after)?;
+                edit.extra = intent.extra;
                 edit.stamp = intent.stamp;
                 edit.owner_millis = intent.owner_millis;
                 mapped.push(edit);

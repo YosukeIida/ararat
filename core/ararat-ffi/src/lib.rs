@@ -1586,6 +1586,16 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn sync_held_edits(&self) -> Result<Vec<SyncHeldEdit>, CoreError> {
+        Ok(self.store.sync_pending()?.reviews.into_iter().map(|group| SyncHeldEdit {
+            id: group.id,
+            items: group.items.into_iter().map(|item| SyncHeldItem {
+                kind: item.key.kind, id: item.key.id, label: item.label, address: item.address,
+            }).collect(),
+            reason: group.reason, detached: group.detached,
+        }).collect())
+    }
+
     pub fn sync_attempts(&self) -> u64 {
         self.sync_attempts.load(Ordering::Acquire)
     }
@@ -2255,6 +2265,22 @@ pub struct SpaceSnapshot {
     pub favorites: Vec<Row>,
     pub pinned: Vec<Row>,
     pub today: Vec<Row>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncHeldItem {
+    pub kind: String,
+    pub id: String,
+    pub label: String,
+    pub address: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncHeldEdit {
+    pub id: String,
+    pub items: Vec<SyncHeldItem>,
+    pub detached: bool,
+    pub reason: String,
 }
 
 #[derive(uniffi::Record)]

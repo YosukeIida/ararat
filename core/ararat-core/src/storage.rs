@@ -278,8 +278,16 @@ impl Store {
         {
             conn.execute("DELETE FROM legacy_sync_cleanup", [])?;
         }
-        if conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'oversized')", [], |row| row.get::<_, bool>(0))? {
+        let (legacy, reviewing) = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'oversized'),
+                    EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'review')",
+            [], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        )?;
+        if legacy {
             conn.execute("UPDATE sync_outbox SET status = 'queued' WHERE status = 'oversized'", [])?;
+        }
+        if reviewing {
+            crate::sync::store::retry_after_update(&mut conn, pins.as_deref())?;
         }
         let read = conn.transaction()?;
         let mut workspace = load(&read)?;
