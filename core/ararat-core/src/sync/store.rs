@@ -216,9 +216,9 @@ pub enum WriterState {
 pub struct ReviewItem {
     pub key: Key,
     pub label: String,
-    pub name: String,
     pub address: Option<String>,
-    pub shared_label: Option<String>,
+    pub shared_name: Option<String>,
+    pub shared_place: Option<String>,
     pub deleted: bool,
 }
 
@@ -1444,7 +1444,7 @@ impl Store {
             if !examples.is_empty() {
                 let workspace = match workspace { Some(ws) => ws, None => storage::load(tx)? };
                 for (edit, status) in examples {
-                    pending.examples.push(super::initial::review::pending_label(&workspace, &edit, &status)?.0);
+                    pending.examples.push(super::initial::review::pending_label(&workspace, &edit, &status)?);
                 }
             }
             Ok(pending)

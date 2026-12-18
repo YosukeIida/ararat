@@ -8,7 +8,7 @@ struct SyncDiscardConfirmation: Identifiable {
     var title: String { count == 1 ? "Discard this local edit?" : "Discard these \(count) local edits?" }
     var action: String { count == 1 ? "Discard Local Edit" : "Discard \(count) Local Edits" }
     var warning: String {
-        if count == 1, let item = group.items.first, item.address != nil, item.sharedLabel == nil,
+        if count == 1, let item = group.items.first, item.address != nil, item.sharedName == nil,
            !item.deleted, !group.detached { return "You can’t undo this." }
         let effect = count == 1 ? "" : "This will undo all \(count) edits shown below on this Mac. "
         return effect + "Other Macs won’t change. You can’t undo this."
@@ -17,13 +17,14 @@ struct SyncDiscardConfirmation: Identifiable {
     func result(_ item: SyncHeldItem) -> String {
         if group.detached { return item.label }
         if item.deleted { return "“\(item.label)” will reappear on this Mac." }
-        guard let shared = item.sharedLabel else {
+        guard let shared = item.sharedName else {
             return "“\(item.label)” will be removed from this Mac. It hasn’t synced to the group."
         }
         if count == 1 {
-            let suffix = " › " + item.name
-            let destination = shared.hasSuffix(suffix) ? String(shared.dropLast(suffix.count)) : shared
-            return "“\(item.name)” will return to \(destination) on this Mac."
+            if let place = item.sharedPlace {
+                return "“\(shared)” will return to \(place) on this Mac."
+            }
+            return "“\(item.label)” will return to \(shared) on this Mac."
         }
         return item.comparison
     }
@@ -31,7 +32,8 @@ struct SyncDiscardConfirmation: Identifiable {
 
 private extension SyncHeldItem {
     var comparison: String {
-        guard let sharedLabel else { return label }
+        guard let sharedName else { return label }
+        let sharedLabel = sharedPlace.map { "\($0) › \(sharedName)" } ?? sharedName
         return "On this Mac · \(label)\nIn the group · \(sharedLabel)"
     }
 }

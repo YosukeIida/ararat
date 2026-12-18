@@ -74,18 +74,44 @@ pub(in crate::sync) fn pending_label(
     workspace: &Workspace,
     edit: &records::Edit,
     status: &str,
-) -> Result<(String, String)> {
+) -> Result<String> {
+    let catalog = pending_catalog(edit)?;
+    Ok(catalog.pending_label(workspace, &edit.key, status, catalog.label(&edit.key)))
+}
+
+pub(in crate::sync) fn review_details(
+    workspace: &Workspace,
+    edit: &records::Edit,
+) -> Result<(String, Option<String>)> {
+    Ok((pending_catalog(edit)?.label(&edit.key), place(workspace, &edit.key, true)))
+}
+
+fn pending_catalog(edit: &records::Edit) -> Result<Catalog> {
     let key = &edit.key;
     let mut rows = BTreeMap::new();
     if let Some(raw) = edit.after.as_ref().or(edit.before.as_ref()) {
         rows.insert(key.clone(), serde_json::from_slice(raw)?);
     }
-    let catalog = Catalog {
-        rows,
-        owner: BTreeMap::new(),
-    };
-    let name = catalog.label(key);
-    Ok((catalog.pending_label(workspace, key, status, name.clone()), name))
+    Ok(Catalog { rows, owner: BTreeMap::new() })
+}
+
+fn place(workspace: &Workspace, key: &Key, include_folders: bool) -> Option<String> {
+    if !matches!(key.kind.as_str(), "item" | "last_selected") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if include_folders {
+        for folder in workspace.ancestors(&key.id).skip(1).filter(|i| matches!(i.kind, ItemKind::Folder)) {
+            parts.push(short(folder.display_title()));
+        }
+    }
+    if workspace.is_archived(&key.id) {
+        parts.push("Archive".into());
+    } else if let Some(space) = workspace.space_of(&key.id) {
+        parts.push(short(&space.title));
+    }
+    parts.reverse();
+    (!parts.is_empty()).then(|| parts.join(" › "))
 }
 
 struct Catalog {
@@ -177,17 +203,8 @@ impl Catalog {
                 name = panes.join(" / ");
             }
         }
-        if matches!(key.kind.as_str(), "item" | "last_selected") {
-            if status == "review" {
-                for folder in workspace.ancestors(&key.id).skip(1).filter(|i| matches!(i.kind, ItemKind::Folder)) {
-                    name = format!("{} › {name}", short(folder.display_title()));
-                }
-            }
-            if workspace.is_archived(&key.id) {
-                name = format!("Archive › {name}");
-            } else if let Some(space) = workspace.space_of(&key.id) {
-                name = format!("{} › {name}", short(&space.title));
-            }
+        if let Some(place) = place(workspace, key, status == "review") {
+            name = format!("{place} › {name}");
         }
         if status == "review" {
             return name;

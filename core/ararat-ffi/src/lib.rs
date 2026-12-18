@@ -1607,8 +1607,8 @@ impl WorkspaceStore {
             reviews: pending.reviews.into_iter().map(|group| SyncHeldEdit {
                 id: group.id,
                 items: group.items.into_iter().map(|item| SyncHeldItem {
-                    kind: item.key.kind, id: item.key.id, label: item.label, name: item.name, address: item.address,
-                    shared_label: item.shared_label, deleted: item.deleted,
+                    kind: item.key.kind, id: item.key.id, label: item.label, address: item.address,
+                    shared_name: item.shared_name, shared_place: item.shared_place, deleted: item.deleted,
                 }).collect(),
                 reason: group.reason, detached: group.detached,
             }).collect(),
@@ -2301,9 +2301,9 @@ pub struct SyncHeldItem {
     pub kind: String,
     pub id: String,
     pub label: String,
-    pub name: String,
     pub address: Option<String>,
-    pub shared_label: Option<String>,
+    pub shared_name: Option<String>,
+    pub shared_place: Option<String>,
     pub deleted: bool,
 }
 

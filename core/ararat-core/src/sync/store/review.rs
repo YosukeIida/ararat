@@ -97,8 +97,7 @@ pub(super) fn group(
     let items: Vec<ReviewItem> = latest
         .values()
         .map(|edit| {
-            let (label, name) =
-                super::super::initial::review::pending_label(workspace, edit, "review")?;
+            let label = super::super::initial::review::pending_label(workspace, edit, "review")?;
             let raw = edit.after.as_deref().or(edit.before.as_deref());
             let address = match raw
                 .map(|raw| records::parse(&edit.key, raw))
@@ -111,19 +110,20 @@ pub(super) fn group(
                 })) => Some(url),
                 _ => None,
             };
-            let shared_label = state
+            let (shared_name, shared_place) = state
                 .winning()
                 .get(&edit.key)
                 .and_then(|entry| entry.operation.body.as_ref())
                 .map(|body| {
                     let current = Edit::between(edit.key.clone(), None, Some(body.clone()))?;
-                    super::super::initial::review::pending_label(shared, &current, "review")
-                        .map(|(label, _)| label)
+                    super::super::initial::review::review_details(shared, &current)
                 })
-                .transpose()?;
+                .transpose()?
+                .map(|(name, place)| (Some(name), place))
+                .unwrap_or_default();
             Ok(ReviewItem {
-                shared_label,
-                name,
+                shared_name,
+                shared_place,
                 deleted: edit.after.is_none(),
                 key: edit.key.clone(),
                 label,
@@ -133,7 +133,7 @@ pub(super) fn group(
         .collect::<Result<_>>()?;
     let labels: Vec<_> = items
         .iter()
-        .map(|item| (&item.label, &item.shared_label))
+        .map(|item| (&item.label, &item.shared_name, &item.shared_place))
         .collect();
     let token = serde_json::to_vec(&(crypto::digest(raw), input(state, edits)?, labels))?;
     Ok(ReviewGroup {
