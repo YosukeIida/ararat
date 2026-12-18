@@ -2565,3 +2565,69 @@ fn candidate_reset_preserves_the_local_workspace_and_resumes_after_reopening() {
     db.finish_sync_reset(vec![42]).unwrap();
     assert!(db.pending_sync_reset().unwrap().is_none());
 }
+
+#[cfg(feature = "test-counts")]
+#[test]
+fn publication_installs_with_a_held_edit_made_during_the_lease() {
+    let net = fresh_network();
+    let path = temporary("initial-hold");
+    let (db, mut local) = occupied(&path, "Home", "https://held.test");
+    let tab = local.selected("owner").unwrap().to_owned();
+    let backup = temporary("initial-hold-backup");
+    db.sync_backup(backup.clone()).unwrap();
+    let keys = &net.genesis.keys;
+    let staged = || stage(&net.relay, &db, &net.epoch, &net.genesis.secrets, keys);
+    let preview = db
+        .sync_initial_preview(&net.epoch, &staged(), &backup, &Choices::default())
+        .unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    db.sync_begin_initial(
+        net.epoch.clone(),
+        staged(),
+        Publication {
+            role: InitialRole::Creator,
+            lease: lease.clone(),
+            approval: preview.approved_content,
+            choices: Choices::default(),
+            backup,
+            device: keys.candidate().unwrap().id,
+        },
+        NOW,
+    )
+    .unwrap();
+    db.write_confirmed(local.rename_tab(&tab, "during publication").unwrap())
+        .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let raw: Vec<u8> = conn
+        .query_row("SELECT body FROM sync_initial_edit", [], |r| r.get(0))
+        .unwrap();
+    let mut edits: Vec<serde_json::Value> = serde_json::from_slice(&raw).unwrap();
+    edits[0]["force_invalid_overlay"] = true.into();
+    conn.execute(
+        "UPDATE sync_initial_edit SET body=?1",
+        [serde_json::to_vec(&edits).unwrap()],
+    )
+    .unwrap();
+    loop {
+        match db
+            .sync_initial_step(
+                net.epoch.clone(),
+                staged(),
+                lease.clone(),
+                keys.signing.clone(),
+                NOW,
+            )
+            .unwrap()
+        {
+            PublicationStep::Append(b) => append(&net.relay, &net.epoch, keys, &b),
+            PublicationStep::Installed(w) => {
+                assert_eq!(w.items[&tab].title.as_deref(), Some("during publication"));
+                break;
+            }
+            _ => panic!("publication stopped"),
+        }
+    }
+    assert_eq!(db.sync_pending().unwrap().reviews.len(), 1);
+    drop(db);
+    assert_eq!(reopen(&path).0.sync_pending().unwrap().reviews.len(), 1);
+}
