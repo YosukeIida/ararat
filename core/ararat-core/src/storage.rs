@@ -86,6 +86,7 @@ pub enum StoreFailure {
     HttpRefusal,
     DatabaseBusy,
     SyncDatabaseBusy,
+    HistoryLimit(u64),
     Other,
 }
 
@@ -95,6 +96,10 @@ pub struct StoreError(pub String, pub StoreFailure);
 impl StoreError {
     pub fn new(message: String) -> Self {
         Self(message, StoreFailure::Other)
+    }
+
+    pub fn history_limit(reset: u64) -> Self {
+        Self("Bulk history will resume at midnight UTC.".into(), StoreFailure::HistoryLimit(reset))
     }
 
     pub fn network() -> Self {

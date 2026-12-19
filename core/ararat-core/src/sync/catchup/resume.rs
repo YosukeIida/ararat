@@ -11,7 +11,7 @@ pub struct CheckProgress {
 }
 
 impl Store {
-    pub fn history_resume(&self, epoch: &Epoch, seconds: u64) -> Result<Option<u64>> {
+    fn history_resume(&self, epoch: &Epoch, seconds: u64) -> Result<Option<u64>> {
         let (deployment, group) = (epoch.generation(), epoch.group());
         self.sync_transaction(move |tx| {
             let reset = tx.query_row(
@@ -121,14 +121,13 @@ impl<'a> Journal<'a> {
         read: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let seconds = client.request_time(check.relay_millis / 1000)?;
-        if self.db.history_resume(check.epoch, seconds)?.is_some() {
-            return Err(invalid(RANGE_LIMIT));
+        if let Some(reset) = self.db.history_resume(check.epoch, seconds)? {
+            return Err(StoreError::history_limit(reset));
         }
         let result = read();
-        if matches!(&result, Err(e) if e.0 == RANGE_LIMIT) {
+        if let Err(StoreError(_, StoreFailure::HistoryLimit(reset))) = &result {
             let (deployment, group) = (check.epoch.generation(), check.epoch.group());
-            let reset = i64::try_from(seconds / 86400 + 1).ok().and_then(|day| day.checked_mul(86400))
-                .ok_or_else(|| invalid("Relay time overflow"))?;
+            let reset = i64::try_from(*reset).map_err(|_| invalid("Relay time overflow"))?;
             self.persist(data, Some((deployment, group, reset)))?;
         }
         result

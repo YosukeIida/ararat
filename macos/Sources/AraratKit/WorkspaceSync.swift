@@ -95,6 +95,9 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 extension CoreError {
     public var storeMessage: String? {
         switch self {
+        case .Sync(_, .historyLimit(let reset)):
+            WorkspaceSyncStatus.historyMessage(resumingAt: Date(timeIntervalSince1970: Double(reset)))
+                + " You can try again then. Your edits stay on this Mac."
         case .Store(let message), .Sync(let message, _): message
         default: nil
         }
@@ -132,7 +135,11 @@ public struct WorkspaceSyncStatus: Sendable {
     var historyResume: Date?
     public func historyMessage(at now: Date) -> String? {
         guard let historyResume, historyResume > now else { return nil }
-        return "The daily limit for downloading history has been reached. Checking will resume at \(historyResume.formatted(date: .abbreviated, time: .shortened))."
+        return Self.historyMessage(resumingAt: historyResume)
+    }
+
+    static func historyMessage(resumingAt historyResume: Date) -> String {
+        "The daily limit for downloading history has been reached. Checking will resume at \(historyResume.formatted(date: .abbreviated, time: .shortened))."
     }
     public var dailyLimit: SyncDailyLimit?
     var storageFull = false {
@@ -264,7 +271,7 @@ public struct WorkspaceSyncStatus: Sendable {
         case .temporaryNetwork, .temporaryDatabase:
             return active && receiveStarted == nil && !waitingForLease && retryAt == nil && dailyLimit == nil &&
                 !storageFull && pending?.paused != true && restoredWriter == nil && !errorFromPairing
-        case .other: return false
+        case .other, .historyLimit: return false
         }
     }
     public var connectionStatus: String {

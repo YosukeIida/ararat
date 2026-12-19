@@ -1,4 +1,4 @@
-use crate::storage::Store;
+use crate::storage::{Store, StoreError, StoreFailure};
 use std::collections::{BTreeMap, VecDeque};
 
 use super::{
@@ -8,7 +8,7 @@ use super::{
     merge::State,
     pins::Pins,
     snapshot::{self, Snapshot},
-    transport::{Client, RANGE_HEAD, RANGE_LIMIT, Target},
+    transport::{Client, RANGE_HEAD, Target},
     wire::*,
 };
 
@@ -518,7 +518,7 @@ impl CatchUp<'_> {
         })();
         if let Some(db) = resume
             && !matches!(&result, Ok(stage) if stage.pins.generation != 0)
-            && !matches!(&result, Err(e) if e.0 == snapshot::RETIRED_CHECKPOINT_AUTHOR || e.0 == RANGE_LIMIT || e.0 == "Relay request failed"
+            && !matches!(&result, Err(e) if e.0 == snapshot::RETIRED_CHECKPOINT_AUTHOR || matches!(e.1, StoreFailure::HistoryLimit(_)) || e.0 == "Relay request failed"
                 || e.0.starts_with("Sync is busy.") || e.0.starts_with("Relay returned HTTP "))
         {
             db.clear_reads(None)?;

@@ -99,8 +99,7 @@ impl Transport for CycleTransport<'_> {
         } else {
             9
         };
-        let range = request.method == Method::Get
-            && (request.url.contains("/log-range?") || request.url.contains("/proof-range?"));
+        let range = request.is_history_range();
         self.receive.requests.update(|n| n + 1);
         let reply = self.adapter.send(request).inspect_err(|e| {
             self.failure.replace(Some(e.clone()));

@@ -32,6 +32,7 @@ pub enum SyncFailureKind {
     TemporaryNetwork,
     TemporaryDatabase,
     InterruptedReset,
+    HistoryLimit { reset: u64 },
     Other,
 }
 
@@ -72,6 +73,7 @@ impl From<StoreError> for CoreError {
     fn from(error: StoreError) -> Self {
         use ararat_core::storage::StoreFailure;
         let kind = match error.1 {
+            StoreFailure::HistoryLimit(reset) => SyncFailureKind::HistoryLimit { reset },
             StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
             StoreFailure::DatabaseBusy | StoreFailure::HttpRefusal | StoreFailure::Other => return Self::Store { message: error.0 },
@@ -246,11 +248,16 @@ impl Platform {
 
 impl ararat_core::sync::transport::Transport for Platform {
     fn execute(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<ararat_core::sync::transport::Response> {
+        let range = request.is_history_range();
         let result = self.send(request)?;
+        let response = ararat_core::sync::transport::Response { status: result.status, body: result.body };
+        if range && response.range_limit() {
+            return Ok(response);
+        }
         if result.status >= 400 && result.status != 409 && let Some(delay) = result.retry_after {
             return Err(StoreError::new(format!("Sync is busy. Retry in {delay} seconds.")));
         }
-        Ok(ararat_core::sync::transport::Response { status: result.status, body: result.body })
+        Ok(response)
     }
 }
 
@@ -350,10 +357,8 @@ impl WorkspaceStore {
         let staged = catchup.receive(&client, pins.clone(), pending, reenrollment.is_none().then_some(&self.store));
         let (staged, history_resume) = match staged {
             Ok(staged) => (Some(staged), None),
-            Err(error) if reenrollment.is_none() && error.0 == ararat_core::sync::transport::RANGE_LIMIT => {
-                let reset = self.store.history_resume(&epoch, relay_millis / 1000)?.ok_or(error)?;
-                (None, Some(reset))
-            }
+            Err(StoreError(_, ararat_core::storage::StoreFailure::HistoryLimit(reset)))
+                if reenrollment.is_none() => (None, Some(reset)),
             Err(error) => {
                 if reenrollment.is_none() && network.failure.borrow().is_none() {
                     self.store.pause_sync(&error)?;

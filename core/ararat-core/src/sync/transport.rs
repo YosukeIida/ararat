@@ -57,6 +57,12 @@ pub struct Request {
     pub response_limit: usize,
 }
 
+impl Request {
+    pub fn is_history_range(&self) -> bool {
+        self.method == Method::Get && (self.url.contains("/log-range?") || self.url.contains("/proof-range?"))
+    }
+}
+
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
@@ -82,7 +88,6 @@ pub trait Transport {
 }
 
 pub(super) const CUT_MOVED: &str = "Checkpoint cut changed during publication";
-pub const RANGE_LIMIT: &str = "Bulk history will resume at midnight UTC.";
 pub(super) const RANGE_HEAD: &str = "Relay rejected the fixed history end";
 pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
@@ -1217,8 +1222,8 @@ impl<'a> Client<'a> {
         pairing: Option<Group>,
     ) -> Result<Vec<u8>> {
         let mut headers = Vec::new();
-        if let Some(auth) = auth {
-            let seconds = self.request_time(auth.seconds)?;
+        let signed_at = auth.map(|a| self.request_time(a.seconds)).transpose()?;
+        if let (Some(auth), Some(seconds)) = (auth, signed_at) {
             let mut nonce = [0; 16];
             getrandom::fill(&mut nonce).map_err(|_| invalid("OS randomness unavailable"))?;
             let device = crypto::digest(&crypto::public_key(&self.signing));
@@ -1277,21 +1282,26 @@ impl<'a> Client<'a> {
         if !body.is_empty() {
             headers.push(("Content-Type".into(), "application/cbor".into()));
         }
-        let response = self.transport.execute(Request {
+        let request = Request {
             method,
             url: format!("{}{target}", self.origin),
             headers,
             body,
             response_limit: cap,
-        })?;
+        };
+        let range = request.is_history_range();
+        let response = self.transport.execute(request)?;
         if response.body.len() > cap {
             return Err(invalid("Relay body exceeds its route limit"));
         }
         if response.status != 200 {
-            let range = method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?"));
             let missing = match response.status {
                 404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
-                429 if range && response.range_limit() => return Err(invalid(RANGE_LIMIT)),
+                429 if range && response.range_limit() => {
+                    let reset = signed_at.and_then(|seconds| (seconds / 86400 + 1).checked_mul(86400))
+                        .ok_or_else(|| invalid("Invalid relay time"))?;
+                    return Err(crate::storage::StoreError::history_limit(reset));
+                }
                 409 if range => {
                     if response.body == encode(&array([uint(409), text("head")])) {
                         return Err(invalid(RANGE_HEAD));
