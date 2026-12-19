@@ -185,8 +185,7 @@ final class SyncSettingsModel: ObservableObject {
             self.busy = false
             switch result {
             case .success(let value): accept(value)
-            case .failure(CoreError.Store(let message)), .failure(CoreError.Sync(let message, _)): self.error = message
-            case .failure(let error): self.error = error.localizedDescription
+            case .failure(let error): self.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription
             }
         }
     }
@@ -235,6 +234,9 @@ struct SyncConnectionStatus: View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
             .textSelection(.enabled)
+        if let message = status.historyMessage(at: Date()) {
+            Text(message).textSelection(.enabled)
+        }
         if status.checkingHistory, let detail = status.historyDetail {
             Text(detail).textSelection(.enabled)
         }

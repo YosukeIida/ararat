@@ -1,4 +1,4 @@
-use crate::storage::Store;
+use crate::storage::{Store, StoreError, StoreFailure};
 use std::collections::{BTreeMap, VecDeque};
 
 use super::{
@@ -201,6 +201,18 @@ impl CatchUp<'_> {
         store: Option<&Store>,
     ) -> Result<Staged> {
         self.receive_from(client, pins, pending, store, true)
+    }
+
+    pub fn paused_writer(
+        &self, client: &Client<'_>, mut pins: Pins, store: &Store,
+    ) -> Result<(Vec<Device>, bool)> {
+        let target = client.heads(self.epoch.epoch(), self.relay_millis / 1000, self.read_seed)?;
+        let acks = client.check_acks(self.epoch, &target)?;
+        let own = |head: &&Head| head.dot.device == pins.device;
+        let current = pins.roster_hash == target.roster && target.base == pins.base
+            && target.heads.iter().find(own) == pins.heads.iter().find(own)
+            && matches!(store.verified_tail(self.epoch, &mut pins, target.checkpoint, false)?, Some((_, _, false)));
+        Ok((acks, current))
     }
 
     pub fn restart(
@@ -506,7 +518,7 @@ impl CatchUp<'_> {
         })();
         if let Some(db) = resume
             && !matches!(&result, Ok(stage) if stage.pins.generation != 0)
-            && !matches!(&result, Err(e) if e.0 == snapshot::RETIRED_CHECKPOINT_AUTHOR || e.0 == "Relay request failed"
+            && !matches!(&result, Err(e) if e.0 == snapshot::RETIRED_CHECKPOINT_AUTHOR || matches!(e.1, StoreFailure::HistoryLimit(_)) || e.0 == "Relay request failed"
                 || e.0.starts_with("Sync is busy.") || e.0.starts_with("Relay returned HTTP "))
         {
             db.clear_reads(None)?;
@@ -837,7 +849,13 @@ impl CatchUp<'_> {
                         break;
                     }
                     if stream.ready.is_empty() {
-                        if let Err(error) = self.fetch_batch(client, stream, after, lift_clock) {
+                        let ranged = stream.ranged;
+                        let mut read = || self.fetch_batch(client, stream, after, lift_clock);
+                        let batch = match journal {
+                            Some(j) if ranged => j.range(self, client, &data, read),
+                            _ => read(),
+                        };
+                        if let Err(error) = batch {
                             *rejected = Some(stream.terminal);
                             return Err(error);
                         }
@@ -1057,8 +1075,11 @@ impl CatchUp<'_> {
                 if client.leased {
                     return Err(invalid(RECHECK_BEFORE_LEASE));
                 }
-                let page =
-                    client.proof_range(target, after, self.relay_millis / 1000, self.read_seed)?;
+                let read = || client.proof_range(target, after, self.relay_millis / 1000, self.read_seed);
+                let page = match journal {
+                    Some(j) => j.range(self, client, data, read)?,
+                    None => read()?,
+                };
                 let expected = self
                     .epoch
                     .roster()

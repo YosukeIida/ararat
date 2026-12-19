@@ -408,6 +408,7 @@ pub struct SyncReceipt {
     pub wait: Option<u64>,
     pub waiting_for_lease: bool,
     pub heads_changed: bool,
+    pub history_resume: Option<u64>,
     pub daily_limit: Option<SyncDailyLimit>,
     pub capacity: Option<SyncCapacity>,
     pub storage_full: Option<bool>,
@@ -452,7 +453,7 @@ pub fn run_credential_sync(
     });
     let devices = group.devices(group.device.keys.candidate()?.id, &result.acknowledgments);
     Ok(SyncReceipt {
-        group, devices, wait: result.wait, daily_limit: result.daily_limit,
+        group, devices, history_resume: result.history_resume, wait: result.wait, daily_limit: result.daily_limit,
         waiting_for_lease: result.waiting_for_lease, heads_changed: result.heads_changed,
         capacity: result.capacity, storage_full: result.storage_full,
         progress: result.notice.unwrap_or(workspace.sync_writer_progress()?),

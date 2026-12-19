@@ -578,3 +578,26 @@ func escapeDismissesAttachedSyncResetSheetAfterEditingText() async throws {
     #expect(cancelled)
     #expect(field.stringValue == "Edited")
 }
+
+@Test @MainActor
+func syncHistoryLimitDuringSetupAndRecovery() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    let reset: UInt64 = 1_999_987_200
+    let date = Date(timeIntervalSince1970: Double(reset))
+    let failure = CoreError.Sync(message: "raw", kind: .historyLimit(reset: reset))
+    var status = WorkspaceSyncStatus()
+    status.historyResume = date
+    let cycle = try #require(status.historyMessage(at: date.addingTimeInterval(-1)))
+    #expect(cycle.contains(date.formatted(date: .abbreviated, time: .shortened)))
+    let expected = cycle + " You can try again then. Your edits stay on this Mac."
+    status.recordFailure(failure)
+    let background = try #require(status.error)
+    #expect(SyncSettingsPane.statusMessage(background) == expected)
+    model.run { _ throws -> Void in throw failure }
+    try await waitUntil { !model.busy }
+    let foreground = try #require(model.error)
+    #expect(SyncSettingsPane.statusMessage(foreground) == expected)
+}

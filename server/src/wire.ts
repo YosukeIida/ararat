@@ -175,7 +175,9 @@ export function raw(bytes: Bytes, status = 200): Response {
 }
 
 export function failure(error: unknown): Response {
-  const status = error instanceof HttpError ? error.status : 500;
+  const full = error instanceof Error && /\bSQLITE_FULL\b/.test(error.message);
+  const status = error instanceof HttpError ? error.status : full ? 507 : 500;
+
   const retry = error instanceof HttpError ? error.retry : null;
   const response = cbor([BigInt(status), retry], status);
   if (retry !== null) response.headers.set("Retry-After", String(retry));

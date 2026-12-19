@@ -1,8 +1,8 @@
-import { SELF } from "cloudflare:test";
+import { evictDurableObject, SELF } from "cloudflare:test";
 import { expect, test } from "vitest";
-import { base64url, binary, decode, encode, hash, tuple, u64key, type Bytes } from "../src/wire";
+import { base64url, binary, decode, encode, now, failure, hash, tuple, u64key, type Bytes } from "../src/wire";
 import {
-  append, epochSeed, fill, groupPath, result, send, signedBlob, signedRequest, sql, started,
+  append, paced, relay, epochSeed, fill, groupPath, result, send, signedBlob, signedRequest, sql, started,
 } from "./support";
 
 const prefix = groupPath + "/epochs/1/";
@@ -106,4 +106,38 @@ test("the two MiB bound counts framing and never consumes a body that did not fi
   }
   await sql(db => { db.exec("UPDATE blob SET length = ?, body = zeroblob(?)", 2 * mib - 1, 2 * mib - 1); });
   await result(await read("log-range"), 413);
+});
+
+test.each(["requests", "rows"])("range %s stay spent across eviction until UTC midnight", async column => {
+  await paced(async advance => {
+    const { author, initial } = await started();
+    const one = await signedBlob(author, 1n, 1n, 1n, fill(32, 12), null, initial.digest);
+    await result(await append(author, 1n, one));
+    const read = (kind: string) => send("GET", path(kind, author.id, 0, 1, one.chain), author, undefined, auth);
+    await sql(db => {
+      db.exec("INSERT INTO range_budget VALUES (1, ?, ?, ?)", Number(now() / 86400n),
+        column === "rows" ? 2495904 : 0, column === "requests" ? 7968 : 0);
+    });
+    await result(await read("log-range"));
+    await result(await read("proof-range"));
+    await evictDurableObject(relay());
+    for (const kind of ["log-range", "proof-range"]) {
+      const stopped = await read(kind);
+      expect(stopped.headers.get("Retry-After")).toBe("43200");
+      expect(await result(stopped, 429)).toEqual([429n, "range"]);
+    }
+    const two = await signedBlob(author, 1n, 1n, 2n, fill(32, 13), one.chain, initial.digest);
+    await result(await append(author, 1n, two));
+    await result(await send("GET", prefix + "proofs?device=" + base64url(author.id) + "&after=0&limit=2",
+      author, undefined, auth));
+    advance(43199);
+    expect((await read("proof-range")).headers.get("Retry-After")).toBe("1");
+    advance(1);
+    await result(await read("log-range"));
+  });
+});
+
+test("a caught SQLITE_FULL uses the storage response understood by existing writers", async () => {
+  expect(await result(failure(new Error("database or disk is full: SQLITE_FULL")), 507)).toEqual([507n, null]);
+  await result(failure(new Error("SQLITE_BUSY")), 500);
 });

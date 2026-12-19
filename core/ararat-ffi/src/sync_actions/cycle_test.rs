@@ -105,6 +105,7 @@ pub struct Mac {
     quota: std::sync::atomic::AtomicBool,
     roster: Mutex<Option<Vec<u8>>>,
     replay: std::sync::atomic::AtomicBool,
+    range_limit: AtomicUsize,
     busy: std::sync::atomic::AtomicBool,
     prepare_conflict: std::sync::atomic::AtomicBool,
     hook: Mutex<Option<Hook>>,
@@ -155,6 +156,13 @@ impl SyncPlatform for Mac {
                 status: 409,
                 retry_after: None,
                 body: vec![],
+            });
+        }
+        if q.url.contains("-range?") && self.range_limit.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+            return Ok(SyncHttpResponse {
+                status: 429,
+                retry_after: Some(86400 - NOW.load(SeqCst) / 1000 % 86400),
+                body: encode(&array([uint(429), text("range")])),
             });
         }
         if self.busy.swap(false, SeqCst) {
@@ -1771,6 +1779,12 @@ fn restored_copy_replacement() {
             .filter(|(_, _, url, _)| url.ends_with("/membership"))
             .count()
     };
+    for _ in 0..40 {
+        peer.post(8).unwrap();
+    }
+    mac.range_limit.store(1, SeqCst);
+    assert_history_limit(resume(ws.clone()));
+    assert_eq!(requests(), 0);
     let mut submitted = false;
     *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
         let cut = submitted;
@@ -1788,6 +1802,26 @@ fn restored_copy_replacement() {
         saved.new_device
     );
     advance(61_000);
+    mac.range_limit.store(1, SeqCst);
+    peer.epoch = joined.epoch.clone();
+    for _ in 0..40 {
+        peer.post(8).unwrap();
+    }
+    assert_history_limit(ws.sync_reset_proof(
+        joined.credential_bytes().unwrap(), Some(credentials.clone()), mac.clone(),
+    ));
+    drop(ws);
+    let ws = open(&path, mac.clone());
+    assert_history_limit(joined.reenrollment_preview(
+        ws.clone(),
+        SyncEnrollmentPreview {
+            backup: backup.clone(),
+            choices: "{}".into(),
+            prior_credentials: Some(credentials.clone()),
+        },
+        mac.clone(),
+    ));
+    advance(86_400_000);
     let preview = joined
         .reenrollment_preview(
             ws.clone(),
@@ -1805,4 +1839,88 @@ fn restored_copy_replacement() {
         ws.sync_restored_writer().unwrap().unwrap().device,
         restored.device
     );
+}
+
+#[test]
+#[ignore]
+fn daily_history_resumes_after_restart() {
+    let (ws, mac, group, mut peer, dir) = setup(3);
+    let cycle = |ws: &Arc<WorkspaceStore>, send| {
+        run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), send).unwrap()
+    };
+    advance(61_000);
+    cycle(&ws, false);
+    for _ in 0..500 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    let reset = (NOW.load(SeqCst) / 86_400_000 + 1) * 86400;
+    mac.range_limit.store(2, SeqCst);
+    let paused = cycle(&ws, false);
+    assert_eq!(paused.history_resume, Some(reset));
+    assert_eq!(paused.wait, None);
+    let ranges = || mac.log.lock().unwrap().iter().filter(|r| r.2.contains("-range?"))
+        .map(|r| r.2.clone()).collect::<Vec<_>>();
+    let first = ranges();
+    drop(ws);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    ws.rename_space("w".into(), "home".into(), "Daily".into()).unwrap();
+    ws.store.flush().unwrap();
+    let sent = cycle(&ws, true);
+    assert_eq!(sent.history_resume, Some(reset));
+    assert_eq!(sent.storage_full, Some(false));
+    assert_eq!(ranges(), first);
+    advance(reset * 1000 - NOW.load(SeqCst));
+    let done = cycle(&ws, false);
+    assert_eq!(done.history_resume, None);
+    assert!(done.heads_changed);
+    let pages = ranges();
+    assert_eq!(pages.len(), first.len() + 1);
+    assert_ne!(pages.last(), first.last());
+    let pins = ws.store.independent_pins().unwrap().unwrap();
+    assert!(peer.state.heads().iter().all(|head| pins.heads.contains(head) || head.dot.device == pins.device));
+    assert!(!cycle(&ws, false).heads_changed);
+}
+
+#[track_caller]
+fn assert_history_limit<T>(result: Result<T, CoreError>) {
+    let expected = (NOW.load(SeqCst) / 86_400_000 + 1) * 86400;
+    let error = result.err().expect("expected a daily limit");
+    assert!(matches!(error, CoreError::Sync {
+        kind: crate::SyncFailureKind::HistoryLimit { reset }, ..
+    } if reset == expected), "{error:?}");
+}
+
+#[test]
+#[ignore]
+fn daily_history_during_join_and_recovery() {
+    let (_, mac, group, mut peer, dir) = setup(1);
+    for _ in 0..40 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    let owner = restore_sync_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
+    let fresh = Arc::new(Mac::default());
+    let ws = open(&dir.join("join.sqlite"), fresh.clone());
+    let backup = dir.join("backup").to_string_lossy().into_owned();
+    fresh.range_limit.store(1, SeqCst);
+    assert_history_limit(owner.initial_preview(ws, backup.clone(), "{}".into(), fresh.clone()));
+
+    advance(61_000);
+    let ws = open(&dir.join("recover.sqlite"), fresh.clone());
+    let recovery = start_sync_recovery(
+        None, group.recovery_phrase().unwrap(), ORIGIN.into(), GENERATION.to_vec(),
+        public_key(&OPERATOR).to_vec(), fresh.clone(),
+    ).unwrap();
+    let streams = recovery.recovery_streams(fresh.clone()).unwrap();
+    fresh.range_limit.store(1, SeqCst);
+    assert_history_limit(recovery.verify_recovery_cut(ws.clone(), streams, false, fresh.clone()));
+    assert_history_limit(recovery.begin_recovery_upload(
+        ws,
+        SyncRecoverySelection {
+            lost: vec![], keep: vec![], cutoff_cbor: None, reset_millis: None, frozen_cbor: None,
+        },
+        backup,
+        fresh,
+    ));
 }

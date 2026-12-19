@@ -16,6 +16,7 @@ import {
 const limitProfile = "history-v2";
 
 export class Relay extends DurableObject<Env> {
+  private ranges = { day: -1, reserved: 0, requests: 0, rowsLeft: 0, callsLeft: 0 };
   private minute = 0n;
   private groupRequests = 0;
   private readonly deviceRequests = new Map<string, number>();
@@ -24,6 +25,38 @@ export class Relay extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(schema);
+  }
+
+  private readRange(db: RelayStorage, group: GroupRow, target: Extract<Route, { through: bigint }>) {
+    const seconds = now();
+    const day = Number(seconds / 86400n);
+    if (this.ranges.day !== day) {
+      const spent = db.get<{ reserved: number; requests: number }>(
+        "SELECT reserved, requests FROM range_budget WHERE slot = 1 AND day = ?", day);
+      this.ranges = { day, reserved: spent?.reserved ?? 0, requests: spent?.requests ?? 0, rowsLeft: 0, callsLeft: 0 };
+    }
+    const budget = this.ranges;
+    const proofs = target.kind === "proof-range";
+    const entries = Math.min(Number(target.through - target.after), proofs ? 512 : 256);
+    const rows = 16 + entries * (proofs ? 2 : 3);
+    const addRows = budget.rowsLeft < rows ? Math.min(4096, 2500000 - budget.reserved) : 0;
+    const addCalls = budget.callsLeft === 0 ? Math.min(32, 8000 - budget.requests) : 0;
+    if (budget.rowsLeft + addRows < rows || budget.callsLeft + addCalls < 1) {
+      const response = cbor([429n, "range"], 429);
+      response.headers.set("Retry-After", String(86400n - seconds % 86400n));
+      return response;
+    }
+    if (addRows || addCalls) {
+      db.query("INSERT OR REPLACE INTO range_budget VALUES (1, ?, ?, ?)",
+        day, budget.reserved + addRows, budget.requests + addCalls);
+      budget.reserved += addRows;
+      budget.requests += addCalls;
+      budget.rowsLeft += addRows;
+      budget.callsLeft += addCalls;
+    }
+    budget.rowsLeft -= rows;
+    --budget.callsLeft;
+    return streams.range(db, group, target);
   }
 
   private async limitAuthenticated(groupKey: string, principal: string) {
@@ -163,7 +196,7 @@ export class Relay extends DurableObject<Env> {
       switch (target.kind) {
         case "limits": return cbor(db.limits(current));
         case "heads": return cbor(streams.currentHeads(db, current));
-        case "log-range": case "proof-range": return streams.range(db, current, target);
+        case "log-range": case "proof-range": return this.readRange(db, current, target);
         case "stream": return streams.stream(db, current, target);
         case "proofs": return streams.proofs(db, current, target);
         case "blob": return streams.readBlob(db, current, target.name);

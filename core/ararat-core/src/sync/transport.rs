@@ -57,12 +57,21 @@ pub struct Request {
     pub response_limit: usize,
 }
 
+impl Request {
+    pub fn is_history_range(&self) -> bool {
+        self.method == Method::Get && (self.url.contains("/log-range?") || self.url.contains("/proof-range?"))
+    }
+}
+
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
 }
 
 impl Response {
+    pub fn range_limit(&self) -> bool {
+        self.status == 429 && self.body == encode(&array([uint(429), text("range")]))
+    }
     pub fn lease_wait(&self) -> Option<u64> {
         if self.status != 409 {
             return None;
@@ -1213,8 +1222,8 @@ impl<'a> Client<'a> {
         pairing: Option<Group>,
     ) -> Result<Vec<u8>> {
         let mut headers = Vec::new();
-        if let Some(auth) = auth {
-            let seconds = self.request_time(auth.seconds)?;
+        let signed_at = auth.map(|a| self.request_time(a.seconds)).transpose()?;
+        if let (Some(auth), Some(seconds)) = (auth, signed_at) {
             let mut nonce = [0; 16];
             getrandom::fill(&mut nonce).map_err(|_| invalid("OS randomness unavailable"))?;
             let device = crypto::digest(&crypto::public_key(&self.signing));
@@ -1273,20 +1282,27 @@ impl<'a> Client<'a> {
         if !body.is_empty() {
             headers.push(("Content-Type".into(), "application/cbor".into()));
         }
-        let response = self.transport.execute(Request {
+        let request = Request {
             method,
             url: format!("{}{target}", self.origin),
             headers,
             body,
             response_limit: cap,
-        })?;
+        };
+        let range = request.is_history_range();
+        let response = self.transport.execute(request)?;
         if response.body.len() > cap {
             return Err(invalid("Relay body exceeds its route limit"));
         }
         if response.status != 200 {
             let missing = match response.status {
                 404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
-                409 if method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?")) => {
+                429 if range && response.range_limit() => {
+                    let reset = signed_at.and_then(|seconds| (seconds / 86400 + 1).checked_mul(86400))
+                        .ok_or_else(|| invalid("Invalid relay time"))?;
+                    return Err(crate::storage::StoreError::history_limit(reset));
+                }
+                409 if range => {
                     if response.body == encode(&array([uint(409), text("head")])) {
                         return Err(invalid(RANGE_HEAD));
                     }
@@ -1383,6 +1399,22 @@ mod tests {
                 body: vec![index],
             })
         }
+    }
+
+    #[test]
+    fn only_daily_range_refusals_pause_history() {
+        let read = |reason| {
+            let relay = Bulk {
+                status: 429,
+                body: encode(&array([uint(429), reason])),
+                requests: Cell::new(0),
+            };
+            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
+            let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            client.with_relay_clock(&|| Ok(86400)).proof_range(head, 0, 1, &[4; 32]).err().unwrap()
+        };
+        assert_eq!(read(uint(60)).0, "Relay returned HTTP 429");
+        assert_eq!(read(text("range")).1, crate::storage::StoreFailure::HistoryLimit(172800));
     }
 
     #[test]

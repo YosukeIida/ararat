@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS nonce (
   PRIMARY KEY (principal, value)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS nonce_expiry ON nonce(expires);
+CREATE TABLE IF NOT EXISTS range_budget (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1), day INTEGER NOT NULL, reserved INTEGER NOT NULL, requests INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS day_budget (
   slot INTEGER PRIMARY KEY CHECK (slot = 1), day INTEGER NOT NULL, ordinary INTEGER NOT NULL,
   protection INTEGER NOT NULL, remaining INTEGER NOT NULL, replacements INTEGER NOT NULL
@@ -266,12 +269,13 @@ export class RelayStorage {
   }
 
   claim(group: GroupRow, route: Route, auth: Proof, profile: string) {
+    const before = this.rowsWritten;
     this.query(`CREATE TABLE IF NOT EXISTS limit_claim (
       device BLOB, profile TEXT, PRIMARY KEY (device, profile)
     ) WITHOUT ROWID`);
     const existing = this.get("SELECT 1 FROM limit_claim WHERE device = ? AND profile = ?", bind(auth.device), profile);
     if (!existing) this.capacity(group, 96);
-    this.mutation(route, auth, existing ? 0 : 2);
+    this.mutation(route, auth, this.rowsWritten - before + (existing ? 0 : 2));
     if (!existing) {
       this.query("INSERT INTO limit_claim VALUES (?, ?)", bind(auth.device), profile);
       this.adjustMetadata(96);

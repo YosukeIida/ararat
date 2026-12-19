@@ -11,6 +11,17 @@ pub struct CheckProgress {
 }
 
 impl Store {
+    fn history_resume(&self, epoch: &Epoch, seconds: u64) -> Result<Option<u64>> {
+        let (deployment, group) = (epoch.generation(), epoch.group());
+        self.sync_transaction(move |tx| {
+            let reset = tx.query_row(
+                "SELECT reset FROM sync_range_limit WHERE deployment=?1 AND group_id=?2",
+                [deployment, group], |row| row.get::<_, i64>(0),
+            ).optional()?;
+            Ok(reset.and_then(|at| u64::try_from(at).ok()).filter(|at| *at > seconds && *at - seconds <= 86400 && *at % 86400 == 0))
+        })
+    }
+
     pub fn sync_check_progress(&self) -> Option<CheckProgress> {
         self.check_progress.lock().unwrap().clone()
     }
@@ -105,6 +116,23 @@ impl<'a> Journal<'a> {
         })
     }
 
+    pub(super) fn range<T>(
+        &self, check: &CatchUp<'_>, client: &Client<'_>, data: &Downloaded,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let seconds = client.request_time(check.relay_millis / 1000)?;
+        if let Some(reset) = self.db.history_resume(check.epoch, seconds)? {
+            return Err(StoreError::history_limit(reset));
+        }
+        let result = read();
+        if let Err(StoreError(_, StoreFailure::HistoryLimit(reset))) = &result {
+            let (deployment, group) = (check.epoch.generation(), check.epoch.group());
+            let reset = i64::try_from(*reset).map_err(|_| invalid("Relay time overflow"))?;
+            self.persist(data, Some((deployment, group, reset)))?;
+        }
+        result
+    }
+
     fn statement(&self, body: &[u8]) -> Value {
         array([
             text("ararat/local/history-resume/v1"),
@@ -156,11 +184,19 @@ impl<'a> Journal<'a> {
     }
 
     pub(super) fn save(&self, data: &Downloaded) -> Result<()> {
+        self.persist(data, None)
+    }
+
+    fn persist(&self, data: &Downloaded, limit: Option<(Group, Group, i64)>) -> Result<()> {
         let mut body = Vec::new();
         ciborium::into_writer(data, &mut body)
             .map_err(|_| invalid("Cannot encode verified history"))?;
         let signature = sign(self.key, &self.statement(&body));
         self.db.sync_transaction(move |tx| {
+            if let Some((deployment, group, reset)) = limit {
+                tx.execute("INSERT OR REPLACE INTO sync_range_limit VALUES (1,?1,?2,?3)",
+                    rusqlite::params![deployment, group, reset])?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO sync_resume VALUES (1,?1,?2)",
                 rusqlite::params![body, signature.as_slice()],

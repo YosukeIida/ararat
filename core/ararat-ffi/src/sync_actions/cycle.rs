@@ -26,6 +26,7 @@ pub(crate) struct Received {
     pub wait: Option<u64>,
     pub waiting_for_lease: bool,
     pub heads_changed: bool,
+    pub history_resume: Option<u64>,
     pub daily_limit: Option<SyncDailyLimit>,
     pub capacity: Option<SyncCapacity>,
     pub storage_full: Option<bool>,
@@ -98,10 +99,15 @@ impl Transport for CycleTransport<'_> {
         } else {
             9
         };
+        let range = request.is_history_range();
         self.receive.requests.update(|n| n + 1);
         let reply = self.adapter.send(request).inspect_err(|e| {
             self.failure.replace(Some(e.clone()));
         })?;
+        let response = Response { status: reply.status, body: reply.body };
+        if range && response.range_limit() {
+            return Ok(response);
+        }
         if reply.status == 429 || (!matches!(reply.status, 409 | 507) && reply.status >= 400 && reply.retry_after.is_some()) {
             let delay = reply.retry_after.unwrap_or(60);
             let reason = StoreError::new(format!("Sync is busy. Retry in {delay} seconds."));
@@ -111,14 +117,13 @@ impl Transport for CycleTransport<'_> {
         if reply.status == 507 && charge > 0 {
             if let Some(delay) = reply.retry_after {
                 self.delay.set(Some(delay));
-            } else if reply.body == wire::encode(&wire::array([wire::uint(507), wire::uint(300)])) {
+            } else if response.body == wire::encode(&wire::array([wire::uint(507), wire::uint(300)])) {
                 self.delay.set(Some(300));
-            } else if reply.body == wire::encode(&wire::array([wire::uint(507), wire::Value::Null]))
+            } else if response.body == wire::encode(&wire::array([wire::uint(507), wire::Value::Null]))
             {
                 self.quota.set(Some(charge));
             }
         }
-        let response = Response { status: reply.status, body: reply.body };
         if let Some(seconds) = response.lease_wait() {
             self.delay.set(Some(seconds));
             self.waiting_for_lease.set(true);
