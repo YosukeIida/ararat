@@ -19,6 +19,7 @@ const tests = cycle ? [
   "publication_lost_receipt",
   "publication_lost_checkpoint_release",
   "daily_history_resumes_after_restart",
+  "daily_history_during_join_and_recovery",
   "receive_cost_and_interruption",
   "recovery_resumes_admission_without_adding_a_second_device",
   "restored_copy_replacement",

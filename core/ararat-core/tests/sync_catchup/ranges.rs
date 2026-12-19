@@ -831,15 +831,15 @@ fn resumed_proof_reaches_the_checkpoint_without_repeating_the_first_page() {
     };
     let reset = (NOW / 86_400_000 + 1) * 86_400_000;
     relay.responses.insert(route(1), page(0));
-    let limit = ararat_core::sync::transport::RANGE_LIMIT;
-    assert_eq!(run(&Limited(&relay, route(513)), &db, NOW + 513).err().unwrap().0, limit);
+    let limit = ararat_core::storage::StoreFailure::HistoryLimit(reset / 1000);
+    assert_eq!(run(&Limited(&relay, route(513)), &db, NOW + 513).err().unwrap().1, limit);
     assert_eq!(db.sync_check_progress().unwrap().checked, 512);
     drop(db);
     let (db, _) = reopen(&path);
     rusqlite::Connection::open(&path).unwrap().execute("DELETE FROM sync_download", []).unwrap();
     relay.responses.remove(&route(1));
     relay.responses.insert(route(513), page(512));
-    assert_eq!(run(&relay, &db, reset - 1).err().unwrap().0, limit);
+    assert_eq!(run(&relay, &db, reset - 1).err().unwrap().1, limit);
     let stage = run(&relay, &db, reset).unwrap();
     assert_eq!(stage.state(), &state);
     let sql = rusqlite::Connection::open(path).unwrap();

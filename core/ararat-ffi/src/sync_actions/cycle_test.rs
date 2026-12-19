@@ -1779,6 +1779,12 @@ fn restored_copy_replacement() {
             .filter(|(_, _, url, _)| url.ends_with("/membership"))
             .count()
     };
+    for _ in 0..40 {
+        peer.post(8).unwrap();
+    }
+    mac.range_limit.store(1, SeqCst);
+    assert_history_limit(resume(ws.clone()));
+    assert_eq!(requests(), 0);
     let mut submitted = false;
     *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
         let cut = submitted;
@@ -1796,6 +1802,26 @@ fn restored_copy_replacement() {
         saved.new_device
     );
     advance(61_000);
+    mac.range_limit.store(1, SeqCst);
+    peer.epoch = joined.epoch.clone();
+    for _ in 0..40 {
+        peer.post(8).unwrap();
+    }
+    assert_history_limit(ws.sync_reset_proof(
+        joined.credential_bytes().unwrap(), Some(credentials.clone()), mac.clone(),
+    ));
+    drop(ws);
+    let ws = open(&path, mac.clone());
+    assert_history_limit(joined.reenrollment_preview(
+        ws.clone(),
+        SyncEnrollmentPreview {
+            backup: backup.clone(),
+            choices: "{}".into(),
+            prior_credentials: Some(credentials.clone()),
+        },
+        mac.clone(),
+    ));
+    advance(86_400_000);
     let preview = joined
         .reenrollment_preview(
             ws.clone(),
@@ -1854,4 +1880,47 @@ fn daily_history_resumes_after_restart() {
     let pins = ws.store.independent_pins().unwrap().unwrap();
     assert!(peer.state.heads().iter().all(|head| pins.heads.contains(head) || head.dot.device == pins.device));
     assert!(!cycle(&ws, false).heads_changed);
+}
+
+#[track_caller]
+fn assert_history_limit<T>(result: Result<T, CoreError>) {
+    let expected = (NOW.load(SeqCst) / 86_400_000 + 1) * 86400;
+    let error = result.err().expect("expected a daily limit");
+    assert!(matches!(error, CoreError::Sync {
+        kind: crate::SyncFailureKind::HistoryLimit { reset }, ..
+    } if reset == expected), "{error:?}");
+}
+
+#[test]
+#[ignore]
+fn daily_history_during_join_and_recovery() {
+    let (_, mac, group, mut peer, dir) = setup(1);
+    for _ in 0..40 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    let owner = restore_sync_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
+    let fresh = Arc::new(Mac::default());
+    let ws = open(&dir.join("join.sqlite"), fresh.clone());
+    let backup = dir.join("backup").to_string_lossy().into_owned();
+    fresh.range_limit.store(1, SeqCst);
+    assert_history_limit(owner.initial_preview(ws, backup.clone(), "{}".into(), fresh.clone()));
+
+    advance(61_000);
+    let ws = open(&dir.join("recover.sqlite"), fresh.clone());
+    let recovery = start_sync_recovery(
+        None, group.recovery_phrase().unwrap(), ORIGIN.into(), GENERATION.to_vec(),
+        public_key(&OPERATOR).to_vec(), fresh.clone(),
+    ).unwrap();
+    let streams = recovery.recovery_streams(fresh.clone()).unwrap();
+    fresh.range_limit.store(1, SeqCst);
+    assert_history_limit(recovery.verify_recovery_cut(ws.clone(), streams, false, fresh.clone()));
+    assert_history_limit(recovery.begin_recovery_upload(
+        ws,
+        SyncRecoverySelection {
+            lost: vec![], keep: vec![], cutoff_cbor: None, reset_millis: None, frozen_cbor: None,
+        },
+        backup,
+        fresh,
+    ));
 }

@@ -1401,10 +1401,10 @@ mod tests {
             };
             let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
             let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
-            client.proof_range(head, 0, 1, &[4; 32]).err().unwrap().0
+            client.with_relay_clock(&|| Ok(86400)).proof_range(head, 0, 1, &[4; 32]).err().unwrap()
         };
-        assert_eq!(read(uint(60)), "Relay returned HTTP 429");
-        assert_eq!(read(text("range")), RANGE_LIMIT);
+        assert_eq!(read(uint(60)).0, "Relay returned HTTP 429");
+        assert_eq!(read(text("range")).1, crate::storage::StoreFailure::HistoryLimit(172800));
     }
 
     #[test]
