@@ -105,6 +105,7 @@ pub struct Mac {
     quota: std::sync::atomic::AtomicBool,
     roster: Mutex<Option<Vec<u8>>>,
     replay: std::sync::atomic::AtomicBool,
+    range_limit: AtomicUsize,
     busy: std::sync::atomic::AtomicBool,
     prepare_conflict: std::sync::atomic::AtomicBool,
     hook: Mutex<Option<Hook>>,
@@ -155,6 +156,13 @@ impl SyncPlatform for Mac {
                 status: 409,
                 retry_after: None,
                 body: vec![],
+            });
+        }
+        if q.url.contains("-range?") && self.range_limit.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+            return Ok(SyncHttpResponse {
+                status: 429,
+                retry_after: Some(86400 - NOW.load(SeqCst) / 1000 % 86400),
+                body: encode(&array([uint(429), text("range")])),
             });
         }
         if self.busy.swap(false, SeqCst) {
@@ -1805,4 +1813,45 @@ fn restored_copy_replacement() {
         ws.sync_restored_writer().unwrap().unwrap().device,
         restored.device
     );
+}
+
+#[test]
+#[ignore]
+fn daily_history_resumes_after_restart() {
+    let (ws, mac, group, mut peer, dir) = setup(3);
+    let cycle = |ws: &Arc<WorkspaceStore>, send| {
+        run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), send).unwrap()
+    };
+    advance(61_000);
+    cycle(&ws, false);
+    for _ in 0..500 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    let reset = (NOW.load(SeqCst) / 86_400_000 + 1) * 86400;
+    mac.range_limit.store(2, SeqCst);
+    let paused = cycle(&ws, false);
+    assert_eq!(paused.history_resume, Some(reset));
+    assert_eq!(paused.wait, None);
+    let ranges = || mac.log.lock().unwrap().iter().filter(|r| r.2.contains("-range?"))
+        .map(|r| r.2.clone()).collect::<Vec<_>>();
+    let first = ranges();
+    drop(ws);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    ws.rename_space("w".into(), "home".into(), "Daily".into()).unwrap();
+    ws.store.flush().unwrap();
+    let sent = cycle(&ws, true);
+    assert_eq!(sent.history_resume, Some(reset));
+    assert_eq!(sent.storage_full, Some(false));
+    assert_eq!(ranges(), first);
+    advance(reset * 1000 - NOW.load(SeqCst));
+    let done = cycle(&ws, false);
+    assert_eq!(done.history_resume, None);
+    assert!(done.heads_changed);
+    let pages = ranges();
+    assert_eq!(pages.len(), first.len() + 1);
+    assert_ne!(pages.last(), first.last());
+    let pins = ws.store.independent_pins().unwrap().unwrap();
+    assert!(peer.state.heads().iter().all(|head| pins.heads.contains(head) || head.dot.device == pins.device));
+    assert!(!cycle(&ws, false).heads_changed);
 }

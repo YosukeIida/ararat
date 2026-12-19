@@ -310,3 +310,13 @@ import Testing
     #expect(pace.failed("Relay returned HTTP 503", at: now, jitter: 0) == now + .seconds(6))
     #expect(pace.failed("Relay request failed", at: now, jitter: 0) == now + .seconds(15))
 }
+
+@Test func historyLimitShowsLocalResumeTimeWithoutDelayingWrites() {
+    var status = WorkspaceSyncStatus()
+    let reset = Date(timeIntervalSince1970: 1_999_987_200)
+    status.historyResume = reset
+    #expect(status.historyMessage(at: reset.addingTimeInterval(-1))?.contains(
+        reset.formatted(date: .abbreviated, time: .shortened)) == true)
+    #expect(status.historyMessage(at: reset) == nil)
+    #expect(status.retryAt == nil && status.dailyLimit == nil)
+}

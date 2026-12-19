@@ -44,7 +44,7 @@ test("one durable claim survives sleep and racing old reads without charging eac
     expect(await result(issued)).toEqual([tip, "history-v2", []]);
     expect(new Uint8Array(await concurrent.arrayBuffer())).toEqual(old);
     const charged = await budget();
-    expect(charged - before).toBe(5);
+    expect(charged - before).toBe(7);
     await result(await claim(author, tip, nonce), 401);
     const changes = () => sql(db => db.exec<{ n: number }>("SELECT total_changes() AS n").one().n);
     const count = await changes();
@@ -69,7 +69,7 @@ test("a full log still permits a claim, an exhausted daily budget does not", asy
   const nonce = fill(16, 77);
   await result(await claim(author, tip, nonce), 507);
   expect(await claims(author)).toEqual([tip, "history-v2", [author.id]]);
-  await sql(db => { db.exec("UPDATE day_budget SET ordinary = 49995"); });
+  await sql(db => { db.exec("UPDATE day_budget SET ordinary = 49993"); });
   expect(await result(await claim(author, tip, nonce))).toEqual([tip, "history-v2", []]);
   expect(await budget()).toBe(50000);
 });

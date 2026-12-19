@@ -811,23 +811,36 @@ fn resumed_proof_reaches_the_checkpoint_without_repeating_the_first_page() {
             Value::Null,
         ]))
     };
-    let run = |relay: &Relay, db: &ararat_core::storage::Store| {
+    struct Limited<'a>(&'a Relay, String);
+    impl Transport for Limited<'_> {
+        fn execute(&self, request: Request) -> Result<Response, StoreError> {
+            if request.url == self.1 {
+                return Ok(Response { status: 429, body: encode(&array([uint(429), text("range")])) });
+            }
+            self.0.execute(request)
+        }
+    }
+    let run = |relay: &dyn Transport, db: &ararat_core::storage::Store, millis| {
         let client = Client::new(relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
-        catch.receive(
+        CatchUp { relay_millis: millis, ..catch }.receive(
             &client,
             db.independent_pins().unwrap().unwrap(),
             true,
             Some(db),
         )
     };
+    let reset = (NOW / 86_400_000 + 1) * 86_400_000;
     relay.responses.insert(route(1), page(0));
-    assert!(run(&relay, &db).is_err());
+    let limit = ararat_core::sync::transport::RANGE_LIMIT;
+    assert_eq!(run(&Limited(&relay, route(513)), &db, NOW + 513).err().unwrap().0, limit);
     assert_eq!(db.sync_check_progress().unwrap().checked, 512);
     drop(db);
     let (db, _) = reopen(&path);
+    rusqlite::Connection::open(&path).unwrap().execute("DELETE FROM sync_download", []).unwrap();
     relay.responses.remove(&route(1));
     relay.responses.insert(route(513), page(512));
-    let stage = run(&relay, &db).unwrap();
+    assert_eq!(run(&relay, &db, reset - 1).err().unwrap().0, limit);
+    let stage = run(&relay, &db, reset).unwrap();
     assert_eq!(stage.state(), &state);
     let sql = rusqlite::Connection::open(path).unwrap();
     assert_eq!(

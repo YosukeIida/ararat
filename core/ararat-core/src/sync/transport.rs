@@ -1386,6 +1386,22 @@ mod tests {
     }
 
     #[test]
+    fn only_daily_range_refusals_pause_history() {
+        let read = |reason| {
+            let relay = Bulk {
+                status: 429,
+                body: encode(&array([uint(429), reason])),
+                requests: Cell::new(0),
+            };
+            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
+            let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            client.proof_range(head, 0, 1, &[4; 32]).err().unwrap().0
+        };
+        assert_eq!(read(uint(60)), "Relay returned HTTP 429");
+        assert_eq!(read(text("range")), RANGE_LIMIT);
+    }
+
+    #[test]
     fn only_explicit_range_gaps_report_missing_data() {
         let read = |reason| {
             let relay = Bulk {
