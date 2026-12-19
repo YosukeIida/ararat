@@ -129,6 +129,11 @@ public struct WorkspaceSyncStatus: Sendable {
         didSet { if rotating { canSetUp = false } }
     }
     public var replacing = false
+    var historyResume: Date?
+    public func historyMessage(at now: Date) -> String? {
+        guard let historyResume, historyResume > now else { return nil }
+        return "The daily limit for downloading history has been reached. Checking will resume at \(historyResume.formatted(date: .abbreviated, time: .shortened))."
+    }
     public var dailyLimit: SyncDailyLimit?
     var storageFull = false {
         didSet { if oldValue != storageFull { capacityWarning = nil } }
@@ -286,6 +291,7 @@ public struct WorkspaceSyncStatus: Sendable {
                 return progress == "Sent" ? progress : "Waiting for confirmation"
             }
         }
+        if historyMessage(at: Date()) != nil && error == nil { return "History check paused" }
         if progress == "Up to date" && (pending == nil || lastVerified == nil || error != nil || restoredWriter != nil) {
             return error == nil ? "Checking sync" : "Sync interrupted"
         }
@@ -1005,9 +1011,11 @@ public final class WorkspaceSync: @unchecked Sendable {
             sendProgress = receipt.progress
         }
         status.progress = send || sendProgress.isEmpty ? receipt.progress : sendProgress
-        status.lastVerified = Date()
+        status.historyResume = receipt.historyResume.map { Date(timeIntervalSince1970: Double($0)) }
+        if receipt.historyResume == nil { status.lastVerified = Date() }
         status.pending = try store.syncPending()
         if attempts != store.syncAttempts() { status.recordAttempt(first: receipt.wait == nil ? first : nil) }
+        if receipt.historyResume != nil { return }
         let updated = receipt.group
         let epoch = updated.epochNumber()
         var devices = receipt.devices

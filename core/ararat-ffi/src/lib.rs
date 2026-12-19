@@ -347,9 +347,13 @@ impl WorkspaceStore {
             recovery_approval: cycle.recovery_approval.map(sync_fixed).transpose()?,
         };
         let previous_heads = pins.heads.clone();
-        let staged = catchup.receive(&client, pins, pending, reenrollment.is_none().then_some(&self.store));
-        let staged = match staged {
-            Ok(staged) => staged,
+        let staged = catchup.receive(&client, pins.clone(), pending, reenrollment.is_none().then_some(&self.store));
+        let (staged, history_resume) = match staged {
+            Ok(staged) => (Some(staged), None),
+            Err(error) if reenrollment.is_none() && error.0 == ararat_core::sync::transport::RANGE_LIMIT => {
+                let reset = self.store.history_resume(&epoch, relay_millis / 1000)?.ok_or(error)?;
+                (None, Some(reset))
+            }
             Err(error) => {
                 if reenrollment.is_none() && network.failure.borrow().is_none() {
                     self.store.pause_sync(&error)?;
@@ -357,37 +361,45 @@ impl WorkspaceStore {
                 return Err(error.into());
             }
         };
-        let mut staged = if send { self.store.maintain_checkpoint(&catchup, &client, staged, None)? } else { staged };
-        let heads_changed = staged.state().heads() != previous_heads;
-        let acknowledgments = std::mem::take(&mut staged.acknowledgments);
-        let mut notice = staged.notice.take();
-        let needs_author = staged.needs_active_author();
-        let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
-            adapter.0.allocate_profiles(count, registered, existing).map_err(|error| {
-                let reason = match error {
-                    CoreError::Store { message } | CoreError::Sync { message, .. } => message,
-                    other => other.to_string(),
-                };
-                if count == 0 { return StoreError::new(reason); }
-                let noun = if count == 1 { "profile" } else { "profiles" };
-                StoreError::new(format!("Could not set up {count} synced {noun}. {reason}"))
-            })
-        })?;
+        let (staged, acknowledgments, heads_changed, mut notice, needs_author, can_send) = if let Some(staged) = staged {
+            let mut staged = if send { self.store.maintain_checkpoint(&catchup, &client, staged, None)? } else { staged };
+            let heads_changed = staged.state().heads() != previous_heads;
+            let acknowledgments = std::mem::take(&mut staged.acknowledgments);
+            let notice = staged.notice.take();
+            let needs_author = staged.needs_active_author();
+            let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
+                adapter.0.allocate_profiles(count, registered, existing).map_err(|error| {
+                    let reason = match error {
+                        CoreError::Store { message } | CoreError::Sync { message, .. } => message,
+                        other => other.to_string(),
+                    };
+                    if count == 0 { return StoreError::new(reason); }
+                    let noun = if count == 1 { "profile" } else { "profiles" };
+                    StoreError::new(format!("Could not set up {count} synced {noun}. {reason}"))
+                })
+            })?;
+            (Some(staged), acknowledgments, heads_changed, notice, needs_author, true)
+        } else {
+            let (acks, current) = catchup.paused_writer(&client, pins, &self.store)?;
+            (None, acks, false, None, false, current)
+        };
         let relay_millis = relay_now()?;
         let sealed = {
             let mut workspace = self.workspace.lock().unwrap();
-            let current = if let Some(approval) = reenrollment {
-                let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
-                self.store.sync_record_sample(sample.clone())?;
-                Some(current)
-            } else {
-                self.store.install_sync_if_changed(epoch.clone(), staged, relay_millis)?
-            };
-            if let Some(current) = current && **workspace != current { self.install_received(&mut workspace, current); }
-            if let Some(current) = self.store.sync_advance_clear()? && **workspace != current {
-                self.install_received(&mut workspace, current);
+            if let Some(staged) = staged {
+                let current = if let Some(approval) = reenrollment {
+                    let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
+                    self.store.sync_record_sample(sample.clone())?;
+                    Some(current)
+                } else {
+                    self.store.install_sync_if_changed(epoch.clone(), staged, relay_millis)?
+                };
+                if let Some(current) = current && **workspace != current { self.install_received(&mut workspace, current); }
+                if let Some(current) = self.store.sync_advance_clear()? && **workspace != current {
+                    self.install_received(&mut workspace, current);
+                }
             }
-            if send && network.delay.get().is_none() && network.quota.get().is_none() && network.failure.borrow().is_none()
+            if send && can_send && network.delay.get().is_none() && network.quota.get().is_none() && network.failure.borrow().is_none()
                 && self.store.writer_state()? != Some(WriterState::Accepted) {
                 self.store.seal_sync(epoch.clone(), signing, relay_millis)?
             } else { None }
@@ -436,7 +448,7 @@ impl WorkspaceStore {
         let waiting_for_lease = network.waiting_for_lease.get();
         if probe { receive.next_limits = Some((scope, now.saturating_add(3600))); }
         receive.revisions = bootstrap.revisions;
-        Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, acknowledgments, notice, wait, daily_limit,
+        Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, acknowledgments, notice, wait, history_resume, daily_limit,
             waiting_for_lease, heads_changed, capacity, storage_full })
     }
 

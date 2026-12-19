@@ -63,6 +63,9 @@ pub struct Response {
 }
 
 impl Response {
+    pub fn range_limit(&self) -> bool {
+        self.status == 429 && self.body == encode(&array([uint(429), text("range")]))
+    }
     pub fn lease_wait(&self) -> Option<u64> {
         if self.status != 409 {
             return None;
@@ -79,6 +82,7 @@ pub trait Transport {
 }
 
 pub(super) const CUT_MOVED: &str = "Checkpoint cut changed during publication";
+pub const RANGE_LIMIT: &str = "Bulk history will resume at midnight UTC.";
 pub(super) const RANGE_HEAD: &str = "Relay rejected the fixed history end";
 pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
@@ -1284,9 +1288,11 @@ impl<'a> Client<'a> {
             return Err(invalid("Relay body exceeds its route limit"));
         }
         if response.status != 200 {
+            let range = method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?"));
             let missing = match response.status {
                 404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
-                409 if method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?")) => {
+                429 if range && response.range_limit() => return Err(invalid(RANGE_LIMIT)),
+                409 if range => {
                     if response.body == encode(&array([uint(409), text("head")])) {
                         return Err(invalid(RANGE_HEAD));
                     }

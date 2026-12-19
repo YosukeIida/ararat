@@ -32,6 +32,7 @@ pub(crate) const CLEAR_SYNC: &str = "
     DELETE FROM sync_anchor;
     DELETE FROM sync_download;
     DELETE FROM sync_resume;
+    DELETE FROM sync_range_limit;
     DELETE FROM sync_retired_checkpoint;
     DELETE FROM sync_checkpoint_release;
     DELETE FROM sync_checkpoint_retry;
@@ -56,6 +57,12 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_reset (id INTEGER PRIMARY KEY CHECK(id = 1), manifest BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
+CREATE TABLE IF NOT EXISTS sync_range_limit (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    deployment BLOB NOT NULL,
+    group_id BLOB NOT NULL,
+    reset INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
