@@ -601,3 +601,22 @@ func syncHistoryLimitDuringSetupAndRecovery() async throws {
     let foreground = try #require(model.error)
     #expect(SyncSettingsPane.statusMessage(foreground) == expected)
 }
+
+@Test @MainActor
+func syncUpgradeRequiredDuringSyncJoiningAndRecovery() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    let failure = CoreError.Store(message: "Relay returned HTTP 426")
+    let expected = "Sync is paused. Update Ararat to continue."
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.recordFailure(failure)
+    let background = try #require(status.error)
+    #expect(SyncSettingsPane.statusMessage(background) == expected)
+    model.run { _ throws -> Void in throw failure }
+    try await waitUntil { !model.busy }
+    let operation = try #require(model.error)
+    #expect(SyncSettingsPane.statusMessage(operation) == expected)
+}
