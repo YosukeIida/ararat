@@ -842,7 +842,8 @@ struct SyncSettingsPane: View {
             WorkspaceSyncStatus.otherMac
         case "This sync incarnation is fenced", "Writer fenced":
             WorkspaceSyncStatus.restored
-        case "Unsupported sync envelope version": "Sync is paused. Update Ararat to continue."
+        case "Unsupported sync envelope version", "Relay returned HTTP 426":
+            "Sync is paused. Update Ararat to continue."
         case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
         case "Relay returned HTTP 429": "The sync server is busy. Ararat will retry automatically."
         case "Relay returned HTTP 401", "Relay returned HTTP 403":
