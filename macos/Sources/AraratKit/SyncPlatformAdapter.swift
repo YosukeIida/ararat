@@ -4,13 +4,21 @@ import Foundation
 import Security
 
 final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
-    private let account: String
+    private let legacyAccount: String
     private let lock = NSLock()
     private let boot: String?
 
-    init(path: String) {
+    private let userData: URL?
+
+    func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+        guard let userData else { throw CoreError.Store(message: "The profile directory is unavailable.") }
+        return try SyncProfileDirectory.allocate(count, in: userData, registered: registered, existing: existing)
+    }
+
+    init(path: String, userData: URL? = nil) {
+        self.userData = userData
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        legacyAccount = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
         var length = 128
         var buffer = [UInt8](repeating: 0, count: length)
         boot = sysctlbyname("kern.bootsessionuuid", &buffer, &length, nil, 0) == 0
@@ -22,7 +30,7 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "net.iodine2.ararat.sync-pins",
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: legacyAccount + "-v9",
             kSecAttrSynchronizable as String: false,
             kSecUseDataProtectionKeychain as String: true,
         ]
@@ -39,6 +47,14 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
             throw CoreError.Store(message: "Could not read independent sync pins (\(status)).")
         }
         return value
+    }
+
+    func removeLegacySync() {
+        var old = query
+        old[kSecAttrAccount as String] = legacyAccount
+        SecItemDelete(old as CFDictionary)
+        let credentials = KeychainSyncCredentials(legacyAccount: legacyAccount)
+        for item in SyncCredentialItem.allCases { try? credentials.remove(item) }
     }
 
     func pinRead() throws -> Data? {
@@ -107,6 +123,7 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         private let limit: Int
         private let done = DispatchSemaphore(value: 0)
         private var status: UInt16?
+        private var retryAfter: UInt64?
         private var body = Data()
         private var failure: Error?
 
@@ -121,6 +138,8 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                         didReceive response: URLResponse,
                         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            if let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"),
+               let delay = UInt64(header), delay <= 86400 { retryAfter = delay }
             status = (response as? HTTPURLResponse).flatMap { UInt16(exactly: $0.statusCode) }
             completionHandler(status != nil && response.expectedContentLength <= Int64(limit) ? .allow : .cancel)
         }
@@ -140,7 +159,7 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
                   failure == nil, let status else {
                 throw CoreError.Store(message: "Could not read a bounded relay response.")
             }
-            return SyncHttpResponse(status: status, body: body)
+            return SyncHttpResponse(retryAfter: retryAfter, status: status, body: body)
         }
     }
 }

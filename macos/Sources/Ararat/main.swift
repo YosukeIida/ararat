@@ -16,7 +16,7 @@ import AraratUI
 SparkleVM.prepare()
 #endif
 
-if CommandLine.arguments.contains(SyncSettingsCheck.argument) {
+if [SyncSettingsCheck.argument, SyncSettingsCheck.invitationArgument].contains(where: CommandLine.arguments.contains) {
   exit(SyncSettingsCheck.main(arguments: CommandLine.arguments))
 }
 
@@ -166,9 +166,35 @@ if PasswordsStoreCheck.guardOptions(CommandLine.arguments).contains("--ararat-sc
   MainActor.assumeIsolated { PasswordsRealAuthCheck.readPassword() }
 }
 
-if let check = CommandLine.arguments.first(where: { $0 == "--ararat-check=relaunch" || $0 == "--ararat-check=crash" || $0 == "--ararat-check=relaunch-pins" || $0 == "--ararat-check=relaunch-windows" || $0 == "--ararat-check=relaunch-windows-new" || $0 == "--ararat-check=private-durability" }) {
+if let check = CommandLine.arguments.first(where: { $0 == "--ararat-check=relaunch" || $0 == "--ararat-check=relaunch-sync" || $0 == "--ararat-check=crash" || $0 == "--ararat-check=relaunch-pins" || $0 == "--ararat-check=relaunch-windows" || $0 == "--ararat-check=relaunch-windows-new" || $0 == "--ararat-check=private-durability" }) {
   if check == "--ararat-check=private-durability" { exit(runPrivateDurabilityDriver()) }
   exit(runRelaunchDriver(check == "--ararat-check=relaunch-pins" ? "pins" : String(check.dropFirst(15))))
+}
+
+@MainActor
+func newerDataAlert(_ message: String) -> NSAlert {
+  let alert = NSAlert()
+  alert.messageText = message
+  alert.informativeText = "Your data hasn’t changed. Use the newer version of Ararat to open it."
+  alert.addButton(withTitle: "Quit")
+  return alert
+}
+
+@MainActor
+func quitForNewerData(_ message: String) -> Never {
+  Launcher.startupWatchdog?.cancel()
+  if CommandLine.arguments.contains(where: {
+    $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") || $0.hasPrefix("--ararat-measure=")
+  }) { fail(message) }
+  let app = NSApplication.shared
+  app.activate()
+  newerDataAlert(message).runModal()
+  exit(1)
+}
+
+if let path = ProfileDeletion.requestedPath(CommandLine.arguments),
+   let message = newerWorkspaceMessage(path: path) {
+  MainActor.assumeIsolated { quitForNewerData(message) }
 }
 
 enum Launcher {
@@ -801,11 +827,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func refreshOtherWindows() {
+    adapter?.session.workspaceSync?.workspaceChanged()
     let owner = root ?? self
     for window in [owner] + owner.children where window !== self { window.adapter?.refresh() }
   }
   var externalURLs: [(url: String, untrusted: Bool, candidate: LittleWindowFront.Candidate?)] = []
   var openingExternalURL = false
+  var reportExternalLinkFailure: (String) -> Void = { Runtime.externalLinkAlert($0).runModal() }
   var atcRoutingCheck: ATCRoutingCheck?
   var passwordsStoreCheck: PasswordsStoreCheck?
   var arcPasswordImportCheck: ArcPasswordImportCheck?
@@ -822,7 +850,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
     case .space(let target):
       let id: String?
       switch target {
-      case .mostRecent: id = snapshot.shownSpaceId
+      case .mostRecent:
+        if snapshot.spaces.isEmpty {
+          let profile = snapshot.profiles.first { $0.directory == "Default" } ?? snapshot.profiles.first
+          return profile.map { .littleWindow($0.directory) }
+        }
+        id = snapshot.shownSpaceId
       case .space(let value): id = value
       }
       return snapshot.spaces.first { $0.id == id }.map { .space($0.id, $0.profileName) }
@@ -837,28 +870,36 @@ final class Runtime: NSObject, NSMenuItemValidation {
     owner.openNextExternalURL()
   }
 
+  static func externalLinkAlert(_ address: String) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = "Couldn’t open this link."
+    alert.informativeText = address
+    return alert
+  }
+
   func openNextExternalURL() {
     guard !openingExternalURL, let entry = externalURLs.first, let workspace, let session = adapter?.session else { return }
     openingExternalURL = true
     workspace.route(url: entry.url) { [self] result in
-      let done = {
+      let done = { (opened: Bool) in
+        if !opened { self.reportExternalLinkFailure(entry.url) }
         self.externalURLs.removeFirst()
         self.openingExternalURL = false
         self.openNextExternalURL()
       }
       guard case .success(let decision) = result else {
         if case .failure(let error) = result { report(error) }
-        done(); return
+        done(false); return
       }
       let windows = windowTree.filter { !$0.isPrivateWindow && $0.hasUsableHost }
       let kept = session.queue.sync { session.store?.keptWindows() ?? [] }
       let recent = windows.first { $0.host?.window().isKeyWindow == true }
         ?? kept.compactMap { record in windows.first { $0.windowID == record.id } }.first ?? self
-      guard var current = session.queue.sync(execute: { session.store?.snapshot(windowId: recent.windowID) }) else { done(); return }
+      guard var current = session.queue.sync(execute: { session.store?.snapshot(windowId: recent.windowID) }) else { done(false); return }
       if windows.isEmpty || current.shownSpaceId == nil {
         current.shownSpaceId = session.queue.sync { session.store?.mostRecentSpace() }
       }
-      guard let destination = Self.externalDestination(decision.destination, snapshot: current) else { done(); return }
+      guard let destination = Self.externalDestination(decision.destination, snapshot: current) else { done(false); return }
       switch destination {
       case .space(let id, let profile):
         let target: Runtime
@@ -866,18 +907,18 @@ final class Runtime: NSObject, NSMenuItemValidation {
           target = existing
         } else {
           do { target = try openRegularWindow(space: id) }
-          catch { report(error); done(); return }
+          catch { report(error); done(false); return }
         }
         target.openExternalSpace((entry.url, entry.untrusted), space: id, profile: profile, deadline: .now() + 10, completion: done)
       case .littleWindow(let profile):
         let target: Runtime
         do { target = recent.hasUsableHost ? recent : try openRegularWindow(space: current.shownSpaceId) }
-        catch { report(error); done(); return }
+        catch { report(error); done(false); return }
         target.openLittleWindow(url: entry.url, profile: profile, external: true, untrusted: entry.untrusted) { new in
           if let candidate = entry.candidate, let new {
             Launcher.littleWindowFront.restore(self, candidate: candidate, new: new)
           }
-          done()
+          done(new != nil)
         }
       }
     }
@@ -911,27 +952,27 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func openExternalSpace(_ entry: (url: String, untrusted: Bool), space: String, profile: String,
-                         deadline: DispatchTime, completion: @escaping () -> Void) {
-    guard let host, hasUsableHost, isRegisteredProfile(profile) else { completion(); return }
+                         deadline: DispatchTime, completion: @escaping (Bool) -> Void) {
+    guard let host, let workspace, let adapter, hasUsableHost, isRegisteredProfile(profile) else { completion(false); return }
     guard host.setProfileDirectory(profile), host.hasBrowser(forProfile: profile) else {
       host.prepareTransferProfile(profile)
-      guard DispatchTime.now() < deadline else { report(NSError(domain: "Ararat.external-profile", code: 1)); completion(); return }
+      guard DispatchTime.now() < deadline else { report(NSError(domain: "Ararat.external-profile", code: 1)); completion(false); return }
       DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [self] in
         openExternalSpace(entry, space: space, profile: profile, deadline: deadline, completion: completion)
       }
       return
     }
-    workspace?.showSpaceSelecting(id: space) { [self] result in
-      guard isRegisteredProfile(profile) else { completion(); return }
+    workspace.showSpaceSelecting(id: space) { [self] result in
+      guard isRegisteredProfile(profile) else { completion(false); return }
       guard case .success(let next) = result else {
         if case .failure(let error) = result { report(error) }
-        completion(); return
+        completion(false); return
       }
-      adapter?.invalidateSelection()
+      adapter.invalidateSelection()
       show(next)
       sidebar?.showSpaceWithoutNotification(id: space)
       host.window().makeKeyAndOrderFront(nil)
-      adapter?.openExternalURLs([entry], completion: completion)
+      adapter.openExternalURL(entry, space: space, profile: profile, completion: completion)
     }
   }
   func installPagePopup(_ value: PopupHost, offTheRecord: Bool, profile: String) {
@@ -1652,12 +1693,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if session == nil || reopening || restoringWindow != nil {
       let owner = root ?? self
       let openIDs = Set(([owner] + owner.children).filter { $0.hasUsableHost }.map(\.windowID))
-      let enableInitialShortcut = Bundle.main.bundleIdentifier != "net.iodine2.ararat.preview"
-      try running.queue.sync {
-        // Without the persisted workspace, restoration would lose its spaces and the registry that protects deleted profiles.
-        running.store = try running.store ?? running.openRegularStore(
-          path: path, enableInitialShortcut: enableInitialShortcut)
-      }
+      _ = try running.queue.sync { try running.openRegularStore(path: path) }
       if session == nil { deletion.reconcileAtStartup(reportRegistryError: report) }
       let kept = running.queue.sync { running.store?.keptWindows() ?? [] }
       let launchRoot = session == nil && !reopening && restoringWindow == nil
@@ -1928,18 +1964,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     peek.connect(adapter)
     adapter.onSnapshot = { [weak self, weak container] snapshot in
       guard self?.host?.isClosing() != true, self?.host?.isClosingAll() != true else { return }
-      let previous = self?.snapshot
-      self?.snapshot = snapshot
-      self?.updatePageVisibility(snapshot)
-      self?.peek.refresh()
-      self?.updateSettingsSnapshot(previous: previous)
-      if self?.isPrivateWindow != true, self?.host?.isClosingAll() != true, self?.profilePinned != true,
-         let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }) {
-        // A check that pinned this window's profile (relaunch-pins' isolation child) keeps it:
-        // the child's own first snapshot names the Default space and would otherwise undo the
-        // switch the check made, which is the race that flake showed.
-        _ = self?.host?.setProfileDirectory(space.profileName)
-      }
+      self?.receiveWorkspaceSnapshot(snapshot)
       self?.updateSidebar(snapshot)
       self?.refreshMediaCard()
       for controller in self?.littleWindows ?? [] { controller.originSnapshotChanged(snapshot) }
@@ -2086,7 +2111,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
         preview: { [weak self] id, look, active in self?.sidebar?.previewLook(spaceID: id, look: look, active: active) },
         keyBindings: keyBindings, airTraffic: airTraffic)
     }
-    actions.onCreateSpace = { [weak self, weak workspace] name in
+    actions.onCreateSpace = { [weak self, weak workspace] name, directory in
       guard let self else { return }
       // The create-space check's injected refusal: the counter is 0 unless that check asked
       // for it, so no shipping path reaches this branch.
@@ -2097,7 +2122,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
         self.sidebar?.creationFailed(Self.createSpaceFailureMessage)
         return
       }
-      workspace?.createSpace(name: name) { [weak self] result in
+      workspace?.createSpace(name: name, selectingProfile: directory) { [weak self] result in
         guard let self else { return }
         switch result {
         case .success(let next):
@@ -2415,8 +2440,20 @@ final class Runtime: NSObject, NSMenuItemValidation {
     refreshOtherWindows()
   }
 
+  func receiveWorkspaceSnapshot(_ snapshot: WorkspaceSnapshot) {
+    let previous = self.snapshot
+    self.snapshot = snapshot
+    updatePageVisibility(snapshot)
+    peek.refresh()
+    updateSettingsSnapshot(previous: previous)
+    if !isPrivateWindow, host?.isClosingAll() != true, !profilePinned,
+       let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }) {
+      _ = host?.setProfileDirectory(space.profileName)
+    }
+  }
+
   func showWorkspaceEdit(_ next: WorkspaceSnapshot) {
-    if let shown = snapshot.shownSpaceId, !next.spaces.contains(where: { $0.id == shown }) {
+    if next.shownSpaceId != nil, !next.spaces.contains(where: { $0.id == snapshot.shownSpaceId }) {
       showAndSelect(.success(next))
     } else {
       show(next)
@@ -2450,7 +2487,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = space.map { $0.today + $0.pinned + $0.favorites } ?? []
     let visible = snapshot.selectedId.map { id in
       let owner = splitOwner(id, rows: rows)
-      return rows.contains { $0.id == owner }
+      return rows.contains { $0.id == owner } && adapter?.pageMatchesSyncSelection(id, rows: rows) != false
     } ?? false
     host?.setWorkspacePageHidden(!visible)
     peek.refreshPreferences()
@@ -2629,7 +2666,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func restoreWorkspaceItem(_ id: String) {
-    guard host?.isClosing() != true, host?.isClosingAll() != true else { return }
+    guard !needsSpace, host?.isClosing() != true, host?.isClosingAll() != true else { return }
     var directory: String?
     if let profiles = snapshot.archive.first(where: { $0.id == id })?.restoreProfiles, !profiles.isEmpty {
       let alert = NSAlert()
@@ -2829,9 +2866,16 @@ final class Runtime: NSObject, NSMenuItemValidation {
     FileHandle.standardError.write(Data("ararat-trace: commandbar \(text())\n".utf8))
   }
 
+  var needsSpace: Bool { !isPrivateWindow && snapshot.spaces.isEmpty && !snapshot.profiles.isEmpty }
+
+  func allowsWorkspaceCommand(_ command: String) -> Bool {
+    !needsSpace || ["new_space", "settings", "import_from_arc", "quit", "toggle_sidebar", "toggle_library", "reset_sidebar_width"].contains(command)
+  }
+
   func performWorkspaceCommand(_ command: String, quitOrigin: QuitConfirmation.Origin = .menuKeyboard,
                                terminate: () -> Void = { NSApp.terminate(nil) }) {
     guard WindowCloseState(host) == .open else { return }
+    guard allowsWorkspaceCommand(command) else { return }
     if peek.performWorkspaceCommand(command) { return }
     // A private workspace is one space with Today only: pins, folders, duplicates, space
     // switching and moves are not its operations (the core would refuse them).
@@ -3449,6 +3493,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if let target = workspaceMenuTarget, target.needsSpace {
+      if let id = item.identifier?.rawValue, id.hasPrefix("show_space_") || ["rename_space", "next_space", "previous_space"].contains(id) { return false }
+      if item.action == #selector(showSpaceFromMenu(_:)) || item.action == #selector(undoClearTabs(_:)) { return false }
+      if let command = item.representedObject as? String, item.action == #selector(coreMenuCommand(_:)) {
+        return target.allowsWorkspaceCommand(command)
+      }
+    }
     if item.action == #selector(manageSpaces(_:)) { return workspaceMenuTarget != nil }
     if item.action == #selector(showSpaceFromMenu(_:)) || item.identifier?.rawValue.hasPrefix("show_space_") == true {
       return workspaceMenuTarget?.isPrivateWindow == false
@@ -3483,7 +3534,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   static func archiveActionsEnabled(_ target: Runtime?) -> Bool {
     guard let target else { return false }
-    return !target.isPrivateWindow && !target.snapshot.archive.isEmpty
+    return !target.isPrivateWindow && !target.needsSpace && !target.snapshot.archive.isEmpty
   }
 
   static func archiveDeleteAlert(tabCount: UInt32? = nil) -> NSAlert? {
@@ -3525,23 +3576,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
       switch result {
       case .failure(let error): self.showArchiveDeleteResult(.failure(error))
       case .success(let items):
-        if let items {
-          guard !items.isEmpty else { return }
-          let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
-          scroll.hasVerticalScroller = true
-          let list = NSTextView(frame: scroll.bounds)
-          list.isEditable = false
-          list.string = items.map(\.label).joined(separator: "\n")
-          scroll.documentView = list
-          alert.accessoryView = scroll
-          alert.informativeText = "The \(items.count) items shown here will be deleted."
-          self.confirmArchiveDelete(alert) { [weak self] in
-            self?.workspace?.clearArchive(items: items) { [weak self] in self?.showArchiveDeleteResult($0) }
-          }
-        } else {
-          self.confirmArchiveDelete(alert) { [weak self] in
-            self?.workspace?.clearArchive { [weak self] in self?.showArchiveDeleteResult($0) }
-          }
+        guard !items.isEmpty else { return }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+        scroll.hasVerticalScroller = true
+        let list = NSTextView(frame: scroll.bounds)
+        list.isEditable = false
+        list.string = items.map(\.label).joined(separator: "\n")
+        scroll.documentView = list
+        alert.accessoryView = scroll
+        alert.informativeText = "Only listed items still in Archive when you confirm will be deleted."
+        self.confirmArchiveDelete(alert) { [weak self] in
+          self?.workspace?.clearArchive(items: items) { [weak self] in self?.showArchiveDeleteResult($0) }
         }
       }
     }
@@ -3979,6 +4024,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func openCommandBar(_ requested: CommandBarMode) {
+    guard !needsSpace else { return }
     guard hasUsableHost, let host, let adapter, let workspace else { return }
     commandPresenter?.close()
     let target = adapter.captureNavigationTarget()
@@ -4449,6 +4495,26 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       relaunchWindowsCheck?.tick(seeding: mode == "relaunch-seed", newWindow: relaunchMode == "relaunch-windows-new")
       return
     }
+    if mode == "relaunch-verify", relaunchMode == "relaunch-sync" {
+      if browserCheckPhase == 0 {
+        if settings == nil { openSettings() }
+        guard let probe = settings?.checkProbe() else { return }
+        probe.setQuery("Create a sync group")
+        guard probe.searchKey(.return), probe.paneID == "sync" else { return }
+        browserCheckPhase = 1
+        browserCheckAttempts = 0
+        return
+      }
+      guard let probe = settings?.checkProbe() else { return }
+      probe.layout()
+      let setup = probe.profileMarker("sync-setup-heading")?.text == "Set up sync"
+      let create = probe.profileMarker("sync-create").map {
+        $0.text == "Create a sync group" && $0.enabled && !$0.frame.isEmpty
+      } ?? false
+      guard setup && create || browserCheckAttempts > 120 else { return }
+      finishBrowserCheck(ok: setup && create, values: ["setup": setup, "create": create, "pane": probe.paneID])
+      return
+    }
     if mode == "relaunch-verify", relaunchMode == "last-closed-frame" {
       let frame = closeCheckFrame()
       let matches = host.window().frame == frame
@@ -4515,7 +4581,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
                   self.finishBrowserCheck(ok: false, values: ["error": "cannot encode ready state"]); return
                 }
                 print(line); fflush(stdout)
-                if CommandLine.arguments.contains("--ararat-relaunch-mode=relaunch") {
+                if relaunchMode == "relaunch" || relaunchMode == "relaunch-sync" {
                   self.finishBrowserCheck(ok: true, values: [:])
                 }
               }
@@ -4965,6 +5031,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let limit = mode == "screen-pip" ? 1500 : ["screen-mediaplayer", "screen-translation", PeekCheck.mode, "screen-tab-switcher", "screen-little-window", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
+      if mode == "relaunch-verify", CommandLine.arguments.contains("--ararat-relaunch-mode=relaunch-sync") {
+        timeoutValues["error"] = "Timed out opening Settings › Sync"
+      }
       if mode == "profiles", browserCheckPhase == 60, CommandLine.arguments.contains("--ararat-split-close-check") {
         timeoutValues["shown_space_id"] = snapshot.shownSpaceId as Any? ?? NSNull()
         timeoutValues["active_item_id"] = host?.activeItemId() as Any? ?? NSNull()
@@ -7178,10 +7247,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if !screen {
         // Why not present the sheet here: hidden checks must never order a window on screen.
         browserCheckPhase = 100
-        workspace?.clearArchive { [weak self] result in
-          guard let self else { return }
-          self.showArchiveDeleteResult(result)
-          if case .success = result { self.browserCheckPhase = 3656 }
+        workspace?.previewClearArchive { [weak self] preview in
+          guard let self, case .success(let items) = preview else { return }
+          self.workspace?.clearArchive(items: items) { [weak self] result in
+            guard let self else { return }
+            self.showArchiveDeleteResult(result)
+            if case .success = result { self.browserCheckPhase = 3656 }
+          }
         }
         return
       }
@@ -11897,6 +11969,8 @@ var callbacks = AraratCallbacks(
       do {
         Launcher.profileDeletion = try ProfileDeletion(engine: engine, userData: String(cString: directory),
                                                       arguments: CommandLine.arguments, checkScenario: profileDeleteScenario)
+      } catch CoreError.NewerData(let message) {
+        quitForNewerData(message)
       } catch {
         fail("cannot read workspace profile registry: \(error)")
       }
@@ -11925,6 +11999,8 @@ var callbacks = AraratCallbacks(
           Launcher.startupWatchdog?.cancel()
           Launcher.startupWatchdog = nil
         }
+      } catch CoreError.NewerData(let message) {
+        quitForNewerData(message)
       } catch {
         Launcher.startupWatchdog?.cancel()
         Launcher.startupWatchdog = nil
@@ -11962,6 +12038,7 @@ var callbacks = AraratCallbacks(
   },
   will_shut_down: { _ in
     MainActor.assumeIsolated {
+      Launcher.profileDeletion?.session.workspaceSync?.flushBeforeSuspension()
       Launcher.runtime?.shutdown()
       if Launcher.runtime?.quitMode == nil { Launcher.runtime = nil }
     }

@@ -75,7 +75,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
             let files = try ArcImportFiles(directory: directory)
             let preview = try files.preview()
             let store = try self.opened()
-            return PreparedArcImport(files: files, preview: preview,
+            return PreparedArcImport(syncActive: store.syncActive(), files: files, preview: preview,
                                      existingProfiles: try store.arcFaviconBackfill(sidebar: files.sidebar),
                                      snapshot: store.snapshot(windowId: self.windowID))
         }, completion: completion)
@@ -185,8 +185,15 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func autoArchive(now: UInt64, completion: @escaping Completion<WorkspaceSnapshot?>) {
-        enqueue({ try self.opened().liveAutoArchive(windowId: self.windowID, now: now) }) { result in
-            completion(result.map { batch in
+        enqueue({
+            let store = try self.opened()
+            return (try store.liveAutoArchive(windowId: self.windowID, now: now), store)
+        }) { result in
+            completion(result.map { batch, store in
+                let pages = store.takeSyncPageChanges()
+                if !pages.closed.isEmpty || !pages.selections.isEmpty {
+                    self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
+                }
                 if let batch { self.session.closeLiveTargets(batch.targets, report: self.report) }
                 return batch?.snapshot
             })
@@ -228,8 +235,14 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueueEdit({ try self.opened().selectItem(windowId: self.windowID, id: id) }, completion: completion)
     }
 
-    public func createSpace(name: String, completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().createSpace(windowId: self.windowID, name: name, spaceId: UUID().uuidString) }, completion: completion)
+    public func createSpace(name: String, selectingProfile directory: String? = nil, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({
+            let store = try self.opened()
+            let id = UUID().uuidString
+            guard let directory else { return try store.createSpace(windowId: self.windowID, name: name, spaceId: id) }
+            _ = try store.createSpaceInProfile(windowId: self.windowID, name: name, spaceId: id, directory: directory)
+            return try store.showSpaceSelecting(windowId: self.windowID, spaceId: id)
+        }, completion: completion)
     }
 
     func createSpace(name: String, inProfile directory: String, completion: @escaping Completion<WorkspaceSnapshot>) {
@@ -239,19 +252,30 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func deleteArchive(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
+        deleteArchiveRows({ try $0.deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
     }
 
-    public func clearArchive(completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().clearArchive(windowId: self.windowID) }, completion: completion)
-    }
-
-    public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]?>) {
+    public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]>) {
         enqueue({ try self.opened().syncClearArchivePreview(windowId: self.windowID) }, completion: completion)
     }
 
     public func clearArchive(items: [ClearArchiveItem], completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().confirmSyncClearArchive(windowId: self.windowID, items: items) }, completion: completion)
+        deleteArchiveRows({ try $0.confirmSyncClearArchive(windowId: self.windowID, items: items) }, completion: completion)
+    }
+
+    private func deleteArchiveRows(_ operation: @escaping @Sendable (WorkspaceStore) throws -> WorkspaceSnapshot, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({
+            let store = try self.opened()
+            return (try operation(store), store)
+        }) { result in
+            completion(result.map { snapshot, store in
+                let pages = store.takeSyncPageChanges()
+                if !pages.closed.isEmpty || !pages.selections.isEmpty {
+                    self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
+                }
+                return snapshot
+            })
+        }
     }
 
     public func archiveLittleWindow(profile: String, url: String, title: String, completion: @escaping Completion<WorkspaceSnapshot>) {

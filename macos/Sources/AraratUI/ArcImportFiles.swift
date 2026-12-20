@@ -73,6 +73,7 @@ struct ArcImportFiles: Sendable {
 
 
 struct PreparedArcImport: Sendable {
+    let syncActive: Bool
     let files: ArcImportFiles
     let preview: ImportResult
     let existingProfiles: [ArcFaviconProfile]

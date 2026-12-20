@@ -54,7 +54,7 @@ pub fn prepare_sync_replacement(
     credentials: Vec<u8>,
     platform: Arc<dyn SyncPlatform>,
 ) -> Result<SyncReplacementReview, CoreError> {
-    let group = restore_sync_group(credentials, platform)?;
+    let group = restore_group(credentials, platform, Some(&workspace))?;
     let old = workspace.store.sync_check_restored_group(&group.epoch)?;
     if group.device.keys.candidate()?.id != old {
         return Err(invalid("The restored writer's signing key is unavailable."));
@@ -107,6 +107,8 @@ pub fn replace_sync_writer(
             ));
         }
         let current_client = current.client(&adapter)?;
+        let clock = paced_clock(&adapter, &current_client, u64::MAX, |_| Ok(()));
+        let current_client = current.client(&adapter)?.with_relay_clock(&clock);
         let (staged, _) =
             current.enrollment_stage(&current_client, &workspace, Some(&old), None)?;
         let final_head = staged.state().head(&old_device);
@@ -170,6 +172,8 @@ pub fn replace_sync_writer(
         origin: old.origin.clone(),
         operator: old.operator,
     });
+    let clock = paced_clock(&adapter, &client, u64::MAX, |_| Ok(()));
+    let client = result.client(&adapter)?.with_relay_clock(&clock);
     let (staged, _) = result.enrollment_stage(&client, &workspace, Some(&old), Some(proof))?;
     workspace
         .store
@@ -214,7 +218,7 @@ impl SyncGroupAction {
             relay_millis: now,
             recovery_approval: recovery,
         };
-        let staged = catchup.fetch_reenrollment(client, pins, self.device.keys.candidate()?.id)?;
+        let staged = catchup.restart(client, pins, self.device.keys.candidate()?.id, false, &workspace.store)?;
         Ok((staged, now))
     }
 }
@@ -239,6 +243,8 @@ impl SyncGroupAction {
             .prior_credentials
             .map(Credentials::read)
             .transpose()?;
+        let clock = paced_clock(&adapter, &client, u64::MAX, |_| Ok(()));
+        let client = self.client(&adapter)?.with_relay_clock(&clock);
         let (staged, _) =
             self.enrollment_stage(&client, &workspace, prior.as_ref(), Some(proof))?;
         let staged = workspace
@@ -298,8 +304,9 @@ impl SyncGroupAction {
                 lease.checkpoint = paced.publish_checkpoint(
                     &checkpoint,
                     self.epoch.roster_tip(),
-                    lease.id,
+                    Some(lease.id),
                     now / 1000,
+                    None,
                 )?;
                 (staged, now) =
                     self.enrollment_stage(&paced, &workspace, prior.as_ref(), Some(proof))?;
@@ -324,7 +331,7 @@ impl SyncGroupAction {
                 now,
             )?)
         })();
-        if result.is_err()
+        if result.is_err() && workspace.store.sync_initial_lease()? != Some(lease.id)
             && let Ok(now) = client.time()
         {
             let _ = client.release_initial(lease.id, now);

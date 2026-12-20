@@ -1,0 +1,24 @@
+---
+id: TASK-084
+title: 同期中のタブ選択の書き込みを 16 ms 以内にする
+status: To Do
+assignee: []
+created_date: '2026-12-17T16:43:08Z'
+labels: []
+dependencies:
+  - TASK-074
+priority: medium
+ordinal: 90000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-074 から分けた（design の決定，2026-12-18）．Stable の後に行う．固定の直前に capture は変えない．出発点（archiveview-1.md，a47448a6 の上）: 4,000 タブ（Archive 3,000，Today 1,000），同期済み，模擬の中継からチェックポイントを受信した状態で 2 タブを交互に選び，write_confirmed が 33.75 ms（33.11〜35.07）．同期なしは 0.10 ms．未送信の編集が残る状態（全タブが Today）では 77.96 ms．原因は，sync/store.rs の capture が書き込みの前後で全体を読み，比べるためである．2 回目の読み込みを省く試作（syncfreeze-1）で約 25 ms．次の候補は，選択だけの編集（Window と LastSelected）に限り，対象の差分だけを作る方法．時刻の補正，未送信の編集の結合，新しい版の記録の検査を共用する必要がある．計測のコードは archiveview-1/ の settled.sh と write.sh．書き込みは直列キューで行うので，続くクリックが待つことがある（審査で確認中）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 4,000 タブ，同期済みの上の条件で，タブの選択の書き込みが 16 ms 以内で終わる
+- [ ] #2 編集の取り込みの結果が，全体を比べる今の方法と，乱数の試験で常に一致する
+<!-- AC:END -->

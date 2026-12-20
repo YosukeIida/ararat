@@ -307,6 +307,11 @@ public final class SidebarContainerView: NSView {
         panel.layer?.cornerCurve = .continuous
         addSubview(page)
         // Chromium owns the card's children and removes them when synchronizing its tabs.
+        emptyPageHints.onCreate = { [weak self] in
+            guard let self else { return }
+            if sidebarState == "hidden" { toggleSidebar() }
+            sidebar.showCreateSpace()
+        }
         emptyPageHints.wantsLayer = true
         addSubview(emptyPageHints, positioned: .above, relativeTo: page)
         sidebar.onKeyBindingsChanged = { [weak self] in self?.updateEmptyPageHints() }
@@ -502,6 +507,7 @@ public final class SidebarContainerView: NSView {
 
     private func updateEmptyPage() {
         let showsCard = sidebar.selectedRowID == nil && !privateWindow && !pageFullscreen
+        emptyPageHints.showNoSpaces(archive: privateWindow ? nil : sidebar.noSpaceArchive, bindings: sidebar.keyBindings)
         emptyPageHints.isHidden = !showsCard || sidebar.createSpaceOpen
         effectiveAppearance.performAsCurrentDrawingAppearance {
             page.layer?.backgroundColor = showsCard ? EmptyPageHints.cardFill(for: effectiveAppearance).cgColor : nil

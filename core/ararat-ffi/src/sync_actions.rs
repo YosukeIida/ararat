@@ -1,5 +1,10 @@
+mod cycle;
+#[cfg(test)]
+mod cycle_test;
+pub(crate) use cycle::{Receive, CycleTransport, Received};
 mod session;
 pub use session::*;
+pub(crate) use session::rotation::paced_clock;
 
 use std::{
     path::PathBuf,
@@ -59,6 +64,7 @@ pub struct SyncDeviceAction {
 #[derive(uniffi::Object)]
 pub struct SyncLeaseAction {
     lease: Mutex<Lease>,
+    started: std::sync::atomic::AtomicBool,
 }
 
 #[uniffi::export]
@@ -95,24 +101,20 @@ fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
     Ok(SyncInitialPreview {
         approval: preview.approved_content.to_vec(),
         readiness: preview.ready(),
-        preview_json: to_json(&serde_json::json!({
-            "heads": preview.heads,
-            "added": preview.added,
-            "matched_spaces": preview.matched_spaces,
-            "conflicts": preview.conflicts,
-            "local_only": preview.local_only,
-            "too_large": preview.too_large,
-            "markers": preview.markers,
-            "rebound": preview.rebound,
-            "mapping_options": preview.mapping_choices(),
-        }))?,
+        preview_json: to_json(&preview.review()?)?,
     })
 }
 
 #[uniffi::export]
 impl WorkspaceStore {
     pub fn initial_sync_preflight(&self) -> Result<String, CoreError> {
-        to_json(&self.store.sync_initial_preflight()?)
+        let preview = ararat_core::sync::initial::preview(
+            [0; 16],
+            &self.workspace.lock().unwrap(),
+            &Default::default(),
+            &Choices::default(),
+        )?;
+        to_json(&preview.review()?["oversized"])
     }
 
     pub fn initial_sync_backup(&self, path: String) -> Result<(), CoreError> {
@@ -295,6 +297,7 @@ impl SyncGroupAction {
         &self,
         client: &Client<'_>,
         store: &WorkspaceStore,
+        publication: Option<&mut Lease>,
     ) -> Result<(Staged, u64), CoreError> {
         let seconds = client.time()?;
         let millis = seconds
@@ -313,11 +316,18 @@ impl SyncGroupAction {
             relay_millis: millis,
             recovery_approval: None,
         };
-        let stage = if let Some(pins) = store.store.independent_pins()? {
-            catchup.fetch(client, pins, true)?
-        } else {
-            catchup.fetch_initial(client, self.device.keys.candidate()?.id)?
-        };
+        let pins = store.store.independent_pins()?;
+        let stage = catchup.restart(client, pins.clone(), self.device.keys.candidate()?.id, pins.is_some(), &store.store)?;
+        if let Some(lease) = publication {
+            if store.store.sync_initial_lease()? != Some(lease.id) && !stage.matches_lease(lease) {
+                return Err(invalid("Renewed lease differs from the verified cut"));
+            }
+            let stage = store.store.maintain_checkpoint(&catchup, client, stage, Some(lease.id))?;
+            lease.heads = stage.state().heads();
+            lease.checkpoint = stage.checkpoint();
+            let now = client.time()?.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow."))?;
+            return Ok((stage, now));
+        }
         Ok((stage, millis))
     }
 }
@@ -336,7 +346,10 @@ impl SyncGroupAction {
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncInitialPreview, CoreError> {
         let platform = Platform(platform);
-        let (staged, _) = self.stage(&self.client(&platform)?, &workspace)?;
+        let client = self.client(&platform)?;
+        let clock = paced_clock(&platform, &client, u64::MAX, |_| Ok(()));
+        let client = self.client(&platform)?.with_relay_clock(&clock);
+        let (staged, _) = self.stage(&client, &workspace, None)?;
         summary(&workspace.store.sync_initial_preview(
             &self.epoch,
             &staged,
@@ -354,6 +367,7 @@ impl SyncGroupAction {
         let lease = self.acquire_initial_lease(&platform, &client)?;
         Ok(Arc::new(SyncLeaseAction {
             lease: Mutex::new(lease),
+            started: Default::default(),
         }))
     }
 
@@ -406,8 +420,10 @@ impl SyncGroupAction {
     ) -> Result<(), CoreError> {
         let platform = Platform(platform);
         let client = self.client(&platform)?;
-        let (staged, now) = self.stage(&client, &workspace)?;
         let lease = lease.lease.lock().unwrap().clone();
+        let clock = paced_clock(&platform, &client, 1200, |now| client.renew_initial(lease.id, now).map(|_| ()));
+        let client = self.client(&platform)?.with_relay_clock(&clock);
+        let (staged, now) = self.stage(&client, &workspace, None)?;
         let request = Publication {
             role: if approved.creator {
                 InitialRole::Creator
@@ -423,7 +439,7 @@ impl SyncGroupAction {
         let result = workspace
             .store
             .sync_begin_initial(self.epoch.clone(), staged, request, now);
-        if result.is_err() {
+        if result.is_err() && workspace.store.sync_initial_lease()? != Some(lease.id) {
             let _ = client.release_initial(lease.id, now / 1000);
         }
         Ok(result?)
@@ -437,7 +453,7 @@ impl SyncGroupAction {
     ) -> Result<(), CoreError> {
         let platform = Platform(platform);
         let client = self.client(&platform)?;
-        let (staged, now) = self.stage(&client, &workspace)?;
+        let (staged, now) = self.stage(&client, &workspace, None)?;
         let mut lease = lease.lease.lock().unwrap();
         let mut id = [0; 16];
         getrandom::fill(&mut id).map_err(|_| invalid("OS randomness unavailable."))?;
@@ -449,7 +465,7 @@ impl SyncGroupAction {
             &self.device.keys.signing,
         )?;
         let hash =
-            client.publish_checkpoint(&snapshot, self.epoch.roster_tip(), lease.id, now / 1000)?;
+            client.publish_checkpoint(&snapshot, self.epoch.roster_tip(), Some(lease.id), now / 1000, None)?;
         lease.checkpoint = hash;
         lease.heads = staged.state().heads();
         Ok(())
@@ -464,8 +480,34 @@ impl SyncGroupAction {
     ) -> Result<SyncPublicationStep, CoreError> {
         let platform = Platform(platform);
         let client = self.client(&platform)?;
-        let (staged, now) = self.stage(&client, &workspace)?;
-        let lease = lease.lease.lock().unwrap().clone();
+        let mut guard = lease.lease.lock().unwrap();
+        let id = guard.id;
+        let burst = if lease
+            .started
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            0
+        } else {
+            12
+        };
+        let clock = session::rotation::paced_clock_with_burst(
+            &platform,
+            &client,
+            1200,
+            |now| client.renew_initial(id, now).map(|_| ()),
+            burst,
+        );
+        let client = self.client(&platform)?.with_relay_clock(&clock);
+        if guard.expires <= client.time()?.saturating_add(1200) {
+            match client.renew_initial(id, client.time()?) {
+                Ok(renewed) => *guard = renewed,
+                Err(e) if e.0 == "Relay returned HTTP 409" => return Ok(SyncPublicationStep::NeedsLease),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let (staged, now) = self.stage(&client, &workspace, Some(&mut guard))?;
+        let lease = guard.clone();
+        drop(guard);
         let mut local = workspace.workspace.lock().unwrap();
         Ok(
             match workspace.store.sync_initial_step(
@@ -489,8 +531,7 @@ impl SyncGroupAction {
                 }
                 PublicationStep::AwaitingRenewal => SyncPublicationStep::NeedsLease,
                 PublicationStep::Installed(installed) => {
-                    *local = *installed;
-                    *workspace.live.lock().unwrap() = ararat_core::live::Live::new();
+                    workspace.install_received(&mut local, *installed);
                     drop(local);
                     let _ = client.release_initial(lease.id, now / 1000);
                     SyncPublicationStep::Installed {
@@ -510,8 +551,12 @@ impl SyncGroupAction {
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<(), CoreError> {
         let platform = Platform(platform);
-        let (staged, now) = self.stage(&self.client(&platform)?, &workspace)?;
         let lease = lease.lease.lock().unwrap().clone();
+        let client = self.client(&platform)?;
+        let id = lease.id;
+        let clock = paced_clock(&platform, &client, 1200, |now| client.renew_initial(id, now).map(|_| ()));
+        let client = self.client(&platform)?.with_relay_clock(&clock);
+        let (staged, now) = self.stage(&client, &workspace, None)?;
         Ok(workspace.store.sync_reapprove_initial(
             self.epoch.clone(),
             staged,
@@ -930,8 +975,8 @@ impl SyncRecoveryAction {
             }
             cut.state
         } else {
-            let cut = catchup.fetch_initial(&paced, id)?;
-            if cut.state().heads() != lease.heads || cut.checkpoint() != lease.checkpoint {
+            let cut = catchup.fetch_reenrollment(&paced, None, id)?;
+            if !cut.matches_lease(&lease) {
                 return Err(invalid("The frozen recovery target changed."));
             }
             cut.state().clone()

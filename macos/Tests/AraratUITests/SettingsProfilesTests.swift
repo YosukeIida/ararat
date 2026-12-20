@@ -13,7 +13,11 @@ private final class ProfileDeleteProbeWindow: NSWindow {
 func profileDeleteProbeReacquiresTheOffscreenMarkerAfterAPaneScrollReset() async throws {
     _ = NSApplication.shared
     let profiles = ["Default", "Profile 1", "Profile 2"].map { WorkspaceProfile(directory: $0, name: "Work") }
-    let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: profiles)
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path)
+    var snapshot = try store.createSpace(windowId: "w", name: "Home", spaceId: "home")
+    snapshot.profiles = profiles
     let adapter = WorkspaceAdapter(windowID: "profile-delete-scroll")
     let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
                               keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
@@ -72,7 +76,8 @@ func profileDeleteMarkersReportRenderedEnabledState() async throws {
                                              profiles: [normal, other]))
     try await waitUntil {
         probe.layout()
-        return probe.profileDeleteEnabled(normal.directory) == true && probe.profileDeleteEnabled(other.directory) == true
+        return probe.profileDeleteEnabled(normal.directory) == false && probe.profileDeleteEnabled(other.directory) == false
+            && probe.profileMarker("profile-new-space-Default") != nil && probe.profileMarker("profile-new-space-Profile 1") != nil
     }
     #expect(probe.profileMarker("profile-delete-last-Default") == nil)
     #expect(probe.renderedProfileLabel(normal.directory) == "Personal (Default)")
@@ -86,7 +91,11 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     _ = NSApplication.shared
     let normal = WorkspaceProfile(directory: "Default", name: "Work")
     let named = WorkspaceProfile(directory: "Profile 1", name: "Work")
-    let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal, named])
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path)
+    var snapshot = try store.createSpace(windowId: "w", name: "Home", spaceId: "home")
+    snapshot.profiles = [normal, named]
     let adapter = WorkspaceAdapter(windowID: "profile-deletion-confirmation")
     let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
                               keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
@@ -106,7 +115,7 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     var answer: ((NSApplication.ModalResponse) -> Void)?
     controller.presentSheet = { sheet, _, completion in alert = sheet; answer = completion }
     #expect(model.profileLabel(named.directory) == "Work (Profile 1)")
-    #expect(model.canDeleteProfile(normal.directory))
+    #expect(model.canDeleteProfile(named.directory))
     model.requestProfileDeletion?(named)
     let sheet = try #require(alert)
     #expect(sheet.messageText == "Delete profile ‘Work’ from this Mac?")
@@ -171,10 +180,10 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     }
     states.send(.cancellationCompleted(named.directory, registered: false))
     #expect(model.profileDeletionState.message.contains("This profile is still unavailable."))
-    #expect(model.canDeleteProfile(normal.directory))
+    #expect(model.canDeleteProfile(named.directory))
     states.send(.cancellationCompleted(named.directory, registered: true))
     #expect(model.profileDeletionState.message.contains("The profile and its remaining data were kept."))
-    #expect(model.canDeleteProfile(normal.directory))
+    #expect(model.canDeleteProfile(named.directory))
     states.send(.deleted(named.directory))
     model.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal]))
     #expect(!model.canDeleteProfile(normal.directory))
@@ -190,19 +199,20 @@ func profileDeletionDeadEndCreatesASpaceInARegisteredOtherProfile() async throws
     let adapter = WorkspaceAdapter(windowID: windowID, session: session)
     session.queue.sync { session.store = store }
     let original = try store.createSpace(windowId: windowID, name: "Original", spaceId: "original")
-    try store.registerRegularProfiles(directories: ["Profile 1"])
+    try store.registerRegularProfiles(directories: ["Profile 1", "Empty"])
     let model = SettingsModel(snapshot: store.snapshot(windowId: windowID), adapter: adapter, publish: { _ in },
                               resetWidth: {}, keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
     model.requestProfileDeletion = { _ in }
     #expect(model.spacesInProfile("Default").contains { $0.title == "Original" })
     #expect(!model.canDeleteProfile("Default"))
-    #expect(model.otherProfilesForNewSpace("Default").map(\.directory) == ["Profile 1"])
+    #expect(model.profilesForNewSpace("Default").map(\.directory) == ["Empty", "Profile 1"])
     try await withCheckedThrowingContinuation { continuation in
         model.createSpace("Other", inProfile: "Profile 1") { continuation.resume(with: $0) }
     }
     #expect(model.spacesInProfile("Profile 1").map(\.title) == ["Other"])
     #expect(model.snapshot.shownSpaceId == original.shownSpaceId)
-    #expect(model.otherProfilesForNewSpace("Default").isEmpty)
+    #expect(model.profilesForNewSpace("Default").isEmpty)
+    #expect(model.profilesForNewSpace("Empty").map(\.directory) == ["Empty"])
     #expect(throws: CoreError.self) {
         try store.createSpaceInProfile(windowId: windowID, name: "Missing", spaceId: "missing", directory: "Profile 2")
     }

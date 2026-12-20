@@ -11,24 +11,39 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
 };
 
-pub(in crate::sync_actions) fn paced_clock<'a>(
+pub(crate) fn paced_clock<'a>(
     platform: &'a Platform,
     client: &'a Client<'_>,
     renew_after: u64,
     renew: impl Fn(u64) -> SyncResult<()> + 'a,
 ) -> impl Fn() -> SyncResult<u64> + 'a {
+    paced_clock_with_burst(platform, client, renew_after, renew, 12)
+}
+
+pub(crate) fn paced_clock_with_burst<'a>(
+    platform: &'a Platform,
+    client: &'a Client<'_>,
+    renew_after: u64,
+    renew: impl Fn(u64) -> SyncResult<()> + 'a,
+    burst: u64,
+) -> impl Fn() -> SyncResult<u64> + 'a {
     use ararat_core::{storage::StoreError, sync::clock::Sample};
     use std::{
         cell::{Cell, RefCell},
-        time::{Duration, Instant},
+        time::Instant,
     };
     let sample = RefCell::new(None::<Sample>);
     let requests = Cell::new(0_u64);
     let last = Cell::new(Instant::now());
     let renewal = Cell::new(None::<u64>);
     move || {
-        if requests.get() >= 12 {
-            std::thread::sleep(Duration::from_secs(3).saturating_sub(last.get().elapsed()));
+        if requests.get() >= burst {
+            #[cfg(test)]
+            crate::sync_actions::cycle_test::advance(3000);
+            #[cfg(not(test))]
+            std::thread::sleep(
+                std::time::Duration::from_secs(3).saturating_sub(last.get().elapsed()),
+            );
         }
         let reading = platform
             .clock()

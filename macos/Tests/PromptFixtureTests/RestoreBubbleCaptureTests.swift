@@ -112,7 +112,7 @@ extension RestoreBubbleCaptureTests {
     }
 
     func testOnlyTheFirstDecodedTransparentCaptureCanRetry() {
-        for failure in [ScreenCaptureFailure.setup, .launch, .exit(17), .invalidPNG, .jsonWrite, .noOpaquePixel] {
+        for failure in [ScreenCaptureFailure.setup, .launch, .exit(17), .missingFile, .invalidPNG, .jsonWrite, .noOpaquePixel] {
             var wait = RestoreBubbleWait(start: 0)
             XCTAssertTrue(tick(&wait, at: 0))
             if case .noOpaquePixel = failure {

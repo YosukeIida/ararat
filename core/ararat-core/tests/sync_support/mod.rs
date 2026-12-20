@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod opaque_peer;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -11,33 +13,51 @@ use ararat_core::{
     storage::{Store, StoreError},
     sync::{
         clock::{Reading, Sample},
-        crypto::{Epoch, Sealed, digest, public_key},
+        crypto::{Epoch, Sealed, derive, digest, public_key},
         merge::State,
         pins::PinStorage,
         snapshot::{self, Snapshot, Verified},
         wire::*,
     },
 };
+use chacha20poly1305::{
+    KeyInit, XChaCha20Poly1305, XNonce,
+    aead::{Aead, Payload},
+};
+
+pub mod bulk;
+
 pub const GROUP: Group = [42; 16];
 pub const GENERATION: Group = [43; 16];
 pub const CONTENT: [u8; 32] = [44; 32];
 pub const A: [u8; 32] = [45; 32];
 pub const B: [u8; 32] = [46; 32];
+pub const OLD_PAIR: &str = "ararat-sync/v1/pair-2";
+pub const OLD_CAPSULE: &str = "ararat-sync/v1/capsule-2";
+pub const PAIR: &str = "ararat-sync/v1/pair-3";
+pub const CAPSULE: &str = "ararat-sync/v1/capsule-3";
 pub const PROFILE: ProfileId = ProfileId([4; 16]);
 
 #[derive(Default)]
 pub struct MemoryPins {
+    pub reads: std::sync::atomic::AtomicUsize,
+    pub writes: std::sync::atomic::AtomicUsize,
     pub slot: Mutex<Option<Vec<u8>>>,
     pub fail_after_write: std::sync::atomic::AtomicBool,
     pub reading: Mutex<Option<Reading>>,
 }
 
 impl PinStorage for MemoryPins {
+    fn remove_legacy_sync(&self) {
+        self.slot.lock().unwrap().take();
+    }
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.slot.lock().unwrap().clone())
     }
 
     fn compare_and_set(&self, expected: Option<&[u8]>, next: &[u8]) -> Result<(), StoreError> {
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut slot = self.slot.lock().unwrap();
         if slot.as_deref() != expected {
             return Err(StoreError("Independent sync pins changed".into()));
@@ -75,6 +95,39 @@ pub fn reopen(path: &Path) -> (Store, Workspace) {
 
 pub fn device(seed: &[u8; 32]) -> Device {
     digest(&public_key(seed))
+}
+
+pub fn capsule_aad(label: &str, locator: Digest, group: Group) -> Vec<u8> {
+    encode(&array([text(label), bytes(locator), bytes(group), uint(1)]))
+}
+
+pub fn recovery_key(recovery: &[u8; 32], purpose: &str) -> zeroize::Zeroizing<[u8; 32]> {
+    derive(recovery, b"ararat-sync/v1/recovery", array([text(purpose)]))
+}
+
+pub fn capsule(
+    label: &str,
+    recovery: &[u8; 32],
+    content: &[u8; 32],
+    group: Group,
+    genesis: Device,
+) -> Vec<u8> {
+    let nonce = [48; 24];
+    let content = encode(&array([bytes(content), bytes(genesis)]));
+    let mut padded = vec![0; 1024];
+    padded[..4].copy_from_slice(&(content.len() as u32).to_be_bytes());
+    padded[4..4 + content.len()].copy_from_slice(&content);
+    let aad = capsule_aad(label, *recovery_key(recovery, "locator"), group);
+    let sealed = XChaCha20Poly1305::new((&*recovery_key(recovery, "seal")).into())
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &padded,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    encode(&array([bytes(nonce), bytes(sealed)]))
 }
 
 pub fn fixture() -> (Arc<Epoch>, Verified, Snapshot, Vec<Vec<u8>>) {
@@ -161,10 +214,39 @@ pub fn seal(
     operations: Vec<Operation>,
     millis: u64,
 ) -> Sealed {
+    let rows = state.winners();
+    let operations = operations
+        .into_iter()
+        .flat_map(|op| {
+            let current = rows.get(&op.key).and_then(|e| e.operation.body.as_deref());
+            ararat_core::sync::records::expand(&op, current).unwrap()
+        })
+        .collect();
+    seal_fields(state, epoch, seed, operations, millis)
+}
+
+pub fn seal_fields(
+    state: &State,
+    epoch: &Epoch,
+    seed: &[u8; 32],
+    operations: Vec<Operation>,
+    millis: u64,
+) -> Sealed {
+    seal_fields_at(state, epoch, seed, operations, millis, epoch.base())
+}
+
+pub fn seal_fields_at(
+    state: &State,
+    epoch: &Epoch,
+    seed: &[u8; 32],
+    operations: Vec<Operation>,
+    millis: u64,
+    base: Digest,
+) -> Sealed {
     let device = device(seed);
     let previous = state.head(&device);
     let log = Log {
-        base: epoch.base(),
+        base,
         dependencies: state.heads(),
         clock: Clock {
             millis,
@@ -181,7 +263,7 @@ pub fn seal(
                 device,
                 coordinate: Coordinate::Log(previous.map_or(1, |head| head.dot.seq + 1)),
                 previous: previous.map(|head| head.digest),
-                checkpoint: Some(epoch.base()),
+                checkpoint: Some(base),
                 guard: None,
                 revision: epoch.revision(),
                 name: [0; 32],
@@ -200,4 +282,14 @@ pub fn apply(state: &mut State, epoch: &Epoch, sealed: &Sealed, now: u64) {
             now,
         )
         .unwrap();
+}
+
+pub const NOTE: &[u8] = br#"{ "note" : "later", "order": 1.00 }"#;
+
+pub fn note(id: &str) -> Operation {
+    Operation {
+        key: Key::v1("ext_item_note", id),
+        verb: Verb::Put,
+        body: Some(NOTE.to_vec()),
+    }
 }

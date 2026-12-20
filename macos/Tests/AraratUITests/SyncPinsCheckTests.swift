@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import AraratKit
 
-private final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
+final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     static let lock = NSLock()
     nonisolated(unsafe) static var slots: [String: Data] = [:]
     let path: String
@@ -10,6 +10,11 @@ private final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
 
     init(_ path: String) { self.path = path }
 
+    func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+        try SyncProfileDirectory.allocate(count, in: URL(fileURLWithPath: path).deletingLastPathComponent(), registered: registered, existing: existing)
+    }
+
+    func removeLegacySync() {}
     func pinRead() throws -> Data? { Self.lock.withLock { Self.slots[path] } }
 
     func pinAdvance(expected: Data?, next: Data) throws {
@@ -21,8 +26,9 @@ private final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     }
 
     func removePins() throws { Self.lock.withLock { Self.slots[path] = nil } }
-    func clock() -> SyncClockReading? { nil }
-    func request(request: SyncHttpRequest) throws -> SyncHttpResponse { throw CoreError.Store(message: "offline") }
+    var onRequest: (() -> Void)?
+    func clock() -> SyncClockReading? { onRequest == nil ? nil : SyncClockReading(boot: "test", monotonicMillis: 1000) }
+    func request(request: SyncHttpRequest) throws -> SyncHttpResponse { onRequest?(); throw CoreError.Store(message: "offline") }
 }
 
 private func interruptedEdit(_ path: String) throws -> Bool {
@@ -45,7 +51,7 @@ func syncPinsCheckPassesEveryConditionWithIndependentPins() throws {
     let conditions = try #require(result["conditions"] as? [String: Bool])
     #expect(Set(conditions.keys) == [
         "keychain_available", "crash_between_pin_and_commit", "restore_older_backup_fenced", "migration_from_schema5",
-        "migration_synced_schema5_fenced", "rollback_older_keychain_fenced", "rollback_missing_keychain_fenced",
+        "migration_synced_schema5_reset", "rollback_older_keychain_fenced", "rollback_missing_keychain_fenced",
         "keychain_items_removed",
     ])
     #expect(result["failed_conditions"] as? [String] == [], "\(result)")

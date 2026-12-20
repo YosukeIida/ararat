@@ -3,15 +3,28 @@ import Foundation
 
 public enum SyncSettingsCheck {
     public static let argument = "--ararat-check=syncsettings"
+    public static let invitationArgument = "--ararat-check=syncinvitation"
 
     private final class TestSlot: SyncPlatform, @unchecked Sendable {
         private let transport: SyncPlatformAdapter
         private let lock = NSLock()
         private var pins: Data?
+        private(set) var allocationFailed = false
         private var loseChunkReceipt = false
         private var uncertainChunk: Data?
 
-        init(path: String) { transport = SyncPlatformAdapter(path: path) }
+        init(path: String) {
+            transport = SyncPlatformAdapter(path: path, userData: URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("User Data"))
+        }
+
+        func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+            do {
+                return try transport.allocateProfiles(count: count, registered: registered, existing: existing)
+            } catch {
+                allocationFailed = true
+                throw error
+            }
+        }
 
         func clock() -> SyncClockReading? { transport.clock() }
         func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
@@ -26,7 +39,7 @@ public enum SyncSettingsCheck {
                 if loseChunkReceipt {
                     loseChunkReceipt = false
                     uncertainChunk = request.body
-                    return SyncHttpResponse(status: 429, body: Data())
+                    return SyncHttpResponse(retryAfter: nil, status: 429, body: Data())
                 }
                 if let uncertainChunk {
                     guard uncertainChunk == request.body else {
@@ -38,6 +51,7 @@ public enum SyncSettingsCheck {
             }
         }
         func loseNextChunkReceipt() { lock.withLock { loseChunkReceipt = true } }
+        func removeLegacySync() {}
         func pinRead() throws -> Data? { lock.withLock { pins } }
         func pinAdvance(expected: Data?, next: Data) throws {
             try lock.withLock {
@@ -62,29 +76,157 @@ public enum SyncSettingsCheck {
     }
 
     public static func main(arguments: [String]) -> Int32 {
-        guard arguments.dropFirst().elementsEqual([argument]) else { return 2 }
+        let invitation = arguments.dropFirst().elementsEqual([invitationArgument])
+        guard invitation || arguments.dropFirst().elementsEqual([argument]) else { return 2 }
+        let name = invitation ? "syncinvitation" : "syncsettings"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("syncsettings-" + UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                    attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
+            if invitation {
+                try runInvitation(root: root)
+                print(#"{"check":"syncinvitation","ok":true,"profiles":3,"synthetic_pins":true}"#)
+                return 0
+            }
             try run(root: root)
             print(#"{"check":"syncsettings","ok":true,"profiles":2,"synthetic_pins":true}"#)
             return 0
         } catch CoreError.Store(let message) {
-            FileHandle.standardError.write(Data(("syncsettings: " + message + "\n").utf8))
+            FileHandle.standardError.write(Data((name + ": " + message + "\n").utf8))
             return 1
         } catch {
-            FileHandle.standardError.write(Data("syncsettings: fixture failed\n".utf8))
+            FileHandle.standardError.write(Data((name + ": fixture failed\n").utf8))
             return 1
         }
     }
 
+    private static let origin = "http://127.0.0.1:8787"
+    private static let generation = Data(repeating: 43, count: 16)
+    private static let operatorSeed = Data(repeating: 66, count: 32)
+
+    private static func createGroup(profile: ProfileFixture) throws -> SyncGroupAction {
+        let operatorKey = try Curve25519.Signing.PrivateKey(rawRepresentation: operatorSeed)
+        let genesis = try profile.store.prepareSyncGenesis(origin: origin, generation: generation, backup: profile.backup, choices: "{}")
+        let request = genesis.provisionRequest()
+        var proof = Data([0x82])
+        proof.append(request)
+        proof.append(contentsOf: [0x58, 0x40])
+        proof.append(try operatorKey.signature(for: request))
+        return try genesis.confirmProvision(operatorKey: operatorKey.publicKey.rawRepresentation, proof: proof, platform: profile.slot)
+    }
+
+    private final class Answer<T>: @unchecked Sendable {
+        var result: Result<T, Error>?
+    }
+
+    private final class Peer {
+        let sync: WorkspaceSync
+        private(set) var status = WorkspaceSyncStatus()
+        private(set) var approval: String?
+
+        init(_ fixture: ProfileFixture, credentials: TestCredentials = TestCredentials(), lifetime: Duration = .seconds(299)) {
+            sync = WorkspaceSync(store: fixture.store, path: fixture.backup, platform: fixture.slot,
+                                 slot: credentials, invitationLifetime: lifetime, installed: {})
+            sync.start()
+            DispatchQueue.main.async { [weak self] in
+                self?.sync.observe { [weak self] event in
+                    switch event {
+                    case .status(let status): self?.status = status
+                    case .sponsorApproval(let device), .joinApproval(let device): self?.approval = device
+                    default: break
+                    }
+                }
+            }
+        }
+
+        func call<T: Sendable>(_ action: @escaping @Sendable (WorkspaceSync) throws -> T) throws -> T {
+            let answer = Answer<T>()
+            sync.perform(action) { answer.result = $0 }
+            try SyncSettingsCheck.wait("The sync queue did not answer.", seconds: 60) { answer.result != nil }
+            return try answer.result!.get()
+        }
+    }
+
+    private static func pump(seconds: TimeInterval) {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end { RunLoop.main.run(until: min(end, Date(timeIntervalSinceNow: 0.2))) }
+    }
+
+    private static func wait(_ failure: String, seconds: TimeInterval = 180, until done: () -> Bool) throws {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while !done() {
+            guard Date() < end else { throw CoreError.Store(message: failure) }
+            pump(seconds: 0.2)
+        }
+    }
+
+    private static func expect(_ value: Bool, _ failure: String) throws {
+        guard value else { throw CoreError.Store(message: failure) }
+    }
+
+    private static func runInvitation(root: URL) throws {
+        let notice = "The pairing invitation expired. If the other Mac showed an error, update Ararat on both Macs and create a new invitation."
+        let pairingFailed = "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation."
+        let lifetime: TimeInterval = 60
+        let first = try profile(root: root, name: "first")
+        let group = try createGroup(profile: first)
+        try install(group: group, profile: first, creator: true)
+        let credentials = TestCredentials()
+        try credentials.save(JSONEncoder().encode(WorkspaceSync.SavedGroup(
+            credentials: group.credentialBytes(), backup: first.backup, creator: true)), as: .group)
+        let deployment = group.deployment()
+        let inviter = Peer(first, credentials: credentials, lifetime: .seconds(lifetime))
+        let second = Peer(try profile(root: root, name: "second"))
+        let third = Peer(try profile(root: root, name: "third"))
+        try wait("The inviting workspace did not verify.") { inviter.status.membershipAvailable }
+
+        let refused = try inviter.call { try $0.invite() }
+        let wrongCode = refused.code == "00000000" ? "00000001" : "00000000"
+        try second.call { try $0.joinPair(deployment: deployment, link: refused.link, code: wrongCode) }
+        try wait("The joining workspace did not explain the failed pairing.") { second.status.error == pairingFailed }
+        try expect(inviter.status.invitationNotice == nil, "The notice appeared before the invitation expired.")
+        try wait("The inviting workspace did not report the expiry.") { inviter.status.invitationNotice == notice }
+        let verified = inviter.status.lastVerified
+        try wait("The inviting workspace stopped syncing after the expiry.") { inviter.status.lastVerified != verified }
+        pump(seconds: 1)
+        try expect(inviter.status.error == nil && inviter.status.invitationNotice == notice,
+                   "A successful sync removed the expiry notice.")
+
+        _ = try inviter.call { try $0.invite() }
+        pump(seconds: 1)
+        try expect(inviter.status.invitationNotice == nil, "A new invitation kept the old notice.")
+        try inviter.call { try $0.cancelPairing() }
+        pump(seconds: lifetime + 10)
+        try expect(inviter.status.invitationNotice == nil, "A cancelled invitation was reported as expired.")
+
+        _ = try inviter.call { try $0.invite() }
+        try wait("The second expiry was not reported.") { inviter.status.invitationNotice == notice }
+        let phrase = try group.recoveryPhrase()
+        _ = try second.call { try $0.recoveryPreview(phrase: phrase, deployment: deployment) }
+        _ = try second.call { try $0.confirmRecovery(lost: [], keep: [], cut: nil) }
+        try wait("The inviting workspace did not see the recovered device.") { inviter.status.devices.count == 2 }
+        try expect(inviter.status.invitationNotice == nil, "A joined device kept the expiry notice.")
+
+        let used = try inviter.call { try $0.invite() }
+        for code in [String(used.code.dropLast()), used.code + "0", "1234567a", "１２３４５６７８"] {
+            do {
+                try third.call { try $0.joinPair(deployment: deployment, link: used.link, code: code) }
+                throw CoreError.Store(message: "A malformed pairing code was accepted.")
+            } catch CoreError.Store("Invalid invitation or eight-digit code") {}
+        }
+        try third.call { try $0.joinPair(deployment: deployment, link: used.link, code: used.code) }
+        try wait("The inviting workspace did not ask for approval.") { inviter.approval != nil }
+        try inviter.call { try $0.approvePairing() }
+        try wait("The joining workspace did not ask for approval.") { third.approval != nil }
+        try expect(inviter.approval == third.approval, "The approvals name different devices.")
+        try third.call { try $0.approvePairing() }
+        try wait("The paired device was not admitted.") { inviter.status.devices.count == 3 }
+        pump(seconds: lifetime + 10)
+        try expect(inviter.status.invitationNotice == nil, "A used invitation was reported as expired.")
+    }
+
     private static func run(root: URL) throws {
-        let origin = "http://127.0.0.1:8787"
-        let generation = Data(repeating: 43, count: 16)
-        let operatorKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 66, count: 32))
-        let deployment = SyncDeployment(origin: origin, generation: generation, operator: operatorKey.publicKey.rawRepresentation)
         let first = try profile(root: root, name: "first")
         let second = try profile(root: root, name: "second")
         guard !first.store.syncActive(), !second.store.syncActive() else {
@@ -93,13 +235,12 @@ public enum SyncSettingsCheck {
 
         _ = try first.store.createSpace(windowId: "window", name: "Shared check", spaceId: "sync-check-shared")
         _ = try second.store.createSpace(windowId: "window", name: "Second check", spaceId: "sync-check-second")
-        let genesis = try first.store.prepareSyncGenesis(origin: origin, generation: generation, backup: first.backup, choices: "{}")
-        let request = genesis.provisionRequest()
-        var proof = Data([0x82])
-        proof.append(request)
-        proof.append(contentsOf: [0x58, 0x40])
-        proof.append(try operatorKey.signature(for: request))
-        let sponsor = try genesis.confirmProvision(operatorKey: deployment.operator, proof: proof, platform: first.slot)
+        let url = "https://second.test"
+        let tab = try second.store.createTab(windowId: "window", url: url)
+        guard let item = tab.selectedId else { throw CoreError.Store(message: "Missing local tab.") }
+        let page = try second.store.liveOpen(windowId: "window", item: item, url: url)
+        let sponsor = try createGroup(profile: first)
+        let deployment = sponsor.deployment()
         try install(group: sponsor, profile: first, creator: true)
         Thread.sleep(forTimeInterval: 61)
 
@@ -139,6 +280,7 @@ public enum SyncSettingsCheck {
         do {
             let restarted = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
                                           slot: credentialSlot, installed: {})
+            restarted.start()
             storedPair = try withExtendedLifetime(restarted) {
                 guard credentialSlot.completedPair.wait(timeout: .now() + 45) == .success,
                       let keys = try credentialSlot.read(.group) else {
@@ -149,6 +291,8 @@ public enum SyncSettingsCheck {
         }
         let joined = try restoreSyncGroup(bytes: storedPair.credentials, platform: second.slot)
         try install(group: joined, profile: second, creator: false)
+        try expect(second.store.takeSyncPageChanges().closed.isEmpty && second.store.liveTab(item: item) == page.id,
+                   "Initial approval closed a page in the paired profile.")
         let names = Set(second.store.snapshot(windowId: "window").spaces.map(\.title))
         guard names.isSuperset(of: ["Shared check", "Second check"]),
               let left = try first.slot.pinRead(), let right = try second.slot.pinRead(), left != right else {
@@ -157,6 +301,25 @@ public enum SyncSettingsCheck {
 
         let leftCredentials = try sponsor.credentialBytes()
         let rightCredentials = try joined.credentialBytes()
+        Thread.sleep(forTimeInterval: 61)
+        let directory = SyncProfileDirectory.newName()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("first/User Data/" + directory), withIntermediateDirectories: false)
+        try first.store.registerRegularProfiles(directories: [directory])
+        _ = try first.store.createSpaceInProfile(windowId: "window", name: "Retry check", spaceId: "retry", directory: directory)
+        for _ in 0..<2 {
+            _ = try runCredentialSync(workspace: first.store, bytes: leftCredentials, platform: first.slot, send: true)
+        }
+        let folders = root.appendingPathComponent("second/User Data")
+        let moved = root.appendingPathComponent("second/moved")
+        try FileManager.default.moveItem(at: folders, to: moved)
+        let receiver = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
+                                     slot: credentialSlot, installed: {})
+        func received() -> Bool { second.store.snapshot(windowId: "window").spaces.contains { $0.id == "retry" } }
+        receiver.retry()
+        try expect(second.slot.allocationFailed && !received(), "Expected a failed allocation before Retry.")
+        try FileManager.default.moveItem(at: moved, to: folders)
+        receiver.retry()
+        try expect(received(), "Retry did not receive the new space.")
         let lower = root.appendingPathComponent("lower.sqlite").path
         try second.store.initialSyncBackup(path: lower)
         let unpinnedCopy = root.appendingPathComponent("unpinned.sqlite").path
@@ -177,7 +340,7 @@ public enum SyncSettingsCheck {
               try rotated.deviceStatus(platform: first.slot).allSatisfy({ $0.ackExpected && !$0.acknowledged }) else {
             throw CoreError.Store(message: "Rotation did not commit separately from survivor acknowledgments.")
         }
-        _ = try runCredentialSync(workspace: second.store, window: "window", bytes: rightCredentials, platform: second.slot)
+        _ = try runCredentialSync(workspace: second.store, bytes: rightCredentials, platform: second.slot, send: true)
         let survivor = try restoreSyncGroup(bytes: rightCredentials, platform: second.slot)
         try survivor.ackEpoch(platform: second.slot)
         guard try rotated.deviceStatus(platform: first.slot).filter(\.acknowledged).count == 1 else {
@@ -299,7 +462,7 @@ public enum SyncSettingsCheck {
         }
         guard preview.readiness else {
             let value = try JSONSerialization.jsonObject(with: Data(preview.previewJson.utf8)) as? [String: Any]
-            let conflicts = (value?["conflicts"] as? [[String: Any]])?.compactMap { $0["field"] as? String } ?? []
+            let conflicts = (value?["questions"] as? [[String: Any]])?.compactMap { $0["field"] as? String } ?? []
             throw CoreError.Store(message: "Fixture preview needs choices: " + conflicts.joined(separator: ", "))
         }
         let lease = try group.initialAcquire(platform: profile.slot)

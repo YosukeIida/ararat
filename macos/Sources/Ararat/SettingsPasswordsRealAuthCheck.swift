@@ -321,7 +321,7 @@ enum PasswordsAuthPrompt {
         task.arguments = ["-x", "-o", "-l\(id)", path]
         do { try task.run(); task.waitUntilExit() } catch { return failed(.launch) }
         guard task.terminationStatus == 0 else { return failed(.exit(task.terminationStatus)) }
-        guard FileManager.default.fileExists(atPath: path) else { return failed(.invalidPNG) }
+        guard FileManager.default.fileExists(atPath: path) else { return failed(.missingFile) }
         return path
     }
 }

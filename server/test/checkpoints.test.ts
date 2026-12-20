@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import worker from "../src/worker";
 import { base64url, binary, chunkBytes, decode, encode, hash, tuple, type Value } from "../src/wire";
 import {
-  append, checkpoint, config, epochSeed, fill, generation, group, groupPath, locator, manifest, openStage,
+  addition, admitSeed, identity, prepare, append, checkpoint, config, epochSeed, fill, generation, group, groupPath, locator, manifest, openStage,
   paced, recoverySeed, result, rootLease, send, sign, signedBlob, signedRequest, sql, stageChunk, started,
 } from "./support";
 
@@ -14,6 +14,7 @@ test("checkpoint commit compares indexed chunk metadata and the current cut whil
     const a = await started();
     const id = fill(16, 18);
     const stage = await openStage(a.author, id, a.tip);
+    expect(await openStage(a.author, id, a.tip)).toEqual(stage);
     const first = await signedBlob(a.author, 1n, 1n, [id, 0n], fill(32, 24), null, null);
     const initialCheckpoint = await manifest(a.author, id, 1n, "periodic", a.tip, a.initial.digest, [], 1n, [first]);
     const truncated = first.raw.subarray(0, -1);
@@ -37,7 +38,7 @@ test("checkpoint commit compares indexed chunk metadata and the current cut whil
     const lease = binary(leaseRaw, 16);
     expect([checkpointHash, frozen]).toEqual([verified.digest, cut]);
     const unguarded = await signedBlob(a.author, 1n, 1n, 2n, fill(32, 26), changed.chain, verified.digest);
-    await result(await append(a.author, 1n, unguarded), 409);
+    expect(await result(await append(a.author, 1n, unguarded), 409)).toEqual([409n, 1800n]);
     const guarded = await signedBlob(a.author, 1n, 1n, 2n, fill(32, 27), changed.chain, verified.digest, 1024, lease);
     await result(await append(a.author, 1n, guarded));
     const id2 = fill(16, 19);
@@ -52,6 +53,9 @@ test("checkpoint commit compares indexed chunk metadata and the current cut whil
 
     const names = [second.name, changed.name, a.blob.name].map(base64url).join(",");
     const read = { epoch: 1n, read: epochSeed };
+    const earlier = await send("GET", epoch1 + "/snapshots/" + base64url(verified.digest), a.author, undefined, read);
+    expect(earlier.status).toBe(200);
+    expect(new Uint8Array(await earlier.arrayBuffer())).toEqual(verified.raw);
     expect(await result(await send("GET", epoch1 + "/blobs?names=" + names, a.author, undefined, read)))
       .toEqual([[second.name, second.raw], [changed.name, changed.raw], [a.blob.name, a.blob.raw]]);
     await result(await send("GET", unreadable, a.author, undefined, read), 404);
@@ -67,7 +71,8 @@ test("large logs reach the charged byte cap independently of count and bulk read
   for (let index = 1; index <= 8; index++) {
     const value = await signedBlob(a.author, 1n, 1n, BigInt(index), fill(32, 80 + index), previous,
       a.initial.digest, 1024 * 1024);
-    await result(await append(a.author, 1n, value), index === 8 ? 507 : 200);
+    const receipt = await result(await append(a.author, 1n, value), index === 8 ? 507 : 200);
+    if (index === 8) expect(receipt).toEqual([507n, 300n]);
     if (index < 8) accepted.push(value);
     previous = value.chain;
   }
@@ -81,7 +86,39 @@ test("large logs reach the charged byte cap independently of count and bulk read
   expect(state.tail_bytes).toBeLessThan(8 * 1024 * 1024);
 });
 
-test("competing lease requests freeze one cut and reclaim a canceled stage in indexed batches", async () => {
+test("a lost lease receipt can only be recovered by its holder without extending the deadline", async () => {
+  await paced(async advance => {
+    const a = await started();
+    const peer = await identity(fill(32, 95));
+    await result(await prepare(peer, 1n, 1n));
+    const add = await addition(a.statement, a.tip, a.author, peer, null);
+    await result(await send("POST", "/v1/recovery/" + base64url(locator) + "/devices", peer, add.body,
+      { locator, recovery: admitSeed }));
+    const acquire = () => rootLease("initial", a.author, add.tip);
+    const lost = tuple(await result(await acquire()), 4);
+    await result(await rootLease("initial", peer, add.tip), 409);
+    await result(await rootLease("rotation", a.author, add.tip, fill(16, 42)), 409);
+    await result(await rootLease("initial", a.author, a.tip), 409);
+    for (let i = 0; i < 10; ++i) {
+      advance(60);
+      expect(await result(await acquire())).toEqual(lost);
+    }
+    advance(1);
+    await result(await acquire(), 409);
+    const renewed = tuple(await result(await send("POST", groupPath + "/exclusive-lease", a.author, encode(["renew", lost[0]]))), 4);
+    expect(renewed[0]).toEqual(lost[0]);
+    advance(600);
+    expect(await result(await acquire())).toEqual(renewed);
+    advance(1);
+    await result(await acquire(), 409);
+    advance(1200);
+    const next = tuple(await result(await acquire()), 4);
+    expect(next[0]).not.toEqual(lost[0]);
+    expect(next[1]).toBe(BigInt(Date.now() / 1000 + 1800));
+  });
+});
+
+test("repeated rotation requests freeze one cut and reclaim a canceled stage in indexed batches", async () => {
   const a = await started();
   const draft = fill(16, 32);
   const stage = await openStage(a.author, draft, a.tip);
@@ -94,8 +131,10 @@ test("competing lease requests freeze one cut and reclaim a canceled stage in in
     rootLease("rotation", a.author, a.tip, next),
     rootLease("rotation", a.author, a.tip, next),
   ]);
-  expect(candidates.map(response => response.status).sort()).toEqual([200, 409]);
-  const [lease] = tuple(await result(candidates.find(response => response.status === 200)!), 4);
+  const receipt = tuple(await result(candidates[0]), 4);
+  expect(await result(candidates[1])).toEqual(receipt);
+  await result(await rootLease("rotation", a.author, a.tip, fill(16, 43)), 409);
+  const [lease] = receipt;
   const id = binary(lease, 16);
   const counters = () => sql(db => ({
     chunks: db.exec<{ count: number }>("SELECT count(*) AS count FROM snapshot_chunk WHERE snapshot_id = ?", draft.buffer).one().count,
@@ -195,6 +234,11 @@ test("ordinary writes stop at their durable quota, then a maximum rotation uses 
     expect(ordinary).toBeLessThanOrEqual(50000);
 
     advance(60);
+    const startBytes = await sql(db => {
+      db.exec("UPDATE sync_group SET log_count = 100000, log_bytes = ?, metadata = ?",
+        224 * 1024 * 1024, 13 * 1024 * 1024 - 256 * 1024);
+      return db.databaseSize;
+    });
     const id = fill(16, 79);
     const [rawLease, , checkpointHash, frozen] = tuple(await result(await rootLease("rotation", a.author, a.tip, id)), 4);
     const lease = binary(rawLease);
@@ -237,6 +281,7 @@ test("ordinary writes stop at their durable quota, then a maximum rotation uses 
     expect(counters.chunks).toBe(900);
     expect(counters.bytes).toBeGreaterThan(225 * 1000 * 1000);
     expect(counters.bytes).toBeLessThan(1_000_000_000);
+    expect(counters.bytes - startBytes).toBeLessThan(240 * 1024 * 1024);
     console.info("relay load", { logs: count, ...counters });
     const epoch2 = groupPath + "/epochs/2";
     const read = { epoch: 2n, read: epochSeed2 };
@@ -245,3 +290,35 @@ test("ordinary writes stop at their durable quota, then a maximum rotation uses 
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(next.raw);
   });
 }, 120_000);
+
+test("a restarted uploader reuses its snapshot ID after expired chunks are reclaimed", async () => {
+  await paced(async advance => {
+    const a = await started();
+    const id = fill(16, 18);
+    const stage = await openStage(a.author, id, a.tip);
+    const chunk = await signedBlob(a.author, 1n, 1n, [id, 0n], fill(32, 24), null, null);
+    await result(await stageChunk(a.author, stage, 0, chunk.raw));
+    advance(1801);
+    const begin = () => send("POST", groupPath + "/snapshot-stage", a.author, encode([id, a.tip, null]));
+    expect(await result(await begin(), 409)).toEqual([409n, 0n]);
+    expect(await result(await begin(), 409)).toEqual([409n, 0n]);
+    expect(await openStage(a.author, id, a.tip)).not.toEqual(stage);
+  });
+});
+
+test("only an epoch reader sees charged tail, lifetime, capacity and daily limits", async () => {
+  const a = await started();
+  const path = epoch1 + "/limits";
+  await result(await send("GET", path, a.author, undefined, { epoch: 1n }), 401);
+  const read = { epoch: 1n, read: epochSeed };
+  const log = await signedBlob(a.author, 1n, 1n, 1n, fill(32, 25), null, a.initial.digest);
+  await result(await append(a.author, 1n, log));
+  const limits = tuple(await result(await send("GET", path, a.author, undefined, read)), 9);
+  const charge = BigInt(log.raw.length + 128);
+  expect(limits.slice(0, 4)).toEqual([1n, charge, 1n, charge]);
+  expect(limits[4]).toBeGreaterThan(0n);
+  expect(limits[5]).toBeGreaterThan(0n);
+  expect(limits[6]).toBeGreaterThan(0n);
+  expect(limits[7]).toEqual(0n);
+  expect(limits[8]).toBeGreaterThan(0n);
+});

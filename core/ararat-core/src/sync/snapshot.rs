@@ -207,6 +207,31 @@ impl Build<'_> {
     }
 }
 
+pub(super) fn historical_cut(epoch: &Epoch, raw: &[u8], hash: Digest) -> Result<Vec<Head>> {
+    let value = decode(raw, CHUNK_LIMIT)?;
+    let [statement, signature] = tuple(&value)?;
+    let [v, group, number, author, id, purpose, roster, source, cut, length, index] = tuple(statement)?;
+    version(v)?;
+    fixed::<16>(id)?;
+    let count = natural(length)?.div_ceil(CHUNK_PAYLOAD as u64);
+    if crypto::digest(raw) != hash || fixed::<16>(group)? != epoch.group()
+        || natural(number)? != epoch.epoch() || string(purpose)? != "periodic"
+        || fixed::<32>(source)? != epoch.base() || count > MAX_CHUNKS as u64
+        || list(index)?.len() as u64 != count
+    {
+        return Err(invalid("Invalid historical checkpoint scope"));
+    }
+    let revision = epoch.roster_revision(&fixed(roster)?)
+        .filter(|n| *n >= epoch.epoch_base_revision().0)
+        .ok_or_else(|| invalid("Historical checkpoint roster is outside the epoch"))?;
+    crypto::verify(
+        &epoch.key(revision, &fixed(author)?)?,
+        &array([text("ararat-sync/v1/snapshot"), statement.clone()]),
+        &fixed(signature)?,
+    )?;
+    heads(cut)
+}
+
 pub fn verify(epoch: &Epoch, snapshot: &Snapshot, relay_millis: u64) -> Result<Verified> {
     let manifest = decode(&snapshot.manifest, CHUNK_LIMIT)?;
     let [statement, signature] = tuple(&manifest)?;

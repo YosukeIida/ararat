@@ -1,6 +1,8 @@
+import SQLite3
 import AppKit
 import AraratEngineAPI
-import AraratKit
+@testable import AraratKit
+@testable import AraratUI
 import ObjectiveC.runtime
 import Testing
 @testable import Ararat
@@ -254,7 +256,7 @@ func externalOpenQueuesBeforeTheWorkspaceIsReadyAndKeepsTrustAndOrder() {
 }
 
 @Test @MainActor
-func atcFixtureRoutesThroughTheCoreAndFallsBackAfterDeletion() throws {
+func atcFixtureKeepsTheRulesProfileUntilThatProfileIsDeleted() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -273,8 +275,13 @@ func atcFixtureRoutesThroughTheCoreAndFallsBackAfterDeletion() throws {
         #expect(store.route(url: "https://atc-rule-recent.test/").destination == .space(.space("named")))
         #expect(store.routing() == rules)
         _ = try store.liveDeleteSpace(windowId: "atc", spaceId: "named")
-        #expect(store.route(url: ATCRoutingCheck.coldURL).destination == .littleWindow(.default))
+        #expect(store.route(url: ATCRoutingCheck.coldURL).destination == .littleWindow(.named("Profile 1")))
+        #expect(store.route(url: "https://atc-rule-recent.test/").destination == .littleWindow(.named("Profile 1")))
         #expect(store.routing() == rules)
+        try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: "Profile 1"))
+        try store.finishProfileDeletion(directory: "Profile 1")
+        #expect(store.route(url: ATCRoutingCheck.coldURL).destination == .littleWindow(.default))
+        #expect(!store.snapshot(windowId: "atc").profiles.contains { $0.directory == "Profile 1" })
     }
 }
 
@@ -320,6 +327,27 @@ private final class ATCTestHost: NSObject {
     @objc func activeItemId() -> String? { activeItem }
     @objc func isClosing() -> Bool { false }
     @objc func isClosingAll() -> Bool { false }
+    var opened: [String] = []
+    var refused: String?
+    @objc func hasActiveTab() -> Bool { false }
+    @objc func tabs() -> [Any] { [] }
+    @objc func refreshWorkspaceWindowTitle() {}
+    @objc(setDelegate:) func setDelegate(_ d: Any?) {}
+    @objc func delegate() -> Any? { nil }
+    @objc func navigationTarget() -> [String: Any]? { nil }
+    @objc func extensionActions() -> [Any] { [] }
+    @objc(prepareTransferProfile:) func prepareTransferProfile(_ p: String) {}
+    @objc(cancelPendingOpen:) func cancelPendingOpen(_ id: String) -> Bool { false }
+    @objc func setWorkspacePageHidden(_ hidden: Bool) {}
+    @objc func setProfileDirectory(_ value: String) -> Bool { profile = value; return true }
+    @objc func hasBrowser() -> Bool { true }
+    @objc(hasBrowserForProfile:) func hasBrowser(forProfile p: String) -> Bool { true }
+    @objc(openURL:commandId:itemId:profile:external:untrusted:historyStamp:)
+    func openURL(_ url: String, commandId: String, itemId: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
+        if refused == url { return false }
+        opened.append("\(url)|\(profile)|\(external)|\(untrusted)")
+        return true
+    }
 }
 
 @Test @MainActor
@@ -388,4 +416,126 @@ func externalSpacePrefersTheWindowShowingItThenTheKeyWindowOfItsProfile() {
     #expect(Runtime.externalWindow(windows: [key], space: "b", profile: "Profile 1") == nil)
     keyHost.value.close()
     showingHost.value.close()
+}
+
+@Test @MainActor
+func externalMostRecentWithoutSpacesUsesDefaultOrTheSurvivorAndReportsTheAddress() {
+    var snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [
+        WorkspaceProfile(directory: "Work", name: "Work"), WorkspaceProfile(directory: "Default", name: "Personal")
+    ])
+    #expect(Runtime.externalDestination(.space(.mostRecent), snapshot: snapshot) == .littleWindow("Default"))
+    snapshot.profiles.removeLast()
+    #expect(Runtime.externalDestination(.space(.mostRecent), snapshot: snapshot) == .littleWindow("Work"))
+    let address = "https://example.test/failed?item=123"
+    #expect(Runtime.externalLinkAlert(address).informativeText == address)
+}
+
+@MainActor
+private func routingWindow(_ id: String, path: String, session: WorkspaceSession) throws -> (Runtime, ATCTestHost) {
+    _ = NSApplication.shared
+    class_addProtocol(ATCTestHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let runtime = Runtime(windowID: id)
+    let engine = try EngineAdapter(path: path, windowID: id, card: NSView(), session: session)
+    let host = ATCTestHost()
+    host.profile = "Default"
+    runtime.host = (host as! any ARWindowHostAPI)
+    runtime.adapter = engine
+    engine.host = runtime.host
+    runtime.workspace = WorkspaceAdapter(windowID: id, session: session)
+    runtime.snapshot = session.queue.sync { session.store!.snapshot(windowId: id) }
+    return (runtime, host)
+}
+
+@MainActor
+private func waitForRouting(_ ready: () -> Bool) async throws {
+    for _ in 0..<200 {
+        if ready() { return }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(ready())
+}
+
+@Test(arguments: ["settings", "sidebar"]) @MainActor
+func firstSpaceOpensPagesInItsProfileInBothWindows(route: String) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("db").path
+    do {
+        let store = try WorkspaceStore.open(path: path)
+        try store.registerRegularProfiles(directories: ["Default", "Work"])
+        _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home")
+        let tab = try store.createTab(windowId: "w", url: "https://kept.test")
+        _ = try store.closeItem(windowId: "w", id: #require(tab.selectedId))
+        try store.flush()
+    }
+    var db: OpaquePointer?
+    try #require(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    try #require(sqlite3_exec(db, "DELETE FROM records WHERE kind = 'space'", nil, nil, nil) == SQLITE_OK)
+    let session = WorkspaceSession()
+    let (runtime, host) = try routingWindow("w", path: path, session: session)
+    defer { runtime.adapter?.shutdown(); host.value.close() }
+    let (other, second) = try routingWindow("other", path: path, session: session)
+    defer { other.adapter?.shutdown(); second.value.close() }
+    runtime.children = [other]
+    other.root = runtime
+    other.adapter?.onSnapshot = { [weak other] snapshot in other?.receiveWorkspaceSnapshot(snapshot) }
+    #expect(runtime.needsSpace && other.needsSpace)
+    let workspace = try #require(runtime.workspace)
+    let sidebar = SidebarView(snapshot: runtime.snapshot)
+    runtime.sidebar = sidebar
+    if route == "settings" {
+        let model = SettingsModel(snapshot: runtime.snapshot, adapter: workspace, publish: { runtime.showWorkspaceEdit($0) }, resetWidth: {},
+                                  keyBindings: KeyBindingsModel(adapter: workspace), airTraffic: AirTrafficModel(adapter: workspace))
+        try await withCheckedThrowingContinuation { c in model.createSpace("W", inProfile: "Work") { c.resume(with: $0) } }
+    } else {
+        sidebar.onShowSpace = { runtime.switchWorkspaceSpace($0) }
+        let next: WorkspaceSnapshot = try await withCheckedThrowingContinuation { c in
+            workspace.createSpace(name: "W", selectingProfile: "Work") { c.resume(with: $0) }
+        }
+        sidebar.applyCreatedSpace(snapshot: next)
+        runtime.show(next)
+    }
+    try await waitForRouting { second.profile == "Work" && (route == "settings" || host.profile == "Work") }
+    for (window, target) in [(runtime, host), (other, second)] {
+        #expect(target.profile == "Work")
+        window.adapter?.openCommandURL("https://new.test", expectedSpace: window.snapshot.shownSpaceId, profile: target.profile)
+    }
+    try await waitForRouting { !host.opened.isEmpty && !second.opened.isEmpty }
+    #expect(host.opened == ["https://new.test|Work|false|false"])
+    #expect(second.opened == host.opened)
+}
+
+@Test @MainActor
+func externalLinksKeepTrustAndOrderAcrossARefusal() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("db").path
+    let deletion = try ProfileDeletion(engine: StartupProfiles(), userData: directory.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
+    let previous = Launcher.profileDeletion
+    Launcher.profileDeletion = deletion
+    defer { Launcher.profileDeletion = previous }
+    let session = deletion.session
+    let store = try session.queue.sync { try session.openRegularStore(path: path) }
+    let (runtime, host) = try routingWindow("w", path: path, session: session)
+    defer { runtime.adapter?.shutdown(); host.value.close() }
+    _ = try store.setDefaultDestination(windowId: "w", destination: .space(.mostRecent))
+    host.refused = "https://c.test"
+    var alerts: [String] = []
+    runtime.reportExternalLinkFailure = { alerts.append($0) }
+    runtime.openURLs([("https://a.test", true), ("https://b.test", false), ("https://c.test", true), ("https://d.test", true)])
+    try await waitForRouting { runtime.externalURLs.isEmpty }
+    #expect(host.opened == ["https://a.test|Default|true|true", "https://b.test|Default|true|false", "https://d.test|Default|true|true"])
+    #expect(alerts == ["https://c.test"])
+    let snapshot = session.queue.sync { store.snapshot(windowId: "w") }
+    let space = try #require(snapshot.shownSpaceId)
+    let opened = await withCheckedContinuation { continuation in
+        runtime.adapter!.openExternalURL(("https://wrong.test", false), space: space, profile: "Work") { continuation.resume(returning: $0) }
+    }
+    #expect(!opened)
+    #expect(session.queue.sync { store.snapshot(windowId: "w") } == snapshot)
+    #expect(snapshot.spaces.flatMap(\.today).compactMap(\.url).sorted() == ["https://a.test", "https://b.test", "https://d.test"])
+    #expect(snapshot.archive.contains { $0.url == "https://c.test" })
 }

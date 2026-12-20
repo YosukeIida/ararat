@@ -270,7 +270,11 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
             formatter.timeStyle = .none
             archiveRows = []
             var previousDay: Date?
-            for entry in archive.sorted(by: { $0.lifecycleChangedAt == $1.lifecycleChangedAt ? $0.id < $1.id : $0.lifecycleChangedAt > $1.lifecycleChangedAt }) {
+            for entry in archive.sorted(by: {
+                $0.lifecycleChangedAt == $1.lifecycleChangedAt
+                    ? $0.id.utf8.lexicographicallyPrecedes($1.id.utf8)
+                    : $0.lifecycleChangedAt > $1.lifecycleChangedAt
+            }) {
                 let date = Date(timeIntervalSince1970: Double(entry.lifecycleChangedAt) / 1000)
                 let day = calendar.startOfDay(for: date)
                 if day != previousDay {

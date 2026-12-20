@@ -339,7 +339,7 @@ expect_signatures 'Ararat Preview' team
 [[ "$(plutil -extract LSMinimumSystemVersion raw -o - "$scratch/release/Ararat Preview.app/Contents/Info.plist")" == 14.2 ]]
 
 printf 'ARARAT_SPARKLE_VM_ONLY\n' >> "$scratch/products/Ararat"
-cp "$scripts/release.sh" "$repo/macos/scripts/"
+cp "$scripts/release.sh" "$scripts/configure-updates.sh" "$repo/macos/scripts/"
 cat > "$scratch/bin/git" <<'GIT'
 #!/bin/bash
 case "$1" in
@@ -351,14 +351,15 @@ case "$1" in
   *) exit 1 ;;
 esac
 GIT
-for command in gh nix; do
-  printf '#!/bin/bash\nexit 0\n' > "$scratch/bin/$command"
-  chmod +x "$scratch/bin/$command"
-done
+printf '#!/bin/bash\n[[ "$1 $2" == "repo view" ]] || exit 1\necho YosukeIida/ararat\n' > "$scratch/bin/gh"
+printf '#!/bin/bash\nexit 0\n' > "$scratch/bin/nix"
+chmod +x "$scratch/bin/gh" "$scratch/bin/nix"
 mkdir -p "$repo/source/out/Ararat"
 cp -R "$engine" "$repo/source/out/Ararat/Chromium.app"
 ln -s "$scratch/source/chrome" "$repo/source/chrome"
-if ARARAT_SPARKLE_VM=1 ARARAT_SIGNING_IDENTITY="$hash" /bin/bash "$repo/macos/scripts/release.sh" \
+if ARARAT_ED_PUBLIC_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+  ARARAT_SPARKLE_VM=1 ARARAT_SIGNING_IDENTITY="$hash" \
+  ARARAT_NOTARY_KEY="$scratch/log" ARARAT_NOTARY_KEY_ID=id ARARAT_NOTARY_ISSUER=issuer /bin/bash "$repo/macos/scripts/release.sh" \
   v1.2.3-preview.1 --dry-run --engine "$repo/source/out/Ararat/Chromium.app" > "$scratch/log" 2>&1; then
   echo "Release accepted the VM update executable" >&2
   exit 1

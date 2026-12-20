@@ -2,9 +2,9 @@
 
 [日本語](system-erd.ja.md)
 
-This is the canonical system-wide ERD for feature plans. It covers the 18 SQLite tables and 49 columns that `ararat-core` creates in the workspace database. [Workspace storage](../core/ararat-core/src/storage.rs) defines the first three tables. [Sync storage](../core/ararat-core/src/sync/store.rs) defines the other 15. Chromium profile databases and the sync relay are outside this scope.
+This is the canonical system-wide ERD for feature plans. It covers the 19 persistent SQLite tables and 51 columns that `ararat-core` creates in the workspace database. [Workspace storage](../core/ararat-core/src/storage.rs) defines the first three tables. [Sync storage](../core/ararat-core/src/sync/store.rs) defines the other 16. Sync creates `sync_journal_cursor` on demand. Chromium profile databases and the sync relay are outside this scope.
 
-SQLite also creates `sqlite_sequence` to track `AUTOINCREMENT` values. The count of 18 excludes this internal table.
+SQLite also creates `sqlite_sequence` to track `AUTOINCREMENT` values. The count of 19 excludes this internal table.
 
 ## Reading guide
 
@@ -134,12 +134,17 @@ erDiagram
         BLOB payload "NOT NULL"
         BLOB raw "NOT NULL"
     }
+    sync_journal_cursor {
+        INTEGER only_row PK "NOT NULL CHECK (only_row = 1)"
+        INTEGER seq "NOT NULL"
+    }
     sync_checkpoint {
         INTEGER only_row PK "NOT NULL CHECK (only_row = 1)"
         BLOB checkpoint "NOT NULL"
     }
     classDef ararat fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e
     class sync_log ararat
+    class sync_journal_cursor ararat
     class sync_checkpoint ararat
 ```
 
@@ -149,6 +154,8 @@ erDiagram
 | `sync_log` | `digest` | Digest of the batch at this coordinate |
 | `sync_log` | `payload` | Encoded log used to rebuild sync state |
 | `sync_log` | `raw` | Original batch bytes, empty when unavailable at installation |
+| `sync_journal_cursor` | `only_row` | Singleton key (1) |
+| `sync_journal_cursor` | `seq` | Last journal sequence allocated when verified records were installed, or 0 for an empty journal |
 | `sync_checkpoint` | `only_row` | Singleton key (1) |
 | `sync_checkpoint` | `checkpoint` | JSON tuple of epoch, checkpoint hash, clock, and stream heads used to seed replay |
 
@@ -269,4 +276,4 @@ erDiagram
 | `sync_initial_edit` | `ordinal` | Replay order for edits made during initial publication |
 | `sync_initial_edit` | `body` | JSON array of edits to remap when installing the merged workspace |
 | `sync_local_key` | `kind` | Sync key type excluded from publication for this ID |
-| `sync_local_key` | `id` | ID within that type kept local by the initial merge |
+| `sync_local_key` | `id` | ID kept local during initial merge or recovery of an ambiguous unbound destination |

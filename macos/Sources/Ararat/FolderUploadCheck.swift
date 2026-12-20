@@ -165,13 +165,17 @@ extension Runtime {
                 return false
             }
             let message = String(decoding: error.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let image = (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap { NSBitmapImageRep(data: $0) }
-            let written = task.terminationStatus == 0 && image != nil
+            let imageFailure: ScreenCaptureFailure?
+            do {
+                let data = try readCapture(at: URL(fileURLWithPath: path))
+                imageFailure = NSBitmapImageRep(data: data) == nil ? .invalidPNG : nil
+            } catch { imageFailure = error }
+            let failure = task.terminationStatus == 0 ? imageFailure : .exit(task.terminationStatus)
+            let written = failure == nil
             let details = " way=region frame=\(frame) screen_top=\(screenTop) status=\(task.terminationStatus) written=\(written) error=\(message)"
             check.details["capture_status"] = task.terminationStatus
             check.details["capture_error"] = message
-            guard written else {
-                let failure = task.terminationStatus == 0 ? ScreenCaptureFailure.invalidPNG : .exit(task.terminationStatus)
+            if let failure {
                 failure.trace(name: captureName, details: details)
                 return false
             }

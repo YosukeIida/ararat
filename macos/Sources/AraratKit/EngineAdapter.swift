@@ -87,6 +87,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private var failureViews: [String: PageFailureView] = [:]
     public var onFailureCloseForCheck: ((String) -> Void)?
     private var displayedSelection: String?
+    private var syncSelection: String?
     private var switcherThumbnails = SwitcherThumbnailCache()
     public var onSwitcherThumbnailsChanged: (@MainActor (Set<String>) -> Void)?
     public var onSwitcherThumbnailTrace: (@MainActor ([String: Any]) -> Void)?
@@ -440,8 +441,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     try opened.showSpace(windowId: windowID, spaceId: "little-work")
                     _ = try opened.createTab(windowId: windowID, url: "data:text/html,<title>Little Window seed</title>")
                 }
-            } else if empty {
-                _ = try opened.createSpace(windowId: windowID, name: "Space", spaceId: UUID().uuidString)
+            } else if empty, let profile = opened.initialSpaceProfile() {
+                let id = UUID().uuidString
+                _ = try opened.createSpaceInProfile(windowId: windowID, name: "Space", spaceId: id, directory: profile)
+                try opened.showSpace(windowId: windowID, spaceId: id)
             }
             if seedCheck || seedSingleCheck {
                 for name in seedSingleCheck ? ["One"] : ["One", "Two", "Three"] {
@@ -844,7 +847,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         failed && previous != nil && previous == selected && generation == current && !deferred && key && handoffs == 0
     }
 
-    private var isKeyWindow: Bool {
+    var isKeyWindow: Bool {
         guard let host, (host as AnyObject).responds(to: #selector(ARWindowHostAPI.window)) else { return false }
         return host.window().isKeyWindow
     }
@@ -1049,28 +1052,38 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return (leaves(split).count, true, dragBaseline != nil)
     }
 
-    public func openExternalURLs(_ urls: [(url: String, untrusted: Bool)], completion: @escaping () -> Void = {}) {
+    public func openExternalURL(_ entry: (url: String, untrusted: Bool), space: String, profile: String,
+                                completion: @escaping (Bool) -> Void) {
         queue.async {
             do {
-                guard let store = self.store else { DispatchQueue.main.async(execute: completion); return }
-                var commands: [(LiveCommand, Bool)] = []
-                var snapshot: WorkspaceSnapshot?
-                for entry in urls {
-                    let current = try store.createTab(windowId: self.windowID, url: entry.url)
-                    if let id = current.selectedId {
-                        let command = try store.liveOpen(windowId: self.windowID, item: id, url: entry.url)
-                        self.traceLittleWindow("reserve source=external item=\(id) command=\(command.id)")
-                        self.pendingSelectionCommands.insert(command.id)
-                        commands.append((command, entry.untrusted))
-                    }
-                    snapshot = current
-                }
+                guard let store = self.store else { DispatchQueue.main.async { completion(false) }; return }
+                let current = try store.createExternalTab(windowId: self.windowID, space: space, profile: profile, url: entry.url)
+                guard let id = current.selectedId else { DispatchQueue.main.async { completion(false) }; return }
+                let command = try store.liveOpen(windowId: self.windowID, item: id, url: entry.url)
+                self.pendingSelectionCommands.insert(command.id)
                 DispatchQueue.main.async {
-                    for (command, untrusted) in commands { self.execute(command, external: untrusted) }
-                    if let snapshot { self.deliverIfCurrent(snapshot) }
-                    completion()
+                    var opened = false
+                    self.execute(command, external: entry.untrusted, onOpen: { opened = true })
+                    if opened {
+                        self.deliverIfCurrent(current)
+                        completion(true)
+                        return
+                    }
+                    self.queue.async {
+                        defer { DispatchQueue.main.async { completion(false) } }
+                        guard store.liveTab(item: id) == nil,
+                              store.snapshot(windowId: self.windowID).spaces.first(where: { $0.id == space })?
+                                .today.contains(where: { $0.id == id && $0.url == entry.url }) == true else { return }
+                        do {
+                            let after = try store.closeItem(windowId: self.windowID, id: id)
+                            DispatchQueue.main.async {
+                                self.deliverIfCurrent(after)
+                                self.onWorkspaceChange?()
+                            }
+                        } catch { self.report(error) }
+                    }
                 }
-            } catch { self.report(error); DispatchQueue.main.async(execute: completion) }
+            } catch { self.report(error); DispatchQueue.main.async { completion(false) } }
         }
     }
 
@@ -1245,7 +1258,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return id
     }
 
-    private func loadCloseSuccessor(_ id: String) {
+    private func loadCloseSuccessor(_ id: String, afterSync: Bool = false) {
         guard !restoringSelection, tabHandoffs == 0,
               // A click already on its way keeps the row it names.
               (selectionRequest?.item ?? id) == id,
@@ -1257,7 +1270,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                   return (space.today + space.pinned + space.favorites).first(where: { $0.id == id })?.url
               }) else { return }
         tracePrivate("close-successor open item=\(id)")
-        select(id: id, url: url)
+        select(id: id, url: url, reclaiming: afterSync)
     }
 
     public func pageTranslationItem(forWindowHost host: any ARWindowHostAPI) -> NSMenuItem? {
@@ -1959,6 +1972,36 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return true
     }
 
+    @MainActor
+    package func pageMatchesSyncSelection(_ id: String, rows: [Row]) -> Bool {
+        guard syncSelection == id else { syncSelection = nil; return true }
+        guard let active = host?.activeItemId() else { return false }
+        return splitOwner(active, rows: rows) == splitOwner(id, rows: rows)
+    }
+
+    @MainActor
+    func loadSelectionAfterSync(_ id: String, claimed: inout Set<String>) {
+        guard !selectionClosed, let host, WindowCloseState(host) == .open,
+              !restoringSelection, tabHandoffs == 0, selectionRequest == nil,
+              queue.sync(execute: { store?.selectedItem(windowId: windowID) == id }) else { return }
+        syncSelection = id
+        guard claimed.insert(id).inserted else { return }
+        loadCloseSuccessor(id, afterSync: true)
+    }
+
+    @MainActor
+    package func refreshAfterSync(closing: Set<String> = []) {
+        if let host, !closing.isEmpty {
+            let pages = (host.tabs() as? [any ARTabAPI] ?? []).filter { closing.contains($0.liveId) }
+            if let active = host.activeItemId(), pages.contains(where: { $0.itemId == active }) {
+                invalidateSelection()
+                host.setWorkspacePageHidden(true)
+            }
+            for live in closing { host.discardProfileTab(live) }
+        }
+        refresh()
+    }
+
     public func refresh() { publish() }
 
     public func checkInFlightSelection(item: String) -> (command: String?, resolved: Bool, activated: Bool)? {
@@ -2152,7 +2195,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         else { action() }
     }
 
-    private func execute(_ command: LiveCommand, external: Bool? = nil, selection: SelectionContext? = nil, background: Bool = false) {
+    private func execute(_ command: LiveCommand, external: Bool? = nil, selection: SelectionContext? = nil, background: Bool = false, onOpen: () -> Void = {}) {
         precondition(Thread.isMainThread)
         traceLittleWindow("execute command=\(command.id) kind=\(command.kind) item=\(command.item) requested=\(selectionRequest?.item ?? "nil") host_active=\(host?.activeItemId() ?? "nil")")
         tracePrivate("execute command=\(command.id) item=\(command.item) kind=\(command.kind) generation=\(selectionGeneration) expected=\(selection?.generation.description ?? "nil") background=\(background)")
@@ -2189,7 +2232,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                                             external: external != nil, untrusted: external ?? false, historyStamp: admission.stamp)
                 }
                 if tracingEmptyHost { tracePrivate("open-result command=\(command.id) accepted=\(accepted)") }
-                if accepted { return }
+                if accepted { onOpen(); return }
                 openingSelections.removeValue(forKey: command.id)
             }
             cancelSelectionCommand(command)

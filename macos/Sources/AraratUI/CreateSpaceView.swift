@@ -1,4 +1,5 @@
 import AppKit
+import AraratKit
 
 @MainActor
 final class CreateSpaceView: NSView, NSTextFieldDelegate {
@@ -9,6 +10,8 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
     var onCancel: (() -> Void)?
     private let name = CreateSpaceNameField()
     private let profile = NSTextField(labelWithString: "")
+    private let picker = NSPopUpButton()
+    var directory: String? { picker.selectedItem?.representedObject as? String }
     private let profileCard = NSView()
     private let nameCard = CreateSpaceNameCard()
     private let create = SidebarDockButton(title: "Create Space", target: nil, action: nil)
@@ -66,7 +69,11 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
             .withSymbolConfiguration(.init(pointSize: SidebarMetrics.createSpaceBodySize, weight: .regular))
         person.contentTintColor = .secondaryLabelColor
         person.setAccessibilityHidden(true)
-        let profileValue = NSStackView(views: [person, profile])
+        picker.setAccessibilityLabel("Profile")
+        picker.isHidden = true
+        picker.controlSize = .small
+        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let profileValue = NSStackView(views: [person, profile, picker])
         profileValue.alignment = .centerY
         profileValue.spacing = SidebarMetrics.createSpaceGap
         let profileLabels = NSStackView(views: [caption, profileValue])
@@ -143,12 +150,30 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    func choose(from profiles: [WorkspaceProfile], preferred: String?) {
+        picker.removeAllItems()
+        for choice in profiles {
+            let duplicate = profiles.contains { $0.name == choice.name && $0.directory != choice.directory }
+            let title = duplicate ? "\(choice.name) (\(choice.directory))" : choice.name
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = choice.directory
+            picker.menu?.addItem(item)
+        }
+        if !profiles.isEmpty { picker.selectItem(at: profiles.firstIndex { $0.directory == preferred } ?? 0) }
+        picker.isHidden = profiles.count < 2
+        profile.isHidden = !picker.isHidden
+        prepare(profileName: picker.titleOfSelectedItem ?? "")
+    }
+
     func prepare(profileName: String) {
         profile.stringValue = profileName
         profile.setAccessibilityLabel("Current profile: \(profileName)")
     }
 
     func begin(profileName: String) {
+        picker.removeAllItems()
+        picker.isHidden = true
+        profile.isHidden = false
         prepare(profileName: profileName)
         name.stringValue = ""
         finish(error: nil)
@@ -161,6 +186,7 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
         pendingCreatingStart?.cancel()
         pendingCreatingStart = nil
         name.isEditable = true
+        picker.isEnabled = true
         cancel.isEnabled = true
         error.stringValue = message ?? ""
         error.isHidden = message == nil
@@ -175,6 +201,7 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
         guard active, !submitting, !value.isEmpty else { return }
         submitting = true
         name.isEditable = false
+        picker.isEnabled = false
         cancel.isEnabled = false
         refresh()
         scheduleCreating()

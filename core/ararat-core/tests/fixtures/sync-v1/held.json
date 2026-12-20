@@ -1,0 +1,11 @@
+{
+  "key": {"kind": "key_binding", "schema": 1, "id": "new_tab"},
+  "before": null,
+  "after": [110, 117, 108, 108],
+  "fields": [],
+  "generation": null,
+  "stamp": null,
+  "owner_millis": [1796000000000, 1796000000010],
+  "newer": true,
+  "extension": {"keep": [1, 2]}
+}

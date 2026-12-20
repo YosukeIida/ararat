@@ -13,7 +13,9 @@ public struct SyncPinsCheck {
     public static let argument = "--ararat-check=" + mode
     public static let crashArgument = "--ararat-syncpins-crash="
     static let syncTables = ["sync_anchor", "sync_checkpoint", "sync_fence", "sync_time", "sync_clear",
-                             "sync_clear_cursor", "sync_selected", "sync_previous_local", "sync_pair_anchor",
+                             "sync_download", "sync_retired_checkpoint", "sync_checkpoint_release",
+                             "sync_checkpoint_retry", "sync_checkpoint_upload", "sync_checkpoint_progress",
+                             "sync_clear_cursor", "sync_visit_boundary", "sync_selected", "sync_previous_local", "sync_pair_anchor",
                              "sync_initial_publish", "sync_initial_edit", "sync_local_key"]
 
     struct Failure: Error, CustomStringConvertible {
@@ -129,6 +131,10 @@ public struct SyncPinsCheck {
     final class KillAfterAdvance: SyncPlatform, @unchecked Sendable {
         let inner: SyncPlatform
         init(_ inner: SyncPlatform) { self.inner = inner }
+        func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+            try inner.allocateProfiles(count: count, registered: registered, existing: existing)
+        }
+        func removeLegacySync() {}
         func pinRead() throws -> Data? { try inner.pinRead() }
         func pinAdvance(expected: Data?, next: Data) throws {
             try inner.pinAdvance(expected: expected, next: next)
@@ -211,13 +217,18 @@ public struct SyncPinsCheck {
             return try migrated && kept && disabled && slot.pinRead() == nil
         }
 
-        condition("migration_synced_schema5_fenced") {
+        condition("migration_synced_schema5_reset") {
             let path = try database("migration-synced")
             let slot = platform(path)
-            try fixture(path, slot)
+            do {
+                let member = try WorkspaceStore.openSyncPinsFixture(path: path, platform: slot)
+                _ = try member.createSpaceInProfile(windowId: "w", name: "Local", spaceId: "local", directory: "Default")
+            }
             let currentVersion = try Self.downgradeToSchema5(path)
             try slot.removePins()
-            return try verifyFenced(path, slot, lost: nil, pins: nil)
+            let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
+            return try store.syncWriterState() == nil && slot.pinRead() == nil
+                && store.snapshot(windowId: "w").spaces.contains { $0.id == "local" }
                 && Self.userVersion(path) == currentVersion && Self.syncTablesPresent(path)
         }
 

@@ -22,8 +22,10 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 9;
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
+CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
     kind TEXT NOT NULL,
@@ -61,11 +63,62 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenError {
+    NewerData,
+    Store(StoreError),
+}
+
+impl<T: Into<StoreError>> From<T> for OpenError {
+    fn from(error: T) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+fn check_version(conn: &Connection) -> Result<i64, OpenError> {
+    let version = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > SCHEMA_VERSION { return Err(OpenError::NewerData); }
+    Ok(version)
+}
+
+pub fn has_newer_data(path: &Path) -> bool {
+    matches!(probe_version(path), Err(OpenError::NewerData))
+}
+
+fn probe_version(path: &Path) -> Result<(), OpenError> {
+    use std::fs;
+    use rusqlite::OpenFlags;
+
+    if !path.try_exists()? { return Ok(()); }
+    let path = path.canonicalize()?;
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() > 0 {
+        let dir = tempfile::tempdir()?;
+        let copy = dir.path().join("workspace.sqlite");
+        fs::copy(path, &copy)?;
+        fs::copy(wal, dir.path().join("workspace.sqlite-wal"))?;
+        check_version(&Connection::open(copy)?)?;
+    } else {
+        let mut uri = url::Url::from_file_path(path).map_err(|_| StoreError("Invalid workspace path".into()))?;
+        uri.set_query(Some("immutable=1"));
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        check_version(&Connection::open_with_flags(uri.as_str(), flags)?)?;
+    }
+    Ok(())
+}
+
 type SyncJob = Box<dyn FnOnce(Result<&mut Connection, StoreError>) + Send>;
+
+pub enum ImportConflict {
+    Space,
+    Items(Vec<String>),
+}
 
 enum Msg {
     Sync(SyncJob),
     Write(Vec<Op>),
+    Import(Vec<Op>, bool, bool, u64, Sender<Result<Option<ImportConflict>, StoreError>>),
     Flush(Vec<Op>, Sender<Result<(), StoreError>>),
     DeleteProfile { target: String, step: ProfileDeletionStep, reply: Sender<Result<Vec<Op>, StoreError>> },
 }
@@ -85,35 +138,36 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> Result<(Store, Workspace), StoreError> {
+    pub fn open(path: &Path) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, None, None)
     }
 
-    pub fn open_browser(path: &Path, enable_initial_shortcut: bool) -> Result<(Store, Workspace), StoreError> {
+    pub fn open_browser(path: &Path, enable_initial_shortcut: bool) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, Some(enable_initial_shortcut), None)
     }
 
-    pub fn open_pinned(path: &Path, browser_shortcut: Option<bool>, pins: Arc<dyn PinStorage>) -> Result<(Store, Workspace), StoreError> {
+    pub fn open_pinned(path: &Path, browser_shortcut: Option<bool>, pins: Arc<dyn PinStorage>) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, browser_shortcut, Some(pins))
     }
 
-    fn open_workspace(path: &Path, browser_shortcut: Option<bool>, pins: Option<Arc<dyn PinStorage>>) -> Result<(Store, Workspace), StoreError> {
+    fn open_workspace(path: &Path, browser_shortcut: Option<bool>, pins: Option<Arc<dyn PinStorage>>) -> Result<(Store, Workspace), OpenError> {
+        if has_newer_data(path) { return Err(OpenError::NewerData); }
         let mut conn = Connection::open(path)?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let version = check_version(&conn)?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
-        if !matches!(version, 2..=SCHEMA_VERSION) && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
+        if version < 2 && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into()).into()); }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if mode != "wal" {
-            return Err(StoreError(format!("journal_mode is {mode}, not wal")));
+            return Err(StoreError(format!("journal_mode is {mode}, not wal")).into());
         }
         // FULL rather than NORMAL: it also survives power loss, at one fsync per batch.
         conn.execute_batch("PRAGMA synchronous = FULL;")?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         if version < SCHEMA_VERSION {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current_version = check_version(&tx)?;
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(crate::sync::store::SCHEMA)?;
-            let current_version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
             if current_version == 0 && let Some(enable_initial_shortcut) = browser_shortcut {
                 write_ops(&tx, &[Op::Put(Record::RoutingRule {
                     order: crate::order::key_between(None, None),
@@ -147,23 +201,71 @@ impl Store {
                     write_ops(&tx, &ops, true)?;
                 }
             }
+            let reset = (2..9).contains(&current_version);
+            if reset {
+                tx.execute_batch(
+                    "
+                    DELETE FROM uncaptured_edits;
+                    DELETE FROM sync_configuration;
+                    DELETE FROM sync_outbox;
+                    DELETE FROM sync_log;
+                    DELETE FROM sync_anchor;
+                    DELETE FROM sync_download;
+                    DELETE FROM sync_retired_checkpoint;
+                    DELETE FROM sync_checkpoint_release;
+                    DELETE FROM sync_checkpoint_retry;
+                    DELETE FROM sync_checkpoint_upload;
+                    DELETE FROM sync_checkpoint_progress;
+                    DELETE FROM sync_checkpoint;
+                    DELETE FROM sync_fence;
+                    DELETE FROM sync_removed;
+                    DELETE FROM sync_time;
+                    DELETE FROM sync_clear;
+                    DELETE FROM sync_clear_cursor;
+                    DELETE FROM sync_selected;
+                    DELETE FROM sync_pair_anchor;
+                    DELETE FROM sync_initial_publish;
+                    DELETE FROM sync_initial_edit;
+                    DELETE FROM sync_local_key;
+                    DELETE FROM sync_visit_boundary;
+                    DROP TABLE IF EXISTS sync_journal_cursor;
+                ",
+                )?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
+            if reset && let Some(storage) = &pins {
+                storage.remove_legacy_sync();
+            }
         } else {
             conn.execute_batch(SCHEMA)?;
         }
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'oversized')", [], |row| row.get::<_, bool>(0))? {
+            conn.execute("UPDATE sync_outbox SET status = 'queued' WHERE status = 'oversized'", [])?;
+        }
         let read = conn.transaction()?;
-        let workspace = load(&read)?;
-        let deletion_revision = deletion_revision(&read)?;
+        let mut workspace = load(&read)?;
+        let mut revision = deletion_revision(&read)?;
         let sync_active = read.query_row("SELECT EXISTS(SELECT 1 FROM sync_configuration)", [], |row| row.get(0))?;
+        let repair = if sync_active { crate::sync::store::stored_repair(&read, &workspace)? } else { Vec::new() };
         read.commit()?;
+        let mut unrepaired = false;
+        if !repair.is_empty() {
+            match repair_at_launch(&mut conn) {
+                Ok(repaired) => (workspace, revision) = repaired,
+                Err(_) => {
+                    for op in &repair { workspace.apply(op); }
+                    unrepaired = true;
+                }
+            }
+        }
 
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
             let error = error.clone();
             let pins = pins.clone();
-            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, deletion_revision, pins.as_deref()))?
+            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired))?
         };
         Ok((Store { tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
@@ -186,6 +288,13 @@ impl Store {
         if self.tx.is_none() { return Ok(()); }
         let (ack, done) = mpsc::channel();
         self.send(Msg::Flush(ops, ack));
+        done.recv().expect("storage writer stopped")
+    }
+
+    pub fn write_import(&self, ops: Vec<Op>, changes_space: bool, loaded: bool, now: u64) -> Result<Option<ImportConflict>, StoreError> {
+        if self.is_private() { return Err(StoreError("Import requires a regular workspace.".into())); }
+        let (ack, done) = mpsc::channel();
+        self.send(Msg::Import(ops, changes_space, loaded, now, ack));
         done.recv().expect("storage writer stopped")
     }
 
@@ -280,11 +389,25 @@ pub(crate) fn load(conn: &Connection) -> Result<Workspace, StoreError> {
     Ok(workspace)
 }
 
+fn repair_at_launch(conn: &mut Connection) -> Result<(Workspace, i64), StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    write_repair(&tx)?;
+    let repaired = (load(&tx)?, deletion_revision(&tx)?);
+    tx.commit()?;
+    Ok(repaired)
+}
+
+fn write_repair(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    let repair = crate::sync::store::stored_repair(tx, &load(tx)?)?;
+    if !repair.is_empty() { crate::sync::store::separate_visits(tx)?; }
+    write_ops(tx, &repair, false)
+}
+
 // The deadline counts from the first unflushed op and later writes do not move it, so steady
 // editing still commits every BATCH_WINDOW.
-fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>) {
+fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>, mut unrepaired: bool) {
     let mut pending = Vec::new();
-    let mut due: Option<Instant> = None;
+    let mut due = unrepaired.then(|| Instant::now() + BATCH_WINDOW);
     let mut backoff = BATCH_WINDOW;
     loop {
         let msg = match due {
@@ -296,12 +419,27 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
         };
         let result = match msg {
             Ok(Msg::Sync(job)) => {
-                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).map(|_| &mut conn);
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).map(|_| &mut conn);
                 job(result);
                 pending.is_empty()
             }
+            Ok(Msg::Import(ops, changes_space, loaded, now, ack)) => {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).and_then(|_| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    check_deletion_revision(&tx, deletion_revision)?;
+                    let conflict = crate::sync::store::import_conflict(&tx, &ops, pins, changes_space, now)?;
+                    if conflict.is_none() && !loaded {
+                        crate::sync::store::write(&tx, &ops, pins)?;
+                        tx.commit()?;
+                    }
+                    Ok(conflict)
+                });
+                *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
+                let _ = ack.send(result);
+                pending.is_empty()
+            }
             Ok(Msg::DeleteProfile { target, step, reply }) => {
-                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).and_then(|_| {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).and_then(|_| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     check_deletion_revision(&tx, deletion_revision)?;
                     let ws = load(&tx)?;
@@ -340,20 +478,20 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
             Ok(Msg::Flush(ops, ack)) => {
                 let queued = pending.len();
                 pending.extend(ops);
-                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins);
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired);
                 // Why not retry everything: a failed confirmed write must stay unapplied.
                 if result.is_err() { pending.truncate(queued); }
                 let drained = pending.is_empty();
                 let _ = ack.send(result);
                 drained
             }
-            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error, deletion_revision, pins).is_ok(),
+            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).is_ok(),
             Err(RecvTimeoutError::Disconnected) => {
-                let _ = commit(&mut conn, &mut pending, error, deletion_revision, pins);
+                let _ = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired);
                 return;
             }
         };
-        if result {
+        if result && !unrepaired {
             due = None;
             backoff = BATCH_WINDOW;
         } else {
@@ -363,14 +501,15 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
     }
 }
 
-fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64, pins: Option<&dyn PinStorage>) -> Result<(), StoreError> {
-    if pending.is_empty() {
+fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64, pins: Option<&dyn PinStorage>, unrepaired: &mut bool) -> Result<(), StoreError> {
+    if pending.is_empty() && !*unrepaired {
         return Ok(());
     }
-    let result = write_batch(conn, pending, deletion_revision, pins);
+    let result = write_batch(conn, pending, deletion_revision, pins, *unrepaired);
     *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
     if result.is_ok() {
         pending.clear();
+        *unrepaired = false;
     }
     result
 }
@@ -384,9 +523,10 @@ fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: i64) -> Res
     Ok(())
 }
 
-fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64, pins: Option<&dyn PinStorage>) -> Result<(), StoreError> {
+fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64, pins: Option<&dyn PinStorage>, unrepaired: bool) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_deletion_revision(&tx, deletion_revision)?;
+    if unrepaired { write_repair(&tx)?; }
     crate::sync::store::write(&tx, ops, pins)?;
     tx.commit()?;
     Ok(())
@@ -422,4 +562,17 @@ pub(crate) fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op], journaled: b
         }
     }
     Ok(())
+}
+
+#[test]
+fn local_writes_need_neither_readable_items_nor_sync_tables() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute("INSERT INTO records VALUES ('item', 'broken', 'invalid')", []).unwrap();
+    let purge = Op::Put(Record::HistoryPurge {
+        id: "one".into(), profile: Profile::Default, item: "tab".into(), changed_at: 1,
+    });
+    write_batch(&mut db, &[purge], 0, None, false).unwrap();
+    write_batch(&mut db, &[Op::Delete(Kind::HistoryPurge, "one".into())], 0, None, false).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 }

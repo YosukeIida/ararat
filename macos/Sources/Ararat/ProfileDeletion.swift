@@ -15,19 +15,24 @@ final class ProfileDeletion: ObservableObject {
     let path: String
     let usesDefaultPath: Bool
     private let checkScenario: ProfileDeleteFixture.Scenario?
-    let session = WorkspaceSession()
+    let session: WorkspaceSession
     var pending: PendingProfileDeletion? { session.queue.sync { session.store?.pendingProfileDeletion() } }
+
+    nonisolated static func requestedPath(_ arguments: [String]) -> String? {
+        let options = PasswordsStoreCheck.guardOptions(arguments)
+        let guarded = options.contains("--ararat-screen=password-prompt")
+            || options.contains("--ararat-screen=passwords-touch-id")
+        return (guarded ? options : arguments).first { $0.hasPrefix("--ararat-db=") }.map { String($0.dropFirst(12)) }
+    }
 
     init(engine: any ARProfileDeletionAPI, userData: String, arguments: [String],
          checkScenario: ProfileDeleteFixture.Scenario?) throws {
         self.engine = engine
+        session = WorkspaceSession(userData: URL(fileURLWithPath: userData, isDirectory: true))
         self.checkScenario = checkScenario
-        let options = PasswordsStoreCheck.guardOptions(arguments)
-        let guarded = options.contains("--ararat-screen=password-prompt")
-            || options.contains("--ararat-screen=passwords-touch-id")
-        let requested = (guarded ? options : arguments).first { $0.hasPrefix("--ararat-db=") }
+        let requested = Self.requestedPath(arguments)
         usesDefaultPath = requested == nil
-        path = requested.map { String($0.dropFirst(12)) }
+        path = requested
             ?? URL(fileURLWithPath: userData).appendingPathComponent("Ararat/workspace.sqlite").path
         var blocked: [String] = []
         var fallback: String?
@@ -37,15 +42,15 @@ final class ProfileDeletion: ObservableObject {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         if exists {
-            let store = try WorkspaceStore.open(path: path)
-            session.store = store
+            let store = try session.openRegularStore(path: path)
             blocked = store.blockedProfileDirectories()
             if !blocked.isEmpty {
-                fallback = pending?.fallback ?? store.snapshot(windowId: "").spaces.first {
+                let snapshot = store.snapshot(windowId: "")
+                fallback = pending?.fallback ?? snapshot.spaces.first {
                     store.isRegularProfileRegistered(directory: $0.profileName)
-                }?.profileName
+                }?.profileName ?? snapshot.profiles.first?.directory
                 guard let fallback, store.isRegularProfileRegistered(directory: fallback) else {
-                    throw CoreError.Store(message: "No remaining space can open this workspace.")
+                    throw CoreError.Store(message: "No registered profile can open this workspace.")
                 }
                 try Self.verifyNames([fallback], store: store)
             }
@@ -95,6 +100,7 @@ final class ProfileDeletion: ObservableObject {
     }
 
     func reconcileAtStartup(reportRegistryError: (Error) -> Void) {
+        defer { session.workspaceSync?.startForApplication() }
         let directories = engine.regularDirectories()
         if !directories.isEmpty {
             do {

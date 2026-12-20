@@ -4905,6 +4905,23 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   command_id_ = nil;
 }
 
+- (void)discardProfileTab:(NSString*)liveId {
+  auto recovery = DetachedRecoveries().extract(base::SysNSStringToUTF8(liveId));
+  if (!recovery.empty()) {
+    [PendingMoves() removeObjectForKey:liveId];
+    recovery.mapped()->tab.reset();
+    return;
+  }
+  for (ARTab* tab in tabs_.allValues) {
+    if (![tab.liveId isEqualToString:liveId] || !tab.contents) continue;
+    auto* strip = [self stripForTab:tab];
+    if (!strip) return;
+    int index = strip->GetIndexOfWebContents(tab.contents);
+    if (index != TabStripModel::kNoTab) strip->DetachAndDeleteWebContentsAt(index);
+    return;
+  }
+}
+
 - (void)closeTab:(ARTab*)tab commandId:(NSString*)commandId {
   if (!g_epoch || !tab.contents || !commandId) return;
   TabStripModel* strip = [self stripForTab:tab];

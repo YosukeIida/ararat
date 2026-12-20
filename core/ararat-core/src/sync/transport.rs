@@ -29,6 +29,26 @@ impl Method {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub struct DailyLimit {
+    pub reset: Option<u64>,
+}
+
+pub struct Limits {
+    pub logs: u64,
+    pub bytes: u64,
+    pub metadata: u64,
+    pub available: u64,
+    used: u64,
+    reset: Option<u64>,
+}
+
+impl Limits {
+    pub fn daily_reset(&self, charge: u64) -> Option<DailyLimit> {
+        (50_000 - self.used < charge).then_some(DailyLimit { reset: self.reset })
+    }
+}
+
 pub struct Request {
     pub method: Method,
     pub url: String,
@@ -42,10 +62,23 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
+impl Response {
+    pub fn lease_wait(&self) -> Option<u64> {
+        if self.status != 409 {
+            return None;
+        }
+        let value = decode(&self.body, 32).ok()?;
+        let [code, retry] = tuple(&value).ok()?;
+        let seconds = natural(retry).ok()?;
+        (number(code).ok()? == 409 && seconds <= 1800).then_some(seconds)
+    }
+}
+
 pub trait Transport {
     fn execute(&self, request: Request) -> Result<Response>;
 }
 
+pub(super) const CUT_MOVED: &str = "Checkpoint cut changed during publication";
 pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
 #[derive(Debug, Clone)]
@@ -54,6 +87,7 @@ pub struct Target {
     pub roster: Digest,
     pub base: Digest,
     pub checkpoint: Digest,
+    acknowledgments: Value,
 }
 
 pub struct Bootstrap {
@@ -73,10 +107,11 @@ pub struct Lease {
 
 pub struct Client<'a> {
     transport: &'a dyn Transport,
+    download: Option<(&'a crate::storage::Store, Digest)>,
     origin: String,
     group: Group,
     generation: Group,
-    signing: Zeroizing<[u8; 32]>,
+    pub(super) signing: Zeroizing<[u8; 32]>,
     relay_clock: Option<&'a dyn Fn() -> Result<u64>>,
 }
 
@@ -126,6 +161,7 @@ impl<'a> Client<'a> {
             generation,
             signing,
             relay_clock: None,
+            download: None,
         })
     }
 
@@ -134,11 +170,31 @@ impl<'a> Client<'a> {
         self
     }
 
+    pub(super) fn downloading<'b>(
+        &'b self,
+        store: &'b crate::storage::Store,
+        scope: Digest,
+    ) -> Client<'b> {
+        Client {
+            transport: self.transport,
+            download: Some((store, scope)),
+            origin: self.origin.clone(),
+            group: self.group,
+            generation: self.generation,
+            signing: self.signing.clone(),
+            relay_clock: self.relay_clock,
+        }
+    }
+
     fn group_route(&self) -> String {
         format!("/v1/groups/{}", base64url(&self.group))
     }
     fn epoch_route(&self, epoch: u64) -> String {
         format!("{}/epochs/{epoch}", self.group_route())
+    }
+
+    pub(super) fn request_time(&self, seconds: u64) -> Result<u64> {
+        self.relay_clock.map_or(Ok(seconds), |clock| clock())
     }
 
     pub fn time(&self) -> Result<u64> {
@@ -202,6 +258,19 @@ impl<'a> Client<'a> {
         Ok(lease)
     }
 
+    pub(super) fn with_renewal<T>(&self, lease: &Lease, seconds: u64, read: impl FnOnce(&Client<'_>) -> Result<T>) -> Result<T> {
+        let expiry = std::cell::Cell::new(lease.expires);
+        let clock = || {
+            let now = self.request_time(seconds)?;
+            if now.saturating_add(300) >= expiry.get() {
+                expiry.set(self.renew_initial(lease.id, now)?.expires);
+            }
+            Ok(now)
+        };
+        let client = Client::new(self.transport, &self.origin, self.group, self.generation, self.signing.clone())?;
+        read(&client.with_relay_clock(&clock))
+    }
+
     pub fn release_initial(&self, id: Group, seconds: u64) -> Result<()> {
         let path = format!("{}/exclusive-lease", self.group_route());
         let raw = self.execute(
@@ -236,7 +305,13 @@ impl<'a> Client<'a> {
 
     fn request_lease_with(&self, body: Value, auth: Auth<'_>) -> Result<Lease> {
         let path = format!("{}/exclusive-lease", self.group_route());
-        let raw = self.execute(Method::Post, &path, encode(&body), 1024, Some(auth))?;
+        let request = || self.execute(Method::Post, &path, encode(&body), 1024, Some(auth));
+        let raw = match request() {
+            Err(error) if error.0 == "Relay request failed" && tuple::<3>(&body).is_ok() => {
+                request()?
+            }
+            result => result?,
+        };
         let value = decode(&raw, 1024)?;
         let [id, expires, checkpoint, frozen] = tuple(&value)?;
         let expires = natural(expires)?;
@@ -426,13 +501,14 @@ impl<'a> Client<'a> {
         &self,
         snapshot: &Snapshot,
         roster: Digest,
-        lease: Group,
+        lease: Option<Group>,
         seconds: u64,
+        progress: Option<&crate::storage::Store>,
     ) -> Result<Digest> {
         let manifest = decode(&snapshot.manifest, CHUNK_LIMIT)?;
         let [statement, _] = tuple(&manifest)?;
         let snapshot_id = fixed::<16>(&tuple::<11>(statement)?[4])?;
-        let body = encode(&array([bytes(snapshot_id), bytes(roster), bytes(lease)]));
+        let body = encode(&array([bytes(snapshot_id), bytes(roster), lease.map_or(Value::Null, bytes)]));
         let auth = Auth {
             seconds,
             epoch: None,
@@ -450,10 +526,29 @@ impl<'a> Client<'a> {
         let response = decode(&raw, 128)?;
         let [stage, expires] = tuple(&response)?;
         let stage = fixed::<16>(stage)?;
-        if natural(expires)? <= seconds {
+        let mut expires = natural(expires)?;
+        if expires <= seconds {
             return Err(invalid("Expired checkpoint stage"));
         }
-        self.upload_snapshot_chunks(snapshot, stage, auth)?;
+        let start = match progress {
+            Some(store) => store.checkpoint_position(stage)?,
+            None => 0,
+        };
+        for (index, chunk) in snapshot.chunks.iter().enumerate().skip(start) {
+            let now = self.request_time(seconds)?;
+            if expires <= now.saturating_add(600) {
+                if let Some(id) = lease { self.renew_initial(id, now)?; }
+                let raw = self.execute(Method::Post, &route, encode(&array([text("renew"), bytes(stage)])), 128, Some(auth))?;
+                let value = decode(&raw, 128)?;
+                let [id, end] = tuple(&value)?;
+                expires = natural(end)?;
+                if fixed::<16>(id)? != stage || expires <= now {
+                    return Err(invalid("Invalid checkpoint stage renewal"));
+                }
+            }
+            self.upload_snapshot_chunk(stage, index, chunk.clone(), auth)?;
+            if let Some(store) = progress { store.checkpoint_uploaded(stage, index + 1)?; }
+        }
         let body = encode(&array([bytes(stage), bytes(&snapshot.manifest)]));
         let raw = self.execute(
             Method::Post,
@@ -461,7 +556,9 @@ impl<'a> Client<'a> {
             body,
             128,
             Some(auth),
-        )?;
+        ).map_err(|error| {
+            if error.0 == "Relay returned HTTP 409" { invalid(CUT_MOVED) } else { error }
+        })?;
         let hash = crypto::digest(&snapshot.manifest);
         if raw != encode(&array([bytes(hash)])) {
             return Err(invalid("Relay committed a different checkpoint"));
@@ -607,7 +704,15 @@ impl<'a> Client<'a> {
     }
 
     pub fn bootstrap(&self, seconds: u64, operator: &Device) -> Result<Bootstrap> {
-        let mut revisions = Vec::new();
+        self.bootstrap_after(seconds, operator, Vec::new())
+    }
+
+    pub fn bootstrap_after(
+        &self,
+        seconds: u64,
+        operator: &Device,
+        mut revisions: Vec<Vec<u8>>,
+    ) -> Result<Bootstrap> {
         let mut handoff = None;
         let mut frozen = None;
         let mut provision = None;
@@ -691,7 +796,7 @@ impl<'a> Client<'a> {
         let path = format!("{}/blobs", self.epoch_route(epoch));
         let raw = self.read(&path, epoch, seconds, read_key, 16 * 1024)?;
         let value = decode(&raw, 16 * 1024)?;
-        let [streams, roster, base, checkpoint, _] = tuple(&value)?;
+        let [streams, roster, base, checkpoint, acknowledgments] = tuple(&value)?;
         let heads = heads(streams)?;
         if heads.iter().any(|head| head.dot.epoch != epoch) {
             return Err(invalid("Relay head is outside the requested epoch"));
@@ -701,15 +806,22 @@ impl<'a> Client<'a> {
             roster: fixed(roster)?,
             base: fixed(base)?,
             checkpoint: fixed(checkpoint)?,
+            acknowledgments: acknowledgments.clone(),
         })
     }
 
-    pub fn verified_acks(&self, epoch: &crypto::Epoch, seconds: u64, key: &[u8; 32]) -> Result<Vec<Device>> {
-        let path = format!("{}/blobs", self.epoch_route(epoch.epoch()));
-        let raw = self.read(&path, epoch.epoch(), seconds, key, 16 * 1024)?;
-        let value = decode(&raw, 16 * 1024)?;
-        let [_, roster, _, _, acks] = tuple(&value)?;
-        if fixed::<32>(roster)? != epoch.roster_tip() {
+    pub fn verified_acks(
+        &self,
+        epoch: &crypto::Epoch,
+        seconds: u64,
+        key: &[u8; 32],
+    ) -> Result<Vec<Device>> {
+        self.check_acks(epoch, &self.heads(epoch.epoch(), seconds, key)?)
+    }
+
+    pub(super) fn check_acks(&self, epoch: &crypto::Epoch, target: &Target) -> Result<Vec<Device>> {
+        let acks = &target.acknowledgments;
+        if target.roster != epoch.roster_tip() {
             return Err(invalid("Acknowledgments are outside the verified roster"));
         }
         let (_, rotation) = epoch.epoch_base_revision();
@@ -721,11 +833,18 @@ impl<'a> Client<'a> {
         for entry in entries {
             let [id, hash, signature] = tuple(entry)?;
             let id = fixed(id)?;
-            let key = rotation.members.get(&id).ok_or_else(|| invalid("Acknowledgment signer did not survive the rotation"))?;
+            let key = rotation
+                .members
+                .get(&id)
+                .ok_or_else(|| invalid("Acknowledgment signer did not survive the rotation"))?;
             if fixed::<32>(hash)? != rotation.hash || !verified.insert(id) {
                 return Err(invalid("Invalid acknowledgment scope"));
             }
-            crypto::verify(&key.sign, &self.ack_statement(epoch.epoch(), rotation.hash, id), &fixed(signature)?)?;
+            crypto::verify(
+                &key.sign,
+                &self.ack_statement(epoch.epoch(), rotation.hash, id),
+                &fixed(signature)?,
+            )?;
         }
         Ok(verified.into_iter().collect())
     }
@@ -756,7 +875,15 @@ impl<'a> Client<'a> {
         read_key: &[u8; 32],
         cap: usize,
     ) -> Result<Vec<u8>> {
-        self.execute(
+        if let Some((db, scope)) = self.download
+            && let Some(body) = db.cached_read(scope, target.to_owned())?
+        {
+            if body.len() > cap {
+                return Err(invalid("Saved response exceeds route limit"));
+            }
+            return Ok(body);
+        }
+        let body = self.execute(
             Method::Get,
             target,
             Vec::new(),
@@ -767,7 +894,55 @@ impl<'a> Client<'a> {
                 read_key: Some(read_key),
                 recovery: None,
             }),
-        )
+        )?;
+        if let Some((db, scope)) = self.download {
+            db.save_read(scope, target.to_owned(), body.clone())?;
+        }
+        Ok(body)
+    }
+
+    pub(super) fn bodies(
+        &self,
+        epoch: u64,
+        names: &[Digest],
+        seconds: u64,
+        key: &[u8; 32],
+    ) -> Result<Vec<Vec<u8>>> {
+        if let [name] = names {
+            return self.blob(epoch, *name, seconds, key).map(|body| vec![body]);
+        }
+        let query = names
+            .iter()
+            .map(|name| base64url(name))
+            .collect::<Vec<_>>()
+            .join(",");
+        let path = format!("{}/blobs?names={query}", self.epoch_route(epoch));
+        let limit = 2 * LOG_LIMIT;
+        let raw = match self.read(&path, epoch, seconds, key, limit) {
+            Err(e) if e.0 == "Relay returned HTTP 413" => {
+                let (a, b) = names.split_at(names.len() / 2);
+                let mut result = self.bodies(epoch, a, seconds, key)?;
+                result.extend(self.bodies(epoch, b, seconds, key)?);
+                return Ok(result);
+            }
+            result => result?,
+        };
+        let value = decode(&raw, limit)?;
+        let pairs = list(&value)?;
+        if pairs.len() != names.len() {
+            return Err(invalid("Incomplete batch of sync data"));
+        }
+        pairs
+            .iter()
+            .zip(names)
+            .map(|(pair, expected)| {
+                let [name, body] = tuple(pair)?;
+                if fixed::<32>(name)? != *expected {
+                    return Err(invalid("Sync batch names are out of order"));
+                }
+                Ok(binary(body)?.to_vec())
+            })
+            .collect()
     }
 
     pub fn blob(
@@ -865,6 +1040,37 @@ impl<'a> Client<'a> {
         Ok(links.iter().map(encode).collect())
     }
 
+    pub fn limits(&self, epoch: u64, seconds: u64, key: &[u8; 32]) -> Result<Limits> {
+        let raw = self.read(
+            &format!("{}/limits", self.epoch_route(epoch)),
+            epoch,
+            seconds,
+            key,
+            256,
+        )?;
+        let value = decode(&raw, 256)?;
+        let [tail, size, logs, bytes, metadata, available, used, protection, reset] = tuple(&value)?;
+        let logs = number(logs)?;
+        let bytes = number(bytes)?;
+        let metadata = number(metadata)?;
+        let available = number(available)?;
+        if number(tail)? > logs.min(1024) || number(size)? > bytes.min(8 * 1024 * 1024)
+            || logs > 100_000 || bytes > 224 * 1024 * 1024 || metadata > 16 * 1024 * 1024
+            || available > 1_000_000_000 || number(protection)? > 30_000
+        {
+            return Err(invalid("Invalid relay capacity"));
+        }
+        let used = number(used)?;
+        let reset = match reset {
+            Value::Null => None,
+            value => Some(natural(value)?),
+        };
+        if used > 50_000 || reset.is_some_and(|at| at != (seconds / 86400 + 1).saturating_mul(86400)) {
+            return Err(invalid("Invalid daily write limits"));
+        }
+        Ok(Limits { logs, bytes, metadata, available, used, reset })
+    }
+
     pub fn append(&self, sealed: &Sealed, seconds: u64) -> Result<()> {
         let path = format!(
             "{}/blobs/{}",
@@ -922,7 +1128,7 @@ impl<'a> Client<'a> {
     ) -> Result<Vec<u8>> {
         let mut headers = Vec::new();
         if let Some(auth) = auth {
-            let seconds = self.relay_clock.map_or(Ok(auth.seconds), |clock| clock())?;
+            let seconds = self.request_time(auth.seconds)?;
             let mut nonce = [0; 16];
             getrandom::fill(&mut nonce).map_err(|_| invalid("OS randomness unavailable"))?;
             let device = crypto::digest(&crypto::public_key(&self.signing));
@@ -935,7 +1141,8 @@ impl<'a> Client<'a> {
                     text(&self.origin),
                     text(target),
                     bytes(
-                        auth.recovery.filter(|_| target.starts_with("/v1/recovery/"))
+                        auth.recovery
+                            .filter(|_| target.starts_with("/v1/recovery/"))
                             .map(|recovery| recovery.locator.to_vec())
                             .or_else(|| pairing.map(|id| id.to_vec()))
                             .unwrap_or_else(|| device.to_vec()),
@@ -991,8 +1198,33 @@ impl<'a> Client<'a> {
             return Err(invalid("Relay body exceeds its route limit"));
         }
         if response.status != 200 {
+            if response.status == 404
+                && method == Method::Get
+                && (target.contains("/blobs/")
+                    || target.contains("/blobs?names=")
+                    || target.contains("/snapshots/"))
+            {
+                return Err(invalid(
+                    "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
+                ));
+            }
             if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
                 return Err(invalid(SNAPSHOT_CLEANUP));
+            }
+            if let Some(seconds) = response.lease_wait() {
+                return Err(invalid(&format!(
+                    "Waiting for the exclusive sync lease. It expires in {seconds} seconds unless renewed."
+                )));
+            }
+            if response.status == 507 && response.body == encode(&array([uint(507), uint(300)])) {
+                return Err(invalid(
+                    "Sending is waiting for a checkpoint. The relay log limit is 1,024 entries or 8 MiB.",
+                ));
+            }
+            if response.status == 507 && method == Method::Put && target.contains("/blobs/") {
+                return Err(invalid(
+                    "Sending is waiting for relay storage or write quota. Edits remain on this Mac.",
+                ));
             }
             return Err(invalid(&format!("Relay returned HTTP {}", response.status)));
         }
@@ -1028,4 +1260,118 @@ pub fn base64url(input: &[u8]) -> String {
         encoded.push(ALPHABET[((buffer << (6 - bits)) & 63) as usize] as char);
     }
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Bulk {
+        status: u16,
+        body: Vec<u8>,
+        requests: Cell<usize>,
+    }
+
+    impl Transport for Bulk {
+        fn execute(&self, request: Request) -> Result<Response> {
+            self.requests.update(|n| n + 1);
+            if request.url.contains("?names=") || request.url.ends_with("/limits") {
+                return Ok(Response {
+                    status: self.status,
+                    body: self.body.clone(),
+                });
+            }
+            let index = if request.url.ends_with(&base64url(&[1; 32])) {
+                1
+            } else {
+                2
+            };
+            Ok(Response {
+                status: 200,
+                body: vec![index],
+            })
+        }
+    }
+
+    #[test]
+    fn capacity_requires_complete_and_bounded_counters() {
+        let read = |fields: &[u64]| {
+            let relay = Bulk {
+                status: 200,
+                body: encode(&array(fields.iter().copied().map(uint))),
+                requests: Cell::new(0),
+            };
+            Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32]))
+                .unwrap().limits(1, 1, &[4; 32])
+        };
+        let mut fields = [0, 0, 75_000, 168 * LOG_LIMIT as u64, 0, 0, 0, 0, 86400];
+        let limits = read(&fields).unwrap();
+        assert_eq!(limits.logs, 75_000);
+        assert_eq!(limits.bytes, 168 * LOG_LIMIT as u64);
+        assert_eq!(limits.available, 0);
+        assert!(read(&fields[..6]).is_err());
+        for index in 2..=7 {
+            let saved = fields[index];
+            fields[index] = u64::MAX;
+            assert!(read(&fields).is_err());
+            fields[index] = saved;
+        }
+    }
+
+    #[test]
+    fn daily_quota_boundary() {
+        let relay = Bulk {
+            status: 200,
+            body: encode(&array([0, 0, 0, 0, 0, 0, 49992, 0, 86400].map(uint))),
+            requests: Cell::new(0),
+        };
+        let client = Client::new(
+            &relay,
+            "http://127.0.0.1:18759",
+            [1; 16],
+            [2; 16],
+            Zeroizing::new([3; 32]),
+        )
+        .unwrap();
+        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(9), Some(DailyLimit { reset: Some(86400) }));
+        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(8), None);
+        let mut fields = [0, 0, 0, 0, 0, 0, 49999, 0, 0].map(uint);
+        fields[8] = Value::Null;
+        let relay = Bulk { body: encode(&array(fields)), ..relay };
+        let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(9), Some(DailyLimit { reset: None }));
+    }
+
+    #[test]
+    fn split_oversized_reads_and_reject_reordered_or_incomplete_results() {
+        let pair = |i| array([bytes([i; 32]), bytes([i])]);
+        let run = |status, body| {
+            let relay = Bulk {
+                status,
+                body: encode(&body),
+                requests: Cell::new(0),
+            };
+            let client = Client::new(
+                &relay,
+                "http://127.0.0.1:18759",
+                [1; 16],
+                [2; 16],
+                Zeroizing::new([3; 32]),
+            )
+            .unwrap();
+            let result = client.bodies(1, &[[1; 32], [2; 32]], 1, &[4; 32]);
+            (result, relay.requests.get())
+        };
+        let (result, requests) = run(413, array([]));
+        assert_eq!(requests, 3);
+        assert_eq!(result.unwrap(), [vec![1], vec![2]]);
+        assert!(run(200, array([pair(2), pair(1)])).0.is_err());
+        assert!(run(200, array([pair(1)])).0.is_err());
+        assert!(run(200, array([pair(1), pair(1)])).0.is_err());
+        assert_eq!(
+            run(404, array([])).0.unwrap_err().0,
+            "Some sync data is missing, so this Mac can’t finish yet. Try again later."
+        );
+    }
 }

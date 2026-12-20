@@ -23,6 +23,7 @@ public final class WorkspaceSession: @unchecked Sendable {
     }
 
     private var inFlight: Set<String> = []
+    private var completedPurges: [String: String] = [:]
     private var retryScheduled = false
     private var failedPurges: [String: Set<String>] = [:]
     private var dismissedPurges: [String: Set<String>] = [:]
@@ -38,18 +39,43 @@ public final class WorkspaceSession: @unchecked Sendable {
     private var expectedTransfers: [String: (destination: String, token: UInt64)] = [:]
     private var transferSerial: UInt64 = 0
 
-    public init() {}
+    private let userData: URL?
 
-    public func openRegularStore(path: String, enableInitialShortcut: Bool) throws -> WorkspaceStore {
-        let platform = SyncPlatformAdapter(path: path)
+    public init(userData: URL? = nil) { self.userData = userData }
+
+    public func openRegularStore(path: String, bundleIdentifier: String? = Bundle.main.bundleIdentifier) throws -> WorkspaceStore {
+        if let store { return store }
+        let platform = SyncPlatformAdapter(path: path, userData: userData)
+        let enableInitialShortcut = bundleIdentifier != "net.iodine2.ararat.preview"
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: enableInitialShortcut, platform: platform)
+        self.store = store
         syncPlatform = platform
-        workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path)) { [weak self] in
+        workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path), userData: userData) { [weak self] in
             DispatchQueue.main.async {
-                self?.attachedAdapters().forEach { $0.refresh() }
+                let pages = store.takeSyncPageChanges()
+                self?.refreshAfterSync(closing: pages.closed, selections: pages.selections)
             }
         }
         return store
+    }
+
+    @MainActor
+    package func refreshAfterSync(closing pages: [String], selections: [String: String] = [:]) {
+        for live in pages {
+            invalidateSnapshot(live)
+            _ = cancelPendingOpen(live)
+        }
+        let closing = Set(pages)
+        let windows = attachedAdapters()
+        windows.forEach { $0.refreshAfterSync(closing: closing) }
+        retryHistoryPurges()
+        guard !selections.isEmpty else { return }
+        var claimed = Set<String>()
+        for adapter in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
+            if let id = selections[adapter.windowID] {
+                adapter.loadSelectionAfterSync(id, claimed: &claimed)
+            }
+        }
     }
 
     public func sync(_ cycle: SyncCycle, window: String, completion: @escaping (Result<WorkspaceSnapshot, Error>) -> Void) {
@@ -254,10 +280,18 @@ public final class WorkspaceSession: @unchecked Sendable {
         do {
             guard let store else { return }
             let pending = try store.pendingHistoryPurges().filter { inFlight.insert($0.id).inserted }
-            DispatchQueue.main.async { for purge in pending { self.submitHistoryPurge(purge) } }
+            if !pending.isEmpty { DispatchQueue.main.async { self.submitHistoryPurges(pending[...]) } }
         } catch {
             FileHandle.standardError.write(Data("ararat-history: purge-list-failed \(error)\n".utf8))
             scheduleHistoryRetry()
+        }
+    }
+
+    @MainActor
+    private func submitHistoryPurges(_ pending: ArraySlice<HistoryPurge>) {
+        for purge in pending.prefix(64) { submitHistoryPurge(purge) }
+        if pending.count > 64 {
+            DispatchQueue.main.async { self.submitHistoryPurges(pending.dropFirst(64)) }
         }
     }
 
@@ -274,29 +308,46 @@ public final class WorkspaceSession: @unchecked Sendable {
         }
         purgeHistory(directory, purge.item, purge.changedAt) { ok in
             self.queue.async {
-                self.inFlight.remove(purge.id)
-                do {
-                    if ok {
-                        try self.store?.acknowledgeHistoryPurge(id: purge.id)
-                        self.setHistoryPurgeFailed(false, id: purge.id, profile: directory)
-                        return
-                    }
-                } catch {
-                    FileHandle.standardError.write(Data("ararat-history: purge-ack-failed id=\(purge.id) \(error)\n".utf8))
+                guard ok else {
+                    self.inFlight.remove(purge.id)
+                    FileHandle.standardError.write(Data("ararat-history: purge-failed id=\(purge.id) item=\(purge.item)\n".utf8))
+                    self.setHistoryPurgeFailed(true, id: purge.id, profile: directory)
+                    self.scheduleHistoryRetry()
+                    return
                 }
-                FileHandle.standardError.write(Data("ararat-history: purge-failed id=\(purge.id) item=\(purge.item)\n".utf8))
-                self.setHistoryPurgeFailed(true, id: purge.id, profile: directory)
-                self.scheduleHistoryRetry()
+                if self.completedPurges.isEmpty {
+                    self.queue.asyncAfter(deadline: .now() + .milliseconds(10)) { self.acknowledgeCompletedPurges() }
+                }
+                self.completedPurges[purge.id] = directory
             }
+        }
+    }
+
+    private func acknowledgeCompletedPurges() {
+        let batch = completedPurges
+        completedPurges = [:]
+        inFlight.subtract(batch.keys)
+        do {
+            try store?.acknowledgeHistoryPurges(ids: Array(batch.keys))
+            for (id, profile) in batch { setHistoryPurgeFailed(false, id: id, profile: profile) }
+        } catch {
+            FileHandle.standardError.write(Data("ararat-history: purge-ack-failed count=\(batch.count) \(error)\n".utf8))
+            for (id, profile) in batch { failedPurges[profile, default: []].insert(id) }
+            for profile in Set(batch.values) { notifyHistoryFailure(profile: profile) }
+            scheduleHistoryRetry()
         }
     }
 
     private func setHistoryPurgeFailed(_ failed: Bool, id: String, profile: String) {
         if failed { failedPurges[profile, default: []].insert(id) }
         else {
-            failedPurges[profile]?.remove(id)
+            guard failedPurges[profile]?.remove(id) != nil else { return }
             dismissedPurges[profile]?.remove(id)
         }
+        notifyHistoryFailure(profile: profile)
+    }
+
+    private func notifyHistoryFailure(profile: String) {
         let visible = historyFailureVisible(profile: profile)
         if !visible { announcedProfiles.remove(profile) }
         DispatchQueue.main.async {

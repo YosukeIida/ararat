@@ -14,6 +14,10 @@ use super::{
     wire::{Clock, Key, Operation, Verb, hex, unhex},
 };
 
+pub(crate) mod fields;
+pub(crate) mod json;
+pub use fields::expand;
+
 pub type Projection = BTreeMap<Key, Vec<u8>>;
 
 pub type Minute = u64;
@@ -61,6 +65,7 @@ pub struct ItemBody {
     pub membership: Membership,
     pub state: ItemState,
     pub source_today: Option<String>,
+    pub archived_at: Option<u64>,
 }
 
 impl ItemBody {
@@ -106,7 +111,7 @@ pub enum Body {
 
 fn exact<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
     let decoded: T = serde_json::from_slice(raw)?;
-    if serde_json::from_slice::<serde_json::Value>(raw)? != serde_json::to_value(&decoded)? {
+    if json::value(raw)? != serde_json::to_value(&decoded)? {
         return Err(invalid("Unknown or missing schema-1 JSON fields"));
     }
     Ok(decoded)
@@ -138,7 +143,7 @@ pub fn known(kind: &str) -> bool {
 }
 
 pub(super) fn entity(kind: &str) -> bool {
-    matches!(kind, "space" | "item")
+    matches!(kind, "space" | "item" | "routing_rule")
 }
 
 fn logical(s: &str) -> Result<ProfileId> {
@@ -166,6 +171,7 @@ pub fn validate_key(key: &Key) -> Result<()> {
         return Ok(());
     }
     match key.kind.as_str() {
+        "key_binding" => crate::key_bindings::validate_sync_command(&key.id)?,
         "profile_name" | "profile_deletion" | "archive_after" => {
             logical(&key.id)?;
         }
@@ -183,7 +189,7 @@ pub fn validate_key(key: &Key) -> Result<()> {
 pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
     validate_key(key)?;
     if key.schema != 1 || !known(&key.kind) {
-        serde_json::from_slice::<serde::de::IgnoredAny>(raw)?;
+        json::value(raw)?;
         return Ok(None);
     }
     let body = match key.kind.as_str() {
@@ -230,6 +236,7 @@ pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
             if !order(&m.order)
                 || (value.state == ItemState::Live
                     && (m.parent.is_none() || value.source_today.is_some()))
+                || (value.state == ItemState::Archived) != value.archived_at.is_some()
                 || value.source_today.as_ref().is_some_and(String::is_empty)
                 || m.parent
                     .as_deref()
@@ -275,7 +282,7 @@ pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
         }
         "key_binding" => {
             let value: Option<KeyCombination> = exact(raw)?;
-            crate::key_bindings::validate_sync_binding(&key.id, value.as_ref())?;
+            if let Some(key) = &value { crate::key_bindings::validate_sync_binding(key)?; }
             Body::KeyBinding(value)
         }
         "settings" => Body::Settings(exact(raw)?),
@@ -361,6 +368,7 @@ fn project_item(item: Item, workspace: &Workspace) -> Option<ItemBody> {
         title: item.title,
         kind,
         membership,
+        archived_at: (state == ItemState::Archived).then_some(item.lifecycle_changed_at),
         state,
         source_today,
     })
@@ -462,7 +470,14 @@ pub struct Edit {
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub fields: Vec<String>,
+    pub(super) generation: Option<super::wire::Dot>,
     pub(super) stamp: Option<super::clock::Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owner_millis: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) newer: bool,
+    #[serde(flatten)]
+    pub(super) extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Edit {
@@ -494,8 +509,24 @@ impl Edit {
             before,
             after,
             fields,
+            generation: None,
             stamp: None,
+            newer: false,
+            owner_millis: None,
+            extra: BTreeMap::new(),
         })
+    }
+
+    pub(super) fn starts_generation(&self) -> bool {
+        entity(&self.key.kind) && self.before.is_none() && self.after.is_some()
+    }
+
+    pub(super) fn entity_key(&self) -> Key {
+        if self.key.kind == "last_selected" {
+            Key::v1("item", &self.key.id)
+        } else {
+            self.key.clone()
+        }
     }
 
     pub(super) fn operation(
@@ -508,25 +539,18 @@ impl Edit {
         if let Some(raw) = &body
             && let Some(Body::Item(mut item)) = parse(&self.key, raw)?
         {
-            let before = self
-                .before
-                .as_deref()
-                .map(|before| parse(&self.key, before))
+            let shared = current
+                .map(|raw| parse(&self.key, raw))
                 .transpose()?
                 .flatten();
-            if matches!(verb, Verb::Create | Verb::Restore)
-                || matches!(before, Some(Body::Item(before)) if !item.same_placement(&before))
-            {
-                item.membership.hlc = Hlc {
+            item.membership.hlc = match shared {
+                Some(Body::Item(shared)) if item.same_placement(&shared) => shared.membership.hlc,
+                _ => Hlc {
                     millis: clock.millis,
                     counter: clock.counter,
                     node: hex(&clock.device),
-                };
-            } else if let Some(current) = current
-                && let Some(Body::Item(current)) = parse(&self.key, current)?
-            {
-                item.membership.hlc = current.membership.hlc;
-            }
+                },
+            };
             body = Some(serde_json::to_vec(&item)?);
         }
         Ok(Operation {
@@ -537,12 +561,18 @@ impl Edit {
     }
 
     pub(super) fn reapply(&self, current: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        if self.key.kind == "settings" {
+            return fields::reapply_settings(self, current);
+        }
         let (Some(old), Some(new), Some(current)) =
             (self.before.as_deref(), self.after.as_deref(), current)
         else {
             return Ok(self.after.clone());
         };
-        if self.fields.is_empty() || old == current {
+        if old == new {
+            return Ok(Some(current.to_vec()));
+        }
+        if self.fields.is_empty() || old == current || self.key.kind == "key_binding" {
             return Ok(self.after.clone());
         }
         fn overlay(
@@ -550,6 +580,10 @@ impl Edit {
             new: &serde_json::Value,
             current: &mut serde_json::Value,
         ) {
+            if current.get("type") != new.get("type") {
+                *current = new.clone();
+                return;
+            }
             match (old.as_object(), new.as_object(), current.as_object_mut()) {
                 (Some(old), Some(new), Some(current)) => {
                     for field in old.keys().filter(|field| !new.contains_key(*field)) {
@@ -576,9 +610,25 @@ impl Edit {
             }
         }
         let previous = serde_json::from_slice(old)?;
-        let desired = serde_json::from_slice(new)?;
-        let mut result = serde_json::from_slice(current)?;
+        let desired: serde_json::Value = serde_json::from_slice(new)?;
+        let shared: serde_json::Value = serde_json::from_slice(current)?;
+        let mut result = shared.clone();
         overlay(&previous, &desired, &mut result);
+        if self.key.kind == "item"
+            && result["state"] == "live"
+            && (result["membership"]["parent"].is_null()
+                || !result["source_today"].is_null()
+                || !result["archived_at"].is_null())
+        {
+            let archived = if desired["state"] == "archived" {
+                &desired
+            } else {
+                &shared
+            };
+            result["archived_at"] = archived["archived_at"].clone();
+            result["source_today"] = archived["source_today"].clone();
+            result["state"] = "archived".into();
+        }
         let body = serde_json::to_vec(&result)?;
         Ok(Some(match parse(&self.key, &body)? {
             Some(typed) => serde_json::to_vec(&typed)?,
@@ -603,7 +653,9 @@ fn local_target(workspace: &Workspace, target: Target) -> Option<Destination> {
     })
 }
 
+
 pub(super) fn materialize(
+    before: &Workspace,
     workspace: &Workspace,
     key: &Key,
     body: Body,
@@ -632,25 +684,26 @@ pub(super) fn materialize(
             });
             let lifecycle = if archive.is_some() {
                 Lifecycle::Archived
-            } else if workspace.items.get(id).is_some_and(|local| {
+            } else if before.items.get(id).is_some_and(|local| {
                 local.lifecycle == Lifecycle::Open
-                    && local.kind == kind
-                    && local.profile_id == Some(profile_id)
+                    && std::mem::discriminant(&local.kind) == std::mem::discriminant(&kind)
+                    && before.same_profile_directory(local.profile_id, workspace, Some(profile_id))
             }) {
                 Lifecycle::Open
             } else {
                 Lifecycle::Unloaded
             };
-            Record::Item(Item {
+            let item = Item {
                 id: id.clone(),
                 profile_id: Some(profile_id),
                 kind,
                 title: body.title,
                 membership: body.membership,
                 lifecycle,
-                lifecycle_changed_at: changed,
+                lifecycle_changed_at: body.archived_at.unwrap_or(changed),
                 archive,
-            })
+            };
+            Record::Item(item)
         }
         Body::Space(body) => {
             let Some(profile) = local_profile(workspace, &body.profile) else {
@@ -743,6 +796,32 @@ pub(super) fn materialize(
     Ok(vec![Op::Put(record)])
 }
 
+pub(super) fn reflect(
+    before: &Workspace,
+    workspace: &Workspace,
+    key: &Key,
+    raw: Option<&[u8]>,
+    retired: &BTreeSet<String>,
+    changed: u64,
+) -> Result<Vec<Op>> {
+    let Some(raw) = raw else {
+        return Ok(deletion(workspace, key).into_iter().collect());
+    };
+    let Some(body) = parse(key, raw)? else {
+        return Ok(Vec::new());
+    };
+    let hidden = match &body {
+        Body::Space(space) => retired.contains(&space.profile),
+        Body::ProfileName(_) => retired.contains(&key.id),
+        _ => false,
+    };
+    if hidden {
+        Ok(deletion(workspace, key).into_iter().collect())
+    } else {
+        materialize(before, workspace, key, body, changed)
+    }
+}
+
 pub(super) fn deletion(workspace: &Workspace, key: &Key) -> Option<Op> {
     let id = key.id.clone();
     Some(match key.kind.as_str() {
@@ -764,3 +843,6 @@ pub(super) fn deletion(workspace: &Workspace, key: &Key) -> Option<Op> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod reapply_tests;

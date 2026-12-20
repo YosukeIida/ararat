@@ -4,7 +4,7 @@ import {
   bind, bytes, matches, maxSlot, randomId, receipt, serializedHeads, utcDay,
   type GroupRow, type RelayStorage, type StageRow,
 } from "./storage";
-import { base64url, binary, cbor, decode, equal, hash, now, requireThat, tuple, type Bytes } from "./wire";
+import { base64url, binary, cbor, decode, equal, hash, HttpError, now, requireThat, tuple, type Bytes } from "./wire";
 
 export function removeStage(db: RelayStorage) {
   db.query(`INSERT OR IGNORE INTO snapshot_cleanup
@@ -18,16 +18,16 @@ export function reclaimManifest(db: RelayStorage, digest: ArrayBuffer) {
   db.query("INSERT OR IGNORE INTO snapshot_cleanup SELECT snapshot FROM manifest WHERE digest = ?", digest);
 }
 
-function reap(
-  db: RelayStorage, route: Route, auth: Proof, protection: boolean,
+export function reap(
+  db: RelayStorage, route: Route, auth: Proof, protection: boolean, limit = 32,
 ): Response | undefined {
   const unused = db.get<{ snapshot: ArrayBuffer }>("SELECT snapshot FROM snapshot_cleanup ORDER BY snapshot LIMIT 1");
   if (!unused) return;
-  requireThat(!db.snapshotReaders.has(base64url(bytes(unused.snapshot))), 409);
-  const rows = db.query<{ idx: number }>("SELECT idx FROM snapshot_chunk WHERE snapshot_id = ? ORDER BY idx LIMIT 33", unused.snapshot);
-  const last = rows.length <= 32;
-  db.mutation(route, auth, Math.min(rows.length, 32) * 2 + Number(last), protection ? "protection" : "ordinary");
-  for (const row of rows.slice(0, 32)) db.query("DELETE FROM snapshot_chunk WHERE snapshot_id = ? AND idx = ?", unused.snapshot, row.idx);
+  if (db.snapshotReaders.has(base64url(bytes(unused.snapshot)))) return cbor([409n, 0n], 409);
+  const rows = db.query<{ idx: number }>("SELECT idx FROM snapshot_chunk WHERE snapshot_id = ? ORDER BY idx LIMIT ?", unused.snapshot, limit + 1);
+  const last = rows.length <= limit;
+  db.mutation(route, auth, Math.min(rows.length, limit) * 2 + Number(last), protection ? "protection" : "ordinary");
+  for (const row of rows.slice(0, limit)) db.query("DELETE FROM snapshot_chunk WHERE snapshot_id = ? AND idx = ?", unused.snapshot, row.idx);
   if (last) db.query("DELETE FROM snapshot_cleanup WHERE snapshot = ?", unused.snapshot);
   return cbor([409n, 0n], 409);
 }
@@ -62,18 +62,28 @@ export function exclusive(db: RelayStorage, group: GroupRow, target: Route, auth
   const [purpose, expected, snapshotId] = tuple(value, 3);
   requireThat(purpose === "initial" || purpose === "rotation");
   requireThat(!provisional || purpose === "rotation", 403);
-  requireThat(!lease && matches(group.roster_hash, binary(expected, 32)), 409);
+  requireThat(matches(group.roster_hash, binary(expected, 32)), 409);
   const rotation = purpose === "rotation";
   const snapshot = rotation ? binary(snapshotId, 16) : null;
   requireThat(rotation || snapshotId === null);
+  if (lease) {
+    const stage = rotation ? db.stage(group) : undefined;
+    if (BigInt(lease.expires) - now() < 1200n || lease.purpose !== purpose || !matches(lease.holder, auth.device) ||
+        lease.provisional !== Number(provisional) || !matches(lease.checkpoint, bytes(group.checkpoint)) ||
+        (snapshot && (!stage || !matches(stage.snapshot, snapshot) || !matches(stage.lease, bytes(lease.id))))) {
+      throw new HttpError(409, BigInt(lease.expires) - now());
+    }
+    db.mutation(target, auth, 0, rotation && lease.day === utcDay() ? "protection" : "ordinary");
+    return cbor(receipt(lease));
+  }
   if (snapshot) freeSnapshotId(db, snapshot);
 
-  db.capacity(group, 0, 0, rotation);
   const obsolete = db.get("SELECT slot FROM stage WHERE slot = 1");
   if (!rotation && !obsolete) {
     const cleaning = reap(db, target, auth, false);
     if (cleaning) return cleaning;
   }
+  db.capacity(group, 0, 0, rotation);
   db.mutation(target, auth, 4, rotation ? "reserve" : "ordinary");
   removeStage(db);
   const id = randomId();
@@ -111,12 +121,17 @@ export function stageSnapshot(db: RelayStorage, group: GroupRow, target: Route, 
     return cbor([]);
   }
   const [snapshot, expected, exclusive] = tuple(value, 3);
-  requireThat(!stage && matches(group.roster_hash, binary(expected, 32)), 409);
+  requireThat(matches(group.roster_hash, binary(expected, 32)), 409);
   requireThat(lease
     ? lease.purpose === "initial" && matches(lease.holder, auth.device) && matches(lease.id, binary(exclusive, 16))
     : exclusive === null, 409);
   const snapshotId = binary(snapshot, 16);
-  freeSnapshotId(db, snapshotId);
+  if (stage) {
+    requireThat(matches(stage.holder, auth.device) && matches(stage.snapshot, snapshotId) &&
+      (lease ? matches(stage.lease, bytes(lease.id)) : stage.lease === null), 409);
+    db.mutation(target, auth, 0);
+    return cbor([bytes(stage.id), BigInt(stage.expires)]);
+  }
   if (db.get("SELECT slot FROM stage WHERE slot = 1")) {
     db.mutation(target, auth, 2);
     removeStage(db);
@@ -124,6 +139,7 @@ export function stageSnapshot(db: RelayStorage, group: GroupRow, target: Route, 
   }
   const cleaning = reap(db, target, auth, false);
   if (cleaning) return cleaning;
+  freeSnapshotId(db, snapshotId);
   db.capacity(group, 512);
   db.mutation(target, auth, 1);
   const id = randomId();

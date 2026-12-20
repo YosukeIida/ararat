@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS log (
 CREATE TABLE IF NOT EXISTS blob (
   epoch INTEGER, name BLOB, length INTEGER NOT NULL, body BLOB NOT NULL,
   PRIMARY KEY (epoch, name)
-) WITHOUT ROWID;
+);
 CREATE TABLE IF NOT EXISTS stream_head (
   epoch INTEGER, device BLOB, seq BLOB NOT NULL, name BLOB NOT NULL, chain BLOB NOT NULL,
   PRIMARY KEY (epoch, device)
@@ -166,6 +166,8 @@ const transientReserve = 3 * 1024 * 1024;
 const rotationMetadata = 256 * 1024;
 export const maxSlot = 225 * 1024 * 1024;
 export const maxLog = 224 * 1024 * 1024;
+const physicalLimit = 1_000_000_000 - 65536;
+const ordinaryLimit = physicalLimit - maxSlot - 15 * 1024 * 1024 - rotationMetadata;
 const rotationWrites = 16000;
 
 interface Budget extends Row {
@@ -243,11 +245,21 @@ export class RelayStorage {
     return !!row && matches(row.chain, digest);
   }
 
+  fits(growth: number, protection = false) {
+    return this.storage.sql.databaseSize + growth <= (protection ? physicalLimit : ordinaryLimit);
+  }
+
   capacity(group: GroupRow | undefined, metadata: number, payload = 0, protection = false) {
     const reserve = protection ? 0 : rotationMetadata;
     requireThat((group?.metadata ?? 0) + metadata <= maxMetadata - reserve - transientReserve, 507);
-    const growth = metadata + payload;
-    requireThat(this.storage.sql.databaseSize + growth + 65536 + reserve <= 1_000_000_000, 507);
+    requireThat(this.fits(metadata + payload, protection), 507);
+  }
+
+  limits(group: GroupRow) {
+    const budget = this.budget();
+    const available = ordinaryLimit - this.storage.sql.databaseSize;
+    return [group.tail_count, group.tail_bytes, group.log_count, group.log_bytes, group.metadata,
+      Math.max(0, available), budget.ordinary, budget.protection, (budget.day + 1) * 86400].map(BigInt);
   }
 
   budget(): Budget {

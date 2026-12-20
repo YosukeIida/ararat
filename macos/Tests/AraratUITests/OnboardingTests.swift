@@ -482,6 +482,8 @@ func dataOnlyImportSkipsArcProfilesAbsentFromTheWorkspace() async throws {
     #expect(targets == ["Default"])
     #expect(model.lines == [.init(id: "profile-skipped-Profile 1",
                                   text: "Profile 1: import the workspace first to bring this profile’s history and passwords.")])
+    let controller = OnboardingWindowController(model: model)
+    #expect(controller.checkProbe()?.title == "Arc import complete")
 }
 
 @Test @MainActor
@@ -615,4 +617,102 @@ func closingDuringImportKeepsTheReportUntilDismissal() throws {
     #expect(probe.stage == .done && setter.calls == 1 && !dismissed)
     window.performClose(nil)
     #expect(dismissed && setter.calls == 1)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func syncImportNoticeAppearsOnlyWhileSyncIsOn(active: Bool) async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    try OnboardingFixtures.showcaseSidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"),
+                                                atomically: true, encoding: .utf8)
+    let session = WorkspaceSession()
+    session.store = try active ? WorkspaceStore.openSyncPinsFixture(path: path, platform: MemorySlot(path))
+                               : WorkspaceStore.open(path: path)
+    let workspace = WorkspaceAdapter(windowID: "onboarding", session: session)
+    let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
+                                detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
+                                importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
+    await withCheckedContinuation { completion in
+        workspace.enqueue({}) { _ in completion.resume() }
+    }
+    let view = OnboardingContentView(model: model)
+    view.render()
+    let message = "Sync is on. Import your workspace on one Mac only. It appears on your other Macs."
+    let notices = view.subviews.compactMap { $0 as? NSTextField }.filter { $0.stringValue == message }
+    #expect(notices.count == (active ? 1 : 0))
+    if let notice = notices.first {
+        let workspace = try #require(view.markerFrame("onboarding-choice-Workspace"))
+        #expect(workspace.maxX <= notice.frame.minX && workspace.contains(NSPoint(x: workspace.midX, y: notice.frame.midY)))
+        #expect(notice.intrinsicContentSize.width <= notice.frame.width)
+    }
+    #expect(model.canImport && model.importChoices.contains(.workspace))
+}
+
+@Test @MainActor
+func refusedWorkspaceStillImportsExistingProfilesData() async throws {
+    let cases: [(Int, Set<OnboardingImportChoice>, String)] = [
+        (1, [.history], "history was"),
+        (1, [.passwords], "passwords were"),
+        (1, [.history, .passwords], "history and passwords were"),
+        (3, [.history, .passwords], "history and passwords were")
+    ]
+    for (count, selected, subject) in cases {
+        let result = selected == [.passwords] ? "Default passwords: 1 added." : "Default history: 1 added."
+        let directory = try testTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("workspace.sqlite").path
+        let session = WorkspaceSession()
+        let store = try WorkspaceStore.openSyncPinsFixture(path: path, platform: MemorySlot(path))
+        session.store = store
+        let sidebar = OnboardingFixtures.showcaseSidebar.replacingOccurrences(of: "University", with: "Profile 8")
+        let original = sidebar.replacingOccurrences(of: #"{"custom":{"_0":{"directoryBasename":"Profile 8"}}}"#, with: #"{"default":true}"#)
+        let seed = count == 1 ? original : original.replacingOccurrences(of: #"{"default":true}"#, with: #"{"custom":{"_0":{"directoryBasename":"Profile 7"}}}"#)
+        _ = try store.importArcSidebar(windowId: "w", json: seed, windowsJson: nil, keyBindingsJson: nil,
+                                       linkRoutingJson: nil, ownerProfile: nil)
+        try sidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        var targets: [String] = []
+        let workspace = WorkspaceAdapter(windowID: "w", session: session)
+        let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
+                                    detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
+                                    importBrowserData: { choices, profiles, _ in
+            #expect(choices == selected)
+            targets = profiles.map(\.directory)
+            return [.init(id: "default", text: result)]
+        }, workspaceChanged: { _ in Issue.record("Refusal triggered workspace refresh or favicon import") })
+        func drain() async {
+            await withCheckedContinuation { completion in
+                workspace.enqueue({}) { _ in completion.resume() }
+            }
+        }
+        await drain()
+        model.setImportChoice(.workspace, enabled: true)
+        model.setImportChoice(.history, enabled: selected.contains(.history))
+        model.setImportChoice(.passwords, enabled: selected.contains(.passwords))
+        model.advance()
+        await drain()
+        try #require(model.stage == .defaultBrowser)
+        model.notNow()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.stage != .done, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(model.stage == .done)
+        let spaces = count == 1 ? "Work" : "Work and 2 other spaces"
+        #expect(model.summary == nil)
+        #expect(targets == ["Default"])
+        #expect(model.lines.map(\.text) == [
+            "Workspace was not imported. It would change the profile of \(spaces), and that isn't possible while sync is on. If you already imported it on another Mac, you don't need to import it here. Otherwise, change the profile back in Arc and import again.",
+            result,
+            "Profile 8: \(subject) not imported, because this profile isn't on this Mac."
+        ])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == files)
+        let controller = OnboardingWindowController(model: model)
+        let probe = try #require(controller.checkProbe())
+        probe.layout()
+        #expect(probe.title == "Arc import finished")
+        let title = try #require(probe.titleFrame(of: "onboarding-line-workspace-refused"))
+        #expect(title.height > 34)
+    }
 }

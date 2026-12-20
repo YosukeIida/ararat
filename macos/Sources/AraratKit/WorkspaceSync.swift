@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import Security
 
-enum SyncCredentialItem: String {
+enum SyncCredentialItem: String, CaseIterable {
     case group, pairing, rotation, replacement
 }
 
@@ -15,7 +15,13 @@ protocol SyncCredentialSlot {
 }
 
 extension SyncCredentialSlot {
-    var activated: Bool { contains(.group) }
+    func hasSaved(_ item: SyncCredentialItem) -> Bool {
+        guard contains(item) else { return false }
+        do { return try read(item) != nil }
+        catch { return true }
+    }
+
+    var activated: Bool { hasSaved(.group) }
     func read() throws -> Data? { try read(.group) }
     func save(_ data: Data) throws { try save(data, as: .group) }
 }
@@ -28,7 +34,11 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 
     init(path: String) {
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined() + "-v9"
+    }
+
+    init(legacyAccount: String) {
+        account = legacyAccount
     }
 
     func contains(_ item: SyncCredentialItem) -> Bool { UserDefaults.standard.bool(forKey: marker(item)) }
@@ -83,13 +93,50 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 public struct WorkspaceSyncStatus: Sendable {
     public var active = false
     public var publishing = false
+    public var reviewingPublication = false
+    public var blockedFolder: URL?
     public var setupAvailable = false
     public var membershipAvailable = false
-    public var resumingPairing = false
+    public var resumingPairing = false {
+        didSet {
+            if resumingPairing && canSetUp {
+                canSetUp = false
+                progress = "Checking…"
+            }
+        }
+    }
     public var restoredWriter: SyncRestoredWriter?
-    public var rotating = false
+    public var rotating = false {
+        didSet { if rotating { canSetUp = false } }
+    }
     public var replacing = false
-    public var progress = "Sync is off"
+    public var dailyLimit: SyncDailyLimit?
+    var storageFull = false {
+        didSet { if oldValue != storageFull { capacityWarning = nil } }
+    }
+    var capacityWarning: String?
+    public var capacityMessage: String? {
+        storageFull ? "Sync storage is full, so syncing has stopped. Edits stay on this Mac." : capacityWarning
+    }
+    public var retryAt: Date?
+    var waitingForLease = false
+
+    mutating func expireWait(at now: Date) -> Bool {
+        var changed = false
+        if let retryAt, retryAt <= now {
+            self.retryAt = nil
+            changed = true
+        }
+        if let limit = dailyLimit, limit.reset.map({ Double($0) <= now.timeIntervalSince1970 }) ?? changed {
+            dailyLimit = nil
+            changed = true
+        }
+        return changed
+    }
+    public var progress = "Checking…"
+    fileprivate var receiveStarted: ContinuousClock.Instant?
+    public var receiving: Bool { receiveStarted.map { $0.duration(to: .now) >= .seconds(3) } ?? false }
+    public fileprivate(set) var canSetUp = false
     public var lastVerified: Date?
     public var pending: SyncPending?
     public var deployment: SyncDeployment?
@@ -98,6 +145,70 @@ public struct WorkspaceSyncStatus: Sendable {
     public var epoch: UInt64 = 1
     public var pinsPresent: Bool?
     public var error: String?
+    public var invitationNotice: String?
+    private var attempts: (first: Int64, since: ContinuousClock.Instant, count: Int)?
+    public private(set) var stalled = false
+
+    mutating func recordAttempt(first: Int64?, now: ContinuousClock.Instant = .now) {
+        guard let first, first == pending?.first else {
+            attempts = nil
+            stalled = false
+            return
+        }
+        guard let previous = attempts, previous.first == first else {
+            attempts = (first, now, 1)
+            stalled = false
+            return
+        }
+        let count = previous.count + 1
+        attempts = (first, previous.since, count)
+        stalled = count >= 3 && previous.since.duration(to: now) >= .seconds(30)
+    }
+
+    public var authorizationRefused: Bool {
+        error == "Relay returned HTTP 401" || error == "Relay returned HTTP 403" ||
+            error == "Signed roster no longer admits this device"
+    }
+
+    public var rejected: Bool {
+        guard let error else { return false }
+        if authorizationRefused { return true }
+        guard error.hasPrefix("Relay returned HTTP "), let code = Int(error.suffix(3)) else { return false }
+        return code == 507 || (400..<500).contains(code) && ![408, 409, 425, 429].contains(code)
+    }
+
+    public var canRetry: Bool { active && (error != nil || stalled || waitingForLease) && restoredWriter == nil }
+    public var connectionStatus: String {
+        if storageFull { return "Sending stopped" }
+        if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
+        if authorizationRefused { return "Sending stopped" }
+        if receiving {
+            if publishing { return "First sync" }
+            return (pending?.queued ?? 0) > 0 ? "Waiting to send" : "Receiving edits…"
+        }
+        if dailyLimitMessage != nil || retryAt != nil || error?.hasPrefix("Waiting for the exclusive sync lease.") == true {
+            return "Waiting to send"
+        }
+        if let pending, restoredWriter == nil {
+            if pending.queued + pending.sealed > 0 {
+                if rejected || stalled { return "Sending stopped" }
+                if error != nil || pending.queued > 0 { return "Waiting to send" }
+                return progress == "Sent" ? progress : "Waiting for confirmation"
+            }
+            if pending.blocked + pending.oversized + pending.dependent > 0 { return "Some edits not sent" }
+        }
+        if progress == "Up to date" && (pending == nil || lastVerified == nil || error != nil || restoredWriter != nil) {
+            return error == nil ? "Checking sync" : "Sync interrupted"
+        }
+        if error != nil && progress == "Checking…" { return "Sync interrupted" }
+        if setupAvailable && !publishing && !active { return "Review Workspace Merge" }
+        return canRetry ? "Sync interrupted" : progress
+    }
+    public var dailyLimitMessage: String? {
+        guard let dailyLimit, !authorizationRefused else { return nil }
+        if let reset = dailyLimit.reset, Double(reset) <= Date().timeIntervalSince1970 { return nil }
+        return dailyLimit.message()
+    }
 
     public init() {}
 }
@@ -119,9 +230,44 @@ public struct WorkspaceReplacementReview: Sendable {
     public let new: Data
 }
 
+package struct SyncReviewDraft: Codable, Sendable {
+    package let choices: String
+    package let answers: Data
+
+    package init(choices: String, answers: Data) {
+        self.choices = choices
+        self.answers = answers
+    }
+
+    package static func read(backup: String) -> Self? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: backup + ".review")),
+              let draft = try? JSONDecoder().decode(Self.self, from: data),
+              (try? JSONSerialization.jsonObject(with: Data(draft.choices.utf8))) is [String: Any],
+              (try? JSONSerialization.jsonObject(with: draft.answers)) is [[String: Any]] else { return nil }
+        return draft
+    }
+
+    package func save(backup: String) throws {
+        let path = backup + ".review"
+        let temporary = path + "." + UUID().uuidString
+        let data = try JSONEncoder().encode(self)
+        guard FileManager.default.createFile(atPath: temporary, contents: data, attributes: [.posixPermissions: 0o600]),
+              rename(temporary, path) == 0 else {
+            try? FileManager.default.removeItem(atPath: temporary)
+            throw CoreError.Store(message: "Could not save your answers. Check available disk space and try again.")
+        }
+    }
+
+    package static func discard(backup: String) throws {
+        if unlink(backup + ".review") != 0 && errno != ENOENT {
+            throw CoreError.Store(message: "Could not remove saved answers. Check the backup folder permissions and try again.")
+        }
+    }
+}
+
 public enum WorkspaceSyncEvent: Sendable {
     case status(WorkspaceSyncStatus)
-    case preview(SyncInitialPreview)
+    case preview(SyncInitialPreview, Data?)
     case sponsorApproval(String)
     case joinApproval(String)
     case pairingFinished
@@ -144,9 +290,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         var credentials: Data
         var backup: String
         let creator: Bool
+        var storageFull: Bool?
         var reenrollment: Bool? = nil
         var prior: Data? = nil
         var pendingRelease: Data? = nil
+        var newProfiles: [String]? = nil
     }
 
     private struct SavedPair: Codable {
@@ -187,16 +335,24 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let platform: any SyncPlatform
     private let slot: any SyncCredentialSlot
     private let path: String
+    private let userData: URL?
     private let queue = DispatchQueue(label: "Ararat.sync")
     private let installed: () -> Void
-    private var observer: (@MainActor @Sendable (WorkspaceSyncEvent) -> Void)?
+    private let invitationLifetime: Duration
+    @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
+    @MainActor private var displayed = WorkspaceSyncStatus()
+    @MainActor private var pendingRead: Task<Void, Never>?
+    @MainActor private var pendingChanged = false
     private var status = WorkspaceSyncStatus()
     private var timer: DispatchSourceTimer?
     private var nextSync = ContinuousClock.now
+    private var pace = SyncPace(now: .now)
+    private var nextPair = ContinuousClock.now
+    private var activity: SyncActivity?
+    private var sendProgress = ""
     private var failures = 0
     private var backup: String?
     private var creator = false
-    private var reapproval = false
     private var lease: SyncLeaseAction?
     private var genesis: SyncGenesisAction?
     private var group: SyncGroupAction?
@@ -204,20 +360,63 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var recoveryRestored: Data?
     private var replacement: SavedReplacement?
     private var rotation: SyncGroupAction?
-    private var pendingPreview: SyncInitialPreview?
+    private var pendingPreview: WorkspaceSyncEvent?
     private var visiblePairApproval: WorkspaceSyncEvent?
     private var pair: SyncPairPhase?
     private var pairDeadline: ContinuousClock.Instant?
 
     init(store: WorkspaceStore, path: String, platform: any SyncPlatform,
-         slot: any SyncCredentialSlot, installed: @escaping () -> Void) {
+         slot: any SyncCredentialSlot, userData: URL? = nil, invitationLifetime: Duration = .seconds(299),
+         installed: @escaping () -> Void) {
         self.store = store
+        self.userData = userData
         self.path = path
         self.platform = platform
         self.slot = slot
+        self.invitationLifetime = invitationLifetime
         self.installed = installed
+    }
+
+    var isStarted: Bool { timer != nil }
+
+    @MainActor public func startForApplication() {
+        guard !isStarted else { return }
+        activity = SyncActivity(sync: self)
+        start()
+    }
+
+    func changeActivity(_ active: Bool, wake: Bool) {
+        let now = ContinuousClock.now
+        queue.async {
+            let flush = self.pace.active && !active
+            if active && !self.pace.active { self.retryLease(at: now) }
+            self.pace.activity(active, at: now, wake: wake)
+            self.tick(flush: flush)
+        }
+    }
+
+    func networkRestored() {
+        queue.async {
+            guard self.pace.active else { return }
+            self.pace.reconnected(at: .now)
+            self.tick()
+        }
+    }
+
+    public func flushBeforeSuspension() {
+        guard store.syncActive() else { return }
+        let done = DispatchSemaphore(value: 0)
+        queue.async {
+            self.tick(flush: true)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + .milliseconds(150))
+    }
+
+    public func start() {
+        guard !isStarted else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
+        timer.schedule(deadline: .now(), repeating: .seconds(1), leeway: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.tick() }
         self.timer = timer
         timer.resume()
@@ -225,13 +424,29 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     deinit { timer?.cancel() }
 
-    public func observe(_ receive: (@MainActor @Sendable (WorkspaceSyncEvent) -> Void)?) {
+    @MainActor public func observe(id: UUID = UUID(), _ receive: (@MainActor @Sendable (WorkspaceSyncEvent) -> Void)?) {
+        observers[id] = receive
+        guard let receive else { return }
+        receive(.status(displayed))
+        refreshDisplayedPending()
         queue.async {
-            self.observer = receive
-            self.emit(.status(self.status))
-            if let preview = self.pendingPreview { self.emit(.preview(preview)) }
-            if let approval = self.visiblePairApproval { self.emit(approval) }
+            self.checkDisabled()
+            let events = [self.pendingPreview, self.visiblePairApproval].compactMap { $0 }
+            DispatchQueue.main.async {
+                for event in events { self.observers[id]?(event) }
+            }
         }
+    }
+
+    private func checkDisabled() {
+        guard !store.syncActive(), !SyncCredentialItem.allCases.contains(where: slot.hasSaved) else { return }
+        guard !status.canSetUp else { return }
+        let error = status.error
+        status = WorkspaceSyncStatus()
+        status.error = error
+        status.canSetUp = true
+        status.progress = "Sync is off"
+        emit(.status(status))
     }
 
     public func perform<T: Sendable>(_ action: @escaping @Sendable (WorkspaceSync) throws -> T,
@@ -243,8 +458,27 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func emit(_ event: WorkspaceSyncEvent) {
-        guard let observer else { return }
-        DispatchQueue.main.async { observer(event) }
+        DispatchQueue.main.async { self.display(event) }
+    }
+
+    @MainActor private func display(_ event: WorkspaceSyncEvent) {
+        if case .status(let next) = event {
+            pendingRead?.cancel()
+            pendingRead = nil
+            displayed = next
+            refreshDisplayedPending()
+            if let start = next.receiveStarted {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self, self.displayed.receiveStarted == start else { return }
+                    self.notify(.status(self.displayed))
+                }
+            }
+        }
+        notify(event)
+    }
+
+    @MainActor private func notify(_ event: WorkspaceSyncEvent) {
+        for observer in observers.values { observer(event) }
     }
 
     private var savedGroup: SavedGroup {
@@ -261,17 +495,61 @@ public final class WorkspaceSync: @unchecked Sendable {
         return error.localizedDescription
     }
 
-    private func failed(_ error: Error) {
-        status.error = message(error)
+    public func workspaceChanged() {
+        DispatchQueue.main.async {
+            guard self.displayed.active else { return }
+            if self.displayed.pending?.queued == 0 { self.displayed.pending = nil }
+            self.notify(.status(self.displayed))
+            self.refreshDisplayedPending()
+        }
+    }
+
+    @MainActor private func refreshDisplayedPending() {
+        guard displayed.active, !observers.isEmpty else { return }
+        pendingChanged = true
+        guard pendingRead == nil else { return }
+        pendingRead = Task {
+            repeat {
+                pendingChanged = false
+                let pending = await Task.detached { [store] in try? store.syncPending() }.value
+                guard !Task.isCancelled else { return }
+                if pendingChanged { continue }
+                if pending?.first != displayed.pending?.first { displayed.recordAttempt(first: nil) }
+                displayed.pending = pending
+                notify(.status(displayed))
+            } while pendingChanged
+            pendingRead = nil
+        }
+    }
+
+    private func refreshPending() {
+        if status.active, let pending = try? store.syncPending() {
+            if pending.first != status.pending?.first { status.recordAttempt(first: nil) }
+            status.pending = pending
+        }
+    }
+
+    private func failed(_ error: Error, retrying: Bool = false) {
+        refreshPending()
+        let reason = message(error)
+        if reason == "Local edits changed during sync. Try again." {
+            nextSync = .now
+            pace.retry(at: nextSync)
+            emit(.status(status))
+            return
+        }
+        status.error = reason
+        if retrying, status.error == "Some sync data is missing, so this Mac can’t finish yet. Try again later." {
+            status.error = "Some sync data is missing, so this Mac can’t finish syncing yet. Ararat keeps trying."
+        }
         status.membershipAvailable = false
         failures = min(failures + 1, 6)
-        let delay: Double
-        switch status.error {
-        case "Relay returned HTTP 429": delay = 60
-        case "Relay is reclaiming snapshot storage": delay = 5
-        default: delay = Double(3 << failures)
+        let now = ContinuousClock.now
+        let deadline = pace.failed(status.error, failures: failures, at: now, jitter: Double.random(in: 0...3))
+        nextSync = reason == "Relay request failed" ? now : deadline
+        if pace.retryAfter > now {
+            status.retryAt = Date().addingTimeInterval(TimeInterval(now.duration(to: pace.retryAfter).components.seconds + 1))
         }
-        nextSync = .now.advanced(by: .seconds(delay + Double.random(in: 0...3)))
         emit(.status(status))
     }
 
@@ -282,39 +560,104 @@ public final class WorkspaceSync: @unchecked Sendable {
         return directory.appendingPathComponent(UUID().uuidString + ".sqlite").path
     }
 
-    private func tick() {
-        if slot.contains(.rotation) || slot.contains(.replacement) {
+    public func retry() {
+        nextSync = .now
+        retryLease(at: nextSync)
+        pace.retry(at: nextSync)
+        tick(force: true)
+    }
+
+    private func retryLease(at now: ContinuousClock.Instant) {
+        guard status.waitingForLease else { return }
+        pace.retryLease(at: now)
+        status.waitingForLease = false
+        if pace.retryAfter <= now { status.retryAt = nil }
+        sendProgress = ""
+    }
+
+    private func tick(flush: Bool = false, force: Bool = false) {
+        let now = ContinuousClock.now
+        if status.expireWait(at: Date()) { emit(.status(status)) }
+        guard pace.ready(at: now) else { return }
+        let heartbeat = now >= nextPair
+        if heartbeat { nextPair = now + .seconds(5) }
+        let due = status.active && (now >= pace.receive || now >= pace.edit ||
+            (status.pending?.visitsOnly == true && now >= pace.visits && now >= pace.writesAfter))
+        guard heartbeat || force || flush || due else { return }
+        let rotating = slot.hasSaved(.rotation)
+        if rotating || slot.hasSaved(.replacement) {
             guard ContinuousClock.now >= nextSync else { return }
             do {
-                if slot.contains(.rotation) { try continueRotation() }
+                if rotating { try continueRotation() }
                 else { try continueReplacement() }
                 status.error = nil
                 failures = 0
                 emit(.status(status))
-            } catch { failed(error) }
+            } catch { failed(error, retrying: true) }
             return
         }
-        if slot.contains(.pairing), ContinuousClock.now >= nextSync {
+        if slot.hasSaved(.pairing), ContinuousClock.now >= nextSync {
             do { try resumePairing() } catch { failed(error) }
             return
         }
         if let deadline = pairDeadline, ContinuousClock.now >= deadline {
-            stopPairing()
-            failed(invalid("The pairing invitation expired."))
-        } else if pair != nil {
+            switch pair {
+            case .joinWait, .joinTarget, .joinConfirm:
+                stopPairing()
+                failed(invalid("The pairing invitation expired."))
+            default:
+                status.invitationNotice = "The pairing invitation expired. If the other Mac showed an error, update Ararat on both Macs and create a new invitation."
+                stopPairing()
+            }
+        } else if pair != nil, heartbeat || force {
             do { try advancePair() }
             catch {
                 stopPairing()
                 failed(error)
             }
         }
-        guard slot.activated || store.syncActive(), ContinuousClock.now >= nextSync else { return }
+        guard store.syncActive() || slot.activated else {
+            if !status.canSetUp { checkDisabled() }
+            return
+        }
+        guard now >= nextSync else {
+            if status.pending?.first == nil && status.pending?.examples.isEmpty != false {
+                DispatchQueue.main.async { self.refreshDisplayedPending() }
+            }
+            return
+        }
+        var retrying = false
         do {
+            var send = false
+            if status.active && !status.publishing && !force {
+                guard flush || due || failures > 0 else { return }
+                let pending = try store.syncPending()
+                status.pending = pending
+                let work: SyncPace.Work
+                if pending.queued > 0 {
+                    work = pending.visitsOnly ? .visits : .edit
+                } else if pending.sealed > 0, try store.syncWriterState() != .accepted {
+                    work = .edit
+                } else {
+                    work = .idle
+                }
+                send = pace.send(work, at: now, flush: flush)
+                pace.checked(at: now)
+                guard send || now >= pace.receive || failures > 0 else { return }
+                if work == .idle { send = now >= pace.writesAfter && now >= pace.visits }
+            } else {
+                send = now >= pace.writesAfter
+            }
+            if status.canSetUp {
+                status.canSetUp = false
+                status.progress = "Checking…"
+            }
             status.active = store.syncActive()
             status.publishing = try store.syncInitialLease() != nil
             status.restoredWriter = try store.syncRestoredWriter()
             status.pinsPresent = status.restoredWriter?.pinsSurvived
             let saved = try slot.read().map { try JSONDecoder().decode(SavedGroup.self, from: $0) }
+            status.storageFull = saved?.storageFull == true
             var reenrolling = saved?.reenrollment == true
             if reenrolling && status.active && !status.publishing && status.restoredWriter == nil {
                 var saved = try savedGroup
@@ -327,43 +670,93 @@ public final class WorkspaceSync: @unchecked Sendable {
                 try syncCredentialDevice(bytes: saved.credentials) == restored.device
             } else { false }
             status.setupAvailable = !status.active || (reenrolling && !sameWriter)
-            if !status.publishing || reapproval {
+            let publishing = status.publishing && !status.reviewingPublication
+            let syncing = status.active && !status.publishing && status.restoredWriter == nil && !reenrolling
+            if publishing || syncing {
+                status.receiveStarted = .now
+                emit(.status(status))
+            }
+            if !status.publishing || status.reviewingPublication {
                 try releaseSavedInitialLease()
             }
-            if status.publishing && !reapproval {
+            if publishing {
+                retrying = true
                 try publish()
-            } else if status.active && status.restoredWriter == nil && !reenrolling {
-                try cycle()
+            } else if syncing {
+                retrying = true
+                let visitsBeforeEdit = send && status.pending?.visitsFirst == true && status.pending?.visitsOnly == false
+                let queued = status.pending?.queued ?? 0
+                try cycle(send: send)
+                if visitsBeforeEdit, let pending = status.pending, pending.queued < queued,
+                   pending.queued > 0, ContinuousClock.now >= pace.writesAfter,
+                   try store.syncWriterState() == .accepted {
+                    try cycle(send: true)
+                }
             } else if status.restoredWriter != nil {
                 status.membershipAvailable = false
                 status.progress = "Restored writer fenced"
             }
+            status.receiveStarted = nil
             status.error = nil
             failures = 0
-            nextSync = .now.advanced(by: .seconds(status.publishing ? 5 : 15))
+            pace.received(at: now, jitter: Double.random(in: 0...3))
+            nextSync = status.active && !status.publishing ? now : .now + .seconds(status.publishing ? 5 : 15)
             emit(.status(status))
         } catch {
-            failed(error)
+            status.receiveStarted = nil
+            failed(error, retrying: retrying)
         }
     }
 
-    private func cycle() throws {
+    private func cycle(send: Bool) throws {
         var saved = try savedGroup
         let data = saved.credentials
         status.pinsPresent = try store.syncPinsAvailable()
-        status.pending = try store.syncPending()
+        let pending = try store.syncPending()
+        if status.pending?.first != pending.first { status.recordAttempt(first: nil) }
+        status.pending = pending
         let before = store.syncInstallCount()
         defer {
             if before != store.syncInstallCount() { installed() }
         }
-        _ = try runCredentialSync(workspace: store, window: "", bytes: data, platform: platform)
+        let first = status.pending?.first
+        let attempts = store.syncAttempts()
+        let receipt: SyncReceipt
+        do {
+            receipt = try runCredentialSync(workspace: store, bytes: data, platform: platform, send: send)
+        } catch {
+            refreshPending()
+            let transient = ["Relay request failed", "Relay returned HTTP 429", "Relay is reclaiming snapshot storage"]
+            status.recordAttempt(first: send && attempts != store.syncAttempts() && !transient.contains(message(error)) && !message(error).hasPrefix("Sync is busy.") ? first : nil)
+            throw error
+        }
+        if let full = receipt.storageFull, full != (saved.storageFull == true) {
+            saved.storageFull = full ? true : nil
+            try slot.save(JSONEncoder().encode(saved))
+            status.storageFull = full
+        }
+        if send {
+            sendProgress = ""
+            status.waitingForLease = receipt.waitingForLease
+            status.dailyLimit = receipt.dailyLimit
+            if status.pending?.visitsFirst == true { pace.sentVisits(at: .now) }
+        } else if receipt.headsChanged {
+            retryLease(at: .now)
+        }
+        if let wait = receipt.wait {
+            let delay = SyncPace.writeDelay(wait, lease: receipt.waitingForLease, jitter: .random(in: 0...3))
+            pace.writesAfter = .now + .seconds(delay)
+            status.retryAt = Date().addingTimeInterval(delay)
+            sendProgress = receipt.progress
+        }
+        status.progress = send || sendProgress.isEmpty ? receipt.progress : sendProgress
         status.lastVerified = Date()
-        status.progress = try store.syncWriterProgress()
         status.pending = try store.syncPending()
-        let updated = try restoreSyncGroup(bytes: data, platform: platform)
+        if attempts != store.syncAttempts() { status.recordAttempt(first: receipt.wait == nil ? first : nil) }
+        let updated = receipt.group
         let epoch = updated.epochNumber()
-        var devices = try updated.deviceStatus(platform: platform)
-        if devices.contains(where: { $0.own && $0.ackExpected && !$0.acknowledged }), status.epoch != epoch {
+        var devices = receipt.devices
+        if send, receipt.wait == nil, devices.contains(where: { $0.own && $0.ackExpected && !$0.acknowledged }) {
             try updated.ackEpoch(platform: platform)
             devices = try updated.deviceStatus(platform: platform)
         }
@@ -373,7 +766,12 @@ public final class WorkspaceSync: @unchecked Sendable {
             try slot.save(JSONEncoder().encode(saved))
         }
         group = updated
-        status.deployment = updated.deployment()
+        let deployment = updated.deployment()
+        if let capacity = receipt.capacity, let own = devices.first(where: { $0.own }) {
+            status.capacityWarning = capacity.message(key: "sync-capacity-" + Self.base64url(deployment.generation + own.id))
+        }
+        status.deployment = deployment
+        if !Set(devices.map(\.id)).isSubset(of: status.devices.map(\.id)) { status.invitationNotice = nil }
         status.devices = devices
         status.epoch = epoch
         status.membershipAvailable = try store.syncCanChangeMembership()
@@ -392,30 +790,38 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func publish() throws {
         let group = try requireGroup()
+        var pending = try savedGroup
+        status.blockedFolder = nil
+        try checkProfiles(pending.newProfiles ?? [], existing: pending.newProfiles ?? [], publishing: true)
         if lease == nil, let id = try store.syncInitialLease() {
             lease = try group.resumeInitial(id: id, platform: platform)
         }
         guard let lease else { throw invalid("The initial publication lease is unavailable.") }
+        if pending.pendingRelease != lease.leaseId() {
+            pending.pendingRelease = lease.leaseId()
+            try slot.save(JSONEncoder().encode(pending))
+        }
         switch try group.initialStep(workspace: store, lease: lease, window: "", platform: platform) {
         case .sent:
-            status.progress = "Storage accepted"
+            status.progress = "First sync"
         case .needsLease:
             self.lease = nil
-        case .needsApproval(let preview):
+        case .needsApproval:
             self.lease = nil
-            reapproval = true
-            pendingPreview = preview
-            emit(.preview(preview))
+            try resumePreview()
+            status.reviewingPublication = true
             status.progress = "Review the updated preview"
         case .installed:
             self.lease = nil
             status.publishing = false
             status.active = true
-            status.progress = "Independently verified"
+            status.pending = try store.syncPending()
+            status.progress = try store.syncWriterProgress()
             status.lastVerified = Date()
             installed()
             var saved = try savedGroup
-            if saved.reenrollment == true {
+            if saved.reenrollment == true || saved.newProfiles != nil {
+                saved.newProfiles = nil
                 saved.reenrollment = nil
                 saved.prior = nil
                 try slot.save(JSONEncoder().encode(saved))
@@ -428,7 +834,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func prepareCreate(deployment: SyncDeployment, choices: String) throws -> Data {
         _ = try slot.read()
-        guard !slot.activated && !slot.contains(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
+        guard !slot.activated && !slot.hasSaved(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let path = try nextBackup()
         let action = try store.prepareSyncGenesis(origin: deployment.origin, generation: deployment.generation,
                                                   backup: path, choices: choices)
@@ -456,17 +862,47 @@ public final class WorkspaceSync: @unchecked Sendable {
                                reenrollment: reenrollment ? true : nil, prior: prior)
         try slot.save(JSONEncoder().encode(saved))
         group = action
+        status.storageFull = false
+        status.capacityWarning = nil
+        status.dailyLimit = nil
+        status.waitingForLease = false
+        sendProgress = ""
+        pace.writesAfter = .now
+        if pace.retryAfter <= .now { status.retryAt = nil }
         status.setupAvailable = true
+        status.canSetUp = false
+        status.progress = "Checking…"
         emit(.status(status))
         return try preview(choices: choices)
     }
 
-    public func preview(choices: String) throws -> SyncInitialPreview {
+    public func resumePreview() throws {
+        let draft = try SyncReviewDraft.read(backup: savedGroup.backup)
+        _ = try preview(choices: draft?.choices ?? "{}", answers: draft?.answers)
+    }
+
+    private func beginFirstFetch() -> Bool {
+        guard status.receiveStarted == nil else { return false }
+        status.receiveStarted = .now
+        emit(.status(status))
+        return true
+    }
+
+    private func endFirstFetch(_ started: Bool) {
+        guard started else { return }
+        status.receiveStarted = nil
+        emit(.status(status))
+    }
+
+    public func preview(choices: String, answers: Data? = nil) throws -> SyncInitialPreview {
+        let started = beginFirstFetch()
+        defer { endFirstFetch(started) }
         let group = try requireGroup()
         var saved = try savedGroup
         if try store.syncInitialLease() == nil, try !store.initialBackupMatches(path: saved.backup) {
             let refreshed = try nextBackup()
             try store.initialSyncBackup(path: refreshed)
+            try SyncReviewDraft.discard(backup: saved.backup)
             saved.backup = refreshed
             try slot.save(JSONEncoder().encode(saved))
             backup = refreshed
@@ -478,17 +914,71 @@ public final class WorkspaceSync: @unchecked Sendable {
         } else {
             try group.initialPreview(workspace: store, backup: backup, choices: choices, platform: platform)
         }
-        pendingPreview = preview
+        if answers != nil || choices != "{}" {
+            let review = try JSONSerialization.jsonObject(with: Data(preview.previewJson.utf8)) as? [String: Any]
+            guard let current = review?["choices"] else { throw invalid("Open Review Workspace Merge to try again.") }
+            let data = try JSONSerialization.data(withJSONObject: current)
+            try SyncReviewDraft(choices: String(decoding: data, as: UTF8.self),
+                                answers: answers ?? Data("[]".utf8)).save(backup: backup)
+        }
+        showPreview(preview, answers: answers)
         return preview
+    }
+
+    private func showPreview(_ preview: SyncInitialPreview, answers: Data?) {
+        let event = WorkspaceSyncEvent.preview(preview, answers)
+        pendingPreview = event
+        emit(event)
     }
 
     public func closePreview() { pendingPreview = nil }
 
+    private func checkProfiles(_ names: [String], existing: [String], publishing: Bool = false) throws {
+        guard !names.isEmpty else { return }
+        guard let userData else { throw invalid("The browser profile folder is unavailable.") }
+        let registered = store.snapshot(windowId: "").profiles.map(\.directory) + store.blockedProfileDirectories()
+        for name in names {
+            if existing.contains(name) {
+                do {
+                    try SyncProfileDirectory.resume(name, in: userData, registered: registered)
+                } catch {
+                    if publishing && !registered.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                        status.blockedFolder = userData.appendingPathComponent(name)
+                        throw invalid("Ararat needs an empty folder. Move the new profile folder shown in Finder to a safe place. Ararat will retry automatically.")
+                    }
+                    throw error
+                }
+            } else {
+                try SyncProfileDirectory.create(name, in: userData, registered: registered)
+            }
+        }
+    }
+
     public func approvePreview(_ preview: SyncInitialPreview, choices: String) throws {
+        let started = beginFirstFetch()
+        defer { endFirstFetch(started) }
         guard preview.readiness, let backup else { throw invalid("Resolve the preview choices first.") }
         let group = try requireGroup()
-        if reapproval { try releaseSavedInitialLease() }
+        if status.reviewingPublication {
+            try releaseSavedInitialLease()
+        } else if try store.syncInitialLease() != nil {
+            throw invalid("Initial publication is already in progress.")
+        }
         var saved = try savedGroup
+        struct Bindings: Decodable { var directories: [String: String]? }
+        let bindings = try JSONDecoder().decode(Bindings.self, from: Data(choices.utf8))
+        let names = Array((bindings.directories ?? [:]).values)
+        let existing = saved.newProfiles ?? []
+        if let userData {
+            for name in names where !existing.contains(name) {
+                try SyncProfileDirectory.reserve(name, in: userData)
+            }
+        }
+        if !names.isEmpty || saved.newProfiles != nil {
+            saved.newProfiles = names.isEmpty ? nil : names
+            try slot.save(JSONEncoder().encode(saved))
+        }
+        try checkProfiles(names, existing: existing)
         let lease = try group.initialAcquire(platform: platform)
         saved.pendingRelease = lease.leaseId()
         do {
@@ -497,7 +987,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             try? group.initialRelease(lease: lease, platform: platform)
             throw error
         }
-        if reapproval {
+        if status.reviewingPublication {
             try group.initialReapprove(workspace: store, lease: lease, approval: preview.approval, choices: choices, platform: platform)
         } else if saved.reenrollment == true, store.syncActive() {
             try group.beginReenrollment(workspace: store, lease: lease,
@@ -510,15 +1000,15 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         self.lease = lease
         pendingPreview = nil
-        reapproval = false
+        status.reviewingPublication = false
         status.publishing = true
-        status.progress = "Queued for publication"
+        status.progress = "Waiting to send"
         emit(.status(status))
         nextSync = .now
     }
 
     private func releaseSavedInitialLease() throws {
-        guard slot.activated else { return }
+        guard slot.contains(.group) else { return }
         var saved = try savedGroup
         guard let released = saved.pendingRelease else { return }
         try requireGroup().releaseInitialId(id: released, platform: platform)
@@ -531,8 +1021,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func recoveryPreview(phrase: String, deployment: SyncDeployment) throws -> WorkspaceRecoveryReview {
         _ = try slot.read()
         let restored = try store.syncRestoredWriter()
-        guard (!slot.activated || restored != nil) && !slot.contains(.pairing) && !slot.contains(.replacement)
-            && !slot.contains(.rotation) else {
+        guard (!slot.activated || restored != nil) && !slot.hasSaved(.pairing) && !slot.hasSaved(.replacement)
+            && !slot.hasSaved(.rotation) else {
             throw invalid("This workspace already has sync credentials or a pending enrollment.")
         }
         let path = try nextBackup()
@@ -564,6 +1054,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func confirmRecovery(lost: [Data], keep: [Data], cut: SyncRecoveryCut?) throws -> SyncInitialPreview? {
+        let started = beginFirstFetch()
+        defer { endFirstFetch(started) }
         guard let recovery else { throw invalid("Enter the recovery phrase first.") }
         if let replaced = recoveryRestored, !lost.contains(replaced) {
             throw invalid("Confirm the restored writer's full device ID before replacing it.")
@@ -612,7 +1104,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func reviewRestoredReplacement() throws -> WorkspaceReplacementReview {
-        guard !slot.contains(.replacement) && !slot.contains(.rotation) else { throw invalid("A membership change is already pending.") }
+        guard !slot.hasSaved(.replacement) && !slot.hasSaved(.rotation) else { throw invalid("A membership change is already pending.") }
         let saved = try savedGroup
         let backup = try nextBackup()
         try store.initialSyncBackup(path: backup)
@@ -638,14 +1130,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         let action = try replaceSyncWriter(workspace: store, credentials: saved.prior, review: saved.review, platform: platform)
         backup = saved.backup
         creator = false
-        let preview = try preparePreview(action, choices: "{}", reenrollment: true, prior: saved.prior)
+        _ = try preparePreview(action, choices: "{}", reenrollment: true, prior: saved.prior)
         try slot.remove(.replacement)
         status.replacing = false
-        emit(.preview(preview))
     }
 
     private func rotationDirectory() throws -> String {
-        guard !slot.contains(.rotation) else { throw invalid("A rotation is already pending.") }
+        guard !slot.hasSaved(.rotation) else { throw invalid("A rotation is already pending.") }
         return try nextBackup() + ".rotation"
     }
 
@@ -676,10 +1167,9 @@ public final class WorkspaceSync: @unchecked Sendable {
                 backup = saved.backup
                 creator = false
                 let action = try restoreSyncGroup(bytes: credentials, platform: platform)
-                let preview = try preparePreview(action, choices: "{}", reenrollment: saved.reenrollment, prior: saved.prior)
-                emit(.preview(preview))
+                _ = try preparePreview(action, choices: "{}", reenrollment: saved.reenrollment, prior: saved.prior)
             } else {
-                try cycle()
+                try cycle(send: ContinuousClock.now >= pace.writesAfter)
                 emit(.phraseCreated)
             }
             try finishRotation(saved)
@@ -699,9 +1189,12 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func invite() throws -> WorkspaceSyncInvite {
         try requireMembershipWriter()
         let group = try requireGroup()
+        let deadline = ContinuousClock.now.advanced(by: invitationLifetime)
         let invite = try group.createInvitation(platform: platform)
         pair = .sponsorWait(group, invite)
-        pairDeadline = .now.advanced(by: .seconds(300))
+        pairDeadline = deadline
+        status.invitationNotice = nil
+        emit(.status(status))
         return WorkspaceSyncInvite(link: "ararat-sync:" + Self.base64url(invite.rendezvous),
                                    code: invite.code, expires: Date(timeIntervalSince1970: Double(invite.expires)))
     }
@@ -722,9 +1215,12 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func joinPair(deployment: SyncDeployment, link: String, code: String) throws {
         _ = try slot.read()
-        guard !slot.activated && !slot.contains(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
+        guard !slot.activated && !slot.hasSaved(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let id = link.hasPrefix("ararat-sync:") ? String(link.dropFirst("ararat-sync:".count)) : link
         guard let rendezvous = Self.decodeBase64url(id, count: 16) else { throw invalid("Enter a valid pairing link or rendezvous ID.") }
+        guard code.utf8.count == 8, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            throw invalid("Invalid invitation or eight-digit code")
+        }
         let path = try nextBackup()
         try store.initialSyncBackup(path: path)
         backup = path
@@ -737,7 +1233,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func cancelPairing() throws {
-        if slot.contains(.pairing) { try slot.remove(.pairing) }
+        if slot.hasSaved(.pairing) { try slot.remove(.pairing) }
         stopPairing()
     }
 
@@ -834,6 +1330,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func resumePairing() throws {
+        let started = beginFirstFetch()
+        defer { endFirstFetch(started) }
         if slot.activated {
             try slot.remove(.pairing)
             stopPairing()
@@ -859,11 +1357,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         backup = saved.backup
         creator = false
-        let preview = try preparePreview(action, choices: "{}")
+        _ = try preparePreview(action, choices: "{}")
         try slot.remove(.pairing)
         stopPairing()
         status.error = nil
-        emit(.preview(preview))
     }
 
     private func recordAdmissionDates(_ devices: [SyncDeviceStatus]) {

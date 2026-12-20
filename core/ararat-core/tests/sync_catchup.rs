@@ -30,6 +30,9 @@ struct Relay {
 
 impl Transport for Relay {
     fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        if let Some(reply) = crate::sync_support::bulk::execute(&request, |part| self.execute(part)) {
+            return reply;
+        }
         assert!(
             request
                 .headers
@@ -408,6 +411,42 @@ fn verified_prefix_lifts_only_the_confirmed_historical_clock_bound() {
     assert_eq!(prefix.state.high_water().millis, NOW + 300_001);
 }
 
+fn prepare(store: &ararat_core::storage::Store, staged: Staged, replacing: bool) -> Staged {
+    store
+        .prepare_sync_profiles(staged, replacing, |count, _, _| {
+            Ok((0..count)
+                .map(|_| {
+                    let mut id = [0; 16];
+                    getrandom::fill(&mut id).unwrap();
+                    format!("Sync-{}", hex(&id))
+                })
+                .collect())
+        })
+        .unwrap()
+}
+
+fn added_profile() -> Operation {
+    Operation {
+        key: Key::v1("profile_name", &hex(&[77; 16])),
+        verb: Verb::Create,
+        body: Some(
+            serde_json::to_vec(&ararat_core::model::ProfileName {
+                name: "Shared".into(),
+                user_renamed: true,
+            })
+            .unwrap(),
+        ),
+    }
+}
+
+fn insert_held_binding(path: &std::path::Path) -> Vec<u8> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let intent = format!("[{}]", include_str!("fixtures/sync-v1/held.json")).into_bytes();
+    db.execute("INSERT INTO sync_outbox(intent,status) VALUES (?1,'blocked')", [&intent]).unwrap();
+    db.execute("INSERT INTO records(kind,id,body) VALUES ('key_binding','new_tab','null')", []).unwrap();
+    intent
+}
+
 #[test]
 fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_copy() {
     use ararat_core::sync::roster::RecoveryApproval;
@@ -415,13 +454,30 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
     let admit = RECOVERY_ADMIT;
     let path = temporary("recovery-floor");
     let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut ops = workspace.create_space("owner", "Kept", "kept").unwrap();
+    ops.extend(
+        workspace
+            .create_tab("owner", "https://example.test/kept")
+            .unwrap(),
+    );
+    let gone = workspace.selected("owner").unwrap().to_owned();
+    ops.extend(workspace.create_tab("owner", "https://example.test/kept").unwrap());
+    let deletion = Operation { key: Key::v1("item", &gone), verb: Verb::Delete, body: None };
+    let kept = workspace.selected("owner").unwrap().to_owned();
+    origin.write_confirmed(ops).unwrap();
+    let shared = seal_outbox(&origin, &epoch);
     origin
-        .write_confirmed(
-            workspace
-                .create_space("owner", "Before recovery", "first")
-                .unwrap(),
-        )
+        .receive_sync(epoch.clone(), shared.header.name, shared.raw.clone(), NOW)
         .unwrap();
+    let mut ops = workspace
+        .set_tab_url(&kept, "https://example.test/local")
+        .unwrap();
+    ops.extend(
+        workspace
+            .create_space("owner", "Before recovery", "first")
+            .unwrap(),
+    );
+    origin.write_confirmed(ops).unwrap();
     let excluded = seal_outbox(&origin, &epoch);
     origin
         .receive_sync(
@@ -442,11 +498,19 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
     origin.sync_mark_sent(uncertain.header.name).unwrap();
 
     let mut cut = State::default();
+    apply(&mut cut, &epoch, &shared, NOW);
     let pending: Vec<u8> = rusqlite::Connection::open(&path)
         .unwrap()
         .query_row("SELECT intent FROM sync_outbox", [], |row| row.get(0))
         .unwrap();
-    let future = seal(&cut, &epoch, &B, Vec::new(), NOW + 300_001);
+    let held = insert_held_binding(&path);
+    let future = seal(
+        &cut,
+        &epoch,
+        &B,
+        vec![added_profile(), deletion, note(&kept)],
+        NOW + 300_001,
+    );
     apply(&mut cut, &epoch, &future, NOW + 300_001);
     let candidate = [73; 32];
     let floor = Clock {
@@ -539,8 +603,34 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
             &secret,
         )
         .unwrap();
-    let installed = origin.install_sync(recovered.clone(), staged, NOW).unwrap();
-    assert!(installed.spaces.is_empty());
+    let installed = origin
+        .install_sync(recovered.clone(), prepare(&origin, staged, false), NOW)
+        .unwrap();
+    assert_eq!(
+        installed.profile_display_name(
+            installed
+                .bound_directory(ararat_core::model::ProfileId([77; 16]))
+                .unwrap()
+        ),
+        "Shared"
+    );
+    assert_eq!(
+        origin.sync_state().unwrap().winners()[&note(&kept).key]
+            .operation
+            .body
+            .as_deref(),
+        Some(NOTE)
+    );
+    assert_eq!(installed.spaces.len(), 1);
+    assert_eq!(installed.spaces[0].id, "kept");
+    assert_eq!(installed.history_purges.len(), 1);
+    assert_eq!(installed.history_purges.values().next().unwrap().1, gone);
+    assert_ne!(installed.items[&kept].kind, workspace.items[&kept].kind);
+    assert_eq!(
+        installed.items[&kept].lifecycle,
+        ararat_core::model::Lifecycle::Open
+    );
+    assert_eq!(installed.profile_directories().len(), 2);
     assert_eq!(origin.sync_pending().unwrap().queued, 0);
     assert_eq!(origin.sync_pending().unwrap().sealed, 0);
     let backup: (Vec<u8>, Vec<u8>) = rusqlite::Connection::open(&path)
@@ -557,7 +647,9 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
             .contains("Before recovery")
     );
     let intents: Vec<Vec<u8>> = serde_json::from_slice(&backup.1).unwrap();
-    assert_eq!(intents, vec![pending]);
+    assert_eq!(intents, vec![pending, held]);
+    assert_eq!(installed.key_binding_overrides["new_tab"], None);
+    assert_eq!(origin.sync_pending().unwrap().blocked, 1);
 }
 
 #[test]
@@ -566,13 +658,19 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     let (epoch, genesis, snapshot, mut lineage) = fixture();
     let path = temporary("replacement");
     let (local, mut workspace) = store(&path, &B, &epoch, &genesis, "Default");
-    local
-        .write_confirmed(
-            workspace
-                .create_space("owner", "Shared first", "first")
-                .unwrap(),
-        )
+    let mut ops = workspace
+        .create_space("owner", "Shared first", "first")
         .unwrap();
+    ops.extend(
+        workspace
+            .create_tab("owner", "https://example.test/kept")
+            .unwrap(),
+    );
+    let gone = workspace.selected("owner").unwrap().to_owned();
+    ops.extend(workspace.create_tab("owner", "https://example.test/kept").unwrap());
+    let deletion = Operation { key: Key::v1("item", &gone), verb: Verb::Delete, body: None };
+    let kept = workspace.selected("owner").unwrap().to_owned();
+    local.write_confirmed(ops).unwrap();
     let final_log = local
         .seal_sync(epoch.clone(), Zeroizing::new(B), NOW)
         .unwrap()
@@ -586,6 +684,7 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
         )
         .unwrap();
     let state = local.sync_state().unwrap();
+    insert_held_binding(&path);
     let suffix = seal(&state, &epoch, &B, Vec::new(), NOW);
     let replacement = [70; 32];
     let proposed = epoch
@@ -615,11 +714,27 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     local
         .write_confirmed(
             workspace
+                .set_tab_url(&kept, "https://example.test/local")
+                .unwrap(),
+        )
+        .unwrap();
+    local
+        .write_confirmed(
+            workspace
                 .create_space("owner", "Local to preview", "pending")
                 .unwrap(),
         )
         .unwrap();
-    let relay = Relay::fixture(&next, &[end(&final_log)], &snapshot, &[&final_log]);
+    let remote = seal(
+        &state,
+        &epoch,
+        &A,
+        vec![added_profile(), deletion, note(&kept)],
+        NOW + 1,
+    );
+    let mut heads = [end(&remote), end(&final_log)];
+    heads.sort_by_key(|head| head.dot.device);
+    let relay = Relay::fixture(&next, &heads, &snapshot, &[&final_log, &remote]);
     let staged = || {
         relay
             .stage(&next, local.independent_pins().unwrap().unwrap(), false)
@@ -648,13 +763,37 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     let installed = local
         .install_reenrollment(
             next.clone(),
-            staged(),
+            prepare(&local, staged(), true),
             device(&replacement),
             next.roster_tip(),
         )
         .unwrap();
+    assert_eq!(
+        local.sync_state().unwrap().winners()[&note(&kept).key]
+            .operation
+            .body
+            .as_deref(),
+        Some(NOTE)
+    );
     assert_eq!(installed.spaces.len(), 1);
     assert_eq!(installed.spaces[0].title, "Shared first");
+    assert_eq!(installed.key_binding_overrides["new_tab"], None);
+    assert_eq!(local.sync_pending().unwrap().blocked, 1);
+    assert_eq!(installed.history_purges.len(), 1);
+    assert_eq!(installed.history_purges.values().next().unwrap().1, gone);
+    assert_ne!(installed.items[&kept].kind, workspace.items[&kept].kind);
+    assert_eq!(
+        installed.items[&kept].lifecycle,
+        ararat_core::model::Lifecycle::Open
+    );
+    assert_eq!(
+        installed.profile_display_name(
+            installed
+                .bound_directory(ararat_core::model::ProfileId([77; 16]))
+                .unwrap()
+        ),
+        "Shared"
+    );
     assert_eq!(
         local.independent_pins().unwrap().unwrap().device,
         device(&replacement)
@@ -934,6 +1073,12 @@ fn a_selected_tombstone_creates_one_local_replacement_across_replay_and_restart(
         .unwrap();
     let installed = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
     let replacement = installed.selected("owner").unwrap().to_owned();
+    let purges = installed.history_purges.clone();
+    assert_eq!(purges.len(), 1);
+    let (profile, item, time) = purges.values().next().unwrap();
+    assert_eq!(*profile, ararat_core::model::Profile::Default);
+    assert_eq!(item, &id);
+    assert!(*time > workspace.items[&id].lifecycle_changed_at);
     assert_ne!(replacement, id);
     assert!(!installed.items.contains_key(&id));
     assert_eq!(origin.sync_pending().unwrap().queued, 1);
@@ -944,6 +1089,7 @@ fn a_selected_tombstone_creates_one_local_replacement_across_replay_and_restart(
         .unwrap();
     let installed = origin.install_sync(epoch, staged, NOW + 2).unwrap();
     assert_eq!(installed.selected("owner"), Some(replacement.as_str()));
+    assert_eq!(installed.history_purges, purges);
     assert_eq!(origin.sync_pending().unwrap().queued, 1);
 }
 
@@ -1035,7 +1181,7 @@ fn a_selected_page_without_a_space_stays_pending_until_a_compatible_space_arrive
 }
 
 #[test]
-fn an_edit_and_its_dependent_remain_local_after_their_shared_entity_is_deleted() {
+fn edits_of_a_deleted_page_are_complete_and_the_selected_page_is_made_again() {
     let (epoch, genesis, snapshot, _) = fixture();
     let (origin, mut local) = store(&temporary("dependent"), &A, &epoch, &genesis, "Default");
     origin
@@ -1090,12 +1236,44 @@ fn an_edit_and_its_dependent_remain_local_after_their_shared_entity_is_deleted()
         .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
         .unwrap();
     let workspace = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
-    assert_eq!(workspace.items[&id].title.as_deref(), Some("Local title"));
-    assert_eq!(
-        origin.writer_state().unwrap(),
-        Some(ararat_core::sync::WriterState::Paused)
+    assert!(!workspace.items.contains_key(&id));
+    let again = &workspace.items[workspace.selected("owner").unwrap()];
+    assert_eq!(again.title.as_deref(), Some("Local title"));
+    let pending = origin.sync_pending().unwrap();
+    assert_eq!((pending.queued, pending.paused), (1, false));
+    assert!(
+        origin
+            .seal_sync(epoch, Zeroizing::new(A), NOW + 1)
+            .unwrap()
+            .is_some()
     );
-    assert!(origin.seal_sync(epoch, Zeroizing::new(A), NOW + 1).is_err());
+}
+
+#[test]
+fn a_restore_received_before_confirm_keeps_the_tab() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("clear-restored");
+    let (origin, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    origin.write_confirmed(ws.create_space("owner", "One", "one").unwrap()).unwrap();
+    origin.write_confirmed(ws.create_tab("owner", "https://example.test/").unwrap()).unwrap();
+    let id = ws.selected("owner").unwrap().to_owned();
+    origin.write_confirmed(ws.archive_item(&id).unwrap()).unwrap();
+    while let Some(batch) = origin.seal_sync(epoch.clone(), Zeroizing::new(A), NOW).unwrap() {
+        ws = origin.receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW).unwrap();
+    }
+    let listed = origin.sync_clear_preview(ws.clone(), Some(&ararat_core::model::Profile::Default)).unwrap();
+    assert_eq!(listed, [id.clone()]);
+    ws.restore_item("owner", &id).unwrap();
+    let key = Key::v1("item", &id);
+    let body = records::project(&ws).unwrap().remove(&key).unwrap();
+    let batch = seal(&origin.sync_state().unwrap(), &epoch, &B, vec![Operation {
+        key, verb: Verb::Put, body: Some(body),
+    }], NOW + 1);
+    let restored = origin.receive_sync(epoch, batch.header.name, batch.raw, NOW + 1).unwrap();
+    assert!(!restored.is_archived(&id));
+    assert!(origin.confirm_clear(listed).unwrap().is_none());
+    assert!(origin.sync_advance_clear().unwrap().is_none());
+    assert!(reopen(&path).1.items.contains_key(&id));
 }
 
 #[test]
@@ -1124,8 +1302,8 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .collect();
     let initial = seal(&remote, &epoch, &B, foundation, NOW);
     apply(&mut remote, &epoch, &initial, NOW);
-    for group in 0..10 {
-        let tabs = (group * 2000..(group + 1) * 2000)
+    for group in 0..16 {
+        let tabs = (group * 1250..(group + 1) * 1250)
             .map(|number| {
                 let body = ItemBody {
                     profile: hex(&PROFILE.0),
@@ -1146,6 +1324,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
                     },
                     state: records::ItemState::Archived,
                     source_today: Some(root.clone()),
+                    archived_at: Some(number / 2),
                 };
                 Operation {
                     key: Key::v1("item", &format!("archived-{number:05}")),
@@ -1163,22 +1342,26 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
         .unwrap();
     let workspace = origin
-        .install_sync(epoch.clone(), staged, NOW + 11)
+        .install_sync(epoch.clone(), staged, NOW + 17)
         .unwrap();
     let frozen = origin
         .sync_clear_preview(workspace, Some(&ararat_core::model::Profile::Default))
         .unwrap();
     assert_eq!(frozen.len(), 20_000);
-    origin.sync_freeze_clear(frozen.clone()).unwrap();
-    let first_page = origin.sync_advance_clear().unwrap().unwrap();
-    assert_eq!(first_page.archive().len(), 19_936);
+    let first_page = origin.confirm_clear(frozen.clone()).unwrap().unwrap();
+    let remaining = first_page.archive();
+    assert_eq!(remaining.len(), 19_936);
+    assert_eq!(remaining[0].id, "archived-19998");
+    assert_eq!(remaining[1].id, "archived-19999");
+    assert_eq!(remaining.last().unwrap().lifecycle_changed_at, 32);
+    assert_eq!(first_page.history_purges.len(), 64);
     drop(origin);
 
     let (origin, _) = reopen(&path);
     assert!(origin.sync_advance_clear().unwrap().is_none());
     let first = seal_outbox(&origin, &epoch);
     origin
-        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW + 11)
+        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW + 17)
         .unwrap();
     let after_first = origin.sync_state().unwrap();
     let replacement =
@@ -1188,17 +1371,15 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
         .unwrap();
     origin
-        .install_sync(epoch.clone(), staged, NOW + 12)
+        .install_sync(epoch.clone(), staged, NOW + 18)
         .unwrap();
-    assert_eq!(
-        origin
-            .sync_advance_clear()
-            .unwrap()
-            .unwrap()
-            .archive()
-            .len(),
-        19_872
-    );
+    let second_page = origin.sync_advance_clear().unwrap().unwrap();
+    let remaining = second_page.archive();
+    assert_eq!(remaining.len(), 19_872);
+    assert_eq!(remaining[0].id, "archived-19998");
+    assert_eq!(remaining[1].id, "archived-19999");
+    assert_eq!(remaining.last().unwrap().lifecycle_changed_at, 64);
+    assert_eq!(second_page.history_purges.len(), 128);
     let state = origin.sync_state().unwrap();
     let mut remaining: Vec<_> = frozen
         .iter()
@@ -1221,52 +1402,69 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
             order: "b".into(),
             hlc: ararat_core::model::Hlc {
                 millis: NOW + 100,
-                counter: 0,
+                counter: (remaining.len() / 3500) as u32,
                 node: hex(&device(&B)),
             },
             previous_parent: None,
         },
         state: records::ItemState::Archived,
         source_today: Some(root),
+        archived_at: Some(0),
     };
     remaining.push(Operation {
         key: Key::v1("item", "unlisted"),
         verb: Verb::Create,
         body: Some(serde_json::to_vec(&unlisted).unwrap()),
     });
-    let head = state.head(&device(&B)).unwrap();
-    let batch = epoch
-        .seal(
-            Header {
-                group: GROUP,
-                epoch: 1,
-                device: device(&B),
-                coordinate: Coordinate::Log(head.dot.seq + 1),
-                previous: Some(head.digest),
-                revision: epoch.revision(),
-                name: [0; 32],
-                checkpoint: Some(digest(&replacement.manifest)),
-                guard: None,
-            },
-            &encode(
-                &Log {
-                    base: digest(&replacement.manifest),
-                    dependencies: state.heads(),
-                    clock: Clock {
-                        millis: NOW + 100,
-                        counter: 0,
-                        device: device(&B),
-                    },
-                    operations: remaining,
-                }
-                .value(),
-            ),
-            &B,
-        )
-        .unwrap();
-    let installed = origin
-        .receive_sync(epoch, batch.header.name, batch.raw, NOW + 100)
-        .unwrap();
+    let rows = state.winners();
+    for (i, chunk) in remaining.chunks(3500).enumerate() {
+        let state = origin.sync_state().unwrap();
+        let operations = chunk
+            .iter()
+            .flat_map(|op| {
+                records::expand(
+                    op,
+                    rows.get(&op.key)
+                        .and_then(|entry| entry.operation.body.as_deref()),
+                )
+                .unwrap()
+            })
+            .collect();
+        let head = state.head(&device(&B)).unwrap();
+        let batch = epoch
+            .seal(
+                Header {
+                    group: GROUP,
+                    epoch: 1,
+                    device: device(&B),
+                    coordinate: Coordinate::Log(head.dot.seq + 1),
+                    previous: Some(head.digest),
+                    revision: epoch.revision(),
+                    name: [0; 32],
+                    checkpoint: Some(digest(&replacement.manifest)),
+                    guard: None,
+                },
+                &encode(
+                    &Log {
+                        base: digest(&replacement.manifest),
+                        dependencies: state.heads(),
+                        clock: Clock {
+                            millis: NOW + 100,
+                            counter: i as u32,
+                            device: device(&B),
+                        },
+                        operations,
+                    }
+                    .value(),
+                ),
+                &B,
+            )
+            .unwrap();
+        origin
+            .receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW + 100)
+            .unwrap();
+    }
+    let installed = reopen(&path).1;
     assert_eq!(
         installed
             .archive()
@@ -1283,4 +1481,245 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         })
         .unwrap()
     );
+}
+
+#[path = "sync_catchup/unqueued.rs"]
+mod unqueued;
+
+#[path = "sync_catchup/recovery.rs"]
+mod recovery;
+
+#[test]
+fn profile_added_after_pairing_appears_with_its_space_and_tabs() {
+    use ararat_core::model::{ArchiveAfter, Profile};
+
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("observer");
+    let (reader, _) = store(&path, &B, &epoch, &genesis, "Default");
+    let (writer, mut ws) = store(&temporary("author"), &A, &epoch, &genesis, "Default");
+    writer
+        .write_confirmed(ws.create_space("w", "Home", "home").unwrap())
+        .unwrap();
+    let first = seal_outbox(&writer, &epoch);
+    writer
+        .receive_sync(epoch.clone(), first.header.name, first.raw.clone(), NOW)
+        .unwrap();
+    let install = |reader: &ararat_core::storage::Store, logs: &[&Sealed]| {
+        let relay = Relay::fixture(&epoch, &[end(logs.last().unwrap())], &snapshot, logs);
+        let staged = relay
+            .stage(&epoch, reader.independent_pins().unwrap().unwrap(), false)
+            .unwrap();
+        reader
+            .install_sync(epoch.clone(), prepare(reader, staged, false), NOW)
+            .unwrap()
+    };
+    assert_eq!(install(&reader, &[&first]).spaces[0].id, "home");
+
+    let mut ops = ws
+        .register_profile_bindings(vec!["Profile 1".into()], false)
+        .unwrap();
+    let profile = ws.logical_profile_id("Profile 1").unwrap();
+    let space = ws
+        .create_space_in_profile_ops("Late", "late", "Profile 1")
+        .unwrap();
+    for op in &space {
+        ws.apply(op);
+    }
+    ops.extend(space);
+    ops.extend(ws.show_space("w", "late").unwrap());
+    let mut tabs = Vec::new();
+    for url in ["https://one.test", "https://two.test"] {
+        ops.extend(ws.create_tab("w", url).unwrap());
+        tabs.push(ws.selected("w").unwrap().to_owned());
+    }
+    ops.extend(ws.set_archive_after(Profile::from_directory("Profile 1"), ArchiveAfter::Days7));
+    writer.write_confirmed(ops).unwrap();
+    let second = seal_outbox(&writer, &epoch);
+    let logs = [&first, &second];
+    let received = install(&reader, &logs);
+    assert!(received.bound_directory(profile).is_some());
+    let state = reader.sync_state().unwrap();
+    assert_eq!(state.head(&device(&A)).unwrap(), end(&second));
+    let winners = state.winners();
+    assert!(winners.contains_key(&Key::v1("profile_name", &hex(&profile.0))));
+    assert!(winners.contains_key(&Key::v1("space", "late")));
+    for tab in &tabs {
+        assert!(winners.contains_key(&Key::v1("item", tab)));
+        assert_eq!(received.items[tab].profile_id, Some(profile));
+    }
+    drop(reader);
+    let (reader, _) = reopen(&path);
+    let records = install(&reader, &logs);
+    assert_eq!(reader.sync_pending().unwrap(), Default::default());
+    let mut view = records;
+    view.repair_tree();
+    view.collapse_splits();
+    let directory = view
+        .bound_directory(profile)
+        .expect("B must assign a local profile");
+    assert_ne!(directory, "Default");
+    assert_eq!(received.bound_directory(profile), Some(directory));
+    assert_eq!(view.profile_display_name(directory), "Profile 1");
+    assert_eq!(
+        view.spaces
+            .iter()
+            .find(|space| space.id == "late")
+            .unwrap()
+            .profile
+            .directory(),
+        directory
+    );
+    assert_eq!(
+        view.archive_after[&Profile::from_directory(directory)],
+        ArchiveAfter::Days7
+    );
+    for tab in tabs {
+        assert_eq!(view.space_of(&tab).unwrap().id, "late");
+        assert!(!view.is_archived(&tab));
+    }
+}
+
+#[test]
+fn a_second_clear_waits_for_the_first_partial_page() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("clear-again");
+    let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("owner", "One", "one").unwrap();
+    let mut ids = Vec::new();
+    for n in 0..2 {
+        ops.extend(ws.create_tab("owner", &format!("https://example.test/{n}")).unwrap());
+        let id = ws.selected("owner").unwrap().to_owned();
+        ops.extend(ws.archive_item(&id).unwrap());
+        ids.push(id);
+    }
+    db.write_confirmed(ops).unwrap();
+    while let Some(batch) = db.seal_sync(epoch.clone(), Zeroizing::new(A), NOW).unwrap() {
+        db.receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW).unwrap();
+    }
+    db.confirm_clear(vec![ids[0].clone()]).unwrap().unwrap();
+    assert!(db.confirm_clear(ids.clone()).unwrap().is_none());
+    let first = seal_outbox(&db, &epoch);
+    db.receive_sync(epoch, first.header.name, first.raw, NOW).unwrap();
+    let second = db.sync_advance_clear().unwrap().unwrap();
+    assert!(ids.iter().all(|id| !second.items.contains_key(id)));
+}
+
+#[test]
+fn checkpoint_deletions_survive_restart_and_one_acknowledgement_stops_replay() {
+    use ararat_core::model::{Kind, Op, Profile};
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("checkpoint-purges");
+    let (db, mut local) = store(&path, &A, &epoch, &genesis, "Default");
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://example.test/").unwrap();
+    let id = local.selected("w").unwrap().to_owned();
+    local.items.get_mut(&id).unwrap().membership.hlc = ararat_core::model::Hlc {
+        millis: NOW + 1, counter: 0, node: hex(&device(&B)),
+    };
+    let mut projected = records::project(&local).unwrap();
+    let tab = projected.remove(&Key::v1("item", &id)).unwrap();
+    projected.retain(|key, _| key.kind != "last_selected");
+    let mut state = State::default();
+    let (peer, _) = store(&temporary("direct-purges"), &A, &epoch, &genesis, "Default");
+    let mut append = |ops, now| {
+        let batch = seal(&state, &epoch, &B, ops, now);
+        apply(&mut state, &epoch, &batch, now);
+        peer.receive_sync(epoch.clone(), batch.header.name, batch.raw, now).unwrap();
+    };
+    append(projected.into_iter().map(|(key, body)| Operation {
+        verb: if key.kind == "space" { Verb::Create } else { Verb::Put },
+        key, body: Some(body),
+    }).collect(), NOW);
+    let keys = || (0..3000).map(|i| Key::v1("item", &format!("tab-{i}")));
+    for (n, chunk) in keys().collect::<Vec<_>>().chunks(1500).enumerate() {
+        let mut body: records::ItemBody = serde_json::from_slice(&tab).unwrap();
+        body.membership.hlc.millis += n as u64;
+        let tab = serde_json::to_vec(&body).unwrap();
+        append(chunk.iter().map(|key| Operation {
+            key: key.clone(), verb: Verb::Create, body: Some(tab.clone()),
+        }).collect(), NOW + 1 + n as u64);
+    }
+    let install = |db: &ararat_core::storage::Store, state: &State, nonce, proof: Option<&Sealed>| {
+        let checkpoint = snapshot::seal(&epoch, state, Purpose::Periodic, [nonce; 16], &B).unwrap();
+        let mut relay = Relay::fixture(&epoch, &state.heads(), &checkpoint, &[]);
+        if let Some(log) = proof {
+            let mut link = decode(&log.raw, LOG_LIMIT + 1024).unwrap();
+            let fields = link.as_array_mut().unwrap();
+            fields[2] = bytes(digest(fields[2].as_bytes().unwrap()));
+            relay.insert(&format!("/v1/groups/{}/epochs/{}/proofs?device={}&after=3&limit=32",
+                base64url(&epoch.group()), epoch.epoch(), base64url(&device(&B))),
+                encode(&array([array([link]), Value::Null])));
+        }
+        let staged = relay.stage(&epoch, db.independent_pins().unwrap().unwrap(), false).unwrap();
+        db.install_sync(epoch.clone(), staged, NOW + 5).unwrap()
+    };
+    let before = install(&db, &state, 80, None);
+    assert!(before.history_purges.is_empty());
+    let deletes = keys().map(|key| Operation { key, verb: Verb::Delete, body: None }).collect();
+    let batch = seal(&state, &epoch, &B, deletes, NOW + 3);
+    apply(&mut state, &epoch, &batch, NOW + 3);
+    let direct = peer.receive_sync(epoch.clone(), batch.header.name, batch.raw.clone(), NOW + 4).unwrap();
+    assert_eq!(direct.history_purges.len(), 3000);
+    drop(peer);
+    let after = install(&db, &state, 81, Some(&batch));
+    assert_eq!(after.history_purges.len(), 3000);
+    assert!(after.history_purges.values().all(|(profile, item, stamp)| {
+        *profile == Profile::Default && !after.items.contains_key(item)
+            && *stamp > before.items[item].lifecycle_changed_at
+    }));
+    drop(db);
+    let (db, durable) = reopen(&path);
+    assert_eq!(durable.history_purges, after.history_purges);
+    db.write_confirmed(durable.history_purges.into_keys().map(|id| Op::Delete(Kind::HistoryPurge, id)).collect()).unwrap();
+    assert!(install(&db, &state, 82, None).history_purges.is_empty());
+}
+
+#[test]
+fn unreadable_deletion_does_not_purge_a_local_tab() {
+    let (epoch, genesis, _, _) = fixture();
+    let (db, mut workspace) = store(&temporary("opaque-delete"), &A, &epoch, &genesis, "Default");
+    let mut ops = workspace.create_space("w", "Home", "home").unwrap();
+    ops.extend(workspace.create_tab("w", "https://example.test/").unwrap());
+    db.write_confirmed(ops).unwrap();
+    let id = workspace.selected("w").unwrap();
+    let batch = seal_outbox(&db, &epoch);
+    db.receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW).unwrap();
+    let key = Key { schema: 2, ..Key::v1("item", id) };
+    let deletion = Operation { key, verb: Verb::Delete, body: None };
+    let log = seal(&db.sync_state().unwrap(), &epoch, &B, vec![deletion], NOW + 1);
+    let received = db.receive_sync(epoch, log.header.name, log.raw, NOW + 1).unwrap();
+    assert!(received.items.contains_key(id));
+    assert!(received.history_purges.is_empty());
+}
+
+#[test]
+fn only_the_final_generation_of_a_receipt_can_request_history_removal() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let (db, mut ws) = store(&temporary("restore-generation"), &A, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("w", "Home", "home").unwrap();
+    ops.extend(ws.create_tab("w", "https://example.test/").unwrap());
+    let id = ws.selected("w").unwrap().to_owned();
+    ops.extend(ws.create_tab("w", "https://example.test/selected").unwrap());
+    db.write_confirmed(ops).unwrap();
+    let first = seal_outbox(&db, &epoch);
+    db.receive_sync(epoch.clone(), first.header.name, first.raw.clone(), NOW).unwrap();
+    let mut state = db.sync_state().unwrap();
+    let key = Key::v1("item", &id);
+    let mut item: records::ItemBody = serde_json::from_slice(state.winners()[&key].operation.body.as_ref().unwrap()).unwrap();
+    let delete = Operation { key: key.clone(), verb: Verb::Delete, body: None };
+    item.membership.hlc = ararat_core::model::Hlc { millis: NOW + 2, counter: 0, node: hex(&device(&B)) };
+    let restore = Operation { key: key.clone(), verb: Verb::Restore, body: Some(serde_json::to_vec(&item).unwrap()) };
+    let mut logs = vec![first];
+    for (n, ops) in [vec![note(&id), delete.clone()], vec![restore], vec![delete]].into_iter().enumerate() {
+        let now = NOW + n as u64 + 1;
+        let log = seal(&state, &epoch, &B, ops, now);
+        apply(&mut state, &epoch, &log, now);
+        logs.push(log);
+        if n == 0 { continue; }
+        let relay = Relay::fixture(&epoch, &state.heads(), &snapshot, &logs.iter().collect::<Vec<_>>());
+        let staged = relay.stage(&epoch, db.independent_pins().unwrap().unwrap(), false).unwrap();
+        let installed = db.install_sync(epoch.clone(), staged, now).unwrap();
+        assert_eq!(installed.items.contains_key(&id), n == 1);
+        assert_eq!(installed.history_purges.values().filter(|(_, tab, _)| tab == &id).count(), n - 1);
+    }
 }

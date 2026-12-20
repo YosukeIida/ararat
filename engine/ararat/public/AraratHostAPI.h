@@ -399,6 +399,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)openBackgroundURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId profile:(NSString*)profile historyStamp:(uint64_t)stamp;
 - (BOOL)cancelPendingOpen:(NSString*)commandId;
 - (NSArray*)tabs;
+- (void)discardProfileTab:(NSString*)liveId;
 - (NSArray<NSDictionary<NSString*, id>*>*)mediaSessions;
 - (BOOL)performMediaAction:(ARTabMediaAction)action liveId:(NSString*)liveId generation:(uint64_t)generation;
 - (void)setTabMuted:(BOOL)muted itemId:(NSString*)itemId;

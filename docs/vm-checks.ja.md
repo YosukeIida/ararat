@@ -126,6 +126,7 @@ Araratは，`CheckWindowWait` が最初に時間切れを記録したときに�
 ゲストの再起動前に，最終JSONの直下にある `timeout_screen` のパスからPNGをコピーする．他のアプリも写るため，画像は機密情報として扱う．
 Little Windowの各手順を含め，同じ検査で再び時間切れになったときは最初の撮影結果を使う．従来の `screenshot` にはウィンドウの画像が残る．
 撮影に失敗すると，`timeout_screen` は `null` になり，`timeout_screen_failure` に理由が入る．画面収録の許可がなければ `permission_denied`，撮影が2秒以内に終わらなければ `timeout` になる．
+`screencapture` が終了コード0で終了してもファイルがなければ `missing_file`（ログでは `missingFile`），ファイルをPNGとして読み込めなければ `invalid_png`（ログでは `invalidPNG`）になる．
 
 `c2-close-split` のフェーズ60で時間切れになったら，`shown_space_id` が `default` か，
 `selected_item`，`active_item_id`，`expected_default_item_id` が一致するかを確認する．
@@ -213,6 +214,19 @@ WindowServerの名前（`server`）と，Windowメニューでそのウィンド
 模擬Touch ID（`screen-passwords-touch-id`）にはdev-checkエンジンが必要である．リリースエンジンでは `engine-inapplicable` と報告し，失敗件数から除外する．
 
 試験用のVMは，lume 0.10以降で動かす．`vm-unit.sh`は，すべてのクローンを`--audio-device null-output`で起動する．ゲストには音声の出力装置があり，アプリはそこへ再生できるが，音はホストに届かない．lumeの既定の，ホストにつないだ音声装置では，ゲストのChromiumの音声サービスが`OutputController::RecreateStream_Open`で1分以上止まった．このため音のある動画の再生位置が進まず，音声付きのPiPとメディアカードの検査は時間切れになった．`null-output`では，`RecreateStream_Open`の最長は74ミリ秒であった（2026-12-11）．BlackHoleは入れず，ゲストの既定の出力も変えない．
+
+## 再起動後の同期設定
+
+ゲストのコンソールで次のコマンドを実行する．
+
+```sh
+"$HOME/Ararat.app/Contents/MacOS/Ararat" --ararat-check=relaunch-sync
+```
+
+検査用のプロファイルとワークスペースを一時ディレクトリに作り，アプリを終了する．
+2回目の起動では同じデータベースを開き，設定画面の検索から **Settings › Sync** に移る．
+検査は **Set up sync** の見出しを確認する．**Create a sync group** ボタンは有効で，幅と高さがともに正であることを確認する．ボタンは押さない．
+終了コードが0で，出力のJSONの`check`が`relaunch-sync`，`setup`，`create`，`ok`がすべて`true`なら合格とする．
 
 ## プライベートウィンドウの起動
 
@@ -710,7 +724,8 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 `screenshot_ok=false` のときは，`screenshot_failure` でその撮影が失敗した段階を確認する．
 `setup` は撮影の準備，`launch` は `screencapture` の起動に失敗したことを示す．
 `exit` の場合は `screenshot_exit_status` で終了ステータスを確認する．
-`invalid_png` はファイルの読み込み，PNGの検証，デコードのいずれかに失敗したことを示す．
+`missing_file` は `screencapture` が終了コード0で終了してもファイルがなかったことを示す．
+`invalid_png` はファイルが存在し，読み込み，PNGの検証，デコードのいずれかに失敗したことを示す．
 `no_opaque_pixel` はデコードに成功し，アルファ値が255の画素がなかった場合に記録する．
 `json_write` はビュー階層のJSONを保存できなかったことを示す．
 

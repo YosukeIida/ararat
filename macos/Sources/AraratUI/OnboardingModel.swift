@@ -190,6 +190,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     }
     @Published public private(set) var summary: OnboardingSummary?
     @Published public private(set) var lines: [OnboardingReportLine] = []
+    var workspaceRefused: Bool { lines.contains { $0.id == "workspace-refused" } }
     public private(set) var report: ImportReport?
     /// Screen 4's fake-call count: the model counts the setter it was given, so the check reads
     /// one number whether the setter is the fake or the LaunchServices one.
@@ -213,6 +214,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     ) async -> [OnboardingReportLine]
 
     public private(set) var importChoices = Set(OnboardingImportChoice.allCases)
+    var syncActive = false
     var hasEarlierArcImport = false
     var canChooseImport: Bool { stage == .whatToImport && !checkingExistingSpaces }
     public var canImport: Bool { canChooseImport && !importChoices.isEmpty }
@@ -318,6 +320,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         lines = []
         report = nil
         importChoices = Set(OnboardingImportChoice.allCases)
+        syncActive = false
         hasEarlierArcImport = false
         guard detector.isArcInstalled() else {
             stage = .importUnavailable(Self.arcNotFoundMessage)
@@ -364,7 +367,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
             checked(Result {
                 let files = ArcImportFiles(data: data)
                 let preview = try files.preview()
-                return PreparedArcImport(files: files, preview: preview, existingProfiles: [], snapshot: preview.snapshot)
+                return PreparedArcImport(syncActive: false, files: files, preview: preview, existingProfiles: [], snapshot: preview.snapshot)
             })
         }
     }
@@ -377,6 +380,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
             guard let self, self.stage == .whatToImport, self.importCheckGeneration == generation else { return }
             self.checkingExistingSpaces = false
             if case .success(let prepared) = result {
+                self.syncActive = prepared.syncActive
                 self.hasEarlierArcImport = !prepared.existingProfiles.isEmpty
                 if self.hasEarlierArcImport { self.importChoices.remove(.workspace) }
                 let snapshot = prepared.preview.snapshot
@@ -428,10 +432,14 @@ public final class OnboardingModel: NSObject, ObservableObject {
             if importChoices.contains(.workspace) {
                 importIntoWorkspace(files) { [weak self] result in
                     guard let self else { return }
-                    self.workspaceChanged?(try? result.get())
                     switch result {
-                    case .success(let imported): self.finishShippingImport(imported, prepared: prepared)
-                    case .failure(let error): self.stage = Self.errorStage(error)
+                    case .success(let result):
+                        let imported = self.acceptedWorkspace(result)
+                        if let imported { self.workspaceChanged?(imported) }
+                        self.finishShippingImport(imported, prepared: prepared)
+                    case .failure(let error):
+                        self.workspaceChanged?(nil)
+                        self.stage = Self.errorStage(error)
                     }
                 }
             } else {
@@ -449,10 +457,17 @@ public final class OnboardingModel: NSObject, ObservableObject {
                                                     windowsJson: files.windows, keyBindingsJson: files.keyBindings,
                                                     linkRoutingJson: files.routing, ownerProfile: nil,
                                                     localStateJson: files.localState)
-            finishImport(result)
+            finishImport(acceptedWorkspace(result))
         } catch {
             stage = Self.errorStage(error)
         }
+    }
+
+    private func acceptedWorkspace(_ result: ImportResult) -> ImportResult? {
+        guard let reason = result.workspaceRefusal else { return result }
+        importChoices.remove(.workspace)
+        lines.append(.init(id: "workspace-refused", text: reason))
+        return nil
     }
 
     private func finishShippingImport(_ imported: ImportResult?, prepared: PreparedArcImport) {
@@ -473,10 +488,13 @@ public final class OnboardingModel: NSObject, ObservableObject {
             let candidates = prepared.preview.faviconProfiles
             profiles = candidates.filter { known.contains($0.directory) }
             let kinds = selectedBrowserDataNames
+            let verb = choices == [.history] ? "was" : "were"
+            let explanation = workspaceRefused
+                ? "\(kinds) \(verb) not imported, because this profile isn't on this Mac."
+                : "import the workspace first to bring this profile’s \(kinds)."
             skipped = candidates.filter { !known.contains($0.directory) }.map { profile in
                 let name = prepared.preview.snapshot.profileDisplayName(profile.directory)
-                return .init(id: "profile-skipped-" + profile.directory,
-                             text: "\(name): import the workspace first to bring this profile’s \(kinds).")
+                return .init(id: "profile-skipped-" + profile.directory, text: "\(name): \(explanation)")
             }
         }
         let snapshot = imported?.snapshot ?? prepared.snapshot
@@ -589,7 +607,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         switch error as? CoreError {
         case .Store(let message):
             return .error(message, mayHaveImported: true)
-        case .Edit(let message), .Import(let message), .Live(let message):
+        case .Edit(let message), .Import(let message), .Live(let message), .NewerData(let message):
             return .error(message, mayHaveImported: false)
         case nil:
             return .error(error.localizedDescription, mayHaveImported: false)

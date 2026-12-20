@@ -1,0 +1,23 @@
+---
+id: TASK-078
+title: 同期中の Arc の取り込みが，別の Mac の編集を失わせにくくする
+status: To Do
+assignee: []
+created_date: '2026-12-17T12:53:50Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 84000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+同期中に，2 台が互いを受け取る前に同じ Arc のデータを取り込むと，同じ ID の項目が 2 回作られ，負けた側の作成の後にした名前や場所の変更が消える（タブは残る）．世代の規則は変えない（design の決定，synckeys-design-3.md）．取り込みの直前に受信が最後まで終わったことを確かめてから始め，オフラインなら，先に取り込んだ Mac の編集が失われ得ることを知らせる．端末の中だけの変更である．Stable の条件ではない．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 同期中の取り込みは，受信が最後まで終わってから始まる
+- [ ] #2 オフラインのときは，失われ得るものを知らせてから，オーナーが選べる
+<!-- AC:END -->

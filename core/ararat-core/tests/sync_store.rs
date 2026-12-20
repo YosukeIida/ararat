@@ -241,7 +241,10 @@ fn restore_to_today_and_concurrent_reorder_converge_on_the_later_placement() {
         let merged = origin
             .receive_sync(epoch.clone(), reorder.header.name, reorder.raw, now + 3)
             .unwrap();
-        assert_eq!(origin.sync_state().unwrap().frontiers()[&key].len(), 2);
+        assert_eq!(
+            origin.sync_state().unwrap().frontiers()[&Key::v1("item_place", &id)].len(),
+            2
+        );
         let expected = if expected_index == 0 {
             &restored
         } else {
@@ -360,7 +363,7 @@ fn now_millis() -> u64 {
 }
 
 #[test]
-fn an_unfamiliar_version_blocks_the_logical_keys_local_edit_after_restart() {
+fn an_unfamiliar_version_holds_the_logical_keys_local_edit_after_restart() {
     use ararat_core::sync::wire::{Operation, Verb};
     let (epoch, genesis, _, _) = fixture();
     let path = temporary("opaque-write");
@@ -387,25 +390,13 @@ fn an_unfamiliar_version_blocks_the_logical_keys_local_edit_after_restart() {
     drop(store);
     let (store, mut workspace) = reopen(&path);
     let ops = workspace.set_key_binding("new_tab", None).unwrap();
-    assert!(
-        store
-            .write_confirmed(ops)
-            .unwrap_err()
-            .0
-            .contains("newer schema")
-    );
-    assert!(
-        Store::open(&path)
-            .unwrap()
-            .1
-            .key_binding_overrides
-            .is_empty()
-    );
+    store.write_confirmed(ops).unwrap();
+    assert_eq!(Store::open(&path).unwrap().1.key_binding_overrides["new_tab"], None);
     assert_eq!(
         store.sync_state().unwrap().winners()[&key].operation.verb,
         Verb::Delete
     );
-    assert_eq!(store.sync_pending().unwrap(), Default::default());
+    assert_eq!(store.sync_pending().unwrap().blocked, 1);
 }
 
 #[test]
@@ -479,4 +470,54 @@ fn only_an_authenticated_unknown_envelope_pauses_the_store() {
     let (store, _) = reopen(&path);
     assert!(store.sync_pending().unwrap().paused);
     assert!(store.sync_state().unwrap().heads().is_empty());
+}
+
+#[test]
+fn member_sends_split_archived_in_a_deleted_folder() {
+    let (epoch, genesis, _, _) = fixture();
+    let (origin, mut ws) = store(&temporary("split-origin"), &A, &epoch, &genesis, "Default");
+    let path = temporary("split-peer");
+    let (peer, _) = store(&path, &B, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("w", "Personal", "space").unwrap();
+    ops.extend(ws.create_tab("w", "https://example.test/a").unwrap());
+    let a = ws.selected("w").unwrap().to_owned();
+    ops.extend(ws.create_tab("w", "https://example.test/b").unwrap());
+    let b = ws.selected("w").unwrap().to_owned();
+    let (changes, change) = ws
+        .make_split(&a, &b, ararat_core::model::SplitSide::Right)
+        .unwrap();
+    ops.extend(changes);
+    let split = change.split;
+    let pinned = ws.spaces[0].pinned.clone();
+    ops.extend(
+        ws.create_folder("folder", "Folder", &pinned, 0, &[])
+            .unwrap(),
+    );
+    ops.extend(ws.move_item(&split, "folder", 0, false).unwrap());
+    ops.extend(ws.delete_folder("folder").unwrap());
+    origin.write_confirmed(ops).unwrap();
+    drain(&origin, &peer, &epoch, now_millis());
+    let mut remote = reopen(&path).1;
+    assert!(remote.is_archived(&split));
+    remote.restore_item("w", &split).unwrap();
+    for pane in [a, b] {
+        assert!(!remote.is_archived(&pane));
+        assert_eq!(remote.items[&pane].membership.parent.as_ref(), Some(&split));
+    }
+}
+
+#[test]
+fn member_creates_and_deletes_space_with_a_plain_tab_in_one_write() {
+    let (epoch, genesis, _, _) = fixture();
+    let (origin, mut ws) = store(&temporary("plain-origin"), &A, &epoch, &genesis, "Default");
+    let path = temporary("plain-peer");
+    let (peer, _) = store(&path, &B, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("w", "Personal", "home").unwrap();
+    ops.extend(ws.create_space("w", "Other", "other").unwrap());
+    ops.extend(ws.create_tab("w", "https://example.test/a").unwrap());
+    let tab = ws.selected("w").unwrap().to_owned();
+    ops.extend(ws.delete_space("other").unwrap());
+    origin.write_confirmed(ops).unwrap();
+    drain(&origin, &peer, &epoch, now_millis());
+    assert!(reopen(&path).1.is_archived(&tab));
 }

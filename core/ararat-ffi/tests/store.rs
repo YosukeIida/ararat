@@ -338,7 +338,12 @@ fn profile_deletion_preserves_other_profiles_archived_under_a_reassigned_space()
         let mut item = ws.items["tab-spec"].clone();
         item.id = id.into();
         item.lifecycle = Lifecycle::Archived;
-        item.archive = Some(ArchiveInfo { profile: CoreProfile::from_directory(directory), source: "tabs".into(), group: None, source_today: None });
+        item.archive = Some(ArchiveInfo {
+            profile: CoreProfile::from_directory(directory),
+            source: "tabs".into(),
+            group: None,
+            source_today: None,
+        });
         ws.items.insert(item.id.clone(), item);
     }
     disk.write_confirmed(ws.to_ops()).unwrap();
@@ -763,6 +768,29 @@ fn space_switch_reopens_a_split_with_only_unloaded_members() {
 }
 
 #[test]
+fn a_stored_folder_from_another_mac_reads_as_loaded_and_a_split_keeps_its_state() {
+    use ararat_core::model::{ItemKind, Lifecycle};
+    let path = fresh_db("received-folder");
+    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
+    let received: Vec<_> = ws.items.values_mut()
+        .filter(|item| !matches!(item.kind, ItemKind::Container))
+        .map(|item| { item.lifecycle = Lifecycle::Unloaded; item.id.clone() }).collect();
+    assert!(received.contains(&"folder-docs".to_owned()) && received.contains(&"split-1".to_owned()));
+    let (disk, _) = Store::open(&path).unwrap();
+    disk.write(ws.to_ops()); disk.flush().unwrap(); drop(disk);
+
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    let snapshot = store.snapshot("test".into());
+    let rows: Vec<_> = snapshot.spaces.iter()
+        .flat_map(|space| space.favorites.iter().chain(&space.pinned).chain(&space.today))
+        .filter(|row| received.contains(&row.id)).collect();
+    for kind in [RowKind::Folder, RowKind::Split, RowKind::Tab] { assert!(rows.iter().any(|row| row.kind == kind)); }
+    for row in rows { assert_eq!(row.unloaded, row.kind != RowKind::Folder, "{}", row.id); }
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().1.items["folder-docs"].lifecycle, Lifecycle::Unloaded);
+}
+
+#[test]
 fn space_switch_reopens_unloaded_siblings_of_the_selected_member() {
     let path = fresh_db("unloaded-split-sibling");
     let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
@@ -1033,12 +1061,12 @@ fn archive_deletes_that_fail_to_commit_preserve_the_list_and_are_not_retried() {
     let blocker = Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert!(matches!(store.delete_archive_item("test".into(), "tab-a".into()), Err(CoreError::Store { .. })));
-    assert!(matches!(store.clear_archive("test".into()), Err(CoreError::Store { .. })));
+    assert!(matches!(store.confirm_sync_clear_archive("test".into(), store.sync_clear_archive_preview("test".into()).unwrap()), Err(CoreError::Store { .. })));
     assert_eq!(store.snapshot("test".into()), before);
     blocker.execute_batch("ROLLBACK").unwrap();
     store.flush().unwrap();
     assert_eq!(records(&path), records_before);
-    assert!(store.clear_archive("test".into()).unwrap().archive.is_empty());
+    assert!(store.confirm_sync_clear_archive("test".into(), store.sync_clear_archive_preview("test".into()).unwrap()).unwrap().archive.is_empty());
 }
 
 #[test]
@@ -2138,7 +2166,7 @@ fn archive_groups_and_clear_are_profile_scoped_and_persist_in_one_edit() {
     let conn = Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |row| row.get::<_, i64>(0)).unwrap();
     let before = count();
-    assert!(store.clear_archive("one".into()).unwrap().archive.is_empty());
+    assert!(store.confirm_sync_clear_archive("one".into(), store.sync_clear_archive_preview("one".into()).unwrap()).unwrap().archive.is_empty());
     assert_eq!(count(), before + 3);
     drop(store);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
@@ -2220,4 +2248,36 @@ fn warn_before_quitting_defaults_on_and_survives_reopen() {
     drop(store);
     assert!(!records(&path).iter().any(|(kind, _, _)| kind == "settings"));
     for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+}
+
+#[test]
+fn only_a_newer_workspace_returns_newer_data() {
+    assert_eq!(ararat_core::storage::SCHEMA_VERSION, 9);
+    for version in 2..=8 {
+        let path = fresh_db(&format!("old-{version}"));
+        let name = path.display().to_string();
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        assert_eq!(ararat_ffi::newer_workspace_message(name.clone()), None);
+        drop(WorkspaceStore::open_browser(name, true).unwrap());
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 9);
+    }
+    let path = fresh_db("newer");
+    let open = || WorkspaceStore::open_browser(path.display().to_string(), true);
+    let warning = || ararat_ffi::newer_workspace_message(path.display().to_string());
+    drop(open().unwrap());
+    assert_eq!(warning(), None);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE").unwrap();
+    assert_eq!(warning(), None);
+    assert!(matches!(open(), Err(CoreError::Store { message }) if message == "database is locked"));
+    db.execute_batch("ROLLBACK").unwrap();
+    db.pragma_update(None, "user_version", ararat_core::storage::SCHEMA_VERSION + 1).unwrap();
+    drop(db);
+    assert!(matches!(open(), Err(CoreError::NewerData { message }) if warning() == Some(message.clone())));
+    std::fs::write(&path, b"not a database").unwrap();
+    assert_eq!(warning(), None);
+    assert!(matches!(open(), Err(CoreError::Store { message }) if message == "file is not a database"));
 }

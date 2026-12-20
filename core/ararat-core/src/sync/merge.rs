@@ -6,7 +6,7 @@ use super::{
     Result,
     crypto::{Epoch, Opened},
     invalid,
-    records::{self, Body, ItemBodyKind, ItemState, Target},
+    records::{self, Body, ItemBodyKind, ItemState, Target, fields},
     wire::{self, Clock, Coordinate, Device, Digest, Dot, Head, Key, Log, Operation, Value, Verb},
 };
 
@@ -19,6 +19,7 @@ pub struct Batch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub dot: Dot,
+    pub(super) generation: Option<Dot>,
     pub clock: Clock,
     pub operation: Operation,
     pub dependencies: Vec<Head>,
@@ -44,8 +45,9 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct State {
+    rows: std::sync::OnceLock<std::sync::Arc<BTreeMap<Key, Entry>>>,
     pub(super) batches: BTreeMap<Dot, Batch>,
     heads: BTreeMap<Device, Head>,
     pub(super) epoch: u64,
@@ -62,6 +64,16 @@ pub(super) struct SnapshotCut<'a> {
     pub hash: Digest,
     pub relay_millis: u64,
 }
+
+impl PartialEq for State {
+    fn eq(&self, other: &Self) -> bool {
+        self.batches == other.batches && self.heads == other.heads && self.epoch == other.epoch
+            && self.checkpoint == other.checkpoint && self.checkpoint_clock == other.checkpoint_clock
+            && self.checkpoint_heads == other.checkpoint_heads
+    }
+}
+
+impl Eq for State {}
 
 impl State {
     pub fn head(&self, device: &Device) -> Option<Head> {
@@ -81,6 +93,7 @@ impl State {
     }
 
     pub(super) fn load_batch(&mut self, batch: Batch) {
+        self.rows.take();
         let head = batch.head;
         self.epoch = self.epoch.max(head.dot.epoch);
         if head.dot.epoch == self.epoch
@@ -104,6 +117,7 @@ impl State {
         clock: Clock,
         heads: Vec<Head>,
     ) {
+        self.rows.take();
         self.epoch = epoch;
         self.checkpoint = Some(hash);
         self.checkpoint_clock = clock;
@@ -112,6 +126,17 @@ impl State {
     }
 
     fn at(&self, heads: &[Head]) -> BTreeMap<Key, Vec<Entry>> {
+        self.filtered_history(heads, |_| true)
+    }
+
+    pub(super) fn affected_rows(&self, keys: &BTreeSet<Key>) -> Result<BTreeMap<Key, Entry>> {
+        let ids: BTreeSet<_> = keys.iter().map(|k| k.id.as_str()).collect();
+        Self::selected(&self.filtered_history(&self.heads(), |key| {
+            key.kind == "profile_name" || ids.contains(key.id.as_str())
+        }))
+    }
+
+    fn filtered_history(&self, heads: &[Head], include: impl Fn(&Key) -> bool) -> BTreeMap<Key, Vec<Entry>> {
         let mut entries: BTreeMap<_, Vec<Entry>> = BTreeMap::new();
         let limits: BTreeMap<_, _> = heads
             .iter()
@@ -126,14 +151,49 @@ impl State {
                 continue;
             }
             for op in &batch.log.operations {
+                if !include(&op.key) { continue; }
                 entries.entry(op.key.clone()).or_default().push(Entry {
                     dot: *dot,
+                    generation: None,
                     clock: batch.log.clock,
                     operation: op.clone(),
                     dependencies: batch.log.dependencies.clone(),
                 });
             }
         }
+        let roots: BTreeMap<_, _> = entries
+            .iter()
+            .filter(|(k, _)| k.schema == 1 && records::entity(&k.kind))
+            .filter_map(|(k, v)| Some((k.clone(), winner(k, v)?.clone())))
+            .collect();
+        entries.retain(|key, values| {
+            let kind = if key.kind.starts_with("ext_item_") {
+                "item"
+            } else if key.kind.starts_with("ext_space_") {
+                "space"
+            } else if key.kind.starts_with("ext_rule_") {
+                "routing_rule"
+            } else if key.schema != 1 {
+                return true;
+            } else if key.kind == "last_selected" {
+                "item"
+            } else if let Some(owner) = fields::owner(&key.kind) {
+                owner
+            } else {
+                return true;
+            };
+            if kind == key.kind || kind == "settings" {
+                return true;
+            }
+            let Some(root) = roots.get(&Key::v1(kind, &key.id)) else {
+                return false;
+            };
+            if root.operation.verb == Verb::Delete {
+                return false;
+            }
+            values.retain(|v| v.dot == root.dot || root.observed_by(v));
+            !values.is_empty()
+        });
         entries
     }
 
@@ -158,18 +218,78 @@ impl State {
             .collect()
     }
 
+    pub(super) fn opaque_keys(&self) -> BTreeSet<Key> {
+        self.batches
+            .values()
+            .flat_map(|batch| &batch.log.operations)
+            .filter(|op| op.key.schema != 1)
+            .map(|op| {
+                Key::v1(
+                    fields::owner(&op.key.kind).unwrap_or(&op.key.kind),
+                    &op.key.id,
+                )
+            })
+            .collect()
+    }
+
     pub(super) fn opaque_key(&self, key: &Key) -> bool {
         self.batches
             .values()
             .flat_map(|batch| &batch.log.operations)
-            .any(|op| op.key.schema != 1 && op.key.kind == key.kind && op.key.id == key.id)
+            .any(|op| {
+                op.key.schema != 1
+                    && fields::owner(&op.key.kind).unwrap_or(&op.key.kind) == key.kind
+                    && op.key.id == key.id
+            })
+    }
+
+    fn selected(history: &BTreeMap<Key, Vec<Entry>>) -> Result<BTreeMap<Key, Entry>> {
+        let chosen: BTreeMap<_, _> = history
+            .iter()
+            .filter_map(|(k, v)| Some((k, winner(k, v)?)))
+            .collect();
+        let rows = fields::rows(
+            chosen.values().map(|e| &e.operation),
+            &BTreeMap::new(),
+            true,
+        )?;
+        let mut result = BTreeMap::new();
+        for op in rows {
+            let key = &op.key;
+            let entry = if key.schema == 1 && key.kind == "settings" {
+                chosen.values().find(|e| {
+                    e.operation.key.schema == 1
+                        && fields::owner(&e.operation.key.kind) == Some("settings")
+                })
+            } else if key.schema == 1 && key.kind == "item" && op.body.is_some() {
+                chosen.get(&Key::v1("item_place", &key.id))
+            } else {
+                chosen.get(key)
+            }
+            .ok_or_else(|| invalid("Missing row provenance"))?;
+            let mut entry = (*entry).clone();
+            if key.schema == 1 && records::entity(&key.kind) && op.body.is_some() {
+                entry.generation = Some(chosen[key].dot);
+            }
+            if key.schema == 1 && key.kind == "item" && op.body.is_none() {
+                let mut activity = entry.clone();
+                activity.operation.key = Key::v1("last_selected", &key.id);
+                result.insert(activity.operation.key.clone(), activity);
+            }
+            entry.operation = op;
+            result.insert(entry.operation.key.clone(), entry);
+        }
+        Ok(result)
     }
 
     pub fn winners(&self) -> BTreeMap<Key, Entry> {
-        self.frontiers()
-            .into_iter()
-            .filter_map(|(key, entries)| winner(&key, &entries).cloned().map(|entry| (key, entry)))
-            .collect()
+        self.winning().clone()
+    }
+
+    pub(super) fn winning(&self) -> &BTreeMap<Key, Entry> {
+        self.rows.get_or_init(|| {
+            Self::selected(&self.at(&self.heads())).expect("validated field groups").into()
+        })
     }
 
     pub fn admit(
@@ -281,16 +401,38 @@ impl State {
             }
         }
         let history = self.at(&log.dependencies);
-        let old: BTreeMap<_, _> = history
+        let computed;
+        let selected = if let Some(rows) = self.rows.get().filter(|_| log.dependencies == self.heads()) {
+            rows.as_ref()
+        } else {
+            computed = Self::selected(&history)?;
+            &computed
+        };
+        let old: BTreeMap<_, _> = selected
             .iter()
-            .filter_map(|(key, entries)| {
-                winner(key, entries)
-                    .and_then(|entry| entry.operation.body.as_deref())
-                    .map(|body| (key, body))
-            })
+            .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
             .collect();
+        let operations = fields::rows(&log.operations, &old, false)?;
+        let deletes: BTreeSet<_> = operations
+            .iter()
+            .filter(|op| op.key.schema == 1 && op.key.kind == "item" && op.verb == Verb::Delete)
+            .map(|op| &op.key.id)
+            .collect();
+        let mut activity = BTreeSet::new();
+        for op in &operations {
+            if op.key.schema == 1 && op.key.kind == "last_selected" {
+                if op.verb == Verb::Delete {
+                    activity.insert(&op.key.id);
+                } else if op.verb != Verb::Put {
+                    return Err(invalid("Invalid activity operation"));
+                }
+            }
+        }
+        if activity != deletes {
+            return Err(invalid("Incomplete activity deletion"));
+        }
         let mut resulting = old.clone();
-        for op in &log.operations {
+        for op in &operations {
             records::validate_key(&op.key)?;
             let before = old.contains_key(&op.key);
             let seen = history.contains_key(&op.key);
@@ -330,12 +472,12 @@ impl State {
                 }
             }
         }
-        References::new(&resulting)?.validate(&log.operations, &old, log.clock)
+        References::new(&resulting)?.validate(&operations, &old, log.clock)
     }
 
     pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
         let mut projected = bindings_and_local_state.clone();
-        let ops = self.materialization(&projected, &BTreeSet::new())?;
+        let ops = self.materialization(bindings_and_local_state, &projected, &BTreeSet::new())?;
         for op in &ops {
             projected.apply(op);
         }
@@ -346,41 +488,37 @@ impl State {
 
     pub(super) fn materialization(
         &self,
+        before: &Workspace,
         local: &Workspace,
         pending: &BTreeSet<Key>,
     ) -> Result<Vec<Op>> {
-        let winning = self.winners();
+        let winning = self.winning();
         let retired: BTreeSet<_> = winning
             .keys()
             .filter(|key| key.schema == 1 && key.kind == "profile_deletion")
-            .map(|key| key.id.as_str())
+            .map(|key| key.id.clone())
             .collect();
         let mut ops = Vec::new();
-        for (key, entry) in &winning {
+        for (key, entry) in winning {
             if pending.contains(key) || key.schema != 1 {
                 continue;
             }
-            match &entry.operation.body {
-                Some(body) => {
-                    if let Some(record) = records::parse(key, body)? {
-                        let deleted_profile = match &record {
-                            Body::Space(space) => retired.contains(space.profile.as_str()),
-                            Body::ProfileName(_) => retired.contains(key.id.as_str()),
-                            _ => false,
-                        };
-                        if deleted_profile {
-                            ops.extend(records::deletion(local, key));
-                        } else {
-                            ops.extend(records::materialize(
-                                local,
-                                key,
-                                record,
-                                entry.clock.millis,
-                            )?);
-                        }
-                    }
-                }
-                None => ops.extend(records::deletion(local, key)),
+            ops.extend(records::reflect(
+                before,
+                local,
+                key,
+                entry.operation.body.as_deref(),
+                &retired,
+                entry.clock.millis,
+            )?);
+        }
+        for id in local.last_selected.keys() {
+            let visit = Key::v1("last_selected", id);
+            if !winning.contains_key(&visit)
+                && !pending.contains(&visit)
+                && winning.get(&Key::v1("item", id)).is_some_and(|e| e.generation.is_some())
+            {
+                ops.extend(records::deletion(local, &visit));
             }
         }
         Ok(ops)
@@ -485,7 +623,11 @@ impl State {
             for op in &log.operations {
                 records::validate_key(&op.key)?;
                 if let Some(body) = &op.body {
-                    records::parse(&op.key, body)?;
+                    if op.key.schema == 1 && fields::owner(&op.key.kind).is_some() {
+                        records::json::value(body)?;
+                    } else {
+                        records::parse(&op.key, body)?;
+                    }
                 }
             }
             state.batches.insert(
@@ -503,12 +645,62 @@ impl State {
                 },
             );
         }
+        let history = state.at(scope.heads);
+        let selected = Self::selected(&history)?;
+        for (key, values) in &history {
+            if key.schema != 1 {
+                continue;
+            }
+            let Some(kind) = fields::owner(&key.kind) else {
+                if key.kind == "last_selected"
+                    && values.iter().any(|e| e.operation.verb != Verb::Put)
+                {
+                    return Err(invalid("Invalid retained activity"));
+                }
+                continue;
+            };
+            let root = Key::v1(kind, &key.id);
+            let row = &selected[&root];
+            for entry in values {
+                let op = &entry.operation;
+                if key == &root {
+                    if op.verb == Verb::Put {
+                        return Err(invalid("Invalid retained existence operation"));
+                    }
+                    continue;
+                }
+                if kind != "settings" {
+                    let expected = if row.generation == Some(entry.dot) {
+                        row.operation.verb
+                    } else {
+                        Verb::Put
+                    };
+                    if op.verb != expected {
+                        return Err(invalid("Invalid retained field verb"));
+                    }
+                }
+                if values.len() > 1 {
+                    let old = row
+                        .operation
+                        .body
+                        .as_deref()
+                        .map(|b| BTreeMap::from([(&root, b)]))
+                        .unwrap_or_default();
+                    let mut field = op.clone();
+                    if kind != "settings" {
+                        field.verb = Verb::Put;
+                    }
+                    fields::rows([&field], &old, false)?;
+                }
+            }
+        }
         if wire::encode(&state.snapshot_value_at(scope.base, high_water)) != wire::encode(value) {
             return Err(invalid("Snapshot contains non-frontier operations"));
         }
         if scope.rotation {
             state.set_checkpoint(scope.epoch.epoch(), scope.hash, high_water, Vec::new());
         }
+        state.rows.set(selected.into()).unwrap();
         Ok(state)
     }
 }
@@ -544,44 +736,55 @@ fn winner<'a>(key: &Key, entries: &'a [Entry]) -> Option<&'a Entry> {
         })
 }
 
-struct References {
+#[derive(Default)]
+pub(super) struct References {
     spaces: BTreeMap<String, records::SpaceBody>,
-    items: BTreeMap<String, records::ItemBody>,
+    pub(super) items: BTreeMap<String, records::ItemBody>,
     roots: BTreeMap<String, String>,
-    profiles: BTreeSet<String>,
-    retired: BTreeSet<String>,
+    pub(super) profiles: BTreeSet<String>,
+    pub(super) retired: BTreeSet<String>,
+}
+
+pub(super) fn validate_initial(
+    rows: &records::Projection,
+    batches: &[Vec<Operation>],
+) -> Result<()> {
+    let clock = Clock {
+        millis: 1,
+        counter: 0,
+        device: [0; 32],
+    };
+    let mut current = rows.clone();
+    for batch in batches {
+        let old = current
+            .iter()
+            .map(|(k, v)| (k, v.as_slice()))
+            .collect::<BTreeMap<_, _>>();
+        let mut resulting = old.clone();
+        let edits = super::initial::publication_operations(batch.clone(), &current, clock)?;
+        for op in &edits {
+            if let Some(body) = &op.body {
+                resulting.insert(&op.key, body);
+            }
+        }
+        References::new(&resulting)?.validate(&edits, &old, clock)?;
+        for op in edits {
+            if let Some(body) = op.body {
+                current.insert(op.key, body);
+            }
+        }
+    }
+    Ok(())
 }
 
 impl References {
-    fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
-        let mut refs = Self {
-            spaces: BTreeMap::new(),
-            items: BTreeMap::new(),
-            roots: BTreeMap::new(),
-            profiles: BTreeSet::new(),
-            retired: BTreeSet::new(),
-        };
+    pub(super) fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
+        let mut refs = Self::default();
         for (key, raw) in resulting {
-            match records::parse(key, raw)? {
-                Some(Body::Space(space)) => {
-                    for root in [&space.pinned, &space.today, &space.favorites] {
-                        if refs.roots.insert(root.clone(), key.id.clone()).is_some() {
-                            return Err(invalid("Two spaces claim the same root"));
-                        }
-                    }
-                    refs.spaces.insert(key.id.clone(), space);
-                }
-                Some(Body::Item(item)) => {
-                    refs.items.insert(key.id.clone(), item);
-                }
-                Some(Body::ProfileName(_)) => {
-                    refs.profiles.insert(key.id.clone());
-                }
-                Some(Body::ProfileDeletion(_)) => {
-                    refs.retired.insert(key.id.clone());
-                }
-                _ => {}
-            }
+            refs.set(key, Some(raw))?;
+        }
+        if refs.roots.len() != refs.spaces.len() * 3 {
+            return Err(invalid("Two spaces claim the same root"));
         }
         if refs.roots.keys().any(|root| refs.items.contains_key(root)) {
             return Err(invalid("Item ID collides with a space root"));
@@ -589,21 +792,74 @@ impl References {
         Ok(refs)
     }
 
-    fn target(&self, target: &Target, profile: Option<&str>) -> bool {
+    pub(super) fn set(&mut self, key: &Key, raw: Option<&[u8]>) -> Result<()> {
+        if key.schema != 1 {
+            return Ok(());
+        }
+        match key.kind.as_str() {
+            "space" => {
+                self.spaces.remove(&key.id);
+            }
+            "item" => {
+                self.items.remove(&key.id);
+            }
+            "profile_name" => {
+                self.profiles.remove(&key.id);
+            }
+            _ => {}
+        }
+        match raw
+            .map(|raw| records::parse(key, raw))
+            .transpose()?
+            .flatten()
+        {
+            Some(Body::Space(space)) => {
+                for root in [&space.pinned, &space.today, &space.favorites] {
+                    self.roots.insert(root.clone(), key.id.clone());
+                }
+                self.spaces.insert(key.id.clone(), space);
+            }
+            Some(Body::Item(item)) => {
+                self.items.insert(key.id.clone(), item);
+            }
+            Some(Body::ProfileName(_)) => {
+                self.profiles.insert(key.id.clone());
+            }
+            Some(Body::ProfileDeletion(_)) => {
+                self.retired.insert(key.id.clone());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_parent(&self, id: &str) -> bool {
+        self.items.contains_key(id)
+            || self
+                .roots
+                .get(id)
+                .is_some_and(|space| self.spaces.contains_key(space))
+    }
+
+    pub(super) fn target(&self, target: &Target, profile: Option<&str>) -> bool {
         match target {
             Target::MostRecent => true,
             Target::Space { id } => self
                 .spaces
                 .get(id)
-                .is_some_and(|space| profile.is_none_or(|p| p == space.profile)),
+                .is_none_or(|space| profile.is_none_or(|p| p == space.profile)),
             Target::LittleWindow { profile } => {
-                self.profiles.contains(profile) && !self.retired.contains(profile)
+                self.profiles.contains(profile) || self.retired.contains(profile)
             }
         }
     }
 
-    fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
-        let mut child = &item.kind;
+    pub(super) fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
+        self.valid_path(id, item, true)
+    }
+
+    fn valid_path(&self, id: &str, item: &records::ItemBody, allow_space: bool) -> bool {
+        let mut top = item;
         let mut visited = BTreeSet::from([id]);
         let mut parent = item.membership.parent.as_deref();
         while let Some(id) = parent {
@@ -611,8 +867,9 @@ impl References {
                 return false;
             }
             if let Some(space) = self.roots.get(id).and_then(|root| self.spaces.get(root)) {
-                return space.profile == item.profile
-                    && (space.favorites != id || matches!(child, ItemBodyKind::Tab { .. }));
+                return allow_space
+                    && space.profile == item.profile
+                    && (space.favorites != id || matches!(top.kind, ItemBodyKind::Tab { .. }));
             }
             let Some(ancestor) = self
                 .items
@@ -622,7 +879,7 @@ impl References {
                 return false;
             };
             if !matches!(
-                (&ancestor.kind, child),
+                (&ancestor.kind, &top.kind),
                 (ItemBodyKind::Folder, _)
                     | (
                         ItemBodyKind::Split { .. },
@@ -631,10 +888,46 @@ impl References {
             ) {
                 return false;
             }
-            child = &ancestor.kind;
+            top = ancestor;
             parent = ancestor.membership.parent.as_deref();
         }
-        child == &item.kind && item.state == ItemState::Archived
+        top.state == ItemState::Archived
+            && (self.profiles.contains(&item.profile) || self.retired.contains(&item.profile))
+    }
+
+    pub(super) fn accepts(&self, id: &str, body: &Body, former: Option<&Body>) -> bool {
+        match body {
+            Body::Space(space) => {
+                self.profiles.contains(&space.profile) && !self.retired.contains(&space.profile)
+            }
+            Body::Item(item) => {
+                let former = match former {
+                    Some(Body::Item(former)) => Some(former),
+                    _ => None,
+                };
+                let ownership_changed = former.is_none_or(|before| before.profile != item.profile);
+                let placement_changed =
+                    ownership_changed || former.is_none_or(|before| !item.same_placement(before));
+                if !ownership_changed && item.membership.parent.is_none() {
+                    return item.state == ItemState::Archived;
+                }
+                !placement_changed
+                    || self.valid_path(
+                        id,
+                        item,
+                        !ownership_changed
+                            || self.profiles.contains(&item.profile)
+                                && !self.retired.contains(&item.profile),
+                    )
+            }
+            Body::RoutingRule(rule) => {
+                self.profiles.contains(&rule.profile)
+                    && self.target(&rule.destination, Some(&rule.profile))
+            }
+            Body::RoutingDefault(target) => self.target(target, None),
+            Body::LastSelected(_) => self.items.contains_key(id),
+            _ => true,
+        }
     }
 
     fn validate(
@@ -645,51 +938,26 @@ impl References {
     ) -> Result<()> {
         for op in edits {
             let Some(raw) = &op.body else { continue };
-            let prior = old
+            let Some(body) = records::parse(&op.key, raw)? else {
+                continue;
+            };
+            let former = old
                 .get(&op.key)
                 .map(|body| records::parse(&op.key, body))
                 .transpose()?
                 .flatten();
-            let ok = match records::parse(&op.key, raw)? {
-                Some(Body::Space(space)) => {
-                    self.profiles.contains(&space.profile) && !self.retired.contains(&space.profile)
+            let clock_ok = match (&body, &former) {
+                (Body::Item(item), Some(Body::Item(before))) if item.same_placement(before) => {
+                    before.membership.hlc == item.membership.hlc
                 }
-                Some(Body::Item(item)) => {
-                    let former = match prior {
-                        Some(Body::Item(former)) => Some(former),
-                        _ => None,
-                    };
-                    let moved = former
-                        .as_ref()
-                        .is_none_or(|before| !item.same_placement(before));
-                    let ownership_changed = former
-                        .as_ref()
-                        .is_none_or(|before| before.profile != item.profile);
-                    let placement_changed = moved || ownership_changed;
-                    let clock_ok = if moved {
-                        item.membership.hlc.millis == clock.millis
-                            && item.membership.hlc.counter == clock.counter
-                            && item.membership.hlc.node == wire::hex(&clock.device)
-                    } else {
-                        former
-                            .as_ref()
-                            .is_some_and(|before| before.membership.hlc == item.membership.hlc)
-                    };
-                    clock_ok
-                        && (!ownership_changed
-                            || self.profiles.contains(&item.profile)
-                                && !self.retired.contains(&item.profile))
-                        && (!placement_changed || self.placement(&op.key.id, &item))
+                (Body::Item(item), _) => {
+                    item.membership.hlc.millis == clock.millis
+                        && item.membership.hlc.counter == clock.counter
+                        && item.membership.hlc.node == wire::hex(&clock.device)
                 }
-                Some(Body::RoutingRule(rule)) => {
-                    self.profiles.contains(&rule.profile)
-                        && self.target(&rule.destination, Some(&rule.profile))
-                }
-                Some(Body::RoutingDefault(target)) => self.target(&target, None),
-                Some(Body::LastSelected(_)) => self.items.contains_key(&op.key.id),
                 _ => true,
             };
-            if !ok {
+            if !clock_ok || !self.accepts(&op.key.id, &body, former.as_ref()) {
                 return Err(invalid(
                     "Invalid record reference or membership clock at author's cut",
                 ));

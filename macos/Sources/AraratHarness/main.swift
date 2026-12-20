@@ -291,7 +291,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         actions.onRestore = { [weak self] id in self?.restore(id: id) { _ in } }
         actions.onClearArchive = { [weak self] in self?.confirmClearArchive() }
         actions.onArchiveDelete = { [weak self] id in self?.deleteArchive(id: id) { _ in } }
-        actions.onCreateSpace = { [weak self] name in self?.createSpace(name: name) { _ in } }
+        actions.onCreateSpace = { [weak self] name, directory in self?.createSpace(name: name, directory: directory) { _ in } }
         actions.onCreatePageChanged = { [weak self] in self?.showSelection() }
         actions.bind(to: sidebar)
     }
@@ -425,14 +425,17 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     private func confirmClearArchive() {
         guard !snapshot.archive.isEmpty, let window else { return }
-        let alert = NSAlert()
-        alert.messageText = "Clear Archive?"
-        alert.informativeText = "All archived tabs in this profile will be permanently deleted. This cannot be undone."
-        alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            self.adapter.clearArchive { [weak self] result in _ = self?.publish(result) }
+        adapter.previewClearArchive { [weak self] result in
+            guard let self, case .success(let items) = result, !items.isEmpty else { return }
+            let alert = NSAlert()
+            alert.messageText = "Clear Archive?"
+            alert.informativeText = "Only listed items still in Archive when you confirm will be deleted.\n" + items.map(\.label).joined(separator: "\n")
+            alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertFirstButtonReturn, let self else { return }
+                self.adapter.clearArchive(items: items) { [weak self] result in _ = self?.publish(result) }
+            }
         }
     }
 
@@ -552,8 +555,8 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
     }
 
-    private func createSpace(name: String, reply: @escaping @MainActor (String) -> Void) {
-        adapter.createSpace(name: name) { [weak self] result in
+    private func createSpace(name: String, directory: String? = nil, reply: @escaping @MainActor (String) -> Void) {
+        adapter.createSpace(name: name, selectingProfile: directory) { [weak self] result in
             switch result {
             case .success(let snapshot):
                 self?.snapshot = snapshot

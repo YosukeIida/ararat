@@ -3,21 +3,45 @@ import { once } from "node:events";
 import { createServer } from "vite";
 
 const [argument] = process.argv.slice(2);
-if (argument && argument !== "--staging") throw new Error("Expected --staging or no argument");
+const cycle = argument === "--cycle";
+const checkpoint = cycle || ["--checkpoint", "--lease"].includes(argument);
+if (argument && !checkpoint && argument !== "--staging") throw new Error("Unexpected scenario");
 const staging = argument === "--staging";
-const server = await createServer(staging ? { mode: "staging-probe" } : {});
-try {
-  await server.listen();
-  const result = spawn("cargo", [
-    "test", "--locked", "--manifest-path", "../core/Cargo.toml",
-    "-p", "ararat-core", "--test", "sync_http", "--", "--ignored",
-  ], {
-    stdio: "inherit",
-    env: { ...process.env, ARARAT_SYNC_SCENARIO: staging ? "staging" : "local" },
+const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
+const tests = cycle ? [
+  "browsing_during_receive",
+  "arc_reimport_before_sending_deletions",
+  "title_changes_on_every_request_allow_receive",
+  "lease_blocks_writes_but_not_receive",
+  "receiving_a_folder_deletion_excludes_tab_moves_until_signing",
+  "publication_duplicate_approval_keeps_the_live_lease",
+  "publication_missing_append",
+  "publication_lost_receipt",
+  "publication_lost_checkpoint_release",
+  "receive_cost_and_interruption",
+].map(name => "sync_actions::cycle_test::" + name) : [
+  checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
+    : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
+];
+
+for (const test of tests) {
+  const server = await createServer(staging ? { mode: "staging-probe" } : {
+    mode: checkpoint ? "checkpoint-test" : "http-test", server: { port: 18759 },
   });
-  const [code] = await once(result, "exit");
-  if (code !== 0) process.exitCode = code ?? 1;
-} finally {
-  await server.close();
+  try {
+    await server.listen();
+    const result = spawn("cargo", [
+      "test", "--locked", "--release", "--manifest-path", "../core/Cargo.toml",
+      "-p", ...(cycle ? ["ararat-ffi", "--lib"] : ["ararat-core", "--test", "sync_http"]),
+      test, "--", "--ignored", "--nocapture", "--exact",
+    ], {
+      stdio: "inherit",
+      env: { ...process.env, ARARAT_SYNC_SCENARIO: scenario },
+    });
+    const [code] = await once(result, "exit");
+    if (code !== 0) process.exitCode = code ?? 1;
+  } finally {
+    await server.close();
+  }
 }
 process.exit();

@@ -1,3 +1,4 @@
+use crate::storage::Store;
 use std::collections::BTreeMap;
 
 use super::{
@@ -11,8 +12,6 @@ use super::{
     wire::*,
 };
 
-const CHECKPOINT_CONFLICT: &str = "Relay could not serve the active checkpoint";
-
 pub struct CatchUp<'a> {
     pub epoch: &'a Epoch,
     pub previous: Option<&'a Epoch>,
@@ -22,15 +21,20 @@ pub struct CatchUp<'a> {
 }
 
 pub struct Staged {
+    pub acknowledgments: Vec<Device>,
+    pub(super) retired: bool,
+    pub notice: Option<String>,
     pub(super) pins: Pins,
     pub(super) state: State,
     pub(super) old_cutoff: Vec<Head>,
     pub(super) links: BTreeMap<Dot, Digest>,
     pub(super) raw: BTreeMap<Dot, Vec<u8>>,
     pub(super) roster: Digest,
+    pub(super) advertised: Digest,
     pub(super) checkpoint: Digest,
     pub(super) checkpoint_cutoff: Vec<Head>,
     pub(super) checkpoint_frontier: Digest,
+    pub(super) directories: BTreeMap<crate::model::ProfileId, String>,
     pub(super) confirmed_recovery: bool,
 }
 
@@ -38,6 +42,10 @@ impl Staged {
     pub fn state(&self) -> &State {
         &self.state
     }
+    pub fn matches_lease(&self, lease: &super::transport::Lease) -> bool {
+        self.advertised == lease.checkpoint && self.state.heads() == lease.heads
+    }
+
     pub fn checkpoint(&self) -> Digest {
         self.checkpoint
     }
@@ -49,7 +57,8 @@ pub struct VerifiedPrefix {
 }
 
 struct Downloaded {
-    verified: snapshot::Verified,
+    cutoff: Vec<Head>,
+    frontier: Digest,
     state: State,
     links: BTreeMap<Dot, Digest>,
     raw: BTreeMap<Dot, Vec<u8>>,
@@ -68,37 +77,92 @@ impl CatchUp<'_> {
     }
 
     pub fn fetch_reenrollment(
-        &self, client: &Client<'_>, pins: Option<Pins>, device: Device,
+        &self,
+        client: &Client<'_>,
+        pins: Option<Pins>,
+        device: Device,
     ) -> Result<Staged> {
         let pins = pins.unwrap_or_else(|| self.initial_pins(device));
-        self.fetch(client, pins.clone(), false).or_else(|error| {
-            if matches!(error.0.as_str(), snapshot::RETIRED_CHECKPOINT_AUTHOR | CHECKPOINT_CONFLICT) {
-                self.fetch_checkpoint(client, pins, false, true)
-            } else {
-                Err(error)
-            }
-        })
+        self.fetch_for_publication(client, pins, false)
     }
 
     fn initial_pins(&self, device: Device) -> Pins {
         Pins {
-                group: self.epoch.group(),
-                epoch: self.epoch.epoch(),
-                roster_revision: self.epoch.revision(),
-                roster_hash: self.epoch.roster_tip(),
-                base: self.epoch.base(),
-                heads: Vec::new(),
-                device,
-                generation: 0,
+            group: self.epoch.group(),
+            epoch: self.epoch.epoch(),
+            roster_revision: self.epoch.revision(),
+            roster_hash: self.epoch.roster_tip(),
+            base: self.epoch.base(),
+            heads: Vec::new(),
+            device,
+            generation: 0,
         }
     }
 
     pub fn fetch(&self, client: &Client<'_>, pins: Pins, has_pending: bool) -> Result<Staged> {
-        self.fetch_checkpoint(client, pins, has_pending, false)
+        self.fetch_checkpoint(client, pins, has_pending, false, None, false)
+    }
+
+    pub fn fetch_for_publication(
+        &self,
+        client: &Client<'_>,
+        pins: Pins,
+        pending: bool,
+    ) -> Result<Staged> {
+        self.receive(client, pins, pending, None)
+    }
+
+    pub fn receive(
+        &self,
+        client: &Client<'_>,
+        pins: Pins,
+        pending: bool,
+        store: Option<&Store>,
+    ) -> Result<Staged> {
+        self.receive_from(client, pins, pending, store, true)
+    }
+
+    pub fn restart(
+        &self,
+        client: &Client<'_>,
+        pins: Option<Pins>,
+        device: Device,
+        pending: bool,
+        store: &Store,
+    ) -> Result<Staged> {
+        self.receive_from(
+            client,
+            pins.unwrap_or_else(|| self.initial_pins(device)),
+            pending,
+            Some(store),
+            false,
+        )
+    }
+
+    fn receive_from(
+        &self,
+        client: &Client<'_>,
+        pins: Pins,
+        pending: bool,
+        store: Option<&Store>,
+        reuse: bool,
+    ) -> Result<Staged> {
+        match self.fetch_checkpoint(client, pins.clone(), pending, false, store, reuse) {
+            Err(error) if error.0 == snapshot::RETIRED_CHECKPOINT_AUTHOR => {
+                self.fetch_checkpoint(client, pins, pending, true, store, false)
+            }
+            result => result,
+        }
     }
 
     fn fetch_checkpoint(
-        &self, client: &Client<'_>, pins: Pins, has_pending: bool, use_epoch_base: bool,
+        &self,
+        client: &Client<'_>,
+        mut pins: Pins,
+        has_pending: bool,
+        use_epoch_base: bool,
+        store: Option<&Store>,
+        reuse: bool,
     ) -> Result<Staged> {
         let scope = self.epoch;
         let pinned = scope.roster().revision(pins.roster_revision)?;
@@ -119,75 +183,188 @@ impl CatchUp<'_> {
                 "Relay target is inconsistent with the verified roster",
             ));
         }
-        let checkpoint = if use_epoch_base { target.base } else { target.checkpoint };
-        let Downloaded {
-            verified,
-            state,
-            mut links,
-            raw,
-        } = self.download(client, checkpoint, &target.heads, use_epoch_base, false)?;
-        let checkpoint_heads = verified.state().heads();
-        let pin_cut = if pins.epoch == scope.epoch() {
-            checkpoint_heads.clone()
+        let checkpoint = if use_epoch_base {
+            target.base
         } else {
-            scope.roster().epoch_cutoff(pins.epoch).to_vec()
+            target.checkpoint
         };
-        let mut recoveries = scope.roster().revisions.iter().filter_map(|revision| {
-            revision
-                .recovery
-                .as_ref()
-                .filter(|_| pins.epoch < revision.epoch && revision.epoch <= scope.epoch())
-                .map(|recovery| (revision, recovery))
-        });
-        let recovery = recoveries.next();
-        let trusted_cut = if let Some((revision, recovery)) = recovery {
-            if recoveries.next().is_some() || self.recovery_approval != Some(revision.hash) {
-                return Err(invalid(
-                    "Installing this recovery requires confirmation of the signed exclusions",
-                ));
+        let acknowledgments = client.check_acks(scope, &target)?;
+        let mut retired = use_epoch_base && target.checkpoint != target.base;
+        let saved = if let Some((state, raw, known_retired)) = store
+            .filter(|_| reuse && pins.generation != 0)
+            .map(|db| db.verified_tail(scope, &mut pins, checkpoint))
+            .transpose()?
+            .flatten()
+        {
+            retired |= known_retired;
+            if pins.roster_hash != scope.roster_tip() {
+                for head in &pins.heads {
+                    scope.roster().verify_replacement_head(*head)?;
+                }
+                if checkpoint != scope.base() && !retired {
+                    let manifest =
+                        client.manifest(scope.epoch(), checkpoint, seconds, self.read_seed)?;
+                    let cut = snapshot::historical_cut(scope, &manifest, checkpoint)?;
+                    if cut != state.checkpoint_heads {
+                        return Err(invalid("Saved checkpoint cut changed"));
+                    }
+                    let value = decode(&manifest, CHUNK_LIMIT)?;
+                    let [statement, _] = tuple(&value)?;
+                    retired = scope
+                        .latest_key(&fixed(&tuple::<11>(statement)?[3])?)
+                        .is_err();
+                }
             }
-            if revision.epoch.checked_sub(1) == Some(pins.epoch) {
-                &recovery.frozen
+            Some((state, raw))
+        } else {
+            None
+        };
+        let resume = store.filter(|_| saved.is_none() || target.heads != pins.heads);
+        let cached;
+        let reader = if let Some(db) = resume {
+            let key = digest(&serde_json::to_vec(&(
+                pins.group,
+                pins.device,
+                pins.epoch,
+                &pins.heads,
+                pins.roster_hash,
+                target.roster,
+                target.checkpoint,
+            ))?);
+            db.clear_reads(Some(key))?;
+            cached = client.downloading(db, key);
+            &cached
+        } else {
+            client
+        };
+        let result = (|| {
+            let Downloaded {
+                cutoff: checkpoint_heads,
+                frontier,
+                state,
+                mut links,
+                raw,
+            } = self.download(
+                reader,
+                checkpoint,
+                &target.heads,
+                use_epoch_base,
+                false,
+                saved,
+            )?;
+            if use_epoch_base && target.checkpoint != target.base {
+                let manifest =
+                    reader.manifest(scope.epoch(), target.checkpoint, seconds, self.read_seed)?;
+                let cut = snapshot::historical_cut(scope, &manifest, target.checkpoint)?;
+                if (state.basis(scope) != target.checkpoint && cut != target.heads)
+                    || cut.iter().any(|h| links.get(&h.dot) != Some(&h.digest))
+                {
+                    return Err(invalid("Retired checkpoint contradicts replayed streams"));
+                }
+            }
+            let pin_cut = if pins.epoch == scope.epoch() {
+                checkpoint_heads.clone()
+            } else {
+                scope.roster().epoch_cutoff(pins.epoch).to_vec()
+            };
+            let mut recoveries = scope.roster().revisions.iter().filter_map(|revision| {
+                revision
+                    .recovery
+                    .as_ref()
+                    .filter(|_| pins.epoch < revision.epoch && revision.epoch <= scope.epoch())
+                    .map(|recovery| (revision, recovery))
+            });
+            let recovery = recoveries.next();
+            let trusted_cut = if let Some((revision, recovery)) = recovery {
+                if recoveries.next().is_some() || self.recovery_approval != Some(revision.hash) {
+                    return Err(invalid(
+                        "Installing this recovery requires confirmation of the signed exclusions",
+                    ));
+                }
+                if revision.epoch.checked_sub(1) == Some(pins.epoch) {
+                    &recovery.frozen
+                } else {
+                    &pin_cut
+                }
             } else {
                 &pin_cut
+            };
+            for pin in &pins.heads {
+                let checkpoint = trusted_cut
+                    .iter()
+                    .find(|head| head.dot.device == pin.dot.device);
+                if let Some(head) = checkpoint.filter(|head| head.dot.seq >= pin.dot.seq) {
+                    self.prove(reader, *head, Some(*pin), &mut links)?;
+                } else if links.get(&pin.dot) != Some(&pin.digest) {
+                    return Err(invalid("Relay target does not cover the independent pin"));
+                }
             }
-        } else {
-            &pin_cut
-        };
-        for pin in &pins.heads {
-            let checkpoint = trusted_cut
-                .iter()
-                .find(|head| head.dot.device == pin.dot.device);
-            if let Some(head) = checkpoint.filter(|head| head.dot.seq >= pin.dot.seq) {
-                self.prove(client, *head, Some(*pin), &mut links)?;
-            } else if links.get(&pin.dot) != Some(&pin.digest) {
-                return Err(invalid("Relay target does not cover the independent pin"));
+            if has_pending
+                && !pins.heads.iter().any(|head| head.dot.device == pins.device)
+                && let Some(head) = trusted_cut
+                    .iter()
+                    .find(|head| head.dot.device == pins.device)
+            {
+                self.prove(reader, *head, None, &mut links)?;
             }
-        }
-        if has_pending
-            && !pins.heads.iter().any(|head| head.dot.device == pins.device)
-            && let Some(head) = trusted_cut
-                .iter()
-                .find(|head| head.dot.device == pins.device)
+            let old_cutoff = if pins.epoch == scope.epoch() {
+                target.heads
+            } else {
+                pin_cut
+            };
+            Ok(Staged {
+                acknowledgments,
+                retired,
+                notice: None,
+                pins,
+                state,
+                old_cutoff,
+                links,
+                raw,
+                roster: target.roster,
+                advertised: target.checkpoint,
+                checkpoint,
+                checkpoint_cutoff: checkpoint_heads,
+                checkpoint_frontier: frontier,
+                directories: BTreeMap::new(),
+                confirmed_recovery: recovery.is_some(),
+            })
+        })();
+        if let Some(db) = resume
+            && !matches!(&result, Ok(stage) if stage.pins.generation != 0)
+            && !matches!(&result, Err(e) if e.0 == snapshot::RETIRED_CHECKPOINT_AUTHOR || e.0 == "Relay request failed"
+                || e.0.starts_with("Sync is busy.") || e.0.starts_with("Relay returned HTTP "))
         {
-            self.prove(client, *head, None, &mut links)?;
+            db.clear_reads(None)?;
         }
-        let old_cutoff = if pins.epoch == scope.epoch() {
-            target.heads
-        } else {
-            pin_cut
-        };
+        result
+    }
+
+    pub(super) fn extend_lease(
+        &self,
+        client: &Client<'_>,
+        staged: &Staged,
+        heads: &[Head],
+    ) -> Result<Staged> {
+        let saved = Some((staged.state.clone(), staged.raw.clone()));
+        let mut next = self.download(client, staged.advertised, heads, false, false, saved)?;
+        next.links.extend(staged.links.clone());
         Ok(Staged {
-            pins,
-            state,
-            old_cutoff,
-            links,
-            raw,
-            roster: target.roster,
-            checkpoint,
-            checkpoint_cutoff: checkpoint_heads,
-            checkpoint_frontier: verified.state().frontier_digest(),
-            confirmed_recovery: recovery.is_some(),
+            state: next.state,
+            raw: next.raw,
+            links: next.links,
+            old_cutoff: heads.to_vec(),
+            pins: staged.pins.clone(),
+            roster: staged.roster,
+            advertised: staged.advertised,
+            checkpoint: staged.checkpoint,
+            checkpoint_cutoff: staged.checkpoint_cutoff.clone(),
+            checkpoint_frontier: staged.checkpoint_frontier,
+            directories: BTreeMap::new(),
+            confirmed_recovery: staged.confirmed_recovery,
+            retired: staged.retired,
+            notice: None,
+            acknowledgments: staged.acknowledgments.clone(),
         })
     }
 
@@ -216,6 +393,7 @@ impl CatchUp<'_> {
             cutoff,
             true,
             confirmed_clock_repair,
+            None,
         )?;
         Ok(VerifiedPrefix {
             state: staged.state,
@@ -230,32 +408,47 @@ impl CatchUp<'_> {
         heads: &[Head],
         recovery: bool,
         lift_clock: bool,
+        saved: Option<(State, BTreeMap<Dot, Vec<u8>>)>,
     ) -> Result<Downloaded> {
         let scope = self.epoch;
         let seconds = self.relay_millis / 1000;
-        let manifest = client.manifest(scope.epoch(), checkpoint, seconds, self.read_seed).map_err(|error| {
-            if checkpoint != scope.base() && error.0 == "Relay returned HTTP 409" {
-                invalid(CHECKPOINT_CONFLICT)
+        let (mut state, mut raw, cutoff, frontier) = if let Some((state, raw)) = saved {
+            if state.high_water().millis > self.relay_millis.saturating_add(300_000) {
+                return Err(invalid("Verified state exceeds the current clock bound"));
+            }
+            let cutoff = state.heads();
+            let frontier = state.frontier_digest();
+            (state, raw, cutoff, frontier)
+        } else {
+            let manifest = client.manifest(scope.epoch(), checkpoint, seconds, self.read_seed)?;
+            if digest(&manifest) != checkpoint {
+                return Err(invalid("Relay returned a different checkpoint"));
+            }
+            let mut chunks = Vec::new();
+            for names in snapshot::chunk_names(&manifest)?.chunks(7) {
+                let batch = client.bodies(scope.epoch(), names, seconds, self.read_seed)?;
+                if batch.iter().any(|bytes| bytes.len() > CHUNK_LIMIT + 512) {
+                    return Err(invalid("Snapshot chunk exceeds its byte limit"));
+                }
+                chunks.extend(batch);
+            }
+            let clock_bound = if lift_clock {
+                u64::MAX
             } else {
-                error
-            }
-        })?;
-        if digest(&manifest) != checkpoint {
-            return Err(invalid("Relay returned a different checkpoint"));
-        }
-        let mut chunks = Vec::new();
-        for name in snapshot::chunk_names(&manifest)? {
-            let bytes = client.blob(scope.epoch(), name, seconds, self.read_seed)?;
-            if bytes.len() > CHUNK_LIMIT + 512 {
-                return Err(invalid("Snapshot chunk exceeds its byte limit"));
-            }
-            chunks.push(bytes);
-        }
-        let clock_bound = if lift_clock { u64::MAX } else { self.relay_millis };
-        let verified = snapshot::verify(scope, &Snapshot { manifest, chunks }, clock_bound)?;
-        let mut state = verified.state().clone();
+                self.relay_millis
+            };
+            let verified = snapshot::verify(scope, &Snapshot { manifest, chunks }, clock_bound)?;
+            let state = verified.state();
+            (
+                state.clone(),
+                BTreeMap::new(),
+                state.heads(),
+                state.frontier_digest(),
+            )
+        };
         let mut fetched = Vec::new();
-        let mut total = 0;
+        let prior = raw.len();
+        let mut total = raw.values().map(|body| body.len() + 128).sum::<usize>();
         for terminal in heads {
             let mut after = state.head(&terminal.dot.device).map_or(0, |p| p.dot.seq);
             while after < terminal.dot.seq {
@@ -267,59 +460,75 @@ impl CatchUp<'_> {
                     self.read_seed,
                 )?;
                 let before = after;
-                for (indexed, name) in page
-                    .into_iter()
-                    .take_while(|(p, _)| p.dot.seq <= terminal.dot.seq)
-                {
-                    let raw = client.blob(scope.epoch(), name, seconds, self.read_seed)?;
-                    total += raw.len() + 128;
-                    if fetched.len() >= if recovery { 100_000 } else { 1024 }
-                        || total
-                            > if recovery {
-                                224 * LOG_LIMIT
-                            } else {
-                                8 * LOG_LIMIT
-                            }
-                    {
-                        return Err(invalid("Frozen target exceeds the checkpoint tail budget"));
+                let count = page.partition_point(|(head, _)| head.dot.seq <= terminal.dot.seq);
+                for batch in page[..count].chunks(8) {
+                    let names = batch.iter().map(|(_, name)| *name).collect::<Vec<_>>();
+                    let bodies = client.bodies(scope.epoch(), &names, seconds, self.read_seed)?;
+                    for (&(indexed, name), raw) in batch.iter().zip(bodies) {
+                        if raw.len() > LOG_LIMIT + 512 {
+                            return Err(invalid("Log exceeds its byte limit"));
+                        }
+                        total += raw.len() + 128;
+                        if prior + fetched.len() >= if recovery { 100_000 } else { 1024 }
+                            || total
+                                > if recovery {
+                                    224 * LOG_LIMIT
+                                } else {
+                                    8 * LOG_LIMIT
+                                }
+                        {
+                            return Err(invalid(
+                                "Frozen target exceeds the checkpoint tail budget",
+                            ));
+                        }
+                        let opened = scope.open(&raw, &name)?;
+                        if opened.header.device != indexed.dot.device
+                            || opened.header.coordinate != Coordinate::Log(indexed.dot.seq)
+                            || opened.chain != indexed.digest
+                        {
+                            return Err(invalid("Log index contradicts the signed object"));
+                        }
+                        let log = Log::parse(&decode(&opened.payload, LOG_LIMIT - 4)?)?;
+                        if !lift_clock
+                            && log.clock.millis > self.relay_millis.saturating_add(5 * 60_000)
+                        {
+                            return Err(invalid("Frozen target contains a quarantined future HLC"));
+                        }
+                        fetched.push(Fetched {
+                            opened,
+                            raw,
+                            advertised: indexed,
+                            log,
+                        });
+                        after = indexed.dot.seq;
                     }
-                    let opened = scope.open(&raw, &name)?;
-                    if opened.header.device != indexed.dot.device
-                        || opened.header.coordinate != Coordinate::Log(indexed.dot.seq)
-                        || opened.chain != indexed.digest
-                    {
-                        return Err(invalid("Log index contradicts the signed object"));
-                    }
-                    let log = Log::parse(&decode(&opened.payload, LOG_LIMIT - 4)?)?;
-                    if !lift_clock
-                        && log.clock.millis > self.relay_millis.saturating_add(5 * 60_000)
-                    {
-                        return Err(invalid("Frozen target contains a quarantined future HLC"));
-                    }
-                    fetched.push(Fetched {
-                        opened,
-                        raw,
-                        advertised: indexed,
-                        log,
-                    });
-                    after = indexed.dot.seq;
                 }
                 if after == before {
                     return Err(invalid("Frozen target lost a stream page"));
                 }
             }
         }
+        let mut cuts = BTreeMap::new();
+        if recovery {
+            for log in &fetched {
+                let hash = log.log.base;
+                if hash != checkpoint && !cuts.contains_key(&hash) {
+                    let raw = client.manifest(scope.epoch(), hash, seconds, self.read_seed)?;
+                    cuts.insert(hash, snapshot::historical_cut(scope, &raw, hash)?);
+                }
+            }
+        }
         let mut links = BTreeMap::new();
-        let mut raw = BTreeMap::new();
         while !fetched.is_empty() {
             let before = fetched.len();
             let mut waiting = Vec::new();
             for item in fetched {
                 let dot = item.advertised.dot;
-                if state
-                    .head(&dot.device)
-                    .map_or(Some(1), |p| p.dot.seq.checked_add(1))
-                    != Some(dot.seq)
+                if item.log.base != state.basis(scope)
+                    || state
+                        .head(&dot.device)
+                        .map_or(Some(1), |p| p.dot.seq.checked_add(1))
+                        != Some(dot.seq)
                     || item.log.dependencies.iter().any(|dep| {
                         state
                             .head(&dep.dot.device)
@@ -338,7 +547,14 @@ impl CatchUp<'_> {
                 raw.insert(dot, item.raw);
             }
             if waiting.len() == before {
-                return Err(invalid("Frozen target has missing causal dependencies"));
+                let heads = state.heads();
+                let next = cuts
+                    .iter()
+                    .find(|(_, cut)| **cut == heads)
+                    .map(|(hash, _)| *hash)
+                    .ok_or_else(|| invalid("Frozen target has missing causal dependencies"))?;
+                cuts.remove(&next);
+                state.set_checkpoint(scope.epoch(), next, state.high_water(), heads);
             }
             fetched = waiting;
         }
@@ -348,7 +564,8 @@ impl CatchUp<'_> {
             ));
         }
         Ok(Downloaded {
-            verified,
+            cutoff,
+            frontier,
             state,
             links,
             raw,

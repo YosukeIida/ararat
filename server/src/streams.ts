@@ -1,8 +1,9 @@
+import { reap, removeStage } from "./snapshots";
 import { blob, vector } from "./objects";
 import type { Proof, Route } from "./routes";
 import { bind, bytes, matches, maxLog, type GroupRow, type HeadRow, type RelayStorage } from "./storage";
 import {
-  base64url, binary, cbor, decode, encode, equal, fromKey, hash, raw, requireThat, tuple, u64key, uint, validSignature,
+  base64url, binary, cbor, decode, encode, equal, fromKey, hash, HttpError, now, raw, requireThat, tuple, u64key, uint, validSignature,
   type Bytes, type Value,
 } from "./wire";
 
@@ -40,8 +41,11 @@ export function append(
   requireThat(revision?.epoch === epoch && device && BigInt(device.added) <= info.revision &&
     device.removed === null, 409);
   const lease = db.lease(group);
-  requireThat(lease ? lease.purpose === "initial" && matches(lease.holder, auth.device) &&
-    info.guard && matches(lease.id, info.guard) : info.guard === null, 409);
+  if (lease && (lease.purpose !== "initial" || !matches(lease.holder, auth.device) ||
+      !info.guard || !matches(lease.id, info.guard))) {
+    throw new HttpError(409, BigInt(lease.expires) - now());
+  }
+  requireThat(lease || info.guard === null, 409);
   if (!matches(group.base_hash, bytes(group.checkpoint))) {
     const manifest = db.get<{ author: ArrayBuffer }>("SELECT author FROM manifest WHERE digest = ?", group.checkpoint);
     requireThat(manifest && db.device(bytes(manifest.author))?.removed === null, 409);
@@ -50,14 +54,24 @@ export function append(
   requireThat(seq === (head ? fromKey(head.seq) : 0n) + 1n && matches(group.checkpoint, checkpoint) &&
     (!head || previous && matches(head.chain, previous)), 409);
   const charged = body.length + 128;
-  requireThat(group.tail_count < 1024 && group.tail_bytes + charged <= 8 * 1024 * 1024 &&
-    group.log_count < 100000 && group.log_bytes + charged <= maxLog, 507);
+  if (group.tail_count >= 1024 || group.tail_bytes + charged > 8 * 1024 * 1024) throw new HttpError(507, 300n);
+  requireThat(group.log_count < 100000 && group.log_bytes + charged <= maxLog, 507);
   if (!head) requireThat(db.heads(epoch).length < 8, 507);
   const name = bind(target.name);
   requireThat(!db.get("SELECT 1 FROM blob WHERE epoch = ? AND name = ?", epoch, name) &&
     !db.get("SELECT 1 FROM snapshot_chunk WHERE epoch = ? AND name = ?", epoch, name), 409);
-  db.capacity(group, 0, charged + info.proof.length);
-  db.mutation(target, auth, 4);
+  const growth = charged + info.proof.length;
+  if (!db.fits(growth)) {
+    const cleaning = reap(db, target, auth, false, 2);
+    if (cleaning) return cleaning;
+    if (!lease && !db.stage(group) && db.get("SELECT slot FROM stage WHERE slot = 1")) {
+      db.mutation(target, auth, 2);
+      removeStage(db);
+      return cbor([409n, 0n], 409);
+    }
+  }
+  db.capacity(group, 0, growth);
+  db.mutation(target, auth, 5);
   db.query("INSERT INTO log VALUES (?, ?, ?, ?, ?, ?)", epoch, bind(auth.device), sequence,
     name, bind(chain), bind(info.proof));
   db.query("INSERT INTO blob VALUES (?, ?, ?, ?)", epoch, name, body.length, bind(body));
@@ -200,7 +214,7 @@ export function acknowledge(db: RelayStorage, group: GroupRow, target: Scope, au
     db.mutation(target, auth, 0);
     return cbor([]);
   }
-  db.capacity(group, body.length + 96);
+  db.capacity(group, body.length + 96, 0, true);
   db.mutation(target, auth, 2);
   db.query("INSERT INTO ack VALUES (?, ?, ?)", group.epoch, bind(auth.device), bind(body));
   db.adjustMetadata(body.length + 96);

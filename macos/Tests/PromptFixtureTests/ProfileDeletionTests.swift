@@ -1,10 +1,11 @@
+import SQLite3
 import AraratEngineAPI
-import AraratKit
-import Foundation
+@testable import AraratKit
+import AppKit
 import Testing
 @testable import Ararat
 
-private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
+final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var blocked: [String] = []
     var fallback: String?
     var directories: [String] = []
@@ -100,6 +101,7 @@ func profileDeletionStartupFailureKeepsThePendingIntentForSettings() throws {
     let intent = try #require(startup.pending)
     engine.directories = ["unused"]
     startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(startup.session.workspaceSync?.isStarted == true)
     guard case .failed("Unused", let message) = startup.state else {
         Issue.record("Expected startup to publish the profile deletion failure")
         return
@@ -216,4 +218,108 @@ func profileDeletionWithUnverifiedDirectoryCanBeCanceled(registered: Bool) throw
     #expect(engine.begin?() == true)
     engine.finish?(.completed, nil)
     #expect(deletion.state == .deleted(target))
+}
+
+@Test @MainActor
+func existingWorkspaceKeepsSyncAndStoreAtLaunch() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    _ = try WorkspaceStore.open(path: path)
+    let startup = try ProfileDeletion(engine: StartupProfiles(), userData: directory.path,
+                                      arguments: ["--ararat-db=" + path], checkScenario: nil)
+    let session = startup.session
+    let existing = try #require(session.store)
+    let sync = try #require(session.workspaceSync)
+    #expect(!sync.isStarted)
+    let launched = try session.queue.sync { try session.openRegularStore(path: path) }
+    #expect(launched === existing)
+    #expect(session.workspaceSync === sync)
+    #expect(!sync.isStarted)
+    startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(sync.isStarted)
+    #expect(!launched.syncActive())
+}
+
+@Test(arguments: ["net.iodine2.ararat", "net.iodine2.ararat.preview"]) @MainActor
+func newWorkspaceStartsSyncAfterReconciliationAndUsesChannelShortcut(bundleIdentifier: String) throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let startup = try ProfileDeletion(engine: StartupProfiles(), userData: directory.path,
+                                      arguments: ["--ararat-db=" + path], checkScenario: nil)
+    let session = startup.session
+    #expect(session.workspaceSync == nil)
+    let store = try session.queue.sync { try session.openRegularStore(path: path, bundleIdentifier: bundleIdentifier) }
+    #expect((store.littleWindowDevice().hotKey != nil) == (bundleIdentifier == "net.iodine2.ararat"))
+    let sync = try #require(session.workspaceSync)
+    #expect(!sync.isStarted)
+    startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(sync.isStarted)
+}
+
+@Test(arguments: ["Default", "Work"]) @MainActor
+func profileDeletionStartupWithoutSpaces(deleted: String) throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let survivor = deleted == "Default" ? "Work" : "Default"
+    do {
+        let store = try WorkspaceStore.open(path: path)
+        try store.registerRegularProfiles(directories: ["Default", "Work"])
+        _ = try store.createSpaceInProfile(windowId: "w", name: "Last", spaceId: "last", directory: survivor)
+        let tab = try store.createTab(windowId: "w", url: "https://kept.test")
+        _ = try store.closeItem(windowId: "w", id: #require(tab.selectedId))
+        try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: deleted))
+        try store.finishProfileDeletion(directory: deleted)
+    }
+    var db: OpaquePointer?
+    try #require(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    try #require(sqlite3_exec(db, "DELETE FROM records WHERE kind = 'space'", nil, nil, nil) == SQLITE_OK)
+    let engine = StartupProfiles()
+    let startup = try ProfileDeletion(engine: engine, userData: directory.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
+    let adapter = try EngineAdapter(path: path, windowID: "launch", card: NSView(), session: startup.session)
+    defer { adapter.shutdown() }
+    let snapshot = try #require(startup.session.store?.snapshot(windowId: "launch"))
+    #expect(snapshot.spaces.isEmpty)
+    #expect(snapshot.hasArchivedItems)
+    #expect(engine.blocked == [deleted])
+    #expect(engine.fallback == survivor)
+}
+
+@Test @MainActor
+func newerWorkspaceStopsBeforeProfileCreation() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite")
+    _ = try WorkspaceStore.open(path: path.path)
+    var db: OpaquePointer?
+    try #require(sqlite3_open(path.path, &db) == SQLITE_OK)
+    var statement: OpaquePointer?
+    try #require(sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &statement, nil) == SQLITE_OK)
+    try #require(sqlite3_step(statement) == SQLITE_ROW)
+    let newer = sqlite3_column_int(statement, 0) + 1
+    sqlite3_finalize(statement)
+    try #require(sqlite3_exec(db, "PRAGMA user_version = \(newer)", nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(db)
+    let before = try Data(contentsOf: path)
+    do {
+        _ = try ProfileDeletion(engine: StartupProfiles(), userData: root.appendingPathComponent("profile").path,
+                                arguments: ["--ararat-db=" + path.path], checkScenario: nil)
+        Issue.record("Opened a newer workspace")
+    } catch CoreError.NewerData(let message) {
+        #expect(newerWorkspaceMessage(path: path.path) == message)
+        let alert = newerDataAlert(message)
+        #expect(alert.messageText == "This data was saved by a newer version of Ararat.")
+        #expect(alert.informativeText == "Your data hasn’t changed. Use the newer version of Ararat to open it.")
+        #expect(alert.buttons.map(\.title) == ["Quit"])
+    }
+    #expect(try files.contentsOfDirectory(atPath: root.path) == ["workspace.sqlite"])
+    #expect(try Data(contentsOf: path) == before)
 }

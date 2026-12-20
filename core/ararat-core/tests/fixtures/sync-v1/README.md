@@ -1,6 +1,6 @@
 # Sync v1 wire fixtures
 
-- `records.json` holds the exact UTF-8 JSON body bytes for every schema-1 record kind. An operation carries the key separately.
+- `records.json` fixes the UTF-8 JSON bytes for each logical row (`json`) and its wire values (`fields`, keyed by kind, when split). The settings example uses `changed` to exercise every leaf because defaults require no puts.
 - `endpoints.json` pairs each tuple with canonical CBOR hex. A JSON object of the form `{"bytes":"…"}` denotes a CBOR byte string. Numeric values include the maximum unsigned 64-bit sequence. Read them without converting through a floating-point value.
 - `logs.json` fixes the log payload bytes for archiving a nested split and restoring it with one activity write on the root.
 - `genesis-and-log.json` contains a signed two-revision synthetic roster, its signed empty genesis snapshot, and one authenticated empty log. Its fixture signing and epoch keys are in `tests/sync_support/mod.rs`.

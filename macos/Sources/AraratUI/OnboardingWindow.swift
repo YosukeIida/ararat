@@ -216,12 +216,6 @@ final class OnboardingContentView: NSView {
                  width: width, y: &y)
             y += 16
             let column = (contentWidth - OnboardingMetrics.columnGap) / 2
-            let leftHeading = label("Spaces, with their profiles", size: 11, weight: .semibold, color: OnboardingColor.secondary)
-            leftHeading.frame = NSRect(x: OnboardingMetrics.margin, y: y, width: column, height: 16)
-            addSubview(leftHeading)
-            y += 20
-            let spaceCard = card(rows: spaceRows(), x: OnboardingMetrics.margin, y: y, width: column)
-            addSubview(fitCard(spaceCard, height: footerY - y - 12))
             var choices: [NSView] = OnboardingImportChoice.allCases.map { choice in
                 let button = NSButton(checkboxWithTitle: choice.rawValue, target: self,
                                       action: #selector(toggleImportChoice(_:)))
@@ -236,6 +230,28 @@ final class OnboardingContentView: NSView {
                                  weight: .regular, color: OnboardingColor.secondary)
                 choices.insert(hint, at: 1)
             }
+            if model.syncActive {
+                let workspace = choices.removeFirst()
+                workspace.frame = NSRect(x: OnboardingMetrics.margin, y: y, width: 100, height: 24)
+                addSubview(workspace)
+                let notice = label("Sync is on. Import your workspace on one Mac only. It appears on your other Macs.",
+                                   size: 11, weight: .regular, color: OnboardingColor.foreground)
+                notice.frame = NSRect(x: workspace.frame.maxX + 4, y: y + 5, width: contentWidth - 104, height: 16)
+                addSubview(notice)
+                y += 32
+                if model.hasEarlierArcImport {
+                    let hint = choices.removeFirst()
+                    hint.frame = NSRect(x: OnboardingMetrics.margin + 20, y: y - 6, width: contentWidth - 20, height: 18)
+                    addSubview(hint)
+                    y += 16
+                }
+            }
+            let leftHeading = label("Spaces, with their profiles", size: 11, weight: .semibold, color: OnboardingColor.secondary)
+            leftHeading.frame = NSRect(x: OnboardingMetrics.margin, y: y, width: column, height: 16)
+            addSubview(leftHeading)
+            y += 20
+            let spaceCard = card(rows: spaceRows(), x: OnboardingMetrics.margin, y: y, width: column)
+            addSubview(fitCard(spaceCard, height: footerY - y - 12))
             let choicesX = OnboardingMetrics.margin + column + OnboardingMetrics.columnGap
             let choicesCard = card(rows: choices, x: choicesX, y: y, width: column)
             addSubview(choicesCard)
@@ -265,7 +281,8 @@ final class OnboardingContentView: NSView {
             title("Importing from Arc", width: width, y: &y)
             currentImportStep(y: y, width: contentWidth)
         case .done:
-            title(model.summary == nil ? "Arc import complete" : "Your spaces are here", width: width, y: &y)
+            let heading = model.workspaceRefused ? "Arc import finished" : "Arc import complete"
+            title(model.summary == nil ? heading : "Your spaces are here", width: width, y: &y)
             if let summary = model.summary {
                 body(summary.line, width: width, y: &y, id: "onboarding-summary")
             }
@@ -568,7 +585,7 @@ final class OnboardingRowView: NSView {
         titleField.font = Self.titleFont
         titleField.textColor = OnboardingColor.foreground
         titleField.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
-        titleField.maximumNumberOfLines = wraps ? 2 : 1
+        titleField.maximumNumberOfLines = wraps ? 0 : 1
         addSubview(titleField)
         if let subtitleField {
             subtitleField.font = .systemFont(ofSize: 11)
@@ -581,19 +598,11 @@ final class OnboardingRowView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The row's height in a card of this width: a wrapping row is one line tall until its text
-    /// needs a second line, then two.
     func height(forWidth width: CGFloat) -> CGFloat {
         guard wraps else { return OnboardingMetrics.rowHeight }
-        return wrapsToTwoLines(in: width) ? Self.twoLineHeight : Self.oneLineHeight
-    }
-
-    /// Whether the label's own cell lays the text out on more than one line at this row width.
-    /// The cell wraps a few points before the string's own width because of its inset, so the
-    /// height must come from the cell rather than from a string measurement.
-    private func wrapsToTwoLines(in width: CGFloat) -> Bool {
         let bounds = NSRect(x: 0, y: 0, width: max(0, width - 32), height: .greatestFiniteMagnitude)
-        return (titleField.cell?.cellSize(forBounds: bounds).height ?? 0) > 17
+        let height = ceil(titleField.cell?.cellSize(forBounds: bounds).height ?? 0)
+        return height <= 17 ? Self.oneLineHeight : max(Self.twoLineHeight, height + 14)
     }
 
     override func layout() {
@@ -602,8 +611,7 @@ final class OnboardingRowView: NSView {
         // depend on the order the card sets the row's frame in.
         let width = max(0, bounds.width - 32)
         if wraps {
-            let twoLines = wrapsToTwoLines(in: bounds.width)
-            titleField.frame = NSRect(x: 16, y: 7, width: width, height: twoLines ? 34 : 17)
+            titleField.frame = bounds.insetBy(dx: 16, dy: 7)
         } else if subtitleField == nil {
             titleField.frame = NSRect(x: 16, y: 12, width: width, height: 17)
         } else {

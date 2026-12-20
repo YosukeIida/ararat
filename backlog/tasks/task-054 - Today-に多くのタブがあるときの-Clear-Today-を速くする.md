@@ -1,0 +1,27 @@
+---
+id: TASK-054
+title: Today に多くのタブがあるときの Clear Today を速くする
+status: To Do
+assignee: []
+created_date: '2026-12-16T20:25:47Z'
+labels: []
+dependencies: []
+ordinal: 60000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Clear Today は，タブが増えると急に遅くなる．同期とは関係なく，同期の修正の前からある．6b42b1a6 に TASK-052 を加えた版で，core の計算だけを測った（release ビルド，ほかのビルドも動いていた）．300 タブで 0.04 秒，1,000 タブで 1.1 秒，3,000 タブで 30 秒．
+1 タブごとに全体の検査と一覧の作成を繰り返している（core/ararat-core/src/edit.rs の archive_today と finish_item）ことが原因と，コードから見ている．計測では確かめていない．
+同期を案内する Stable の条件にはしない（syncheld-design-2.md）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 時間のかかっている所が計測で示されている
+- [ ] #2 3,000 タブの Clear Today が 1 秒未満で終わる
+- [ ] #3 同じ処理を使う操作（space の削除，フォルダの削除，下のタブのアーカイブ，復元）の時間が報告され，同じ原因なら直っている
+- [ ] #4 処理の間にウィンドウの操作が止まるかどうかが報告されている
+- [ ] #5 選択の移り先，取り消し，履歴の結果が修正の前と変わらない
+<!-- AC:END -->

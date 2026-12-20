@@ -78,7 +78,7 @@ fn old_database_versions_are_rejected_without_a_migration() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("CREATE TABLE records (kind TEXT, id TEXT, body TEXT)").unwrap();
     drop(conn);
-    assert!(Store::open(&path).err().unwrap().0.contains("unsupported database version"));
+    assert!(matches!(Store::open(&path), Err(ararat_core::storage::OpenError::Store(e)) if e.0.contains("unsupported database version")));
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn version_one_database_is_refused_without_changes() {
     let _ = std::fs::remove_file(&path);
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("PRAGMA user_version = 1; CREATE TABLE records (kind TEXT, id TEXT, body TEXT);").unwrap();
-    assert_eq!(Store::open(&path).err().unwrap().0, "unsupported database version; use a new database");
+    assert_eq!(Store::open(&path).err().unwrap(), ararat_core::storage::StoreError("unsupported database version; use a new database".into()).into());
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
     assert_eq!(version, 1);
 }
@@ -241,13 +241,18 @@ fn clear_archive_deletes_whole_groups_only_in_the_requested_profile_and_replays(
     ws.archive_item("tab-mail").unwrap();
     let profile = ws.archive_profile("split-1").unwrap().clone();
     ws.items.get_mut("tab-mail").unwrap().archive.as_mut().unwrap().profile = ararat_core::model::Profile::Named("other".into());
-    let mut replay = ws.clone();
-    let ops = ws.clear_archive(Some(&profile)).unwrap();
-    for op in &ops { replay.apply(op); }
-    assert_eq!(ws, replay);
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("archive-clear.sqlite");
+    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let (store, _) = Store::open(&path).unwrap();
+    store.write_confirmed(ws.to_ops()).unwrap();
+    let listed = store.sync_clear_preview(ws, Some(&profile)).unwrap();
+    let ws = store.confirm_clear(listed).unwrap().unwrap();
+    assert_eq!(ws, Store::open(&path).unwrap().1);
     for id in ["split-1", "tab-a", "tab-b"] { assert!(!ws.items.contains_key(id)); }
     assert_eq!(ws.archive().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["tab-mail"]);
-    assert!(ws.clear_archive(Some(&profile)).unwrap().is_empty());
+    let listed = store.sync_clear_preview(ws, Some(&profile)).unwrap();
+    assert!(listed.is_empty());
+    assert!(store.confirm_clear(listed).unwrap().is_none());
 }
 
 #[test]
@@ -284,7 +289,7 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     store.delete_profile("Default".into(), ProfileDeletionStep::Finish).unwrap();
     drop(store);
 
-    let (_, mut reopened) = Store::open(&path).unwrap();
+    let (store, mut reopened) = Store::open(&path).unwrap();
     assert_eq!(reopened.items, ws.items);
     assert_eq!(reopened.archive_profile("split-1"), Some(&Profile::Default));
     assert_eq!(reopened.archive_display_profile("split-1"), Some(survivor.clone()));
@@ -293,8 +298,8 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     assert_eq!(SidebarTree::new(&reopened).archived_members("split-1").iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
         ["tab-a", "inner", "tab-b", "third"]);
 
-    let mut cleared = reopened.clone();
-    cleared.clear_archive(Some(&survivor)).unwrap();
+    let listed = store.sync_clear_preview(reopened.clone(), Some(&survivor)).unwrap();
+    let cleared = store.confirm_clear(listed).unwrap().unwrap();
     assert!(cleared.history_purges.is_empty());
     for id in ["split-1", "tab-a", "inner", "tab-b", "third"] { assert!(!cleared.items.contains_key(id)); }
 
