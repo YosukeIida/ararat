@@ -4,7 +4,7 @@ title: '同期の作り直しの単位 8: FFI と macOS を HTTP でつなぐ'
 status: In Progress
 assignee: []
 created_date: '2026-12-21T15:16:14Z'
-updated_date: '2026-12-21T16:23:18Z'
+updated_date: '2026-12-21T20:54:38Z'
 labels: []
 dependencies:
   - TASK-112
@@ -44,4 +44,36 @@ docs/sync-redesign.md §7 の単位 8．単位 7 の Rust の transport と stor
 2026-12-22: 8A ができた（syncffi-1.md）．Rust 1,195 件，Swift 1,389 件，規約が成功．NewBase の後の名簿の更新は 8C，旧 API の検査は Swift の移行の段，periodic_sync は単位 9 の統合後．t1vd の審査待ち（単位 9 の後）．t1vc は 8B に進む．
 
 2026-12-22: 8B ができた（syncffi-2.md）．Rust 181 件，workerd の 400 タブの中断・再開，Swift 1,390 件，規約が成功．8A は変えていない．審査は 8A と合わせて t1vd が行う．t1vc は 8C に進む（中継の変更が要るなら先に知らせる）．
+
+2026-12-22: 8C ができた（syncffi-3.md）．中継の変更なし．workerd 3 件（回収後 31 日の参加，別の端末の確定による親の競合と再提出，8B の再試験），Rust 182 件，Swift 1,390 件，規約が成功．審査は 8A・8B の後．t1vc は 8D に進む．単位 9 の periodic_sync は 8A〜8D の commit の後に develop を merge してつなぐ（8E）．
+
+2026-12-22: 8D ができた（syncffi-4.md）．旧 API の検査の規則，v2 のグループで除名・交代・復旧などを隠す，SyncSettingsCheck の移行，保留件数．規約，Rust 182 件，Swift 全試験，npm test，18762 の syncsettings と syncinvitation が成功．ARARAT_SYNC_TEST_PORT 未指定なら 8787．実画面，実 Keychain，VM は未確認．8E（develop の merge と periodic_sync）は 8A〜8D の commit の後．
+
+2026-12-22: 8A・8B の審査で合格（syncffi-review-1.md），must-fix なし．should-fix 9 件（端末に残す項目の保護の試験，承認後の編集の拒否と初回の送信分割の既定の試験，旧 API の規約の禁止名，一時失敗の再試行が 15 秒固定，保留数が同期の終わりまで待つ，Wait の中継時刻の試験，restore_replica_group の名簿 1 件前提（8C），隠すボタンの試験（8D），初回の送信キューが image に全件入り WAL が残量に比例する見込み）．8C・8D の審査の後にまとめて t1vc が直す．
+
+2026-12-22: t1vc が 8A・8B の should-fix を直している（syncffi-5）．
+
+2026-12-22: 8A・8B の should-fix 9 件の直しができた（syncffi-5.md）．6 変異すべて検出，Rust 1,199 件，Swift 1,385 件，npm test，規約が成功．製品の変更は一時失敗の再試行だけ（保留数は 8D で既に Mutex を待たない形）．4,000 タブの初回の送信で 1 確定（128 件）の WAL の中央値 4,521,732 B，残量に比例しない．8D と合わせて審査に出す．
+
+2026-12-22: 8C の審査で合格（syncffi-review-2.md），must-fix なし．参加側はペアリングで受けた pin のハッシュを起点に検証し，中継の申告だけで導入する経路は無い．審査 1 の should-fix 7 は直っている．should-fix 5 件（名簿の追従の試験，floor より下の pin の停止，参加 revision の否定側，中継の floor の申告，Swift のペアリング）を t1vc が直す（syncffi-6）．t1vd は 8D と syncffi-5 を審査中．
+
+2026-12-22: syncffi-6 で，中継が申告する回収の境界を pin と同じにすると，削除の記録を落としたままプレビューが通ることを t1vc が確かめた（審査 2 の should-fix 4 が実際の穴だった）．t1vc が直している．
+
+2026-12-22: 8C の should-fix 5 件の直しができた（syncffi-6.md）．j02・j07・j08 を検出．回収の境界で削除の記録が抜ける問題はスポンサーの削除のダイジェストを照合して直した．旧形式の未完了の招待は引き継がない．実際の回収で削除の証拠が欠ける場合も停止．Rust 1,199 件，Swift 1,385 件，syncsettings，syncinvitation，npm test，規約が成功．審査 4 を t1vd の 8D の審査の次に置く．
+
+2026-12-22: 8D と審査 1 の直しの審査で差し戻し（syncffi-review-3.md）．must-fix: Clear Archive の確定が replica_db の Mutex を取り，同期の HTTP 中は Ararat.workspace キューと後続の編集が止まる（基点に無い待ち）．審査 1 の should-fix 9 件は直った．旧 API の規則は漏れなし，隠す操作は定義ごと削除，port の既定 8787，保留件数の重複なし．WAL は 1 確定約 400 操作 × 約 11 KB で sync_rows のハッシュキーの散らばりが主因．should-fix: 参照されない画面の定義が残る，旧グループの資格情報が残った Mac で v2 の作成と参加ができない（未確定）．t1vc が直す（syncffi-7）．t1vd は syncffi-6 を審査中．
+
+2026-12-22: syncffi-7 ができた．Clear Archive を保存用の接続で確定，参照されない画面を削除．Rust 1,200，Swift 1,375 ＋ 8，npm test，規約が成功．v1 のグループ（-v11 のアカウント）を持つ Mac は単位 8 の後に v2 の作成も参加も拒否されることを再現した（基点でも -v11 は legacy_sync_cleanup の対象外）．design に扱いを確認中（orch-to-design-unit8-88.md）．審査 5 は審査 4 の後．
+
+2026-12-22: design の決定（design-to-orch-unit8-88.md）: SCHEMA_VERSION を 12 に上げ，現在のアカウントを base + -v12 にし，12 未満からの更新で base，-v9，-v11 を後片付けする．通知は単位 6 のカードと文言のまま．v1 の held edit は捨てる．schema 11 は main にもリリースにも入っていないので，リリース版の利用者には影響しない．t1vc が直す（syncffi-8）．審査 5 で syncffi-7 と合わせて見る．
+
+2026-12-22: syncffi-8 ができた．SCHEMA_VERSION 12 と -v12，12 未満からの更新で旧 3 アカウントを消す，通知，作成と参加の再開，中断した削除の再試行を確かめた．Rust 1,200，Swift 1,375 ＋ 8，npm test，規約が成功．実機の Keychain と VM は使っていない．t1vd の審査 5（syncffi-7 と合わせて）待ち．
+
+2026-12-22: 審査 4 の途中で t1vd が再現: syncffi-6 で足した削除のダイジェストの照合により，中継が削除を回収したグループへの参加が Invalid pinned deletion evidence で必ず止まる．結論は syncffi-review-4.md を待つ．
+
+2026-12-22: 審査 4 で差し戻し（syncffi-review-4.md）．must-fix: 削除が 1 件でも回収されると，新しい Mac が Invalid pinned deletion evidence で参加できない．should-fix: 承認後・導入前に止まった参加をやり直す操作が無い，停止理由の文言．審査 2 の should-fix 1〜3・5 は直った．回収位置の出どころとやり直しの操作を design に確認中（orch-to-design-unit8-93.md）．
+
+2026-12-22: design の決定（design-to-orch-unit8-94.md）: スポンサーが回収位置 F と F より後の削除のダイジェストを渡し，参加側は F で照合と絞り込みをする．加入の直前にスポンサーが回収の進みを確かめる．独立 pin が無い間は Cancel Pairing でやり直せる．文言 2 つ．t1vc が直す（syncffi-9）．審査 5 で syncffi-7〜9 をまとめて見る．
+
+2026-12-22: 決定 94 の検査に単位 9 のコードが要るため，syncffi-8 までの変更を develop 86094fea に載せ直した（競合 3 か所．refs/orch/syncffi-8-develop）．Rust 1,215/0/54，規約が成功．Swift と npm test は syncffi-9 で流す．
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-115
 title: '同期の作り直しの単位 9（Mac 側）: 署名付き ACK の送信と自分の確定の記録の回収'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-21T15:16:15Z'
-updated_date: '2026-12-21T16:34:21Z'
+updated_date: '2026-12-21T16:40:37Z'
 labels: []
 dependencies:
   - TASK-112
@@ -44,4 +44,6 @@ docs/sync-redesign.md §7 の単位 9 の Mac 側．中継側は TASK-110．Mac 
 2026-12-22: design の決定（design-to-orch-codex-78.md）: 残りは t1vd が実装する．highest の署名の試験を赤→緑で記録し，mutant は t1vf の作業に限って t1vd が流す．差分は orchestrator が読む．同じ停止がもう 1 回起きたら，implementation-2 を Claude の席に替えるかを design がオーナーに相談する．
 
 2026-12-22: t1vd が仕上げた（syncackmac-3.md）．mutant 11 件すべて検出，Rust 1,202 件．orchestrator が差分を読み，commit して feat/sync-ack-mac に push（71ea52bf 試験，8d49705b 実装）．orchestrator の確認: 規約 OK，Rust 1,202 件，npm test 終了 0．単位 10 へ: DO の受理時刻の保存，30 日の判定，23 日目の復元の処理．
+
+2026-12-22: design が develop に統合（merge 588ae07c，task のファイル 86094fea）．統合した木で npm test 終了 0．ack_retry は移行なしでよい（未リリース）．単位 14 の採用前の確認に「v2 の表がリリースする形で新規作成されること」を入れる．
 <!-- SECTION:NOTES:END -->

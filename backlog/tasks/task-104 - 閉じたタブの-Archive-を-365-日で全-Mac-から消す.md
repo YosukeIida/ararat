@@ -1,10 +1,10 @@
 ---
 id: TASK-104
 title: 閉じたタブの Archive を 365 日で全 Mac から消す
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T11:22:01Z'
+updated_date: '2026-12-21T17:42:41Z'
 labels: []
 dependencies:
   - TASK-101
@@ -41,4 +41,8 @@ ordinal: 110000
 実装時の注意: 節は期限切れの件数を day_budget に数えると書くが，day_budget は v1 と共有の schema で charge() が位置で INSERT する（syncack-review-1.md M-1）．列を足すと旧経路と既存の DO に及ぶので，単位 9 の中継側と同じく meta の空き行を使うかを実装の単位で決める．
 
 2026-12-21: 設計書の節を develop に統合（52fc11dd）．実装（AC #2〜#4）は単位 8・9 の後．
+
+2026-12-22: design の判断で t1vc が中継と core の部分を始めた（syncarchive）．条件: 削除は day_budget に普通に数える，1 日 1,024 件は meta n=5 とは別の meta の行に UTC 日と件数で持つ，day_budget と v1 の schema に触れない，期限は DO の時計，予告は全 Mac 共通の期限から，配備は単位 14 の後．2 台の検証と表示は単位 8 の統合後．単位 8 の審査の直しが先．
+
+2026-12-22: t1vc の中継と core ができた（syncarchive-1.md）．core 1,213 件，Vitest 134 件，workerd 24 件，規約が成功．2 台の確認と表示は単位 8 の統合後．t1vd の審査待ち（単位 8，13，10 の後）．
 <!-- SECTION:NOTES:END -->
