@@ -157,7 +157,7 @@ test("rechecks registration, roster, floor, overrides and ordinary budget withou
   for (const [change, restore, status] of [
     ["UPDATE writer SET incarnation = zeroblob(16) WHERE slot = 0", "UPDATE writer SET incarnation = x'06060606060606060606060606060606' WHERE slot = 0", 400],
     ["UPDATE sync_group SET revision = 5", "UPDATE sync_group SET revision = 4", 400],
-    ["UPDATE meta SET b = x'8202f6' WHERE n = 4", "UPDATE meta SET b = x'8201f6' WHERE n = 4", 400],
+    ["UPDATE meta SET b = x'8202f6' WHERE n = 4", "UPDATE meta SET b = x'8201f6' WHERE n = 4", 409],
     ["UPDATE item SET e = 2", "UPDATE item SET e = 3", 400],
     ["UPDATE day_budget SET ordinary = 49984", "UPDATE day_budget SET ordinary = 49983", 507],
   ] as const) {

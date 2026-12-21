@@ -1,0 +1,520 @@
+use super::*;
+
+#[derive(Default)]
+struct Pages {
+    proofs: Vec<Vec<u8>>,
+    rows: BTreeMap<Digest, (u64, Vec<u8>)>,
+    cursor: Option<Value>,
+    head: u64,
+    moved: u32,
+    frozen: bool,
+}
+fn position(cursor: &Value) -> Result<(Digest, u64, u64, Digest)> {
+    let [base, after, rev, key] = tuple(cursor)?;
+    Ok((fixed(base)?, number(after)?, number(rev)?, fixed(key)?))
+}
+impl Pages {
+    fn staged(db: &Connection, start: u64) -> Result<(Self, Option<Value>)> {
+        let mut pages = Self::default();
+        let mut q = db.prepare("SELECT slot,data FROM sync_pages ORDER BY slot=-1,slot")?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            let n = row.get::<_, i64>(0)?;
+            if n == 0 {
+                pages.frozen = true;
+                continue;
+            }
+            let saved = decode(&row.get::<_, Vec<u8>>(1)?, 2 * LOG_LIMIT)?;
+            let done = pages.append(start, &saved, 128)?;
+            if done != (n == -1) {
+                return Err(invalid("Invalid staged completion"));
+            }
+            if done {
+                return Ok((pages, Some(tuple::<6>(&saved)?[0].clone())));
+            }
+        }
+        Ok((pages, None))
+    }
+    fn boundary(
+        &self,
+        scope: &Value,
+        start: u64,
+        from: usize,
+    ) -> Result<(usize, Option<Value>, bool)> {
+        let mut parent = None;
+        let mut latest = 0;
+        for (i, raw) in self.proofs.iter().enumerate().skip(from) {
+            let proof = decode(raw, LOG_LIMIT)?;
+            let [event, signed] = tuple(&proof)?;
+            let fields = tuple::<7>(&tuple::<2>(signed)?[0])?;
+            if fields[0] != *scope {
+                let [tag, tip] = tuple(event)?;
+                if string(tag)? != "membership"
+                    || tip != &fields[4]
+                    || tip != &tuple::<6>(&fields[0])?[5]
+                {
+                    return Err(invalid("Invalid membership proof"));
+                }
+                return Ok((i, parent, latest > start + i as u64));
+            }
+            let [batch, _] = tuple(event)?;
+            for write in list(&tuple::<6>(batch)?[5])? {
+                let id = fixed::<32>(&tuple::<2>(write)?[0])?;
+                if let Some((revision, _)) = self.rows.get(&id) {
+                    latest = latest.max(*revision);
+                }
+            }
+            parent = Some(signed.clone());
+        }
+        Err(invalid("Missing membership proof"))
+    }
+
+    fn append(&mut self, start: u64, reply: &Value, size: u64) -> Result<bool> {
+        let [head, proofs, items, cursor, done, _] = tuple(reply)?;
+        let through = natural(&tuple::<7>(&tuple::<2>(head)?[0])?[1])?;
+        let done = done
+            .as_bool()
+            .ok_or_else(|| invalid("Invalid page completion"))?;
+        let (base, after, v, k) = position(cursor)?;
+        let (old, mut n, mut rev, mut key) = self
+            .cursor
+            .as_ref()
+            .map(position)
+            .transpose()?
+            .unwrap_or((base, start, start, [255; 32]));
+        if old != base
+            || through < self.head
+            || through < start
+            || list(proofs)?.len() + list(items)?.len() > size as usize
+        {
+            return Err(invalid("Discontinuous page"));
+        }
+        for proof in list(proofs)? {
+            let [index, raw] = tuple(proof)?;
+            n = n
+                .checked_add(1)
+                .ok_or_else(|| invalid("Invalid proof index"))?;
+            if natural(index)? != n {
+                return Err(invalid("Proof gap"));
+            }
+            self.proofs.push(binary(raw)?.to_vec());
+        }
+        for item in list(items)? {
+            let [index, id, raw] = tuple(item)?;
+            let pair = (natural(index)?, fixed(id)?);
+            if n != through || pair <= (rev, key) || pair.0 > through {
+                return Err(invalid("Invalid item order"));
+            }
+            (rev, key) = pair;
+            self.rows.insert(key, (rev, binary(raw)?.to_vec()));
+        }
+        if done {
+            (rev, key) = (through, [255; 32])
+        }
+        if n != after
+            || n > through
+            || done && n != through
+            || (v, k) != (rev, key)
+            || !done && list(proofs)?.is_empty() && list(items)?.is_empty()
+        {
+            return Err(invalid("Invalid page cursor"));
+        }
+        if self.head != 0 && through > self.head {
+            self.moved += 1
+        }
+        self.head = through;
+        self.cursor = Some(cursor.clone());
+        Ok(done)
+    }
+}
+fn parse_entry(value: &Value) -> Result<merge::Entry> {
+    let [dot, clock, deps, op] = tuple(value)?;
+    let [epoch, id, inc, seq] = tuple(dot)?;
+    let dot = merge::Dot {
+        epoch: natural(epoch)?,
+        device: fixed(id)?,
+        incarnation: fixed(inc)?,
+        seq: natural(seq)?,
+    };
+    let mut dependencies = BTreeMap::new();
+    for dep in list(deps)? {
+        let [device, inc, seq] = tuple(dep)?;
+        let writer = (fixed(device)?, fixed(inc)?);
+        if dependencies
+            .last_key_value()
+            .is_some_and(|(k, _)| *k >= writer)
+            || writer == (dot.device, dot.incarnation) && natural(seq)? >= dot.seq
+        {
+            return Err(invalid("Invalid frontier dependency"));
+        }
+        dependencies.insert(writer, natural(seq)?);
+    }
+    Ok(merge::Entry {
+        dot,
+        dependencies,
+        generation: None,
+        clock: Clock::parse(clock)?,
+        operation: Operation::parse(op)?,
+    })
+}
+impl Replica<'_> {
+    pub(super) fn receive(&mut self, s: &Session<'_>) -> Result<Option<Progress>> {
+        let start = self.image.revision()?;
+        let (mut pages, completed) = Pages::staged(self.db, start)?;
+        if completed.is_some() {
+            return Ok(Some(Progress::NewBase));
+        }
+        loop {
+            let freeze = pages.moved >= 2 && !pages.frozen;
+            let request = array([
+                pages.cursor.clone().unwrap_or(uint(start)),
+                uint(s.size),
+                Value::Bool(freeze),
+            ]);
+            let reply = match s.post(self.db, "page", encode(&request))? {
+                Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+                Reply::Conflict => {
+                    self.db.execute("DELETE FROM sync_pages WHERE slot>0", [])?;
+                    if pages.cursor.is_none() {
+                        return Ok(Some(Progress::NewBase));
+                    }
+                    pages = Pages {
+                        frozen: pages.frozen,
+                        ..Pages::default()
+                    };
+                    continue;
+                }
+                Reply::Data(v) => v,
+            };
+            if freeze {
+                pages.frozen = true;
+                self.db
+                    .execute("INSERT OR IGNORE INTO sync_pages VALUES(0,x'')", [])?;
+            }
+            let [head, _, _, cursor, _, _] = tuple(&reply)?;
+            if position(cursor)?.0 != self.image.directory.base {
+                self.db.execute("DELETE FROM sync_pages", [])?;
+                return Ok(Some(Progress::NewBase));
+            }
+            if pages.append(start, &reply, s.size)? {
+                let scope = &tuple::<7>(&tuple::<2>(head)?[0])?[0];
+                let pinned = self.image.pin.manifest()?.scope;
+                if *scope != pinned {
+                    let (count, parent, overwritten) = pages.boundary(&pinned, start, 0)?;
+                    if overwritten {
+                        self.db
+                            .execute("INSERT INTO sync_pages VALUES(-1,?1)", [encode(&reply)])?;
+                    } else {
+                        self.db.execute("DELETE FROM sync_pages", [])?;
+                        if let Some(parent) = parent {
+                            pages.head = start + count as u64;
+                            pages.proofs.truncate(count);
+                            pages
+                                .rows
+                                .retain(|_, (revision, _)| *revision <= pages.head);
+                            self.complete(&s.keys, pages, &parent)?;
+                        }
+                    }
+                    return Ok(Some(Progress::NewBase));
+                }
+                self.db.execute("DELETE FROM sync_pages", [])?;
+                self.complete(&s.keys, pages, head)?;
+                return Ok(None);
+            }
+            self.db
+                .execute("INSERT INTO sync_pages(data) VALUES(?1)", [encode(&reply)])?;
+        }
+    }
+    pub(super) fn apply_receipt(&mut self, keys: &ItemKeys, commit: &Value) -> Result<()> {
+        let [proof, bodies] = tuple(commit)?;
+        let [signed, head] = tuple(proof)?;
+        let [batch, _] = tuple(signed)?;
+        let writes = list(&tuple::<6>(batch)?[5])?;
+        let bodies = list(bodies)?;
+        let revision = self.image.revision()? + 1;
+        let mut pages = Pages {
+            head: revision,
+            proofs: vec![encode(proof)],
+            ..Pages::default()
+        };
+        if writes.len() != bodies.len() {
+            return Err(invalid("Incomplete saved commit"));
+        }
+        for (write, row) in writes.iter().zip(bodies) {
+            let [id, desc] = tuple(write)?;
+            pages.rows.insert(
+                fixed(id)?,
+                (revision, encode(&array([desc.clone(), row.clone()]))),
+            );
+        }
+        self.complete(keys, pages, head)
+    }
+    pub(super) fn resume_membership(
+        &mut self,
+        keys: &ItemKeys,
+        roster: &crate::sync::roster::Roster,
+        signed: &[u8],
+    ) -> Result<()> {
+        let start = self.image.revision()?;
+        let (mut pages, head) = Pages::staged(self.db, start)?;
+        let head = head.ok_or_else(|| invalid("Missing staged head"))?;
+        let pin = &self.image.pin;
+        let target = &tuple::<7>(&tuple::<2>(&head)?[0])?[0];
+        let mut current = crate::sync::catchup::continuity::Candidate {
+            pin: pin.clone(),
+            cache: self.cache.clone(),
+        };
+        let mut authorities = BTreeMap::new();
+        let mut from = 0;
+        loop {
+            let scope = current.pin.manifest()?.scope;
+            let (i, parent, _) = pages.boundary(&scope, start, from)?;
+            let cut = start + i as u64;
+            let prefix = verify(
+                &current.pin,
+                &self.image.directory,
+                Source::Cached(&current.cache),
+                &pages.proofs[from..i],
+                HeadCut {
+                    revision: cut,
+                    hash: parent.map_or_else(|| current.pin.hash(), |p| hash_value("manifest", &p)),
+                    floor: pin.floor,
+                },
+            )
+            .map_err(|_| invalid("Invalid membership parent"))?;
+            let event = decode(&pages.proofs[i], LOG_LIMIT)?;
+            let link = encode(&tuple::<2>(&event)?[1]);
+            current = prefix
+                .change_roster(roster, &link, None)
+                .map_err(|_| invalid("Invalid roster transition"))?;
+            current.pin.member(current.pin.stored.local)?;
+            authorities.insert(cut + 1, prefix.pin);
+            from = i + 1;
+            if current.pin.manifest()?.scope == *target {
+                if link != signed {
+                    return Err(invalid("Conflicting membership manifest"));
+                }
+                break;
+            }
+            if link == signed {
+                return Ok(());
+            }
+        }
+        let candidate = verify(
+            &current.pin,
+            &self.image.directory,
+            Source::Cached(&current.cache),
+            &pages.proofs[from..],
+            HeadCut {
+                revision: pages.head,
+                hash: hash_value("manifest", &head),
+                floor: pin.floor,
+            },
+        )
+        .map_err(|_| invalid("Invalid membership suffix"))?;
+        let mut revision = start;
+        pages.proofs.retain(|_| {
+            revision += 1;
+            !authorities.contains_key(&revision)
+        });
+        self.merge_pages(keys, pages, candidate, authorities)
+    }
+    fn complete(&mut self, keys: &ItemKeys, pages: Pages, head: &Value) -> Result<()> {
+        let pin = &self.image.pin;
+        if pages.proofs.is_empty()
+            && pages.rows.is_empty()
+            && self.image.receipt.is_none()
+            && pages.head == self.image.revision()?
+            && hash_value("manifest", head) == pin.hash()
+        {
+            return Ok(());
+        }
+        let target = HeadCut {
+            revision: pages.head,
+            hash: hash_value("manifest", head),
+            floor: pin.floor,
+        };
+        let candidate = verify(
+            pin,
+            &self.image.directory,
+            Source::Cached(&self.cache),
+            &pages.proofs,
+            target,
+        )
+        .map_err(|_| invalid("State continuity check failed"))?;
+        self.merge_pages(keys, pages, candidate, BTreeMap::new())
+    }
+    fn merge_pages(
+        &mut self,
+        keys: &ItemKeys,
+        pages: Pages,
+        candidate: crate::sync::catchup::continuity::Candidate,
+        authorities: BTreeMap<u64, StatePin>,
+    ) -> Result<()> {
+        let pin = &self.image.pin;
+        let epoch = natural(&tuple::<6>(&pin.manifest()?.scope)?[3])?;
+        if let Some((revision, hash)) = self.image.receipt {
+            let raw = pages
+                .proofs
+                .first()
+                .ok_or_else(|| invalid("Missing committed proof"))?;
+            let proof = decode(raw, LOG_LIMIT)?;
+            if revision != self.image.revision()? + 1
+                || hash_value("manifest", &tuple::<2>(&proof)?[1]) != hash
+            {
+                return Err(invalid("Receipt fork"));
+            }
+        }
+        let authority = |revision| {
+            authorities
+                .range(revision..)
+                .next()
+                .map_or(&candidate.pin, |(_, pin)| pin)
+        };
+        let mut latest = BTreeMap::new();
+        let mut state = self.state().clone();
+        let mut history = BTreeMap::new();
+        for raw in &pages.proofs {
+            let proof = decode(raw, LOG_LIMIT)?;
+            let [signed, manifest] = tuple(&proof)?;
+            let values = tuple::<7>(&tuple::<2>(manifest)?[0])?;
+            let rev = natural(&values[1])?;
+            let key = authority(rev).member(fixed(&values[6])?)?.0;
+            let batch = Batch::from_signed(&key, &encode(signed))?;
+            let slot = batch.slot(&key)?;
+            if slot.author == pin.stored.local && self.image.receipt.is_none_or(|r| r.0 != rev) {
+                return Err(invalid("Unrecognized local commit"));
+            }
+            let dot = merge::Dot {
+                epoch,
+                device: slot.author,
+                incarnation: slot.incarnation,
+                seq: slot.sequence,
+            };
+            let deps = dots(epoch, &batch.dependencies)?;
+            state.advance_verified(dot, &deps, batch.clock)?;
+            history.insert(dot, (batch.clock, deps));
+            for write in list(&batch.writes)? {
+                let [id, desc] = tuple(write)?;
+                latest.insert(
+                    fixed::<32>(id)?,
+                    (rev, desc.clone(), key, dot, slot.operation),
+                );
+            }
+        }
+        if latest.len() != pages.rows.len() {
+            return Err(invalid("Missing or extra state rows"));
+        }
+        if pages.proofs.is_empty() {
+            return Ok(());
+        }
+        let mut changed = BTreeSet::new();
+        for (id, (rev, raw)) in pages.rows {
+            let (expected, desc, key, dot, operation) = latest
+                .remove(&id)
+                .ok_or_else(|| invalid("Unexpected state item"))?;
+            let value = decode(&raw, LOG_LIMIT)?;
+            let [actual, row] = tuple(&value)?;
+            let (generation, version, _, deleted) = fields(&desc)?;
+            let header = ItemHeader {
+                author: dot.device,
+                operation,
+                id,
+                generation,
+                version,
+                deleted,
+            };
+            if expected != rev || *actual != desc || header.descriptor(row) != desc {
+                return Err(invalid("Row differs from signed transition"));
+            }
+            let plain = keys.open(&key, &header, row)?;
+            let [kind, name, payload] = tuple(&plain)?;
+            let (kind, name) = (string(kind)?, string(name)?);
+            let mut entries = vec![];
+            if deleted {
+                for d in list(&tuple::<2>(payload)?[1])? {
+                    let [epoch, writer, seq] = tuple(d)?;
+                    let writer = fixed(writer)?;
+                    let deletion = merge::Dot {
+                        epoch: natural(epoch)?,
+                        device: writer,
+                        incarnation: authority(rev).member(writer)?.1,
+                        seq: natural(seq)?,
+                    };
+                    let entry = if let Some((clock, deps)) = history.get(&deletion) {
+                        let mut dependencies: BTreeMap<_, _> = deps
+                            .iter()
+                            .map(|d| ((d.device, d.incarnation), d.seq))
+                            .collect();
+                        if deletion.seq > 1 {
+                            dependencies
+                                .insert((deletion.device, deletion.incarnation), deletion.seq - 1);
+                        }
+                        merge::Entry {
+                            dot: deletion,
+                            clock: *clock,
+                            generation: None,
+                            dependencies,
+                            operation: Operation {
+                                key: Key::v1(kind, name),
+                                verb: Verb::Delete,
+                                body: None,
+                            },
+                        }
+                    } else {
+                        self.state()
+                            .frontiers()
+                            .remove(&Key::v1(kind, name))
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|e| e.dot == deletion && e.operation.verb == Verb::Delete)
+                            .ok_or_else(|| invalid("Unknown deletion"))?
+                    };
+                    entries.push(entry);
+                }
+            } else {
+                for v in list(payload)? {
+                    entries.push(parse_entry(v)?);
+                }
+            }
+            if !entries.iter().any(|e| e.dot == dot)
+                || entries.iter().any(|e| {
+                    e.dot.epoch == dot.epoch
+                        && e.dot.device == dot.device
+                        && e.dot.incarnation == dot.incarnation
+                        && e.dot.seq > dot.seq
+                })
+                || entries
+                    .iter()
+                    .any(|e| history.get(&e.dot).is_some_and(|(c, _)| e.clock != *c))
+            {
+                return Err(invalid("Invalid item clock"));
+            }
+            changed.insert(name.to_owned());
+            state.replace_verified(entries, kind, name)?;
+        }
+        state.finish_verified(self.state(), &changed)?;
+        state.check_received(
+            self.state(),
+            &history.values().map(|(clock, _)| *clock).collect(),
+        )?;
+        let old_state = std::mem::replace(&mut self.image.state, state);
+        let old_map = std::mem::replace(&mut self.image.map, candidate.map().clone());
+        self.cache = candidate.cache;
+        self.image.pin = candidate.pin;
+        if self.image.receipt.take().is_some() {
+            self.image.attempt = None;
+            self.image.queue.pop_front();
+        }
+        if !authorities.is_empty() {
+            self.image.attempt = None;
+            for intent in &mut self.image.queue {
+                intent.expires = 0;
+            }
+        }
+        self.persist(Change::Receive {
+            state: &old_state,
+            map: &old_map,
+        })
+    }
+}

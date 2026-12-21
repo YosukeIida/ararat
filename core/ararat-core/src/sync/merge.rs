@@ -88,7 +88,7 @@ impl Entry {
 #[derive(Debug, Default, Clone)]
 pub struct State {
     rows: std::sync::OnceLock<std::sync::Arc<BTreeMap<Key, Entry>>>,
-    entries: Frontiers,
+    pub(super) entries: Frontiers,
     epoch: u64,
     high_water: Clock,
     positions: Dependencies,
@@ -121,6 +121,17 @@ impl State {
         clock: Clock,
         operations: Vec<Operation>,
     ) -> Result<()> {
+        *self = self.merged_verified(dot, dependencies, clock, operations)?;
+        Ok(())
+    }
+
+    pub(super) fn merged_verified(
+        &self,
+        dot: Dot,
+        dependencies: &[Dot],
+        clock: Clock,
+        operations: Vec<Operation>,
+    ) -> Result<Self> {
         let writer = (dot.device, dot.incarnation);
         let prior = self.positions.get(&writer).copied().unwrap_or(0);
         if dot.epoch == 0
@@ -147,6 +158,7 @@ impl State {
             }
             validate_field(op)?;
         }
+        let changed = operations.iter().map(|op| op.key.id.clone()).collect();
         let mut next = self.clone();
         next.epoch = dot.epoch;
         next.high_water = next.high_water.max(clock);
@@ -164,11 +176,8 @@ impl State {
             return Err(invalid("Conflicting writer position"));
         }
         next.positions.insert(writer, dot.seq);
-        next.compact(|_| {});
-        let rows = Self::selected(&next.entries)?;
-        next.rows.set(rows.into()).unwrap();
-        *self = next;
-        Ok(())
+        next.finish_verified(self, &changed)?;
+        Ok(next)
     }
 
     fn insert(
@@ -345,6 +354,15 @@ impl State {
         local: &Workspace,
         pending: &BTreeSet<Key>,
     ) -> Result<Vec<Op>> {
+        self.materialization_of(before, local, pending, None)
+    }
+    pub(super) fn materialization_of(
+        &self,
+        before: &Workspace,
+        local: &Workspace,
+        pending: &BTreeSet<Key>,
+        changed: Option<&BTreeSet<Key>>,
+    ) -> Result<Vec<Op>> {
         let winning = self.winning();
         let retired: BTreeSet<_> = winning
             .keys()
@@ -353,7 +371,10 @@ impl State {
             .collect();
         let mut ops = Vec::new();
         for (key, entry) in winning {
-            if pending.contains(key) || key.schema != 1 {
+            if pending.contains(key)
+                || key.schema != 1
+                || changed.is_some_and(|keys| !keys.contains(key))
+            {
                 continue;
             }
             ops.extend(records::reflect(
@@ -367,7 +388,8 @@ impl State {
         }
         for id in local.last_selected.keys() {
             let visit = Key::v1("last_selected", id);
-            if !winning.contains_key(&visit)
+            if changed.is_none_or(|keys| keys.contains(&Key::v1("item", id)))
+                && !winning.contains_key(&visit)
                 && !pending.contains(&visit)
                 && winning
                     .get(&Key::v1("item", id))
@@ -392,7 +414,7 @@ fn validate_field(op: &Operation) -> Result<()> {
     Ok(())
 }
 
-fn dependent_owner(key: &Key) -> Option<&str> {
+pub(super) fn dependent_owner(key: &Key) -> Option<&str> {
     if key.kind.starts_with("ext_item_") {
         Some("item")
     } else if key.kind.starts_with("ext_space_") {
@@ -1197,5 +1219,217 @@ impl References {
             }
         }
         Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn replace_verified(
+        &mut self,
+        entries: Vec<Entry>,
+        family: &str,
+        id: &str,
+    ) -> Result<()> {
+        self.rows.take();
+        self.entries
+            .retain(|key, _| key.id != id || super::replica::family(key) != family);
+        for entry in entries {
+            let key = &entry.operation.key;
+            validate_field(&entry.operation)?;
+            if key.id != id
+                || super::replica::family(key) != family
+                || entry.dot.epoch > self.epoch
+                || entry.dot.epoch == self.epoch
+                    && self
+                        .positions
+                        .get(&(entry.dot.device, entry.dot.incarnation))
+                        .is_none_or(|seq| *seq < entry.dot.seq)
+                || entry.clock.device != entry.dot.device
+                || entry.clock > self.high_water
+                || entry.dependencies.iter().any(|(writer, seq)| {
+                    entry.dot.epoch == self.epoch
+                        && self.positions.get(writer).is_none_or(|s| s < seq)
+                })
+            {
+                return Err(invalid("Invalid item frontier"));
+            }
+            let values = self.entries.entry(key.clone()).or_default();
+            if values.last().is_some_and(|prior| prior.dot >= entry.dot) {
+                return Err(invalid("Unordered frontier"));
+            }
+            values.push(entry);
+        }
+        Ok(())
+    }
+    pub(super) fn advance_verified(&mut self, dot: Dot, deps: &[Dot], clock: Clock) -> Result<()> {
+        let mut context = Self {
+            epoch: self.epoch,
+            high_water: self.high_water,
+            positions: self.positions.clone(),
+            ..Self::default()
+        };
+        context.merge_verified(dot, deps, clock, vec![])?;
+        self.epoch = context.epoch;
+        self.high_water = context.high_water;
+        self.positions = context.positions;
+        Ok(())
+    }
+    pub(super) fn finish_verified(
+        &mut self,
+        prior: &Self,
+        changed: &BTreeSet<String>,
+    ) -> Result<()> {
+        self.compact(|_| {});
+        let rows = if let Some(old) = prior.rows.get() {
+            let mut rows = (**old).clone();
+            rows.retain(|key, _| !changed.contains(&key.id));
+            rows.extend(Self::selected(
+                self.entries.iter().filter(|(k, _)| changed.contains(&k.id)),
+            )?);
+            rows
+        } else {
+            Self::selected(&self.entries)?
+        };
+        self.rows.take();
+        self.rows.set(rows.into()).unwrap();
+        Ok(())
+    }
+    pub(super) fn rotate_verified(
+        &mut self,
+        manifest: &super::snapshot::state::Manifest,
+    ) -> Result<()> {
+        self.epoch = wire::natural(&wire::tuple::<6>(&manifest.scope)?[3])?;
+        self.positions.clear();
+        for pos in wire::list(&manifest.positions)? {
+            let [device, inc, seq, _] = wire::tuple(pos)?;
+            self.positions.insert(
+                (wire::fixed(device)?, wire::fixed(inc)?),
+                wire::natural(seq)?,
+            );
+        }
+        Ok(())
+    }
+    pub(super) fn check_changes(&self, prior: &State, clock: Clock) -> Result<BTreeSet<Key>> {
+        let old = prior
+            .winning()
+            .iter()
+            .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
+            .collect();
+        let resulting = self
+            .winning()
+            .iter()
+            .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
+            .collect();
+        let changed = self
+            .winning()
+            .iter()
+            .filter(|(k, e)| prior.winning().get(k) != Some(e))
+            .map(|(_, e)| e.operation.clone())
+            .collect::<Vec<_>>();
+        let refs = References::new(&resulting)?;
+        refs.validate(&changed, &old, clock)?;
+        self.required_keys(prior, &refs)
+    }
+    pub(super) fn check_received(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
+        let resulting = self
+            .winning()
+            .iter()
+            .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
+            .collect();
+        let refs = References::new(&resulting)?;
+        for (key, entry) in self.winning() {
+            if prior.winning().get(key) == Some(entry) {
+                continue;
+            }
+            let Some(raw) = entry.operation.body.as_deref() else {
+                continue;
+            };
+            let Some(body) = records::parse(key, raw)? else {
+                continue;
+            };
+            let former = prior
+                .winning()
+                .get(key)
+                .and_then(|e| e.operation.body.as_deref())
+                .map(|b| records::parse(key, b))
+                .transpose()?
+                .flatten();
+            if let Body::Item(item) = &body {
+                let hlc = &item.membership.hlc;
+                let movement = Clock {
+                    millis: hlc.millis,
+                    counter: hlc.counter,
+                    device: wire::unhex(&hlc.node)?,
+                };
+                let retained = matches!(&former,Some(Body::Item(old)) if old.same_placement(item) && old.membership.hlc==*hlc);
+                if !retained && (movement > entry.clock || !clocks.contains(&movement)) {
+                    return Err(invalid("Unverified membership clock"));
+                }
+            }
+            if !refs.accepts(&key.id, &body, former.as_ref())
+                && (clocks.len() == 1
+                    || !self.winning().iter().any(|(key, entry)| {
+                        entry.operation.verb == Verb::Delete
+                            && prior.winning().get(key) != Some(entry)
+                    }))
+            {
+                return Err(invalid("Unverified item reference"));
+            }
+        }
+        Ok(())
+    }
+    fn required_keys(&self, prior: &State, refs: &References) -> Result<BTreeSet<Key>> {
+        let mut keys = BTreeSet::new();
+        for (key, entry) in self.winning() {
+            if prior.winning().get(key) == Some(entry) {
+                continue;
+            }
+            let Some(raw) = entry.operation.body.as_deref() else {
+                continue;
+            };
+            let Some(body) = records::parse(key, raw)? else {
+                continue;
+            };
+            let profile = match &body {
+                Body::Space(space) => Some(&space.profile),
+                Body::Item(item) => {
+                    let mut parent = item.membership.parent.as_ref();
+                    while let Some(id) = parent {
+                        if let Some(space) = refs.roots.get(id) {
+                            keys.insert(Key::v1("space", space));
+                            break;
+                        }
+                        if !keys.insert(Key::v1("item", id)) {
+                            break;
+                        }
+                        parent = refs
+                            .items
+                            .get(id)
+                            .and_then(|p| p.membership.parent.as_ref());
+                    }
+                    Some(&item.profile)
+                }
+                Body::RoutingRule(rule) => Some(&rule.profile),
+                _ => None,
+            };
+            if let Some(profile) = profile {
+                keys.insert(Key::v1("profile_name", profile));
+                keys.insert(Key::v1("profile_deletion", profile));
+            }
+            let dest = match &body {
+                Body::RoutingRule(rule) => Some(&rule.destination),
+                Body::RoutingDefault(target) => Some(target),
+                _ => None,
+            };
+            match dest {
+                Some(Target::Space { id }) => {
+                    keys.insert(Key::v1("space", id));
+                }
+                Some(Target::LittleWindow { profile }) => {
+                    keys.insert(Key::v1("profile_name", profile));
+                }
+                _ => {}
+            }
+        }
+        Ok(keys)
     }
 }

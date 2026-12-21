@@ -8,6 +8,7 @@ pub mod membership;
 pub mod pairing;
 pub mod pins;
 pub mod records;
+pub mod replica;
 pub mod roster;
 pub mod snapshot;
 pub mod transport;

@@ -164,7 +164,8 @@ export function checkCommit(state: Admission, commit: ReturnType<typeof parseCom
   const [millis, counter, node] = tuple(clock, 3);
   same(node, author);
   requireThat(uint(millis) <= (issued + 300n) * 1000n && uint(counter) <= 0xffffffffn);
-  requireThat(uint(floor) >= state.floor && uint(floor) < state.revision);
+  requireThat(uint(floor) >= state.floor, 409);
+  requireThat(uint(floor) < state.revision);
   checkDependencies(state, dependencies);
   const { current, coordinates } = readSet(state, reads);
   const items = [];

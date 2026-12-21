@@ -1,0 +1,236 @@
+use super::*;
+
+pub(super) enum Change<'a> {
+    Control,
+    Install,
+    Receive { state: &'a State, map: &'a Map },
+    Rotate,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) enum Refresh {
+    None,
+    All,
+    Keys(BTreeSet<Key>),
+}
+impl Change<'_> {
+    pub(super) fn refresh(&self, current: &State) -> Refresh {
+        match self {
+            Self::Install => Refresh::All,
+            Self::Receive { state, .. } => {
+                let old = state.winning();
+                let changed = current
+                    .winning()
+                    .iter()
+                    .filter(|(k, e)| old.get(k) != Some(*e))
+                    .map(|(k, _)| k.clone())
+                    .collect::<BTreeSet<_>>();
+                if changed.iter().any(|k| k.kind == "profile_deletion") {
+                    Refresh::All
+                } else {
+                    Refresh::Keys(changed)
+                }
+            }
+            _ => Refresh::None,
+        }
+    }
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+enum Row {
+    Directory,
+    Frontier(Key),
+    Item(Digest),
+    Mask(usize),
+    Own(Group, u64),
+    Deleted(Digest),
+    Intent(Group),
+}
+#[derive(Default)]
+pub(super) struct Rows {
+    hashes: BTreeMap<Row, Digest>,
+    intents: BTreeSet<Group>,
+}
+fn row_hash(k: &[u8], v: &[u8]) -> Digest {
+    digest(&[digest(k), digest(v)].concat())
+}
+impl Rows {
+    fn root(&self) -> Digest {
+        digest(&self.hashes.values().copied().collect::<Vec<_>>().concat())
+    }
+    pub(super) fn load(db: &Connection, raw: &[u8]) -> Result<(Image, Self, Refresh)> {
+        let (mut image, ids, expires, expected, refresh): (
+            Image,
+            Vec<Group>,
+            u64,
+            Digest,
+            Refresh,
+        ) = unpack(raw)?;
+        let mut rows = Self::default();
+        let mut intents = BTreeMap::new();
+        let mut q = db.prepare("SELECT k,v FROM sync_rows")?;
+        let mut cursor = q.query([])?;
+        while let Some(row) = cursor.next()? {
+            let k = row
+                .get_ref(0)?
+                .as_blob()
+                .map_err(|_| invalid("Invalid journal key"))?;
+            let v = row
+                .get_ref(1)?
+                .as_blob()
+                .map_err(|_| invalid("Invalid journal row"))?;
+            let key: Row = unpack(k)?;
+            match &key {
+                Row::Directory => image.directory = unpack(v)?,
+                Row::Frontier(key) => {
+                    image.state.entries.insert(key.clone(), unpack(v)?);
+                }
+                Row::Item(id) => {
+                    image.map.items.insert(*id, unpack(v)?);
+                }
+                Row::Mask(i) => {
+                    let chunk: Vec<u8> = unpack(v)?;
+                    if chunk.len() > 512 || *i >= 25 {
+                        return Err(invalid("Invalid saved base bitmap"));
+                    }
+                    let start = i * 512;
+                    image
+                        .map
+                        .bitmap
+                        .resize(image.map.bitmap.len().max(start + chunk.len()), 0);
+                    image.map.bitmap[start..start + chunk.len()].copy_from_slice(&chunk);
+                }
+                Row::Own(inc, n) => {
+                    image.pin.own.insert((*inc, *n), unpack(v)?);
+                }
+                Row::Deleted(id) => {
+                    image.pin.deletions.insert(*id, unpack(v)?);
+                }
+                Row::Intent(id) => {
+                    intents.insert(*id, unpack::<Intent>(v)?);
+                }
+            }
+            if rows.hashes.insert(key, row_hash(k, v)).is_some() {
+                return Err(invalid("Duplicate journal entry"));
+            }
+        }
+        if rows.root() != expected {
+            return Err(invalid("Damaged sync journal"));
+        }
+        for id in ids {
+            let intent = intents
+                .remove(&id)
+                .ok_or_else(|| invalid("Missing saved intent"))?;
+            rows.intents.insert(id);
+            image.queue.push_back(intent);
+        }
+        if let Some(first) = image.queue.front_mut() {
+            first.expires = expires;
+        }
+        Ok((image, rows, refresh))
+    }
+    fn put(&mut self, db: &Connection, row: Row, value: &impl Serialize) -> Result<()> {
+        let key = pack(&row)?;
+        let data = pack(value)?;
+        let hash = row_hash(&key, &data);
+        if self.hashes.get(&row) != Some(&hash) {
+            db.prepare_cached(
+                "INSERT INTO sync_rows VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            )?
+            .execute(params![key, data])?;
+            self.hashes.insert(row, hash);
+        }
+        Ok(())
+    }
+    fn remove(&mut self, db: &Connection, row: Row) -> Result<()> {
+        db.prepare_cached("DELETE FROM sync_rows WHERE k=?1")?
+            .execute([pack(&row)?])?;
+        self.hashes.remove(&row);
+        Ok(())
+    }
+    pub(super) fn stage(
+        &mut self,
+        db: &Connection,
+        image: &mut Image,
+        change: Change,
+        refresh: &Refresh,
+    ) -> Result<Vec<u8>> {
+        if matches!(change, Change::Install | Change::Rotate) {
+            self.put(db, Row::Directory, &image.directory)?;
+        }
+        if matches!(change, Change::Install | Change::Receive { .. }) {
+            let old = match change {
+                Change::Receive { state, .. } => Some(&state.entries),
+                _ => None,
+            };
+            for (key, entries) in &image.state.entries {
+                if old.and_then(|m| m.get(key)) != Some(entries) {
+                    self.put(db, Row::Frontier(key.clone()), entries)?;
+                }
+            }
+            if let Some(old) = old {
+                for key in old.keys().filter(|k| !image.state.entries.contains_key(k)) {
+                    self.remove(db, Row::Frontier(key.clone()))?;
+                }
+            }
+        }
+        if !matches!(change, Change::Control) {
+            let old = match change {
+                Change::Receive { map, .. } => Some(map),
+                _ => None,
+            };
+            for (id, desc) in &image.map.items {
+                if old.and_then(|m| m.items.get(id)) != Some(desc) {
+                    self.put(db, Row::Item(*id), desc)?;
+                }
+            }
+            for (index, chunk) in image.map.bitmap.chunks(512).enumerate() {
+                self.put(db, Row::Mask(index), &chunk)?;
+            }
+            for (&(inc, n), value) in &image.pin.own {
+                self.put(db, Row::Own(inc, n), value)?;
+            }
+            for (&id, value) in &image.pin.deletions {
+                self.put(db, Row::Deleted(id), value)?;
+            }
+            let removed: Vec<_> = self
+                .hashes
+                .keys()
+                .filter_map(|k| match k {
+                    Row::Item(id) if !image.map.items.contains_key(id) => Some(Row::Item(*id)),
+                    Row::Mask(i) if *i >= image.map.bitmap.len().div_ceil(512) => {
+                        Some(Row::Mask(*i))
+                    }
+                    Row::Own(inc, n) if !image.pin.own.contains_key(&(*inc, *n)) => {
+                        Some(Row::Own(*inc, *n))
+                    }
+                    Row::Deleted(id) if !image.pin.deletions.contains_key(id) => {
+                        Some(Row::Deleted(*id))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for key in removed {
+                self.remove(db, key)?;
+            }
+        }
+        let ids = image.queue.iter().map(|i| i.id).collect::<Vec<_>>();
+        let current = ids.iter().copied().collect::<BTreeSet<_>>();
+        for intent in &image.queue {
+            if !self.intents.contains(&intent.id) {
+                self.put(db, Row::Intent(intent.id), intent)?;
+            }
+        }
+        let prior = std::mem::replace(&mut self.intents, current);
+        for id in prior.difference(&self.intents).copied().collect::<Vec<_>>() {
+            self.remove(db, Row::Intent(id))?;
+        }
+        let expires = image.queue.front().map_or(0, |i| i.expires);
+        let entries = std::mem::take(&mut image.state.entries);
+        let own = std::mem::take(&mut image.pin.own);
+        let deletions = std::mem::take(&mut image.pin.deletions);
+        let raw = pack(&(&*image, ids, expires, self.root(), refresh));
+        image.state.entries = entries;
+        image.pin.own = own;
+        image.pin.deletions = deletions;
+        raw
+    }
+}
