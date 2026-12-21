@@ -4,7 +4,7 @@ title: '同期の作り直しの単位 8: FFI と macOS を HTTP でつなぐ'
 status: In Progress
 assignee: []
 created_date: '2026-12-21T15:16:14Z'
-updated_date: '2026-12-21T16:03:40Z'
+updated_date: '2026-12-21T16:23:18Z'
 labels: []
 dependencies:
   - TASK-112
@@ -42,4 +42,6 @@ docs/sync-redesign.md §7 の単位 8．単位 7 の Rust の transport と stor
 2026-12-22: t1vc が 8A の実装を始めた．
 
 2026-12-22: 8A ができた（syncffi-1.md）．Rust 1,195 件，Swift 1,389 件，規約が成功．NewBase の後の名簿の更新は 8C，旧 API の検査は Swift の移行の段，periodic_sync は単位 9 の統合後．t1vd の審査待ち（単位 9 の後）．t1vc は 8B に進む．
+
+2026-12-22: 8B ができた（syncffi-2.md）．Rust 181 件，workerd の 400 タブの中断・再開，Swift 1,390 件，規約が成功．8A は変えていない．審査は 8A と合わせて t1vd が行う．t1vc は 8C に進む（中継の変更が要るなら先に知らせる）．
 <!-- SECTION:NOTES:END -->
