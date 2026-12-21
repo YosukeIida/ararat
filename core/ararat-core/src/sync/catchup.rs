@@ -1169,3 +1169,5 @@ fn history_budget_includes_framing_and_does_not_reset_at_a_cut() {
     bytes.charge(LOG_LIMIT - 128).unwrap();
     assert!(bytes.charge(1).is_err());
 }
+
+pub mod continuity;
