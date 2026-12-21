@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { acknowledge, advance, collect } from "./collection";
 import * as membership from "./membership";
 import { genesis, snapshot } from "./objects";
 import { page } from "./pages";
@@ -29,6 +30,15 @@ export class Relay extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec(schema);
     if (ctx.id.name?.startsWith("v2/")) ctx.storage.sql.exec(stateSchema);
+  }
+
+  async alarm() {
+    const db = new RelayStorage(this.ctx.storage);
+    const holder = this.ticket && binary(tuple(tuple(this.ticket[0], 2)[0], 6)[1]);
+    const { floor, wake, invalidate } = db.run(() => advance(db, holder));
+    if (invalidate) this.ticket = undefined;
+    const next = db.run(() => collect(db, floor, wake));
+    if (next) await this.ctx.storage.setAlarm(Number(next) * 1000);
   }
 
   private readRange(db: RelayStorage, group: GroupRow, target: Extract<Route, { through: bigint }>) {
@@ -100,7 +110,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   private publication(
-    db: RelayStorage, group: GroupRow, generation: Bytes, device: Bytes, key: Bytes,
+    db: RelayStorage, group: GroupRow, scope: Value, device: Bytes, key: Bytes,
     action: "slot" | "commit" | "release", body: Bytes,
   ) {
     const registration = db.writer(device);
@@ -137,7 +147,7 @@ export class Relay extends DurableObject<Env> {
     const [, base, count] = tuple(db.meta(metaSlot.base), 3);
     const state: Admission = {
       key, incarnation, sequence, revision, parent, positions, now: time, ticket: live ?? null,
-      scope: [2n, generation, bytes(group.group_id), BigInt(group.epoch), BigInt(group.revision), bytes(group.roster_hash)],
+      scope,
       base: binary(base, 32), count: Number(uint(count)), bitmap: binary(db.meta(metaSlot.bitmap)),
       floor: uint(tuple(db.meta(metaSlot.boundary), 2)[0]),
       override(id) {
@@ -159,7 +169,7 @@ export class Relay extends DurableObject<Env> {
       checkTicket({ ...state, ticket }, ticket);
       if (live && ticket !== live) throw new HttpError(409, uint(live[3]) - time);
       this.ticket = ticket;
-      return cbor([ticket, head]);
+      return cbor([ticket, head, state.floor]);
     }
 
     requireThat(live && commit && request, 409);
@@ -258,21 +268,29 @@ export class Relay extends DurableObject<Env> {
       return current;
     };
 
-    if (target.kind === "page" || target.kind === "slot" || target.kind === "commit" || target.kind === "release") {
+    if (target.kind === "state-ack" || target.kind === "page" || target.kind === "slot" ||
+      target.kind === "commit" || target.kind === "release") {
       const { kind, epoch } = target;
-      return db.run(() => {
+      const schedule = kind === "state-ack" || kind === "commit";
+      const alarm = schedule ? await this.ctx.storage.getAlarm() : null;
+      const response = db.run(() => {
         const current = recheck();
         const member = db.device(auth.device);
         requireThat(member && member.removed === null && matches(member.sign, key) &&
           matches(current.read_key, bytes(group.read_key)), 403);
         requireThat(epoch === BigInt(current.epoch), 409);
         if (kind === "page") return page(db, current, target, auth, body, this.ticket);
+        const area = [2n, scope.generation, target.group, epoch, BigInt(current.revision), bytes(current.roster_hash)];
+        if (kind === "state-ack") return acknowledge(db, auth.device, key, area, body);
         if (kind === "slot") {
           const lease = db.lease(current);
           if (lease?.purpose === "read") throw new HttpError(409, BigInt(lease.expires) - now());
         }
-        return this.publication(db, current, scope.generation, auth.device, key, kind, body);
+        return this.publication(db, current, area, auth.device, key, kind, body);
       });
+      const next = Date.now() + 60000;
+      if (schedule && db.rowsWritten && (!alarm || alarm > next)) await this.ctx.storage.setAlarm(next);
+      return response;
     }
 
     if (target.kind === "claim" || target.kind === "claims") {

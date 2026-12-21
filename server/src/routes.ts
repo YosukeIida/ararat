@@ -28,7 +28,7 @@ export type Route =
   | (Group & { kind: "bootstrap"; after: bigint })
   | (Group & { kind: "membership" | "stage" | "checkpoint" | "lease" })
   | (Group & { kind: "chunk"; stage: Bytes; index: number })
-  | (Epoch & { kind: "slot" | "commit" | "release" | "page" })
+  | (Epoch & { kind: "slot" | "commit" | "release" | "page" | "state-ack" })
   | (Epoch & { kind: "append" | "blob" | "manifest"; name: Bytes })
   | (Epoch & { kind: "heads" | "ack" | "limits" | "claim" | "claims" })
   | (Epoch & { kind: "bulk"; names: Bytes[] })
@@ -37,7 +37,7 @@ export type Route =
 
 export function bodyLimit(route: Route): number {
   switch (route.kind) {
-    case "page": case "slot": case "release": return 512;
+    case "state-ack": case "page": case "slot": case "release": return 512;
     case "commit": return logBytes;
     case "append": return logBytes + 512;
     case "chunk": return chunkBytes + 512;
@@ -69,10 +69,10 @@ export function route(request: Request, origin: string): Route {
   const pair = /^\/v1\/pair\/([A-Za-z0-9_-]+)$/.exec(target);
   if (pair && (method === "GET" || method === "POST")) return { kind: "pair", target, pair: id(pair[1], 16, 404) };
 
-  const state = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/epochs\/([0-9]+)\/(slot|commit|release|page)$/.exec(target);
+  const state = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/epochs\/([0-9]+)\/(slot|commit|release|page|ack)$/.exec(target);
   if (state && method === "POST") {
-    const kind = state[3];
-    requireThat(kind === "slot" || kind === "commit" || kind === "release" || kind === "page", 404);
+    const kind = state[3] === "ack" ? "state-ack" : state[3];
+    requireThat(kind === "slot" || kind === "commit" || kind === "release" || kind === "page" || kind === "state-ack", 404);
     return { kind, target, group: id(state[1], 16, 404), epoch: decimal(state[2], 1n) };
   }
   const groupPath = /^\/v1\/groups\/([A-Za-z0-9_-]+)\/(.+)$/.exec(url.pathname);
@@ -170,7 +170,7 @@ export function recoveryReadProof(request: Request) {
 }
 
 export function epochRead(target: Route): boolean {
-  return ["page", "slot", "commit", "release", "blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
+  return ["state-ack", "page", "slot", "commit", "release", "blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
 }
 
 export function proof(request: Request, target: Route): Proof {
