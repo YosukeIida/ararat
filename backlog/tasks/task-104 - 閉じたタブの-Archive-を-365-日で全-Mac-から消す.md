@@ -4,6 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: To Do
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
+updated_date: '2026-12-21T05:38:01Z'
 labels: []
 dependencies:
   - TASK-101
@@ -23,3 +24,9 @@ ordinal: 110000
 - [ ] #3 Settings に期間が示され，消す前に design の文言で知らせる
 - [ ] #4 削除が回収の規則（同意済みの範囲，1 日の上限）に従い，日をまたいで再開できる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-21: design の判断で単位 9（回収）の後の単位 9a に入れる．Settings の期間と消す前の知らせも 9a に含め，単位 13 に分けない（消す仕組みだけが知らせ無しで develop にある状態を作らないため）．文言は 9a の指示書を書く前に design に聞く．設計書の保存期間の節は 9a の前に小さい commit で足す．
+<!-- SECTION:NOTES:END -->

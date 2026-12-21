@@ -1,9 +1,10 @@
 ---
 id: TASK-106
 title: '同期の作り直しの単位 5: Rust で証明と pin を検証する'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-21T05:36:15Z'
+updated_date: '2026-12-21T05:53:40Z'
 labels: []
 dependencies:
   - TASK-103
