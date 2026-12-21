@@ -1,10 +1,10 @@
 ---
 id: TASK-104
 title: 閉じたタブの Archive を 365 日で全 Mac から消す
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T17:42:41Z'
+updated_date: '2026-12-21T21:48:51Z'
 labels: []
 dependencies:
   - TASK-101
@@ -45,4 +45,10 @@ ordinal: 110000
 2026-12-22: design の判断で t1vc が中継と core の部分を始めた（syncarchive）．条件: 削除は day_budget に普通に数える，1 日 1,024 件は meta n=5 とは別の meta の行に UTC 日と件数で持つ，day_budget と v1 の schema に触れない，期限は DO の時計，予告は全 Mac 共通の期限から，配備は単位 14 の後．2 台の検証と表示は単位 8 の統合後．単位 8 の審査の直しが先．
 
 2026-12-22: t1vc の中継と core ができた（syncarchive-1.md）．core 1,213 件，Vitest 134 件，workerd 24 件，規約が成功．2 台の確認と表示は単位 8 の統合後．t1vd の審査待ち（単位 8，13，10 の後）．
+
+2026-12-22: review-2 の審査 1 で差し戻し（syncarchive-review-1.md）．M-1: 削除が 1 日の上限に当たると通常の同期も翌日まで止まる．M-2: 自動アーカイブの期間を短くすると期限が早まり，予告なしにタブが消える．should-fix: 生き残った mutant 11 件の試験，1 日の残りが batch より少ないと使い切れない．M-2 の起点と，単位 13 の統合の後に直す順序を design に確認中（orch-to-design-unit9a-95.md）．
+
+2026-12-22: design の決定（design-to-orch-unit9a-96.md）．タイマーの起点は最後の活動＋30 日（ArchiveAfter の最大値）．期限切れ batch の 507 は削除だけを翌日の UTC 0 時まで待たせ，通常の同期は続ける．1 日の残りが batch より少なければ翌日に回す．件数 removed は状態を入れ直しても引き継ぐ．単位 13 の統合の後に直す（syncarchive-implementation-2.md）．
+
+2026-12-22: 基点を単位 13 の先頭（394d0482）に移し，t1vf が競合の解消と審査の指摘の直しを開始（syncarchive-implementation-2.md）．
 <!-- SECTION:NOTES:END -->

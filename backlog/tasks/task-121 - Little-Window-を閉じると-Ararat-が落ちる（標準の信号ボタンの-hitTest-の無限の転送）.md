@@ -1,0 +1,35 @@
+---
+id: TASK-121
+title: Little Window を閉じると Ararat が落ちる（標準の信号ボタンの hitTest の無限の転送）
+status: Review
+assignee: []
+created_date: '2026-12-21T21:47:51Z'
+updated_date: '2026-12-21T22:01:03Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 127000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+オーナーの報告（2026-12-22，Stable 0.0.8）．Little Window の上のバー（PopupBarView）とサイドバーの container が，信号ボタンの位置の hitTest に標準のボタン自身を返す．ボタンが処理しないイベントを AppKit のタイトルバーが下の content の hitTest の結果に転送し，同じボタンが返るので無限に繰り返してスタックが尽きる．Little Window には 0ec5cbb4 で入り，サイドバー側は以前からある．修正は design（worktree buttonloop，branch fix/window-button-loop，73bf77d7，基点 origin/main af4985ba）．統合先は main，その後 main を develop へ．main への merge と公開は，オーナーの承認を得てから design が行う（design-to-orch-buttonloop-99.md）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Little Window を閉じても，信号ボタンの上で cursorUpdate・drag・無効なボタンの press が起きても落ちない
+- [x] #2 標準のボタンやタイトルバー側の view を content の hitTest から返す所がほかに無い
+- [ ] #3 無効なボタンと sheet の表示中のクリックの動作が変わらない
+- [x] #4 design の VM 確認で，実際のアプリが落ちない
+- [ ] #5 main に入り，main が develop に統合されている
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-22: design の VM 確認（macOS 27.2.1）．実際のポインタで Little Window を開閉すると，配布版 0.0.8 は 2 回とも落ち，スタックはオーナーの報告と同じ．修正版（73bf77d7）は 10 回続けて落ちず，zoom ボタンも動いた（reports/buttonloop-vm/）．審査は review-2 が実行中．
+
+2026-12-22: review-2 が承認（buttonloop-review-1.md），must-fix なし．標準のボタンを hitTest から返す所はほかに無い．should-fix: SidebarContainerView の pressButton を外しても試験が失敗しない（同じ試験を両方の view で流す）．sheet の表示中，ホバー，AXPress，押したまま外で離す操作は未確認で，VM で見る．
+<!-- SECTION:NOTES:END -->

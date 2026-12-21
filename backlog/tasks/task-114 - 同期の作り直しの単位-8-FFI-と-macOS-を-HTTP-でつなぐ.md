@@ -4,7 +4,7 @@ title: '同期の作り直しの単位 8: FFI と macOS を HTTP でつなぐ'
 status: In Progress
 assignee: []
 created_date: '2026-12-21T15:16:14Z'
-updated_date: '2026-12-21T20:54:38Z'
+updated_date: '2026-12-21T22:05:06Z'
 labels: []
 dependencies:
   - TASK-112
@@ -76,4 +76,14 @@ docs/sync-redesign.md §7 の単位 8．単位 7 の Rust の transport と stor
 2026-12-22: design の決定（design-to-orch-unit8-94.md）: スポンサーが回収位置 F と F より後の削除のダイジェストを渡し，参加側は F で照合と絞り込みをする．加入の直前にスポンサーが回収の進みを確かめる．独立 pin が無い間は Cancel Pairing でやり直せる．文言 2 つ．t1vc が直す（syncffi-9）．審査 5 で syncffi-7〜9 をまとめて見る．
 
 2026-12-22: 決定 94 の検査に単位 9 のコードが要るため，syncffi-8 までの変更を develop 86094fea に載せ直した（競合 3 か所．refs/orch/syncffi-8-develop）．Rust 1,215/0/54，規約が成功．Swift と npm test は syncffi-9 で流す．
+
+2026-12-22: 再招待 → 導入の検査が送信元別の上限（毎分 120）の 429 で止まった．同じ分に 121 件，うち /v1/time 64 件．直しは単位 8 の統合後の別の task にする（design-to-orch-time-98.md）．自動取得中の 429 が 60 秒後に自動で続くかは単位 8 で確認し，続かなければ直す．114 件が 2 台の合計かは t1vc に確認中．
+
+2026-12-22: 自動プレビューが 429 になると，その後の再試行が行われない不具合を t1vc が再現した（70 秒後もプレビューが届かない）．単位 8 で直し，試験を足している．114 件は 2 台の合計の推計．
+
+2026-12-22: t1vc の syncffi-9 ができた（決定 94 の回収後の参加，独立 pin 前のキャンセル，自動プレビューの 429 の後の再試行）．Rust 1,215/0/56，Swift 1,386，npm test，syncsettings，syncinvitation が成功．429 の後 62.95 秒で再送して導入まで進む．t1vd が審査 5 を開始（写し）．t1vc は 8E（定期確認を periodic_sync につなぐ．syncffi-implementation-8.md）を開始．残る制限: 最後の照会と加入の確定の間に回収が進むと，加入後にキャンセルした端末が名簿に残り，除名まで回収が止まる（単位 12）．
+
+2026-12-22: 定期確認から ACK を送る経路ができた（syncffi-10.md）．Rust 1,215，Swift 1,388，npm test が成功（t1vc の記録）．次は基点を develop 5bfcc1fb に移す（競合 5 ファイル，t1vc）．審査 5 は写しで継続中，8E は審査 6 で見る．
+
+2026-12-22: 基点を develop 5bfcc1fb に移した（syncffi-11.md．snapshot は refs/orch/syncffi-11）．Rust 1,234，Swift 1,388，npm test，syncsettings，syncinvitation が成功（t1vc の記録）．審査 5 の結果の後，t1vd に審査 6（8E と基点の移動）を渡す．
 <!-- SECTION:NOTES:END -->
