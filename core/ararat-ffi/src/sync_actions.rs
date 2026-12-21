@@ -108,11 +108,8 @@ fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
 #[uniffi::export]
 impl WorkspaceStore {
     pub fn initial_sync_preflight(&self) -> Result<String, CoreError> {
-        let preview = ararat_core::sync::initial::preview(
-            [0; 16],
-            &self.workspace.lock().unwrap(),
-            &Default::default(),
-            &Choices::default(),
+        let preview = ararat_core::sync::initial::creator_preview(
+            [0; 16], &self.workspace.lock().unwrap(), &Choices::default(),
         )?;
         to_json(&preview.review()?["oversized"])
     }
@@ -128,7 +125,7 @@ impl WorkspaceStore {
         Ok(self.store.sync_initial_backup_matches(path.into())?)
     }
 
-    pub fn prepare_sync_genesis(
+    pub fn prepare_replica_genesis(
         &self,
         origin: String,
         generation: Vec<u8>,
@@ -141,7 +138,7 @@ impl WorkspaceStore {
         let backup = PathBuf::from(backup);
         let local = self.store.sync_backup(backup.clone())?;
         let preview =
-            ararat_core::sync::initial::preview([0; 16], &local, &Default::default(), &choices)?;
+            ararat_core::sync::initial::creator_preview([0; 16], &local, &choices)?;
         if !preview.ready() {
             return Err(invalid(
                 "Resolve preflight exclusions before creating a group.",
@@ -175,6 +172,33 @@ impl SyncGenesisAction {
         self.backup.to_string_lossy().into_owned()
     }
 
+    pub fn confirm_replica_provision(
+        &self,
+        operator_key: Vec<u8>,
+        proof: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Arc<SyncGroupAction>, CoreError> {
+        let operator = sync_fixed(operator_key)?;
+        let genesis = &self.genesis;
+        let signature = genesis.request.import_signature(&operator, &proof)?;
+        let platform = Platform(platform);
+        let client = Client::new(
+            &platform,
+            &genesis.request.origin,
+            genesis.request.group,
+            genesis.request.generation,
+            genesis.keys.signing.clone(),
+        )?;
+        let seconds = client.time()?;
+        if let Err(error) = client.create_replica(genesis, &operator, &signature, seconds) {
+            let existing = client.replica_bootstrap(seconds, &operator).map_err(|_| error)?;
+            if existing.revisions.as_slice() != std::slice::from_ref(&genesis.roster) {
+                return Err(invalid("The relay already hosts a different genesis."));
+            }
+        }
+        self.provisioned(operator)
+    }
+
     pub fn confirm_provision(
         &self,
         operator_key: Vec<u8>,
@@ -199,6 +223,13 @@ impl SyncGenesisAction {
                 return Err(invalid("The relay already hosts a different genesis."));
             }
         }
+        self.provisioned(operator)
+    }
+}
+
+impl SyncGenesisAction {
+    fn provisioned(&self, operator: Device) -> Result<Arc<SyncGroupAction>, CoreError> {
+        let genesis = &self.genesis;
         Ok(Arc::new(SyncGroupAction {
             epoch: Arc::new(genesis.epoch()?),
             secrets: EpochSecrets {
@@ -252,7 +283,7 @@ impl SyncDeviceAction {
             generation,
             self.keys.signing.clone(),
         )?;
-        let bootstrap = client.bootstrap(client.time()?, &operator)?;
+        let bootstrap = client.replica_bootstrap(client.time()?, &operator)?;
         let roster = Arc::new(Roster::verify(
             &bootstrap.revisions,
             target.group,
@@ -336,6 +367,55 @@ impl SyncGroupAction {
 impl SyncGroupAction {
     pub fn recovery_phrase(&self) -> Result<String, CoreError> {
         Ok(self.secrets.phrase()?.to_string())
+    }
+
+    pub fn replica_preview(
+        &self,
+        backup: String,
+        choices: String,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<SyncInitialPreview, CoreError> {
+        let adapter = Platform(platform);
+        let creator = ararat_core::sync::replica::Creator::verify(
+            &self.client(&adapter)?, &self.epoch, &self.secrets.content,
+        )?;
+        summary(&creator.preview(std::path::Path::new(&backup), &parse_json(&choices)?)?)
+    }
+
+    pub fn join_replica_preview(
+        &self, workspace: Arc<WorkspaceStore>, backup: String, choices: String, platform: Arc<dyn SyncPlatform>,
+    ) -> Result<SyncInitialPreview, CoreError> {
+        let adapter = Platform(platform);
+        let joined = ararat_core::sync::replica::Creator::join(&workspace.store,
+            &self.client(&adapter)?, &self.epoch, &self.secrets.content)?;
+        summary(&joined.preview(std::path::Path::new(&backup), &parse_json(&choices)?)?)
+    }
+
+    pub fn install_replica(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        backup: String,
+        approval: Vec<u8>,
+        choices: String,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let adapter = Platform(platform);
+        let client = self.client(&adapter)?;
+        let creator = if self.epoch.revision() == 1 {
+            ararat_core::sync::replica::Creator::verify(&client, &self.epoch, &self.secrets.content)?
+        } else {
+            ararat_core::sync::replica::Creator::join(&workspace.store, &client, &self.epoch, &self.secrets.content)?
+        };
+        let mut local = workspace.workspace.lock().unwrap();
+        let result = creator.install(&workspace.store, std::path::Path::new(&backup),
+            &parse_json(&choices)?, sync_fixed(approval)?);
+        if workspace.store.replica_active() {
+            let current = workspace.store.replica_local()?;
+            if **local != current {
+                workspace.install_received(&mut local, current);
+            }
+        }
+        Ok(result?)
     }
 
     pub fn initial_preview(
@@ -622,6 +702,7 @@ pub struct SyncPairingFinished {
 #[derive(uniffi::Object)]
 pub struct SyncSponsorChannel {
     state: Mutex<SponsorChannel>,
+    floors: Mutex<Option<std::ops::RangeInclusive<u64>>>,
 }
 
 #[derive(uniffi::Object)]
@@ -675,6 +756,7 @@ impl SyncPairingSponsor {
 
     pub fn finish(&self, ke3: Vec<u8>, now: u64) -> Result<Arc<SyncSponsorChannel>, CoreError> {
         Ok(Arc::new(SyncSponsorChannel {
+            floors: Mutex::new(None),
             state: Mutex::new(self.state.lock().unwrap().finish(&ke3, now)?),
         }))
     }
@@ -722,6 +804,34 @@ impl SyncSponsorChannel {
             AdmissionTarget::current(&group.epoch),
             now,
         )?)
+    }
+
+    pub fn confirm_replica(&self, workspace: Arc<WorkspaceStore>, candidate: Vec<u8>, group: Arc<SyncGroupAction>, platform: Arc<dyn SyncPlatform>) -> Result<Vec<u8>, CoreError> {
+        let candidate = Candidate::parse(&wire::decode(&candidate, 256)?)?;
+        let platform = Platform(platform);
+        let client = group.client(&platform)?;
+        let (pin, floors) = workspace.store.with_replica(|replica| replica.pairing_pin(&client, &group.epoch, &group.secrets.content))?;
+        let mut channel = self.state.lock().unwrap();
+        let message = channel.confirm_replica(candidate, AdmissionTarget::current(&group.epoch), pin, client.time()?)?;
+        *self.floors.lock().unwrap() = Some(floors);
+        Ok(message)
+    }
+
+    pub fn admit_replica(&self, workspace: Arc<WorkspaceStore>, payload: Vec<u8>, group: Arc<SyncGroupAction>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
+        let platform = Platform(platform);
+        let client = group.client(&platform)?;
+        let proposal = self.state.lock().unwrap().admit(&payload, &group.epoch, &group.secrets, &group.device.keys, client.time()?)?;
+        let floors = self.floors.lock().unwrap().take().ok_or_else(|| invalid("Missing pairing offer"))?;
+        Ok(workspace.store.with_replica(|replica| {
+            let result = replica.admit_device(&client, &group.epoch, &group.secrets.content, &group.operator, &proposal, floors);
+            let mut local = workspace.workspace.lock().unwrap();
+            workspace.store.flush()?;
+            let current = replica.local_workspace()?;
+            if **local != current {
+                workspace.install_received(&mut local, current);
+            }
+            result
+        })?)
     }
 
     pub fn admit(

@@ -146,6 +146,7 @@ pub struct Lease {
 pub struct Client<'a> {
     transport: &'a dyn Transport,
     pub(super) leased: bool,
+    pair_version: &'static str,
     download: Option<(&'a crate::storage::Store, Digest)>,
     origin: String,
     group: Group,
@@ -201,6 +202,7 @@ impl<'a> Client<'a> {
             signing,
             relay_clock: None,
             leased: false,
+            pair_version: "v1",
             download: None,
         })
     }
@@ -223,6 +225,7 @@ impl<'a> Client<'a> {
         Client {
             transport: self.transport,
             leased: self.leased,
+            pair_version: self.pair_version,
             download: Some((store, scope)),
             origin: self.origin.clone(),
             group: self.group,
@@ -260,6 +263,28 @@ impl<'a> Client<'a> {
         signature: &[u8; 64],
         seconds: u64,
     ) -> Result<()> {
+        self.create_at(genesis, operator, signature, seconds, None)
+    }
+
+    pub fn create_replica(
+        &self,
+        genesis: &Genesis,
+        operator: &Device,
+        signature: &[u8; 64],
+        seconds: u64,
+    ) -> Result<()> {
+        let head = super::replica::creator_head(&genesis.epoch()?, &self.signing)?;
+        self.create_at(genesis, operator, signature, seconds, Some(head))
+    }
+
+    fn create_at(
+        &self,
+        genesis: &Genesis,
+        operator: &Device,
+        signature: &[u8; 64],
+        seconds: u64,
+        head: Option<Value>,
+    ) -> Result<()> {
         if genesis.request.group != self.group
             || genesis.request.origin != self.origin
             || genesis.request.generation != self.generation
@@ -268,9 +293,13 @@ impl<'a> Client<'a> {
             return Err(invalid("Staged genesis does not match the relay client"));
         }
         let body = genesis.create_body(operator, signature)?;
+        let (route, body) = match head {
+            Some(head) => ("/v2/groups", encode(&array([bytes(body), head]))),
+            None => ("/v1/groups", body),
+        };
         let raw = self.execute(
             Method::Post,
-            "/v1/groups",
+            route,
             body,
             256,
             Some(Auth {
@@ -372,6 +401,15 @@ impl<'a> Client<'a> {
         })
     }
 
+    pub(super) fn submit_admission(&self, proposal: &Proposal, head: Value, seconds: u64) -> Result<()> {
+        let mut body = proposal.value();
+        body.as_array_mut().unwrap().extend([head, Value::Null]);
+        let raw = self.execute(Method::Post, &format!("/v2/groups/{}/membership", base64url(&self.group)),
+            encode(&body), 256, Some(Auth { seconds, epoch: None, read_key: None, recovery: None }))?;
+        self.proposal_receipt(raw, proposal)?;
+        Ok(())
+    }
+
     pub fn submit_membership(&self, proposal: &Proposal, seconds: u64) -> Result<(u64, Digest)> {
         let path = format!("{}/membership", self.group_route());
         let auth = Auth { seconds, epoch: None, read_key: None, recovery: None };
@@ -458,8 +496,13 @@ impl<'a> Client<'a> {
         }
     }
 
+    pub fn for_replica_pair(mut self) -> Self {
+        self.pair_version = "v2";
+        self
+    }
+
     pub fn create_pair(&self, rendezvous: Group, seconds: u64) -> Result<u64> {
-        let path = format!("{}/pair/{}", self.group_route(), base64url(&rendezvous));
+        let path = format!("/{}/groups/{}/pair/{}", self.pair_version, base64url(&self.group), base64url(&rendezvous));
         let result = self.signed_pair(Method::Post, &path, rendezvous, array([]), seconds)?;
         let [expires] = tuple(&result)?;
         natural(expires)
@@ -502,7 +545,7 @@ impl<'a> Client<'a> {
         if slot.is_some() {
             self.slot_pair(method, rendezvous, slot, body)
         } else {
-            self.signed_pair(method, &format!("/v1/pair/{}", base64url(&rendezvous)), rendezvous, body, seconds)
+            self.signed_pair(method, &format!("/{}/pair/{}", self.pair_version, base64url(&rendezvous)), rendezvous, body, seconds)
         }
     }
 
@@ -517,7 +560,7 @@ impl<'a> Client<'a> {
     fn slot_pair(&self, method: Method, rendezvous: Group, slot: Option<Group>, body: Value) -> Result<Value> {
         let response = self.transport.execute(Request {
             method,
-            url: format!("{}/v1/pair/{}", self.origin, base64url(&rendezvous)),
+            url: format!("{}/{}/pair/{}", self.origin, self.pair_version, base64url(&rendezvous)),
             headers: slot.into_iter().map(|slot| ("Ararat-Pair-Slot".into(), base64url(&slot)))
                 .chain((method != Method::Get).then(|| ("Content-Type".into(), "application/cbor".into())))
                 .collect(),
@@ -761,13 +804,28 @@ impl<'a> Client<'a> {
         &self,
         seconds: u64,
         operator: &Device,
+        revisions: Vec<Vec<u8>>,
+    ) -> Result<Bootstrap> {
+        self.bootstrap_at(&self.group_route(), seconds, operator, revisions)
+    }
+
+    pub fn replica_bootstrap(&self, seconds: u64, operator: &Device) -> Result<Bootstrap> {
+        let route = format!("/v2/groups/{}", base64url(&self.group));
+        self.bootstrap_at(&route, seconds, operator, Vec::new())
+    }
+
+    fn bootstrap_at(
+        &self,
+        route: &str,
+        seconds: u64,
+        operator: &Device,
         mut revisions: Vec<Vec<u8>>,
     ) -> Result<Bootstrap> {
         let mut handoff = None;
         let mut frozen = None;
         let mut provision = None;
         loop {
-            let target = format!("{}/bootstrap?after={}", self.group_route(), revisions.len());
+            let target = format!("{route}/bootstrap?after={}", revisions.len());
             let raw = self.execute(
                 Method::Get,
                 &target,

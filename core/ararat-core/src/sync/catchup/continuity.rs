@@ -242,33 +242,31 @@ fn live(value: &Value) -> Result<Option<&Value>> {
     })
 }
 
-fn restore(map: &mut Map, steps: &[Step]) -> Result<()> {
-    for step in steps.iter().rev() {
-        let reads = reads(&step.batch)?;
-        for write in list(&step.batch.writes)? {
-            let [id, new] = tuple(write)?;
-            let id = fixed(id)?;
-            let (old, ordinal) = reads[&id];
-            if map.items.get(&id) != live(new)? {
-                return Err(invalid("Current descriptor mismatch"));
+pub(in crate::sync) fn restore_batch(map: &mut Map, batch: &Batch) -> Result<()> {
+    let reads = reads(batch)?;
+    for write in list(&batch.writes)? {
+        let [id, new] = tuple(write)?;
+        let id = fixed(id)?;
+        let &(old, ordinal) = reads.get(&id).ok_or_else(|| invalid("Missing read"))?;
+        if map.items.get(&id) != live(new)? {
+            return Err(invalid("Current descriptor mismatch"));
+        }
+        if !ordinal.is_null() {
+            let index = number(&tuple::<3>(ordinal)?[1])? as usize;
+            let byte = map
+                .bitmap
+                .get_mut(index / 8)
+                .ok_or_else(|| invalid("Missing bitmap byte"))?;
+            let mask = 128 >> (index % 8);
+            if *byte & mask == 0 {
+                return Err(invalid("Missing base mask"));
             }
-            if !ordinal.is_null() {
-                let index = number(&tuple::<3>(ordinal)?[1])? as usize;
-                let byte = map
-                    .bitmap
-                    .get_mut(index / 8)
-                    .ok_or_else(|| invalid("Missing bitmap byte"))?;
-                let mask = 128 >> (index % 8);
-                if *byte & mask == 0 {
-                    return Err(invalid("Missing base mask"));
-                }
-                *byte &= !mask;
-            }
-            if let Some(value) = live(old)? {
-                map.items.insert(id, value.clone());
-            } else {
-                map.items.remove(&id);
-            }
+            *byte &= !mask;
+        }
+        if let Some(value) = live(old)? {
+            map.items.insert(id, value.clone());
+        } else {
+            map.items.remove(&id);
         }
     }
     Ok(())
@@ -295,7 +293,7 @@ pub fn verify(
         Source::Cached(CachedMap { map, tree }) => (map.clone(), Some(tree.clone())),
         Source::Pinned(map) => (map, None),
         Source::Current(mut map) => {
-            restore(&mut map, &steps)?;
+            for step in steps.iter().rev() { restore_batch(&mut map, &step.batch)?; }
             (map, None)
         }
     };

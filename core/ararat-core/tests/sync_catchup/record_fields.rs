@@ -59,6 +59,12 @@ fn shared(record: &Record) -> bool {
 #[test]
 fn record_fields_after_install_and_reopen() {
     let (mut world, mut macs) = World::new(2);
+    let at = 1_700_000_012_345;
+    let reading = pins(&macs[0].path).reading.lock().unwrap().clone().unwrap();
+    macs[0].store().sync_record_sample(ararat_core::sync::clock::Sample {
+        reading,
+        relay_millis: at,
+    }).unwrap();
     let tab = home(&mut world, &mut macs);
     let m = &mut macs[0];
     let (pane, _, split) = make_pair(m, SplitSide::Right);
@@ -141,6 +147,10 @@ fn record_fields_after_install_and_reopen() {
         let op = Op::Put(record);
         m.ws.apply(&op);
         ops.push(op);
+    }
+    for (item, time) in &mut m.ws.last_selected {
+        *time = at;
+        ops.push(Op::Put(Record::LastSelected { item: item.clone(), at }));
     }
     m.write(ops);
     let expected = m.ws.clone();

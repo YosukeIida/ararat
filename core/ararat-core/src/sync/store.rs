@@ -15,6 +15,7 @@ use super::{
     invalid,
     merge::{Batch, LogState, persistence::load_state},
     membership::AdmissionTarget,
+    pairing::PairingPin,
     pins::{PinStorage, Pins},
     records::{self, Body, Edit, ItemState},
     roster::Roster,
@@ -24,6 +25,7 @@ use super::{
 mod batches;
 mod checkpoint;
 mod initial_publish;
+pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
 mod rebase;
 mod review;
 pub use initial_publish::{InitialRole, Publication, PublicationStep};
@@ -359,7 +361,7 @@ pub(crate) fn import_conflict(
          (EXISTS(SELECT 1 FROM sync_configuration) AND NOT EXISTS(SELECT 1 FROM sync_removed))",
         [], |row| row.get(0),
     )?;
-    if !syncing {
+    if !syncing && !super::replica::installed(tx)? {
         return Ok(None);
     }
     if changes_space {
@@ -431,9 +433,7 @@ pub(crate) fn write(
     ops: &[Op],
     storage: Option<&dyn PinStorage>,
 ) -> Result<()> {
-    if tx.table_exists(None, "sync_replica")?
-        && tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_replica)", [], |r| r.get::<_, bool>(0))?
-    {
+    if super::replica::installed(tx)? {
         if ops.iter().all(local_only) {
             return storage::write_ops(tx, ops, true);
         }
@@ -1059,9 +1059,9 @@ fn enqueue(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
 }
 
 impl Store {
-    pub(crate) fn sync_pin_pairing(&self, target: AdmissionTarget, rendezvous: Group, device: Device) -> Result<()> {
+    pub(crate) fn sync_pin_pairing(&self, target: AdmissionTarget, rendezvous: Group, device: Device, anchor: Option<PairingPin>) -> Result<()> {
         self.sync_transaction(move |tx| {
-            let encoded = wire::encode(&target.value());
+            let encoded = wire::encode(&anchor.map_or_else(|| target.value(), |pin| pin.value(target)));
             let prior = tx.query_row(
                 "SELECT device, target FROM sync_pair_anchor WHERE rendezvous = ?1",
                 [rendezvous], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
@@ -1077,13 +1077,25 @@ impl Store {
         })
     }
 
+    pub fn sync_paired_pin(&self, device: Device) -> Result<(AdmissionTarget, PairingPin)> {
+        self.sync_transaction(move |tx| {
+            let raw: Vec<u8> = tx.query_row(
+                "SELECT target FROM sync_pair_anchor WHERE device = ?1",
+                [device], |row| row.get(0),
+            )?;
+            let value = wire::decode(&raw, 256)?;
+            PairingPin::parse(&value)
+        })
+    }
+
     pub fn sync_paired_target(&self, rendezvous: Group, device: Device) -> Result<AdmissionTarget> {
         self.sync_transaction(move |tx| {
             let raw: Vec<u8> = tx.query_row(
                 "SELECT target FROM sync_pair_anchor WHERE rendezvous = ?1 AND device = ?2",
                 params![rendezvous, device], |row| row.get(0),
             )?;
-            AdmissionTarget::parse(&wire::decode(&raw, 256)?)
+            let value = wire::decode(&raw, 256)?;
+            AdmissionTarget::parse(wire::tuple::<4>(&value).map_or(&value, |a| &a[0]))
         })
     }
 
@@ -1149,6 +1161,10 @@ impl Store {
         })
     }
 
+    pub fn replica_clear_preview(&self, mut view: Workspace, profile: Option<&Profile>) -> Vec<String> {
+        Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile))
+    }
+
     pub fn sync_clear_preview(
         &self,
         workspace: Workspace,
@@ -1158,7 +1174,7 @@ impl Store {
         Ok(Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile)))
     }
 
-    fn archive_ids(view: &mut Workspace, waiting: &HashSet<String>, include: impl Fn(&Workspace, &str) -> bool) -> Vec<String> {
+    pub(super) fn archive_ids(view: &mut Workspace, waiting: &HashSet<String>, include: impl Fn(&Workspace, &str) -> bool) -> Vec<String> {
         view.repair_tree();
         let tree = SidebarTree::new(view);
         let mut ids = Vec::new();
@@ -2276,7 +2292,7 @@ fn fence(tx: &Transaction<'_>, pins: Pins, platform: &dyn PinStorage, reason: &s
     pins.write(tx, platform)
 }
 
-fn registered_directories(local: &Workspace) -> Vec<String> {
+pub(super) fn registered_directories(local: &Workspace) -> Vec<String> {
     local
         .profile_bindings
         .keys()
@@ -2286,8 +2302,8 @@ fn registered_directories(local: &Workspace) -> Vec<String> {
         .collect()
 }
 
-fn sync_profiles(
-    state: &LogState,
+pub(super) fn sync_profiles(
+    state: &super::merge::State,
     local: &Workspace,
     excluded: &BTreeSet<Key>,
 ) -> Result<(Vec<ProfileId>, Vec<String>)> {
@@ -2337,12 +2353,20 @@ fn bind_profiles(
     {
         return Err(invalid("The profiles changed during sync. Try again."));
     }
-    if staged.directories.is_empty() {
+    bind_directories(tx, &staged.directories, local)
+}
+
+pub(super) fn bind_directories(
+    tx: &Transaction<'_>,
+    directories: &BTreeMap<ProfileId, String>,
+    local: &mut Workspace,
+) -> Result<()> {
+    if directories.is_empty() {
         return Ok(());
     }
     let mut registered = registered_directories(local);
     let mut ops = Vec::new();
-    for (&profile_id, directory) in &staged.directories {
+    for (&profile_id, directory) in directories {
         if !directory.starts_with("Sync-")
             || !Profile::regular_directory(directory)
             || registered

@@ -121,6 +121,7 @@ public struct SyncPinsCheck {
             let store = try WorkspaceStore.openPinnedBrowser(
                 path: path, enableInitialShortcut: false, platform: KillAfterAdvance(SyncPlatformAdapter(path: path)))
             _ = try store.createSpaceInProfile(windowId: "w", name: "Crash", spaceId: "crash", directory: "Default")
+            try store.saveReplicaPending()
             return 3
         } catch {
             FileHandle.standardError.write(Data("syncpins crash child: \(error)\n".utf8))
@@ -176,11 +177,13 @@ public struct SyncPinsCheck {
             let before = try slot.pinRead()
             let killed = try crash(path)
             let after = try slot.pinRead()
-            let mirrored = try generation(Self.query(path, "SELECT pins FROM sync_anchor"))
-            let reopened = try verifyFenced(path, slot, lost: "crash", pins: after)
-            details["crash"] = ["killed_by_sigkill": killed, "keychain_before": generation(before) as Any,
-                                "keychain_after": generation(after) as Any, "mirror_after": mirrored as Any]
-            return killed && generation(before) == 1 && generation(after) == 2 && mirrored == 1 && reopened
+            let mirrored = try Self.query(path, "SELECT anchor FROM sync_replica WHERE slot=0")
+            let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
+            let pending = try store.verifyReplicaFixture()
+            let resumed = try Self.query(path, "SELECT anchor FROM sync_replica WHERE slot=0")
+            details["crash"] = ["killed_by_sigkill": killed, "resumed": resumed == after]
+            return killed && before != nil && after != nil && before != after && mirrored == before
+                && resumed == after && pending > 0 && store.snapshot(windowId: "w").spaces.contains { $0.id == "crash" }
         }
 
         condition("restore_older_backup_fenced") {
@@ -188,17 +191,20 @@ public struct SyncPinsCheck {
             let slot = platform(path)
             let backup = root.appendingPathComponent("restore-backup.sqlite").path
             do {
-                let store = try WorkspaceStore.openSyncPinsFixture(path: path, platform: slot)
+                let store = try WorkspaceStore.openReplicaFixture(path: path, platform: slot)
+                let older = try slot.pinRead()
                 try Self.execute(path, "VACUUM INTO '\(backup)'")
+                guard older != nil else { return false }
                 _ = try store.createSpaceInProfile(windowId: "w", name: "Newer", spaceId: "newer", directory: "Default")
+                try store.saveReplicaPending()
             }
             let newer = try slot.pinRead()
             for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
             try FileManager.default.copyItem(atPath: backup, toPath: path)
-            let mirrored = try generation(Self.query(path, "SELECT pins FROM sync_anchor"))
+            let mirrored = try Self.query(backup, "SELECT anchor FROM sync_replica WHERE slot=0")
             let reopened = try verifyFenced(path, slot, lost: "newer", pins: newer)
-            details["restore"] = ["keychain": generation(newer) as Any, "backup_mirror": mirrored as Any]
-            return generation(newer) == 2 && mirrored == 1 && reopened
+            details["restore"] = ["older_backup": mirrored != newer]
+            return newer != nil && mirrored != nil && mirrored != newer && reopened
         }
 
         condition("migration_from_schema5") {
@@ -212,7 +218,7 @@ public struct SyncPinsCheck {
             let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
             let migrated = try Self.userVersion(path) == currentVersion && Self.syncTablesPresent(path)
             let kept = store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" }
-            let disabled = try store.syncWriterState() == nil
+            let disabled = !store.replicaActive()
             _ = try store.createSpaceInProfile(windowId: "w", name: "After", spaceId: "after", directory: "Default")
             return try migrated && kept && disabled && slot.pinRead() == nil
         }
@@ -221,13 +227,13 @@ public struct SyncPinsCheck {
             let path = try database("migration-synced")
             let slot = platform(path)
             do {
-                let member = try WorkspaceStore.openSyncPinsFixture(path: path, platform: slot)
+                let member = try WorkspaceStore.openReplicaFixture(path: path, platform: slot)
                 _ = try member.createSpaceInProfile(windowId: "w", name: "Local", spaceId: "local", directory: "Default")
             }
             let currentVersion = try Self.downgradeToSchema5(path)
             try slot.removePins()
             let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
-            return try store.syncWriterState() == nil && slot.pinRead() == nil
+            return try !store.replicaActive() && slot.pinRead() == nil
                 && store.snapshot(windowId: "w").spaces.contains { $0.id == "local" }
                 && Self.userVersion(path) == currentVersion && Self.syncTablesPresent(path)
         }
@@ -240,9 +246,10 @@ public struct SyncPinsCheck {
             do {
                 let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
                 _ = try store.createSpaceInProfile(windowId: "w", name: "Committed", spaceId: "committed", directory: "Default")
+                try store.saveReplicaPending()
             }
             let newer = try slot.pinRead()
-            guard let older, let newer, generation(older) == 1, generation(newer) == 2 else { return false }
+            guard let older, let newer, older != newer else { return false }
             try slot.pinAdvance(expected: newer, next: older)
             return try verifyFenced(path, slot, lost: nil, pins: older)
         }
@@ -273,33 +280,30 @@ public struct SyncPinsCheck {
     }
 
     func fixture(_ path: String, _ slot: SyncPinsSlot) throws {
-        _ = try WorkspaceStore.openSyncPinsFixture(path: path, platform: slot)
-        guard try generation(slot.pinRead()) == 1 else { throw Failure("fixture did not pin generation 1") }
+        _ = try WorkspaceStore.openReplicaFixture(path: path, platform: slot)
+        guard try slot.pinRead() != nil else { throw Failure("fixture did not pin the replica") }
     }
 
     func verifyFenced(_ path: String, _ slot: SyncPinsSlot, lost: String?, pins: Data?) throws -> Bool {
         do {
             let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
             let spaces = store.snapshot(windowId: "w").spaces.map(\.id)
-            guard try store.syncWriterState() == .fenced, lost.map({ !spaces.contains($0) }) ?? true else { return false }
+            guard (try? store.verifyReplicaFixture()) == nil, lost.map({ !spaces.contains($0) }) ?? true else { return false }
             _ = try store.createSpaceInProfile(windowId: "w", name: "Local", spaceId: "local", directory: "Default")
             guard try slot.pinRead() == pins else { return false }
         }
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
-        return try store.syncWriterState() == .fenced
+        return try (try? store.verifyReplicaFixture()) == nil
             && store.snapshot(windowId: "w").spaces.contains { $0.id == "local" }
             && slot.pinRead() == pins
-    }
-
-    func generation(_ raw: Data?) -> Int? {
-        raw.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["generation"] as? Int
     }
 
     static func downgradeToSchema5(_ path: String) throws -> Int {
         guard let currentVersion = try userVersion(path), currentVersion > 5 else {
             throw Failure("expected a current database schema before downgrade")
         }
-        try execute(path, (syncTables.map { "DROP TABLE \($0);" } + ["PRAGMA user_version = 5;"]).joined())
+        let tables = syncTables + ["sync_replica", "sync_rows", "sync_pages", "sync_pace"]
+        try execute(path, (tables.map { "DROP TABLE IF EXISTS \($0);" } + ["PRAGMA user_version = 5;"]).joined())
         guard try userVersion(path) == 5, try !syncTablesPresent(path) else { throw Failure("downgrade to schema 5 failed") }
         return currentVersion
     }

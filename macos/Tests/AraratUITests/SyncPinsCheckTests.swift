@@ -39,6 +39,7 @@ private func interruptedEdit(_ path: String) throws -> Bool {
     let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
     do {
         _ = try store.createSpaceInProfile(windowId: "w", name: "Crash", spaceId: "crash", directory: "Default")
+        try store.saveReplicaPending()
         return false
     } catch {
         return true
@@ -99,7 +100,7 @@ private final class GroupSlot: SyncCredentialSlot {
 }
 
 @Test(arguments: [8, 9])
-@MainActor func restoredBeforeSetupOffersWriterReplacement(version: Int) async throws {
+@MainActor func restoredBeforeSetupKeepsCredentialsWithoutReplacement(version: Int) async throws {
     let root = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let path = root.appendingPathComponent("local.sqlite").path
@@ -110,7 +111,7 @@ private final class GroupSlot: SyncCredentialSlot {
         _ = try local.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
     }
     try SyncPinsCheck.execute(path, "PRAGMA user_version = \(version)")
-    _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
+    _ = try WorkspaceStore.openReplicaFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
     let before = try #require(try pins.pinRead())
     let slot = GroupSlot()
     let saved = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([1]), backup: "", creator: true))
@@ -133,19 +134,13 @@ private final class GroupSlot: SyncCredentialSlot {
         }
         try refusesOverwrite { _ = try sync.prepareCreate(deployment: deployment, choices: "{}") }
         try refusesOverwrite { try sync.joinPair(deployment: deployment, link: "", code: "") }
-        do {
-            _ = try sync.recoveryPreview(phrase: "", deployment: deployment)
-            Issue.record("Invalid recovery phrase accepted")
-        } catch CoreError.Store(let message) {
-            #expect(!message.contains("already has sync credentials"))
-        }
         let model = SyncSettingsModel(sync: sync)
         model.attach()
         defer { model.detach() }
         await withCheckedContinuation { done in
             sync.perform({ $0.retry() }) { _ in done.resume() }
         }
-        #expect(model.status.restoredWriter?.pinsSurvived == true)
+        #expect(model.status.restoredWriter == nil)
         #expect(!model.status.setupAvailable)
         #expect(try pins.pinRead() == before)
         #expect(slot.data == saved)

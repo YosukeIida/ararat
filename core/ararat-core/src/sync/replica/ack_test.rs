@@ -504,6 +504,8 @@ fn queued_write_holds_ack_across_activation() -> Result<()> {
     mac.image.pin.ancestors.insert(1, hash);
     mac.image.pin.stored.signed = encode(&head);
     mac.persist(Change::Evidence)?;
+    let boundary = array([uint(2), head]);
+    assert_eq!(mac.pairing_floor(&boundary), Err(invalid("Collection passed pending operations")));
     let relay = Receipt {
         boundary: array([uint(1), initial().0.sign(&A)?]),
         highest: None,

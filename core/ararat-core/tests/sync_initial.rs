@@ -18,7 +18,7 @@ use ararat_core::{
             RecoveryRotation, RecoverySelection,
         },
         merge::LogState,
-        pairing::{Joiner, Sponsor},
+        pairing::{Joiner, PairingPin, Sponsor},
         roster::Roster,
         snapshot::{self, Purpose, Snapshot},
         transport::{Client, Lease, Request, Response, Transport, base64url},
@@ -267,6 +267,20 @@ fn genesis_snapshot_has_no_heads() {
 
 #[test]
 fn pairing_binds_the_reservation_predecessor_and_durable_joiner_anchor() {
+    durable_pairing(None)
+}
+
+#[test]
+fn replica_pairing_keeps_the_confirmed_state_pin_after_reopening() {
+    durable_pairing(Some(PairingPin {
+        revision: 921,
+        floor: 802,
+        manifest: [37; 32],
+        deletions: [38; 32],
+    }))
+}
+
+fn durable_pairing(pin: Option<PairingPin>) {
     let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
     let epoch = genesis.epoch().unwrap();
     let peer = DeviceKeys::generate().unwrap();
@@ -284,7 +298,13 @@ fn pairing_binds_the_reservation_predecessor_and_durable_joiner_anchor() {
         identity
     );
     let anchor = AdmissionTarget::current(&epoch);
-    let target = sponsor.confirm(identity, anchor, 56).unwrap();
+    let target = match pin {
+        Some(point) => sponsor
+            .confirm_replica(identity, anchor, point, 56)
+            .unwrap(),
+        None => sponsor.confirm(identity, anchor, 56).unwrap(),
+    };
+    assert!(target.len() <= 4096);
     assert_eq!(joiner.receive_target(&target, 57).unwrap(), anchor);
     let path = temporary("pairing");
     let (db, _) = reopen(&path);
@@ -295,6 +315,20 @@ fn pairing_binds_the_reservation_predecessor_and_durable_joiner_anchor() {
         db.sync_paired_target(rendezvous, identity.id).unwrap(),
         anchor
     );
+    if let Some(point) = pin {
+        assert_eq!(
+            db.sync_paired_pin(identity.id).unwrap(),
+            (anchor, point)
+        );
+        assert!(db.sync_paired_pin([0; 32]).is_err());
+        db.cancel_replica_pairing([0; 32]).unwrap();
+        assert_eq!(db.sync_paired_pin(identity.id).unwrap(), (anchor, point));
+        db.cancel_replica_pairing(identity.id).unwrap();
+        db.cancel_replica_pairing(identity.id).unwrap();
+        assert!(db.sync_paired_target(rendezvous, identity.id).is_err());
+    } else {
+        assert!(db.sync_paired_pin(identity.id).is_err());
+    }
     let proposed = sponsor
         .admit(&admission, &epoch, &genesis.secrets, &genesis.keys, 59)
         .unwrap();

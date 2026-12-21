@@ -22,6 +22,31 @@ use crate::storage::Store;
 const PAIR_LIFETIME: u64 = 300;
 const PAIR_LIMIT: usize = 4096;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingPin {
+    pub revision: u64,
+    pub manifest: Digest,
+    pub floor: u64,
+    pub deletions: Digest,
+}
+
+impl PairingPin {
+    pub(super) fn value(self, target: AdmissionTarget) -> Value {
+        array([target.value(), uint(self.revision), bytes(self.manifest), array([uint(self.floor), bytes(self.deletions)])])
+    }
+
+    pub(super) fn parse(value: &Value) -> Result<(AdmissionTarget, Self)> {
+        let [target, revision, manifest, evidence] = tuple(value)?;
+        let [floor, deletions] = tuple(evidence)?;
+        Ok((AdmissionTarget::parse(target)?, Self {
+            revision: natural(revision)?,
+            manifest: fixed(manifest)?,
+            floor: natural(floor)?,
+            deletions: fixed(deletions)?,
+        }))
+    }
+}
+
 struct Suite;
 
 impl CipherSuite for Suite {
@@ -236,6 +261,7 @@ impl Joiner {
             JoinerChannel {
                 channel: Channel::new(self.invitation, Side::Joiner, &result.session_key),
                 target: None,
+                anchor: None,
             },
             result.message.serialize().to_vec(),
         ))
@@ -382,11 +408,19 @@ impl SponsorChannel {
         target: AdmissionTarget,
         now: u64,
     ) -> Result<Vec<u8>> {
+        self.offer(candidate, target, target.value(), now)
+    }
+
+    pub fn confirm_replica(&mut self, candidate: Candidate, target: AdmissionTarget, pin: PairingPin, now: u64) -> Result<Vec<u8>> {
+        self.offer(candidate, target, pin.value(target), now)
+    }
+
+    fn offer(&mut self, candidate: Candidate, target: AdmissionTarget, message: Value, now: u64) -> Result<Vec<u8>> {
         if self.candidate != Some(candidate) || self.target.is_some() {
             self.channel.closed = true;
             return Err(invalid("Pairing confirmation does not match the candidate"));
         }
-        let protected = self.channel.seal(&target.value(), now)?;
+        let protected = self.channel.seal(&message, now)?;
         self.target = Some(target);
         Ok(protected)
     }
@@ -431,6 +465,7 @@ impl SponsorChannel {
 }
 
 pub struct JoinerChannel {
+    anchor: Option<PairingPin>,
     channel: Channel,
     target: Option<AdmissionTarget>,
 }
@@ -444,7 +479,15 @@ impl JoinerChannel {
     }
 
     pub fn receive_target(&mut self, raw: &[u8], now: u64) -> Result<AdmissionTarget> {
-        let target = self.channel.open(raw, now, AdmissionTarget::parse)?;
+        let (target, anchor) = self.channel.open(raw, now, |value| {
+            if tuple::<4>(value).is_ok() {
+                let (target, pin) = PairingPin::parse(value)?;
+                Ok((target, Some(pin)))
+            } else {
+                Ok((AdmissionTarget::parse(value)?, None))
+            }
+        })?;
+        self.anchor = anchor;
         self.target = Some(target);
         Ok(target)
     }
@@ -467,6 +510,7 @@ impl JoinerChannel {
             target,
             self.channel.invitation.id,
             digest(&admission.candidate.sign),
+            self.anchor,
         )?;
         let protected = self.channel.seal(&admission.value(), now)?;
         self.channel.closed = true;

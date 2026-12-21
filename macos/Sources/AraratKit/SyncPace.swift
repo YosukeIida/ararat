@@ -4,6 +4,7 @@ struct SyncPace {
     enum Work { case edit, visits, idle }
 
     private(set) var active = false
+    private(set) var poll: ContinuousClock.Instant
     private(set) var receive: ContinuousClock.Instant
     private var last: ContinuousClock.Instant
     private var jitter: Duration = .zero
@@ -22,6 +23,7 @@ struct SyncPace {
         nextActivation = now
         nextRecovery = now
         nextReconnect = now
+        poll = now
         receive = now
         last = now
         edit = now + .seconds(15)
@@ -36,12 +38,7 @@ struct SyncPace {
 
     mutating func failed(_ error: String?, at now: ContinuousClock.Instant,
                          jitter: Double) -> ContinuousClock.Instant {
-        if error == "Relay request failed", active, let recoveryUntil, now < recoveryUntil {
-            let deadline = now + .seconds(2)
-            connectionRetry = deadline
-            edit = deadline
-            return deadline
-        }
+        if error == "Relay request failed" { return connectionFailed(at: now, jitter: jitter) }
         failures = min(failures + 1, 6)
         connectionRetry = nil
         let delay: Double
@@ -52,16 +49,25 @@ struct SyncPace {
             delay = reason.split(separator: " ").compactMap { Double($0) }.first ?? 60
         case "Relay returned HTTP 429":
             delay = 60
-        case "Relay request failed":
-            let deadline = now + .seconds(max(active ? 15 : 300, Double(3 << failures)) + jitter)
-            connectionRetry = deadline
-            return deadline
         default:
             let backoff = error == "Relay is reclaiming snapshot storage" ? 5 : Double(3 << failures)
             return now + .seconds(backoff + jitter)
         }
         retryAfter = now + .seconds(delay + jitter)
         return retryAfter
+    }
+
+    mutating func connectionFailed(at now: ContinuousClock.Instant, jitter: Double) -> ContinuousClock.Instant {
+        if active, let recoveryUntil, now < recoveryUntil {
+            let deadline = now + .seconds(2)
+            connectionRetry = deadline
+            edit = deadline
+            return deadline
+        }
+        failures = min(failures + 1, 6)
+        let deadline = now + .seconds(max(active ? 15 : 300, Double(3 << failures)) + jitter)
+        connectionRetry = deadline
+        return deadline
     }
 
     mutating func activity(_ value: Bool, at now: ContinuousClock.Instant, wake: Bool = false) {
@@ -108,6 +114,12 @@ struct SyncPace {
         if due == now { nextReconnect = now + .seconds(5) }
     }
 
+    mutating func waitForReplica(retryAt: UInt64, relayNow: UInt64, at now: ContinuousClock.Instant) {
+        let delay = max(retryAt, relayNow) - relayNow
+        retryAfter = now + .seconds(Double(delay))
+        receive = retryAfter
+    }
+
     mutating func received(at now: ContinuousClock.Instant, jitter: Double) {
         connectionRetry = nil
         failures = 0
@@ -115,6 +127,10 @@ struct SyncPace {
         last = now
         self.jitter = .seconds(jitter)
         receive = now + .seconds(active ? 15 : 300) + self.jitter
+    }
+
+    mutating func polled(at now: ContinuousClock.Instant) {
+        poll = now + .seconds(300)
     }
 
     mutating func checked(at now: ContinuousClock.Instant) {

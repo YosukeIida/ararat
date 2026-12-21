@@ -8,6 +8,9 @@ use super::{
 };
 
 pub trait PinStorage: Send + Sync {
+    fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>> {
+        Err(invalid("Profile allocation unavailable"))
+    }
     fn remove_legacy_sync(&self, _backup: Option<String>) -> bool {
         false
     }

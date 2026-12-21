@@ -263,6 +263,11 @@ struct Crash {
     before: std::sync::atomic::AtomicBool,
 }
 impl PinStorage for Crash {
+    fn allocate_profiles(&self, count: u64, _: Vec<String>, existing: Vec<String>) -> Result<Vec<String>, StoreError> {
+        assert_eq!(count, 1);
+        assert!(existing.is_empty());
+        Ok(vec!["Sync-Remote".into()])
+    }
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
         self.pins.read()
     }
@@ -402,6 +407,9 @@ struct LocalState {
 }
 impl Transport for LocalState {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        if r.url.ends_with("/v1/time") {
+            return Ok(Response { status: 200, body: encode(&array([uint(NOW), bytes(GENERATION)])) });
+        }
         let value = decode(&r.body, LOG_LIMIT).unwrap();
         let now = r
             .headers
@@ -424,17 +432,33 @@ impl Transport for LocalState {
         let rev = first + commits.len() as u64;
         let body = match r.url.rsplit('/').next().unwrap() {
             "page" => {
-                let start = tuple::<3>(&value)[0].as_integer().unwrap();
+                let [cursor, limit, _] = tuple(&value);
+                let (after, start, last) = if let Some(n) = cursor.as_integer() {
+                    (
+                        u64::try_from(n).unwrap(),
+                        u64::try_from(n).unwrap(),
+                        &[255; 32][..],
+                    )
+                } else {
+                    let [_, after, start, last] = tuple(cursor);
+                    (
+                        u64::try_from(after.as_integer().unwrap()).unwrap(),
+                        u64::try_from(start.as_integer().unwrap()).unwrap(),
+                        last.as_bytes().unwrap().as_slice(),
+                    )
+                };
                 let mut rows = std::collections::BTreeMap::new();
                 let mut proofs = vec![];
                 for (i, commit) in commits
                     .iter()
                     .enumerate()
-                    .skip(usize::try_from(start).unwrap() - first as usize)
+                    .skip((start - first).saturating_sub(1) as usize)
                 {
                     let [proof, bodies] = tuple(commit);
                     let index = i as u64 + first + 1;
-                    proofs.push(array([uint(index), bytes(encode(proof))]));
+                    if index > after {
+                        proofs.push(array([uint(index), bytes(encode(proof))]));
+                    }
                     let batch = &tuple::<2>(&tuple::<2>(proof)[0])[0];
                     for (w, row) in tuple::<6>(batch)[5]
                         .as_array()
@@ -456,17 +480,31 @@ impl Transport for LocalState {
                         );
                     }
                 }
-                let mut items = rows.into_values().collect::<Vec<_>>();
+                let mut items = rows
+                    .into_iter()
+                    .filter(|(key, (index, _))| (*index, key.as_slice()) > (start, last))
+                    .map(|(_, item)| item)
+                    .collect::<Vec<_>>();
                 items.sort_by_key(|v| v.0);
                 if self.lose_body.replace(false) {
                     items.pop();
                 }
+                let room = usize::try_from(limit.as_integer().unwrap()).unwrap() - proofs.len();
+                let done = items.len() <= room;
+                items.truncate(room);
+                let (pos, key) = if done {
+                    (rev, bytes([255; 32]))
+                } else if let Some((index, item)) = items.last() {
+                    (*index, tuple::<3>(item)[1].clone())
+                } else {
+                    (start, bytes(last))
+                };
                 array([
                     head,
                     array(proofs),
                     array(items.into_iter().map(|p| p.1)),
-                    array([bytes(base), uint(rev), uint(rev), bytes([255; 32])]),
-                    Value::Bool(true),
+                    array([bytes(base), uint(rev), uint(pos), key]),
+                    Value::Bool(done),
                     Value::Null,
                 ])
             }
@@ -724,6 +762,37 @@ fn store_captures_local_changes_and_activates_remote_records() {
     drop(store);
     let (_, ws) = Store::open_pinned(&path, None, pins).unwrap();
     assert_eq!(ws.profile_names["Default"].name, "Reader");
+}
+
+#[test]
+fn replica_restarts_profile_activation_after_interrupted_pin_write() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let client = |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+    let source = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&source, &pins, A);
+    let (ws, id) = archive_fixture();
+    let mut writer = Replica::open(&source, &pins).unwrap();
+    writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+    assert_eq!(writer.sync(&client(A), &CONTENT, &CONTENT, NOW, 128, &ws).unwrap(), Progress::Current);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replica");
+    let crash = Arc::new(Crash::default());
+    let open = || Store::open_pinned(&path, None, crash.clone()).unwrap();
+    let (store, local) = open();
+    start(&Connection::open(&path).unwrap(), &crash.pins, B);
+    crash.pins.fail_after_write.store(true, Ordering::SeqCst);
+    assert!(store.with_replica(|reader| reader.sync(
+        &client(B), &CONTENT, &CONTENT, NOW, 128, &local
+    )).is_err());
+    drop(store);
+    let (store, _) = open();
+    let recovered = store.with_replica(|reader| reader.local_workspace()).unwrap();
+    assert_eq!(recovered.logical_profile_id("Sync-Remote"), Some(PROFILE));
+    assert_eq!(recovered.profile_names["Sync-Remote"].name, "Home");
+    assert!(recovered.is_archived(&id));
 }
 
 #[test]
@@ -1642,6 +1711,100 @@ fn joined_head(epoch: &Epoch, seed: &Digest) -> Value {
     .sign(seed)
     .unwrap()
 }
+#[test]
+fn creator_approval_binds_the_backup_head_and_exclusions() {
+    use ararat_core::{
+        model::{Op, Record},
+        sync::initial::Choices,
+    };
+    let genesis = Genesis::generate(loopback().into(), GENERATION).unwrap();
+    let epoch = genesis.epoch().unwrap();
+    let relay = LocalState::default();
+    let head = joined_head(&epoch, &genesis.keys.signing);
+    relay.origin.replace(Some((head.clone(), epoch.base(), 1)));
+    let client = SyncClient::new(
+        &relay,
+        loopback(),
+        epoch.group(),
+        GENERATION,
+        genesis.keys.signing.clone(),
+    )
+    .unwrap();
+    let creator = || Creator::verify(&client, &epoch, &genesis.secrets.content).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store");
+    let backup = dir.path().join("backup");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let (local, id) = archive_fixture();
+    store.write_confirmed(local.to_ops()).unwrap();
+    store.sync_backup(backup.clone()).unwrap();
+    let mut choices = Choices::default();
+    let key = Key::v1("item", &id);
+    choices.keep_local.insert(key.clone());
+    let preview = creator().preview(&backup, &choices).unwrap();
+    assert!(preview.ready());
+    assert!(creator()
+        .install(
+            &store,
+            &backup,
+            &Choices::default(),
+            preview.approved_content
+        )
+        .is_err());
+    let another = dir.path().join("another");
+    store.sync_backup(another.clone()).unwrap();
+    assert!(creator()
+        .install(&store, &another, &choices, preview.approved_content)
+        .is_err());
+    relay.origin.replace(Some((head.clone(), [0; 32], 1)));
+    assert!(Creator::verify(&client, &epoch, &genesis.secrets.content).is_err());
+    relay.origin.replace(Some((head, epoch.base(), 1)));
+    assert!(!store.replica_active());
+    assert!(pins.read().unwrap().is_none());
+    pins.fail_after_write.store(true, Ordering::SeqCst);
+    let failure = creator()
+        .install(&store, &backup, &choices, preview.approved_content)
+        .unwrap_err();
+    assert!(store.replica_active(), "{failure:?}, {:?}", preview.mapping);
+    drop(store);
+    let (store, ws) = Store::open_pinned(&path, None, pins).unwrap();
+    assert!(ws.items.contains_key(&preview.mapping.id(&id)));
+    store
+        .write_confirmed(vec![Op::Put(Record::ProfileName {
+            directory: "Default".into(),
+            value: ProfileName {
+                name: "After restart".into(),
+                user_renamed: true,
+            },
+        })])
+        .unwrap();
+    store
+        .with_replica(|replica| {
+            assert!(replica.pending() >= 2);
+            let read = ararat_core::sync::crypto::epoch_key(
+                &genesis.secrets.content,
+                epoch.group(),
+                1,
+                "relay",
+            );
+            assert_eq!(
+                replica.sync(&client, &genesis.secrets.content, &read, NOW, 128, &ws)?,
+                Progress::Current
+            );
+            let winners = replica.state().winners();
+            assert!(!winners.contains_key(&key));
+            assert!(!winners.contains_key(&Key::v1("item", &preview.mapping.id(&id))));
+            assert!(winners.keys().any(|k| k.kind == "space"));
+            assert_eq!(
+                replica.local_workspace()?.profile_names["Default"].name,
+                "After restart"
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn install_pair(
     db: &Connection,
     pins: &MemoryPins,
@@ -2638,4 +2801,226 @@ fn refused_edit_is_bundled_with_later_edits() {
             "{reopen}"
         );
     }
+}
+
+#[test]
+fn creator_splits_publication() {
+    publish_tabs(400, false);
+}
+
+#[test]
+#[ignore]
+fn measure_creator_wal() {
+    publish_tabs(4000, true);
+}
+
+fn publish_tabs(n: usize, measure: bool) {
+    use ararat_core::sync::initial::Choices;
+    struct Relay {
+        inner: LocalState,
+        db: Connection,
+        path: std::path::PathBuf,
+    }
+    impl Transport for Relay {
+        fn execute(&self, request: Request) -> Result<Response, StoreError> {
+            if request.url.ends_with("/slot") {
+                let count = self.inner.commits.borrow().len();
+                if count > 0 {
+                    println!(
+                        "commit={count} wal={}",
+                        std::fs::metadata(&self.path).unwrap().len()
+                    );
+                }
+                assert_eq!(
+                    self.db
+                        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r
+                            .get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+            }
+            self.inner.execute(request)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store");
+    let backup = dir.path().join("backup");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let relay = Relay {
+        inner: LocalState::default(),
+        db: Connection::open(&path).unwrap(),
+        path: dir.path().join("store-wal"),
+    };
+    relay.inner.restarts.set(1);
+    let genesis = Genesis::generate(loopback().into(), GENERATION).unwrap();
+    let epoch = genesis.epoch().unwrap();
+    let head = joined_head(&epoch, &genesis.keys.signing);
+    relay.inner.origin.replace(Some((head, epoch.base(), 1)));
+    let client = SyncClient::new(
+        &relay,
+        loopback(),
+        epoch.group(),
+        GENERATION,
+        genesis.keys.signing.clone(),
+    )
+    .unwrap();
+    let (mut local, _) = archive_fixture();
+    local.create_tab("w", "https://bench.test").unwrap();
+    let tab = local.items[local.selected("w").unwrap()].clone();
+    for i in 1..n {
+        let mut item = tab.clone();
+        item.id = format!("tab-{i:06}");
+        item.membership.order = format!("a{i:06}V");
+        local.last_selected.insert(item.id.clone(), NOW * 1000);
+        local.items.insert(item.id.clone(), item);
+    }
+    store.write_confirmed(local.to_ops()).unwrap();
+    store.sync_backup(backup.clone()).unwrap();
+    let choices = Choices::default();
+    let creator = Creator::verify(&client, &epoch, &genesis.secrets.content).unwrap();
+    let preview = creator.preview(&backup, &choices).unwrap();
+    creator
+        .install(&store, &backup, &choices, preview.approved_content)
+        .unwrap();
+    let count = store.replica_pending().unwrap();
+    assert!(count > 1, "{count}");
+    if !measure {
+        return;
+    }
+    let read =
+        ararat_core::sync::crypto::epoch_key(&genesis.secrets.content, epoch.group(), 1, "relay");
+    relay
+        .db
+        .execute_batch("PRAGMA wal_autocheckpoint=0")
+        .unwrap();
+    let mut replica = Replica::open(&relay.db, pins.as_ref()).unwrap();
+    let ws = replica.local_workspace().unwrap();
+    let mut now = NOW;
+    loop {
+        match replica.sync(&client, &genesis.secrets.content, &read, now, 128, &ws).unwrap() {
+            Progress::Current => break,
+            Progress::Wait(next) if next > now && next < NOW + 3600 => now = next,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(replica.pending(), 0);
+    assert_eq!(relay.inner.commits.borrow().len() as u64, count);
+    println!(
+        "commit={count} wal={}",
+        std::fs::metadata(&relay.path).unwrap().len()
+    );
+}
+
+#[test]
+fn creator_keeps_excluded_space_and_tab_through_edits_and_receive() {
+    use ararat_core::{
+        model::{Op, Record},
+        sync::initial::Choices,
+    };
+    let genesis = Genesis::generate(loopback().into(), GENERATION).unwrap();
+    let epoch = genesis.epoch().unwrap();
+    let relay = LocalState::default();
+    let head = joined_head(&epoch, &genesis.keys.signing);
+    relay.origin.replace(Some((head, epoch.base(), 1)));
+    let client = SyncClient::new(
+        &relay,
+        loopback(),
+        epoch.group(),
+        GENERATION,
+        genesis.keys.signing.clone(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store");
+    let backup = dir.path().join("backup");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, _) = Store::open_pinned(&path, None, pins).unwrap();
+    let (mut local, _) = archive_fixture();
+    local.create_tab("w", "https://kept.test").unwrap();
+    let id = local.selected("w").unwrap().to_owned();
+    local.create_space("w", "Private", "private").unwrap();
+    store.write_confirmed(local.to_ops()).unwrap();
+    store.sync_backup(backup.clone()).unwrap();
+    let mut choices = Choices::default();
+    choices.keep_local.insert(Key::v1("item", &id));
+    choices.keep_local.insert(Key::v1("space", "private"));
+    let creator = || Creator::verify(&client, &epoch, &genesis.secrets.content).unwrap();
+    let preview = creator().preview(&backup, &choices).unwrap();
+    local.create_tab("w", "https://later.test").unwrap();
+    store.write_confirmed(local.to_ops()).unwrap();
+    assert!(
+        creator()
+            .install(&store, &backup, &choices, preview.approved_content)
+            .is_err()
+    );
+    assert!(!store.replica_active());
+    assert!(
+        store
+            .replica_local()
+            .unwrap()
+            .items
+            .contains_key(local.selected("w").unwrap())
+    );
+    let backup = dir.path().join("updated");
+    store.sync_backup(backup.clone()).unwrap();
+    let preview = creator().preview(&backup, &choices).unwrap();
+    creator()
+        .install(&store, &backup, &choices, preview.approved_content)
+        .unwrap();
+    let private = preview.mapping.id("private");
+    assert!(
+        store
+            .replica_local()
+            .unwrap()
+            .spaces
+            .iter()
+            .any(|s| s.id == private)
+    );
+    let kept = preview.mapping.id(&id);
+    let mut item = store.replica_local().unwrap().items[&kept].clone();
+    item.title = Some("Edited after install".into());
+    store
+        .write_confirmed(vec![Op::Put(Record::Item(item))])
+        .unwrap();
+    let read =
+        ararat_core::sync::crypto::epoch_key(&genesis.secrets.content, epoch.group(), 1, "relay");
+    store
+        .with_replica(|replica| {
+            let ws = replica.local_workspace()?;
+            assert_eq!(replica.pending(), 1);
+            assert_eq!(
+                replica.sync(&client, &genesis.secrets.content, &read, NOW, 128, &ws)?,
+                Progress::Current
+            );
+            let winners = replica.state().winners();
+            assert!(!winners.contains_key(&Key::v1("item", &id)));
+            assert!(!winners.contains_key(&Key::v1("item", &kept)));
+            let after = replica.local_workspace()?;
+            assert_eq!(
+                after.items[&kept].title.as_deref(),
+                Some("Edited after install")
+            );
+            let mut before = after.clone();
+            before.items.remove(&kept);
+            let mut incoming = after.clone();
+            incoming.items.get_mut(&kept).unwrap().title = Some("Shared".into());
+            replica.queue_workspace(&before, &incoming)?;
+            assert_eq!(
+                replica.sync(&client, &genesis.secrets.content, &read, NOW, 128, &after)?,
+                Progress::Current
+            );
+            assert!(
+                replica
+                    .state()
+                    .winners()
+                    .contains_key(&Key::v1("item", &kept))
+            );
+            assert_eq!(
+                replica.local_workspace()?.items[&kept].title.as_deref(),
+                Some("Edited after install")
+            );
+            Ok(())
+        })
+        .unwrap();
 }

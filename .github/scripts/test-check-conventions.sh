@@ -35,6 +35,9 @@ for project in spec-kit spec-kit-preset-design-diagrams spec-kit-screen-flow; do
   mkdir -p "$repo/third_party/$project"
   touch "$repo/third_party/$project/LICENSE" "$repo/third_party/$project/NOTICE"
 done
+mkdir -p "$repo/macos/Sources/Kit" "$repo/macos/Tests"
+printf '%s\n' 'try store.runReplicaSync()' 'try store.initialSyncBackup(); try store.initialSyncPreflight(); try store.prepareReplicaGenesis(); group.deployment()' > "$repo/macos/Sources/Kit/Sync.swift"
+printf '%s\n' 'try store.runSyncCycle()' > "$repo/macos/Tests/Legacy.swift"
 git -C "$repo" add -A
 uv run --no-project python "$check" "$repo"
 
@@ -50,11 +53,20 @@ printf '%s\n' '--- a/browser.cc' '+++ b/browser.cc' '@@ -0,0 +1 @@' '+// コメ�
 printf '+#import "ararat/core/ararat_window_host.h"\n' > "$repo/engine/patches/ararat/0001-host.patch"
 printf 'Notice\n' > "$repo/third_party/x/NOTICE"
 git -C "$repo" add -A
+printf '%s\n' 'try store.runSyncCycle()' 'let old = store.prepareSyncGenesis' 'try run_credential_sync()' 'try device.initialPreview()' 'try channel.confirm(candidate: c)' 'let a = channel.admit' 'try store.syncActive()' 'try syncCredentialDevice()' >> "$repo/macos/Sources/Kit/Sync.swift"
 if output=$(uv run --no-project python "$check" "$repo" 2>&1); then
   echo 'Expected the convention violations to fail the check' >&2
   exit 1
 fi
 for line in \
+  'macos/Sources/Kit/Sync.swift:3: legacy sync API runSyncCycle' \
+  'macos/Sources/Kit/Sync.swift:4: legacy sync API prepareSyncGenesis' \
+  'macos/Sources/Kit/Sync.swift:5: legacy sync API run_credential_sync' \
+  'macos/Sources/Kit/Sync.swift:6: legacy sync API initialPreview' \
+  'macos/Sources/Kit/Sync.swift:7: legacy sync API confirm' \
+  'macos/Sources/Kit/Sync.swift:8: legacy sync API admit' \
+  'macos/Sources/Kit/Sync.swift:9: legacy sync API syncActive' \
+  'macos/Sources/Kit/Sync.swift:10: legacy sync API syncCredentialDevice' \
   'specs/001-demo/spec.md: no Japanese translation specs/001-demo/spec.ja.md' \
   '.agents/skills/speckitx-plan/SKILL.md: no Japanese translation .agents/skills/speckitx-plan/SKILL.ja.md' \
   '.claude/skills/speckit/SKILL.md: no Japanese translation .claude/skills/speckit/SKILL.ja.md' \

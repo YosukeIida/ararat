@@ -3,7 +3,14 @@ pub use rotation::*;
 mod reenrollment;
 pub use reenrollment::*;
 use super::*;
-use ararat_core::sync::wire::Group;
+use ararat_core::{
+    storage::{StoreError, StoreFailure},
+    sync::{
+        replica::{Progress, Replica},
+        transport::{Request, Response, Transport},
+        wire::Group,
+    },
+};
 use zeroize::Zeroize;
 
 #[derive(uniffi::Record, Clone)]
@@ -38,7 +45,77 @@ struct Credentials {
     epoch: u64,
 }
 
+#[derive(uniffi::Enum)]
+pub enum SyncReplicaProgress {
+    Current,
+    Wait { retry_at_seconds: u64, relay_now_seconds: u64 },
+    NewBase,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncReplicaCycle {
+    pub group: Vec<u8>,
+    pub devices: Vec<Vec<u8>>,
+    pub pending: u64,
+    pub installed: bool,
+    pub progress: SyncReplicaProgress,
+}
+
+struct ReplicaTransport(Platform);
+
+impl Transport for ReplicaTransport {
+    fn execute(&self, request: Request) -> SyncResult<Response> {
+        let reply = self.0.request_raw(request)?;
+        Ok(Response { status: reply.status, body: reply.body })
+    }
+}
+
 impl Credentials {
+    fn sync_replica(
+        &self,
+        replica: &mut Replica<'_>,
+        transport: &ReplicaTransport,
+        mut periodic: bool,
+    ) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
+        let stopped = || StoreError::new("Sync stopped pending reset".into());
+        if replica.review().is_some() { return Err(stopped()) }
+        replica.devices(self.epoch)?;
+        let client = Client::new(
+            transport, &self.origin, self.group, self.generation, Zeroizing::new(self.signing),
+        )?;
+        let seconds = client.time()?;
+        let start = std::time::Instant::now();
+        let now = || seconds.checked_add(start.elapsed().as_secs())
+            .ok_or_else(|| StoreError::new("Relay time overflow".into()));
+        let read = epoch_key(&self.content, self.group, self.epoch, "relay");
+        let client = client.with_relay_clock(&now);
+        let progress = loop {
+            let local = replica.local_workspace()?;
+            let result = if periodic {
+                let poll = replica.periodic_sync(&client, &self.content, &read, seconds, 128, &local);
+                periodic = poll.ack.is_none();
+                poll.sync?
+            } else {
+                replica.sync(&client, &self.content, &read, seconds, 128, &local)?
+            };
+            if result != Progress::NewBase || !replica.admission_pending() { break result }
+            let bootstrap = client.replica_bootstrap(now()?, &self.operator)?;
+            if bootstrap.epoch != self.epoch { break result }
+            let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
+            if !replica.follow_admission(&client, &roster, &self.content, &read, now()?)? { break result }
+        };
+        let devices = replica.devices(self.epoch)?;
+        let progress = match progress {
+            Progress::ResetRoster => return Err(stopped()),
+            Progress::Current => SyncReplicaProgress::Current,
+            Progress::NewBase => SyncReplicaProgress::NewBase,
+            Progress::Wait(retry_at_seconds) => SyncReplicaProgress::Wait {
+                retry_at_seconds, relay_now_seconds: now()?,
+            },
+        };
+        Ok((devices, progress))
+    }
+
     fn read(bytes: Vec<u8>) -> Result<Self, CoreError> {
         serde_json::from_slice(&Zeroizing::new(bytes))
             .map_err(|_| invalid("Invalid sync credentials."))
@@ -47,6 +124,45 @@ impl Credentials {
 
 #[uniffi::export]
 impl WorkspaceStore {
+    pub fn run_replica_sync(
+        &self,
+        bytes: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+        periodic: bool,
+    ) -> Result<SyncReplicaCycle, CoreError> {
+        use crate::SyncFailureKind;
+
+        let credentials = Credentials::read(bytes).map_err(|error| CoreError::Sync {
+            message: error.to_string(), kind: SyncFailureKind::Other,
+        })?;
+        let transport = ReplicaTransport(Platform(platform));
+        self.store.with_replica(|replica| {
+            let result = credentials.sync_replica(replica, &transport, periodic);
+            let mut workspace = self.workspace.lock().unwrap();
+            self.store.flush()?;
+            let current = replica.local_workspace()?;
+            let installed = **workspace != current;
+            if installed {
+                self.install_received(&mut workspace, current);
+            }
+            let (devices, progress) = result?;
+            Ok(SyncReplicaCycle {
+                group: credentials.group.to_vec(),
+                devices: devices.into_iter().map(|id| id.to_vec()).collect(),
+                pending: replica.refresh_pending()? as u64,
+                installed,
+                progress,
+            })
+        }).map_err(|error| CoreError::Sync {
+            message: error.0,
+            kind: match error.1 {
+                StoreFailure::DatabaseBusy | StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
+                StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
+                _ => SyncFailureKind::Other,
+            },
+        })
+    }
+
     pub fn sync_install_count(&self) -> u64 {
         self.sync_installs
             .load(std::sync::atomic::Ordering::Acquire)
@@ -58,6 +174,29 @@ impl WorkspaceStore {
 
     pub fn dismiss_sync_update_notice(&self) -> Result<(), CoreError> {
         Ok(self.store.dismiss_sync_update_notice()?)
+    }
+
+    pub fn replica_backup_matches(&self, path: String) -> Result<bool, CoreError> {
+        Ok(self.store.replica_backup_matches(std::path::Path::new(&path))?)
+    }
+
+    pub fn replica_pending(&self) -> Result<u64, CoreError> {
+        Ok(self.store.replica_pending()?)
+    }
+
+    pub fn cancel_replica_pairing(&self, pairing: Option<Vec<u8>>, group: Option<Vec<u8>>) -> Result<(), CoreError> {
+        let device = if let Some(bytes) = pairing {
+            SyncDeviceAction::restore_pairing_credential(bytes)?.keys.candidate()?.id
+        } else {
+            let credentials = Credentials::read(group.ok_or_else(|| invalid("Missing pairing credentials"))?)?;
+            ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(&credentials.signing))
+        };
+        let _workspace = self.workspace.lock().unwrap();
+        Ok(self.store.cancel_replica_pairing(device)?)
+    }
+
+    pub fn replica_active(&self) -> bool {
+        self.store.replica_active()
     }
 
     pub fn sync_active(&self) -> bool {
@@ -116,6 +255,10 @@ impl SyncGroupAction {
         self.epoch.epoch()
     }
 
+    pub fn replica_devices(&self) -> Result<Vec<SyncDeviceStatus>, CoreError> {
+        Ok(self.devices(self.device.keys.candidate()?.id, &[]))
+    }
+
     pub fn device_status(
         &self,
         platform: Arc<dyn SyncPlatform>,
@@ -168,7 +311,7 @@ impl SyncGroupAction {
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncPairingInvitation, CoreError> {
         let platform = Platform(platform);
-        let client = self.client(&platform)?;
+        let client = self.client(&platform)?.for_replica_pair();
         let seconds = client.time()?;
         let mut invite = super::create_sync_pairing(seconds)?;
         invite.expires = invite
@@ -184,7 +327,7 @@ impl SyncGroupAction {
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<Option<Vec<u8>>, CoreError> {
         let platform = Platform(platform);
-        let client = self.client(&platform)?;
+        let client = self.client(&platform)?.for_replica_pair();
         Ok(client.poll_pair(sync_fixed(rendezvous)?, None, ordinal, client.time()?)?)
     }
 
@@ -196,7 +339,7 @@ impl SyncGroupAction {
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<(), CoreError> {
         let platform = Platform(platform);
-        let client = self.client(&platform)?;
+        let client = self.client(&platform)?.for_replica_pair();
         Ok(client.send_pair(
             sync_fixed(rendezvous)?,
             None,
@@ -340,6 +483,32 @@ impl Credentials {
         }
         Ok((bootstrap, Arc::new(roster)))
     }
+}
+
+#[uniffi::export]
+pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
+    let credentials = Credentials::read(bytes)?;
+    let adapter = Platform(platform);
+    let client = Client::new(&adapter, &credentials.origin, credentials.group,
+        credentials.generation, Zeroizing::new(credentials.signing))?;
+    let bootstrap = client.replica_bootstrap(client.time()?, &credentials.operator)?;
+    let roster = Roster::verify(&bootstrap.revisions, credentials.group, credentials.generation, credentials.genesis)?;
+    if bootstrap.epoch != credentials.epoch || !roster.active_devices().iter().any(|(id,_)| *id == ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(&credentials.signing))) {
+        return Err(invalid("The initial group changed. Review the workspace again."));
+    }
+    let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &credentials.content)?;
+    if epoch.roster_tip() != bootstrap.tip {
+        return Err(invalid("Bootstrap does not match the signed roster."));
+    }
+    Ok(Arc::new(SyncGroupAction {
+        origin: credentials.origin.clone(), operator: credentials.operator, epoch: Arc::new(epoch),
+        secrets: EpochSecrets {
+            content: Zeroizing::new(credentials.content), recovery: Zeroizing::new(credentials.recovery),
+        },
+        device: Arc::new(SyncDeviceAction { keys: DeviceKeys {
+            signing: Zeroizing::new(credentials.signing), sealing: Zeroizing::new(credentials.sealing),
+        }}),
+    }))
 }
 
 fn restore_group(
@@ -585,7 +754,7 @@ impl SyncDeviceAction {
             [0; 16],
             generation,
             self.keys.signing.clone(),
-        )
+        ).map(Client::for_replica_pair)
     }
 }
 

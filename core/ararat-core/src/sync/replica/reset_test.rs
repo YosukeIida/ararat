@@ -638,9 +638,9 @@ fn reset_replaces_shared_records_and_keeps_device_preferences() -> Result<()> {
     let (db, pins) = setup()?;
     db.execute_batch(
         "CREATE TABLE records(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id));
-        CREATE TABLE journal(kind TEXT,id TEXT,body TEXT);
-        CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY,intent BLOB,status TEXT);",
+        CREATE TABLE journal(kind TEXT,id TEXT,body TEXT);",
     )?;
+    db.execute_batch(crate::sync::store::SCHEMA)?;
     let mut local = Workspace::default();
     local.settings.tooltips_shown = !local.settings.tooltips_shown;
     local.download_device.directory = "/local".into();

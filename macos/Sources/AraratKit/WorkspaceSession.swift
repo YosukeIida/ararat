@@ -9,8 +9,6 @@ public final class WorkspaceSession: @unchecked Sendable {
     public let queue = DispatchQueue(label: "Ararat.workspace")
     @MainActor lazy var downloadResults = DownloadResults()
     public var store: WorkspaceStore?
-    private let syncQueue = DispatchQueue(label: "Ararat.sync")
-    private var syncPlatform: SyncPlatformAdapter?
     public private(set) var workspaceSync: WorkspaceSync?
     public var purgeHistory: ((String, String, UInt64, @escaping (Bool) -> Void) -> Void)?
     public var finishCrashRecovery: (() -> Void)?
@@ -49,7 +47,6 @@ public final class WorkspaceSession: @unchecked Sendable {
         let enableInitialShortcut = bundleIdentifier != "net.iodine2.ararat.preview"
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: enableInitialShortcut, platform: platform)
         self.store = store
-        syncPlatform = platform
         workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path), userData: userData) { [weak self] in
             DispatchQueue.main.async {
                 let pages = store.takeSyncPageChanges()
@@ -74,19 +71,6 @@ public final class WorkspaceSession: @unchecked Sendable {
         for adapter in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
             if let id = selections[adapter.windowID] {
                 adapter.loadSelectionAfterSync(id, claimed: &claimed)
-            }
-        }
-    }
-
-    public func sync(_ cycle: SyncCycle, window: String, completion: @escaping (Result<WorkspaceSnapshot, Error>) -> Void) {
-        queue.async {
-            guard let store = self.store, let platform = self.syncPlatform else {
-                DispatchQueue.main.async { completion(.failure(CoreError.Store(message: "Sync is unavailable."))) }
-                return
-            }
-            self.syncQueue.async {
-                let result = Result { try store.runSyncCycle(windowId: window, cycle: cycle, platform: platform) }
-                DispatchQueue.main.async { completion(result) }
             }
         }
     }

@@ -126,6 +126,10 @@ The DO checks for collection within a minute of a commit or ACK update and sched
 
 Require a fresh random ID for creation. Never convert a stale put into a create. Restore before collection must observe all deletions and start a new generation. After collection explicit recreation requires a fresh ID. Reject replay and writes based below the floor.
 
+During pairing the sponsor queries the relay for the collection floor F. It checks that F has not moved backwards, does not exceed its own ACK limit and has a boundary manifest consistent with the verified chain. The encrypted pairing channel carries F and a digest of deletions after F. The joining Mac checks that the current floor lies between F and the sponsor’s pinned revision, inclusive, and verifies the deletions after F.
+
+The relay’s clock determines when the 30-day deadline expires, so the sponsor cannot independently verify that all required ACKs are in. If the relay falsely claims it can collect early, the joining Mac has no evidence of deletions at or below F. The signed manifest root still detects missing or altered live items.
+
 ### A restore blocking an ACK
 
 Keep verifying and pinning new revisions while a queued restore blocks the ACK. The first time this Mac observes both a pending restore and an ACK limit (ack_limit) below the verified revision, save the relay time from GET /v1/time. If the request fails, try again on the next sync. Keep one start time for this Mac’s sync state. Reports, retries, new operation IDs, additional restores, restarts and key rotations leave it unchanged. Clear it when the ACK limit catches up to the verified revision or when no restores remain pending. The next restore gets a new start time even if other edits are still queued. If retries stop, immediately offer the choice in §6. A daily quota pause alone is temporary.

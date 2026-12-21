@@ -125,7 +125,7 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
     db.execute_batch("DROP INDEX sync_checkpoint_upload")
         .unwrap();
     world.reopen(0);
-    assert_eq!(version(), 11);
+    assert_eq!(version(), 12);
     assert!(pins.legacy.lock().unwrap().is_none());
     assert_eq!(
         db.query_row("SELECT count(*) FROM sync_outbox", [], |row| row
@@ -188,7 +188,7 @@ fn records(db: &rusqlite::Connection) -> Vec<(String, String, String)> {
 }
 
 #[test]
-fn version_eleven_keeps_local_edits_and_rolls_back_a_failed_reset() {
+fn version_twelve_keeps_local_edits_and_rolls_back_a_failed_reset() {
     for removed in [false, true] {
         let (mut world, tab) = World::with_shared_tab();
         let mac = &mut world.macs[0];
@@ -233,7 +233,7 @@ fn version_eleven_keeps_local_edits_and_rolls_back_a_failed_reset() {
         db.execute_batch("DROP TRIGGER fail_reset").unwrap();
         world.reopen(0);
         assert!(!world.macs[0].store().sync_enabled());
-        assert_eq!(version(), 11);
+        assert_eq!(version(), 12);
         assert_eq!(count("uncaptured_edits"), 0);
         assert_eq!(records(&db), before);
         assert!(pins.legacy.lock().unwrap().is_none());
@@ -252,7 +252,7 @@ fn version_eleven_keeps_local_edits_and_rolls_back_a_failed_reset() {
 }
 
 #[test]
-fn version_eleven_without_sync_preserves_the_workspace() {
+fn version_twelve_without_sync_preserves_the_workspace() {
     let path = sync_support::temporary("plain-nine");
     let (db, mut ws) = sync_support::reopen(&path);
     db.write_confirmed(ws.create_space("w", "Plain", "plain").unwrap())
@@ -270,7 +270,7 @@ fn version_eleven_without_sync_preserves_the_workspace() {
 }
 
 #[test]
-fn version_eleven_retries_legacy_cleanup_after_reset_commit() {
+fn version_twelve_retries_legacy_cleanup_after_reset_commit() {
     let path = sync_support::temporary("interrupted-reset");
     drop(sync_support::reopen(&path));
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -279,21 +279,22 @@ fn version_eleven_retries_legacy_cleanup_after_reset_commit() {
     let pins = sync_support::pins(&path);
     *pins.legacy.lock().unwrap() = Some(vec![8]);
     drop(ararat_core::storage::Store::open(&path).unwrap());
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 11);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 12);
     assert!(pins.legacy.lock().unwrap().is_some());
+    conn.execute_batch("PRAGMA user_version=11").unwrap();
     pins.interrupt_cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(sync_support::reopen(&path));
     assert_eq!(conn.query_row("SELECT backup FROM legacy_sync_cleanup", [], |r| r.get::<_, String>(0)).unwrap(), "pending.sqlite");
     *pins.legacy.lock().unwrap() = Some(vec![8]);
-    *pins.slot.lock().unwrap() = Some(vec![11]);
+    *pins.slot.lock().unwrap() = Some(vec![12]);
     drop(sync_support::reopen(&path));
     assert!(pins.legacy.lock().unwrap().is_none());
     drop(sync_support::reopen(&path));
-    assert_eq!(*pins.slot.lock().unwrap(), Some(vec![11]));
+    assert_eq!(*pins.slot.lock().unwrap(), Some(vec![12]));
 }
 
 #[test]
-fn version_eleven_resets_old_log_and_accepts_the_first_new_receipt() {
+fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
     use sync_support::{fixture, reopen, store, temporary};
     for version in [9, 10] {
         let (epoch, genesis, _, _) = fixture();
@@ -330,7 +331,7 @@ fn version_eleven_resets_old_log_and_accepts_the_first_new_receipt() {
         assert_eq!(
             sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            11
+            12
         );
         db.enable_sync(&epoch, sync_support::device(&A), &genesis).unwrap();
         drop(db);
@@ -352,7 +353,7 @@ fn version_eleven_resets_old_log_and_accepts_the_first_new_receipt() {
 #[test]
 fn update_notice_stays_dismissed_and_local_data_survives_reset() {
     use sync_support::{fixture, reopen, store, temporary};
-    for version in [9, 10] {
+    for version in [9, 10, 11] {
         let (epoch, genesis, _, _) = fixture();
         let path = temporary("local-before-reset");
         let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");

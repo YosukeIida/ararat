@@ -627,7 +627,7 @@ func syncImportNoticeAppearsOnlyWhileSyncIsOn(active: Bool) async throws {
     try OnboardingFixtures.showcaseSidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"),
                                                 atomically: true, encoding: .utf8)
     let session = WorkspaceSession()
-    session.store = try active ? WorkspaceStore.openSyncPinsFixture(path: path, platform: MemorySlot(path))
+    session.store = try active ? WorkspaceStore.openReplicaFixture(path: path, platform: MemorySlot(path))
                                : WorkspaceStore.open(path: path)
     let workspace = WorkspaceAdapter(windowID: "onboarding", session: session)
     let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
@@ -663,7 +663,7 @@ func refusedWorkspaceStillImportsExistingProfilesData() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("workspace.sqlite").path
         let session = WorkspaceSession()
-        let store = try WorkspaceStore.openSyncPinsFixture(path: path, platform: MemorySlot(path))
+        let store = try WorkspaceStore.openReplicaFixture(path: path, platform: MemorySlot(path))
         session.store = store
         let sidebar = OnboardingFixtures.showcaseSidebar.replacingOccurrences(of: "University", with: "Profile 8")
         let original = sidebar.replacingOccurrences(of: #"{"custom":{"_0":{"directoryBasename":"Profile 8"}}}"#, with: #"{"default":true}"#)

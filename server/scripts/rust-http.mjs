@@ -10,6 +10,16 @@ if (argument && !checkpoint && argument !== "--staging") throw new Error("Unexpe
 const staging = argument === "--staging";
 const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
 const tests = cycle ? [
+  "cancel_interrupted_install_then_pair_again",
+  "joined_mac_acks_and_sponsors_after_collection",
+  "relay_hides_a_deletion_behind_a_false_boundary",
+  "replica_creator_resumes_initial_publication",
+  "periodic_replica_ack_advances_collection",
+  "replica_pairing_after_collection",
+  "replica_pairing_collects_deletion_during_offer",
+  "replica_pairing_collects_without_deletion_during_offer",
+  "replica_pairing_below_collection_floor",
+  "replica_pairing_from_recent_proof",
   "browsing_during_receive",
   "arc_reimport_before_sending_deletions",
   "title_changes_on_every_request_allow_receive",
