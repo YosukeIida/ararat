@@ -2197,3 +2197,445 @@ fn measure_edit(n: usize) {
         edits[2]
     );
 }
+
+#[derive(Default)]
+struct PacedRelay {
+    inner: LocalState,
+    used: Cell<u64>,
+    reads: Cell<u32>,
+    slots: Cell<u32>,
+    commits: Cell<u32>,
+    refuse: Cell<bool>,
+    throttle: Cell<bool>,
+}
+
+impl Transport for PacedRelay {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        if r.url.ends_with("/limits") {
+            self.reads.set(self.reads.get() + 1);
+            return Ok(Response {
+                status: 200,
+                body: encode(&array(
+                    [0, 0, 0, 0, 0, 0, self.used.get(), 0]
+                        .map(uint)
+                        .into_iter()
+                        .chain([Value::Null]),
+                )),
+            });
+        }
+        if r.url.ends_with("/slot") {
+            self.slots.set(self.slots.get() + 1);
+            if self.throttle.take() {
+                return Ok(retry(429, uint(60)));
+            }
+        }
+        if r.url.ends_with("/commit") {
+            self.commits.set(self.commits.get() + 1);
+            if self.refuse.get() {
+                return Ok(retry(507, Value::Null));
+            }
+        }
+        self.inner.execute(r)
+    }
+}
+
+fn paced_sender<'a>(db: &'a Connection, pins: &'a MemoryPins, now: u64) -> Replica<'a> {
+    start(db, pins, A);
+    let mut mac = Replica::open(db, pins).unwrap();
+    mac.queue(vec![edit("one")], vec![]).unwrap();
+    mac.schedule(now, false).unwrap();
+    mac
+}
+
+impl PacedRelay {
+    fn run(&self, mac: &mut Replica<'_>, now: u64) -> Progress {
+        let client =
+            SyncClient::new(self, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        mac.sync(&client, &CONTENT, &CONTENT, now, 128, &Workspace::default())
+            .unwrap()
+    }
+}
+
+#[test]
+fn capacity_507_suspends_commits_across_reopen() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let relay = PacedRelay::default();
+    relay.refuse.set(true);
+    paced_sender(&db, &pins, NOW);
+    let reset = NOW + 86400 - NOW % 86400;
+    for t in [3, 300, 600, 900] {
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        assert_eq!(relay.run(&mut mac, NOW + t), Progress::Wait(reset));
+        assert_eq!(mac.pending(), 1);
+    }
+    assert_eq!(relay.commits.get(), 1);
+    assert_eq!(relay.slots.get(), 1);
+    assert_eq!(relay.reads.get(), 1);
+    let status = Replica::open(&db, &pins).unwrap().send_status().unwrap();
+    assert_eq!(status.limit, Some(Limit::Capacity(reset)));
+}
+
+#[test]
+fn slot_throttle_refreshes_limits_before_retry() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let relay = PacedRelay::default();
+    let mut mac = paced_sender(&db, &pins, NOW);
+    relay.throttle.set(true);
+    assert_eq!(relay.run(&mut mac, NOW + 3), Progress::Wait(NOW + 63));
+    relay.used.set(50000);
+    assert_eq!(
+        relay.run(&mut mac, NOW + 63),
+        Progress::Wait(NOW + 86400 - NOW % 86400)
+    );
+    assert_eq!(relay.reads.get(), 2);
+    assert_eq!(relay.slots.get(), 1);
+}
+
+#[test]
+fn midnight_refreshes_recent_limits_and_reserves_both_writers_acks() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let relay = PacedRelay::default();
+    let reset = NOW + 86400 - NOW % 86400;
+    let mut mac = paced_sender(&db, &pins, reset - 100);
+    relay.used.set(49971);
+    assert_eq!(relay.run(&mut mac, reset - 97), Progress::Wait(reset));
+    assert_eq!(relay.slots.get(), 0);
+    relay.used.set(0);
+    let Progress::Wait(at) = relay.run(&mut mac, reset) else {
+        panic!()
+    };
+    assert!((reset + 1..=reset + 2).contains(&at));
+    assert_eq!(relay.reads.get(), 2);
+}
+
+#[test]
+fn idle_midnight_refreshes_even_without_a_send() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let relay = PacedRelay::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    let reset = NOW + 86400 - NOW % 86400;
+    mac.schedule(reset - 1, false).unwrap();
+    assert_eq!(relay.run(&mut mac, reset - 1), Progress::Current);
+    assert_eq!(relay.run(&mut mac, reset), Progress::Current);
+    assert_eq!(relay.reads.get(), 2);
+}
+
+struct Refusing<'a> {
+    paced: PacedRelay,
+    delay: Value,
+    interrupt: Option<&'a Connection>,
+    pages: Cell<u32>,
+    attempts: RefCell<Vec<Vec<u8>>>,
+}
+
+impl Transport for Refusing<'_> {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        if r.url.ends_with("/page") {
+            self.pages.set(self.pages.get() + 1);
+        }
+        if r.url.ends_with("/commit") {
+            self.attempts.borrow_mut().push(r.body.clone());
+            if self.attempts.borrow().len() > 1 {
+                return self.paced.execute(r);
+            }
+            if let Some(db) = self.interrupt {
+                db.execute_batch("CREATE TEMP TRIGGER stop BEFORE INSERT ON sync_replica BEGIN SELECT RAISE(ABORT,'killed'); END;").unwrap();
+            }
+            return Ok(retry(507, self.delay.clone()));
+        }
+        self.paced.execute(r)
+    }
+}
+
+fn refusing(delay: Value, interrupt: Option<&Connection>) -> Refusing<'_> {
+    Refusing {
+        paced: PacedRelay::default(),
+        attempts: RefCell::default(),
+        delay,
+        interrupt,
+        pages: Cell::new(0),
+    }
+}
+
+const MIDNIGHT: u64 = NOW + 86400 - NOW % 86400;
+
+#[test]
+fn interrupted_after_refusal() {
+    for delay in [Value::Null, uint(MIDNIGHT - NOW - 3)] {
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        let relay = refusing(delay, Some(&db));
+        let client =
+            SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        let mut mac = paced_sender(&db, &pins, NOW);
+        let result = mac.sync(
+            &client,
+            &CONTENT,
+            &CONTENT,
+            NOW + 3,
+            128,
+            &Workspace::default(),
+        );
+        assert!(result.is_err());
+        db.execute_batch("DROP TRIGGER stop").unwrap();
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        let pages = relay.pages.get();
+        mac.sync(
+            &client,
+            &CONTENT,
+            &CONTENT,
+            NOW + 300,
+            128,
+            &Workspace::default(),
+        )
+        .unwrap();
+        assert!(relay.pages.get() > pages);
+        assert_eq!(mac.pending(), 0);
+        let attempts = relay.attempts.borrow();
+        assert_eq!(attempts[0], attempts[1]);
+    }
+}
+
+#[test]
+fn ordinary_reply_one_second_later() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let relay = refusing(uint(MIDNIGHT - NOW - 4), None);
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut mac = paced_sender(&db, &pins, NOW);
+    let progress = mac
+        .sync(
+            &client,
+            &CONTENT,
+            &CONTENT,
+            NOW + 3,
+            128,
+            &Workspace::default(),
+        )
+        .unwrap();
+    let status = Replica::open(&db, &pins).unwrap().send_status().unwrap();
+    assert_eq!(status.limit, Some(Limit::Ordinary(MIDNIGHT)));
+    assert_eq!(progress, Progress::Wait(MIDNIGHT));
+}
+
+struct Edge<'a> {
+    paced: PacedRelay,
+    first: RefCell<Option<Response>>,
+    clock: Cell<u64>,
+    replied: u64,
+    interrupt: Option<(&'a Connection, &'a str)>,
+    pages: Cell<u32>,
+    bodies: RefCell<Vec<Vec<u8>>>,
+}
+impl Transport for Edge<'_> {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        if r.url.ends_with("/page") {
+            self.pages.set(self.pages.get() + 1);
+        }
+        if r.url.ends_with("/commit") {
+            self.bodies.borrow_mut().push(r.body.clone());
+            if let Some(reply) = self.first.take() {
+                if let Some((db, sql)) = self.interrupt {
+                    db.execute_batch(sql).unwrap();
+                }
+                self.clock.set(self.replied);
+                return Ok(reply);
+            }
+        }
+        self.paced.execute(r)
+    }
+}
+impl<'a> Edge<'a> {
+    fn new(
+        first: Response,
+        sent: u64,
+        replied: u64,
+        interrupt: Option<(&'a Connection, &'a str)>,
+    ) -> Self {
+        let paced = PacedRelay::default();
+        paced.inner.restarts.set(1);
+        Self {
+            paced,
+            first: RefCell::new(Some(first)),
+            clock: Cell::new(sent),
+            replied,
+            interrupt,
+            pages: Cell::new(0),
+            bodies: RefCell::default(),
+        }
+    }
+    fn sync(&self, mac: &mut Replica<'_>) -> Result<Progress, StoreError> {
+        let clock = || Ok(self.clock.get());
+        let client = SyncClient::new(self, loopback(), GROUP, GENERATION, Zeroizing::new(A))
+            .unwrap()
+            .with_relay_clock(&clock);
+        mac.sync(&client, &CONTENT, &CONTENT, 0, 128, &Workspace::default())
+    }
+    fn at(&self, mac: &mut Replica<'_>, t: u64) -> Progress {
+        self.clock.set(t);
+        self.sync(mac).unwrap()
+    }
+}
+
+#[test]
+fn every_failure_point_leaves_db_and_memory_consistent() {
+    let abort = |on: &str| {
+        format!("CREATE TEMP TRIGGER stop BEFORE {on} BEGIN SELECT RAISE(ABORT,'killed'); END;")
+    };
+    for (point, sql, staged) in [
+        ("pace", abort("UPDATE ON sync_pace"), false),
+        ("journal", abort("INSERT ON sync_replica"), false),
+        ("activate", abort("UPDATE ON sync_replica"), true),
+        ("pins", "CREATE TEMP TABLE unused(x)".into(), true),
+    ] {
+        for delay in [Value::Null, uint(MIDNIGHT - NOW - 3)] {
+            let capacity = delay.is_null();
+            let db = Connection::open_in_memory().unwrap();
+            let pins = MemoryPins::default();
+            let relay = Edge::new(retry(507, delay), NOW + 3, NOW + 3, Some((&db, &sql)));
+            let mut mac = paced_sender(&db, &pins, NOW);
+            if point == "pins" {
+                relay.sync_until_commit(&mut mac, &pins);
+            } else {
+                assert!(relay.sync(&mut mac).is_err(), "{point}");
+            }
+            let (pages, commits) = (relay.pages.get(), relay.bodies.borrow().len());
+            assert_eq!(mac.pending(), 1);
+            db.execute_batch("DROP TRIGGER IF EXISTS stop").unwrap();
+            relay.clock.set(NOW + 300);
+            assert!(relay.sync(&mut mac).is_err());
+            assert!(mac.queue(vec![edit("two")], vec![]).is_err());
+            assert_eq!(
+                (relay.pages.get(), relay.bodies.borrow().len()),
+                (pages, commits),
+                "{point}"
+            );
+            drop(mac);
+
+            let mut mac = Replica::open(&db, &pins).unwrap();
+            assert_eq!(mac.pending(), 1);
+            let limit = mac.send_status().unwrap().limit;
+            let want = if capacity {
+                Limit::Capacity(MIDNIGHT)
+            } else {
+                Limit::Ordinary(MIDNIGHT)
+            };
+            assert_eq!(limit, staged.then_some(want), "{point}");
+            let progress = relay.at(&mut mac, NOW + 300);
+            assert!(relay.pages.get() > pages, "{point}");
+            let bodies = relay.bodies.borrow();
+            if staged && capacity {
+                assert_eq!(
+                    (progress, bodies.len(), mac.pending()),
+                    (Progress::Wait(MIDNIGHT), 1, 1)
+                );
+            } else {
+                assert_eq!(
+                    (progress, bodies.len(), mac.pending()),
+                    (Progress::Current, 2, 0),
+                    "{point}"
+                );
+                assert_eq!(bodies[0] == bodies[1], !staged, "{point}");
+            }
+        }
+    }
+}
+impl Edge<'_> {
+    fn sync_until_commit(&self, mac: &mut Replica<'_>, pins: &MemoryPins) {
+        struct Arm<'a, 'b>(&'a Edge<'b>, &'a MemoryPins);
+        impl Transport for Arm<'_, '_> {
+            fn execute(&self, r: Request) -> Result<Response, StoreError> {
+                if r.url.ends_with("/commit") {
+                    self.1.fail_after_write.store(true, Ordering::SeqCst);
+                }
+                self.0.execute(r)
+            }
+        }
+        let arm = Arm(self, pins);
+        let client =
+            SyncClient::new(&arm, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        assert!(
+            mac.sync(
+                &client,
+                &CONTENT,
+                &CONTENT,
+                NOW + 3,
+                128,
+                &Workspace::default()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn other_waits_keep_the_attempt() {
+    for (status, delay, due) in [
+        (429, uint(60), NOW + 63),
+        (429, Value::Null, MIDNIGHT),
+        (429, uint(MIDNIGHT - NOW - 3), MIDNIGHT),
+        (409, uint(3), NOW + 6),
+    ] {
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        let relay = Edge::new(retry(status, delay), NOW + 3, NOW + 3, None);
+        let mut mac = paced_sender(&db, &pins, NOW);
+        let Progress::Wait(at) = relay.sync(&mut mac).unwrap() else {
+            panic!()
+        };
+        assert!((due..=due + 2).contains(&at), "{status}");
+        drop(mac);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        assert_eq!(relay.at(&mut mac, NOW + 4), Progress::Wait(at));
+        assert_eq!(relay.bodies.borrow().len(), 1);
+        relay.at(&mut mac, at + 3);
+        let bodies = relay.bodies.borrow();
+        assert_eq!(bodies.len(), 2, "{status}");
+        assert_eq!(bodies[0], bodies[1], "{status}");
+        assert_eq!(mac.pending(), 0);
+    }
+}
+
+#[test]
+fn ordinary_refusal_rereads_limits_before_the_next_send() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let relay = Edge::new(retry(507, uint(MIDNIGHT - NOW - 3)), NOW + 3, NOW + 3, None);
+    let mut mac = paced_sender(&db, &pins, NOW);
+    assert_eq!(relay.sync(&mut mac).unwrap(), Progress::Wait(MIDNIGHT));
+    relay.paced.used.set(50000);
+    assert_eq!(relay.at(&mut mac, NOW + 300), Progress::Wait(MIDNIGHT));
+    assert_eq!(
+        (relay.paced.reads.get(), relay.bodies.borrow().len()),
+        (2, 1)
+    );
+}
+
+#[test]
+fn refused_edit_is_bundled_with_later_edits() {
+    for reopen in [false, true] {
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        let relay = Edge::new(retry(507, Value::Null), NOW + 3, NOW + 3, None);
+        let mut mac = paced_sender(&db, &pins, NOW);
+        assert_eq!(relay.sync(&mut mac).unwrap(), Progress::Wait(MIDNIGHT));
+        if reopen {
+            drop(mac);
+            mac = Replica::open(&db, &pins).unwrap();
+        }
+        mac.queue(vec![edit("two")], vec![]).unwrap();
+        for t in [0, 5] {
+            relay.at(&mut mac, MIDNIGHT + t);
+        }
+        assert_eq!(
+            (relay.bodies.borrow().len(), mac.pending()),
+            (2, 0),
+            "{reopen}"
+        );
+    }
+}
