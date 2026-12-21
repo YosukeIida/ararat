@@ -287,7 +287,7 @@ fn frozen_signed_log_verifies_through_the_rust_reader() {
     let opened = epoch
         .open(&unhex_vec(log["log"].as_str().unwrap()), &name)
         .unwrap();
-    let mut state = ararat_core::sync::merge::State::default();
+    let mut state = ararat_core::sync::merge::LogState::default();
     let batch = state
         .admit(&epoch, opened, 1_790_000_000_000)
         .unwrap()

@@ -14,7 +14,7 @@ use ararat_core::{
     sync::{
         clock::{Reading, Sample},
         crypto::{Epoch, Sealed, derive, digest, public_key},
-        merge::State,
+        merge::LogState,
         pins::PinStorage,
         snapshot::{self, Snapshot, Verified},
         wire::*,
@@ -44,13 +44,14 @@ pub struct MemoryPins {
     pub reads: std::sync::atomic::AtomicUsize,
     pub writes: std::sync::atomic::AtomicUsize,
     pub slot: Mutex<Option<Vec<u8>>>,
+    pub legacy: Mutex<Option<Vec<u8>>>,
     pub fail_after_write: std::sync::atomic::AtomicBool,
     pub reading: Mutex<Option<Reading>>,
 }
 
 impl PinStorage for MemoryPins {
     fn remove_legacy_sync(&self, _backup: Option<String>) -> bool {
-        self.slot.lock().unwrap().take();
+        self.legacy.lock().unwrap().take();
         !self.interrupt_cleanup.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
@@ -210,7 +211,7 @@ pub fn store(
 }
 
 pub fn seal(
-    state: &State,
+    state: &LogState,
     epoch: &Epoch,
     seed: &[u8; 32],
     operations: Vec<Operation>,
@@ -228,7 +229,7 @@ pub fn seal(
 }
 
 pub fn seal_fields(
-    state: &State,
+    state: &LogState,
     epoch: &Epoch,
     seed: &[u8; 32],
     operations: Vec<Operation>,
@@ -238,7 +239,7 @@ pub fn seal_fields(
 }
 
 pub fn seal_fields_at(
-    state: &State,
+    state: &LogState,
     epoch: &Epoch,
     seed: &[u8; 32],
     operations: Vec<Operation>,
@@ -276,7 +277,7 @@ pub fn seal_fields_at(
         .unwrap()
 }
 
-pub fn apply(state: &mut State, epoch: &Epoch, sealed: &Sealed, now: u64) {
+pub fn apply(state: &mut LogState, epoch: &Epoch, sealed: &Sealed, now: u64) {
     state
         .admit(
             epoch,

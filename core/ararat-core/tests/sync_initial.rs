@@ -17,7 +17,7 @@ use ararat_core::{
             AdmissionTarget, DeviceKeys, EpochSecrets, Genesis, Proposal, RecoveryOffer,
             RecoveryRotation, RecoverySelection,
         },
-        merge::State,
+        merge::LogState,
         pairing::{Joiner, Sponsor},
         roster::Roster,
         snapshot::{self, Purpose, Snapshot},
@@ -43,7 +43,7 @@ const CAPSULE_UNREADABLE: &str = "This Mac could not open the group's recovery d
 struct Relay {
     epoch: Arc<Epoch>,
     checkpoint: Snapshot,
-    state: State,
+    state: LogState,
     logs: Vec<Sealed>,
 }
 
@@ -509,7 +509,7 @@ fn phrase_recovery_can_admit_or_rotate_a_full_roster_without_online_peers() {
             lost: &[removed],
             keep: &[],
         },
-        cut: &State::default(),
+        cut: &LogState::default(),
         frozen: &[],
         floor: None,
     })
@@ -562,7 +562,7 @@ fn two_occupied_stores_publish_with_exact_replay_and_rebase_edits_made_during_th
             manifest: genesis.snapshot.manifest.clone(),
             chunks: genesis.snapshot.chunks.clone(),
         },
-        state: State::default(),
+        state: LogState::default(),
         logs: Vec::new(),
     }));
     let a_path = temporary("initial-a");
@@ -956,7 +956,7 @@ fn expired_guard_needs_a_checkpoint_before_resealing_the_exact_predecessor() {
     let relay = LocalRelay(Mutex::new(Relay {
         epoch: epoch.clone(),
         checkpoint: genesis.snapshot,
-        state: State::default(),
+        state: LogState::default(),
         logs: Vec::new(),
     }));
     let path = temporary("guard");
@@ -1007,7 +1007,7 @@ fn expired_guard_needs_a_checkpoint_before_resealing_the_exact_predecessor() {
     ));
     relay.lock().checkpoint = snapshot::seal(
         &epoch,
-        &State::default(),
+        &LogState::default(),
         Purpose::Periodic,
         [83; 16],
         &genesis.keys.signing,
@@ -1273,14 +1273,14 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
         .collect();
     for op in &updates { workspace.apply(op); }
     db.write_confirmed(updates).unwrap();
-    let oversized = initial::preview([0; 16], &workspace, &State::default(), &Choices::default())
+    let oversized = initial::preview([0; 16], &workspace, &LogState::default(), &Choices::default())
         .unwrap().too_large;
     assert_eq!(oversized, BTreeSet::from([
         Key::v1("item", &first),
         Key::v1("item", &second),
         Key::v1("item", &split.split),
     ]));
-    let excluded = initial::preview([0; 16], &workspace, &State::default(), &Choices {
+    let excluded = initial::preview([0; 16], &workspace, &LogState::default(), &Choices {
         keep_local: oversized, ..Default::default()
     }).unwrap();
     for id in [&first, &second] {
@@ -1297,7 +1297,7 @@ fn joining_windows_and_routes_follow_the_shared_space_on_three_macs() {
     let relay = LocalRelay(Mutex::new(Relay {
         epoch: epoch.clone(),
         checkpoint: genesis.snapshot,
-        state: State::default(),
+        state: LogState::default(),
         logs: vec![],
     }));
     let mut keys = genesis.keys;
@@ -1443,7 +1443,7 @@ fn publish_archive(join: bool, deletion: Deletion) {
             manifest: genesis.snapshot.manifest.clone(),
             chunks: genesis.snapshot.chunks.clone(),
         },
-        state: State::default(),
+        state: LogState::default(),
         logs: Vec::new(),
     }));
     let peer = DeviceKeys::generate().unwrap();

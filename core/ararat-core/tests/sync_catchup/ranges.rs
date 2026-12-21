@@ -173,7 +173,7 @@ fn measure_history() {
     measure(&reopen(&path).0, "reopen");
 }
 
-fn periodic(epoch: &Epoch, state: &mut State, id: u8) -> Snapshot {
+fn periodic(epoch: &Epoch, state: &mut LogState, id: u8) -> Snapshot {
     let snapshot = snapshot::seal(epoch, state, Purpose::Periodic, [id; 16], &B).unwrap();
     *state = snapshot::verify(epoch, &snapshot, NOW)
         .unwrap()
@@ -182,7 +182,7 @@ fn periodic(epoch: &Epoch, state: &mut State, id: u8) -> Snapshot {
     snapshot
 }
 
-fn append(state: &mut State, epoch: &Epoch, seed: &Device, base: Digest, i: u64) -> Sealed {
+fn append(state: &mut LogState, epoch: &Epoch, seed: &Device, base: Digest, i: u64) -> Sealed {
     let op = Operation {
         key: Key {
             schema: 2,

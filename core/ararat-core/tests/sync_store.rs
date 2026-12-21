@@ -142,7 +142,7 @@ fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_lo
     let state = peer.sync_state().unwrap();
     let dot = state.head(&device(&A)).unwrap().dot;
     let restore = &state.winners()[&Key::v1("item", &split.split)];
-    assert_eq!(restore.dot, dot);
+    assert_eq!(restore.dot, dot.into());
     assert_eq!(
         sealed_membership(&restore.operation),
         replicated.items[&split.split].membership
@@ -151,7 +151,7 @@ fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_lo
         .frontiers()
         .into_iter()
         .filter(|(key, _)| key.kind == "last_selected")
-        .filter(|(_, entries)| entries.iter().any(|entry| entry.dot == dot))
+        .filter(|(_, entries)| entries.iter().any(|entry| entry.dot == dot.into()))
         .map(|(key, _)| key.id)
         .collect();
     assert_eq!(stamps, [split.split.clone()]);
@@ -520,4 +520,38 @@ fn member_creates_and_deletes_space_with_a_plain_tab_in_one_write() {
     origin.write_confirmed(ops).unwrap();
     drain(&origin, &peer, &epoch, now_millis());
     assert!(reopen(&path).1.is_archived(&tab));
+}
+
+#[test]
+fn receipt_rewrites_only_the_changed_wire_key() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("frontier-rows");
+    let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    let (peer, _) = store(&temporary("frontier-peer"), &B, &epoch, &genesis, "Default");
+    db.write_confirmed(ws.create_space("w", "One", "one").unwrap())
+        .unwrap();
+    drain(&db, &peer, &epoch, now_millis());
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch("CREATE TABLE changed(kind TEXT);
+        CREATE TRIGGER inserted AFTER INSERT ON sync_frontier BEGIN INSERT INTO changed VALUES (new.kind); END;
+        CREATE TRIGGER updated AFTER UPDATE ON sync_frontier BEGIN INSERT INTO changed VALUES (new.kind); END;
+        CREATE TRIGGER removed AFTER DELETE ON sync_frontier BEGIN INSERT INTO changed VALUES (old.kind); END;").unwrap();
+    db.write_confirmed(ws.rename_space("one", "Two").unwrap())
+        .unwrap();
+    drain(&db, &peer, &epoch, now_millis());
+    let keys = sql
+        .prepare("SELECT kind FROM changed")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(keys, ["space_title"]);
+    drop(db);
+    let (db, view) = reopen(&path);
+    assert_eq!(view.spaces[0].title, "Two");
+    assert_eq!(
+        db.sync_state().unwrap().frontiers(),
+        peer.sync_state().unwrap().frontiers()
+    );
 }

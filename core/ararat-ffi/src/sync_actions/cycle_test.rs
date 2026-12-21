@@ -4,7 +4,7 @@ use ararat_core::model::{Op, ProfileId, ProfileName, Record};
 use ararat_core::sync::{
     crypto::{Sealed, public_key},
     membership::DeviceKeys,
-    merge::State,
+    merge::LogState,
     wire::*,
 };
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -250,7 +250,7 @@ fn relay_clock() -> SyncResult<u64> {
 static CLOCK: fn() -> SyncResult<u64> = relay_clock;
 pub struct Peer {
     keys: DeviceKeys,
-    state: State,
+    state: LogState,
     epoch: Arc<Epoch>,
     basis: Digest,
     read: [u8; 32],
@@ -640,7 +640,7 @@ fn setup(
     let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
     let mut peer = Peer {
         keys,
-        state: State::default(),
+        state: LogState::default(),
         epoch: now.epoch.clone(),
         basis: [0; 32],
         read: *read,

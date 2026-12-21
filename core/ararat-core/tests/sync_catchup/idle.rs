@@ -86,7 +86,7 @@ fn an_idle_writer_still_checks_the_relay_and_fences_a_restored_anchor() {
     let (epoch, genesis, snapshot, _) = fixture();
     let path = temporary("idle-fence");
     let (db, _) = store(&path, &A, &epoch, &genesis, "Default");
-    let remote = seal(&State::default(), &epoch, &B, Vec::new(), NOW);
+    let remote = seal(&LogState::default(), &epoch, &B, Vec::new(), NOW);
     let stage = |relay: &Relay| {
         relay
             .stage(&epoch, db.independent_pins().unwrap().unwrap(), false)

@@ -423,7 +423,7 @@ impl World {
             .extend(owners.difference(&housed).cloned());
     }
 
-    pub fn checkpoint(&mut self, index: usize, state: &ararat_core::sync::merge::State) -> Result<(), Stop> {
+    pub fn checkpoint(&mut self, index: usize, state: &ararat_core::sync::merge::LogState) -> Result<(), Stop> {
         let snapshot = snapshot::seal(
             &self.relay.epoch,
             state,

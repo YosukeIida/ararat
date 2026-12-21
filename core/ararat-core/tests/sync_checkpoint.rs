@@ -85,6 +85,8 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
     let tabs = ["https://first.test", "https://second.test"].map(|url| mac.open_tab(url));
     mac.store = None;
     let path = mac.path.clone();
+    let pins = sync_support::pins(&path);
+    *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
         "DROP TRIGGER sync_clear_removal;
@@ -123,8 +125,8 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
     db.execute_batch("DROP INDEX sync_checkpoint_upload")
         .unwrap();
     world.reopen(0);
-    assert_eq!(version(), 10);
-    assert!(sync_support::pins(&path).slot.lock().unwrap().is_none());
+    assert_eq!(version(), 11);
+    assert!(pins.legacy.lock().unwrap().is_none());
     assert_eq!(
         db.query_row("SELECT count(*) FROM sync_outbox", [], |row| row
             .get::<_, i64>(0))
@@ -186,7 +188,7 @@ fn records(db: &rusqlite::Connection) -> Vec<(String, String, String)> {
 }
 
 #[test]
-fn version_ten_keeps_local_edits_and_rolls_back_a_failed_reset() {
+fn version_eleven_keeps_local_edits_and_rolls_back_a_failed_reset() {
     for removed in [false, true] {
         let (mut world, tab) = World::with_shared_tab();
         let mac = &mut world.macs[0];
@@ -219,9 +221,11 @@ fn version_ten_keeps_local_edits_and_rolls_back_a_failed_reset() {
         let queued = count("sync_outbox");
         assert!(queued > 1);
         let pins = sync_support::pins(&mac.path);
+        *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
         assert!(ararat_core::storage::Store::open_pinned(&mac.path, None, pins.clone()).is_err());
         assert_eq!(version(), 8);
-        assert!(pins.slot.lock().unwrap().is_some());
+        assert_eq!(count("legacy_sync_notice"), 0);
+        assert!(pins.legacy.lock().unwrap().is_some());
         assert_eq!(count("sync_outbox"), queued);
         assert_eq!(count("uncaptured_edits"), 1);
         assert_eq!(count("sync_configuration"), 1);
@@ -229,10 +233,10 @@ fn version_ten_keeps_local_edits_and_rolls_back_a_failed_reset() {
         db.execute_batch("DROP TRIGGER fail_reset").unwrap();
         world.reopen(0);
         assert!(!world.macs[0].store().sync_enabled());
-        assert_eq!(version(), 10);
+        assert_eq!(version(), 11);
         assert_eq!(count("uncaptured_edits"), 0);
         assert_eq!(records(&db), before);
-        assert!(pins.slot.lock().unwrap().is_none());
+        assert!(pins.legacy.lock().unwrap().is_none());
         for table in db
             .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'sync_*'")
             .unwrap()
@@ -248,7 +252,7 @@ fn version_ten_keeps_local_edits_and_rolls_back_a_failed_reset() {
 }
 
 #[test]
-fn version_ten_without_sync_preserves_the_workspace() {
+fn version_eleven_without_sync_preserves_the_workspace() {
     let path = sync_support::temporary("plain-nine");
     let (db, mut ws) = sync_support::reopen(&path);
     db.write_confirmed(ws.create_space("w", "Plain", "plain").unwrap())
@@ -261,45 +265,126 @@ fn version_ten_without_sync_preserves_the_workspace() {
     let before = records(&conn);
     let (db, _) = sync_support::reopen(&path);
     assert!(!db.sync_enabled());
+    assert!(!db.sync_update_notice().unwrap());
     assert_eq!(before, records(&conn));
 }
 
 #[test]
-fn version_ten_retries_legacy_cleanup_after_reset_commit() {
+fn version_eleven_retries_legacy_cleanup_after_reset_commit() {
     let path = sync_support::temporary("interrupted-reset");
     drop(sync_support::reopen(&path));
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("PRAGMA user_version=8").unwrap();
     conn.execute("INSERT INTO sync_initial_publish VALUES (1, ?1)", [br#"{"backup":"pending.sqlite"}"#.as_slice()]).unwrap();
     let pins = sync_support::pins(&path);
-    *pins.slot.lock().unwrap() = Some(vec![8]);
+    *pins.legacy.lock().unwrap() = Some(vec![8]);
     drop(ararat_core::storage::Store::open(&path).unwrap());
-    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 10);
-    assert!(pins.slot.lock().unwrap().is_some());
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 11);
+    assert!(pins.legacy.lock().unwrap().is_some());
     pins.interrupt_cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(sync_support::reopen(&path));
     assert_eq!(conn.query_row("SELECT backup FROM legacy_sync_cleanup", [], |r| r.get::<_, String>(0)).unwrap(), "pending.sqlite");
-    *pins.slot.lock().unwrap() = Some(vec![8]);
+    *pins.legacy.lock().unwrap() = Some(vec![8]);
+    *pins.slot.lock().unwrap() = Some(vec![11]);
     drop(sync_support::reopen(&path));
-    assert!(pins.slot.lock().unwrap().is_none());
-    *pins.slot.lock().unwrap() = Some(vec![9]);
+    assert!(pins.legacy.lock().unwrap().is_none());
     drop(sync_support::reopen(&path));
-    assert_eq!(*pins.slot.lock().unwrap(), Some(vec![9]));
+    assert_eq!(*pins.slot.lock().unwrap(), Some(vec![11]));
 }
 
 #[test]
-fn version_ten_adds_resume_without_resetting_a_version_nine_writer() {
-    let (mut world, _) = World::with_shared_tab();
-    let mac=&mut world.macs[0];
-    let pins=mac.store().independent_pins().unwrap();
-    mac.store=None;
-    let sql=rusqlite::Connection::open(&mac.path).unwrap();
-    sql.execute_batch("DROP TABLE sync_resume; PRAGMA user_version=9;").unwrap();
-    let before=records(&sql);
-    world.reopen(0);
-    assert_eq!(world.macs[0].store().independent_pins().unwrap(),pins);
-    assert!(world.macs[0].store().sync_enabled());
-    assert_eq!(records(&sql),before);
-    assert_eq!(sql.query_row("SELECT count(*) FROM sync_resume", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-    assert_eq!(sql.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0)).unwrap(),10);
+fn version_eleven_resets_old_log_and_accepts_the_first_new_receipt() {
+    use sync_support::{fixture, reopen, store, temporary};
+    for version in [9, 10] {
+        let (epoch, genesis, _, _) = fixture();
+        let path = temporary("old-log");
+        {
+            let (db, _) = store(&path, &A, &epoch, &genesis, "Default");
+            assert!(db.sync_enabled());
+        }
+        let pins = sync_support::pins(&path);
+        *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
+        assert!(pins.legacy.lock().unwrap().is_some());
+        let sql = rusqlite::Connection::open(&path).unwrap();
+        sql.execute_batch(
+            "INSERT INTO sync_reset VALUES (1, X'01');
+            DROP TABLE sync_log;
+            CREATE TABLE sync_log (coordinate BLOB PRIMARY KEY, digest BLOB NOT NULL,
+                payload BLOB NOT NULL, raw BLOB NOT NULL) WITHOUT ROWID;
+            DROP TABLE sync_frontier;
+            CREATE TABLE sync_checkpoint (only_row INTEGER PRIMARY KEY, checkpoint BLOB NOT NULL);",
+        )
+        .unwrap();
+        if version == 9 {
+            sql.execute_batch("DROP TABLE sync_resume").unwrap();
+        }
+        sql.pragma_update(None, "user_version", version).unwrap();
+        let before = records(&sql);
+        let (db, _) = reopen(&path);
+        assert!(!db.sync_enabled());
+        assert_eq!(records(&sql), before);
+        assert!(pins.legacy.lock().unwrap().is_none());
+        assert!(db.pending_sync_reset().unwrap().is_none());
+        assert_eq!(db.sync_replacement_device().unwrap(), None);
+        assert!(db.sync_update_notice().unwrap());
+        assert_eq!(
+            sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            11
+        );
+        db.enable_sync(&epoch, sync_support::device(&A), &genesis).unwrap();
+        drop(db);
+        let (db, mut ws) = reopen(&path);
+        assert!(!db.sync_update_notice().unwrap());
+        db.write_confirmed(ws.create_space("owner", "One", "one").unwrap())
+            .unwrap();
+        let batch = db
+            .seal_sync(epoch.clone(), Zeroizing::new(A), START)
+            .unwrap()
+            .unwrap();
+        let view = db
+            .receive_sync(epoch.clone(), batch.header.name, batch.raw, START)
+            .unwrap();
+        assert_eq!(view.spaces[0].id, "one");
+    }
+}
+
+#[test]
+fn update_notice_stays_dismissed_and_local_data_survives_reset() {
+    use sync_support::{fixture, reopen, store, temporary};
+    for version in [9, 10] {
+        let (epoch, genesis, _, _) = fixture();
+        let path = temporary("local-before-reset");
+        let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+        assert!(!db.sync_update_notice().unwrap());
+        db.write_confirmed(ws.create_space("w", "Work", "work").unwrap()).unwrap();
+        for n in 0..3 {
+            db.write_confirmed(ws.create_tab("w", &format!("https://local.test/{n}")).unwrap()).unwrap();
+        }
+        let id = ws.selected("w").unwrap().to_owned();
+        db.write_confirmed(ws.archive_item(&id).unwrap()).unwrap();
+        db.write_confirmed(ws.rename_space("work", "Work 2").unwrap()).unwrap();
+        db.write_confirmed(ws.set_tooltips_shown(false)).unwrap();
+        db.write_confirmed(ws.set_new_tab_row_shown(false)).unwrap();
+        drop(db);
+        let sql = rusqlite::Connection::open(&path).unwrap();
+        sql.pragma_update(None, "user_version", version).unwrap();
+        let before = records(&sql);
+        let queued = || sql.query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(queued() > 0);
+        let pins = sync_support::pins(&path);
+        *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
+        let (db, ws) = reopen(&path);
+        assert_eq!(records(&sql), before);
+        assert!(ws.is_archived(&id));
+        assert!(!ws.settings.tooltips_shown && !ws.settings.new_tab_row_shown);
+        assert_eq!(queued(), 0);
+        assert!(db.sync_update_notice().unwrap());
+        drop(db);
+        let (db, _) = reopen(&path);
+        assert!(db.sync_update_notice().unwrap());
+        db.dismiss_sync_update_notice().unwrap();
+        drop(db);
+        assert!(!reopen(&path).0.sync_update_notice().unwrap());
+    }
 }
