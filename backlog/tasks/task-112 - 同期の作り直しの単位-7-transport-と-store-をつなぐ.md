@@ -1,10 +1,10 @@
 ---
 id: TASK-112
 title: '同期の作り直しの単位 7: transport と store をつなぐ'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-21T11:09:46Z'
-updated_date: '2026-12-21T12:26:40Z'
+updated_date: '2026-12-21T12:49:05Z'
 labels: []
 dependencies:
   - TASK-109
@@ -35,4 +35,8 @@ docs/sync-redesign.md §7 の単位 7．Mac の transport（slot，commit，ペ�
 2026-12-21: 審査で差し戻し（synctransport-review-1.md）．must-fix: change_roster を通る試験が無く base の交換での再開が未確認．交代の後に [409, null] で確定済みの attempt を捨てる問題と，receipt が残った NewBase で同期が止まる問題も同じ箇所．should-fix 7 件（freeze の拒否を使い切り扱い，受領記録の照合・Clear の内容変更・同期中の Keychain 不一致の試験が無い ほか）．t1vc が修正中．
 
 2026-12-21: t1vc の修正ができた（synctransport-2.md）．must-fix と should-fix 7 件を直し，審査の mutant 17 件をすべて検出．Rust 1,187 件が成功．10 万項目で Store の編集 934 ms，Replica の保存 726 ms，WAL 約 80 MB．t1vd の再審査中（性能を基点と比べる）．
+
+2026-12-21: 再審査 2 で受理（synctransport-review-2.md）．単位 8 の前に決めること: N1 保存のたびに Image 全体（10 万項目で 39.7 MB）を書き，1 件の編集に約 4.7 秒・WAL 約 400 MB（基点 v1 は 3.5 秒・33 KB），N2 同じ epoch の名簿変更の前に他の端末の確定があると同期が止まる．design に確認中．
+
+2026-12-21: design の判断: N1・N2 とも branch の中で直してから統合する．N1 の条件: 変わった Key だけを書き保存を 1 回に，10 万項目で 1 件の編集が 3.5 秒以下，1,000 と 10 万項目の WAL の差が 10% 以内．N2 の条件: scope が変わる直前の proof まで適用してから名簿変更，手元の workerd で 2 本の試験．t1vc が修正中．
 <!-- SECTION:NOTES:END -->

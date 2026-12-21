@@ -1,10 +1,10 @@
 ---
 id: TASK-111
 title: '同期の作り直しの単位 11（中継側）: 鍵の交代の staging，切り替え，cleanup'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-21T10:57:49Z'
-updated_date: '2026-12-21T12:30:25Z'
+updated_date: '2026-12-21T12:31:08Z'
 labels: []
 dependencies:
   - TASK-110
@@ -38,4 +38,6 @@ docs/sync-redesign.md §7 の単位 11 のうち中継側．§5 の回転（stag
 2026-12-21: 再審査 2 で受理（syncrotate-review-2.md）．origin/feat/sync-state-rotate 2824fb03（develop faeeeeb2 の上に試験 c9dbfc5f，実装 9455778c，§5 の docs 2824fb03）．orchestrator の確認: 規約，Vitest 131 件，HTTP 試験が成功．S-2 は実装の誤りではなく C1 の mutant での振る舞いだった．引き継ぎ: 単位 12 は 3 回目の 409 でリースの残りを確かめる，単位 8 は切り替えの行数を billed row counters で確かめる，WebSocket の受付経路の単位はソケットの再認可．
 
 2026-12-21: 単位 9a の節（52fc11dd）と docs で衝突したので，develop b18b8507 の上に作り直して origin/feat/sync-state-rotate-2 2ee71f42 に push（force push を避けて新しい branch 名）．server は 2824fb03 と同一．
+
+2026-12-21: develop に統合（abacf940）．
 <!-- SECTION:NOTES:END -->
