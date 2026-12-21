@@ -4,7 +4,7 @@ title: 全員が確かめた区切りより前の本文を中継から消し，F
 status: Blocked
 assignee: []
 created_date: '2026-12-20T17:12:31Z'
-updated_date: '2026-12-21T02:24:59Z'
+updated_date: '2026-12-21T03:15:02Z'
 labels:
   - sync
 dependencies: []
@@ -54,4 +54,6 @@ design の指示（2026-12-21）: 段階 1 に進まず待つ．オーナーが�
 TASK-100 の審査からの注意（refuse426-review-1.md）: 中継が返す 426 には Retry-After を付けない．cycle.rs:111（preview.23 にもある）は Retry-After つきの 4xx を『Sync is busy』にして再試行し続けるため．
 
 2026-12-21: 作り直しの設計待ちで停止（TASK-101）．オーナーの承認により同期を今の状態の保存とリアルタイムの配信に分けて作り直す．段階 0 以前の成果はそのまま残す．
+
+2026-12-21: 同期の作り直し（TASK-101）で不要になったので閉じる．完了ではなく不要として閉じる（design の判断，design-to-orch-redesign-63.md）．段階 0 の成果（TASK-100 の 426 の表示）は残る．
 <!-- SECTION:NOTES:END -->
