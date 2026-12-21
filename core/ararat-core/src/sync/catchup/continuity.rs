@@ -134,10 +134,12 @@ fn chain(pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut) -> Verificatio
         let parent_hash = pin.hash();
         if manifest.scope != parent.scope
             || slot.incarnation != incarnation
-            || manifest.parent != Some(parent_hash)
             || manifest.revision != parent.revision + 1
         {
             return Err(invalid("Discontinuous state authority or parent").into());
+        }
+        if manifest.parent != Some(parent_hash) {
+            return Err(VerifyError::Fork);
         }
         let mut expected = BTreeMap::new();
         for entry in list(&parent.positions)? {
