@@ -185,6 +185,23 @@ Dotはepoch，端末世代，書き手の確定連番の組で操作を識別す
 
 リース，名簿，先頭，予約，一覧の完全性を再確認し，初期状態への参照，空の変更表の名前空間，マニフェスト，名簿，カプセル，ロケータ，検証用の値，残る端末への封印済みの鍵配送を1トランザクションで切り替える．次の通知前に接続を再認可する．古い認証情報，招待，書き込みを拒否する．確定結果を検証してから新フレーズを表示する．各端末の導入ACKは別に保持する．旧カプセルがあれば旧暗号文を読める場合がある．不要な行は切り替え後に分割回収する．現在の状態が壊れたら最後に検証したローカルコピーで止め，他端末か別途用意したバックアップからプレビューを確認して復旧する．過去の任意の位置への復旧やフレーズだけでの不正な末尾の修復はできない．
 
+### 交代時の中継への要求
+
+登録時はPOST /v2/groupsに[genesisBytes, signedManifest]を送る．中継は従来のグループ作成要求を検証し，名簿ハッシュの先頭16バイトを書き手の世代IDとする．回収の境界を[1, signedManifest]で初期化する．交換後の端末にはACKを引き継ぎ，受領記録は空にする．依存の検査に使う交換前の世代IDと受領記録はmetaのスロット−2にまとめる．エポック更新時にこの1行を消すため，交換の累計回数に応じて切り替えの書き込みが増えることはない．
+
+以下は/v2/groups/{group}からの相対パスで，すべてPOSTを使う．端末はv2のドメインで要求に署名する．復旧候補は復旧用の加入証明も付ける．名簿，加入証明，鍵配送のコミットメントには既存の形式を使う．
+
+| パス | CBOR本文 | 応答 |
+|---|---|---|
+| freeze | [rosterHash, headHash, reservedPayloadBytes] | [stageID, expiry, head]．リースは30分間有効 |
+| renew | [stageID] | [expiry, nextChunkNumber] |
+| upload | [stageID, number, bytes] | 連番か同じ内容の再送なら[digest("chunk", bytes)] |
+| abort | [stageID] | null |
+| switch | [rosterBytes, handoffs, stageID, index, capsuleBytes, manifest, linkSignature] | [rosterRevision, rosterHash] |
+| epochs/{epoch}/base | [stageID（現在の初期状態ならnullも可）, number] | [index, bytes]．エポックの読み取り証明とページの予算を使う |
+
+一覧indexは[stageID, itemCount, directoryDigest, dataChunks, oldMapChunks, dependencies, entries]とする．本文，旧記述子の一覧，新記述子の一覧の順に，0からの連番で[number, length, chunkDigest]を並べる．名簿のbaseはdigest("index", index)とし，切断位置は空配列とする．[oldManifestHash, newManifestHash, oldRoot, newRoot, rosterHash, base, directoryDigest]にv2のrotationドメインで署名する．証明として[["rotation", link, linkSignature, index, oldBitmap], manifest]を保存する．交代を伴わない名簿変更は同じ7要素のうちstageID，index，カプセル，リンクの署名をnullにする．交代を伴わない名簿変更の応答を失ったら，bootstrapで名簿を再取得し，提案したrevisionの署名付きエントリが送信したものと一致するか検証する．切り替え応答を失ったら，同じ本文に端末の要求署名を付け直して再送する．加入後の再送には復旧証明を付けない．リースを取り直した場合は再度確認する．
+
 ### Archiveの保存期間（TASK-104）
 
 新たにArchiveに入ったタブを365日（365 × 24時間）保存する．オーナーの同意は同期中の新規分に限る．既存のArchiveには起点を補わない．インポートした時点や初回同期の時点でArchiveにあるタブも対象外とする．元のMacが記録したarchived_atは引き続き表示に使う．

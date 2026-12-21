@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { acknowledge, advance, collect } from "./collection";
+import { change, fitsState, register, retire, rotate } from "./rotation";
 import * as membership from "./membership";
 import { genesis, snapshot } from "./objects";
 import { page } from "./pages";
@@ -37,7 +38,7 @@ export class Relay extends DurableObject<Env> {
     const holder = this.ticket && binary(tuple(tuple(this.ticket[0], 2)[0], 6)[1]);
     const { floor, wake, invalidate } = db.run(() => advance(db, holder));
     if (invalidate) this.ticket = undefined;
-    const next = db.run(() => collect(db, floor, wake));
+    const next = db.run(() => retire(db, floor, collect(db, floor, wake)));
     if (next) await this.ctx.storage.setAlarm(Number(next) * 1000);
   }
 
@@ -154,10 +155,7 @@ export class Relay extends DurableObject<Env> {
         const row = db.get<{ b: ArrayBuffer }>("SELECT b FROM item WHERE e = ? AND k = ?", group.epoch, bind(id));
         return row ? tuple(decode(bytes(row.b)), 2)[0] : null;
       },
-      committed(id, registration) {
-        const writer = db.writer(id);
-        return writer?.receipt && equal(registration, writer.incarnation) ? uint(writer.receipt[0]) : 0n;
-      },
+      committed: db.committed.bind(db),
     };
     if (action === "slot") {
       const signed = decode(body);
@@ -174,7 +172,13 @@ export class Relay extends DurableObject<Env> {
 
     requireThat(live && commit && request, 409);
     const change = checkCommit(state, commit);
-    requireThat(revision <= BigInt(Number.MAX_SAFE_INTEGER) && db.fits(body.length + 4096), 507);
+    const usage = db.get<{ overlay: number; added: number; proofs: number }>(
+      `SELECT sum(overlay) AS overlay, sum(added) AS added, sum(proof_bytes) AS proofs
+       FROM meta WHERE n IN (1,5)`)!;
+    requireThat(revision <= BigInt(Number.MAX_SAFE_INTEGER) && fitsState(db, usage.proofs, body.length + 4096), 507);
+    const inserted = change.items.filter(item => item.insert).length;
+    const added = change.items.filter(item => item.added).length;
+    requireThat(usage.overlay + inserted <= 100000 && state.count + usage.added + added <= 100000, 507);
     const writes = change.items.reduce((n, item) => n + (item.insert ? 3 : 2), 6);
     db.charge(writes, "ordinary");
     for (const item of change.items) {
@@ -183,8 +187,10 @@ export class Relay extends DurableObject<Env> {
         group.epoch, bind(item.id), Number(revision), bind(item.value));
     }
     if (change.bitmap) db.setMeta(metaSlot.bitmap, change.bitmap);
-    db.query("INSERT INTO proof VALUES (?, ?)", Number(revision), bind(encode(change.proof)));
-    db.setMeta(metaSlot.head, change.manifest);
+    const proof = bind(encode(change.proof));
+    db.query("INSERT INTO proof VALUES (?, ?)", Number(revision), proof);
+    db.query("UPDATE meta SET b=?, overlay=overlay+?, added=added+?, proof_bytes=proof_bytes+? WHERE n=1",
+      bind(encode(change.manifest)), inserted, added, proof.byteLength);
     db.setMeta(receiptSlot, [sequence, change.operation, live[1], request, revision]);
     this.ticket = undefined;
     return cbor([revision, request]);
@@ -215,7 +221,9 @@ export class Relay extends DurableObject<Env> {
 
     const auth = proof(request, target);
     if (target.kind === "create") {
-      const initial = await genesis(body, scope);
+      const state = target.target === "/v2/groups";
+      const [rawInitial, head] = state ? tuple(decode(body), 2) : [body, null];
+      const initial = await genesis(binary(rawInitial), scope);
       requireThat(equal(initial.device, auth.device), 401);
       await authenticate(request, scope.origin, target, auth, body, initial.signKey, null);
       await limit(base64url(auth.device));
@@ -224,7 +232,7 @@ export class Relay extends DurableObject<Env> {
         const metadata = initial.entry.length + initial.manifest.length + initial.provision.length +
           initial.capsule.length + 1024;
         db.capacity(undefined, metadata, initial.inline.length);
-        db.mutation(target, auth, 7);
+        db.mutation(target, auth, state ? 14 : 7);
         db.query(`INSERT INTO sync_group (slot, group_id, epoch, revision, roster_hash, locator, read_key,
           recovery_read, recovery_admit, capsule, provision, base_hash, checkpoint, metadata)
           VALUES (1, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -237,6 +245,8 @@ export class Relay extends DurableObject<Env> {
           bind(initial.snapshotId), bind(initial.manifest));
         db.query("INSERT INTO snapshot_chunk VALUES (?, 0, 1, ?, ?, ?, ?, ?)", bind(initial.snapshotId),
           bind(initial.chunkName), bind(initial.chunkHash), initial.padded, initial.inline.length, bind(initial.inline));
+        if (state) register(db, [2n, scope.generation, initial.groupId, 1n, 1n, initial.entryHash],
+          initial.device, initial.signKey, head);
         return cbor([initial.groupId, initial.entryHash]);
       });
     }
@@ -268,7 +278,28 @@ export class Relay extends DurableObject<Env> {
       return current;
     };
 
-    if (target.kind === "state-ack" || target.kind === "page" || target.kind === "slot" ||
+    if (target.target.startsWith("/v2/") && ["freeze", "renew", "abort", "upload", "switch", "membership", "recover"].includes(target.kind)) {
+      if (target.kind === "switch" && device) {
+        const saved = db.meta(metaSlot.switched);
+        if (saved !== null) {
+          const [request, revision, tip] = tuple(saved, 3);
+          if (equal(binary(request), digest("request", body))) {
+            recheck();
+            return cbor([revision, tip]);
+          }
+        }
+      }
+      const update = ["switch", "membership", "recover"].includes(target.kind)
+        ? await change(body, group, auth, key, !!auth.recoveryProof) : undefined;
+      const response = db.run(() => rotate(db, recheck(), target, auth, scope.generation, body, update));
+      if (response.ok && (target.kind === "freeze" || update)) this.ticket = undefined;
+      if (response.ok && target.kind === "switch") {
+        for (const socket of this.ctx.getWebSockets()) socket.close(1008, "Reauthenticate");
+      }
+      if (db.rowsWritten && (target.kind !== "upload" || !response.ok)) await this.ctx.storage.setAlarm(Date.now() + 1000);
+      return response;
+    }
+    if (target.kind === "base" || target.kind === "state-ack" || target.kind === "page" || target.kind === "slot" ||
       target.kind === "commit" || target.kind === "release") {
       const { kind, epoch } = target;
       const schedule = kind === "state-ack" || kind === "commit";
@@ -276,10 +307,11 @@ export class Relay extends DurableObject<Env> {
       const response = db.run(() => {
         const current = recheck();
         const member = db.device(auth.device);
-        requireThat(member && member.removed === null && matches(member.sign, key) &&
+        const reading = kind === "base" || kind === "page";
+        requireThat((reading && provisional || member && member.removed === null && matches(member.sign, key)) &&
           matches(current.read_key, bytes(group.read_key)), 403);
         requireThat(epoch === BigInt(current.epoch), 409);
-        if (kind === "page") return page(db, current, target, auth, body, this.ticket);
+        if (reading) return page(db, current, target, auth, body, this.ticket);
         const area = [2n, scope.generation, target.group, epoch, BigInt(current.revision), bytes(current.roster_hash)];
         if (kind === "state-ack") return acknowledge(db, auth.device, key, area, body);
         if (kind === "slot") {

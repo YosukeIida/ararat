@@ -90,6 +90,8 @@ export function collect(db: RelayStorage, floor: bigint, wake?: bigint) {
   if (start >= dailyProofLimit) return tomorrow();
   let collected = start;
   let deleted = 0;
+  let reclaimed = 0;
+  const current = db.group()!.epoch;
   let available = logBytes;
   proofs: for (let i = 0; i < 32; ++i) {
     const row = db.get<{ v: number; b: ArrayBuffer }>(
@@ -102,11 +104,12 @@ export function collect(db: RelayStorage, floor: bigint, wake?: bigint) {
     available -= row.b.byteLength;
     const [batch, manifest] = tuple(decode(bytes(row.b)), 2);
     const epoch = uint(tuple(tuple(tuple(manifest, 2)[0], 7)[0], 6)[3]);
-    const writes = tuple(tuple(batch, 2)[0], 6)[5];
+    const writes = Array.isArray(batch) && (batch[0] === "rotation" || batch[0] === "membership")
+      ? [] : tuple(tuple(batch, 2)[0], 6)[5];
     requireThat(Array.isArray(writes));
     for (const write of writes) {
       const [id, descriptor] = tuple(write, 2);
-      if (!tuple(descriptor, 4)[3]) continue;
+      if (Number(epoch) !== current || !tuple(descriptor, 4)[3]) continue;
       const args = [Number(epoch), bind(binary(id, 32)), row.v];
       const item = db.get<{ b: ArrayBuffer }>("SELECT b FROM item WHERE e=? AND k=? AND v=?", ...args);
       if (!item || !equal(encode(tuple(decode(bytes(item.b)), 2)[0]), encode(descriptor))) continue;
@@ -117,6 +120,7 @@ export function collect(db: RelayStorage, floor: bigint, wake?: bigint) {
       db.query("DELETE FROM item WHERE e=? AND k=? AND v=?", ...args);
       ++deleted;
     }
+    if (Array.isArray(batch) && Array.isArray(batch[0])) reclaimed += row.b.byteLength;
     db.query("DELETE FROM proof WHERE v=?", row.v);
     if (++collected === dailyProofLimit) {
       wake = tomorrow();
@@ -124,7 +128,12 @@ export function collect(db: RelayStorage, floor: bigint, wake?: bigint) {
     }
     if (i === 31) wake = now() + 1n;
   }
-  if (collected > start) db.setMeta(metaSlot.collected, [day, collected]);
+  if (collected > start || deleted) {
+    db.query(`INSERT INTO meta(n,b,overlay,added,proof_bytes) VALUES (5,?,?,?,?)
+      ON CONFLICT(n) DO UPDATE SET b=excluded.b, overlay=overlay+excluded.overlay,
+      added=added+excluded.added, proof_bytes=proof_bytes+excluded.proof_bytes`,
+      bind(encode([day, collected])), -deleted, -deleted, -reclaimed);
+  }
   if (deleted) db.charge(deleted + 1, "ordinary");
   return wake;
 }

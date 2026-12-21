@@ -1,25 +1,33 @@
-import { decode, encode, equal, fromKey, now, requireThat, tuple, u64key, type Bytes, type Value } from "./wire";
+import { binary, decode, encode, equal, fromKey, now, requireThat, tuple, u64key, uint, type Bytes, type Value } from "./wire";
 import { fresh, principal, type Proof, type Route } from "./routes";
 
-export const metaSlot = { head: 1, base: 2, bitmap: 3, boundary: 4, collected: 5 };
+export const metaSlot = { retired: -2, switched: -1, head: 1, base: 2, bitmap: 3, boundary: 4, collected: 5 };
 
 export const stateSchema = `
 CREATE TABLE IF NOT EXISTS page_budget (
   slot INTEGER PRIMARY KEY CHECK (slot = 1), day INTEGER NOT NULL, reads INTEGER NOT NULL, requests INTEGER NOT NULL,
   next_lease INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS base (n INTEGER PRIMARY KEY, b BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS base (n INTEGER PRIMARY KEY, b BLOB NOT NULL, digest BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS rotation (
+  slot INTEGER PRIMARY KEY AUTOINCREMENT, id BLOB UNIQUE, size INTEGER, controls INTEGER,
+  retries INTEGER, attempts INTEGER, count INTEGER, total INTEGER, cut INTEGER, parts INTEGER, maps INTEGER DEFAULT 1, idx BLOB
+);
 CREATE TABLE IF NOT EXISTS item (
   e INTEGER NOT NULL, k BLOB NOT NULL, v INTEGER NOT NULL, b BLOB NOT NULL, PRIMARY KEY (e, k)
 );
 CREATE INDEX IF NOT EXISTS item_revision ON item(e, v, k);
 CREATE TABLE IF NOT EXISTS proof (v INTEGER PRIMARY KEY, b BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS meta (n INTEGER PRIMARY KEY, b BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (
+  n INTEGER PRIMARY KEY, b BLOB NOT NULL, overlay INTEGER DEFAULT 0,
+  added INTEGER DEFAULT 0, proof_bytes INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS writer (
   slot INTEGER PRIMARY KEY CHECK (slot >= 0), device BLOB NOT NULL UNIQUE, incarnation BLOB NOT NULL
 );
 CREATE TRIGGER IF NOT EXISTS retire_writers AFTER UPDATE OF epoch ON sync_group
 WHEN NEW.epoch > OLD.epoch BEGIN
+  DELETE FROM meta WHERE n = -2;
   DELETE FROM meta WHERE n IN (
     SELECT 6 + 2 * slot FROM writer JOIN device ON writer.device = device.id WHERE removed IS NOT NULL
     UNION ALL SELECT 7 + 2 * slot FROM writer JOIN device ON writer.device = device.id WHERE removed IS NOT NULL
@@ -198,7 +206,9 @@ export const maxSlot = 225 * 1024 * 1024;
 export const maxLog = 224 * 1024 * 1024;
 const physicalLimit = 1_000_000_000 - 65536;
 const ordinaryLimit = physicalLimit - maxSlot - 15 * 1024 * 1024 - rotationMetadata;
-const rotationWrites = 16000;
+export const rotationWrites = 16000;
+export const protectionLimit = 30000;
+export const cleanupLimit = protectionLimit - rotationWrites;
 
 interface Budget extends Row {
   day: number;
@@ -236,7 +246,7 @@ export class RelayStorage {
   }
 
   setMeta(slot: number, value: Value) {
-    this.query("INSERT INTO meta VALUES (?, ?) ON CONFLICT(n) DO UPDATE SET b = excluded.b",
+    this.query("INSERT INTO meta(n,b) VALUES (?, ?) ON CONFLICT(n) DO UPDATE SET b = excluded.b",
       slot, bind(encode(value)));
   }
 
@@ -248,6 +258,39 @@ export class RelayStorage {
     const receipt = this.meta(receiptSlot);
     return { incarnation: bytes(row.incarnation), receiptSlot, ackSlot: receiptSlot + 1,
       receipt: receipt === null ? null : tuple(receipt, 5) };
+  }
+
+  private retired?: Value[];
+
+  private replacements() {
+    if (!this.retired) {
+      const rows = this.meta(metaSlot.retired) ?? [];
+      requireThat(Array.isArray(rows));
+      this.retired = rows;
+    }
+    return this.retired;
+  }
+
+  committed(device: Bytes, incarnation: Bytes) {
+    const writer = this.writer(device);
+    if (writer) return writer.receipt && equal(incarnation, writer.incarnation) ? uint(writer.receipt[0]) : 0n;
+    for (const entry of this.replacements()) {
+      const [id, registered, receipt] = tuple(entry, 3);
+      if (equal(binary(id), device) && equal(binary(registered), incarnation)) return uint(tuple(receipt, 5)[0]);
+    }
+    return 0n;
+  }
+
+  replaceWriter(device: Bytes, successor: Bytes) {
+    const prior = this.writer(device);
+    const next = this.writer(successor);
+    requireThat(prior && next, 409);
+    if (prior.receipt) {
+      this.setMeta(metaSlot.retired, [...this.replacements(), [device, prior.incarnation, prior.receipt]]);
+    }
+    this.query("UPDATE meta SET n=? WHERE n=?", next.ackSlot, prior.ackSlot);
+    this.query("DELETE FROM meta WHERE n=?", prior.receiptSlot);
+    this.query("DELETE FROM writer WHERE device=?", bind(device));
   }
 
   group(): GroupRow | undefined {
@@ -342,17 +385,20 @@ export class RelayStorage {
     return budget?.day === day ? budget : { day, ordinary: 0, protection: 0, remaining: 0, replacements: 0 };
   }
 
-  charge(writes: number, mode: "ordinary" | "protection" | "reserve", replace = false, release = false) {
+  charge(writes: number, mode: "ordinary" | "protection" | "reserve" | "cleanup", replace = false, release = false) {
     const budget = this.budget();
     if (mode === "ordinary") {
       requireThat(budget.ordinary + writes <= 50000, 507);
       budget.ordinary += writes;
+    } else if (mode === "cleanup") {
+      requireThat(budget.protection + writes <= cleanupLimit, 507);
+      budget.protection += writes;
     } else {
       if (mode === "reserve") {
-        requireThat(budget.protection + rotationWrites <= 30000, 507);
+        requireThat(budget.protection + rotationWrites <= protectionLimit, 507);
         budget.remaining = rotationWrites;
       }
-      requireThat(budget.remaining >= writes + (release ? 0 : 8) && budget.protection + writes <= 30000, 507);
+      requireThat(budget.remaining >= writes + (release ? 0 : 8) && budget.protection + writes <= protectionLimit, 507);
       budget.protection += writes;
       budget.remaining -= writes;
     }
@@ -377,7 +423,8 @@ export class RelayStorage {
     requireThat(!this.get("SELECT 1 FROM nonce WHERE principal = ? AND value = ?", key, nonce), 401);
     const expired = this.get<{ principal: ArrayBuffer; value: ArrayBuffer }>(
       "SELECT principal, value FROM nonce WHERE expires < ? ORDER BY expires LIMIT 1", Number(now()));
-    this.charge(writes + 3 + (expired ? 2 : 0), mode, replace, release);
+    this.charge(target.target.startsWith("/v2/") && mode !== "ordinary" ? writes :
+      writes + 3 + (expired ? 2 : 0), mode, replace, release);
     if (expired) this.query("DELETE FROM nonce WHERE principal = ? AND value = ?", expired.principal, expired.value);
     this.query("INSERT INTO nonce VALUES (?, ?, ?)", key, nonce, Number(auth.timestamp + 120n));
   }

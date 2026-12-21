@@ -1,0 +1,443 @@
+import { evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { RelayStorage } from "../src/storage";
+import { dailyProofLimit } from "../src/collection";
+import { checkDependencies, digest } from "../src/state";
+import { base64url, binary, decode, encode, hash, now, tuple, type Value } from "../src/wire";
+import { addition, admitSeed, config, locator, recoverySeed, epochSeed, fill, generation, group, identity, result, seed, send, sign, started } from "./support";
+
+const relay = () => config.RELAY.getByName("v2/" + config.DEPLOYMENT_GENERATION);
+const inspect = <T>(work: (db: RelayStorage) => T) =>
+  runInDurableObject(relay(), (_, ctx) => work(new RelayStorage(ctx.storage)));
+const path = "/v2/groups/" + base64url(group);
+const domain = "ararat-sync/v2/request";
+const signed = (name: string, value: Value) => [value, sign(seed, ["ararat-sync/v2/" + name, value])];
+const root = fill(32, 37);
+const read = fill(32, 73);
+const chunks = [fill(42, 8), fill(12, 7), fill(11, 6)];
+let a: Awaited<ReturnType<typeof started>>;
+let head: Value[];
+let seconds = 0;
+const post = (action: string, body: Value) => send("POST", path + "/" + action, a.author, encode(body), { domain });
+
+beforeEach(async () => {
+  await reset();
+  seconds = 1800000000;
+  vi.spyOn(Date, "now").mockImplementation(() => seconds * 1000);
+  a = await started();
+  const provision = [config.ORIGIN, generation, group, a.tip];
+  const initial = encode([a.entry, [...provision, sign(fill(32, 66), ["ararat-sync/v1/provision", ...provision])],
+    a.initial.raw, a.blob.raw, a.capsule]);
+  head = signed("manifest", [[2n, generation, group, 1n, 1n, a.tip], 1n, [], root, a.tip, null, a.author.id]);
+  await result(await send("POST", "/v2/groups", a.author, encode([initial, head]), { domain }));
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
+async function freeze(size = 65) {
+  const response = await post("freeze", [a.tip, digest("manifest", head), BigInt(size)]);
+  return binary(tuple(await result(response), 3)[0]);
+}
+
+async function proposal(id: Value, positions: Value = [], dependencies: Value = [], parts = chunks) {
+  const large = parts.length === 998;
+  const index = [id, large ? 100000n : 1n, fill(32, 9), large ? 900n : 1n, large ? 49n : 1n, dependencies,
+    parts.map((b, i) => [BigInt(i), BigInt(b.length), digest("chunk", b)])];
+  const base = digest("index", index);
+  const capsule = encode([fill(24, 23), fill(1040, 22)]);
+  const box = encode([fill(32, 18), fill(119, 20)]);
+  const statement = [...a.statement];
+  statement.splice(3, 14, 2n, 2n, a.tip, "rotate", a.statement[7], fill(32, 24),
+    ed25519.getPublicKey(read), fill(32, 25), fill(32, 26), await hash(capsule),
+    [[a.author.id, await hash(box)]], [base, []], null, null);
+  const signer = ["device", a.author.id];
+  const entry = encode([statement, signer, sign(seed, ["ararat-sync/v1/roster", statement, signer])]);
+  const tip = await hash(entry);
+  const parent = digest("manifest", head);
+  const manifest = signed("manifest", [[2n, generation, group, 2n, 2n, tip], 2n, positions, root, tip, parent, a.author.id]);
+  const link = [parent, digest("manifest", manifest), root, root, tip, base, index[2]];
+  return [entry, [[a.author.id, box]], id, index, capsule, manifest, sign(seed, ["ararat-sync/v2/rotation", link])];
+}
+
+const upload = (id: Value, i: number, b = chunks[i]) => post("upload", [id, BigInt(i), b]);
+
+test("a frozen upload resumes after eviction and a lost switch response is replayable", async () => {
+  expect(await inspect(db => db.meta(4))).toEqual([1n, head]);
+  const measured = vi.spyOn(RelayStorage.prototype, "run");
+  const id = await freeze();
+  await result(await upload(id, 1), 409);
+  await result(await upload(id, 0));
+  await evictDurableObject(relay());
+  await result(await upload(id, 0));
+  await result(await upload(id, 0, fill(42, 3)), 409);
+  const body = await proposal(id);
+  await result(await post("switch", body), 409);
+  await result(await upload(id, 1));
+  await result(await upload(id, 2));
+  await result(await post("switch", await proposal(id, [], [], chunks.with(1, fill(12, 8)))), 409);
+  await runInDurableObject(relay(), (_, ctx) => ctx.storage.deleteAlarm());
+  const response = await result(await post("switch", body));
+  const alarm = await runInDurableObject(relay(), (_, ctx) => ctx.storage.getAlarm());
+  expect(alarm).toBeGreaterThan(Date.now());
+  expect(alarm).toBeLessThanOrEqual(Date.now() + 3000);
+  await evictDurableObject(relay());
+  expect(await result(await post("switch", body))).toEqual(response);
+  expect(await inspect(db => [db.group()?.epoch, db.meta(1), db.meta(4)])).toEqual([2, body[5], [1n, head]]);
+  await result(await send("POST", path + "/epochs/1/ack", a.author, encode(null), { domain, epoch: 1n, read: epochSeed }), 401);
+  const fetch = (index: bigint) => send("POST", path + "/epochs/2/base", a.author, encode([id, index]),
+    { domain, epoch: 2n, read });
+  expect(tuple(await result(await fetch(2n)), 2)[1]).toEqual(chunks[2]);
+  expect(await runDurableObjectAlarm(relay())).toBe(true);
+  const scope = tuple(tuple(body[5], 2)[0], 7)[0];
+  for (const [i, manifest] of [head, body[5]].entries()) {
+    const ack = signed("ack", [scope, a.tip.slice(0, 16), BigInt(i + 1), digest("manifest", manifest), now()]);
+    await result(await send("POST", path + "/epochs/2/ack", a.author, encode(ack), { domain, epoch: 2n, read }));
+    await runDurableObjectAlarm(relay());
+    expect(await inspect(db => db.meta(4))).toEqual([BigInt(i + 1), manifest]);
+  }
+  await result(await fetch(2n), 404);
+  expect(tuple(await result(await fetch(0n)), 2)[1]).toEqual(chunks[0]);
+  const writes = measured.mock.contexts.map(db => (db as RelayStorage).rowsWritten);
+  console.log({ rotationWrites: writes });
+  expect(Math.max(...writes)).toBeLessThanOrEqual(64);
+});
+
+test("the maximum reservation fits and one byte more fails", async () => {
+  await result(await post("freeze", [a.tip, digest("manifest", head), 998n * 262140n + 1n]), 400);
+  await freeze(998 * 262140);
+  expect(await inspect(db => db.budget().remaining)).toBe(15984);
+});
+
+test("exhaustion releases the freeze without moving the head", async () => {
+  const id = await freeze();
+  await inspect(db => { db.query("UPDATE day_budget SET remaining=15"); });
+  await result(await upload(id, 0), 507);
+  expect(await inspect(db => [db.meta(1), db.lease(db.group()!)])).toEqual([head, undefined]);
+});
+
+test("renewal obtains a new UTC reservation", async () => {
+  seconds += 86390 - seconds % 86400;
+  const id = await freeze();
+  seconds += 11;
+  await result(await post("renew", [id]));
+  expect(await inspect(db => db.budget().remaining)).toBe(15984);
+});
+
+function positions(count: number) {
+  return Array.from({ length: count }, (_, i) => {
+    const device = fill(32, 0);
+    new DataView(device.buffer).setUint32(28, i);
+    return [device, a.tip.slice(0, 16), 1n, root];
+  });
+}
+
+test("dependency validation accepts 512 committed positions and rejects the 513th", () => {
+  const all = positions(513);
+  const state = { positions: all, committed: () => 1n };
+  checkDependencies(state, all.slice(0, 512));
+  expect(() => checkDependencies(state, all)).toThrow("400");
+});
+
+test.each([512, 513])("rotation checks %i old positions before discarding retired writers", async count => {
+  const old = positions(count);
+  head = signed("manifest", tuple(head[0], 7).with(2, old));
+  await inspect(db => {
+    db.setMeta(1, head);
+    db.setMeta(-2, old.map(([device, incarnation]) => [device, incarnation, [1n, null, null, root, 1n]]));
+  });
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  if (count === 513) await result(await post("switch", await proposal(id, [], old)), 400);
+  await result(await post("switch", await proposal(id, [], old.slice(0, 512))), count === 512 ? 200 : 400);
+});
+
+test.each([512, 513])("rotation checks %i retained positions before lease admission", async count => {
+  const kept = positions(count).map(([device]) => [a.author.id, binary(device).slice(16), 1n, root]);
+  head = signed("manifest", tuple(head[0], 7).with(2, kept));
+  await inspect(db => db.setMeta(1, head));
+  const id = await freeze();
+  const body = await proposal(id, kept);
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  await result(await post("switch", body), count === 512 ? 200 : 400);
+  if (count === 513) {
+    await result(await post("abort", [id]));
+    await result(await post("switch", body), 400);
+  }
+});
+
+test("three mismatches consume the lease and a fourth switch cannot install a corrected index", async () => {
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  const wrong = await proposal(id, [], [], chunks.with(0, fill(42, 1)));
+  for (let i = 0; i < 3; ++i) await result(await post("switch", wrong), 409);
+  await result(await post("switch", await proposal(id)), 409);
+  expect(await inspect(db => [db.budget().remaining, db.lease(db.group()!), db.meta(1)])).toEqual([0, undefined, head]);
+});
+
+test("a former stage map stops being readable at its cut before physical cleanup", async () => {
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  const body = await proposal(id);
+  await result(await post("switch", body));
+  const map = () => send("POST", path + "/epochs/2/base", a.author, encode([id, 1n]), { domain, epoch: 2n, read });
+  await inspect(db => db.setMeta(2, [2n, root, 1n]));
+  expect(tuple(await result(await map()), 2)[1]).toEqual(chunks[1]);
+  await inspect(db => db.setMeta(4, [2n, body[5]]));
+  await result(await map(), 409);
+});
+
+test("rotation clears both counters and collecting an old tombstone leaves them at zero", async () => {
+  const descriptor = [root, root, root, true];
+  const batch = [null, null, null, null, [], [[root, descriptor]]];
+  await inspect(db => {
+    db.query("INSERT INTO item VALUES (1,?,1,?)", root.buffer, encode([descriptor, null]).buffer);
+    db.query("INSERT INTO proof VALUES (1,?)", encode([[batch, null], head]).buffer);
+    db.setMeta(5, [now() / 86400n, 1n]);
+    db.query("UPDATE meta SET overlay=2, added=2 WHERE n=1");
+    db.query("UPDATE meta SET overlay=-1, added=-1 WHERE n=5");
+  });
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  await result(await post("switch", await proposal(id)));
+  const usage = () => inspect(db => db.query("SELECT overlay,added FROM meta WHERE n IN (1,5)"));
+  const zero = [{ overlay: 0, added: 0 }, { overlay: 0, added: 0 }];
+  expect(await usage()).toEqual(zero);
+  await runDurableObjectAlarm(relay());
+  expect(await inspect(db => db.query("SELECT v FROM proof WHERE v=1"))).toEqual([]);
+  expect(await usage()).toEqual(zero);
+});
+
+test("retirement is bounded separately from the proof allowance", async () => {
+  await inspect(db => {
+    for (let i = 0; i < 33; ++i) db.query("INSERT INTO item VALUES (1, ?, 1, x'')", fill(32, i).buffer);
+    db.setMeta(5, [now() / 86400n, 6400n]);
+  });
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  await result(await post("switch", await proposal(id)));
+  const before = await inspect(db => db.budget().protection);
+  await runDurableObjectAlarm(relay());
+  const after = await inspect(db => db.budget().protection);
+  console.log("retiring 32 item rows, protected allowance", after - before);
+  expect(after - before).toBeGreaterThanOrEqual(32);
+  expect(after - before).toBeLessThanOrEqual(102);
+  expect(await inspect(db => db.query("SELECT k FROM item"))).toHaveLength(1);
+  await inspect(db => { db.query("UPDATE day_budget SET protection=14000,ordinary=50000"); });
+  await runDurableObjectAlarm(relay());
+  expect(await inspect(db => db.query("SELECT k FROM item"))).toHaveLength(1);
+  const full = await inspect(db => db.budget());
+  const proofs = Number(dailyProofLimit);
+  const batches = Math.ceil(proofs / 32);
+  const day = full.ordinary + full.protection + 16000 + 8000 + proofs + 2880 + 2 * batches + 1152;
+  expect(day).toBeLessThanOrEqual(100000);
+  seconds += 86400;
+  await runDurableObjectAlarm(relay());
+  expect(await inspect(db => db.query("SELECT k FROM item"))).toHaveLength(0);
+});
+
+test("900 payload and 98 map chunks fit, including controls, retries and three switch attempts", async () => {
+  const measured = vi.spyOn(RelayStorage.prototype, "mutation");
+  vi.spyOn(config.GROUP_LIMIT, "limit").mockResolvedValue({ success: true });
+  vi.spyOn(config.SOURCE_LIMIT, "limit").mockResolvedValue({ success: true });
+  const id = await freeze(998 * 262140);
+  const part = fill(262140, 81);
+  const parts = Array(998).fill(part);
+  const body = await proposal(id, [], [], parts);
+  for (let i = 0; i < 998; ++i) {
+    if (i % 40 === 0) {
+      seconds += 60;
+      await result(await post("renew", [id]));
+    }
+    if (i === 996 || i === 997) await result(await post("switch", body), 409);
+    await result(await upload(id, i, part));
+  }
+  for (let i = 0; i < 128; ++i) {
+    if (i % 40 === 0) seconds += 60;
+    await result(await upload(id, i, part));
+  }
+  seconds += 60;
+  for (let i = 26; i < 64; ++i) await result(await post("renew", [id]));
+  await result(await post("switch", body));
+  const usage = await inspect(db => [db.budget().protection, db.budget().remaining, db.storage.sql.databaseSize]);
+  const writes = measured.mock.contexts.map(db => (db as RelayStorage).rowsWritten);
+  const maxima = Object.fromEntries(["freeze", "renew", "upload", "switch"].map(kind =>
+    [kind, Math.max(...writes.filter((_, i) => measured.mock.calls[i][0].kind === kind))]));
+  console.log("maximum", usage, "writes", maxima);
+  expect(maxima.upload).toBeLessThanOrEqual(8);
+  expect(Math.max(maxima.freeze, maxima.renew)).toBeLessThanOrEqual(16);
+  expect(usage.slice(0, 2)).toEqual([10224, 0]);
+  expect(Math.max(...writes)).toBeLessThanOrEqual(64);
+}, 180000);
+
+test("removed and previously replaced writers lose receipts and ACKs but the survivor retains both", async () => {
+  const survivor = [a.author.id, a.tip.slice(0, 16), 3n, root];
+  const removed = [fill(32, 1), fill(16, 1), 1n, root];
+  const replaced = [fill(32, 2), fill(16, 2), 1n, root];
+  head = signed("manifest", tuple(head[0], 7).with(2, [removed, replaced, survivor]));
+  const receipt = [3n, fill(16, 1), fill(16, 2), root, 1n];
+  const ack = signed("ack", [tuple(head[0], 7)[0], a.tip.slice(0, 16), 1n, digest("manifest", head), now()]);
+  await inspect(db => {
+    db.setMeta(1, head);
+    db.setMeta(4, [1n, head]);
+    for (const slot of [0, 1, 2]) {
+      if (slot) {
+        const device = fill(32, slot).buffer;
+        db.query("INSERT INTO device VALUES (?,x'',x'',1,?)", device, slot === 2 ? 1 : null);
+        db.query("INSERT INTO writer VALUES (?,?,?)", slot, device, fill(16, slot).buffer);
+      }
+      db.setMeta(6 + 2 * slot, receipt);
+      db.setMeta(7 + 2 * slot, [ack, ack, now()]);
+    }
+  });
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  await result(await post("switch", await proposal(id, [removed, survivor])), 400);
+  await result(await post("switch", await proposal(id, [survivor])));
+  expect(await inspect(db => [6, 7, 8, 9, 10, 11].map(n => db.meta(n))))
+    .toEqual([receipt, [ack, ack, now()], null, null, null, null]);
+});
+
+test("recovery installs the admitted signer, revokes old credentials and invalidates an invitation", async () => {
+  const newcomer = await identity(fill(32, 97));
+  await inspect(db => {
+    for (let i = 1; i < 8; ++i) {
+      const device = fill(32, i).buffer;
+      db.query("INSERT INTO device VALUES (?,x'',x'',1,NULL)", device);
+      db.query("INSERT INTO writer VALUES (?,?,?)", i + 2, device, fill(16, i).buffer);
+    }
+    for (const slot of [0, 3, 4, 5, 6, 7, 8, 9]) {
+      db.setMeta(6 + 2 * slot, [1n, null, null, root, 1n]);
+      db.setMeta(7 + 2 * slot, [head, head, now()]);
+    }
+    db.setMeta(-2, []);
+    db.setMeta(5, [now() / 86400n, 0n]);
+  });
+  const pair = fill(16, 85);
+  await result(await send("POST", path + "/pair/" + base64url(pair), a.author, encode([]), { pair, domain }));
+  const recovery = "/v2/recovery/" + base64url(locator);
+  const admission = [group, 1n, 1n, newcomer.id, newcomer.sign, newcomer.seal];
+  await result(await send("POST", recovery + "/prepare", newcomer, encode(admission), { domain, locator, recovery: admitSeed }));
+  const request = (action: string, body: Value) => send("POST", path + "/" + action, newcomer,
+    encode(body), { domain, recovery: admitSeed });
+  const parent = digest("manifest", head);
+  const [id] = tuple(await result(await request("freeze", [a.tip, parent, 65n])), 3);
+  for (const [i, b] of chunks.entries()) await result(await request("upload", [id, BigInt(i), b]));
+  const [, , , index, capsule] = await proposal(id);
+  const box = encode([fill(32, 18), fill(119, 20)]);
+  const base = digest("index", index);
+  const proof = sign(newcomer.key, ["ararat-sync/v1/admit", group, a.tip, 2n, null,
+    newcomer.id, newcomer.sign, newcomer.seal]);
+  const statement = [...a.statement];
+  statement.splice(3, 14, 2n, 2n, a.tip, "recover-rotate", [[newcomer.id, newcomer.sign, newcomer.seal]],
+    fill(32, 24), ed25519.getPublicKey(read), fill(32, 25), fill(32, 26), await hash(binary(capsule)),
+    [[newcomer.id, await hash(box)]], [base, []], [newcomer.id, null, proof], null);
+  const signer = ["recovery", a.statement[11]];
+  const entry = encode([statement, signer, sign(admitSeed, ["ararat-sync/v1/roster", statement, signer])]);
+  const tip = await hash(entry);
+  const fields = [[2n, generation, group, 2n, 2n, tip], 2n, [], root, tip, parent, newcomer.id];
+  const manifest = [fields, sign(newcomer.key, ["ararat-sync/v2/manifest", fields])];
+  const link = [parent, digest("manifest", manifest), root, root, tip, base, tuple(index, 7)[2]];
+  const body = [entry, [[newcomer.id, box]], id, index, capsule, manifest, sign(newcomer.key, ["ararat-sync/v2/rotation", link])];
+  const measured = vi.spyOn(RelayStorage.prototype, "mutation");
+  await result(await request("switch", body));
+  const writes = (measured.mock.contexts[0] as RelayStorage).rowsWritten;
+  console.log("recovery replacing eight devices", writes);
+  expect(writes).toBeLessThanOrEqual(64);
+  await result(await send("POST", path + "/switch", newcomer, encode(body), { domain }));
+  await result(await send("GET", recovery, null, undefined, { locator, recovery: recoverySeed }), 401);
+  await result(await send("POST", "/v2/pair/" + base64url(pair), null, encode(["reserve", newcomer.sign])), 404);
+  await result(await post("freeze", [tip, digest("manifest", manifest), 65n]), 403);
+  const bootstrap = await send("GET", path + "/bootstrap?after=1", newcomer, undefined, { domain });
+  expect(tuple(await result(bootstrap), 5)[3]).toEqual(box);
+  expect(await inspect(db => db.writer(newcomer.id)?.incarnation)).toEqual(tip.slice(0, 16));
+});
+
+test("a replacement inherits contact but starts a fresh sequence, and the old position lasts until rotation", async () => {
+  const incoming = await identity(fill(32, 95));
+  const old = [a.author.id, a.tip.slice(0, 16), 3n, root];
+  head = signed("manifest", tuple(head[0], 7).with(2, [old]));
+  const ack = signed("ack", [tuple(head[0], 7)[0], old[1], 1n, digest("manifest", head), now()]);
+  await inspect(db => {
+    db.setMeta(1, head);
+    db.setMeta(4, [1n, head]);
+    db.setMeta(6, [3n, fill(16, 1), fill(16, 2), root, 1n]);
+    db.setMeta(7, [ack, ack, now()]);
+  });
+  const next = await addition(a.statement, a.tip, a.author, incoming, null, null);
+  const fields = [[2n, generation, group, 1n, 2n, next.tip], 2n, [old], root, next.tip, digest("manifest", head), incoming.id];
+  const manifest = [fields, sign(incoming.key, ["ararat-sync/v2/manifest", fields])];
+  const update = [...tuple(decode(next.body), 5), manifest, null];
+  await result(await post("membership", update));
+  await result(await post("membership", update), 403);
+  const bootstrap = await send("GET", path + "/bootstrap?after=1", a.author, undefined, { domain });
+  expect(tuple(await result(bootstrap), 5).slice(1, 3)).toEqual([next.tip, [update[0]]]);
+  expect(await inspect(db => db.committed(a.author.id, a.tip.slice(0, 16)))).toBe(3n);
+  expect(await inspect(db => db.writer(incoming.id)?.receipt)).toBeNull();
+  expect(await inspect(db => db.meta(db.writer(incoming.id)!.ackSlot))).toEqual([ack, ack, now()]);
+  await inspect(db => { db.query("UPDATE sync_group SET epoch=2"); });
+  expect(await inspect(db => db.committed(a.author.id, a.tip.slice(0, 16)))).toBe(0n);
+});
+
+test("a lost lease requires review, and UTC exhaustion cannot switch a complete stage", async () => {
+  seconds += 86390 - seconds % 86400;
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  seconds += 11;
+  await inspect(db => {
+    db.query("UPDATE day_budget SET day=?, protection=14001, remaining=0", Number(now() / 86400n));
+  });
+  await result(await post("switch", await proposal(id)), 507);
+  expect(await inspect(db => [db.group()?.epoch, db.lease(db.group()!), db.meta(1)])).toEqual([1, undefined, head]);
+  seconds += 86400;
+  const next = await freeze();
+  expect(next).not.toEqual(id);
+  await result(await upload(id, 0), 409);
+  await result(await post("abort", [next]));
+  await runDurableObjectAlarm(relay());
+  expect(await inspect(db => db.query("SELECT n FROM base"))).toEqual([]);
+});
+
+test("the last charged retry and control succeed and the next releases the lease", async () => {
+  const id = await freeze();
+  await result(await upload(id, 0));
+  await inspect(db => { db.query("UPDATE rotation SET retries=127"); });
+  await result(await upload(id, 0));
+  await result(await upload(id, 0), 507);
+  const next = await freeze();
+  await inspect(db => { db.query("UPDATE rotation SET controls=63"); });
+  await result(await post("renew", [next]));
+  await result(await post("renew", [next]), 507);
+  expect(await inspect(db => db.lease(db.group()!))).toBeUndefined();
+});
+
+test("a late proof collision rolls back the complete switch and leaves the stage retryable", async () => {
+  const id = await freeze();
+  const slot = signed("slot", [tuple(head[0], 7)[0], a.author.id, a.tip.slice(0, 16), 1n, fill(16, 77), now() + 5n]);
+  await result(await send("POST", path + "/epochs/1/slot", a.author, encode(slot),
+    { domain, epoch: 1n, read: epochSeed }), 409);
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  const body = await proposal(id);
+  const snapshot = () => inspect(db => ["sync_group", "roster", "device", "writer", "meta", "handoff", "lease",
+    "rotation", "base", "day_budget", "nonce"].map(name => db.query("SELECT * FROM " + name)));
+  await inspect(db => { db.query("INSERT INTO proof VALUES (2,x'')"); });
+  const frozen = await snapshot();
+  await result(await post("switch", body), 500);
+  expect(await snapshot()).toEqual(frozen);
+  await inspect(db => { db.query("DELETE FROM proof WHERE v=2"); });
+  await result(await post("switch", body));
+});
+
+test("after a lost addition response the sponsor verifies the submitted entry via bootstrap", async () => {
+  const incoming = await identity(fill(32, 96));
+  const pair = fill(16, 85);
+  await result(await send("POST", path + "/pair/" + base64url(pair), a.author, encode([]), { pair, domain }));
+  await result(await send("POST", "/v2/pair/" + base64url(pair), null, encode(["reserve", incoming.sign])));
+  const next = await addition(a.statement, a.tip, a.author, incoming, pair);
+  const scope = [2n, generation, group, 1n, 2n, next.tip];
+  const manifest = signed("manifest", [scope, 2n, [], root, next.tip, digest("manifest", head), a.author.id]);
+  const update = [...tuple(decode(next.body), 5), manifest, null];
+  await result(await post("membership", update));
+  await result(await post("membership", update), 409);
+  const bootstrap = await send("GET", path + "/bootstrap?after=1", a.author, undefined, { domain });
+  expect(tuple(await result(bootstrap), 5).slice(1, 3)).toEqual([next.tip, [update[0]]]);
+});

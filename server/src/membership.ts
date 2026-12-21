@@ -28,6 +28,7 @@ export function prepare(
   const lease = db.lease(group);
   const expires = Number(now()) + 600;
   if (lease) {
+    requireThat(!target.target.startsWith("/v2/"), 409);
     const registration = db.provisional(group, auth.device);
     requireThat(lease.purpose === "rotation" && lease.provisional && matches(lease.holder, auth.device) &&
       value.lease && matches(lease.id, value.lease) && registration &&
@@ -47,7 +48,7 @@ export function prepare(
   return cbor([BigInt(expires)]);
 }
 
-export async function proposal(body: Bytes, group: GroupRow, auth: Proof, sign: Bytes, recovering: boolean) {
+export async function proposal(body: Bytes, group: GroupRow, auth: Proof, sign: Bytes, recovering: boolean, state = false) {
   const [entry, handoffs, lease, manifest, nextCapsule] = tuple(decode(body), 5);
   const next = await roster(binary(entry));
   requireThat(next.action !== "create" && (recovering
@@ -90,7 +91,8 @@ export async function proposal(body: Bytes, group: GroupRow, auth: Proof, sign: 
   }));
 
   const leaseId = rotating ? binary(lease, 16) : null;
-  const snap = rotating ? await snapshot(binary(manifest), sign) : null;
+  if (state) requireThat(next.override === null && same(next.cutoff, []) && manifest === null);
+  const snap = rotating && !state ? await snapshot(binary(manifest), sign) : null;
   const newCapsule = rotating ? binary(nextCapsule) : null;
   if (newCapsule) await capsule(newCapsule, next.capsule);
   requireThat(rotating || lease === null && manifest === null && nextCapsule === null);
@@ -118,9 +120,10 @@ export function commit(
   db: RelayStorage, group: GroupRow, target: Route, auth: Proof, recovering: boolean,
   input: Awaited<ReturnType<typeof proposal>>, generation: Bytes,
 ) {
+  const state = target.target.startsWith("/v2/");
   const { next, rotating, newcomer, invitation, finalHead, committed, leaseId, snap, newCapsule, frozen } = input;
   requireThat(matches(group.group_id, next.group) && equal(generation, next.generation));
-  if (!recovering && matches(group.roster_hash, next.hash)) {
+  if (!state && !recovering && matches(group.roster_hash, next.hash)) {
     db.mutation(target, auth, 0);
     return cbor([next.revision, next.hash]);
   }
@@ -173,8 +176,10 @@ export function commit(
   } else {
     requireThat(!recovering || removed.length > 0, 409);
     requireThat(lease && leaseId && matches(lease.id, leaseId) && matches(lease.holder, auth.device) &&
-      lease.purpose === "rotation" && lease.day === utcDay() && snap && newCapsule &&
-      next.devices.some(member => equal(member.id, auth.device)) &&
+      lease.purpose === "rotation" && next.devices.some(member => equal(member.id, auth.device)), 409);
+  }
+  if (rotating && !state) {
+    requireThat(lease && lease.day === utcDay() && snap && newCapsule &&
       matches(group.roster_hash, snap.prior) && matches(group.base_hash, snap.source), 409);
     stage = db.stage(group);
     requireThat(stage && matches(stage.id, bytes(lease.id)) && matches(stage.holder, auth.device), 409);
@@ -194,7 +199,8 @@ export function commit(
     (newcomer ? 128 : 0) + (snap ? snap.raw.length + encode(frozen ?? next.cutoff).length + encode(next.cutoff).length + 256 : 0) +
     (newCapsule ? newCapsule.length - group.capsule.byteLength : 0);
   db.capacity(group, metadata, 0, rotating);
-  db.mutation(target, auth, rotating ? 28 : 13, rotating ? "protection" : "ordinary", replacing, rotating);
+  if (!state) db.mutation(target, auth, rotating ? 28 : 13, rotating ? "protection" : "ordinary", replacing, rotating);
+  else if (!rotating) db.mutation(target, auth, 19, "ordinary", replacing);
   const revision = Number(next.revision);
   const epoch = Number(next.epoch);
   db.query("INSERT INTO roster VALUES (?, ?, ?, ?)", revision, epoch, bind(next.hash), bind(next.raw));
@@ -205,7 +211,15 @@ export function commit(
   for (const handoff of committed) db.query("INSERT INTO handoff VALUES (?, ?, ?)", epoch, bind(handoff.device), bind(handoff.box));
   if (invitation) db.query("DELETE FROM pairing WHERE id = ?", bind(invitation));
   if (recovering) db.query("DELETE FROM provisional WHERE slot = 1");
-  if (snap && newCapsule) {
+  if (state && newcomer) {
+    db.query("INSERT INTO writer VALUES (?, ?, ?)", revision, bind(newcomer.id), bind(next.hash.slice(0, 16)));
+    if (replacing) db.replaceWriter(auth.device, newcomer.id);
+  }
+  if (state && rotating && newCapsule) {
+    db.query("UPDATE sync_group SET base_hash=?, checkpoint=?, capsule=? WHERE slot=1",
+      bind(next.base), bind(next.base), bind(newCapsule));
+    db.query("DELETE FROM lease WHERE slot=1");
+  } else if (snap && newCapsule) {
     saveManifest(db, snap);
     reclaimManifest(db, group.base_hash);
     if (!matches(group.base_hash, bytes(group.checkpoint))) reclaimManifest(db, group.checkpoint);
