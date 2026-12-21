@@ -75,7 +75,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
             let files = try ArcImportFiles(directory: directory)
             let preview = try files.preview()
             let store = try self.opened()
-            return PreparedArcImport(syncActive: store.syncActive(), files: files, preview: preview,
+            return PreparedArcImport(syncActive: store.replicaActive(), files: files, preview: preview,
                                      existingProfiles: try store.arcFaviconBackfill(sidebar: files.sidebar),
                                      snapshot: store.snapshot(windowId: self.windowID))
         }, completion: completion)
@@ -256,11 +256,11 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]>) {
-        enqueue({ try self.opened().syncClearArchivePreview(windowId: self.windowID) }, completion: completion)
+        enqueue({ try self.opened().replicaClearArchivePreview(windowId: self.windowID) }, completion: completion)
     }
 
     public func clearArchive(items: [ClearArchiveItem], completion: @escaping Completion<WorkspaceSnapshot>) {
-        deleteArchiveRows({ try $0.confirmSyncClearArchive(windowId: self.windowID, items: items) }, completion: completion)
+        deleteArchiveRows({ try $0.confirmReplicaClearArchive(windowId: self.windowID, items: items) }, completion: completion)
     }
 
     private func deleteArchiveRows(_ operation: @escaping @Sendable (WorkspaceStore) throws -> WorkspaceSnapshot, completion: @escaping Completion<WorkspaceSnapshot>) {

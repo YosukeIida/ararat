@@ -1,21 +1,32 @@
 use super::*;
 
 #[derive(Default)]
-struct Pages {
-    contact: Option<Contact>,
-    proofs: Vec<Vec<u8>>,
-    rows: BTreeMap<Digest, (u64, Vec<u8>)>,
-    cursor: Option<Value>,
-    head: u64,
-    moved: u32,
-    frozen: bool,
+pub(super) struct Pages {
+    pub(super) contact: Option<Contact>,
+    pub(super) proofs: Vec<Vec<u8>>,
+    pub(super) rows: BTreeMap<Digest, (u64, Vec<u8>)>,
+    pub(super) cursor: Option<Value>,
+    pub(super) head: u64,
+    pub(super) moved: u32,
+    pub(super) frozen: bool,
 }
 fn position(cursor: &Value) -> Result<(Digest, u64, u64, Digest)> {
     let [base, after, rev, key] = tuple(cursor)?;
     Ok((fixed(base)?, number(after)?, number(rev)?, fixed(key)?))
 }
 impl Pages {
-    fn staged(db: &Connection, start: u64) -> Result<(Self, Option<Value>)> {
+    fn last_admission(&self) -> Result<Vec<u8>> {
+        for raw in self.proofs.iter().rev() {
+            let proof = decode(raw, LOG_LIMIT)?;
+            let [event, signed] = tuple(&proof)?;
+            if tuple::<2>(event)?[0].as_text() == Some("membership") {
+                return Ok(encode(signed));
+            }
+        }
+        Err(invalid("Missing staged admission"))
+    }
+
+    pub(super) fn staged(db: &Connection, start: u64) -> Result<(Self, Option<Value>)> {
         let mut pages = Self::default();
         let mut q = db.prepare("SELECT slot,data FROM sync_pages ORDER BY slot=-1,slot")?;
         let mut rows = q.query([])?;
@@ -36,7 +47,7 @@ impl Pages {
         }
         Ok((pages, None))
     }
-    fn boundary(
+    pub(super) fn boundary(
         &self,
         scope: &Value,
         start: u64,
@@ -70,7 +81,7 @@ impl Pages {
         Err(invalid("Missing membership proof"))
     }
 
-    fn append(&mut self, start: u64, reply: &Value, size: u64) -> Result<bool> {
+    pub(super) fn append(&mut self, start: u64, reply: &Value, size: u64) -> Result<bool> {
         let [head, proofs, items, cursor, done, _] = tuple(reply)?;
         let through = natural(&tuple::<7>(&tuple::<2>(head)?[0])?[1])?;
         let done = done
@@ -166,7 +177,9 @@ impl Replica<'_> {
     ) -> Result<Option<Progress>> {
         let start = self.image.revision()?;
         let (mut pages, completed) = Pages::staged(self.db, start)?;
+        self.admission = None;
         if completed.is_some() {
+            self.admission = Some(pages.last_admission()?);
             return Ok(Some(Progress::NewBase));
         }
         let mut retried = false;
@@ -235,6 +248,12 @@ impl Replica<'_> {
                 let pinned = self.image.pin.manifest()?.scope;
                 if *scope != pinned {
                     let (count, parent, overwritten) = pages.boundary(&pinned, start, 0)?;
+                    self.admission = Some(if overwritten {
+                        pages.last_admission()?
+                    } else {
+                        let proof = decode(&pages.proofs[count], LOG_LIMIT)?;
+                        encode(&tuple::<2>(&proof)?[1])
+                    });
                     if overwritten {
                         self.db
                             .execute("INSERT INTO sync_pages VALUES(-1,?1)", [encode(&reply)])?;

@@ -217,6 +217,9 @@ pub trait SyncPlatform: Send + Sync {
 struct Platform(Arc<dyn SyncPlatform>);
 
 impl ararat_core::sync::pins::PinStorage for Platform {
+    fn allocate_profiles(&self, count: u64, registered: Vec<String>, existing: Vec<String>) -> ararat_core::sync::Result<Vec<String>> {
+        self.0.allocate_profiles(count, registered, existing).map_err(|e| StoreError::new(e.to_string()))
+    }
     fn remove_legacy_sync(&self, backup: Option<String>) -> bool {
         self.0.remove_legacy_sync(backup)
     }
@@ -234,15 +237,19 @@ impl ararat_core::sync::pins::PinStorage for Platform {
 
 impl Platform {
     fn send(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<SyncHttpResponse> {
-        let reply = self.0.request(SyncHttpRequest {
-            method: request.method.as_str().into(), url: request.url,
-            headers: request.headers.into_iter().collect(), body: request.body, response_limit: request.response_limit as u64,
-        }).map_err(|_| StoreError::network())?;
+        let reply = self.request_raw(request)?;
         if reply.status >= 400 && reply.retry_after.is_none() && !reply.body.is_empty()
             && std::str::from_utf8(&reply.body).is_ok() {
             return Err(StoreError::network());
         }
         Ok(reply)
+    }
+
+    fn request_raw(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<SyncHttpResponse> {
+        self.0.request(SyncHttpRequest {
+            method: request.method.as_str().into(), url: request.url,
+            headers: request.headers.into_iter().collect(), body: request.body, response_limit: request.response_limit as u64,
+        }).map_err(|_| StoreError::network())
     }
 }
 
@@ -266,6 +273,16 @@ fn sync_fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], CoreError> {
 }
 
 impl WorkspaceStore {
+    fn archive_labels(workspace: &Workspace, ids: Vec<String>) -> Vec<ClearArchiveItem> {
+        ids.into_iter().map(|id| {
+            let label = workspace.items.get(&id).and_then(|item| item.title.clone().or_else(|| match &item.kind {
+                ItemKind::Tab { url, saved_title } => Some(saved_title.clone().unwrap_or_else(|| url.clone())),
+                _ => None,
+            })).unwrap_or_else(|| id.clone());
+            ClearArchiveItem { id, label }
+        }).collect()
+    }
+
     fn displayed_snapshot(&self, view: Workspace, window_id: &str) -> WorkspaceSnapshot {
         snapshot_with_clear(view, window_id, &self.store.waiting_clear())
     }
@@ -1172,18 +1189,34 @@ impl WorkspaceStore {
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
+    pub fn replica_clear_archive_preview(&self, window_id: String) -> Result<Vec<ClearArchiveItem>, CoreError> {
+        let workspace = self.workspace.lock().unwrap();
+        let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
+            .map(|space| &space.profile);
+        let ids = self.store.replica_clear_preview(workspace.clone(), profile);
+        Ok(Self::archive_labels(&workspace, ids))
+    }
+
+    pub fn confirm_replica_clear_archive(&self, window_id: String, items: Vec<ClearArchiveItem>) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let ids: std::collections::HashSet<_> = items.into_iter().map(|item| item.id).collect();
+        let mut workspace = self.workspace.lock().unwrap();
+        if self.store.replica_active() {
+            self.store.confirm_replica_clear(window_id.clone(), ids)?;
+        } else if self.store.sync_enabled() {
+            return Err(CoreError::Store { message: "Device credentials are unavailable.".into() });
+        } else if let Some(current) = self.store.confirm_clear(ids.into_iter().collect())? {
+            self.install_received(&mut workspace, current);
+        }
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
+    }
+
     pub fn sync_clear_archive_preview(&self, window_id: String) -> Result<Vec<ClearArchiveItem>, CoreError> {
         let workspace = self.workspace.lock().unwrap();
         let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
             .map(|space| &space.profile);
         let ids = self.store.sync_clear_preview(workspace.clone(), profile)?;
-        Ok(ids.into_iter().map(|id| {
-            let label = workspace.items.get(&id).and_then(|item| item.title.clone().or_else(|| match &item.kind {
-                ItemKind::Tab { url, saved_title } => Some(saved_title.clone().unwrap_or_else(|| url.clone())),
-                _ => None,
-            })).unwrap_or_else(|| id.clone());
-            ClearArchiveItem { id, label }
-        }).collect())
+        Ok(Self::archive_labels(&workspace, ids))
     }
 
     pub fn confirm_sync_clear_archive(&self, window_id: String, items: Vec<ClearArchiveItem>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1224,7 +1257,7 @@ impl WorkspaceStore {
 
     pub fn initial_space_profile(&self) -> Option<String> {
         let workspace = self.workspace.lock().unwrap();
-        if self.private || !workspace.spaces.is_empty() || !workspace.items.is_empty() || self.store.sync_enabled() {
+        if self.private || !workspace.spaces.is_empty() || !workspace.items.is_empty() || self.store.replica_active() || self.store.sync_enabled() {
             return None;
         }
         workspace.profile_directories().first().map(|directory| directory.to_string())

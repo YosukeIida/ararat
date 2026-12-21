@@ -59,6 +59,12 @@ pub(super) struct Rows {
 fn row_hash(k: &[u8], v: &[u8]) -> Digest {
     digest(&[digest(k), digest(v)].concat())
 }
+pub(super) fn load_intent(db: &Connection, id: Group) -> Result<Intent> {
+    let raw: Vec<u8> = db.prepare_cached("SELECT v FROM sync_rows WHERE k=?1")?
+        .query_row([pack(&Row::Intent(id))?], |row| row.get(0))?;
+    unpack(&raw)
+}
+
 impl Rows {
     fn root(&self) -> Digest {
         digest(&self.hashes.values().copied().collect::<Vec<_>>().concat())

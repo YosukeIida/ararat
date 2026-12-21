@@ -23,5 +23,5 @@ export default defineConfig(({ mode }) => ({
     remoteBindings: mode === "staging-probe" || mode === "measure-probe",
     inspectorPort: mode === "http-test" || mode === "checkpoint-test" ? false : undefined,
   })],
-  server: { host: "127.0.0.1", port: 8787, strictPort: true },
+  server: { host: "127.0.0.1", port: Number(process.env.ARARAT_SYNC_TEST_PORT ?? 8787), strictPort: true },
 }));

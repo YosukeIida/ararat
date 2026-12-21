@@ -26,6 +26,23 @@ for name in files:
 
 CODE = {".swift", ".rs", ".h", ".c", ".cc", ".m", ".mm", ".py", ".sh", ".rb", ".js", ".mjs",
         ".gn", ".toml", ".yml", ".yaml", ".nix", ".jq", ".patch"}
+LEGACY_SYNC = """
+run_sync_cycle run_credential_sync restore_sync_group prepare_sync_genesis confirm_provision
+sync_pending sync_attempts sync_check_progress sync_writer_state sync_writer_progress sync_can_change_membership
+sync_pins_available sync_initial_lease sync_clear_archive_preview confirm_sync_clear_archive discard_sync_edit
+open_sync_pins_fixture initial_backup_matches initial_preview initial_acquire initial_renew initial_release
+initial_cancel initial_begin initial_checkpoint initial_reapprove release_initial_id resume_initial
+device_status removal_candidates sync_credential_device sync_reset_proof begin_sync_reset
+begin_candidate_reset pending_sync_reset finish_sync_reset sync_restored_writer fence_sync_restore
+prepare_sync_replacement replace_sync_writer reenrollment_preview begin_reenrollment start_sync_recovery
+check_recovery_candidate recovery_candidates recovery_devices recovery_streams verify_recovery_cut
+begin_rotation_upload begin_recovery_upload advance_sync_rotation
+lease_id restored_id replacement_id prior_credentials joined_group candidate_credential
+""".split()
+legacy_names = LEGACY_SYNC + [re.sub(r"_(.)", lambda m: m[1].upper(), name) for name in LEGACY_SYNC]
+legacy_api = re.compile(r"\b(?:" + "|".join(legacy_names) +
+                        r"|(?:syncActive|sync_active)(?=\s*\()|(?<=\.)(?:initialStep|initial_step|ackEpoch|ack_epoch|admit)"
+                        r"|confirm(?=\s*\(\s*candidate:))\b")
 VENDORED = ("engine/patches/ungoogled/",)
 CJK = re.compile(r"[　-ヿ㐀-䶿一-鿿＀-￯]")
 # shortcut: strips one-line quoted literals only, so Japanese inside a multiline string
@@ -38,6 +55,10 @@ for name in files:
     text = path.read_text(encoding="utf-8", errors="replace")
     if Path(name).suffix not in CODE and not text.startswith("#!"):
         continue
+    if name.startswith("macos/Sources/") and path.suffix == ".swift":
+        for match in legacy_api.finditer(text):
+            number = text.count("\n", 0, match.start()) + 1
+            errors.append(f"{name}:{number}: legacy sync API {match[0]}")
     translation_patch = False
     for number, line in enumerate(text.splitlines(), 1):
         if path.suffix == ".patch" and line.startswith(("--- a/", "+++ b/")):

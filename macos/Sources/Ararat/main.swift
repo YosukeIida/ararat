@@ -17,7 +17,7 @@ SparkleVM.prepare()
 #endif
 
 if [SyncSettingsCheck.argument, SyncSettingsCheck.invitationArgument].contains(where: CommandLine.arguments.contains) {
-  exit(SyncSettingsCheck.main(arguments: CommandLine.arguments))
+  exit(SyncSettingsCheck.main(arguments: CommandLine.arguments, checkCard: checkPairingCard))
 }
 
 func fail(_ message: String) -> Never {

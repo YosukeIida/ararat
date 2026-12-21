@@ -67,6 +67,37 @@ fn fixture_epoch() -> Result<(Epoch, snapshot::Verified), CoreError> {
 #[uniffi::export]
 impl WorkspaceStore {
     #[uniffi::constructor]
+    pub fn open_replica_fixture(path: String, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
+        use ararat_core::sync::{
+            catchup::continuity::{Directory, Map}, merge::State, pins::StatePin, replica::Replica,
+            snapshot::state::{Manifest, Tree, state_root}, wire::*,
+        };
+        let store = Self::open_pinned_browser(path.clone(), false, platform.clone())?;
+        let key = public_key(&DEVICE_SEED);
+        let id = digest(&key);
+        let directory = Directory { base: [8; 32], entries: vec![] };
+        let signed = Manifest {
+            scope: array([uint(2), bytes(GENERATION), bytes(GROUP), uint(1), uint(1), bytes([9; 32])]),
+            revision: 1, positions: array([]), root: state_root(Tree::default().root(), directory.base, &[]),
+            transition: [7; 32], parent: None, signer: id,
+        }.sign(&DEVICE_SEED)?;
+        let pin = StatePin::from_trusted(&encode(&signed), vec![(key, [1; 16])], &directory, id)?;
+        let db = rusqlite::Connection::open(&path).map_err(|e| CoreError::Store { message: e.to_string() })?;
+        Replica::install(&db, &Platform(platform.clone()), pin, directory,
+            Map { items: Default::default(), bitmap: vec![] }, State::default())?;
+        drop(store);
+        Self::open_pinned_browser(path, false, platform)
+    }
+
+    pub fn verify_replica_fixture(&self) -> Result<u64, CoreError> {
+        Ok(self.store.with_replica(|replica| Ok(replica.pending() as u64))?)
+    }
+
+    pub fn save_replica_pending(&self) -> Result<(), CoreError> {
+        Ok(self.store.with_replica(|replica| replica.save_pending())?)
+    }
+
+    #[uniffi::constructor]
     pub fn open_sync_pins_fixture(path: String, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (epoch, genesis) = fixture_epoch()?;
         let (store, mut workspace) = Store::open_pinned(Path::new(&path), None, Arc::new(Platform(platform)))?;
@@ -100,7 +131,7 @@ mod tests {
     use ararat_core::model::Workspace;
 
     #[derive(Default)]
-    struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<SyncHttpResponse>>);
+    struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<SyncHttpResponse>>, Mutex<std::sync::Weak<WorkspaceStore>>);
 
     impl SyncPlatform for Slot {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
@@ -118,9 +149,168 @@ mod tests {
             Ok(())
         }
         fn clock(&self) -> Option<SyncClockReading> { Some(SyncClockReading { boot: "test".into(), monotonic_millis: 0 }) }
-        fn request(&self, _: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        fn request(&self, request: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+            if request.url.ends_with("/page") {
+                assert!(request.url.contains("/v2/"));
+                if let Some(store) = self.3.lock().unwrap().upgrade() {
+                    assert!(store.workspace.try_lock().is_ok());
+                    store.rename_profile("main".into(), "Default".into(), "During HTTP".into())?;
+                    assert_eq!(store.replica_pending()?, 1);
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
             Ok(self.2.lock().unwrap().pop().unwrap())
         }
+    }
+
+    #[test]
+    fn clear_archive_does_not_wait_for_a_running_replica_sync() {
+        let path = std::env::temp_dir().join(format!("ararat-clear-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let store = WorkspaceStore::open_replica_fixture(path.display().to_string(), slot.clone()).unwrap();
+        store.register_regular_profiles(vec!["Default".into()]).unwrap();
+        store.create_space("main".into(), "Home".into(), "home".into()).unwrap();
+        store.create_tab("main".into(), "https://archive.test".into()).unwrap();
+        let id = store.workspace.lock().unwrap().selected("main").unwrap().to_owned();
+        store.archive_item("main".into(), id.clone()).unwrap();
+        let listed = store.replica_clear_archive_preview("main".into()).unwrap();
+        assert_eq!(listed.len(), 1);
+        let count = store.replica_pending().unwrap();
+        let (held, release) = std::sync::mpsc::channel();
+        let (started, running) = std::sync::mpsc::channel();
+        let syncing = store.clone();
+        let sync = std::thread::spawn(move || syncing.store.with_replica(|_| {
+            started.send(()).unwrap();
+            release.recv().unwrap();
+            Ok(())
+        }).unwrap());
+        running.recv().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let clearing = store.clone();
+        let edit = std::thread::spawn(move || {
+            clearing.confirm_replica_clear_archive("main".into(), listed).unwrap();
+            assert_eq!(clearing.replica_pending().unwrap(), count + 1);
+            assert!(clearing.replica_clear_archive_preview("main".into()).unwrap().is_empty());
+            clearing.create_tab("main".into(), "https://later.test".into()).unwrap();
+            done.send(()).unwrap();
+        });
+        let waited = finished.recv_timeout(std::time::Duration::from_millis(500)).is_err();
+        held.send(()).unwrap();
+        sync.join().unwrap();
+        edit.join().unwrap();
+        assert!(!waited, "Clear Archive waited for the replica sync");
+        assert!(store.store.waiting_clear().contains(&id));
+        let pending = store.replica_pending().unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
+            assert!(store.replica_clear_archive_preview("main".into()).unwrap().is_empty());
+            let duplicate = crate::ClearArchiveItem { id: id.clone(), label: String::new() };
+            store.confirm_replica_clear_archive("main".into(), vec![duplicate]).unwrap();
+            assert_eq!(store.replica_pending().unwrap(), pending);
+            store.save_replica_pending().unwrap();
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn replica_wait_survives_restart_and_keeps_edits_during_http() {
+        use ararat_core::sync::{
+            catchup::continuity::{Directory, Map}, merge::State, pins::StatePin,
+            replica::Replica, snapshot::state::{Manifest, Tree, state_root}, wire::*,
+        };
+        use crate::sync_actions::SyncReplicaProgress;
+        let path = std::env::temp_dir().join(format!("ararat-replica-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let open = || WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
+        let store = open();
+        let key = public_key(&DEVICE_SEED);
+        let id = digest(&key);
+        let directory = Directory { base: [8; 32], entries: vec![] };
+        let signed = Manifest {
+            scope: array([uint(2), bytes(GENERATION), bytes(GROUP), uint(1), uint(1), bytes([9; 32])]),
+            revision: 1, positions: array([]), root: state_root(Tree::default().root(), directory.base, &[]),
+            transition: [7; 32], parent: None, signer: id,
+        }.sign(&DEVICE_SEED).unwrap();
+        let pin = StatePin::from_trusted(&encode(&signed), vec![(key, [1; 16])], &directory, id).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        Replica::install(&db, &Platform(slot.clone()), pin, directory,
+            Map { items: Default::default(), bitmap: vec![] }, State::default()).unwrap();
+        let credentials = serde_json::to_vec(&serde_json::json!({
+            "origin": "https://relay.test", "generation": GENERATION, "group": GROUP,
+            "genesis": key, "operator": key, "signing": DEVICE_SEED, "sealing": DEVICE_SEED,
+            "content": CONTENT, "recovery": CONTENT, "epoch": 1
+        })).unwrap();
+        let time = || SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([uint(1000), bytes(GENERATION)])) };
+        let run = |store: &WorkspaceStore| store.run_replica_sync(credentials.clone(), slot.clone(), false);
+        slot.2.lock().unwrap().extend([time(), SyncHttpResponse {
+            status: 200, retry_after: None, body: encode(&array([
+                signed.clone(), array([]), array([]), array([bytes([8; 32]), uint(1), uint(1), bytes([255; 32])]),
+                Value::Bool(true), Value::Null,
+            ])),
+        }, time()]);
+        assert!(matches!(run(&store).unwrap().progress, SyncReplicaProgress::Current));
+        let conflict = || SyncHttpResponse {
+            status: 409, retry_after: None, body: encode(&array([uint(409), Value::Null])),
+        };
+        slot.2.lock().unwrap().extend([conflict(), conflict(), conflict(), time()]);
+        assert!(matches!(run(&store).unwrap().progress, SyncReplicaProgress::NewBase));
+        *slot.3.lock().unwrap() = Arc::downgrade(&store);
+        slot.2.lock().unwrap().extend([time(), SyncHttpResponse {
+            status: 429, retry_after: Some(99), body: encode(&array([uint(429), uint(30)])),
+        }, time()]);
+        let first = run(&store).unwrap();
+        assert_eq!(first.group, GROUP);
+        assert_eq!(first.devices, vec![id.to_vec()]);
+        assert_eq!(first.pending, 1);
+        assert!(!first.installed);
+        assert!(matches!(first.progress, SyncReplicaProgress::Wait { retry_at_seconds: 1030, relay_now_seconds } if relay_now_seconds > 1000));
+        drop(store);
+        let restarted = open();
+        assert_eq!(run(&restarted).unwrap().pending, 1);
+        assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "During HTTP");
+        assert!(slot.2.lock().unwrap().is_empty());
+        let change = |name: &str| restarted.store.write_confirmed(vec![Op::Put(Record::ProfileName {
+            directory: "Default".into(), value: ProfileName { name: name.into(), user_renamed: true },
+        })]).unwrap();
+        change("Before wait");
+        slot.2.lock().unwrap().push(time());
+        assert!(run(&restarted).unwrap().installed);
+        assert_eq!(restarted.sync_install_count(), 1);
+        change("Before error");
+        slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
+        assert!(matches!(run(&restarted), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
+        assert_eq!(restarted.sync_install_count(), 2);
+        assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "Before error");
+        let stopped = || {
+            let result = restarted.run_replica_sync(credentials.clone(), slot.clone(), true);
+            assert!(matches!(&result, Err(CoreError::Sync { message, kind: crate::SyncFailureKind::Other })
+                if message == "Sync stopped pending reset"), "{:?}", result.err());
+            assert_eq!(restarted.replica_pending().unwrap(), 3);
+            assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "Before error");
+            assert!(slot.2.lock().unwrap().is_empty());
+        };
+        let mut changed = signed.clone();
+        changed.as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[4] = uint(2);
+        for (floor, head) in [(2, changed), (1, signed)] {
+            let boundary = array([uint(floor), head]);
+            slot.2.lock().unwrap().extend([
+                SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([Value::Null, boundary])) },
+                conflict(), conflict(),
+                SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([uint(1100), bytes(GENERATION)])) },
+            ]);
+            stopped();
+            restarted.store.with_replica(|r| {
+                assert_eq!(r.review().is_some(), floor == 1);
+                Ok(())
+            }).unwrap();
+        }
+        stopped();
+        *slot.0.lock().unwrap() = None;
+        assert!(matches!(run(&restarted), Err(CoreError::Sync { kind: crate::SyncFailureKind::Other, .. })));
+        drop(restarted);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

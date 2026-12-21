@@ -14,6 +14,7 @@ path = "src/bin/uniffi-bindgen.rs"
 [dependencies]
 ararat-core = { path = "../ararat-core" }
 getrandom = "=0.4.3"
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = "1"
 serde_json = "1.0.157"
 uniffi = { version = "0.32", features = ["cli"] }
@@ -21,4 +22,3 @@ zeroize = "=1.8.2"
 
 [dev-dependencies]
 ararat-core = { path = "../ararat-core", features = ["test-counts"] }
-rusqlite = { version = "0.41.1", features = ["bundled"] }

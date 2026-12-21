@@ -5,8 +5,8 @@ import Security
 
 struct SyncAccounts {
     let base: String
-    var current: String { base + "-v11" }
-    var legacy: [String] { [base, base + "-v9"] }
+    var current: String { base + "-v12" }
+    var legacy: [String] { [base, base + "-v9", base + "-v11"] }
 
     init(path: String) {
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()

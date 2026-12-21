@@ -315,7 +315,7 @@ fn fresh(id: &str, group: wire::Group, taken: &mut BTreeSet<String>) -> String {
     unreachable!()
 }
 
-pub(super) fn remote_records(state: &LogState) -> Projection {
+pub(super) fn remote_records(state: &super::merge::State) -> Projection {
     state
         .winners()
         .into_iter()
@@ -345,6 +345,18 @@ pub(super) fn preview_with_mapping(
     choices: &Choices,
     previous: Option<&Preview>,
     held: &HeldKeys,
+) -> Result<Preview> {
+    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()))
+}
+
+fn preview_state(
+    group: wire::Group,
+    local: &Workspace,
+    remote: &super::merge::State,
+    choices: &Choices,
+    previous: Option<&Preview>,
+    held: &HeldKeys,
+    heads: Option<Vec<Head>>,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
@@ -861,7 +873,11 @@ pub(super) fn preview_with_mapping(
         .iter()
         .map(|(key, (space, _))| (key.clone(), space.clone()))
         .collect();
-    let (batches, mut too_large) = prepare_batches(&additions, &shown, &groups)?;
+    let (batches, mut too_large) = if heads.is_some() {
+        prepare_batches(&additions, &shown, &groups)?
+    } else {
+        replica_batches(&additions, &shown, &groups)?
+    };
     too_large.extend(implicit.difference(&original_exclusions).cloned());
     if conflicts.is_empty() && too_large.is_empty() {
         super::merge::validate_initial(&shown, &batches)?;
@@ -904,7 +920,7 @@ pub(super) fn preview_with_mapping(
             crate::storage::INITIAL_MEET_RULE_ID,
         )),
         approved_content,
-        heads: remote.heads(),
+        heads: heads.unwrap_or_default(),
         mapping,
         conflicts,
         local_only,
@@ -1558,11 +1574,11 @@ fn preflight_batches(records: &Projection) -> Result<(Vec<Vec<Operation>>, BTree
     prepare_batches(records, &Projection::new(), &BTreeMap::new())
 }
 
-fn prepare_batches(
+fn operation_groups(
     records: &Projection,
     previous: &Projection,
     rebinds: &BTreeMap<Key, String>,
-) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
+) -> Result<impl Iterator<Item = Vec<Operation>> + use<>> {
     let items = items(records)?;
     let depth_and_group = |id: &str| {
         let mut depth = 0;
@@ -1614,6 +1630,79 @@ fn prepare_batches(
             body: Some(raw.clone()),
         });
     }
+    Ok(grouped.into_values())
+}
+
+pub fn creator_preview(
+    group: wire::Group,
+    local: &Workspace,
+    choices: &Choices,
+) -> Result<Preview> {
+    replica_preview(group, local, choices, &super::merge::State::default())
+}
+
+pub(super) fn replica_preview(
+    group: wire::Group,
+    local: &Workspace,
+    choices: &Choices,
+    state: &super::merge::State,
+) -> Result<Preview> {
+    preview_state(
+        group,
+        local,
+        state,
+        choices,
+        None,
+        &HeldKeys::default(),
+        None,
+    )
+}
+
+fn replica_batches(
+    additions: &Projection,
+    previous: &Projection,
+    rebinds: &BTreeMap<Key, String>,
+) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
+    let mut batches = Vec::new();
+    let mut too_large = BTreeSet::new();
+    let mut batch = Vec::new();
+    let mut size = 0;
+    let clock = Clock {
+        millis: u64::MAX,
+        counter: u32::MAX,
+        device: [255; 32],
+    };
+    for group in operation_groups(additions, previous, rebinds)? {
+        let mut cost = 0;
+        for op in publication_operations(group.clone(), previous, clock)? {
+            let mut payload = 0;
+            for field in records::expand(&op, previous.get(&op.key).map(Vec::as_slice))? {
+                payload += wire::encode(&field.value()).len() + 256;
+            }
+            cost += (payload + 5).next_multiple_of(1024) + 1024;
+        }
+        if cost > super::crypto::item::ITEM_LIMIT {
+            too_large.extend(group.into_iter().map(|op| op.key));
+            continue;
+        }
+        if !batch.is_empty() && size + cost > super::crypto::item::ITEM_LIMIT {
+            batches.push(std::mem::take(&mut batch));
+            size = 0;
+        }
+        size += cost;
+        batch.extend(group);
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    Ok((batches, too_large))
+}
+
+fn prepare_batches(
+    records: &Projection,
+    previous: &Projection,
+    rebinds: &BTreeMap<Key, String>,
+) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
     let overhead = wire::encode(
         &Log {
             base: [255; 32],
@@ -1657,7 +1746,7 @@ fn prepare_batches(
         counter: u32::MAX,
         device: [255; 32],
     };
-    for (_, group) in grouped {
+    for group in operation_groups(records, previous, rebinds)? {
         let mut group_size = 0;
         let mut group_count = 0;
         for op in publication_operations(group.clone(), previous, largest_clock)? {

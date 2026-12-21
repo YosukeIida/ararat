@@ -86,7 +86,7 @@ enum SettingsRegistry {
                      subtitle: "Share your workspace across Macs.", page: .sync, rows: { _ in
             [
                 .init(id: "sync-create", pane: .sync, title: "Create a sync group", subtitle: ""),
-                .init(id: "sync-join", pane: .sync, title: "Join a sync group", subtitle: "Pairing or recovery phrase"),
+                .init(id: "sync-join", pane: .sync, title: "Join a sync group", subtitle: "Pair with another Mac"),
             ]
         }),
         SettingsPane(id: .about, title: "About", icon: "info.circle", subtitle: "Version and updates.", page: .about, rows: aboutRows),

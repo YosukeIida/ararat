@@ -186,11 +186,15 @@ impl Replica<'_> {
             .ok_or_else(|| invalid("Revision exhausted"))?;
         let seed = &s.client.signing;
         let key = public_key(seed);
+        let mut now = s.client.request_time(s.seconds)?;
+        if number(&tuple::<6>(&ticket)?[2])? > now {
+            now = s.client.time()?;
+        }
         p.slot.check(
             &key,
             &ticket,
             &ticket,
-            s.client.request_time(s.seconds)?,
+            now,
             self.image.pin.hash(),
             revision,
         )?;
@@ -470,7 +474,7 @@ impl Replica<'_> {
                 match s.post_with_refusal(self.db, "commit", raw.clone(), |pace| {
                     self.image.attempt = None;
                     self.image.queue[0].expires = 0;
-                    self.persist_with_pace(Change::Control, Some(pace))
+                    self.persist_checked(Change::Control, |tx| pace.save(tx))
                 })? {
                     Reply::Wait(t) => return Ok(Progress::Wait(t)),
                     Reply::Conflict => {}

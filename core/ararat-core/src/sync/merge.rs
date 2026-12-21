@@ -90,7 +90,7 @@ pub struct State {
     rows: std::sync::OnceLock<std::sync::Arc<BTreeMap<Key, Entry>>>,
     pub(super) entries: Frontiers,
     epoch: u64,
-    high_water: Clock,
+    pub(super) high_water: Clock,
     positions: Dependencies,
 }
 

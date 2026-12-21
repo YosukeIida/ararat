@@ -102,7 +102,7 @@ fn held_keys(db: &Connection) -> Result<initial::HeldKeys> {
     })
 }
 
-fn read_backup(path: &std::path::Path) -> Result<Workspace> {
+pub(in crate::sync) fn read_backup(path: &std::path::Path) -> Result<Workspace> {
     let read = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     storage::load(&read)
 }
@@ -792,7 +792,7 @@ pub(super) fn write_local(
     Ok(())
 }
 
-pub(super) fn local_keys(tx: &Connection) -> Result<BTreeSet<Key>> {
+pub(in crate::sync) fn local_keys(tx: &Connection) -> Result<BTreeSet<Key>> {
     let mut rows = tx.prepare_cached("SELECT kind, id FROM sync_local_key")?;
     let keys = rows
         .query_map([], |row| {
@@ -803,6 +803,135 @@ pub(super) fn local_keys(tx: &Connection) -> Result<BTreeSet<Key>> {
     Ok(keys)
 }
 
+pub(in crate::sync) fn apply_mapping(
+    tx: &Transaction<'_>,
+    local: &Workspace,
+    preview: &Preview,
+    pending: &BTreeSet<Key>,
+    state: &crate::sync::merge::State,
+    now: u64,
+) -> Result<()> {
+    use crate::model::{Kind, ProfileId};
+    let mapping = &preview.mapping;
+    for key in &preview.local_only {
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
+            params![key.kind, key.id],
+        )?;
+    }
+    let mut ops = Vec::new();
+    for directory in local
+        .profile_bindings
+        .iter()
+        .filter_map(|(directory, old)| {
+            mapping
+                .profiles
+                .contains_key(&wire::hex(&old.0))
+                .then_some(directory)
+        })
+    {
+        ops.push(Op::Delete(Kind::ProfileBinding, directory.clone()));
+    }
+    for (directory, old) in &local.profile_bindings {
+        if let Some(new) = mapping.profiles.get(&wire::hex(&old.0)) {
+            ops.push(Op::Put(Record::ProfileBinding {
+                directory: directory.clone(),
+                profile_id: ProfileId(wire::unhex(new)?),
+            }));
+        }
+    }
+    for (id, directory) in &preview.choices.directories {
+        if local.profile_bindings.contains_key(directory) {
+            return Err(invalid(
+                "A confirmed empty profile became occupied during publication",
+            ));
+        }
+        ops.push(Op::Put(Record::ProfileBinding {
+            directory: directory.clone(),
+            profile_id: ProfileId(wire::unhex(id)?),
+        }));
+    }
+    let winners = state.winning();
+    let remote_profiles = winners.keys().filter(|key| {
+        key.kind == "profile_name" && !winners.contains_key(&Key::v1("profile_deletion", &key.id))
+    });
+    let mut bindings = local.clone();
+    for op in &ops {
+        bindings.apply(op);
+    }
+    for key in remote_profiles {
+        let profile_id = ProfileId(wire::unhex(&key.id)?);
+        if !bindings
+            .profile_bindings
+            .values()
+            .any(|existing| *existing == profile_id)
+        {
+            return Err(invalid(
+                "Every remote profile needs an explicit existing or empty local binding",
+            ));
+        }
+    }
+    let projected = records::project(&local)?;
+    for (key, body) in &projected {
+        let (placed, owned) = mapping.record(key, body)?;
+        let removed = (key != &placed
+            || records::entity(&key.kind)
+                && !winners.contains_key(&placed)
+                && !pending.contains(&placed))
+            && key.kind != "profile_name";
+        if removed {
+            ops.extend(records::deletion(local, key));
+        }
+        if pending.contains(&placed)
+            && (key != &placed || body != &owned || preview.local_only.contains(&placed))
+            && let Some(body) = records::parse(&placed, &owned)?
+        {
+            ops.extend(records::materialize(local, &bindings, &placed, body, now)?);
+        }
+    }
+    for op in local.to_ops() {
+        let Op::Put(record) = op else {
+            continue;
+        };
+        match record {
+            Record::Window(_)
+            | Record::FolderState { .. }
+            | Record::SectionState { .. }
+            | Record::HistoryProfile { .. } => {
+                let kind = record.kind();
+                let prior = record.id();
+                let remapped = mapping.local_record(record);
+                if remapped.id() != prior {
+                    ops.push(Op::Delete(kind, prior));
+                }
+                ops.push(Op::Put(remapped));
+            }
+            Record::Item(mut item)
+                if !matches!(item.kind, ItemKind::Container)
+                    && (preview
+                        .original_exclusions
+                        .contains(&Key::v1("item", &item.id))
+                        || item.archive.is_some()) =>
+            {
+                let old_id = item.id.clone();
+                mapping.remap_item(&mut item)?;
+                if preview
+                    .local_only
+                    .contains(&Key::v1("item", &item.id))
+                {
+                    if old_id != item.id {
+                        ops.push(Op::Delete(Kind::Item, old_id));
+                    }
+                    ops.push(Op::Put(Record::Item(item)));
+                }
+            }
+            _ => {}
+        }
+    }
+    storage::write_ops(tx, &ops, false)?;
+    Ok(())
+}
+
 fn install_initial(
     tx: &Transaction<'_>,
     epoch: &Epoch,
@@ -811,7 +940,6 @@ fn install_initial(
     device: Device,
     now: u64,
 ) -> Result<Workspace> {
-    use crate::model::{Kind, ProfileId};
     let local = storage::load(tx)?;
     let mapping = &progress.preview.mapping;
     let held = held_edits(tx)?;
@@ -856,124 +984,7 @@ fn install_initial(
         }
         enqueue_local(tx, &mapped)?;
     }
-    for key in &progress.preview.local_only {
-        tx.execute(
-            "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
-            params![key.kind, key.id],
-        )?;
-    }
-    let mut ops = Vec::new();
-    for directory in local
-        .profile_bindings
-        .iter()
-        .filter_map(|(directory, old)| {
-            mapping
-                .profiles
-                .contains_key(&wire::hex(&old.0))
-                .then_some(directory)
-        })
-    {
-        ops.push(Op::Delete(Kind::ProfileBinding, directory.clone()));
-    }
-    for (directory, old) in &local.profile_bindings {
-        if let Some(new) = mapping.profiles.get(&wire::hex(&old.0)) {
-            ops.push(Op::Put(Record::ProfileBinding {
-                directory: directory.clone(),
-                profile_id: ProfileId(wire::unhex(new)?),
-            }));
-        }
-    }
-    for (id, directory) in &progress.preview.choices.directories {
-        if local.profile_bindings.contains_key(directory) {
-            return Err(invalid(
-                "A confirmed empty profile became occupied during publication",
-            ));
-        }
-        ops.push(Op::Put(Record::ProfileBinding {
-            directory: directory.clone(),
-            profile_id: ProfileId(wire::unhex(id)?),
-        }));
-    }
-    let winners = staged.state.winning();
-    let remote_profiles = winners.keys().filter(|key| {
-        key.kind == "profile_name" && !winners.contains_key(&Key::v1("profile_deletion", &key.id))
-    });
-    let mut bindings = local.clone();
-    for op in &ops {
-        bindings.apply(op);
-    }
-    for key in remote_profiles {
-        let profile_id = ProfileId(wire::unhex(&key.id)?);
-        if !bindings
-            .profile_bindings
-            .values()
-            .any(|existing| *existing == profile_id)
-        {
-            return Err(invalid(
-                "Every remote profile needs an explicit existing or empty local binding",
-            ));
-        }
-    }
-    let projected = records::project(&local)?;
-    for (key, body) in &projected {
-        let (placed, owned) = mapping.record(key, body)?;
-        let removed = (key != &placed
-            || records::entity(&key.kind)
-                && !winners.contains_key(&placed)
-                && !pending.contains(&placed))
-            && key.kind != "profile_name";
-        if removed {
-            ops.extend(records::deletion(&local, key));
-        }
-        if pending.contains(&placed)
-            && (key != &placed || progress.preview.local_only.contains(&placed))
-            && let Some(body) = records::parse(&placed, &owned)?
-        {
-            ops.extend(records::materialize(&local, &bindings, &placed, body, now)?);
-        }
-    }
-    for op in local.to_ops() {
-        let Op::Put(record) = op else {
-            continue;
-        };
-        match record {
-            Record::Window(_)
-            | Record::FolderState { .. }
-            | Record::SectionState { .. }
-            | Record::HistoryProfile { .. } => {
-                let kind = record.kind();
-                let prior = record.id();
-                let remapped = mapping.local_record(record);
-                if remapped.id() != prior {
-                    ops.push(Op::Delete(kind, prior));
-                }
-                ops.push(Op::Put(remapped));
-            }
-            Record::Item(mut item)
-                if !matches!(item.kind, ItemKind::Container)
-                    && (progress
-                        .preview
-                        .original_exclusions
-                        .contains(&Key::v1("item", &item.id))
-                        || item.archive.is_some()) =>
-            {
-                let old_id = item.id.clone();
-                mapping.remap_item(&mut item)?;
-                if progress
-                    .preview
-                    .local_only
-                    .contains(&Key::v1("item", &item.id))
-                {
-                    if old_id != item.id {
-                        ops.push(Op::Delete(Kind::Item, old_id));
-                    }
-                    ops.push(Op::Put(Record::Item(item)));
-                }
-            }
-            _ => {}
-        }
-    }
-    storage::write_ops(tx, &ops, false)?;
+    apply_mapping(tx, &local, &progress.preview, &pending, &staged.state, now)?;
     let base = storage::load(tx)?;
     storage::write_ops(
         tx,

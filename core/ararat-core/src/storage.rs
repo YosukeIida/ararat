@@ -23,7 +23,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 pub(crate) const CLEAR_SYNC: &str = "
     DELETE FROM uncaptured_edits;
     DELETE FROM sync_configuration;
@@ -216,6 +216,7 @@ impl ClearQueue {
         let now = Some(conn.total_changes());
         let mut seen = self.changes.lock().unwrap();
         if *seen == now { return; }
+        if crate::sync::replica::installed(conn).unwrap_or(false) { return; }
         let ids = crate::sync::store::waiting_clear(conn, pins);
         *seen = now.filter(|_| ids.is_ok());
         *self.ids.lock().unwrap() = Arc::new(ids.unwrap_or_default());
@@ -223,6 +224,8 @@ impl ClearQueue {
 }
 
 pub struct Store {
+    pub(crate) replica_db: Mutex<Option<Connection>>,
+    pub(crate) replica_active: AtomicBool,
     pub(crate) check_progress: Mutex<Option<crate::sync::catchup::CheckProgress>>,
     pub(crate) archive: Arc<Mutex<Option<crate::sync::archive::CachedView>>>,
     clear_queue: Arc<ClearQueue>,
@@ -234,6 +237,40 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn replica_pending(&self) -> Result<u64, StoreError> {
+        self.sync_transaction(crate::sync::replica::pending_count)
+    }
+
+    pub fn with_replica<T>(&self, run: impl FnOnce(&mut crate::sync::replica::Replica<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        let connection = self.replica_db.lock().unwrap();
+        let (Some(db), Some(pins)) = (connection.as_ref(), self.pins.as_deref()) else {
+            return Err(StoreError::new("Independent sync pins are required".into()));
+        };
+        self.flush()?;
+        let mut replica = crate::sync::replica::Replica::open(db, pins)?;
+        let result = run(&mut replica);
+        if !self.waiting_clear().is_empty() {
+            let refreshed = self.refresh_replica_clear();
+            if result.is_ok() { refreshed?; }
+        }
+        result
+    }
+
+    fn refresh_replica_clear(&self) -> Result<(), StoreError> {
+        let queue = self.clear_queue.clone();
+        self.sync_transaction(move |db| {
+            let ids = crate::sync::replica::waiting_clear(db)?;
+            *queue.ids.lock().unwrap() = Arc::new(ids);
+            Ok(())
+        })
+    }
+
+    pub fn confirm_replica_clear(&self, window: String, ids: HashSet<String>) -> Result<(), StoreError> {
+        let pins = self.pins.clone().ok_or_else(|| StoreError::new("Independent sync pins are required".into()))?;
+        self.sync_transaction(move |tx| crate::sync::replica::capture_clear(tx, pins.as_ref(), &window, &ids))?;
+        self.refresh_replica_clear()
+    }
+
     pub fn waiting_clear(&self) -> Arc<HashSet<String>> {
         self.clear_queue.ids.lock().unwrap().clone()
     }
@@ -312,7 +349,8 @@ impl Store {
                     let body: Vec<u8> = row.get(0)?;
                     Ok(serde_json::from_slice::<Publication>(&body).ok().map(|p| p.backup))
                 }).optional()?.flatten();
-                tx.execute("INSERT OR REPLACE INTO legacy_sync_cleanup VALUES (1, ?1)", [backup])?;
+                tx.execute("INSERT INTO legacy_sync_cleanup VALUES (1, ?1)
+                    ON CONFLICT(id) DO UPDATE SET backup = COALESCE(excluded.backup, legacy_sync_cleanup.backup)", [backup])?;
                 tx.execute("INSERT OR IGNORE INTO legacy_sync_notice SELECT 1 FROM sync_configuration", [])?;
                 tx.execute("DELETE FROM sync_reset", [])?;
                 tx.execute_batch(CLEAR_SYNC)?;
@@ -343,6 +381,11 @@ impl Store {
         let mut workspace = load(&read)?;
         let mut revision = deletion_revision(&read)?;
         let sync_active = read.query_row("SELECT EXISTS(SELECT 1 FROM sync_configuration)", [], |row| row.get(0))?;
+        let replica_active = crate::sync::replica::installed(&read)?;
+        let clear_queue = Arc::new(ClearQueue::default());
+        if replica_active {
+            *clear_queue.ids.lock().unwrap() = Arc::new(crate::sync::replica::waiting_clear(&read).unwrap_or_default());
+        }
         let repair = if sync_active { crate::sync::store::stored_repair(&read, &workspace)? } else { Vec::new() };
         read.commit()?;
         let mut unrepaired = false;
@@ -356,8 +399,17 @@ impl Store {
             }
         }
 
-        let clear_queue = Arc::new(ClearQueue::default());
-        clear_queue.refresh(&conn, pins.as_deref());
+        let replica_db = if pins.is_some() {
+            let db = Connection::open(path)?;
+            db.busy_timeout(BUSY_TIMEOUT)?;
+            db.execute_batch("PRAGMA synchronous = FULL;")?;
+            Some(db)
+        } else {
+            None
+        };
+        if !replica_active {
+            clear_queue.refresh(&conn, pins.as_deref());
+        }
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
@@ -366,11 +418,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { check_progress: Default::default(), archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { check_progress: Default::default(), archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
@@ -407,7 +459,7 @@ impl Store {
     pub(crate) fn is_private(&self) -> bool { self.tx.is_none() }
 
     fn sync_failure(&self, mut error: StoreError) -> StoreError {
-        if error.1 == StoreFailure::DatabaseBusy && self.sync_enabled() {
+        if error.1 == StoreFailure::DatabaseBusy && (self.replica_active() || self.sync_enabled()) {
             error.1 = StoreFailure::SyncDatabaseBusy;
         }
         error
