@@ -31,7 +31,7 @@ The base is the encrypted snapshot installed at genesis or rotation. Its directo
 | day_budget, range_budget, nonce | UTC day counters or request nonce | Write and bulk read budgets. Retain nonce rows for other authenticated mutations (§8), excluding slots, commits and sync ACKs. |
 | Ticket in memory | Group | One expiring reservation (§2), no SQL row |
 
-The base mask is a bitmap of superseded ordinals (12,500 bytes for 100,000 items). The base-only version is (base digest, ordinal, leaf digest). On first change check base identity, a bit equal to 0 and no override, then set that bit permanently for this base. The DO checks bounds and bit state. Peers verify the ordinal against the authenticated directory. New IDs have no ordinal.
+The base mask is a bitmap of superseded ordinals (12,500 bytes for 100,000 items). The base-only version is (base digest, ordinal, base entry digest). The base entry digest hashes the external ID and the descriptor including its deletion flag, in a domain separate from leaves, so it also covers tombstones carried into the base (§5). On first change check base identity, a bit equal to 0 and no override, then set that bit permanently for this base. The DO checks bounds and bit state. Peers verify the ordinal against the authenticated directory. New IDs have no ordinal.
 
 Read unmasked base items and overlay the latest rows. Collecting a deleted override cannot reveal an old base value. The manifest binds the bitmap digest. Apply §4 to non-live entries before use.
 
@@ -305,7 +305,7 @@ Replace prefix, exclusion and clock-reset cases in sync_catchup.rs, sync_catchup
 | 2 | 1 | Define common wire vectors for item encryption, ticket, batch, manifest, tombstone and root. Reject modified fields. |
 | 3 | 2 | Create DO tables and commit transaction. Run §2 failures including eviction against vectors. |
 | 4 | 3 | Implement revision pages and bounded reads. Test ties, overwrite during paging and quota resume. |
-| 5 | 2 | Verify proofs and pins in Rust. Test missing maps, tampering, fork and maximum root timings. |
+| 5 | 2 | Verify proofs and pins in Rust. For each ordinary commit, check that every other writer’s position matches the parent manifest. Test missing maps, tampering, fork and maximum root timings. |
 | 6 | 5 | Replace State and check both delivery orders for §5 merge and repair cases. |
 | 7 | 4, 6 | Connect transport and store. Test crash before and after Keychain writes and restart of Clear Archive. |
 | 8 | 7 | Connect FFI and macOS over HTTP. In this first working 2-Mac path measure test deployment CPU, billed rows including DELETE, proof bytes, queue fairness and retry latency. |
