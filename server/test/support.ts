@@ -30,7 +30,7 @@ export type Device = Awaited<ReturnType<typeof identity>>;
 
 export async function signedRequest(
   method: string, target: string, sender: Device | null, body: Bytes = new Uint8Array(),
-  options: { epoch?: bigint; read?: Bytes; recovery?: Bytes; locator?: Bytes; pair?: Bytes; slot?: Bytes;
+  options: { domain?: string; epoch?: bigint; read?: Bytes; recovery?: Bytes; locator?: Bytes; pair?: Bytes; slot?: Bytes;
     time?: bigint; nonce?: Bytes; deviceProof?: Bytes } = {},
 ) {
   const { epoch, read, recovery, pair, slot, time = now(), nonce = crypto.getRandomValues(new Uint8Array(16)) } = options;
@@ -43,9 +43,9 @@ export async function signedRequest(
     if (sender) {
       headers.set("Ararat-Auth-Device", base64url(sender.id));
       headers.set("Ararat-Auth-Device-Proof",
-        base64url(sign(options.deviceProof ?? sender.key, ["ararat-sync/v1/request", "device", ...scope])));
+        base64url(sign(options.deviceProof ?? sender.key, [options.domain ?? "ararat-sync/v1/request", "device", ...scope])));
     }
-    if (read) headers.set("Ararat-Auth-Epoch-Proof", base64url(sign(read, ["ararat-sync/v1/request", "epoch-read", ...scope])));
+    if (read) headers.set("Ararat-Auth-Epoch-Proof", base64url(sign(read, [options.domain ?? "ararat-sync/v1/request", "epoch-read", ...scope])));
     if (recovery) {
       const role = sender ? "recovery-admit" : "recovery-read";
       headers.set(sender ? "Ararat-Auth-Recovery-Admit-Proof" : "Ararat-Auth-Recovery-Read-Proof",
