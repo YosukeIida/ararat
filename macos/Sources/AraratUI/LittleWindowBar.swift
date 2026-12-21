@@ -382,12 +382,13 @@ public class PopupBarView: NSView {
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? {
-        if let button = WindowChrome.button(at: point, in: self) { return button }
+        if WindowChrome.button(at: point, in: self) != nil { return self }
         let target = super.hitTest(point)
         return target === address || target === glyph ? self : target
     }
 
     public override func mouseDown(with event: NSEvent) {
+        if WindowChrome.pressButton(with: event, in: self) { return }
         windowDrag = WindowDrag.Held(in: self, with: event)
     }
 

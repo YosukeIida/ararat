@@ -438,7 +438,7 @@ public final class SidebarContainerView: NSView {
     }
 
     override public func hitTest(_ point: NSPoint) -> NSView? {
-        if let button = WindowChrome.button(at: point, in: self) { return button }
+        if WindowChrome.button(at: point, in: self) != nil { return self }
         guard let hit = super.hitTest(point) else { return nil }
         // P4: the traffic lights' own row, the frame around the page card and a private
         // window's black backdrop behind the card are the window's title bar, so a press in
@@ -449,6 +449,7 @@ public final class SidebarContainerView: NSView {
     }
 
     override public func mouseDown(with event: NSEvent) {
+        if WindowChrome.pressButton(with: event, in: self) { return }
         windowDrag = WindowDrag.Held(in: self, with: event)
     }
 
