@@ -757,3 +757,6 @@ fn strict_signature_acceptance_matches_the_worker_cases() {
 
 #[path = "sync_http/checkpoint.rs"]
 mod checkpoint;
+
+#[path = "sync_http/state.rs"]
+mod state;

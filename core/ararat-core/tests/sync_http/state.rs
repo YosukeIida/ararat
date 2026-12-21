@@ -1,0 +1,2199 @@
+use super::*;
+use ararat_core::model::{ProfileName, Workspace};
+use ararat_core::sync::{
+    catchup::continuity::{Directory, Map},
+    merge::State,
+    pins::{PinStorage, StatePin},
+    replica::*,
+    snapshot::state::*,
+};
+use rusqlite::Connection;
+use std::{
+    cell::{Cell, RefCell},
+    sync::atomic::Ordering,
+};
+
+const NOW: u64 = 1796000000;
+fn initial() -> Vec<u8> {
+    encode(
+        &Manifest {
+            scope: array([
+                uint(2),
+                bytes(GENERATION),
+                bytes(GROUP),
+                uint(1),
+                uint(1),
+                bytes([9; 32]),
+            ]),
+            revision: 1,
+            positions: array([]),
+            root: state_root(Tree::default().root(), [8; 32], &[]),
+            transition: [7; 32],
+            parent: None,
+            signer: device(&A),
+        }
+        .sign(&A)
+        .unwrap(),
+    )
+}
+fn start(db: &Connection, pins: &MemoryPins, key: Digest) {
+    install_floor(db, pins, key, 0);
+}
+fn install_floor(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64) {
+    use ararat_core::sync::catchup::continuity::{HeadCut, Source, verify};
+    let directory = Directory {
+        base: [8; 32],
+        entries: vec![],
+    };
+    let pin = StatePin::from_trusted(
+        &initial(),
+        vec![(public_key(&A), [1; 16]), (public_key(&B), [2; 16])],
+        &directory,
+        device(&key),
+    )
+    .unwrap();
+    let pin = verify(
+        &pin,
+        &directory,
+        Source::Pinned(Map {
+            items: Default::default(),
+            bitmap: vec![],
+        }),
+        &[],
+        HeadCut {
+            revision: 1,
+            hash: pin.hash(),
+            floor,
+        },
+    )
+    .unwrap()
+    .pin;
+    Replica::install(
+        db,
+        pins,
+        pin,
+        directory,
+        Map {
+            items: Default::default(),
+            bitmap: vec![],
+        },
+        State::default(),
+    )
+    .unwrap();
+}
+fn edit(id: &str) -> Operation {
+    Operation {
+        key: Key::v1("future", id),
+        verb: Verb::Put,
+        body: Some(b"true".to_vec()),
+    }
+}
+#[test]
+fn interrupted_activation_and_restored_writer() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let old = pins.read().unwrap();
+    pins.fail_after_write.store(true, Ordering::SeqCst);
+    assert!(
+        Replica::open(&db, &pins)
+            .unwrap()
+            .queue(vec![edit("one")], vec![])
+            .is_err()
+    );
+    assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 1);
+    *pins.slot.lock().unwrap() = old;
+    assert!(Replica::open(&db, &pins).is_err());
+}
+
+#[derive(Default)]
+struct Relay {
+    fault: Cell<&'static str>,
+    attempts: RefCell<Vec<Vec<u8>>>,
+}
+impl Transport for Relay {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        let path = r.url.strip_prefix(LOOPBACK).unwrap();
+        assert!(path.starts_with("/v2/"));
+        let action = path.rsplit('/').next().unwrap();
+        let fault = self.fault.get();
+        if action == "commit" {
+            self.attempts.borrow_mut().push(r.body.clone());
+        }
+        if fault == action || action == "commit" && fault == "drop" {
+            self.fault.set("");
+            if fault == "drop" {
+                return Err(StoreError::new("request lost".into()));
+            }
+        }
+        if action == "commit" && fault == "quota" {
+            self.fault.set("");
+            return Ok(Response {
+                status: 429,
+                body: encode(&array([uint(429), uint(60)])),
+            });
+        }
+        let lost = fault == action;
+        let result = CurlTransport(LOOPBACK).execute(r)?;
+        if lost {
+            return Err(StoreError::new("reply lost".into()));
+        }
+        Ok(result)
+    }
+}
+#[test]
+#[ignore]
+fn two_writers() {
+    let seed = array([
+        bytes(initial()),
+        bytes(public_key(&CONTENT)),
+        array([A, B].map(|s| array([bytes(device(&s)), bytes(public_key(&s))]))),
+        bytes([8; 32]),
+    ]);
+    assert_eq!(http("/seed-state", "POST", &[], &encode(&seed)).0, 200);
+    let relay = Relay::default();
+    let (a, b) = (
+        Connection::open_in_memory().unwrap(),
+        Connection::open_in_memory().unwrap(),
+    );
+    let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+    start(&a, &pa, A);
+    start(&b, &pb, B);
+    let client =
+        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+    let run = |db: &Connection, p: &MemoryPins, s, t| {
+        Replica::open(db, p)?.sync(&client(s), &CONTENT, &CONTENT, t, 1, &Workspace::default())
+    };
+    let mut t = NOW;
+    for (i, (fault, delay)) in [
+        ("slot", 1),
+        ("drop", 1),
+        ("commit", 1),
+        ("commit", 8),
+        ("drop", 8),
+        ("quota", 61),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i.to_string();
+        Replica::open(&a, &pa)
+            .unwrap()
+            .queue(vec![edit(&id), edit(&format!("other{i}"))], vec![])
+            .unwrap();
+        relay.fault.set(fault);
+        let result = run(&a, &pa, A, t);
+        if fault == "quota" {
+            assert!(matches!(result.unwrap(), Progress::Wait(_)))
+        } else {
+            assert!(result.is_err())
+        }
+        t += delay;
+        for _ in 0..5 {
+            match run(&a, &pa, A, t).unwrap() {
+                Progress::Wait(until) => t = until,
+                Progress::Current => break,
+                _ => {}
+            }
+        }
+        assert_eq!(Replica::open(&a, &pa).unwrap().pending(), 0);
+        assert_eq!(run(&b, &pb, B, t).unwrap(), Progress::Current);
+        assert!(
+            Replica::open(&b, &pb)
+                .unwrap()
+                .state()
+                .frontiers()
+                .contains_key(&edit(&id).key)
+        );
+        t += 65;
+    }
+    let attempts = relay.attempts.borrow();
+    assert_eq!(attempts[1], attempts[2]);
+    assert_eq!(attempts[3], attempts[4]);
+    assert_eq!(attempts[5], attempts[6]);
+    assert_eq!(attempts[7], attempts[8]);
+    assert_ne!(attempts[8], attempts[9]);
+    let old = attempts[7].clone();
+    drop(attempts);
+    assert_eq!(
+        client(A)
+            .state_request(1, &CONTENT, t, "commit", old)
+            .unwrap()
+            .status,
+        409
+    );
+    Replica::open(&b, &pb)
+        .unwrap()
+        .queue(vec![edit("back")], vec![])
+        .unwrap();
+    assert_eq!(run(&b, &pb, B, t).unwrap(), Progress::Current);
+    assert_eq!(run(&a, &pa, A, t).unwrap(), Progress::Current);
+    assert_eq!(
+        Replica::open(&a, &pa).unwrap().state(),
+        Replica::open(&b, &pb).unwrap().state()
+    );
+    t += 70;
+    let (ws, id) = archive_fixture();
+    let mut writer = Replica::open(&a, &pa).unwrap();
+    writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+    let sync = |db: &Connection, p: &MemoryPins, s, t| {
+        Replica::open(db, p)?.sync(&client(s), &CONTENT, &CONTENT, t, 128, &ws)
+    };
+    assert_eq!(sync(&a, &pa, A, t).unwrap(), Progress::Current);
+    assert_eq!(sync(&b, &pb, B, t).unwrap(), Progress::Current);
+    let mut reader = Replica::open(&b, &pb).unwrap();
+    assert!(reader.workspace(&ws).unwrap().is_archived(&id));
+    reader.clear_archive(std::slice::from_ref(&id)).unwrap();
+    relay.fault.set("quota");
+    assert_eq!(sync(&b, &pb, B, t).unwrap(), Progress::Wait(t + 60));
+    relay.fault.set("commit");
+    assert!(sync(&b, &pb, B, t + 61).is_err());
+    assert_eq!(sync(&b, &pb, B, t + 68).unwrap(), Progress::Current);
+    assert_eq!(sync(&a, &pa, A, t + 68).unwrap(), Progress::Current);
+    for (db, p) in [(&a, &pa), (&b, &pb)] {
+        let replica = Replica::open(db, p).unwrap();
+        assert_eq!(replica.pending(), 0);
+        assert!(!replica.workspace(&ws).unwrap().items.contains_key(&id));
+    }
+}
+
+#[derive(Default)]
+struct Crash {
+    pins: MemoryPins,
+    before: std::sync::atomic::AtomicBool,
+}
+impl PinStorage for Crash {
+    fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.pins.read()
+    }
+    fn compare_and_set(&self, old: Option<&[u8]>, new: &[u8]) -> Result<(), StoreError> {
+        if self.before.swap(false, Ordering::SeqCst) {
+            return Err(StoreError::new("before Keychain".into()));
+        }
+        self.pins.compare_and_set(old, new)
+    }
+}
+#[test]
+fn clear_archive_keeps_only_confirmed_ids_across_both_crashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Connection::open(dir.path().join("store")).unwrap();
+    let pins = Crash::default();
+    start(&open(), &pins.pins, A);
+    pins.before.store(true, Ordering::SeqCst);
+    let ids: Vec<_> = (0..65).map(|i| i.to_string()).collect();
+    assert!(
+        Replica::open(&open(), &pins)
+            .unwrap()
+            .clear_archive(&ids)
+            .is_err()
+    );
+    assert_eq!(Replica::open(&open(), &pins).unwrap().pending(), 2);
+    pins.pins.fail_after_write.store(true, Ordering::SeqCst);
+    assert!(
+        Replica::open(&open(), &pins)
+            .unwrap()
+            .queue(vec![edit("later")], vec![])
+            .is_err()
+    );
+    assert_eq!(Replica::open(&open(), &pins).unwrap().pending(), 3);
+}
+struct Script(
+    RefCell<std::collections::VecDeque<Response>>,
+    RefCell<Vec<Value>>,
+);
+impl Transport for Script {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        assert!(r.url.ends_with("/page"));
+        self.1.borrow_mut().push(decode(&r.body, 512).unwrap());
+        Ok(self.0.borrow_mut().pop_front().unwrap())
+    }
+}
+fn page(rev: u64, base: u8) -> Response {
+    let head = array([
+        array([
+            uint(2),
+            uint(rev),
+            array([]),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ]),
+        Value::Null,
+    ]);
+    Response {
+        status: 200,
+        body: encode(&array([
+            head,
+            array([array([uint(rev), bytes([0])])]),
+            array([]),
+            array([bytes([base; 32]), uint(rev), uint(1), bytes([255; 32])]),
+            Value::Bool(false),
+            Value::Null,
+        ])),
+    }
+}
+fn retry(status: u16, delay: Value) -> Response {
+    Response {
+        status,
+        body: encode(&array([uint(status.into()), delay])),
+    }
+}
+#[test]
+fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
+    let relay = Script(
+        RefCell::new(
+            [
+                page(2, 8),
+                retry(429, uint(70)),
+                page(3, 8),
+                page(4, 8),
+                retry(409, uint(3)),
+                page(5, 8),
+                page(6, 8),
+                retry(409, Value::Null),
+                page(7, 7),
+            ]
+            .into(),
+        ),
+        RefCell::default(),
+    );
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let run = |t| {
+        Replica::open(&db, &pins)
+            .unwrap()
+            .sync(&client, &CONTENT, &CONTENT, t, 1, &Workspace::default())
+            .unwrap()
+    };
+    assert_eq!(run(NOW), Progress::Wait(NOW + 70));
+    assert_eq!(run(NOW + 69), Progress::Wait(NOW + 70));
+    let Progress::Wait(t) = run(NOW + 70) else {
+        panic!()
+    };
+    assert!((NOW + 73..=NOW + 75).contains(&t));
+    assert_eq!(run(t), Progress::NewBase);
+    let requests = relay.1.borrow();
+    assert_eq!(requests[1], requests[2]);
+    assert_eq!(requests[4], requests[5]);
+    assert_eq!(tuple::<3>(&requests[4])[2], Value::Bool(true));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|v| tuple::<3>(v)[2] == Value::Bool(true))
+            .count(),
+        2
+    );
+    assert_eq!(tuple::<3>(requests.last().unwrap())[0], uint(1));
+    assert!(Replica::open(&db, &pins).unwrap().needs_fetch(2).unwrap());
+}
+
+#[derive(Default)]
+struct LocalState {
+    commits: RefCell<Vec<Value>>,
+    busy: Cell<bool>,
+    expire: Cell<bool>,
+    substitute: RefCell<Option<Value>>,
+    origin: RefCell<Option<(Value, Digest, u64)>>,
+    restarts: Cell<u32>,
+    lose_body: Cell<bool>,
+}
+impl Transport for LocalState {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        let value = decode(&r.body, LOG_LIMIT).unwrap();
+        let now = r
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Ararat-Auth-Time")
+            .unwrap()
+            .1
+            .parse::<u64>()
+            .unwrap();
+        let mut commits = self.commits.borrow_mut();
+        let (initial_head, base, first) = self
+            .origin
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| (decode(&initial(), LOG_LIMIT).unwrap(), [8; 32], 1));
+        let head = commits
+            .last()
+            .map(|v| tuple::<2>(&tuple::<2>(v)[0])[1].clone())
+            .unwrap_or(initial_head);
+        let rev = first + commits.len() as u64;
+        let body = match r.url.rsplit('/').next().unwrap() {
+            "page" => {
+                let start = tuple::<3>(&value)[0].as_integer().unwrap();
+                let mut rows = std::collections::BTreeMap::new();
+                let mut proofs = vec![];
+                for (i, commit) in commits
+                    .iter()
+                    .enumerate()
+                    .skip(usize::try_from(start).unwrap() - first as usize)
+                {
+                    let [proof, bodies] = tuple(commit);
+                    let index = i as u64 + first + 1;
+                    proofs.push(array([uint(index), bytes(encode(proof))]));
+                    let batch = &tuple::<2>(&tuple::<2>(proof)[0])[0];
+                    for (w, row) in tuple::<6>(batch)[5]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .zip(bodies.as_array().unwrap())
+                    {
+                        let [id, desc] = tuple(w);
+                        rows.insert(
+                            id.as_bytes().unwrap(),
+                            (
+                                index,
+                                array([
+                                    uint(index),
+                                    id.clone(),
+                                    bytes(encode(&array([desc.clone(), row.clone()]))),
+                                ]),
+                            ),
+                        );
+                    }
+                }
+                let mut items = rows.into_values().collect::<Vec<_>>();
+                items.sort_by_key(|v| v.0);
+                if self.lose_body.replace(false) {
+                    items.pop();
+                }
+                array([
+                    head,
+                    array(proofs),
+                    array(items.into_iter().map(|p| p.1)),
+                    array([bytes(base), uint(rev), uint(rev), bytes([255; 32])]),
+                    Value::Bool(true),
+                    Value::Null,
+                ])
+            }
+            "slot" => {
+                if self.busy.replace(false) {
+                    return Ok(retry(409, uint(3)));
+                }
+                let now = if self.expire.replace(false) {
+                    now - 6
+                } else {
+                    now
+                };
+                let ticket = array([
+                    value,
+                    bytes([self.restarts.get() as u8; 16]),
+                    uint(now),
+                    uint(now + 5),
+                    bytes(ararat_core::sync::crypto::item::hash_value(
+                        "manifest", &head,
+                    )),
+                    uint(rev + 1),
+                ]);
+                array([ticket, head, uint(0)])
+            }
+            "commit" => {
+                if self.restarts.get() == 0 {
+                    self.restarts.set(1);
+                    return Ok(retry(409, Value::Null));
+                }
+                commits.push(self.substitute.take().unwrap_or(value));
+                array([uint(rev + 1), bytes(request_digest(&r.body).unwrap())])
+            }
+            _ => panic!(),
+        };
+        Ok(Response {
+            status: 200,
+            body: encode(&body),
+        })
+    }
+}
+#[test]
+fn one_commit_after_eviction_busy_and_crashes_around_receiving_pin() {
+    let relay = LocalState::default();
+    let client =
+        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut sender = Replica::open(&db, &pins).unwrap();
+    sender.queue(vec![edit("a")], vec![]).unwrap();
+    let send = |t| {
+        Replica::open(&db, &pins)
+            .unwrap()
+            .sync(
+                &client(A),
+                &CONTENT,
+                &CONTENT,
+                t,
+                128,
+                &Workspace::default(),
+            )
+            .unwrap()
+    };
+    relay.busy.set(true);
+    let Progress::Wait(until) = send(NOW) else {
+        panic!()
+    };
+    assert!((NOW + 3..=NOW + 5).contains(&until));
+    assert_eq!(send(NOW + 2), Progress::Wait(until));
+    assert_eq!(send(until), Progress::Current);
+    assert_eq!(relay.commits.borrow().len(), 1);
+    for before in [true, false] {
+        let peer = Connection::open_in_memory().unwrap();
+        let crash = Crash::default();
+        start(&peer, &crash.pins, B);
+        let pull = || {
+            Replica::open(&peer, &crash).unwrap().sync(
+                &client(B),
+                &CONTENT,
+                &CONTENT,
+                until,
+                128,
+                &Workspace::default(),
+            )
+        };
+        relay.lose_body.set(true);
+        assert!(pull().is_err());
+        assert!(
+            Replica::open(&peer, &crash)
+                .unwrap()
+                .needs_fetch(2)
+                .unwrap()
+        );
+        crash.before.store(before, Ordering::SeqCst);
+        crash.pins.fail_after_write.store(!before, Ordering::SeqCst);
+        assert!(pull().is_err());
+        let recovered = Replica::open(&peer, &crash).unwrap();
+        assert!(!recovered.needs_fetch(2).unwrap());
+        assert_eq!(
+            recovered.state(),
+            Replica::open(&db, &pins).unwrap().state()
+        );
+        assert_eq!(pull().unwrap(), Progress::Current);
+    }
+}
+
+fn archive_fixture() -> (Workspace, String) {
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), PROFILE);
+    ws.profile_names.insert(
+        "Default".into(),
+        ProfileName {
+            name: "Home".into(),
+            user_renamed: true,
+        },
+    );
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://archive.test").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    ws.archive_item(&id).unwrap();
+    (ws, id)
+}
+#[test]
+fn clear_rechecks_shared_archive_before_deleting() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (ws, id) = archive_fixture();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+    assert_eq!(
+        writer
+            .sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws)
+            .unwrap(),
+        Progress::Current
+    );
+    assert!(
+        writer
+            .state()
+            .frontiers()
+            .contains_key(&Key::v1("item", &id))
+    );
+    writer
+        .clear_archive(&[id.clone(), "missing".into()])
+        .unwrap();
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    assert_eq!(
+        writer
+            .sync(&client, &CONTENT, &CONTENT, NOW + 1, 128, &ws)
+            .unwrap(),
+        Progress::Current
+    );
+    assert!(!writer.workspace(&ws).unwrap().items.contains_key(&id));
+}
+
+#[test]
+fn store_captures_local_changes_and_activates_remote_records() {
+    use ararat_core::model::{Op, Record};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, local) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    if local.logical_profile_id("Default").is_none() {
+        store
+            .write_confirmed(vec![local.bind_profile("Default", PROFILE).unwrap()])
+            .unwrap();
+    }
+    let db = Connection::open(&path).unwrap();
+    start(&db, &pins, A);
+    let value = ProfileName {
+        name: "Writer".into(),
+        user_renamed: true,
+    };
+    store
+        .write_confirmed(vec![Op::Put(Record::ProfileName {
+            directory: "Default".into(),
+            value,
+        })])
+        .unwrap();
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let client =
+        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+    let mut writer = Replica::open(&db, pins.as_ref()).unwrap();
+    assert_eq!(writer.pending(), 1);
+    assert_eq!(
+        writer
+            .sync(
+                &client(A),
+                &CONTENT,
+                &CONTENT,
+                NOW,
+                128,
+                &Workspace::default()
+            )
+            .unwrap(),
+        Progress::Current
+    );
+    assert_eq!(Replica::open(&db, pins.as_ref()).unwrap().pending(), 0);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sync_outbox WHERE status='state'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    let peer = Connection::open_in_memory().unwrap();
+    let other = MemoryPins::default();
+    start(&peer, &other, B);
+    let mut reader = Replica::open(&peer, &other).unwrap();
+    reader
+        .sync(
+            &client(B),
+            &CONTENT,
+            &CONTENT,
+            NOW,
+            128,
+            &Workspace::default(),
+        )
+        .unwrap();
+    let mut op = reader
+        .state()
+        .winners()
+        .into_values()
+        .find(|e| e.operation.key.kind == "profile_name")
+        .unwrap()
+        .operation;
+    op.body = Some(br#"{"name":"Reader","user_renamed":true}"#.to_vec());
+    reader.queue(vec![op], vec![]).unwrap();
+    reader
+        .sync(
+            &client(B),
+            &CONTENT,
+            &CONTENT,
+            NOW + 1,
+            128,
+            &Workspace::default(),
+        )
+        .unwrap();
+    writer
+        .sync(
+            &client(A),
+            &CONTENT,
+            &CONTENT,
+            NOW + 1,
+            128,
+            &Workspace::default(),
+        )
+        .unwrap();
+    drop(store);
+    let (_, ws) = Store::open_pinned(&path, None, pins).unwrap();
+    assert_eq!(ws.profile_names["Default"].name, "Reader");
+}
+
+#[test]
+fn concurrent_restore_survives_clear_after_restart() {
+    concurrent_clear(true);
+}
+#[test]
+fn archived_body_change_survives_clear() {
+    concurrent_clear(false)
+}
+fn concurrent_clear(restore: bool) {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (ws, id) = archive_fixture();
+    let mut restored = ws.clone();
+    if restore {
+        restored.restore_item("w", &id).unwrap();
+    } else {
+        restored.items.get_mut(&id).unwrap().title = Some("Changed".into());
+    }
+    let a = Connection::open_in_memory().unwrap();
+    let b = Connection::open_in_memory().unwrap();
+    let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+    start(&a, &pa, A);
+    start(&b, &pb, B);
+    let client =
+        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+    let run = |db: &Connection, p: &MemoryPins, s, t| {
+        Replica::open(db, p)
+            .unwrap()
+            .sync(&client(s), &CONTENT, &CONTENT, t, 128, &ws)
+            .unwrap()
+    };
+    Replica::open(&a, &pa)
+        .unwrap()
+        .queue_workspace(&Workspace::default(), &ws)
+        .unwrap();
+    assert_eq!(run(&a, &pa, A, NOW), Progress::Current);
+    assert_eq!(run(&b, &pb, B, NOW), Progress::Current);
+    Replica::open(&a, &pa)
+        .unwrap()
+        .clear_archive(std::slice::from_ref(&id))
+        .unwrap();
+    Replica::open(&b, &pb)
+        .unwrap()
+        .queue_workspace(&ws, &restored)
+        .unwrap();
+    assert_eq!(run(&b, &pb, B, NOW + 1), Progress::Current);
+    assert_eq!(run(&a, &pa, A, NOW + 2), Progress::Current);
+    let writer = Replica::open(&a, &pa).unwrap();
+    assert_eq!(writer.pending(), 0);
+    let view = writer.workspace(&ws).unwrap();
+    assert!(view.items.contains_key(&id));
+    assert_eq!(view.is_archived(&id), !restore);
+    assert_eq!(view.items[&id].title, restored.items[&id].title);
+    assert_eq!(relay.commits.borrow().len(), 2);
+}
+
+#[test]
+fn hints_are_coalesced_and_requests_are_paced_across_reopen() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let relay = LocalState::default();
+    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    assert!(!mac.accept_hint(1).unwrap());
+    assert!(mac.accept_hint(10).unwrap());
+    assert!(!mac.accept_hint(10).unwrap());
+    assert!(!mac.accept_hint(9).unwrap());
+    for _ in 0..48 {
+        assert_eq!(
+            mac.sync(&client, &CONTENT, &CONTENT, NOW, 128, &Workspace::default())
+                .unwrap(),
+            Progress::Current
+        )
+    }
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    assert_eq!(
+        mac.sync(
+            &client,
+            &CONTENT,
+            &CONTENT,
+            NOW + 59,
+            128,
+            &Workspace::default()
+        )
+        .unwrap(),
+        Progress::Wait(NOW + 60)
+    );
+    assert_eq!(
+        mac.sync(
+            &client,
+            &CONTENT,
+            &CONTENT,
+            NOW + 60,
+            128,
+            &Workspace::default()
+        )
+        .unwrap(),
+        Progress::Current
+    );
+}
+
+#[test]
+fn overwritten_body_during_paging_extends_the_verified_cut() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Connection::open_in_memory().unwrap();
+    let b = Connection::open_in_memory().unwrap();
+    let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+    start(&a, &pa, A);
+    start(&b, &pb, B);
+    let mut writer = Replica::open(&a, &pa).unwrap();
+    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut replies = std::collections::VecDeque::new();
+    for (i, body) in [b"true".as_slice(), b"false"].into_iter().enumerate() {
+        let mut op = edit("changing");
+        op.body = Some(body.to_vec());
+        writer.queue(vec![op], vec![]).unwrap();
+        writer
+            .sync(
+                &client,
+                &CONTENT,
+                &CONTENT,
+                NOW + i as u64,
+                128,
+                &Workspace::default(),
+            )
+            .unwrap();
+        let page = client
+            .state_request(
+                1,
+                &CONTENT,
+                NOW,
+                "page",
+                encode(&array([uint(1 + i as u64), uint(128), Value::Bool(false)])),
+            )
+            .unwrap();
+        let value = decode(&page.body, LOG_LIMIT).unwrap();
+        let [head, proofs, items, cursor, _, _] = tuple(&value);
+        let changed = if i == 0 {
+            let id = &tuple::<3>(&items.as_array().unwrap()[0])[1];
+            array([bytes([8; 32]), uint(2), uint(2), id.clone()])
+        } else {
+            cursor.clone()
+        };
+        replies.push_back(Response {
+            status: 200,
+            body: encode(&array([
+                head.clone(),
+                proofs.clone(),
+                items.clone(),
+                changed,
+                Value::Bool(i > 0),
+                Value::Null,
+            ])),
+        });
+    }
+    let script = Script(RefCell::new(replies), RefCell::default());
+    let client = SyncClient::new(&script, LOOPBACK, GROUP, GENERATION, Zeroizing::new(B)).unwrap();
+    let mut reader = Replica::open(&b, &pb).unwrap();
+    assert_eq!(
+        reader
+            .sync(
+                &client,
+                &CONTENT,
+                &CONTENT,
+                NOW + 2,
+                128,
+                &Workspace::default()
+            )
+            .unwrap(),
+        Progress::Current
+    );
+    assert_eq!(reader.state(), writer.state());
+    assert_eq!(
+        reader.state().frontiers()[&edit("changing").key][0]
+            .operation
+            .body
+            .as_deref(),
+        Some(b"false".as_slice())
+    );
+}
+
+struct Race<'a> {
+    relay: &'a LocalState,
+    before_slot: Cell<Option<Value>>,
+    released: Cell<bool>,
+}
+impl Transport for Race<'_> {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        if r.url.ends_with("/slot")
+            && let Some(commit) = self.before_slot.take()
+        {
+            self.relay.commits.borrow_mut().push(commit)
+        }
+        if r.url.ends_with("/release") {
+            self.released.set(true);
+            self.relay.restarts.set(2);
+            return Ok(Response {
+                status: 200,
+                body: encode(&Value::Null),
+            });
+        }
+        self.relay.execute(r)
+    }
+}
+#[test]
+fn slot_releases_only_for_changed_dependencies() {
+    for conflict in [false, true] {
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        let a = Connection::open_in_memory().unwrap();
+        let b = Connection::open_in_memory().unwrap();
+        let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+        start(&a, &pa, A);
+        start(&b, &pb, B);
+        let mut writer = Replica::open(&a, &pa).unwrap();
+        let client =
+            SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        writer.queue(vec![edit("changed")], vec![]).unwrap();
+        writer
+            .sync(&client, &CONTENT, &CONTENT, NOW, 128, &Workspace::default())
+            .unwrap();
+        let race = Race {
+            relay: &relay,
+            before_slot: Cell::new(relay.commits.borrow_mut().pop()),
+            released: Cell::default(),
+        };
+        let client =
+            SyncClient::new(&race, LOOPBACK, GROUP, GENERATION, Zeroizing::new(B)).unwrap();
+        let mut second = Replica::open(&b, &pb).unwrap();
+        second
+            .queue(
+                vec![edit("new")],
+                if conflict {
+                    vec![edit("changed").key]
+                } else {
+                    vec![]
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            second
+                .sync(
+                    &client,
+                    &CONTENT,
+                    &CONTENT,
+                    NOW + 1,
+                    128,
+                    &Workspace::default()
+                )
+                .unwrap(),
+            Progress::Current
+        );
+        assert_eq!(race.released.get(), conflict);
+        assert_eq!(relay.commits.borrow().len(), 2);
+    }
+}
+
+struct InterruptSigning<'a> {
+    relay: &'a LocalState,
+    pins: &'a Crash,
+    before: bool,
+}
+impl Transport for InterruptSigning<'_> {
+    fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        if request.url.ends_with("/slot") {
+            self.pins.before.store(self.before, Ordering::SeqCst);
+            self.pins
+                .pins
+                .fail_after_write
+                .store(!self.before, Ordering::SeqCst);
+        }
+        self.relay.execute(request)
+    }
+}
+#[test]
+fn crashes_either_side_of_the_attempt_pin_send_exactly_once() {
+    for before in [true, false] {
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        let db = Connection::open_in_memory().unwrap();
+        let pins = Crash::default();
+        start(&db, &pins.pins, A);
+        let interrupted = InterruptSigning {
+            relay: &relay,
+            pins: &pins,
+            before,
+        };
+        let first =
+            SyncClient::new(&interrupted, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        let mut writer = Replica::open(&db, &pins).unwrap();
+        writer.queue(vec![edit("durable")], vec![]).unwrap();
+        assert!(
+            writer
+                .sync(&first, &CONTENT, &CONTENT, NOW, 128, &Workspace::default())
+                .is_err()
+        );
+        assert!(relay.commits.borrow().is_empty());
+        let client =
+            SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        for _ in 0..2 {
+            let mut reopened = Replica::open(&db, &pins).unwrap();
+            assert_eq!(
+                reopened
+                    .sync(
+                        &client,
+                        &CONTENT,
+                        &CONTENT,
+                        NOW + 1,
+                        128,
+                        &Workspace::default()
+                    )
+                    .unwrap(),
+                Progress::Current
+            );
+            assert_eq!(reopened.pending(), 0);
+            assert!(
+                reopened
+                    .state()
+                    .frontiers()
+                    .contains_key(&edit("durable").key)
+            );
+        }
+        assert_eq!(relay.commits.borrow().len(), 1);
+    }
+}
+
+fn run(mac: &mut Replica<'_>, relay: &dyn Transport, seed: Digest) -> Result<Progress, StoreError> {
+    let client = SyncClient::new(relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(seed)).unwrap();
+    mac.sync(&client, &CONTENT, &CONTENT, NOW, 128, &Workspace::default())
+}
+#[test]
+fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut first = Replica::open(&db, &pins).unwrap();
+    first.queue(vec![edit("fork")], vec![]).unwrap();
+    assert_eq!(run(&mut first, &relay, A).unwrap(), Progress::Current);
+    for expected in ["Receipt fork", "Unrecognized local commit"] {
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        start(&db, &pins, A);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        mac.queue(vec![edit("original")], vec![]).unwrap();
+        if expected == "Receipt fork" {
+            relay.substitute.replace(relay.commits.borrow_mut().pop());
+        }
+        assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, expected);
+        assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 1);
+    }
+}
+#[test]
+fn stale_pin_after_open_sends_nothing() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    pins.slot.lock().unwrap().take();
+    let relay = Script(
+        RefCell::new([retry(409, Value::Null)].into()),
+        RefCell::default(),
+    );
+    assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, "Stale writer");
+    assert!(relay.1.borrow().is_empty());
+}
+#[test]
+fn interrupted_activation_checks_prior_before_writing() {
+    let db = Connection::open_in_memory().unwrap();
+    let crash = Crash::default();
+    start(&db, &crash.pins, A);
+    crash.before.store(true, Ordering::SeqCst);
+    assert!(
+        Replica::open(&db, &crash)
+            .unwrap()
+            .queue(vec![edit("pending")], vec![])
+            .is_err()
+    );
+    crash.pins.slot.lock().unwrap().take();
+    let writes = crash.pins.writes.load(Ordering::SeqCst);
+    assert_eq!(
+        Replica::open(&db, &crash).err().unwrap().0,
+        "Restored sync writer"
+    );
+    assert_eq!(crash.pins.writes.load(Ordering::SeqCst), writes);
+}
+#[test]
+fn expired_ticket_retries_but_lower_floor_stops() {
+    for floor in [0, 1] {
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        install_floor(&db, &pins, A, floor);
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        relay.expire.set(floor == 0);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        mac.queue(vec![edit("pending")], vec![]).unwrap();
+        let result = run(&mut mac, &relay, A);
+        if floor == 0 {
+            assert_eq!(result.unwrap(), Progress::Current);
+            assert_eq!(relay.commits.borrow().len(), 1);
+        } else {
+            assert_eq!(result.unwrap_err().0, "Invalid collection floor");
+            assert!(relay.commits.borrow().is_empty());
+        }
+    }
+}
+#[test]
+fn local_write_does_not_load_shared_workspace() {
+    use ararat_core::model::{Kind, Op};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    start(&db, &pins, A);
+    db.execute("INSERT INTO records VALUES ('item','broken','invalid')", [])
+        .unwrap();
+    store
+        .write_confirmed(vec![Op::Delete(Kind::HistoryPurge, "one".into())])
+        .unwrap();
+}
+#[test]
+fn clear_releases_when_unrelated_commit_advances_parent() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (ws, id) = archive_fixture();
+    let a = Connection::open_in_memory().unwrap();
+    let b = Connection::open_in_memory().unwrap();
+    let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+    start(&a, &pa, A);
+    start(&b, &pb, B);
+    let mut writer = Replica::open(&a, &pa).unwrap();
+    writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+    run(&mut writer, &relay, A).unwrap();
+    writer.clear_archive(&[id]).unwrap();
+    let mut peer = Replica::open(&b, &pb).unwrap();
+    peer.queue(vec![edit("unrelated")], vec![]).unwrap();
+    run(&mut peer, &relay, B).unwrap();
+    let race = Race {
+        relay: &relay,
+        before_slot: Cell::new(relay.commits.borrow_mut().pop()),
+        released: Cell::default(),
+    };
+    let client = SyncClient::new(&race, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    assert_eq!(
+        writer
+            .sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws)
+            .unwrap(),
+        Progress::Current
+    );
+    assert!(race.released.get());
+    assert_eq!(relay.commits.borrow().len(), 3);
+}
+
+#[derive(Default)]
+struct ChangingRelay {
+    inner: LocalState,
+    rotated: Cell<bool>,
+    lose: Cell<bool>,
+    lookups: Cell<u32>,
+    corrupt: Cell<bool>,
+    wrong_revision: Cell<bool>,
+}
+impl Transport for ChangingRelay {
+    fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        let commit = r.url.ends_with("/commit");
+        if self.rotated.get() {
+            if r.url.contains("/epochs/1/") {
+                return Ok(retry(409, Value::Null));
+            }
+            assert!(commit);
+            self.lookups.set(self.lookups.get() + 1);
+            assert_eq!(encode(&self.inner.commits.borrow()[0]), r.body);
+            if self.corrupt.get() {
+                return Ok(Response {
+                    status: 200,
+                    body: encode(&array([uint(2), bytes([0; 32])])),
+                });
+            }
+            return Ok(Response {
+                status: 200,
+                body: encode(&array([
+                    uint(if self.wrong_revision.get() { 3 } else { 2 }),
+                    bytes(request_digest(&r.body).unwrap()),
+                ])),
+            });
+        }
+        let response = self.inner.execute(r)?;
+        if commit {
+            self.rotated.set(true);
+            if self.lose.get() {
+                return Err(StoreError::new("lost".into()));
+            }
+        }
+        Ok(response)
+    }
+}
+#[test]
+fn new_base_resigns_unsent_intent_once() {
+    transition("unsent")
+}
+#[test]
+fn new_base_reconciles_lost_reply_after_epoch_conflict() {
+    transition("lost")
+}
+#[test]
+fn new_base_rejects_wrong_receipt_revision() {
+    transition("revision")
+}
+#[test]
+fn new_base_with_stale_pin_never_queries_receipt() {
+    transition("stale")
+}
+#[test]
+fn new_base_rejects_wrong_receipt_digest() {
+    transition("corrupt")
+}
+#[test]
+fn roster_rejects_a_transition_that_omits_a_receipted_attempt() {
+    transition("fork")
+}
+#[test]
+fn new_base_reconciles_saved_receipt() {
+    transition("received")
+}
+#[test]
+fn membership_proof_resumes_in_same_epoch() {
+    transition("membership")
+}
+fn transition(case: &str) {
+    use ararat_core::sync::{
+        crypto::item::hash_value,
+        membership::{DeviceRotation, Genesis},
+        merge::LogState,
+    };
+    let genesis = Genesis::generate("https://example.com".into(), [1; 16]).unwrap();
+    let epoch = genesis.epoch().unwrap();
+    let seed = *genesis.keys.signing;
+    let author = device(&seed);
+    let scope = |e: &Epoch| {
+        array([
+            uint(2),
+            bytes(e.generation()),
+            bytes(e.group()),
+            uint(e.epoch()),
+            uint(e.revision()),
+            bytes(e.roster_tip()),
+        ])
+    };
+    let old = Manifest {
+        scope: scope(&epoch),
+        revision: 1,
+        root: state_root(Tree::default().root(), epoch.base(), &[]),
+        transition: epoch.base(),
+        parent: None,
+        signer: author,
+        positions: array([]),
+    }
+    .sign(&seed)
+    .unwrap();
+    let directory = Directory {
+        base: epoch.base(),
+        entries: vec![],
+    };
+    let pin = StatePin::from_trusted(
+        &encode(&old),
+        vec![(public_key(&seed), [1; 16])],
+        &directory,
+        author,
+    )
+    .unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    Replica::install(
+        &db,
+        &pins,
+        pin,
+        directory,
+        Map {
+            items: Default::default(),
+            bitmap: vec![],
+        },
+        State::default(),
+    )
+    .unwrap();
+    let relay = ChangingRelay::default();
+    relay
+        .inner
+        .origin
+        .replace(Some((old.clone(), epoch.base(), 1)));
+    relay.inner.restarts.set(1);
+    let client = SyncClient::new(
+        &relay,
+        LOOPBACK,
+        epoch.group(),
+        epoch.generation(),
+        Zeroizing::new(seed),
+    )
+    .unwrap();
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue(vec![edit("queued")], vec![]).unwrap();
+    let local = Workspace::default();
+    let sync = |m: &mut Replica<'_>| {
+        m.sync(
+            &client,
+            &genesis.secrets.content,
+            &CONTENT,
+            NOW,
+            128,
+            &local,
+        )
+    };
+    let lost = matches!(case, "lost" | "corrupt" | "stale" | "revision");
+    relay.wrong_revision.set(case == "revision");
+    let committed = lost || case == "received";
+    relay.corrupt.set(case == "corrupt");
+    let membership = case == "membership";
+    if lost {
+        relay.lose.set(true);
+        assert!(sync(&mut mac).is_err());
+        mac = Replica::open(&db, &pins).unwrap();
+    } else if case == "unsent" {
+        relay.inner.busy.set(true);
+        assert!(matches!(
+            mac.sync(
+                &client,
+                &genesis.secrets.content,
+                &CONTENT,
+                NOW - 10,
+                128,
+                &local
+            )
+            .unwrap(),
+            Progress::Wait(_)
+        ));
+        relay.rotated.set(true);
+    }
+    if !membership {
+        assert_eq!(sync(&mut mac).unwrap(), Progress::NewBase);
+    }
+    let parent = if committed {
+        tuple::<2>(&tuple::<2>(&relay.inner.commits.borrow()[0])[0])[1].clone()
+    } else {
+        old
+    };
+    let prior = Manifest::from_signed(&public_key(&seed), &encode(&parent)).unwrap();
+    let peer = DeviceKeys::generate().unwrap();
+    let proposal = if membership {
+        Proposal::add(
+            &epoch,
+            &genesis.secrets,
+            peer.admit(&AdmissionTarget::current(&epoch), None).unwrap(),
+            None,
+        )
+        .unwrap()
+    } else {
+        Proposal::rotate(DeviceRotation {
+            epoch: &epoch,
+            author: &genesis.keys,
+            selection: RecoverySelection {
+                lost: &[],
+                keep: &[],
+            },
+            lease: [5; 16],
+            snapshot_id: [6; 16],
+            cut: &LogState::default(),
+        })
+        .unwrap()
+    };
+    let content = proposal
+        .rotation
+        .map_or(*genesis.secrets.content, |p| *p.secrets.content);
+    let next = Epoch::verify_roster(
+        &[genesis.roster, proposal.roster],
+        epoch.group(),
+        epoch.generation(),
+        public_key(&seed),
+        &content,
+    )
+    .unwrap();
+    let signer = if membership { *peer.signing } else { seed };
+    let mut dir = Directory {
+        base: next.base(),
+        entries: vec![],
+    };
+    let mut tree = Tree::default();
+    if committed {
+        let name =
+            ararat_core::sync::crypto::item::ItemKeys::new(&content, next.group(), next.epoch())
+                .name("future", "queued");
+        let desc = array([
+            bytes([1; 16]),
+            bytes([2; 16]),
+            bytes([3; 32]),
+            Value::Bool(false),
+        ]);
+        tree.set(name, Some(&desc)).unwrap();
+        dir.entries.push((name, desc, None));
+    }
+    let root = state_root(
+        tree.root(),
+        next.base(),
+        &vec![0; dir.entries.len().div_ceil(8)],
+    );
+    let hash = hash_value("manifest", &parent);
+    let rev = prior.revision + 1;
+    let signed = Manifest {
+        scope: scope(&next),
+        revision: rev,
+        root,
+        transition: next.roster_tip(),
+        parent: Some(hash),
+        signer: device(&signer),
+        positions: prior.positions,
+    }
+    .sign(&signer)
+    .unwrap();
+    let rotation = if membership {
+        let proof = array([
+            array([text("membership"), bytes(next.roster_tip())]),
+            signed.clone(),
+        ]);
+        let response = array([
+            signed.clone(),
+            array([array([uint(rev), bytes(encode(&proof))])]),
+            array([]),
+            array([bytes(next.base()), uint(rev), uint(rev), bytes([255; 32])]),
+            Value::Bool(true),
+            Value::Null,
+        ]);
+        let script = Script(
+            RefCell::new(
+                [Response {
+                    status: 200,
+                    body: encode(&response),
+                }]
+                .into(),
+            ),
+            RefCell::default(),
+        );
+        let page = SyncClient::new(
+            &script,
+            LOOPBACK,
+            epoch.group(),
+            epoch.generation(),
+            Zeroizing::new(seed),
+        )
+        .unwrap();
+        assert_eq!(
+            mac.sync(&page, &content, &CONTENT, NOW, 128, &local)
+                .unwrap(),
+            Progress::NewBase
+        );
+        None
+    } else {
+        let link = array([
+            text("ararat-sync/v2/rotation"),
+            array([
+                bytes(hash),
+                bytes(hash_value("manifest", &signed)),
+                bytes(prior.root),
+                bytes(root),
+                bytes(next.roster_tip()),
+                bytes(next.base()),
+                bytes(dir.digest().unwrap()),
+            ]),
+        ]);
+        Some((dir, sign(&seed, &link)))
+    };
+    assert_eq!(mac.pending(), 1);
+    db.execute("INSERT OR IGNORE INTO sync_pages VALUES(0,x'')", [])
+        .unwrap();
+    if !matches!(case, "lost" | "unsent") {
+        mac = Replica::open(&db, &pins).unwrap();
+    }
+    if case == "stale" {
+        pins.slot.lock().unwrap().take();
+    }
+    let result = mac.change_roster(
+        next.roster(),
+        &encode(&signed),
+        rotation,
+        &client,
+        &genesis.secrets.content,
+        &CONTENT,
+        NOW,
+    );
+    if case == "fork" {
+        assert_eq!(result.unwrap_err().0, "Receipt fork");
+        assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 1);
+        return;
+    }
+    if case == "stale" {
+        assert!(result.is_err());
+        assert_eq!(relay.lookups.get(), 0);
+        return;
+    }
+    if matches!(case, "corrupt" | "revision") {
+        assert_eq!(result.unwrap_err().0, "Wrong commit receipt");
+        assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 1);
+        return;
+    }
+    assert_eq!(result.unwrap(), None);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sync_pages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(relay.lookups.get(), u32::from(case == "lost"));
+    let current = LocalState::default();
+    current.restarts.set(1);
+    current.origin.replace(Some((signed, next.base(), rev)));
+    let client = SyncClient::new(
+        &current,
+        LOOPBACK,
+        next.group(),
+        next.generation(),
+        Zeroizing::new(seed),
+    )
+    .unwrap();
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    assert_eq!(
+        mac.sync(&client, &content, &CONTENT, NOW, 128, &local)
+            .unwrap(),
+        Progress::Current
+    );
+    assert_eq!(mac.pending(), 0);
+    assert!(mac.state().frontiers().contains_key(&edit("queued").key));
+    if committed {
+        assert!(current.commits.borrow().is_empty());
+        mac.queue(vec![edit("next")], vec![]).unwrap();
+        assert_eq!(
+            mac.sync(&client, &content, &CONTENT, NOW, 128, &local)
+                .unwrap(),
+            Progress::Current
+        );
+        assert_eq!(current.commits.borrow().len(), 1);
+        assert_eq!(
+            mac.state().frontiers()[&edit("next").key][0].dot.epoch,
+            next.epoch()
+        );
+        return;
+    }
+    assert_eq!(
+        current.commits.borrow().len() + relay.inner.commits.borrow().len(),
+        1
+    );
+    let commits = current.commits.borrow();
+    let [batch, head] = tuple(&tuple::<2>(&commits[0])[0]);
+    let batch = Batch::from_signed(&public_key(&seed), &encode(batch)).unwrap();
+    let slot = &tuple::<6>(&batch.ticket)[0];
+    assert_eq!(tuple::<6>(&tuple::<2>(slot)[0])[5], uint(NOW + 30));
+    assert_eq!(
+        Manifest::from_signed(&public_key(&seed), &encode(head))
+            .unwrap()
+            .scope,
+        scope(&next)
+    );
+}
+
+use ararat_core::sync::{
+    crypto::item::hash_value,
+    membership::{DeviceRotation, Genesis},
+    merge::LogState,
+};
+
+fn roster_scope(e: &Epoch) -> Value {
+    array([
+        uint(2),
+        bytes(e.generation()),
+        bytes(e.group()),
+        uint(e.epoch()),
+        uint(e.revision()),
+        bytes(e.roster_tip()),
+    ])
+}
+fn two_members() -> (Genesis, DeviceKeys, Vec<Vec<u8>>, Epoch) {
+    let genesis = Genesis::generate("https://example.com".into(), GENERATION).unwrap();
+    let epoch = genesis.epoch().unwrap();
+    let peer = DeviceKeys::generate().unwrap();
+    let add = Proposal::add(
+        &epoch,
+        &genesis.secrets,
+        peer.admit(&AdmissionTarget::current(&epoch), None).unwrap(),
+        None,
+    )
+    .unwrap();
+    let history = vec![genesis.roster.clone(), add.roster];
+    let joined = Epoch::verify_roster(
+        &history,
+        epoch.group(),
+        GENERATION,
+        public_key(&genesis.keys.signing),
+        &genesis.secrets.content,
+    )
+    .unwrap();
+    (genesis, peer, history, joined)
+}
+fn joined_head(epoch: &Epoch, seed: &Digest) -> Value {
+    Manifest {
+        scope: roster_scope(epoch),
+        revision: 1,
+        positions: array([]),
+        root: state_root(Tree::default().root(), epoch.base(), &[]),
+        transition: epoch.roster_tip(),
+        parent: None,
+        signer: device(seed),
+    }
+    .sign(seed)
+    .unwrap()
+}
+fn install_pair(
+    db: &Connection,
+    pins: &MemoryPins,
+    epoch: &Epoch,
+    head: &Value,
+    seeds: [Digest; 2],
+    local: Digest,
+) {
+    let dir = Directory {
+        base: epoch.base(),
+        entries: vec![],
+    };
+    let members = seeds
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (public_key(k), [i as u8 + 1; 16]))
+        .collect();
+    let pin = StatePin::from_trusted(&encode(head), members, &dir, device(&local)).unwrap();
+    Replica::install(
+        db,
+        pins,
+        pin,
+        dir,
+        Map {
+            items: Default::default(),
+            bitmap: vec![],
+        },
+        State::default(),
+    )
+    .unwrap();
+}
+#[test]
+fn rotation_removing_this_device_stops_before_activation() {
+    let (genesis, peer, mut history, epoch) = two_members();
+    let a = *genesis.keys.signing;
+    let b = *peer.signing;
+    let head = joined_head(&epoch, &a);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    install_pair(&db, &pins, &epoch, &head, [a, b], b);
+    let proposal = Proposal::rotate(DeviceRotation {
+        epoch: &epoch,
+        author: &genesis.keys,
+        selection: RecoverySelection {
+            lost: &[device(&b)],
+            keep: &[],
+        },
+        lease: [5; 16],
+        snapshot_id: [6; 16],
+        cut: &LogState::default(),
+    })
+    .unwrap();
+    history.push(proposal.roster);
+    let next = Epoch::verify_roster(
+        &history,
+        epoch.group(),
+        GENERATION,
+        public_key(&a),
+        &proposal.rotation.unwrap().secrets.content,
+    )
+    .unwrap();
+    let dir = Directory {
+        base: next.base(),
+        entries: vec![],
+    };
+    let hash = hash_value("manifest", &head);
+    let root = state_root(Tree::default().root(), next.base(), &[]);
+    let signed = Manifest {
+        scope: roster_scope(&next),
+        revision: 2,
+        positions: array([]),
+        root,
+        transition: next.roster_tip(),
+        parent: Some(hash),
+        signer: device(&a),
+    }
+    .sign(&a)
+    .unwrap();
+    let link = array([
+        text("ararat-sync/v2/rotation"),
+        array([
+            bytes(hash),
+            bytes(hash_value("manifest", &signed)),
+            bytes(state_root(Tree::default().root(), epoch.base(), &[])),
+            bytes(root),
+            bytes(next.roster_tip()),
+            bytes(next.base()),
+            bytes(dir.digest().unwrap()),
+        ]),
+    ]);
+    let relay = LocalState::default();
+    let client = SyncClient::new(
+        &relay,
+        LOOPBACK,
+        epoch.group(),
+        GENERATION,
+        Zeroizing::new(b),
+    )
+    .unwrap();
+    let old = pins.read().unwrap();
+    let err = Replica::open(&db, &pins)
+        .unwrap()
+        .change_roster(
+            next.roster(),
+            &encode(&signed),
+            Some((dir, sign(&a, &link))),
+            &client,
+            &genesis.secrets.content,
+            &CONTENT,
+            NOW,
+        )
+        .unwrap_err();
+    assert_eq!(err.0, "Unauthorized state writer");
+    assert_eq!(pins.read().unwrap(), old);
+}
+
+#[test]
+#[ignore]
+fn receive_before_admission() {
+    admission(&["one"], &[None])
+}
+#[test]
+#[ignore]
+fn receive_across_admission() {
+    admission(&["one", "two"], &[Some("after")])
+}
+
+#[test]
+#[ignore]
+fn overwritten_across_admission() {
+    admission(&["one", "two"], &[Some("one")])
+}
+#[test]
+#[ignore]
+fn two_admissions_with_overwrite() {
+    admission(&["one"], &[Some("two"), Some("one")])
+}
+#[test]
+#[ignore]
+fn two_admissions_without_overwrite() {
+    admission(&["one"], &[Some("two"), Some("three")])
+}
+#[test]
+#[ignore]
+fn three_admissions_with_overwrites() {
+    admission(&["one"], &[Some("two"), Some("one"), Some("two")])
+}
+fn admission(initial: &[&str], after: &[Option<&str>]) {
+    let (genesis, peer, mut history, epoch) = two_members();
+    let a = *genesis.keys.signing;
+    let b = *peer.signing;
+    let head = joined_head(&epoch, &a);
+    let seed = array([
+        bytes(encode(&head)),
+        bytes(public_key(&CONTENT)),
+        array([a, b].map(|s| array([bytes(device(&s)), bytes(public_key(&s))]))),
+        bytes(epoch.base()),
+    ]);
+    assert_eq!(http("/seed-state", "POST", &[], &encode(&seed)).0, 200);
+    let da = Connection::open_in_memory().unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+    install_pair(&da, &pa, &epoch, &head, [a, b], a);
+    install_pair(&db, &pb, &epoch, &head, [a, b], b);
+    let relay = Relay::default();
+    let client = |seed| {
+        SyncClient::new(
+            &relay,
+            LOOPBACK,
+            epoch.group(),
+            GENERATION,
+            Zeroizing::new(seed),
+        )
+        .unwrap()
+    };
+    let mut writer = Replica::open(&da, &pa).unwrap();
+    let mut reader = Replica::open(&db, &pb).unwrap();
+    let content = &genesis.secrets.content;
+    let sync = |mac: &mut Replica<'_>, seed| {
+        mac.sync(
+            &client(seed),
+            content,
+            &CONTENT,
+            NOW,
+            1,
+            &Workspace::default(),
+        )
+        .unwrap()
+    };
+    reader.queue(vec![edit("pending")], vec![]).unwrap();
+    for name in initial {
+        writer.queue(vec![edit(name)], vec![]).unwrap();
+        assert_eq!(sync(&mut writer, a), Progress::Current);
+    }
+    let mut rosters = vec![];
+    for name in after {
+        let current =
+            Epoch::verify_roster(&history, epoch.group(), GENERATION, public_key(&a), content)
+                .unwrap();
+        let incoming = DeviceKeys::generate().unwrap();
+        let add = Proposal::add(
+            &current,
+            &genesis.secrets,
+            incoming
+                .admit(&AdmissionTarget::current(&current), None)
+                .unwrap(),
+            None,
+        )
+        .unwrap();
+        history.push(add.roster);
+        let next =
+            Epoch::verify_roster(&history, epoch.group(), GENERATION, public_key(&a), content)
+                .unwrap();
+        let last = decode(relay.attempts.borrow().last().unwrap(), LOG_LIMIT).unwrap();
+        let prior = &tuple::<2>(&tuple::<2>(&last)[0])[1];
+        let parent = Manifest::from_signed(&public_key(&a), &encode(prior)).unwrap();
+        let signed = Manifest {
+            scope: roster_scope(&next),
+            revision: parent.revision + 1,
+            positions: parent.positions,
+            root: parent.root,
+            transition: next.roster_tip(),
+            parent: Some(hash_value("manifest", prior)),
+            signer: device(&incoming.signing),
+        }
+        .sign(&incoming.signing)
+        .unwrap();
+        let admission = array([
+            signed.clone(),
+            bytes(public_key(&incoming.signing)),
+            bytes(device(&incoming.signing)),
+        ]);
+        assert_eq!(
+            http("/admit-state", "POST", &[], &encode(&admission)).0,
+            200
+        );
+        assert_eq!(sync(&mut writer, a), Progress::NewBase);
+        assert_eq!(
+            writer
+                .change_roster(
+                    next.roster(),
+                    &encode(&signed),
+                    None,
+                    &client(a),
+                    content,
+                    &CONTENT,
+                    NOW
+                )
+                .unwrap(),
+            None
+        );
+        rosters.push((next, encode(&signed)));
+        if let Some(name) = name {
+            let mut op = edit(name);
+            op.body = Some(b"false".to_vec());
+            writer.queue(vec![op], vec![]).unwrap();
+            assert_eq!(sync(&mut writer, a), Progress::Current);
+        }
+    }
+    let overwrite = after.contains(&Some("one"));
+    for (i, (next, signed)) in rosters.iter().enumerate() {
+        assert_eq!(sync(&mut reader, b), Progress::NewBase);
+        reader = Replica::open(&db, &pb).unwrap();
+        assert_eq!(reader.pending(), 1);
+        if i == 0 {
+            let before = reader.state().frontiers();
+            for name in initial {
+                assert_eq!(before.contains_key(&edit(name).key), !overwrite);
+            }
+            assert!(!before.contains_key(&edit("after").key));
+        }
+        if overwrite && i > 0 {
+            assert!(
+                reader
+                    .change_roster(next.roster(), &[], None, &client(b), content, &CONTENT, NOW)
+                    .is_err()
+            );
+            assert!(reader.state().frontiers().is_empty());
+        }
+        let writes = pb.writes.load(Ordering::SeqCst);
+        assert_eq!(
+            reader
+                .change_roster(
+                    next.roster(),
+                    signed,
+                    None,
+                    &client(b),
+                    content,
+                    &CONTENT,
+                    NOW
+                )
+                .unwrap(),
+            None
+        );
+        reader = Replica::open(&db, &pb).unwrap();
+        assert_eq!(reader.pending(), 1);
+        if overwrite && i + 1 < rosters.len() {
+            assert_eq!(pb.writes.load(Ordering::SeqCst), writes);
+            assert!(reader.state().frontiers().is_empty());
+        }
+    }
+    if overwrite {
+        assert_eq!(
+            reader.state().frontiers()[&edit("one").key][0]
+                .operation
+                .body
+                .as_deref(),
+            Some(b"false".as_slice())
+        );
+        assert!(reader.state().frontiers().contains_key(&edit("two").key));
+    }
+    assert_eq!(sync(&mut reader, b), Progress::Current);
+    assert_eq!(reader.pending(), 0);
+    assert_eq!(sync(&mut writer, a), Progress::Current);
+    assert!(
+        writer
+            .state()
+            .frontiers()
+            .contains_key(&edit("pending").key)
+    );
+    writer.queue(vec![edit("back")], vec![]).unwrap();
+    assert_eq!(sync(&mut writer, a), Progress::Current);
+    assert_eq!(sync(&mut reader, b), Progress::Current);
+    assert!(reader.state().frontiers().contains_key(&edit("back").key));
+    assert_eq!(reader.state(), writer.state());
+}
+
+#[test]
+fn pin_writes_are_per_commit() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    for (index, edits) in [1, 2, 16, 64].into_iter().enumerate() {
+        writer
+            .queue(
+                (0..edits)
+                    .map(|i| edit(&format!("batch-{index}-{i}")))
+                    .collect(),
+                vec![],
+            )
+            .unwrap();
+        let before = pins.writes.load(Ordering::SeqCst);
+        assert_eq!(run(&mut writer, &relay, A).unwrap(), Progress::Current);
+        assert_eq!(relay.commits.borrow().len(), index + 1);
+        assert_eq!(pins.writes.load(Ordering::SeqCst) - before, 2);
+        assert_eq!(run(&mut writer, &relay, A).unwrap(), Progress::Current);
+        assert_eq!(pins.writes.load(Ordering::SeqCst) - before, 2);
+    }
+}
+
+#[test]
+fn a_single_edit_updates_only_its_frontier_and_descriptor() {
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    writer
+        .queue(vec![edit("one"), edit("two")], vec![])
+        .unwrap();
+    run(&mut writer, &relay, A).unwrap();
+    db.execute_batch("CREATE TEMP TABLE updates(k BLOB);
+        CREATE TEMP TRIGGER changes AFTER UPDATE ON sync_rows BEGIN INSERT INTO updates VALUES (new.k); END;").unwrap();
+    let mut op = edit("one");
+    op.body = Some(b"false".to_vec());
+    writer.queue(vec![op], vec![]).unwrap();
+    let writes = pins.writes.load(Ordering::SeqCst);
+    run(&mut writer, &relay, A).unwrap();
+    assert_eq!(pins.writes.load(Ordering::SeqCst) - writes, 2);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM updates", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(Replica::open(&db, &pins).unwrap().state(), writer.state());
+    db.execute(
+        "DELETE FROM sync_rows WHERE k IN (SELECT k FROM updates)",
+        [],
+    )
+    .unwrap();
+    assert!(Replica::open(&db, &pins).is_err());
+}
+
+#[test]
+#[ignore]
+fn measure_one_edit_at_capacity() {
+    for n in [1000, 100000] {
+        measure_edit(n)
+    }
+}
+
+fn measure_edit(n: usize) {
+    use ararat_core::{
+        model::{Op, Record},
+        sync::{crypto::item::ItemKeys, merge::Dot, records},
+    };
+    use std::time::Instant;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA wal_autocheckpoint=0").unwrap();
+    let wal = || {
+        std::fs::metadata(temp.path().join("workspace-wal"))
+            .unwrap()
+            .len()
+    };
+    let reset = || db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), PROFILE);
+    ws.profile_names.insert(
+        "Default".into(),
+        ProfileName {
+            name: "Home".into(),
+            user_renamed: true,
+        },
+    );
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://bench.test").unwrap();
+    let mut tab = ws.items[ws.selected("w").unwrap()].clone();
+    for i in ws.items.len()..n {
+        let mut item = tab.clone();
+        item.id = format!("tab-{i:06}");
+        item.membership.order = format!("a{i:06}V");
+        ws.items.insert(item.id.clone(), item);
+    }
+    store.write_confirmed(ws.to_ops()).unwrap();
+    let author = device(&A);
+    let keys = ItemKeys::new(&CONTENT, GROUP, 1);
+    let mut tree = Tree::default();
+    let mut dir = Directory {
+        base: [8; 32],
+        entries: vec![],
+    };
+    let mut map = Map {
+        items: Default::default(),
+        bitmap: vec![],
+    };
+    let mut ops = vec![];
+    for (key, body) in records::project(&ws).unwrap() {
+        if !matches!(key.kind.as_str(), "item" | "space") {
+            continue;
+        }
+        let name = keys.name(&key.kind, &key.id);
+        let desc = array([
+            bytes([1; 16]),
+            bytes([2; 16]),
+            bytes(digest(&body)),
+            Value::Bool(false),
+        ]);
+        tree.set(name, Some(&desc)).unwrap();
+        dir.entries.push((name, desc.clone(), None));
+        map.items.insert(name, desc);
+        ops.extend(
+            records::expand(
+                &Operation {
+                    key,
+                    verb: Verb::Create,
+                    body: Some(body),
+                },
+                None,
+            )
+            .unwrap(),
+        );
+    }
+    assert!(dir.entries.len() >= n - 10 && dir.entries.len() <= n);
+    map.bitmap = vec![0; dir.entries.len().div_ceil(8)];
+    let dot = Dot {
+        epoch: 1,
+        device: author,
+        incarnation: [1; 16],
+        seq: 1,
+    };
+    let mut state = State::default();
+    state
+        .merge_verified(
+            dot,
+            &[],
+            Clock {
+                millis: NOW * 1000,
+                counter: 0,
+                device: author,
+            },
+            ops,
+        )
+        .unwrap();
+    let mut manifest = Manifest::from_signed(&public_key(&A), &initial()).unwrap();
+    manifest.positions = array([array([
+        bytes(author),
+        bytes([1; 16]),
+        uint(1),
+        bytes([4; 32]),
+    ])]);
+    manifest.root = state_root(tree.root(), dir.base, &map.bitmap);
+    let signed = manifest.sign(&A).unwrap();
+    let pin = StatePin::from_trusted(
+        &encode(&signed),
+        vec![(public_key(&A), [1; 16])],
+        &dir,
+        author,
+    )
+    .unwrap();
+    Replica::install(&db, pins.as_ref(), pin, dir, map, state).unwrap();
+    let mut writer = Replica::open(&db, pins.as_ref()).unwrap();
+    let relay = LocalState::default();
+    relay.origin.replace(Some((signed, [8; 32], 1)));
+    relay.restarts.set(1);
+    db.execute_batch("CREATE TEMP TABLE timing(start REAL, elapsed REAL);
+        CREATE TEMP TRIGGER staged AFTER INSERT ON sync_replica BEGIN INSERT INTO timing(start) VALUES(julianday('now')); END;
+        CREATE TEMP TRIGGER activated AFTER UPDATE OF slot ON sync_replica BEGIN UPDATE timing SET elapsed=(julianday('now')-start)*86400000 WHERE elapsed IS NULL; END;").unwrap();
+    let mut edits = vec![];
+    let mut wals = vec![];
+    for k in 0..5 {
+        let before = pins.writes.load(Ordering::SeqCst);
+        reset();
+        tab.title = Some(format!("changed {k}"));
+        let now = Instant::now();
+        store
+            .write_confirmed(vec![Op::Put(Record::Item(tab.clone()))])
+            .unwrap();
+        edits.push(now.elapsed().as_secs_f64() * 1000.);
+        wals.push(wal());
+        assert_eq!(pins.writes.load(Ordering::SeqCst), before);
+        reset();
+        let now = Instant::now();
+        assert_eq!(run(&mut writer, &relay, A).unwrap(), Progress::Current);
+        let activation: f64 = db
+            .query_row(
+                "SELECT elapsed FROM timing ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let writes = pins.writes.load(Ordering::SeqCst) - before;
+        assert_eq!(writes, 2);
+        assert_eq!(relay.commits.borrow().len(), k + 1);
+        println!(
+            "sync n={n} commit={} pin_writes={writes} activation_ms={activation:.1} total={:?} wal={}",
+            k + 1,
+            now.elapsed(),
+            wal()
+        );
+    }
+    edits.sort_by(f64::total_cmp);
+    wals.sort();
+    println!(
+        "BENCH mode=v2 n={n} edit_ms={edits:.1?} median={:.1} wal={wals:?}",
+        edits[2]
+    );
+}
