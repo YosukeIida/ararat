@@ -180,7 +180,7 @@ export class Relay extends DurableObject<Env> {
     const added = change.items.filter(item => item.added).length;
     requireThat(usage.overlay + inserted <= 100000 && state.count + usage.added + added <= 100000, 507);
     const writes = change.items.reduce((n, item) => n + (item.insert ? 3 : 2), 6);
-    db.charge(writes, "ordinary");
+    db.charge(writes, "commit");
     for (const item of change.items) {
       db.query(`INSERT INTO item VALUES (?, ?, ?, ?)
         ON CONFLICT(e, k) DO UPDATE SET v = excluded.v, b = excluded.b`,

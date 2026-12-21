@@ -21,8 +21,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod journal;
 use journal::{Change, Rows};
 mod ack;
+mod pace;
 mod receive;
 mod send;
+pub use pace::{Limit, SendStatus};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AckError {
@@ -52,8 +54,9 @@ pub enum Progress {
     NewBase,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Intent {
+    edits: usize,
     id: Group,
     ops: Vec<Operation>,
     before: Vec<Option<Vec<u8>>>,
@@ -100,7 +103,7 @@ fn schema(db: &Connection) -> Result<()> {
  slot INTEGER PRIMARY KEY, image BLOB NOT NULL, anchor BLOB NOT NULL, prior BLOB);
  CREATE TABLE IF NOT EXISTS sync_rows(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS sync_pages(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
- CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0);")?;
+ CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
 }
 fn activate(
@@ -157,6 +160,9 @@ fn activate(
         "UPDATE OR REPLACE sync_replica SET slot=0,prior=NULL WHERE slot=1",
         [],
     )?;
+    if prior.is_none() {
+        tx.execute("DELETE FROM sync_pace", [])?;
+    }
     if prior.is_none() || !matches!(refresh, journal::Refresh::None) {
         tx.execute("DELETE FROM sync_pages", [])?;
     }
@@ -280,6 +286,9 @@ impl<'a> Replica<'a> {
         self.persist(Change::Control)
     }
     fn persist(&mut self, change: Change) -> Result<()> {
+        self.persist_with_pace(change, None)
+    }
+    fn persist_with_pace(&mut self, change: Change, pace: Option<&pace::Pace>) -> Result<()> {
         if self.image.queue.is_empty() {
             self.image.ack_limit = self.image.revision()?;
         }
@@ -302,6 +311,9 @@ impl<'a> Replica<'a> {
         if prior != old || self.pins.read()? != prior {
             return Err(invalid("Stale sync writer"));
         }
+        if let Some(pace) = pace {
+            pace.save(&tx)?;
+        }
         let refresh = change.refresh(&self.image.state);
         let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
         let anchor = self.image.anchor(&raw)?;
@@ -318,7 +330,7 @@ impl<'a> Replica<'a> {
         &self.image.state
     }
     pub fn pending(&self) -> usize {
-        self.image.queue.len()
+        self.image.queue.iter().map(|i| i.edits).sum()
     }
     pub fn workspace(&self, local: &Workspace) -> Result<Workspace> {
         self.state().workspace(local)
@@ -352,6 +364,7 @@ impl<'a> Replica<'a> {
         references: Vec<Key>,
     ) -> Result<()> {
         self.image.queue.push_back(Intent {
+            edits: 1,
             before,
             id: crypto::random()?,
             ops,
@@ -374,6 +387,7 @@ impl<'a> Replica<'a> {
             .collect();
         for chunk in ops.chunks(64) {
             self.image.queue.push_back(Intent {
+                edits: 1,
                 id: crypto::random()?,
                 before: chunk
                     .iter()
@@ -534,6 +548,15 @@ fn jitter(byte: u8) -> u64 {
 }
 impl Session<'_> {
     fn post(&self, db: &Connection, action: &str, body: Vec<u8>) -> Result<Reply> {
+        self.post_with_refusal(db, action, body, |pace| pace.save(db))
+    }
+    fn post_with_refusal(
+        &self,
+        db: &Connection,
+        action: &str,
+        body: Vec<u8>,
+        refused: impl FnOnce(&pace::Pace) -> Result<()>,
+    ) -> Result<Reply> {
         let now = self.client.request_time(self.seconds)?;
         let tx = db.unchecked_transaction()?;
         let (retry, raw): (i64, Vec<u8>) = tx
@@ -581,6 +604,19 @@ impl Session<'_> {
         let until = now
             .checked_add(wait)
             .ok_or_else(|| invalid("Invalid retry time"))?;
+        if status == 507
+            && action == "commit"
+            && let Some(mut pace) = pace::Pace::load(db)?
+        {
+            let until = pace::midnight(now);
+            pace.refused(if delay.is_null() {
+                Limit::Capacity(until)
+            } else {
+                Limit::Ordinary(until)
+            });
+            refused(&pace)?;
+            return Ok(Reply::Wait(until));
+        }
         db.execute(
             if action == "ack" {
                 "UPDATE sync_pace SET ack_retry=max(ack_retry,?1)"
@@ -589,6 +625,18 @@ impl Session<'_> {
             },
             [i64::try_from(until).map_err(|_| invalid("Invalid retry time"))?],
         )?;
+        if matches!(status, 429 | 507) {
+            let daily = match (action, status) {
+                ("page", 429) if until % 86400 == 0 => Some("pages"),
+                ("commit", 507) if delay.is_null() => Some("capacity"),
+                ("commit", 507) => Some("ordinary"),
+                _ => None,
+            };
+            db.execute(
+                "UPDATE sync_pace SET stale=1,daily=coalesce(?1,daily)",
+                [daily],
+            )?;
+        }
         Ok(Reply::Wait(until))
     }
 }
@@ -659,6 +707,7 @@ fn changes(before: &Workspace, after: &Workspace) -> Result<Option<Intent>> {
         return Ok(None);
     }
     Ok(Some(Intent {
+        edits: 1,
         id: crypto::random()?,
         before: prior,
         ops,
