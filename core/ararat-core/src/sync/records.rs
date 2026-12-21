@@ -505,7 +505,7 @@ pub struct Edit {
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub fields: Vec<String>,
-    pub(super) generation: Option<super::wire::Dot>,
+    pub(super) generation: Option<super::merge::Dot>,
     pub(super) stamp: Option<super::clock::Stamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) owner_millis: Option<[u64; 2]>,

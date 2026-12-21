@@ -11,7 +11,7 @@ use super::{
     Result,
     crypto::digest,
     invalid,
-    merge::State,
+    merge::LogState,
     records::{self, Body, ItemBody, ItemBodyKind, Projection, Target},
     wire::{self, Clock, Digest, Dot, Head, Key, LOG_LIMIT, Log, MAX_MEMBERS, Operation, Verb},
 };
@@ -315,7 +315,7 @@ fn fresh(id: &str, group: wire::Group, taken: &mut BTreeSet<String>) -> String {
     unreachable!()
 }
 
-pub(super) fn remote_records(state: &State) -> Projection {
+pub(super) fn remote_records(state: &LogState) -> Projection {
     state
         .winners()
         .into_iter()
@@ -326,7 +326,7 @@ pub(super) fn remote_records(state: &State) -> Projection {
 pub fn preview(
     group: wire::Group,
     local: &Workspace,
-    remote: &State,
+    remote: &LogState,
     choices: &Choices,
 ) -> Result<Preview> {
     preview_with_mapping(group, local, remote, choices, None, &HeldKeys::default())
@@ -341,7 +341,7 @@ pub(super) struct HeldKeys {
 pub(super) fn preview_with_mapping(
     group: wire::Group,
     local: &Workspace,
-    remote: &State,
+    remote: &LogState,
     choices: &Choices,
     previous: Option<&Preview>,
     held: &HeldKeys,
@@ -1789,7 +1789,7 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
     }
     let mut shared = local.clone();
     shared.spaces.remove(1);
-    let mut state = State::default();
+    let mut state = LogState::default();
     let mut previous = None;
     for (seq, lo, hi) in [(1, "A", "B"), (2, "X", "Y")] {
         shared.spaces[0].order = lo.into();
@@ -1815,7 +1815,7 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
 }
 
 #[cfg(test)]
-fn publish_for_preview(state: &mut State, shared: &Workspace, seq: u64) {
+fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
     use crate::sync::merge::Batch;
     let device = [1; 32];
     let clock = Clock {
@@ -1898,7 +1898,7 @@ fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
         } else if case != "folder" {
             shared.move_item(row, "home:today", 0, false).unwrap();
         }
-        let mut state = State::default();
+        let mut state = LogState::default();
         publish_for_preview(&mut state, &shared, 1);
         let question = preview([1; 16], &local, &state, &Choices::default()).unwrap();
         assert!(question.conflicts.iter().any(|c| c.key.id == row && c.field == "membership"), "{case}: {:?}", question.conflicts);

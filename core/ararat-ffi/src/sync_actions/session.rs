@@ -52,6 +52,14 @@ impl WorkspaceStore {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    pub fn sync_update_notice(&self) -> Result<bool, CoreError> {
+        Ok(self.store.sync_update_notice()?)
+    }
+
+    pub fn dismiss_sync_update_notice(&self) -> Result<(), CoreError> {
+        Ok(self.store.dismiss_sync_update_notice()?)
+    }
+
     pub fn sync_active(&self) -> bool {
         self.store.sync_enabled()
     }

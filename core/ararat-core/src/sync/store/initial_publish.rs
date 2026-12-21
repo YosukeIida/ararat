@@ -452,7 +452,7 @@ impl Store {
                 }
                 tx.execute_batch(
                     "DELETE FROM sync_configuration; DELETE FROM sync_outbox WHERE status NOT IN ('blocked','review'); DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download; DELETE FROM sync_resume;
-                     DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload; DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
+                     DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload; DELETE FROM sync_frontier; DELETE FROM sync_log_context; DELETE FROM sync_log_validation; DELETE FROM sync_fence; DELETE FROM sync_time;
                      DELETE FROM sync_clear; DELETE FROM sync_clear_cursor; DELETE FROM sync_selected;
                      DELETE FROM sync_local_key;",
                 )?;

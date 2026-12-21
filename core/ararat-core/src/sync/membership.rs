@@ -10,7 +10,7 @@ use super::{
     Result,
     crypto::{self, Epoch, HandoffScope, digest, public_key, sign, verify},
     invalid,
-    merge::State,
+    merge::LogState,
     roster::{Member, RecoveryApproval, Roster},
     snapshot::{self, Snapshot},
     wire::*,
@@ -915,7 +915,7 @@ pub struct RecoveryRotation<'a> {
     pub selection: RecoverySelection<'a>,
     pub lease: Group,
     pub snapshot_id: Group,
-    pub cut: &'a State,
+    pub cut: &'a LogState,
     pub frozen: &'a [Head],
     pub floor: Option<Clock>,
 }
@@ -926,7 +926,7 @@ pub struct DeviceRotation<'a> {
     pub selection: RecoverySelection<'a>,
     pub lease: Group,
     pub snapshot_id: Group,
-    pub cut: &'a State,
+    pub cut: &'a LogState,
 }
 
 fn handoff(

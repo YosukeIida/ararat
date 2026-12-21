@@ -48,7 +48,7 @@ pub(crate) fn retry_after_update(
     Ok(())
 }
 
-fn input(state: &State, edits: &[Edit]) -> Result<Digest> {
+fn input(state: &LogState, edits: &[Edit]) -> Result<Digest> {
     let values: Vec<_> = edits
         .iter()
         .map(|edit| {
@@ -83,7 +83,7 @@ pub(super) fn metadata(edits: &[Edit]) -> Result<&Review> {
 pub(super) fn group(
     workspace: &Workspace,
     shared: &Workspace,
-    state: &State,
+    state: &LogState,
     raw: &[u8],
     edits: &[Edit],
 ) -> Result<ReviewGroup> {
@@ -316,7 +316,7 @@ fn related(
 pub(super) fn hold(
     tx: &Transaction<'_>,
     local: &Workspace,
-    state: &State,
+    state: &LogState,
     ordinal: i64,
     root: Key,
 ) -> Result<()> {
@@ -374,7 +374,7 @@ pub(super) fn hold(
     Ok(())
 }
 
-fn detach(tx: &Transaction<'_>, state: &State, row: &Row) -> Result<bool> {
+fn detach(tx: &Transaction<'_>, state: &LogState, row: &Row) -> Result<bool> {
     for edit in &row.edits {
         let entry = state.winning().get(&edit.entity_key());
         let retired = |profile: &str| {
@@ -428,7 +428,7 @@ pub(super) fn keys(db: &Connection) -> Result<BTreeSet<Key>> {
 
 pub(super) fn detach_missing(
     tx: &Transaction<'_>,
-    state: &State,
+    state: &LogState,
     excluded: &mut BTreeSet<Key>,
 ) -> Result<()> {
     for row in unsigned(tx)? {
@@ -446,7 +446,7 @@ pub(super) fn detach_missing(
 pub(super) fn refresh(
     tx: &Transaction<'_>,
     local: &Workspace,
-    state: &State,
+    state: &LogState,
 ) -> Result<BTreeMap<Key, (i64, Edit)>> {
     let mut replacements = BTreeMap::<Key, (i64, Edit)>::new();
     let rows = unsigned(tx)?;

@@ -229,7 +229,7 @@ pub(super) fn cut(
     edits: &[Edit],
     lengths: &[usize],
     log: &mut Log,
-    state: &State,
+    state: &LogState,
 ) -> Result<bool> {
     let operations = std::mem::take(&mut log.operations);
     let mut offset = 0;

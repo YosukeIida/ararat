@@ -35,8 +35,7 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
     }
 
     init(path: String) {
-        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined() + "-v9"
+        account = SyncAccounts(path: path).current
     }
 
     init(legacyAccount: String) {
@@ -209,6 +208,7 @@ public struct WorkspaceSyncStatus: Sendable {
     }
     fileprivate var receiveStarted: ContinuousClock.Instant?
     public var receiving: Bool { receiveStarted.map { $0.duration(to: .now) >= .seconds(3) } ?? false }
+    public fileprivate(set) var updateNotice = false
     public fileprivate(set) var canSetUp = false
     public var lastVerified: Date?
     public var pending: SyncPending?
@@ -472,7 +472,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     init(store: WorkspaceStore, path: String, platform: any SyncPlatform,
          slot: any SyncCredentialSlot, userData: URL? = nil, invitationLifetime: Duration = .seconds(299),
          resetKeys: SyncResetKeys? = nil, installed: @escaping () -> Void) {
-        self.resetKeys = resetKeys ?? (platform as? SyncPlatformAdapter)?.resetKeys(path: path, current: slot)
+        self.resetKeys = resetKeys ?? (platform as? SyncPlatformAdapter)?.resetKeys(current: slot)
         self.store = store
         self.userData = userData
         self.path = path
@@ -647,6 +647,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         checkDisabled()
     }
 
+    public func dismissUpdateNotice() throws {
+        try store.dismissSyncUpdateNotice()
+        status.updateNotice = false
+        emit(.status(status))
+    }
+
     private func checkDisabled() {
         guard (try? resumeReset()) != nil, status.reset == nil else { return }
         guard !store.syncActive(), !SyncCredentialItem.enrollment.contains(where: slot.hasSaved) else { return }
@@ -655,6 +661,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         status = WorkspaceSyncStatus()
         status.error = previous.error
         status.errorFromPairing = previous.errorFromPairing
+        status.updateNotice = (try? store.syncUpdateNotice()) == true
         status.canSetUp = true
         status.progress = "Sync is off"
         emit(.status(status))
@@ -1309,8 +1316,9 @@ public final class WorkspaceSync: @unchecked Sendable {
               try store.syncInitialLease() == nil, try platform.pinRead() == nil,
               try slot.read(.recoveryCandidate) != nil,
               try SyncCredentialItem.enrollment.allSatisfy({ try slot.read($0) == nil }),
-              try resetKeys.oldPins.pinRead() == nil,
-              try SyncCredentialItem.allCases.allSatisfy({ try resetKeys.legacy.read($0) == nil })
+              try resetKeys.legacy.allSatisfy({ old in
+                  try old.pins.pinRead() == nil && SyncCredentialItem.allCases.allSatisfy { try old.credentials.read($0) == nil }
+              })
         else { return nil }
         return SyncReset(unfinished: false, manifest: try resetKeys.manifest(), proof: nil)
     }

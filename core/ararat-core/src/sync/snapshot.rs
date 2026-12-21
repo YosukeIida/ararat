@@ -2,7 +2,7 @@ use super::{
     Result,
     crypto::{self, BlobKeys, Epoch},
     invalid,
-    merge::{SnapshotCut, State},
+    merge::{SnapshotCut, LogState},
     wire::*,
 };
 
@@ -32,7 +32,7 @@ pub(super) fn chunk_names(manifest: &[u8]) -> Result<Vec<Digest>> {
 }
 
 pub struct Verified {
-    state: State,
+    state: LogState,
     group: Group,
     epoch: u64,
     purpose: Purpose,
@@ -41,7 +41,7 @@ pub struct Verified {
 }
 
 impl Verified {
-    pub fn state(&self) -> &State {
+    pub fn state(&self) -> &LogState {
         &self.state
     }
     pub fn hash(&self) -> Digest {
@@ -71,12 +71,12 @@ pub(super) fn seal_genesis(group: Group, secret: &[u8; 32], id: Group, seed: &[u
         base: None,
         keys: &BlobKeys::new(secret, group, 1),
         floor: Clock::default(),
-    }.seal(&State::default(), id, seed)
+    }.seal(&LogState::default(), id, seed)
 }
 
 pub fn seal(
     epoch: &Epoch,
-    state: &State,
+    state: &LogState,
     purpose: Purpose,
     snapshot: Group,
     seed: &[u8; 32],
@@ -109,7 +109,7 @@ pub fn seal(
 
 pub fn seal_rotation(
     previous: &Epoch,
-    cut: &State,
+    cut: &LogState,
     new_secret: &[u8; 32],
     snapshot_id: Group,
     seed: &[u8; 32],
@@ -144,7 +144,7 @@ struct Build<'a> {
 }
 
 impl Build<'_> {
-    fn seal(&self, state: &State, snapshot: Group, seed: &[u8; 32]) -> Result<Snapshot> {
+    fn seal(&self, state: &LogState, snapshot: Group, seed: &[u8; 32]) -> Result<Snapshot> {
         let author = crypto::digest(&crypto::public_key(seed));
         let plain = encode(&state.snapshot_value_at(self.base, self.floor));
         if plain.len().div_ceil(CHUNK_PAYLOAD) > MAX_CHUNKS {
@@ -330,7 +330,7 @@ pub fn verify(epoch: &Epoch, snapshot: &Snapshot, relay_millis: u64) -> Result<V
         plaintext.extend(opened.payload);
     }
     let value = decode(&plaintext, MAX_CHUNKS * CHUNK_PAYLOAD)?;
-    let state = State::from_snapshot(
+    let state = LogState::from_snapshot(
         &value,
         SnapshotCut {
             base,

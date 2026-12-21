@@ -5,7 +5,7 @@ use super::{
     Result,
     crypto::{Epoch, Opened, digest},
     invalid,
-    merge::State,
+    merge::LogState,
     pins::Pins,
     snapshot::{self, Snapshot},
     transport::{Client, RANGE_HEAD, Target},
@@ -32,7 +32,7 @@ pub struct Staged {
     pub(super) retired: bool,
     pub notice: Option<String>,
     pub(super) pins: Pins,
-    pub(super) state: State,
+    pub(super) state: LogState,
     pub(super) old_cutoff: Vec<Head>,
     pub(super) links: BTreeMap<Dot, Digest>,
     pub(super) raw: BTreeMap<Dot, Vec<u8>>,
@@ -46,7 +46,7 @@ pub struct Staged {
 }
 
 impl Staged {
-    pub fn state(&self) -> &State {
+    pub fn state(&self) -> &LogState {
         &self.state
     }
     pub fn matches_lease(&self, lease: &super::transport::Lease) -> bool {
@@ -59,7 +59,7 @@ impl Staged {
 }
 
 pub struct VerifiedPrefix {
-    pub state: State,
+    pub state: LogState,
     pub frozen: Vec<Head>,
 }
 
@@ -100,7 +100,7 @@ struct Downloaded {
     checked: usize,
     cutoff: Vec<Head>,
     frontier: Digest,
-    state: State,
+    state: LogState,
     links: BTreeMap<Dot, Digest>,
     raw: BTreeMap<Dot, Vec<u8>>,
 }
@@ -554,7 +554,7 @@ impl CatchUp<'_> {
         client: &Client<'_>,
         stage: Staged,
         lease: &super::transport::Lease,
-    ) -> Result<State> {
+    ) -> Result<LogState> {
         let now = client.time()?;
         if lease.expires <= now
             || stage.roster != self.epoch.roster_tip()
@@ -727,7 +727,7 @@ impl CatchUp<'_> {
         heads: &[Head],
         replay: Replay<'_>,
         lift_clock: bool,
-        saved: Option<(State, BTreeMap<Dot, Vec<u8>>)>,
+        saved: Option<(LogState, BTreeMap<Dot, Vec<u8>>)>,
         journal: Option<&Journal<'_>>,
         rejected: &mut Option<Head>,
     ) -> Result<Downloaded> {
