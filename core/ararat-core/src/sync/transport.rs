@@ -1212,6 +1212,19 @@ impl<'a> Client<'a> {
         self.execute_request(method, target, body, cap, auth, None)
     }
 
+    pub fn state_request(&self, epoch: u64, read_key: &Digest, seconds: u64, action: &str, body: Vec<u8>) -> Result<Response> {
+        if !matches!(action, "slot" | "commit" | "release" | "page") {
+            return Err(invalid("Unknown state route"));
+        }
+        let path = format!("/v2/groups/{}/epochs/{epoch}/{action}", base64url(&self.group));
+        let auth = Auth { seconds, epoch: Some(epoch), read_key: Some(read_key), recovery: None };
+        self.exchange(Method::Post, &path, body, 2 * LOG_LIMIT, Some(auth), None).map(|(response, _)| response)
+    }
+
+    pub(super) fn matches_state(&self, group: Group, generation: Group) -> bool {
+        self.group == group && self.generation == generation
+    }
+
     fn execute_request(
         &self,
         method: Method,
@@ -1221,6 +1234,61 @@ impl<'a> Client<'a> {
         auth: Option<Auth<'_>>,
         pairing: Option<Group>,
     ) -> Result<Vec<u8>> {
+        let range = method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?"));
+        let (response, signed_at) = self.exchange(method, target, body, cap, auth, pairing)?;
+        if response.status != 200 {
+            let missing = match response.status {
+                404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
+                429 if range && response.range_limit() => {
+                    let reset = signed_at.and_then(|seconds| (seconds / 86400 + 1).checked_mul(86400))
+                        .ok_or_else(|| invalid("Invalid relay time"))?;
+                    return Err(crate::storage::StoreError::history_limit(reset));
+                }
+                409 if range => {
+                    if response.body == encode(&array([uint(409), text("head")])) {
+                        return Err(invalid(RANGE_HEAD));
+                    }
+                    response.body == encode(&array([uint(409), text("missing")]))
+                }
+                _ => false,
+            };
+            if method == Method::Get && missing {
+                return Err(invalid(
+                    "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
+                ));
+            }
+            if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
+                return Err(invalid(SNAPSHOT_CLEANUP));
+            }
+            if let Some(seconds) = response.lease_wait() {
+                return Err(invalid(&format!(
+                    "Waiting for the exclusive sync lease. It expires in {seconds} seconds unless renewed."
+                )));
+            }
+            if response.status == 507 && response.body == encode(&array([uint(507), uint(300)])) {
+                return Err(invalid(
+                    "Sending is waiting for a checkpoint. The relay log limit is 1,024 entries or 8 MiB.",
+                ));
+            }
+            if response.status == 507 && method == Method::Put && target.contains("/blobs/") {
+                return Err(invalid(
+                    "Sending is waiting for relay storage or write quota. Edits remain on this Mac.",
+                ));
+            }
+            return Err(super::Error::http(response.status));
+        }
+        Ok(response.body)
+    }
+
+    fn exchange(
+        &self,
+        method: Method,
+        target: &str,
+        body: Vec<u8>,
+        cap: usize,
+        auth: Option<Auth<'_>>,
+        pairing: Option<Group>,
+    ) -> Result<(Response, Option<u64>)> {
         let mut headers = Vec::new();
         let signed_at = auth.map(|a| self.request_time(a.seconds)).transpose()?;
         if let (Some(auth), Some(seconds)) = (auth, signed_at) {
@@ -1230,7 +1298,7 @@ impl<'a> Client<'a> {
             let raw_digest = crypto::digest(&body);
             let message = |role| {
                 array([
-                    text("ararat-sync/v1/request"),
+                    text(if target.starts_with("/v2/") { "ararat-sync/v2/request" } else { "ararat-sync/v1/request" }),
                     text(role),
                     text(method.as_str()),
                     text(&self.origin),
@@ -1289,53 +1357,11 @@ impl<'a> Client<'a> {
             body,
             response_limit: cap,
         };
-        let range = request.is_history_range();
         let response = self.transport.execute(request)?;
         if response.body.len() > cap {
             return Err(invalid("Relay body exceeds its route limit"));
         }
-        if response.status != 200 {
-            let missing = match response.status {
-                404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
-                429 if range && response.range_limit() => {
-                    let reset = signed_at.and_then(|seconds| (seconds / 86400 + 1).checked_mul(86400))
-                        .ok_or_else(|| invalid("Invalid relay time"))?;
-                    return Err(crate::storage::StoreError::history_limit(reset));
-                }
-                409 if range => {
-                    if response.body == encode(&array([uint(409), text("head")])) {
-                        return Err(invalid(RANGE_HEAD));
-                    }
-                    response.body == encode(&array([uint(409), text("missing")]))
-                }
-                _ => false,
-            };
-            if method == Method::Get && missing {
-                return Err(invalid(
-                    "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
-                ));
-            }
-            if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
-                return Err(invalid(SNAPSHOT_CLEANUP));
-            }
-            if let Some(seconds) = response.lease_wait() {
-                return Err(invalid(&format!(
-                    "Waiting for the exclusive sync lease. It expires in {seconds} seconds unless renewed."
-                )));
-            }
-            if response.status == 507 && response.body == encode(&array([uint(507), uint(300)])) {
-                return Err(invalid(
-                    "Sending is waiting for a checkpoint. The relay log limit is 1,024 entries or 8 MiB.",
-                ));
-            }
-            if response.status == 507 && method == Method::Put && target.contains("/blobs/") {
-                return Err(invalid(
-                    "Sending is waiting for relay storage or write quota. Edits remain on this Mac.",
-                ));
-            }
-            return Err(super::Error::http(response.status));
-        }
-        Ok(response.body)
+        Ok((response, signed_at))
     }
 }
 

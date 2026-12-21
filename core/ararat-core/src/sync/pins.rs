@@ -104,14 +104,14 @@ use super::{
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct StoredPin {
     pub(super) local: Device,
-    generation: u64,
+    pub(super) generation: u64,
     pub(super) signed: Vec<u8>,
     pub(super) members: Vec<(Device, Group)>,
     pub(super) directory: Digest,
     pub(super) deletion_hash: Digest,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StatePin {
     pub(super) stored: StoredPin,
     prior: Option<Digest>,

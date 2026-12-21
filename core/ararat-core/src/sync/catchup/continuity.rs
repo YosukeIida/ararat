@@ -25,6 +25,7 @@ pub(crate) fn deletion_digest(entries: &Deletions) -> Digest {
     )
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Directory {
     pub base: Digest,
     pub entries: Vec<(Digest, Value, Option<u64>)>,
@@ -54,7 +55,7 @@ impl Directory {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Map {
     pub items: BTreeMap<Digest, Value>,
     pub bitmap: Vec<u8>,
@@ -80,7 +81,7 @@ type Verification<T> = std::result::Result<T, VerifyError>;
 #[derive(Clone)]
 pub struct CachedMap {
     map: Map,
-    tree: Tree,
+    pub(in crate::sync) tree: Tree,
 }
 
 pub enum Source<'a> {

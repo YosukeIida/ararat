@@ -431,6 +431,16 @@ pub(crate) fn write(
     ops: &[Op],
     storage: Option<&dyn PinStorage>,
 ) -> Result<()> {
+    if tx.table_exists(None, "sync_replica")?
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_replica)", [], |r| r.get::<_, bool>(0))?
+    {
+        if ops.iter().all(local_only) {
+            return storage::write_ops(tx, ops, true);
+        }
+        let before = storage::load(tx)?;
+        storage::write_ops(tx, ops, true)?;
+        return super::replica::capture(tx, &before, &storage::load(tx)?);
+    }
     write_edits(tx, ops, storage)?;
     if ops.iter().all(local_only) { return Ok(()); }
     prune_clear(tx, storage, None)

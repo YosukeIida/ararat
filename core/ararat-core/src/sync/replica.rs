@@ -1,0 +1,659 @@
+use super::records;
+use super::{
+    Result,
+    catchup::continuity::{CachedMap, Directory, HeadCut, Map, Source, verify},
+    crypto::{
+        self, digest,
+        item::{ItemHeader, ItemKeys, hash_value},
+    },
+    invalid,
+    merge::{self, State},
+    pins::{PinStorage, StatePin},
+    snapshot::state::*,
+    transport::Client,
+    wire::*,
+};
+use crate::model::Workspace;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+mod journal;
+use journal::{Change, Rows};
+mod receive;
+mod send;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Progress {
+    Current,
+    Wait(u64),
+    NewBase,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Intent {
+    id: Group,
+    ops: Vec<Operation>,
+    before: Vec<Option<Vec<u8>>>,
+    references: Vec<Key>,
+    clear: bool,
+    #[serde(skip)]
+    expires: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct Image {
+    pin: StatePin,
+    #[serde(skip)]
+    directory: Directory,
+    #[serde(skip)]
+    map: Map,
+    state: State,
+    #[serde(skip)]
+    queue: VecDeque<Intent>,
+    attempt: Option<Vec<u8>>,
+    receipt: Option<(u64, Digest)>,
+    imported: i64,
+}
+pub struct Replica<'a> {
+    db: &'a Connection,
+    pins: &'a dyn PinStorage,
+    anchor: Option<Vec<u8>>,
+    image: Image,
+    cache: CachedMap,
+    rows: Rows,
+    hint: u64,
+}
+fn pack(v: &impl Serialize) -> Result<Vec<u8>> {
+    let mut raw = vec![];
+    ciborium::into_writer(v, &mut raw).map_err(|_| invalid("Cannot encode sync state"))?;
+    Ok(raw)
+}
+fn unpack<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T> {
+    ciborium::from_reader(raw).map_err(|_| invalid("Invalid saved sync state"))
+}
+
+fn schema(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS sync_replica(
+ slot INTEGER PRIMARY KEY, image BLOB NOT NULL, anchor BLOB NOT NULL, prior BLOB);
+ CREATE TABLE IF NOT EXISTS sync_rows(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS sync_pages(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB);")?;
+    Ok(())
+}
+fn activate(
+    db: &Connection,
+    pins: &dyn PinStorage,
+    image: &Image,
+    anchor: &[u8],
+    prior: Option<Vec<u8>>,
+    refresh: journal::Refresh,
+) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    let staged: Vec<u8> =
+        tx.query_row("SELECT anchor FROM sync_replica WHERE slot=1", [], |r| {
+            r.get(0)
+        })?;
+    if staged != anchor {
+        return Err(invalid("Stale sync journal"));
+    }
+    if tx.table_exists(None, "records")? {
+        tx.execute(
+            "DELETE FROM sync_outbox WHERE status='state' AND ordinal<=?1",
+            [image.imported],
+        )?;
+        if !matches!(refresh, journal::Refresh::None) {
+            let incoming = captured(&tx)?;
+            let pending = image
+                .queue
+                .iter()
+                .chain(incoming.iter().map(|(_, i)| i))
+                .flat_map(|i| &i.ops)
+                .map(|op| op.key.clone())
+                .collect();
+            let local = crate::storage::load(&tx)?;
+            let changed = match &refresh {
+                journal::Refresh::Keys(keys) => Some(keys),
+                _ => None,
+            };
+            let ops = image
+                .state
+                .materialization_of(&local, &local, &pending, changed)?;
+            crate::storage::write_ops(&tx, &ops, false)?;
+            let mut workspace = crate::storage::load(&tx)?;
+            crate::storage::write_ops(&tx, &workspace.repair_tree(), false)?;
+        }
+    }
+    let saved = pins.read()?;
+    if saved.as_deref() != Some(anchor) {
+        if saved != prior {
+            return Err(invalid("Restored sync writer"));
+        }
+        pins.compare_and_set(prior.as_deref(), &anchor)?;
+    }
+    tx.execute(
+        "UPDATE OR REPLACE sync_replica SET slot=0,prior=NULL WHERE slot=1",
+        [],
+    )?;
+    if prior.is_none() || !matches!(refresh, journal::Refresh::None) {
+        tx.execute("DELETE FROM sync_pages", [])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+impl Image {
+    fn anchor(&self, raw: &[u8]) -> Result<Vec<u8>> {
+        let attempt = self
+            .attempt
+            .as_ref()
+            .map(|body| -> Result<_> {
+                let value = decode(body, LOG_LIMIT)?;
+                let [proof, _] = tuple(&value)?;
+                let [signed, _] = tuple(proof)?;
+                let [batch, signature] = tuple(signed)?;
+                Ok(array([
+                    bytes(request_digest(body)?),
+                    tuple::<6>(batch)?[0].clone(),
+                    signature.clone(),
+                ]))
+            })
+            .transpose()?;
+        pack(&(digest(raw), &self.pin.stored, attempt))
+    }
+    fn revision(&self) -> Result<u64> {
+        Ok(self.pin.manifest()?.revision)
+    }
+    fn cache(&self) -> Result<CachedMap> {
+        let target = HeadCut {
+            revision: self.revision()?,
+            hash: self.pin.hash(),
+            floor: self.pin.floor,
+        };
+        verify(
+            &self.pin,
+            &self.directory,
+            Source::Pinned(self.map.clone()),
+            &[],
+            target,
+        )
+        .map(|c| c.cache)
+        .map_err(|_| invalid("Invalid verified cache"))
+    }
+}
+impl<'a> Replica<'a> {
+    pub fn install(
+        db: &'a Connection,
+        pins: &'a dyn PinStorage,
+        pin: StatePin,
+        directory: Directory,
+        map: Map,
+        state: State,
+    ) -> Result<()> {
+        schema(db)?;
+        let image = Image {
+            pin,
+            directory,
+            map,
+            state,
+            queue: VecDeque::new(),
+            attempt: None,
+            receipt: None,
+            imported: 0,
+        };
+        let cache = image.cache()?;
+        Self {
+            db,
+            pins,
+            anchor: None,
+            image,
+            cache,
+            rows: Rows::default(),
+            hint: 0,
+        }
+        .persist(Change::Install)
+    }
+    pub fn open(db: &'a Connection, pins: &'a dyn PinStorage) -> Result<Self> {
+        schema(db)?;
+        let tx = db.unchecked_transaction()?;
+        let (slot, raw, anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
+            "SELECT slot,image,anchor,prior FROM sync_replica ORDER BY slot DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let (image, rows, refresh) = Rows::load(&tx, &raw)?;
+        if image.anchor(&raw)? != anchor {
+            return Err(invalid("Damaged sync journal"));
+        }
+        let cache = image.cache()?;
+        tx.commit()?;
+        if slot == 1 {
+            activate(db, pins, &image, &anchor, prior, refresh)?;
+        }
+        if pins.read()?.as_ref() != Some(&anchor) {
+            return Err(invalid("Restored sync writer"));
+        }
+        let mut replica = Self {
+            db,
+            pins,
+            anchor: Some(anchor),
+            rows,
+            image,
+            cache,
+            hint: 0,
+        };
+        replica.import_pending()?;
+        Ok(replica)
+    }
+    fn import_pending(&mut self) -> Result<()> {
+        for (ordinal, intent) in captured(self.db)? {
+            if ordinal > self.image.imported {
+                self.image.imported = ordinal;
+                self.image.queue.push_back(intent);
+            }
+        }
+        Ok(())
+    }
+    fn save(&mut self) -> Result<()> {
+        self.persist(Change::Control)
+    }
+    fn persist(&mut self, change: Change) -> Result<()> {
+        let old = self.anchor.take();
+        if self.image.pin.generation() > 0 && old.is_none() {
+            return Err(invalid("Reopen interrupted sync writer"));
+        }
+        self.image.pin.stored.generation = self
+            .image
+            .pin
+            .generation()
+            .checked_add(1)
+            .ok_or_else(|| invalid("Writer generation exhausted"))?;
+        let tx = self.db.unchecked_transaction()?;
+        let prior: Option<Vec<u8>> = tx
+            .query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if prior != old || self.pins.read()? != prior {
+            return Err(invalid("Stale sync writer"));
+        }
+        let refresh = change.refresh(&self.image.state);
+        let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
+        let anchor = self.image.anchor(&raw)?;
+        tx.execute(
+            "INSERT INTO sync_replica VALUES(1,?1,?2,?3)",
+            params![raw, anchor, prior],
+        )?;
+        tx.commit()?;
+        activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
+        self.anchor = Some(anchor);
+        Ok(())
+    }
+    pub fn state(&self) -> &State {
+        &self.image.state
+    }
+    pub fn pending(&self) -> usize {
+        self.image.queue.len()
+    }
+    pub fn workspace(&self, local: &Workspace) -> Result<Workspace> {
+        self.state().workspace(local)
+    }
+    pub fn queue_workspace(&mut self, before: &Workspace, after: &Workspace) -> Result<()> {
+        if let Some(intent) = changes(before, after)? {
+            self.image.queue.push_back(intent);
+            self.save()?;
+        }
+        Ok(())
+    }
+    pub fn queue(&mut self, ops: Vec<Operation>, references: Vec<Key>) -> Result<()> {
+        if ops.is_empty() {
+            return Err(invalid("Missing sync intent"));
+        }
+        let prior = ops
+            .iter()
+            .map(|op| {
+                self.state()
+                    .winning()
+                    .get(&op.key)
+                    .and_then(|e| e.operation.body.clone())
+            })
+            .collect();
+        self.enqueue(ops, prior, references)
+    }
+    fn enqueue(
+        &mut self,
+        ops: Vec<Operation>,
+        before: Vec<Option<Vec<u8>>>,
+        references: Vec<Key>,
+    ) -> Result<()> {
+        self.image.queue.push_back(Intent {
+            before,
+            id: crypto::random()?,
+            ops,
+            references,
+            clear: false,
+            expires: 0,
+        });
+        self.save()
+    }
+    pub fn clear_archive(&mut self, ids: &[String]) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        let ops: Vec<_> = ids
+            .iter()
+            .filter(|id| seen.insert(*id))
+            .map(|id| Operation {
+                key: Key::v1("item", id),
+                verb: Verb::Delete,
+                body: None,
+            })
+            .collect();
+        for chunk in ops.chunks(64) {
+            self.image.queue.push_back(Intent {
+                id: crypto::random()?,
+                before: chunk
+                    .iter()
+                    .map(|op| {
+                        self.state()
+                            .winning()
+                            .get(&op.key)
+                            .and_then(|e| e.operation.body.clone())
+                    })
+                    .collect(),
+                ops: chunk.to_vec(),
+                references: vec![],
+                clear: true,
+                expires: 0,
+            });
+        }
+        self.save()
+    }
+    pub fn change_roster(
+        &mut self,
+        roster: &super::roster::Roster,
+        signed: &[u8],
+        rotation: Option<(Directory, [u8; 64])>,
+        client: &Client<'_>,
+        old_content: &Digest,
+        read: &Digest,
+        seconds: u64,
+    ) -> Result<Option<Progress>> {
+        let parent = self.image.pin.manifest()?;
+        let [_, generation, group, epoch, _, _] = tuple(&parent.scope)?;
+        let group = fixed(group)?;
+        if self.anchor.is_none()
+            || self.pins.read()? != self.anchor
+            || !client.matches_state(group, fixed(generation)?)
+            || digest(&crypto::public_key(&client.signing)) != self.image.pin.stored.local
+        {
+            return Err(invalid("Invalid roster session"));
+        }
+        if rotation.is_none()
+            && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_pages WHERE slot=-1)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            self.resume_membership(
+                &ItemKeys::new(old_content, group, natural(epoch)?),
+                roster,
+                signed,
+            )?;
+            return Ok(None);
+        }
+        let advance = |current: &super::catchup::continuity::Candidate| {
+            current
+                .change_roster(roster, signed, rotation.as_ref().map(|(d, s)| (d, *s)))
+                .map_err(|_| invalid("Invalid roster transition"))
+        };
+        let current = super::catchup::continuity::Candidate {
+            pin: self.image.pin.clone(),
+            cache: self.cache.clone(),
+        };
+        let next = match advance(&current) {
+            Ok(next) if self.image.receipt.is_none() => next,
+            Ok(_) => return Err(invalid("Receipt fork")),
+            Err(err) => {
+                let Some(raw) = &self.image.attempt else {
+                    return Err(err);
+                };
+                let commit = decode(raw, LOG_LIMIT)?;
+                let [proof, _] = tuple(&commit)?;
+                let [_, head] = tuple(proof)?;
+                let candidate = verify(
+                    &self.image.pin,
+                    &self.image.directory,
+                    Source::Cached(&self.cache),
+                    &[encode(proof)],
+                    HeadCut {
+                        revision: parent.revision + 1,
+                        hash: hash_value("manifest", head),
+                        floor: self.image.pin.floor,
+                    },
+                )
+                .map_err(|_| invalid("Invalid saved commit"))?;
+                let next = advance(&candidate)?;
+                next.pin.member(next.pin.stored.local)?;
+                let old_epoch = natural(epoch)?;
+                let session = Session {
+                    client,
+                    epoch: natural(&tuple::<6>(&next.pin.manifest()?.scope)?[3])?,
+                    keys: ItemKeys::new(old_content, group, old_epoch),
+                    read,
+                    seconds,
+                    size: 128,
+                };
+                if self.image.receipt.is_none() {
+                    match session.post(self.db, "commit", raw.clone())? {
+                        Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+                        Reply::Conflict => return Err(invalid("Missing commit receipt")),
+                        Reply::Data(value) => self.record_receipt(&value)?,
+                    }
+                }
+                self.apply_receipt(&session.keys, &commit)?;
+                next
+            }
+        };
+        next.pin.member(next.pin.stored.local)?;
+        self.image.attempt = None;
+        let rotate = rotation.is_some();
+        if let Some((directory, _)) = rotation {
+            self.image.state.rotate_verified(&next.pin.manifest()?)?;
+            self.image.directory = directory;
+        }
+        self.db.execute("DELETE FROM sync_pages", [])?;
+        self.image.map = next.map().clone();
+        self.image.pin = next.pin;
+        self.cache = next.cache;
+        for intent in &mut self.image.queue {
+            intent.expires = 0;
+        }
+        self.persist(if rotate {
+            Change::Rotate
+        } else {
+            Change::Control
+        })?;
+        Ok(None)
+    }
+    pub fn accept_hint(&mut self, hint: u64) -> Result<bool> {
+        if hint <= self.hint || !self.needs_fetch(hint)? {
+            return Ok(false);
+        }
+        self.hint = hint;
+        Ok(true)
+    }
+    pub fn needs_fetch(&self, hint: u64) -> Result<bool> {
+        Ok(hint > self.image.revision()?)
+    }
+}
+struct Session<'a> {
+    client: &'a Client<'a>,
+    epoch: u64,
+    keys: ItemKeys,
+    read: &'a Digest,
+    seconds: u64,
+    size: u64,
+}
+enum Reply {
+    Data(Value),
+    Conflict,
+    Wait(u64),
+}
+#[cfg(test)]
+#[test]
+fn busy_retry_spreads_over_three_seconds() {
+    assert_eq!([0, 1, 2, 3].map(jitter), [0, 1, 2, 0]);
+}
+fn jitter(byte: u8) -> u64 {
+    u64::from(byte % 3)
+}
+impl Session<'_> {
+    fn post(&self, db: &Connection, action: &str, body: Vec<u8>) -> Result<Reply> {
+        let now = self.client.request_time(self.seconds)?;
+        let tx = db.unchecked_transaction()?;
+        let (retry, raw): (i64, Vec<u8>) = tx
+            .query_row("SELECT retry,times FROM sync_pace", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .unwrap_or((0, vec![0x80]));
+        let retry = u64::try_from(retry).map_err(|_| invalid("Invalid saved retry"))?;
+        let mut times: Vec<u64> = unpack(&raw)?;
+        times.retain(|t| t.saturating_add(60) > now);
+        if retry > now {
+            return Ok(Reply::Wait(retry));
+        }
+        if times.len() >= 48 {
+            return Ok(Reply::Wait(times[0] + 60));
+        }
+        times.push(now);
+        tx.execute(
+            "INSERT INTO sync_pace VALUES(1,0,?1,?2) ON CONFLICT(slot) DO UPDATE SET retry=0,times=excluded.times,reservation=coalesce(excluded.reservation,reservation)",
+            params![pack(&times)?,(action=="slot").then_some(&body)],
+        )?;
+        tx.commit()?;
+        let response = self
+            .client
+            .state_request(self.epoch, self.read, now, action, body)?;
+        let status = response.status;
+        if status == 200 {
+            return Ok(Reply::Data(decode(&response.body, 2 * LOG_LIMIT)?));
+        }
+        let value = decode(&response.body, 128)?;
+        let [code, delay] = tuple(&value)?;
+        if number(code)? != u64::from(status) {
+            return Err(invalid("Invalid relay status"));
+        }
+        let wait = match status {
+            409 if delay.is_null() => return Ok(Reply::Conflict),
+            409 => natural(delay)?.saturating_add(jitter(crypto::random::<1>()?[0])),
+            429 | 507 if delay.is_null() => 86400 - now % 86400,
+            429 | 507 => natural(delay)?,
+            _ => return Err(super::Error::http(status)),
+        };
+        let until = now
+            .checked_add(wait)
+            .ok_or_else(|| invalid("Invalid retry time"))?;
+        db.execute(
+            "UPDATE sync_pace SET retry=max(retry,?1)",
+            [i64::try_from(until).map_err(|_| invalid("Invalid retry time"))?],
+        )?;
+        Ok(Reply::Wait(until))
+    }
+}
+pub(super) fn family(key: &Key) -> &str {
+    merge::dependent_owner(key).unwrap_or(&key.kind)
+}
+fn dots(epoch: u64, positions: &Value) -> Result<Vec<merge::Dot>> {
+    list(positions)?
+        .iter()
+        .map(|v| {
+            let [device, inc, seq, _] = tuple(v)?;
+            Ok(merge::Dot {
+                epoch,
+                device: fixed(device)?,
+                incarnation: fixed(inc)?,
+                seq: natural(seq)?,
+            })
+        })
+        .collect()
+}
+fn dot_value(dot: merge::Dot) -> Value {
+    array([
+        uint(dot.epoch),
+        bytes(dot.device),
+        bytes(dot.incarnation),
+        uint(dot.seq),
+    ])
+}
+fn entry_value(entry: &merge::Entry) -> Value {
+    array([
+        dot_value(entry.dot),
+        entry.clock.value(),
+        array(
+            entry
+                .dependencies
+                .iter()
+                .map(|((device, inc), seq)| array([bytes(device), bytes(inc), uint(*seq)])),
+        ),
+        entry.operation.value(),
+    ])
+}
+
+fn changes(before: &Workspace, after: &Workspace) -> Result<Option<Intent>> {
+    let old = records::project(before)?;
+    let new = records::project(after)?;
+    let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
+    let mut ops = vec![];
+    let mut prior = vec![];
+    for key in keys {
+        if old.get(key) == new.get(key) {
+            continue;
+        }
+        let verb = if !new.contains_key(key) {
+            Verb::Delete
+        } else if records::entity(&key.kind) && !old.contains_key(key) {
+            Verb::Create
+        } else {
+            Verb::Put
+        };
+        ops.push(Operation {
+            key: key.clone(),
+            verb,
+            body: new.get(key).cloned(),
+        });
+        prior.push(old.get(key).cloned());
+    }
+    if ops.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Intent {
+        id: crypto::random()?,
+        before: prior,
+        ops,
+        references: vec![],
+        clear: false,
+        expires: 0,
+    }))
+}
+
+pub(super) fn capture(db: &Connection, before: &Workspace, after: &Workspace) -> Result<()> {
+    if let Some(intent) = changes(before, after)? {
+        db.execute(
+            "INSERT INTO sync_outbox(intent,status) VALUES(?1,'state')",
+            [pack(&intent)?],
+        )?;
+    }
+    Ok(())
+}
+fn captured(db: &Connection) -> Result<Vec<(i64, Intent)>> {
+    if !db.table_exists(None, "sync_outbox")? {
+        return Ok(vec![]);
+    }
+    let mut stmt =
+        db.prepare("SELECT ordinal,intent FROM sync_outbox WHERE status='state' ORDER BY ordinal")?;
+    let mut rows = stmt.query([])?;
+    let mut intents = vec![];
+    while let Some(row) = rows.next()? {
+        intents.push((row.get(0)?, unpack(&row.get::<_, Vec<u8>>(1)?)?));
+    }
+    Ok(intents)
+}
