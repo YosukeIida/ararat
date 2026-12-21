@@ -1,10 +1,10 @@
 ---
 id: TASK-112
 title: '同期の作り直しの単位 7: transport と store をつなぐ'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-21T11:09:46Z'
-updated_date: '2026-12-21T14:53:49Z'
+updated_date: '2026-12-21T15:15:44Z'
 labels: []
 dependencies:
   - TASK-109
@@ -53,4 +53,8 @@ docs/sync-redesign.md §7 の単位 7．Mac の transport（slot，commit，ペ�
 2026-12-21: design の統合で中継の 500（meta の列が 5 なのに INSERT が 2 値）．develop と合わせた木で sync_http の state 7 件が失敗．統合は取り消し済み．t1vc が develop を branch に merge して INSERT を直している（rebase せず）．
 
 2026-12-21: t1vc の 5 回目（synctransport-5.md）．develop c93aaafa を衝突なしで merge．原因は試験用 Worker の /seed-state が meta に 2 値で INSERT していたこと（本番の中継は無関係）．meta(n,b) に直し，4 行目を [revision, manifest] にした．npm test（Vitest 131，HTTP 24，state-rotation 21），Rust 1,193 件が成功．orchestrator が merge 49405730 と修正 6fa0abb0 を用意（未 push）．t1vd の審査中．
+
+2026-12-22: 審査 5 で受理（synctransport-review-5.md）．orchestrator が merge 49405730 と修正 6fa0abb0 を push．orchestrator の確認: 規約 OK，Rust 1,193 件，npm test 終了 0（Vitest 131，HTTP 24）．design の統合待ち．
+
+2026-12-22: design が develop に統合（merge 6ccb2140，task のファイル 94e9b12a）．
 <!-- SECTION:NOTES:END -->
