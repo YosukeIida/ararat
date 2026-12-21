@@ -1,10 +1,10 @@
 ---
 id: TASK-109
 title: '同期の作り直しの単位 6: merge の State を作り直す'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-21T08:02:43Z'
-updated_date: '2026-12-21T10:36:11Z'
+updated_date: '2026-12-21T11:08:55Z'
 labels: []
 dependencies:
   - TASK-106
@@ -19,11 +19,11 @@ docs/sync-redesign.md §7 の単位 6．merge.rs の State.batches，heads，che
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 merge.rs の State が Key ごとの frontier の表になり，batch の履歴と再生の経路が無い
-- [ ] #2 §5 の merge の規則（明示の削除が勝つ，復元はすべての削除を観測する，生成と存在を先に決める，(millis, counter, device, sequence) の比較，last_selected の最大，未知の版の保持）を両方の配送順で試験している
-- [ ] #3 §5 の修復（item_place，フォルダの循環，Today と Archive への退避，同じ fractional key，Clear Archive の再開）を両方の配送順で試験している
-- [ ] #4 Dot と依存（epoch，incarnation，連番）と observed_by の ≥ の比較を試験している
-- [ ] #5 旧経路の試験がすべて通る
+- [x] #1 merge.rs の State が Key ごとの frontier の表になり，batch の履歴と再生の経路が無い
+- [x] #2 §5 の merge の規則（明示の削除が勝つ，復元はすべての削除を観測する，生成と存在を先に決める，(millis, counter, device, sequence) の比較，last_selected の最大，未知の版の保持）を両方の配送順で試験している
+- [x] #3 §5 の修復（item_place，フォルダの循環，Today と Archive への退避，同じ fractional key，Clear Archive の再開）を両方の配送順で試験している
+- [x] #4 Dot と依存（epoch，incarnation，連番）と observed_by の ≥ の比較を試験している
+- [x] #5 旧経路の試験がすべて通る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,4 +38,6 @@ docs/sync-redesign.md §7 の単位 6．merge.rs の State.batches，heads，che
 2026-12-21: 再審査 2 で差し戻し（syncmerge-review-2.md）．R2-M1: Keychain の -v9 の pins と鍵が残り，Settings › Sync が Restore sync になり新しい設定が失敗する．account を -v11 に改名し -v9 も掃除する形で t1vc が修正中．性能は受信 1 件 152〜165 ms → 105〜111 ms．
 
 2026-12-21: design が更新後の案内を決めた（この単位に入れる）: 初期化の前に同期の設定があった DB だけに初期化と同じトランザクションで印を書き，Settings › Sync の設定のカードの上に一度だけ “Sync was turned off by this update.” / “This version of Ararat uses a new sync format. Your tabs, spaces and Archive on this Mac are unchanged.” / “To keep your Macs in sync, update Ararat on each Mac, then set up sync again.” とボタン「OK」．OK か新しい設定で消す．
+
+2026-12-21: 再審査 3 で受理（syncmerge-review-3.md）．origin/feat/sync-state-merge 06662c66（develop 52217227 の上に試験 5d55e541，実装 06662c66）．orchestrator の確認: 規約，Rust 1,163 件，Swift 415＋965 件と XCTest 8 件が成功．受信 1 件（4,000 タブ）は基点 152〜165 ms から 105〜111 ms．positions の DB 保存は単位 7．
 <!-- SECTION:NOTES:END -->

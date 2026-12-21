@@ -1,10 +1,10 @@
 ---
 id: TASK-110
 title: '同期の作り直しの単位 9（中継側）: 署名付き ACK と DO の回収'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-21T08:34:12Z'
-updated_date: '2026-12-21T10:56:52Z'
+updated_date: '2026-12-21T10:57:16Z'
 labels: []
 dependencies:
   - TASK-108
@@ -38,4 +38,6 @@ docs/sync-redesign.md §7 の単位 9 のうち中継側．§4 の署名付き A
 2026-12-21: t1vf の修正ができた（syncack-2.md）．証明の回収を 1 UTC 日 6,400 件に制限，slot の応答に floor．審査の mutant 28 個をすべて検出，Vitest 106，HTTP 17 件が成功．t1vd の再審査待ち（単位 6 の後）．
 
 2026-12-21: 再審査 2 で受理（syncack-review-2.md），S-A（C = 6,400 を固定する試験）を足した．origin/feat/sync-state-ack 1c84c9de（develop f5a10528 の上に試験 d0a9f3ad，実装 01b7765b，§6 の docs 1c84c9de）．orchestrator の確認: 規約，Vitest 106 件，HTTP 試験が成功．Mac 側（ACK の送信，slot の応答の floor，回収位置と pin の照合）と単位 11 への引き継ぎは控えにある．
+
+2026-12-21: develop に統合（7d73c715）．
 <!-- SECTION:NOTES:END -->
