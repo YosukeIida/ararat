@@ -1,0 +1,1516 @@
+use super::*;
+use std::cell::Cell;
+const DAY: u64 = 86400;
+
+fn sample(day: u64) -> Contact {
+    Contact {
+        relay: NOW + day * DAY,
+        wall: NOW + day * DAY,
+        reading: Some(crate::sync::clock::Reading {
+            boot: "one".into(),
+            monotonic_millis: day * DAY * 1000,
+        }),
+    }
+}
+fn setup() -> Result<(Connection, Pins)> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    Ok((db, pins))
+}
+fn confirmed(mac: &mut Replica<'_>) -> Result<()> {
+    let relay = Receipt {
+        boundary: array([uint(1), initial().0.sign(&A)?]),
+        highest: None,
+        sent: Default::default(),
+    };
+    mac.image.contact.installed = Some(sample(0));
+    relay.send(mac).unwrap();
+    assert_eq!(mac.accepted_contact(), Some(NOW));
+    Ok(())
+}
+#[test]
+fn both_clocks_and_latest_unconfirmed_installation_limit_absence() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let mut bad = sample(30);
+    bad.wall -= DAY;
+    let mut reboot = sample(30);
+    reboot.reading.as_mut().unwrap().boot = "two".into();
+    for current in [bad, reboot, sample(29)] {
+        assert!(!mac.image.contact.absent(&current));
+    }
+    assert!(mac.image.contact.absent(&sample(30)));
+    let mut now = sample(31);
+    now.wall += 3;
+    assert!(!mac.image.contact.absent(&now));
+    now.wall -= 3;
+    now.relay = sample(29).relay;
+    assert!(!mac.image.contact.absent(&now));
+    mac.image.contact.confirmed.as_mut().unwrap().0 = sample(2).relay;
+    assert!(!mac.image.contact.absent(&sample(31)));
+    mac.image.contact.confirmed.as_mut().unwrap().0 = NOW;
+    mac.image.contact.installed.as_mut().unwrap().relay = sample(2).relay;
+    assert!(!mac.image.contact.absent(&sample(31)));
+    mac.image.contact.installed = Some(sample(28));
+    mac.save()?;
+    let mac = Replica::open(&db, &pins)?;
+    assert!(!mac.image.contact.absent(&sample(31)));
+    assert_eq!(mac.accepted_contact(), Some(NOW));
+    Ok(())
+}
+
+struct PagesRelay {
+    time: Cell<u64>,
+    floor: u64,
+    missing: Cell<bool>,
+    head: Value,
+    base: Digest,
+}
+fn pages(floor: u64, head: Value) -> PagesRelay {
+    PagesRelay {
+        time: Cell::new(NOW),
+        floor,
+        missing: Cell::new(false),
+        head,
+        base: [8; 32],
+    }
+}
+
+impl Transport for PagesRelay {
+    fn execute(&self, r: Request) -> Result<Response> {
+        let body = if r.url.ends_with("/time") {
+            if self.time.get() == 0 {
+                return Err(crate::sync::Error::network());
+            }
+            array([uint(self.time.get()), bytes([43; 16])])
+        } else if r.url.ends_with("/ack") {
+            let ack = decode(&r.body, LOG_LIMIT)?;
+            let row = if ack.is_null() {
+                Value::Null
+            } else {
+                array([ack.clone(), ack, uint(self.time.get())])
+            };
+            array([
+                row,
+                array([
+                    uint(self.floor),
+                    if self.floor == 1 {
+                        initial().0.sign(&A)?
+                    } else {
+                        self.head.clone()
+                    },
+                ]),
+            ])
+        } else {
+            if r.url.ends_with("/slot") {
+                return Ok(Response {
+                    status: 429,
+                    body: encode(&array([uint(429), uint(60)])),
+                });
+            }
+            assert!(r.url.ends_with("/page"));
+            let req = decode(&r.body, LOG_LIMIT)?;
+            let cursor = &tuple::<3>(&req)?[0];
+            if *cursor == uint(1) && (self.floor > 1 || self.missing.replace(false)) {
+                return Ok(Response {
+                    status: 409,
+                    body: encode(&array([uint(409), Value::Null])),
+                });
+            }
+            let rev = tuple::<7>(&tuple::<2>(&self.head)?[0])?[1].clone();
+            array([
+                self.head.clone(),
+                array([]),
+                array([]),
+                array([bytes(self.base), rev.clone(), rev, bytes([255; 32])]),
+                Value::Bool(true),
+                Value::Null,
+            ])
+        };
+        Ok(Response {
+            status: 200,
+            body: encode(&body),
+        })
+    }
+}
+fn poll(mac: &mut Replica<'_>, relay: &PagesRelay, day: u64) -> Result<Progress> {
+    relay.time.set(NOW + day * DAY);
+    mac.local_time = Some((sample(day).wall, sample(day).reading.unwrap()));
+    let client = Client::new(relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    mac.periodic_sync(
+        &client,
+        &READ,
+        &READ,
+        relay.time.get(),
+        128,
+        &Workspace::default(),
+    )
+    .sync
+}
+#[test]
+fn only_confirmation_discards_the_reviewed_edits() -> Result<()> {
+    for (floor, reason) in [
+        (1, StopReason::MissingProofs),
+        (2, StopReason::ClockConflict),
+    ] {
+        for n in 0..=2 {
+            let (db, pins) = setup()?;
+            let mut mac = Replica::open(&db, &pins)?;
+            confirmed(&mut mac)?;
+            mac.image.contact.installed = Some(sample(28));
+            mac.save()?;
+            for i in 0..n {
+                mac.queue(vec![edit(&i.to_string())], vec![])?;
+            }
+            let relay = pages(floor, successor()?.1);
+            relay.missing.set(true);
+            assert!(poll(&mut mac, &relay, 31).is_err());
+            let review = mac.review().unwrap();
+            assert_eq!((review.reason, review.edits), (reason, n));
+            let anchor = pins.read()?;
+            mac.decide(review, false)?;
+            assert_eq!(pins.read()?, anchor);
+            let mut mac = Replica::open(&db, &pins)?;
+            assert!(poll(&mut mac, &relay, 90).is_err());
+            assert_eq!(mac.pending(), n);
+            assert_eq!(mac.image.revision()?, 1);
+            assert!(mac.notices().is_empty());
+            mac.decide(review, true)?;
+            relay.missing.set(false);
+            assert_eq!(poll(&mut mac, &relay, 90)?, Progress::Current);
+            let mac = Replica::open(&db, &pins)?;
+            assert_eq!((mac.image.revision()?, mac.pending()), (2, 0));
+            assert_eq!(mac.notices(), &[Notice::Matched { discarded: n }]);
+        }
+    }
+    Ok(())
+}
+#[test]
+fn interrupted_return_retains_the_original_confirmed_time() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    mac.queue(vec![edit("one")], vec![])?;
+    let relay = pages(2, successor()?.1);
+    assert!(mac.accept_hint(2)?);
+    let mut pace = pace::Pace::default();
+    pace.refused(Limit::Ordinary(NOW + 31 * DAY));
+    pace.save(&db)?;
+    db.execute("UPDATE sync_pace SET retry=?1", [(NOW + 31 * DAY) as i64])?;
+    assert_eq!(poll(&mut mac, &relay, 30)?, Progress::Wait(NOW + 31 * DAY));
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.accepted_contact(), Some(NOW));
+    assert_eq!(poll(&mut mac, &relay, 31)?, Progress::Current);
+    assert_eq!(mac.pending(), 0);
+    assert_eq!(mac.send_status()?.limit, None);
+    assert_eq!(mac.notices(), &[Notice::Matched { discarded: 1 }]);
+    Ok(())
+}
+struct LoseResponse(Cell<bool>);
+impl Transport for LoseResponse {
+    fn execute(&self, r: Request) -> Result<Response> {
+        let sending = r.url.ends_with("/ack") && r.body != encode(&Value::Null);
+        let reply = Http.execute(r)?;
+        if sending && self.0.replace(false) {
+            return Err(crate::sync::Error::network());
+        }
+        Ok(reply)
+    }
+}
+#[test]
+#[ignore]
+fn lost_response_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let (db, pins) = setup()?;
+    let relay = LoseResponse(Cell::new(true));
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run = |mac: &mut Replica<'_>, now| {
+        mac.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default())
+    };
+    let mut mac = Replica::open(&db, &pins)?;
+    assert!(run(&mut mac, NOW).ack.unwrap().is_err());
+    assert_eq!(mac.accepted_contact(), None);
+    let mut mac = Replica::open(&db, &pins)?;
+    relay.0.set(true);
+    assert!(run(&mut mac, NOW + 1).ack.unwrap().is_err());
+    assert_eq!(mac.accepted_contact(), Some(NOW));
+    assert_eq!(mac.restore_deadline(), None);
+    mac.queue(vec![edit("advance")], vec![])?;
+    run(&mut mac, NOW + 2).sync?;
+    run(&mut mac, NOW + 3).sync?;
+    assert_eq!(mac.accepted_contact(), Some(NOW + 3));
+    assert_eq!(Replica::open(&db, &pins)?.restore_deadline(), None);
+    Ok(())
+}
+
+#[test]
+fn daily_reports_do_not_extend_restore_deadline_across_rotation() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let mut restore = edit("recover");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore, edit("keep")], vec![])?;
+    let original = mac.image.queue[0].id;
+    let mut head = successor()?.1;
+    mac.image.pin.ancestors.insert(1, initial().2.hash());
+    mac.image.pin.stored.signed = encode(&head);
+    mac.persist(Change::Evidence)?;
+    for day in 1..=24 {
+        let mut mac = Replica::open(&db, &pins)?;
+        if day == 10 {
+            let mut late = edit("later");
+            late.verb = Verb::Restore;
+            mac.queue(vec![late], vec![])?;
+        }
+        if day == 12 {
+            let mut manifest = mac.image.pin.manifest()?;
+            let mut scope = tuple::<6>(&manifest.scope)?.clone();
+            scope[3] = uint(2);
+            manifest.scope = array(scope);
+            head = manifest.sign(&A)?;
+            mac.image.pin.stored.signed = encode(&head);
+            mac.image.state.rotate_verified(&manifest)?;
+            mac.persist(Change::Rotate)?;
+        }
+        let relay = pages(1, head.clone());
+        assert!(matches!(poll(&mut mac, &relay, day)?, Progress::Wait(_)));
+        assert_eq!(mac.accepted_contact(), Some(NOW + day * DAY));
+        if day < 24 {
+            assert_eq!(mac.restore_deadline(), Some(NOW + 24 * DAY));
+            assert!(mac.notices().is_empty());
+            assert_eq!(mac.image.queue[0].id, original);
+        }
+    }
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.restore_deadline(), None);
+    assert_eq!(
+        mac.notices(),
+        &[
+            Notice::RestoreDiscarded(Key::v1("future", "later")),
+            Notice::RestoreDiscarded(Key::v1("future", "recover"))
+        ]
+    );
+    assert_ne!(mac.image.queue[0].id, original);
+    assert_eq!(mac.image.queue[0].ops, vec![edit("keep")]);
+    Ok(())
+}
+#[test]
+fn conflicting_signed_head_stops_even_after_restart() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let mut head = initial().0;
+    head.transition = [0; 32];
+    let mut relay = pages(1, head.sign(&A)?);
+    mac.queue(vec![edit("keep")], vec![])?;
+    assert!(poll(&mut mac, &relay, 31).is_err());
+    let mut mac = Replica::open(&db, &pins)?;
+    relay.head = initial().0.sign(&A)?;
+    assert!(poll(&mut mac, &relay, 60).is_err());
+    assert!(mac.forked());
+    assert!(mac.review().is_none());
+    assert_eq!(mac.pending(), 1);
+    Ok(())
+}
+#[test]
+#[ignore]
+fn long_absence_without_hint_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let (db, pins) = setup()?;
+    let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let run = |mac: &mut Replica<'_>, now| {
+        mac.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default())
+    };
+    run(&mut mac, NOW).sync?;
+    mac.queue(vec![edit("keep")], vec![])?;
+    assert_eq!(run(&mut mac, NOW + 30 * DAY).sync?, Progress::Current);
+    assert_eq!(mac.image.revision()?, 2);
+    assert_eq!(run(&mut mac, NOW + 61 * DAY).sync?, Progress::Current);
+    assert!(mac.state().winning().contains_key(&edit("keep").key));
+    assert!(mac.notices().is_empty());
+    Ok(())
+}
+
+struct TimedHttp(Cell<u64>);
+impl Transport for TimedHttp {
+    fn execute(&self, mut request: Request) -> Result<Response> {
+        if request.url.ends_with("/time") {
+            request
+                .headers
+                .push(("X-Test-Clock".into(), (self.0.get() * 1000).to_string()));
+        }
+        Http.execute(request)
+    }
+}
+#[test]
+#[ignore]
+fn collected_reset_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let b = [46; 32];
+    let install_pair = |seed: Digest| -> Result<_> {
+        let db = Connection::open_in_memory()?;
+        let pins = Pins::default();
+        let trusted = StatePin::from_trusted(
+            &pin.stored.signed,
+            vec![(public_key(&A), [1; 16]), (public_key(&b), [2; 16])],
+            &dir,
+            digest(&public_key(&seed)),
+        )?;
+        Replica::install(
+            &db,
+            &pins,
+            trusted,
+            initial().1,
+            Map::default(),
+            State::default(),
+        )?;
+        Ok((db, pins))
+    };
+    let (a, pa) = install_pair(A)?;
+    let (other, pb) = install_pair(b)?;
+    let start = NOW - 40 * DAY;
+    let relay = TimedHttp(Cell::new(start));
+    let client = |seed| Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(seed));
+    let poll = |mac: &mut Replica<'_>, seed, day: u64| -> Result<()> {
+        let now = start + day * DAY;
+        relay.0.set(now);
+        mac.local_time = Some((now, sample(day).reading.unwrap()));
+        let result = mac.periodic_sync(
+            &client(seed)?,
+            &READ,
+            &READ,
+            now,
+            128,
+            &Workspace::default(),
+        );
+        assert_eq!(result.sync?, Progress::Current);
+        assert_eq!(result.ack, Some(Ok(())));
+        Ok(())
+    };
+    let mut mac = Replica::open(&a, &pa)?;
+    poll(&mut mac, A, 0)?;
+    mac.queue(vec![edit("unsent")], vec![])?;
+    let mut peer = Replica::open(&other, &pb)?;
+    peer.queue(vec![edit("remote")], vec![])?;
+    poll(&mut peer, b, 31)?;
+    poll(&mut peer, b, 31)?;
+    let mut floor = 0;
+    for _ in 0..40 {
+        let response =
+            client(b)?.state_request(1, &READ, start + 31 * DAY, "ack", encode(&Value::Null))?;
+        let reply = decode(&response.body, LOG_LIMIT)?;
+        floor = natural(&tuple::<2>(&tuple::<2>(&reply)?[1])?[0])?;
+        if floor == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(floor, 2);
+    poll(&mut mac, A, 31)?;
+    let mut mac = Replica::open(&a, &pa)?;
+    assert_eq!(mac.notices(), &[Notice::Matched { discarded: 1 }]);
+    assert_eq!(mac.state(), peer.state());
+    mac.queue(vec![edit("after")], vec![])?;
+    poll(&mut mac, A, 32)?;
+    poll(&mut peer, b, 32)?;
+    assert_eq!(mac.state(), peer.state());
+    Ok(())
+}
+
+#[test]
+fn explicit_discard_preserves_other_restores_and_edits() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let mut a = edit("one");
+    a.verb = Verb::Restore;
+    let mut b = edit("two");
+    b.verb = Verb::Restore;
+    mac.queue(vec![a.clone(), b.clone(), edit("keep")], vec![])?;
+    mac.discard_restore(a.key.clone())?;
+    let relay = pages(1, initial().0.sign(&A)?);
+    assert!(matches!(poll(&mut mac, &relay, 1)?, Progress::Wait(_)));
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.image.queue[0].ops, vec![b, edit("keep")]);
+    assert_eq!(mac.notices(), &[Notice::RestoreDiscarded(a.key)]);
+    Ok(())
+}
+
+#[test]
+fn failed_reset_validation_keeps_queue_and_fences_old_writer() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    mac.queue(vec![edit("keep")], vec![])?;
+    let mut stale = Replica::open(&db, &pins)?;
+    let mut head = successor()?.0.manifest()?;
+    head.root = [7; 32];
+    let relay = pages(2, head.sign(&A)?);
+    assert!(poll(&mut mac, &relay, 31).is_err());
+    assert!(poll(&mut stale, &relay, 31).is_err());
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.image.revision()?, 1);
+    assert_eq!(mac.pending(), 1);
+    assert!(mac.notices().is_empty());
+    assert!(poll(&mut mac, &relay, 32).is_err());
+    assert_eq!(mac.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn short_absence_and_clock_disagreement_stay_stopped() -> Result<()> {
+    for day in [29, 31] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        confirmed(&mut mac)?;
+        mac.queue(vec![edit("keep")], vec![])?;
+        let relay = pages(2, successor()?.1);
+        relay.time.set(NOW + day * DAY);
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+        mac.local_time = Some((sample(day).wall, sample(29).reading.unwrap()));
+        assert!(
+            mac.periodic_sync(
+                &client,
+                &READ,
+                &READ,
+                relay.time.get(),
+                128,
+                &Workspace::default()
+            )
+            .sync
+            .is_err()
+        );
+        let mut mac = Replica::open(&db, &pins)?;
+        assert!(poll(&mut mac, &relay, 90).is_err());
+        let review = mac.review().unwrap();
+        assert_eq!(review.reason, StopReason::ClockConflict);
+        mac.queue(vec![edit("new")], vec![])?;
+        assert!(mac.decide(review, true).is_err());
+        assert_eq!(mac.pending(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn verified_rotation_keeps_the_restore_deadline() -> Result<()> {
+    use crate::sync::{
+        crypto::Epoch,
+        membership::{DeviceRotation, Genesis, Proposal, RecoverySelection},
+        merge::LogState,
+    };
+    let genesis = Genesis::generate("https://example.com".into(), [43; 16])?;
+    let epoch = genesis.epoch()?;
+    let seed = *genesis.keys.signing;
+    let local = digest(&public_key(&seed));
+    let scope = |e: &Epoch| {
+        array([
+            uint(2),
+            bytes(e.generation()),
+            bytes(e.group()),
+            uint(e.epoch()),
+            uint(e.revision()),
+            bytes(e.roster_tip()),
+        ])
+    };
+    let root = |e: &Epoch| state_root(Tree::default().root(), e.base(), &[]);
+    let old = Manifest {
+        scope: scope(&epoch),
+        revision: 1,
+        positions: array([]),
+        root: root(&epoch),
+        transition: epoch.base(),
+        parent: None,
+        signer: local,
+    }
+    .sign(&seed)?;
+    let dir = Directory {
+        base: epoch.base(),
+        entries: vec![],
+    };
+    let pin = StatePin::from_trusted(
+        &encode(&old),
+        vec![(public_key(&seed), [1; 16])],
+        &dir,
+        local,
+    )?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    Replica::install(&db, &pins, pin, dir, Map::default(), State::default())?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let relay = Receipt {
+        boundary: array([uint(1), old.clone()]),
+        highest: None,
+        sent: Default::default(),
+    };
+    let client = Client::new(
+        &relay,
+        loopback(),
+        epoch.group(),
+        epoch.generation(),
+        Zeroizing::new(seed),
+    )?;
+    mac.acknowledge(&Session {
+        client: &client,
+        epoch: 1,
+        keys: ItemKeys::new(&READ, epoch.group(), 1),
+        read: &READ,
+        seconds: NOW,
+        size: 128,
+    })
+    .unwrap();
+    let mut restore = edit("first");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore], vec![])?;
+    mac.image.ack_limit = 0;
+    mac.image.contact.blocked_since = Some(NOW);
+    mac.save()?;
+    let proposal = Proposal::rotate(DeviceRotation {
+        epoch: &epoch,
+        author: &genesis.keys,
+        selection: RecoverySelection {
+            lost: &[],
+            keep: &[],
+        },
+        lease: [5; 16],
+        snapshot_id: [6; 16],
+        cut: &LogState::default(),
+    })?;
+    let next = Epoch::verify_roster(
+        &[genesis.roster, proposal.roster],
+        epoch.group(),
+        epoch.generation(),
+        public_key(&seed),
+        &proposal.rotation.unwrap().secrets.content,
+    )?;
+    let hash = hash_value("manifest", &old);
+    let signed = Manifest {
+        scope: scope(&next),
+        revision: 2,
+        root: root(&next),
+        transition: next.roster_tip(),
+        parent: Some(hash),
+        signer: local,
+        positions: array([]),
+    }
+    .sign(&seed)?;
+    let dir = Directory {
+        base: next.base(),
+        entries: vec![],
+    };
+    let link = crypto::item::statement(
+        "rotation",
+        &array([
+            bytes(hash),
+            bytes(hash_value("manifest", &signed)),
+            bytes(root(&epoch)),
+            bytes(root(&next)),
+            bytes(next.roster_tip()),
+            bytes(next.base()),
+            bytes(dir.digest()?),
+        ]),
+    );
+    mac.set_reset_roster(next.roster())?;
+    assert!(mac.review().is_none());
+    mac.change_roster(
+        next.roster(),
+        &encode(&signed),
+        Some((dir, crypto::sign(&seed, &link))),
+        &client,
+        &genesis.secrets.content,
+        &READ,
+        NOW + DAY,
+    )?;
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.image.revision()?, 2);
+    assert_eq!(mac.restore_deadline(), Some(NOW + 23 * DAY));
+    Ok(())
+}
+
+#[test]
+fn reset_replaces_shared_records_and_keeps_device_preferences() -> Result<()> {
+    let (db, pins) = setup()?;
+    db.execute_batch(
+        "CREATE TABLE records(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id));
+        CREATE TABLE journal(kind TEXT,id TEXT,body TEXT);
+        CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY,intent BLOB,status TEXT);",
+    )?;
+    let mut local = Workspace::default();
+    local.settings.tooltips_shown = !local.settings.tooltips_shown;
+    local.download_device.directory = "/local".into();
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    capture(&tx, &Workspace::default(), &local)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let relay = pages(2, successor()?.1);
+    assert!(poll(&mut mac, &relay, 1).is_err());
+    let review = mac.review().unwrap();
+    assert_eq!(review.edits, 1);
+    mac.decide(review, false)?;
+    assert_eq!(crate::storage::load(&db)?.settings, local.settings);
+    mac.decide(review, true)?;
+    poll(&mut mac, &relay, 1)?;
+    let saved = crate::storage::load(&db)?;
+    assert_eq!(saved.settings, Workspace::default().settings);
+    assert_eq!(saved.download_device, local.download_device);
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 0);
+    Ok(())
+}
+
+#[test]
+fn review_restore_queued_after_quiet_weeks_is_not_discarded_at_once() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let quiet = pages(1, initial().0.sign(&A)?);
+    for day in 1..=24 {
+        assert_eq!(poll(&mut mac, &quiet, day)?, Progress::Current);
+    }
+    assert_eq!(mac.restore_deadline(), None);
+    let mut restore = edit("recover");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore], vec![])?;
+    let head = successor()?.1;
+    mac.image.pin.ancestors.insert(1, initial().2.hash());
+    mac.image.pin.stored.signed = encode(&head);
+    mac.persist(Change::Evidence)?;
+    let result = poll(&mut mac, &pages(1, head), 24);
+    assert!(matches!(result?, Progress::Wait(_)));
+    assert_eq!(mac.restore_deadline(), Some(NOW + 47 * DAY));
+    assert_eq!(mac.pending(), 1);
+    assert!(mac.notices().is_empty());
+    Ok(())
+}
+
+#[test]
+fn review_single_conflict_without_missing_proofs_recovers() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let relay = pages(1, initial().0.sign(&A)?);
+    relay.missing.set(true);
+    assert_eq!(poll(&mut mac, &relay, 1)?, Progress::Current);
+    let second = poll(&mut mac, &relay, 1);
+    assert!(mac.review().is_none());
+    assert_eq!(second?, Progress::Current);
+    Ok(())
+}
+
+#[test]
+fn confirmation_cannot_discard_a_later_edit() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("one")], vec![])?;
+    let relay = pages(2, successor()?.1);
+    assert!(poll(&mut mac, &relay, 1).is_err());
+    mac.decide(mac.review().unwrap(), true)?;
+    mac.queue(vec![edit("two")], vec![])?;
+    assert!(poll(&mut mac, &relay, 2).is_err());
+    assert_eq!(Replica::open(&db, &pins)?.review().unwrap().edits, 2);
+    Ok(())
+}
+
+#[test]
+fn unavailable_time_does_not_persist_a_clock_conflict() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    let relay = pages(2, successor()?.1);
+    relay.time.set(0);
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    mac.local_time = Some((sample(31).wall, sample(31).reading.unwrap()));
+    assert!(
+        mac.sync(
+            &client,
+            &READ,
+            &READ,
+            sample(31).relay,
+            128,
+            &Workspace::default()
+        )
+        .is_err()
+    );
+    let mut mac = Replica::open(&db, &pins)?;
+    assert!(mac.review().is_none());
+    assert_eq!(poll(&mut mac, &relay, 31)?, Progress::Current);
+    assert_eq!(mac.image.revision()?, 2);
+    Ok(())
+}
+
+#[test]
+fn a_gap_inside_a_successful_page_preserves_edits() -> Result<()> {
+    struct Gap;
+    impl Transport for Gap {
+        fn execute(&self, r: Request) -> Result<Response> {
+            assert!(r.url.ends_with("/page"));
+            let mut head = successor()?.0.manifest()?;
+            head.revision = 4;
+            Ok(Response {
+                status: 200,
+                body: encode(&array([
+                    head.sign(&A)?,
+                    array([2, 4].map(|n| array([uint(n), bytes([0])]))),
+                    array([]),
+                    array([bytes([8; 32]), uint(4), uint(4), bytes([255; 32])]),
+                    Value::Bool(false),
+                    Value::Null,
+                ])),
+            })
+        }
+    }
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("keep")], vec![])?;
+    let client = Client::new(&Gap, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert!(
+        mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default())
+            .is_err()
+    );
+    assert_eq!(mac.review().unwrap().reason, StopReason::MissingProofs);
+    assert_eq!(mac.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn restore_uses_relay_time_only_while_behind_and_restarts_after_catching_up() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut restore = edit("restore");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore.clone()], vec![])?;
+    let mut relay = pages(1, initial().0.sign(&A)?);
+    poll(&mut mac, &relay, 25)?;
+    assert_eq!(mac.restore_deadline(), None);
+    relay.head = successor()?.1;
+    mac.image.pin.ancestors.insert(1, initial().2.hash());
+    mac.image.pin.stored.signed = encode(&relay.head);
+    mac.persist(Change::Evidence)?;
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run = |mac: &mut Replica<'_>, day: u64| {
+        relay.time.set(if day == 0 { 0 } else { sample(day).relay });
+        mac.local_time = Some((sample(100).wall, sample(100).reading.unwrap()));
+        mac.periodic_sync(
+            &client,
+            &READ,
+            &READ,
+            sample(day.max(26)).relay,
+            128,
+            &Workspace::default(),
+        )
+        .sync
+    };
+    assert!(run(&mut mac, 0).is_err());
+    assert_eq!(mac.restore_deadline(), None);
+    run(&mut mac, 27)?;
+    assert_eq!(mac.restore_deadline(), Some(sample(50).relay));
+    run(&mut mac, 49)?;
+    assert_eq!(mac.pending(), 1);
+    run(&mut mac, 50)?;
+    assert_eq!(mac.pending(), 0);
+    assert_eq!(mac.restore_deadline(), None);
+    mac.queue(vec![restore], vec![])?;
+    let mut next = mac.image.pin.manifest()?;
+    next.revision = 3;
+    next.parent = Some(mac.image.pin.hash());
+    relay.head = next.sign(&A)?;
+    mac.image.pin.ancestors.insert(2, mac.image.pin.hash());
+    mac.image.pin.stored.signed = encode(&relay.head);
+    mac.persist(Change::Evidence)?;
+    poll(&mut mac, &relay, 51)?;
+    assert_eq!(mac.restore_deadline(), Some(sample(74).relay));
+    Ok(())
+}
+
+use crate::sync::{
+    crypto::Epoch,
+    membership::{AdmissionTarget, DeviceKeys, Genesis, Proposal},
+    roster::Roster,
+};
+
+struct Admissions {
+    genesis: Genesis,
+    history: Vec<Vec<u8>>,
+    peers: Vec<DeviceKeys>,
+    heads: Vec<Value>,
+    epoch: Epoch,
+}
+impl Admissions {
+    fn new(n: usize) -> Result<Self> {
+        let genesis = Genesis::generate("https://example.com".into(), [43; 16])?;
+        let mut epoch = genesis.epoch()?;
+        let mut history = vec![genesis.roster.clone()];
+        let mut peers = vec![];
+        let mut heads = vec![];
+        for i in 0..=n {
+            let signer = if i == 0 {
+                &genesis.keys
+            } else {
+                let peer = DeviceKeys::generate()?;
+                let add = Proposal::add(
+                    &epoch,
+                    &genesis.secrets,
+                    peer.admit(&AdmissionTarget::current(&epoch), None)?,
+                    None,
+                )?;
+                history.push(add.roster);
+                epoch = Epoch::verify_roster(
+                    &history,
+                    epoch.group(),
+                    epoch.generation(),
+                    public_key(&genesis.keys.signing),
+                    &genesis.secrets.content,
+                )?;
+                peers.push(peer);
+                peers.last().unwrap()
+            };
+            heads.push(
+                Manifest {
+                    scope: array([
+                        uint(2),
+                        bytes(epoch.generation()),
+                        bytes(epoch.group()),
+                        uint(epoch.epoch()),
+                        uint(epoch.revision()),
+                        bytes(epoch.roster_tip()),
+                    ]),
+                    revision: epoch.revision(),
+                    positions: array([]),
+                    root: state_root(Tree::default().root(), epoch.base(), &[]),
+                    transition: epoch.roster_tip(),
+                    parent: heads.last().map(|h| hash_value("manifest", h)),
+                    signer: digest(&public_key(&signer.signing)),
+                }
+                .sign(&signer.signing)?,
+            );
+        }
+        Ok(Self {
+            genesis,
+            history,
+            peers,
+            heads,
+            epoch,
+        })
+    }
+    fn setup(&self) -> Result<(Connection, Pins)> {
+        let db = Connection::open_in_memory()?;
+        let pins = Pins::default();
+        let key = public_key(&self.genesis.keys.signing);
+        let dir = Directory {
+            base: self.epoch.base(),
+            entries: vec![],
+        };
+        let pin = StatePin::from_trusted(
+            &encode(&self.heads[0]),
+            vec![(key, [1; 16])],
+            &dir,
+            digest(&key),
+        )?;
+        Replica::install(&db, &pins, pin, dir, Map::default(), State::default())?;
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.image.contact.confirmed = Some((NOW, sample(0)));
+        mac.image.contact.installed = Some(sample(0));
+        mac.queue(vec![edit("keep")], vec![])?;
+        Ok((db, pins))
+    }
+    fn run(&self, mac: &mut Replica<'_>, relay: &dyn Transport, day: u64) -> Result<Progress> {
+        let client = Client::new(
+            relay,
+            loopback(),
+            self.epoch.group(),
+            self.epoch.generation(),
+            Zeroizing::new(*self.genesis.keys.signing),
+        )?;
+        mac.local_time = Some((sample(day).wall, sample(day).reading.unwrap()));
+        mac.sync(
+            &client,
+            &self.genesis.secrets.content,
+            &READ,
+            sample(day).relay,
+            128,
+            &Workspace::default(),
+        )
+    }
+}
+
+#[test]
+fn review_roster_change_while_away_offers_reset_or_review() -> Result<()> {
+    for (n, day) in [(1, 30), (1, 29), (3, 31)] {
+        let a = Admissions::new(n)?;
+        let (db, pins) = a.setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.set_reset_roster(a.epoch.roster())?;
+        let mut relay = pages(a.epoch.revision(), a.heads[n].clone());
+        relay.base = a.epoch.base();
+        relay.time.set(sample(day).relay);
+        if day < 30 {
+            assert!(a.run(&mut mac, &relay, day).is_err());
+            assert_eq!(mac.pending(), 1);
+            let review = mac.review().unwrap();
+            assert_eq!(review.reason, StopReason::ClockConflict);
+            mac.decide(review, true)?;
+            mac = Replica::open(&db, &pins)?;
+            mac.set_reset_roster(a.epoch.roster())?;
+        }
+        assert_eq!(a.run(&mut mac, &relay, day)?, Progress::Current);
+        let mac = Replica::open(&db, &pins)?;
+        assert_eq!(mac.pending(), 0);
+        assert_eq!(mac.notices(), &[Notice::Matched { discarded: 1 }]);
+        for (peer, entry) in a.peers.iter().zip(&a.history[1..]) {
+            assert_eq!(
+                mac.image.pin.member(digest(&public_key(&peer.signing)))?.1[..],
+                digest(entry)[..16]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn wrong_roster_or_unsigned_extension_cannot_reset() -> Result<()> {
+    let mut a = Admissions::new(2)?;
+    let (db, pins) = a.setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert!(
+        mac.set_reset_roster(Admissions::new(1)?.epoch.roster())
+            .is_err()
+    );
+    let mut forged = Manifest::from_signed(&public_key(&a.peers[1].signing), &encode(&a.heads[2]))?;
+    forged.signer = digest(&public_key(&A));
+    mac.set_reset_roster(a.epoch.roster())?;
+    let mut relay = pages(3, forged.sign(&A)?);
+    relay.base = a.epoch.base();
+    relay.time.set(sample(31).relay);
+    assert!(a.run(&mut mac, &relay, 31).is_err());
+    assert!(mac.review().is_none());
+    assert_eq!(mac.pending(), 1);
+    let mut wrong = a.epoch.roster().clone();
+    wrong.revisions[0].hash = [0; 32];
+    assert!(mac.set_reset_roster(&wrong).is_err());
+    let mut missing = a.epoch.roster().clone();
+    missing
+        .revisions
+        .last_mut()
+        .unwrap()
+        .members
+        .remove(&mac.image.pin.stored.local);
+    assert!(mac.set_reset_roster(&missing).is_err());
+    a.history[1][20] ^= 1;
+    assert!(
+        Roster::verify(
+            &a.history,
+            a.epoch.group(),
+            a.epoch.generation(),
+            public_key(&a.genesis.keys.signing)
+        )
+        .is_err()
+    );
+    mac.set_reset_roster(a.epoch.roster())?;
+    let mut relay = pages(2, a.heads[1].clone());
+    relay.base = a.epoch.base();
+    relay.time.set(sample(31).relay);
+    assert!(a.run(&mut mac, &relay, 31).is_err());
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn rotation_and_replacement_persist_a_non_confirmable_stop() -> Result<()> {
+    use crate::sync::{
+        membership::{DeviceRotation, RecoverySelection},
+        merge::LogState,
+    };
+    let a = Admissions::new(1)?;
+    for change in [
+        Proposal::rotate(DeviceRotation {
+            epoch: &a.epoch,
+            author: &a.genesis.keys,
+            selection: RecoverySelection {
+                lost: &[],
+                keep: &[],
+            },
+            lease: [5; 16],
+            snapshot_id: [6; 16],
+            cut: &LogState::default(),
+        })?,
+        Proposal::replace(
+            &a.epoch,
+            &a.genesis.secrets,
+            &a.peers[0],
+            &DeviceKeys::generate()?,
+            None,
+        )?,
+        Proposal::replace(
+            &a.epoch,
+            &a.genesis.secrets,
+            &a.genesis.keys,
+            &DeviceKeys::generate()?,
+            None,
+        )?,
+    ] {
+        let (db, pins) = a.setup()?;
+        let mut history = a.history.clone();
+        history.push(change.roster);
+        let roster = Roster::verify(
+            &history,
+            a.epoch.group(),
+            a.epoch.generation(),
+            public_key(&a.genesis.keys.signing),
+        )?;
+        let mut mac = Replica::open(&db, &pins)?;
+        let anchor = pins.read()?;
+        mac.set_reset_roster(&roster)?;
+        assert_eq!(pins.read()?, anchor);
+        assert!(mac.review().is_none());
+        struct Collected(PagesRelay, u64);
+        impl Transport for Collected {
+            fn execute(&self, r: Request) -> Result<Response> {
+                assert!(r.url.ends_with(&format!("/epochs/{}/ack", self.1)));
+                self.0.execute(r)
+            }
+        }
+        let epoch = roster.tip().epoch;
+        let retained = Collected(pages(1, a.heads[0].clone()), epoch);
+        assert_eq!(a.run(&mut mac, &retained, 31)?, Progress::NewBase);
+        let forged = array([tuple::<2>(&a.heads[1])?[0].clone(), bytes([0; 64])]);
+        assert!(
+            a.run(&mut mac, &Collected(pages(2, forged), epoch), 31)
+                .is_err()
+        );
+        assert_eq!(pins.read()?, anchor);
+        assert!(mac.review().is_none());
+        let relay = Collected(pages(2, a.heads[1].clone()), epoch);
+        assert!(a.run(&mut mac, &relay, 31).is_err());
+        let mut mac = Replica::open(&db, &pins)?;
+        let review = mac.review().unwrap();
+        assert_eq!(review.reason, StopReason::MembershipChanged);
+        assert!(mac.decide(review, true).is_err());
+        let anchor = pins.read()?;
+        assert!(a.run(&mut mac, &pages(2, a.heads[1].clone()), 31).is_err());
+        assert_eq!(pins.read()?, anchor);
+        assert_eq!(mac.pending(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn collected_admission_http() -> Result<()> {
+    let a = Admissions::new(2)?;
+    let (db, pins) = a.setup()?;
+    fixture(
+        "seed-state",
+        array([
+            bytes(encode(&a.heads[1])),
+            bytes(public_key(&READ)),
+            array([&a.genesis.keys, &a.peers[0]].map(|k| {
+                array([
+                    bytes(digest(&public_key(&k.signing))),
+                    bytes(public_key(&k.signing)),
+                ])
+            })),
+            bytes(a.epoch.base()),
+        ]),
+    )?;
+    let key = public_key(&a.peers[1].signing);
+    fixture(
+        "admit-state",
+        array([a.heads[2].clone(), bytes(key), bytes(digest(&key))]),
+    )?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.set_reset_roster(a.epoch.roster())?;
+    assert_eq!(
+        a.run(&mut mac, &TimedHttp(Cell::new(sample(31).relay)), 31)?,
+        Progress::Current
+    );
+    assert_eq!(mac.image.revision()?, 3);
+    assert_eq!(mac.notices(), &[Notice::Matched { discarded: 1 }]);
+    Ok(())
+}
+
+#[test]
+fn expired_attempt_releases_its_ticket_before_reconciliation() -> Result<()> {
+    struct Attempt {
+        pages: PagesRelay,
+        released: Cell<bool>,
+        times: Cell<usize>,
+    }
+    impl Transport for Attempt {
+        fn execute(&self, r: Request) -> Result<Response> {
+            if r.url.ends_with("/time") {
+                self.times.set(self.times.get() + 1);
+            }
+            if r.url.ends_with("/slot") {
+                let ticket = array([
+                    decode(&r.body, LOG_LIMIT)?,
+                    bytes([9; 16]),
+                    uint(NOW),
+                    uint(NOW + 5),
+                    bytes(hash_value("manifest", &self.pages.head)),
+                    uint(3),
+                ]);
+                return Ok(Response {
+                    status: 200,
+                    body: encode(&array([ticket, self.pages.head.clone(), uint(1)])),
+                });
+            }
+            if r.url.ends_with("/release") {
+                assert_eq!(tuple::<6>(&decode(&r.body, LOG_LIMIT)?)?[1], bytes([9; 16]));
+                self.released.set(true);
+                return Ok(Response {
+                    status: 200,
+                    body: encode(&Value::Null),
+                });
+            }
+            if r.url.ends_with("/commit") {
+                if self.pages.time.get() == NOW {
+                    return Err(crate::sync::Error::network());
+                }
+                assert!(self.released.get());
+                return Ok(Response {
+                    status: 409,
+                    body: encode(&array([uint(409), Value::Null])),
+                });
+            }
+            self.pages.execute(r)
+        }
+    }
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut restore = edit("recover");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore], vec![])?;
+    mac.image.pin.ancestors.insert(1, initial().2.hash());
+    mac.image.pin.stored.signed = encode(&successor()?.1);
+    mac.persist(Change::Evidence)?;
+    let relay = Attempt {
+        pages: pages(1, successor()?.1),
+        released: Cell::new(false),
+        times: Cell::new(0),
+    };
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run = |mac: &mut Replica<'_>| {
+        mac.periodic_sync(
+            &client,
+            &READ,
+            &READ,
+            relay.pages.time.get(),
+            128,
+            &Workspace::default(),
+        )
+        .sync
+    };
+    assert!(run(&mut mac).is_err());
+    assert!(mac.image.attempt.is_some());
+    assert_eq!(relay.times.replace(0), 1);
+    relay.pages.time.set(sample(23).relay);
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(run(&mut mac)?, Progress::Current);
+    assert!(relay.released.get());
+    assert_eq!(relay.times.get(), 1);
+    assert_eq!(mac.pending(), 0);
+    Ok(())
+}
+
+struct MissingPages(PagesRelay);
+impl Transport for MissingPages {
+    fn execute(&self, r: Request) -> Result<Response> {
+        self.0.missing.set(true);
+        self.0.execute(r)
+    }
+}
+#[test]
+fn missing_proofs_at_the_floor_never_reset_automatically() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    mac.queue(vec![edit("keep")], vec![])?;
+    let relay = MissingPages(pages(1, successor()?.1));
+    relay.0.time.set(sample(31).relay);
+    mac.local_time = Some((sample(31).wall, sample(31).reading.unwrap()));
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert!(
+        mac.sync(
+            &client,
+            &READ,
+            &READ,
+            sample(31).relay,
+            128,
+            &Workspace::default()
+        )
+        .is_err()
+    );
+    assert_eq!(
+        mac.review().map(|r| r.reason),
+        Some(StopReason::MissingProofs)
+    );
+    assert_eq!(mac.pending(), 1);
+    Ok(())
+}
+fn behind(mac: &mut Replica<'_>) -> Result<Value> {
+    let head = successor()?.1;
+    mac.image.pin.ancestors.insert(1, initial().2.hash());
+    mac.image.pin.stored.signed = encode(&head);
+    mac.persist(Change::Evidence)?;
+    Ok(head)
+}
+#[test]
+fn discarding_one_restore_keeps_the_limit_and_start() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut a = edit("one");
+    a.verb = Verb::Restore;
+    let mut b = edit("two");
+    b.verb = Verb::Restore;
+    mac.queue(vec![a.clone(), b], vec![])?;
+    let relay = pages(1, behind(&mut mac)?);
+    poll(&mut mac, &relay, 1)?;
+    mac.discard_restore(a.key)?;
+    poll(&mut mac, &relay, 5)?;
+    assert_eq!(mac.blocked_restores().len(), 1);
+    assert_eq!(mac.image.ack_limit, 1);
+    assert_eq!(mac.restore_deadline(), Some(sample(24).relay));
+    Ok(())
+}
+#[test]
+fn waiting_edit_does_not_start_the_deadline() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("waiting")], vec![])?;
+    let relay = pages(1, behind(&mut mac)?);
+    poll(&mut mac, &relay, 1)?;
+    assert_eq!(mac.restore_deadline(), None);
+    assert_eq!(mac.image.ack_limit, 1);
+    let mut restore = edit("late");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore], vec![])?;
+    poll(&mut mac, &relay, 25)?;
+    assert_eq!(mac.restore_deadline(), Some(sample(48).relay));
+    assert_eq!(mac.pending(), 2);
+    Ok(())
+}
+#[test]
+fn head_with_another_roster_hash_is_rejected() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (db, pins) = a.setup()?;
+    let mut head = Manifest::from_signed(&public_key(&a.peers[0].signing), &encode(&a.heads[1]))?;
+    let mut scope = tuple::<6>(&head.scope)?.clone();
+    scope[5] = bytes([9; 32]);
+    head.scope = array(scope);
+    let mut relay = pages(2, head.sign(&a.peers[0].signing)?);
+    relay.base = a.epoch.base();
+    relay.time.set(sample(31).relay);
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.set_reset_roster(a.epoch.roster())?;
+    assert!(a.run(&mut mac, &relay, 31).is_err());
+    assert_eq!(mac.pending(), 1);
+    Ok(())
+}
+#[test]
+fn boundary_and_head_rosters_differ() -> Result<()> {
+    let a = Admissions::new(3)?;
+    for (floor, forge) in [(2, false), (3, false), (2, true)] {
+        let (db, pins) = a.setup()?;
+        struct Split(PagesRelay, u64, Value);
+        impl Transport for Split {
+            fn execute(&self, r: Request) -> Result<Response> {
+                if r.url.ends_with("/ack") {
+                    return Ok(Response {
+                        status: 200,
+                        body: encode(&array([Value::Null, array([uint(self.1), self.2.clone()])])),
+                    });
+                }
+                self.0.execute(r)
+            }
+        }
+        let mut relay = pages(floor, a.heads[3].clone());
+        relay.base = a.epoch.base();
+        relay.time.set(sample(31).relay);
+        let boundary = if forge {
+            let mut m =
+                Manifest::from_signed(&public_key(&a.peers[0].signing), &encode(&a.heads[1]))?;
+            m.signer = digest(&public_key(&a.peers[2].signing));
+            m.sign(&a.peers[2].signing)?
+        } else {
+            a.heads[floor as usize - 1].clone()
+        };
+        let relay = Split(relay, floor, boundary);
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.set_reset_roster(a.epoch.roster())?;
+        let result = a.run(&mut mac, &relay, 31);
+        assert_eq!(result.is_ok(), !forge);
+        assert_eq!(mac.pending(), usize::from(forge));
+    }
+    Ok(())
+}
+#[test]
+fn restore_after_blocker_sent_while_edit_waits() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("waiting")], vec![])?;
+    let head = successor()?.1;
+    mac.image.pin.ancestors.insert(1, initial().2.hash());
+    mac.image.pin.stored.signed = encode(&head);
+    mac.image.contact.blocked_since = Some(NOW);
+    mac.persist(Change::Evidence)?;
+    let relay = pages(1, head);
+    poll(&mut mac, &relay, 1)?;
+    assert_eq!(mac.restore_deadline(), None);
+    assert_eq!(mac.image.ack_limit, 1);
+    let mut restore = edit("late");
+    restore.verb = Verb::Restore;
+    mac.queue(vec![restore], vec![])?;
+    poll(&mut mac, &relay, 24)?;
+    assert_eq!(mac.pending(), 2);
+    assert_eq!(mac.restore_deadline(), Some(sample(47).relay));
+    Ok(())
+}
+
+#[test]
+fn replacement_follows_the_signed_chain_with_a_reset_roster() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let replacement = DeviceKeys::generate()?;
+    let mut history = a.history.clone();
+    history.push(
+        Proposal::replace(
+            &a.epoch,
+            &a.genesis.secrets,
+            &a.peers[0],
+            &replacement,
+            None,
+        )?
+        .roster,
+    );
+    let seed = *a.genesis.keys.signing;
+    let roster = Roster::verify(
+        &history,
+        a.epoch.group(),
+        a.epoch.generation(),
+        public_key(&seed),
+    )?;
+    let (db, pins) = a.setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let relay = pages(1, a.heads[0].clone());
+    let client = Client::new(
+        &relay,
+        loopback(),
+        a.epoch.group(),
+        a.epoch.generation(),
+        Zeroizing::new(seed),
+    )?;
+    let mut head = Manifest::from_signed(&public_key(&a.peers[0].signing), &encode(&a.heads[1]))?;
+    let mut scope = tuple::<6>(&head.scope)?.clone();
+    scope[4] = uint(3);
+    scope[5] = bytes(roster.tip().hash);
+    head.scope = array(scope);
+    head.revision = 3;
+    head.transition = roster.tip().hash;
+    head.parent = Some(hash_value("manifest", &a.heads[1]));
+    head.signer = digest(&public_key(&replacement.signing));
+    mac.set_reset_roster(&roster)?;
+    for signed in [&a.heads[1], &head.sign(&replacement.signing)?] {
+        mac.change_roster(
+            &roster,
+            &encode(signed),
+            None,
+            &client,
+            &a.genesis.secrets.content,
+            &READ,
+            NOW,
+        )?;
+    }
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!((mac.image.revision()?, mac.pending()), (3, 1));
+    assert!(mac.review().is_none());
+    Ok(())
+}
+
+#[test]
+fn missing_reset_roster_leaves_the_pin_and_queue_unchanged() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (db, pins) = a.setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut relay = pages(2, a.heads[1].clone());
+    relay.base = a.epoch.base();
+    relay.time.set(sample(31).relay);
+    let anchor = pins.read()?;
+    assert_eq!(a.run(&mut mac, &relay, 31)?, Progress::ResetRoster);
+    assert_eq!(pins.read()?, anchor);
+    assert!(mac.review().is_none());
+    assert_eq!(mac.pending(), 1);
+    mac.set_reset_roster(a.epoch.roster())?;
+    assert_eq!(a.run(&mut mac, &relay, 31)?, Progress::Current);
+    Ok(())
+}
+
+#[test]
+fn reopened_confirmed_reset_asks_for_the_roster() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (db, pins) = a.setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.set_reset_roster(a.epoch.roster())?;
+    let mut relay = pages(2, a.heads[1].clone());
+    relay.base = a.epoch.base();
+    relay.time.set(sample(29).relay);
+    assert!(a.run(&mut mac, &relay, 29).is_err());
+    mac.decide(mac.review().unwrap(), true)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let anchor = pins.read()?;
+    assert_eq!(a.run(&mut mac, &relay, 29)?, Progress::ResetRoster);
+    assert_eq!(pins.read()?, anchor);
+    assert_eq!(mac.pending(), 1);
+    mac.set_reset_roster(a.epoch.roster())?;
+    assert_eq!(a.run(&mut mac, &relay, 29)?, Progress::Current);
+    Ok(())
+}
+
+fn rotated_admissions() -> Result<(Admissions, Epoch)> {
+    use crate::sync::{
+        membership::{DeviceRotation, RecoverySelection},
+        merge::LogState,
+    };
+    let a = Admissions::new(0)?;
+    let proposal = Proposal::rotate(DeviceRotation {
+        epoch: &a.epoch,
+        author: &a.genesis.keys,
+        selection: RecoverySelection {
+            lost: &[],
+            keep: &[],
+        },
+        lease: [5; 16],
+        snapshot_id: [6; 16],
+        cut: &LogState::default(),
+    })?;
+    let mut history = a.history.clone();
+    history.push(proposal.roster);
+    let next = Epoch::verify_roster(
+        &history,
+        a.epoch.group(),
+        a.epoch.generation(),
+        public_key(&a.genesis.keys.signing),
+        &proposal.rotation.unwrap().secrets.content,
+    )?;
+    Ok((a, next))
+}
+
+#[test]
+fn staged_membership_pages_come_before_the_boundary() -> Result<()> {
+    let (a, next) = rotated_admissions()?;
+    let (db, pins) = a.setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let anchor = pins.read()?;
+    db.execute("INSERT INTO sync_pages VALUES(-1,x'00')", [])?;
+    mac.set_reset_roster(next.roster())?;
+    let newer = Admissions::new(1)?;
+    let relay = pages(2, newer.heads[1].clone());
+    assert_eq!(a.run(&mut mac, &relay, 31)?, Progress::NewBase);
+    assert_eq!(pins.read()?, anchor);
+    assert!(mac.review().is_none());
+    Ok(())
+}
