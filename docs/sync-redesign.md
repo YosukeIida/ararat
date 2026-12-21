@@ -28,7 +28,7 @@ The base is the encrypted snapshot installed at genesis or rotation. Its directo
 | meta(n,b) | Fixed integer slots | Head, base pointer, bitmap, collection position and boundary manifest (the signed cut at that position) |
 | Writer receipt in meta | Incarnation slot | Last committed sequence, operation ID, ticket ID, signed request digest and result |
 | ACK in meta | Incarnation slot | Highest verified revision, hash, signature and reset status |
-| day_budget, range_budget, nonce | Current UTC day counters or request nonce | Ordinary and protected writes, bulk read reservations, replay protection with expiry (§8) |
+| day_budget, range_budget, nonce | UTC day counters or request nonce | Write and bulk read budgets. Retain nonce rows for other authenticated mutations (§8), excluding slots, commits and sync ACKs. |
 | Ticket in memory | Group | One expiring reservation (§2), no SQL row |
 
 The base mask is a bitmap of superseded ordinals (12,500 bytes for 100,000 items). The base-only version is (base digest, ordinal, leaf digest). On first change check base identity, a bit equal to 0 and no override, then set that bit permanently for this base. The DO checks bounds and bit state. Peers verify the ordinal against the authenticated directory. New IDs have no ordinal.
@@ -76,6 +76,8 @@ For a new commit require the exact live ticket, DO time before expiry, authorize
 
 The slot request writes no SQL nonce. Replaying it after commit fails the next-sequence check. Before commit the replay can at most reserve the same intent until the signed request expires. A replacement ticket has a new random ID. A lost ticket cannot authorize a commit and the SQL receipt and sequence prevent a second commit. If SQLite no longer matches Keychain, stop sending and use the restored-writer fence (§4 of the protocol).
 
+Ordinary commits and sync ACKs also need no SQL nonce. Keep HTTP authentication, expiry checks and encryption nonces. Only the next writer sequence can commit. Concurrent copies of the signed request serialize in the DO. After the first commit, the receipt returns the same result without writes, and older sequences cannot commit again. A different attempt at an already committed sequence fails even if the DO lost its in-memory slot.
+
 Propose a nonrenewable 5-second maximum, capped by request expiry. Retry a busy slot after the indicated delay with jitter within 48 requests per minute. Do not long-poll. The final sleep or quit flush waits at most 150 ms in total and leaves uncertain operations queued. One extra round trip and serialization ensure a signed final cut even if every Mac disconnects. Measure fairness and signing latency in §7.
 
 ## 3. Verification and delivery
@@ -98,6 +100,8 @@ A read lease briefly freezes publication to let a reader finish a consistent cut
 - Keep the prior state and pending edits until a complete candidate is durable. Journal the candidate in SQLite, advance Keychain, then atomically activate the matching state and cursor. After a crash finish the matching journal or refetch through the pin. Never lower the pin. Sign an ACK over scope, incarnation, revision and manifest hash only after activation and reconciliation of older pending operations. A temporary page cursor cannot authorize writes or GC.
 - A Hibernation WebSocket carries only a high-water hint. Coalesce duplicates. On launch, wake, reconnect, gaps and every five minutes fetch from the verified cursor over authenticated HTTP. A successful send or hint alone never completes sync. Persist retry time and staged progress across restarts. Respect UTC reset and per-minute limits even outside a normal cycle.
 
+The durable ACK row acts as a receipt per incarnation. Authenticate the signer and check the signed revision and manifest hash against the verified chain. Atomically advance the row only to a higher valid revision. Return the stored position without writing for an identical ACK or an older valid position. Reject a conflicting hash at the same position. A replay cannot advance a writer sequence, clear a reset requirement or refresh the Mac’s local contact time.
+
 ## 4. Collection and the returning Mac
 
 Keep the deletion frontier (including generation and causal dots) in the encrypted tombstone row until collection. Bind its digest in the deletion proof. While present it participates in the read set and merge even though it contributes no live leaf. A later restore replaces that row only after checking its version. Reclaim by exact ID and deletion version so a concurrent restore survives. Discarding the tombstone leaves the signed live root unchanged. Check the writer's observed floor under the same transaction as admission. At expiry invalidate outstanding tickets from lagging writers before reclaiming anything.
@@ -108,7 +112,17 @@ Advance through the greater of the minimum ACK and the contiguous prefix aged 30
 
 Require a fresh random ID for creation. Never convert a stale put into a create. Restore before collection must observe all deletions and start a new generation. After collection explicit recreation requires a fresh ID. Reject replay and writes based below the floor.
 
-Mark lagging incarnations for reset at expiry. Keep them on the roster but refuse writes until installation. Never authorize discard from a missing proof, an error or relay time alone. Pin the last verified contact with the TLS /time sample (worker.ts, protocol §6), local wall time, boot ID and continuous clock. Require both relay and local elapsed intervals to support 30 days of absence and check the floor against the pin. On the same boot require the continuous clock including sleep to agree with wall time. Across boots require independent corroboration of elapsed time if continuity is unavailable. On conflict or uncertainty keep the edits, stop and seek corroboration from another Mac.
+### A restore blocking an ACK
+
+Keep verifying and pinning new revisions while a queued restore blocks the ACK. Track the collection deadline from the commit time of the oldest unacknowledged revision, even across rotations. If retries stop, immediately offer the choice in §6. A daily quota pause alone is temporary.
+
+At 7 days before the 30-day deadline (day 23), or on the next contact if already inside that window, stop retrying the blocking restore. Resolve any uncertain commit via its receipt and invalidate any outstanding ticket before discarding. If still unsent, discard only that restore, durably record the notice and advance the ACK through the verified contiguous prefix now free of blockers. Do the same on explicit discard. If bundled, requeue the other edits under a new operation ID after resolving the old attempt. Never drop unrelated edits. Recheck the deadline at each sync and wake. A Mac that connects daily never undergoes a whole-workspace reset because an ACK stalled.
+
+### Return after absence
+
+Decide whether the Mac was absent for 30 days using its previous successful authenticated group contact, independently of the ACK and the age of the proofs. Compare before recording the new contact. A successful authenticated check counts even when a restore blocks the ACK. Keep the member on the roster. Persist the reset decision with the contact update so a crash cannot bypass it. Block writes on an expired return until installation. A position below the floor alone cannot authorize reset. If a regularly connected Mac lacks required proofs, retain its edits and stop for independent verification.
+
+Save the TLS /time sample (worker.ts, protocol §6), wall time, boot ID and continuous clock with the pin at each such contact. Require both relay and local elapsed intervals to support the absence. On the same boot check elapsed time including sleep against the wall clock. Across boots seek independent corroboration if continuity is unavailable. On conflict or uncertainty preserve edits and stop. A relay error or relay time alone never authorizes discard.
 
 When a Mac returns after expiry verify the signed membership chain, removal evidence, sealed key delivery, active signer, full latest manifest, chunks, overrides and root. Reject any state older than or conflicting with the known pin. Only on this first return accept the signed state without the intervening change proofs. Stage first, then replace shared state, discard unsent shared edits and outstanding old attempts, fence the old writer session and pin the reset cut before enabling writes. Preserve local-only data. Persist the notification with the reset so a crash cannot hide it. Show “This Mac was inactive for a long time and has been updated to match your other Macs.” If applicable also show “Unsent edits on this Mac were discarded.” No new pairing. Subsequent writes sign the reset manifest as ancestor and resume normal checks.
 
@@ -134,7 +148,7 @@ For removal, phrase change and recovery rotation keep the existing exclusion clo
 
 Include every uncollected tombstone as a non-live base entry in the same chunks. Preserve its original deletion revision and time, causal frontier, generation and version, and authenticate its new ID and ordinal in the signed base. No per-item SQL insert is required. The empty override namespace therefore loses no deletions. Ignore a base tombstone once its deletion revision passes behind or reaches the floor. Physical ciphertext remains until base retirement. Never expose it as live or use it to authorize a restore after collection.
 
-Group revisions, ACK positions, collection floor, writer sequences, receipts, reset status and fences continue across rotation. Installing a key alone never acknowledges data. If A deletes X and B queues a restore before C is removed, B withholds its ACK for X, verifies the rotation and retries against the carried tombstone using its new base coordinate. A concurrent stale edit still loses. Only the expired reset in §4 discards that pending restore.
+Group revisions, ACK positions, collection floor, writer sequences, receipts, reset status and fences continue across rotation. Installing a key alone never acknowledges data. If A deletes X and B queues a restore before C is removed, B withholds the ACK covering X, verifies the rotation and retries against the carried tombstone using its new base coordinate. A concurrent stale edit still loses. If the restore cannot be sent, apply §4’s rule for that restore. Only prolonged absence triggers the reset of the whole shared state.
 
 The rotation proof signs both old and new manifest hashes via a separate signed link between epochs, with old final root, new base root, roster transition and digest of the chunk index. The new manifest names the old parent. Keep the old final descriptor map and bitmap with this link until the normal proof floor passes it, packed into chunks if needed. Verify the old chain through that root and the authorized change of keys, then reconstruct the new map from the new base and verify its root. For several rotations retain each intervening base descriptor map too. The rotator attests to unchanged plaintext across re-encryption. A peer with both states checks the canonical plaintext directly. Never require an old content key from a new member.
 
@@ -183,27 +197,36 @@ The 120 sends/hour above are a comparison workload only. Keep the 50,000 ordinar
 |---|---:|---:|---|
 | Commit | 5 | 5 | Proof, head, receipt, budget and at most one bitmap update. Skip the bitmap write if unchanged, budget the worst case. |
 | Slot | 6 | 0 | Volatile reservation with sequence checks (§2). |
-| Commit nonce | 4 | 4 | Retain authenticated mutation replay checks. Allow indexed insertion and expiry until cloud DELETE billing is known. |
+| Commit nonce | 4 | 0 | The receipt and writer sequence prevent a second commit (§2). |
 | Proof deletion | 1 | 1 | Batch cleanup reduces requests, but each deleted proof still costs a row. |
 
-Let i count new SQL rows (including first overrides), u existing rows updated and k = i + u per batch. In steady state allow 10 + 3i + 2u writes. For 1,920 commits and 576 ACKs at 6 writes each, the daily estimate is 22,656 + 1,920 × (3i + 2u) using mean counts. Assume no other writes. The mean k limit is 27,344 / 5,760 ≈ 4.747 for inserts or 27,344 / 3,840 ≈ 7.121 for updates. Use the exact inequality at the boundary.
+The fixed allowance falls from 16 to 6 writes per batch. Each advancing ACK separately costs 2 writes for the ACK and budget rows, down from 6. Removing nonce rows from both saves (1,920 + 576) × 4 = 9,984 writes/day compared with the previous draft.
+
+Let i count new SQL rows (including first overrides), u existing rows updated and k = i + u per batch. Budget 6 + 3i + 2u writes. With 1,920 commits and 576 ACKs the fixed daily cost is 12,672 rows. With no other writes, the mean counts must satisfy 1,920 × (3i + 2u) ≤ 37,328. The mean k limit is 37,328 / 5,760 ≈ 6.481 for inserts or 37,328 / 3,840 ≈ 9.721 for updates. Use the exact inequality at the boundary.
 
 | k | Inserts only, rows/day | Fits | Updates only, rows/day | Fits |
 |---:|---:|---|---:|---|
-| 1 | 28,416 | yes | 26,496 | yes |
-| 3 | 39,936 | yes | 34,176 | yes |
-| 4 | 45,696 | yes | 38,016 | yes |
-| 5 | 51,456 | no | 41,856 | yes |
-| 7 | 62,976 | no | 49,536 | yes |
-| 8 | 68,736 | no | 53,376 | no |
+| 1 | 18,432 | yes | 16,512 | yes |
+| 3 | 29,952 | yes | 24,192 | yes |
+| 4 | 35,712 | yes | 28,032 | yes |
+| 5 | 41,472 | yes | 31,872 | yes |
+| 6 | 47,232 | yes | 35,712 | yes |
+| 7 | 52,992 | no | 39,552 | yes |
+| 8 | 58,752 | no | 43,392 | yes |
+| 9 | 64,512 | no | 47,232 | yes |
+| 10 | 70,272 | no | 51,072 | no |
 
-Proposed defaults for owner edits are 3 seconds of quiet or 10 seconds from the first edit, whichever comes first. Bundle compatible unsigned edits only. Keep the visit-only pacing in protocol §8. For a candidate batch let R be remaining ordinary writes after outstanding ACK, cleanup and retry allowances. Its send ceiling is floor(R / (10 + 3i + 2u)) for batches of that size. Recalculate after bundling and every limits refresh. The DO checks the shared budget atomically and charges actual work on its UTC day, including deferred expiry and cleanup.
+Proposed defaults for owner edits are 3 seconds of quiet or 10 seconds from the first edit, whichever comes first. Bundle compatible unsigned edits only. Keep the visit-only pacing in protocol §8.
 
-Only when R falls below 5,000 rows, lengthen the normal interval to at least the time until reset divided by the positive send ceiling. Continue receiving immediately. If the next unit cannot fit, keep it in the outbox and persist the reset time. On wake or reset refresh limits, revalidate and send with jitter. A unit too large even for an empty day requires a size warning and suspension of daily retries.
+Let R be the nonnegative ordinary balance after allowances for outstanding ACKs, cleanup and retries. Let W count all authorized writers in the current verified roster, including offline writers. Each Mac estimates its own remaining sends of this size as floor((R / W) / (6 + 3i + 2u)). A Mac without write authority sends nothing. Recalculate after bundling, roster changes and limits refreshes. The DO allocates no per-writer shares. It atomically checks the shared balance and charges actual work on its UTC day.
+
+Only when R falls below 5,000 rows, lengthen the normal interval to at least the time until reset divided by the positive send ceiling. Continue receiving immediately. If the ceiling is zero or the next unit cannot fit, keep it in the outbox and persist the reset time. On wake or reset refresh limits, revalidate and send with jitter. A unit too large even for an empty day requires a size warning and suspension of daily retries.
 
 In Settings › Sync (§9), show the pending count and reuse SyncDailyLimit.message. Convert the next 00:00 UTC to local time, including “tomorrow” when needed. On the previous local evening in Japan, show “3 edits waiting” and “Today’s sync limit is reached. Edits stay on this Mac and are sent after 9:00 AM tomorrow.”
 
-At 128 per batch, Clear Archive for 20,000 items takes 157 commits. With 3 writes per inserted tombstone and 1 later deletion each, allow 81,570 writes including fixed costs across multiple days. Recheck actual deletion costs before scheduling cleanup.
+For a restore blocking an ACK, show “Can’t send the restore of X. Discard this restore now or keep it until [local date and time].” Offer “Discard restore” and “Keep until deadline”. Use the automatic discard time in §4. After automatic discard show “The unsent restore of X was discarded to let sync continue. Other edits were kept.” Keep this notice distinct from the long-absence reset.
+
+At 128 per batch, Clear Archive for 20,000 items takes 157 commits. With 3 writes per inserted tombstone and 1 later deletion each, allow 80,942 writes including fixed costs across multiple days. Recheck actual deletion costs before scheduling cleanup.
 
 ### Rotation and cleanup
 
@@ -229,7 +252,24 @@ Paths below are relative to server/src, core/ararat-core/src/sync and macos/Sour
 | Keys and wire | Old log domains and dependencies on checkpoint cutoffs | crypto.rs primitives, wire.rs CBOR, pairing.rs, membership.rs, roster.rs and clock.rs | crypto.rs item IDs and encryption, snapshot.rs manifest, proofs and rotation maps |
 | Receive and send | catchup.rs replay and verified_prefix, transport.rs publish_checkpoint and resume | initial.rs additive preview, pins.rs independent storage | catchup.rs continuity and paging, transport.rs slot, commit and ACK, pins.rs new pin format |
 | Local data | merge.rs batch history, store.rs sync_log and checkpoint-only tables | records.rs, records/fields.rs, merge.rs winner and selected, ../tree.rs repair, archive.rs, sync_clear, sync_clear_cursor and sync_outbox intent | merge.rs frontier State, store.rs verified map, durable attempts, activation journal and reset transaction |
-| Client | Historical recovery in core/ararat-ffi/src/sync_actions/session/reenrollment.rs and remaining days in SyncPace.swift | SyncPlatformAdapter.swift, WorkspaceSync.swift pending count and SyncDailyLimit.message in SyncPace.swift | core/ararat-ffi/src/sync_actions/cycle.rs progress, WorkspaceSync.swift reconnect and reset, SyncPace.swift pacing, SyncSettingsCheck.swift acceptance |
+| Client | Remaining days in SyncPace.swift | SyncPlatformAdapter.swift, WorkspaceSync.swift pending count and SyncDailyLimit.message in SyncPace.swift | core/ararat-ffi/src/sync_actions/cycle.rs progress, WorkspaceSync.swift reconnect and reset, SyncPace.swift pacing, SyncSettingsCheck.swift acceptance |
+
+### Removing historical recovery
+
+Remove the following identifiers or the named branches only. The roster wire field `recovery_override` is the protocol name (§§3, 5). In Rust it is serialized as `RevisionDraft.recovery`. FFI paths below are relative to core/ararat-ffi/src.
+
+| Location | Remove | Retain or adapt for current state |
+|---|---|---|
+| membership.rs, roster.rs | `RevisionDraft.recovery`, the `RecoveryRotation.frozen` and `.floor` override inputs, the separate cutoff and approval in `Proposal::recover_rotate`, `RecoveryApproval`, `Roster::sign_recovery`, `Revision.recovery`, `Recovery`, the `confirmed` verification branch and `historical_clock_allowed` | Phrase authorization, lost/kept device selection and signed rotation over the full verified state |
+| catchup.rs, catchup/resume.rs, transport.rs | `VerifiedPrefix`, `verified_prefix`, `resume_prefix`, `prefix`, `check_prefix`, `Replay::Prefix`, `confirmed_clock_repair`, `lift_clock`, `CatchUp.recovery_approval` and its resume binding, `fetch_target` approval of excluded heads, `prove` exclusion checks and `HistoryPage.exclusion` | Verify current state, frozen position and pins |
+| crypto.rs, snapshot.rs, merge.rs, store.rs, store/initial_publish.rs | Optional clock override in `seal_rotation`, signed floor check against `epoch_base.recovery`, historical clock exception, `Staged.confirmed_recovery` branches and installation of an excluded local copy | Normal HLC checks, pending edits and initial publication. In `can_mark_initial_ready` and store/initial_publish.rs, use the signed current recovery rotation instead of testing for an override. |
+| objects.ts, membership.ts, storage.ts, streams.ts | `override` in the roster tuple, `proposal` and `commit` branches for `next.override`, signed floor and partial cutoff, `epoch_close.frozen` versus `.cutoff`, `proofScope` exclusion and its `range` and `proofs` responses | Verify the frozen current head, membership signatures and epoch ACKs |
+| sync_actions/session/reenrollment.rs | `SyncRecoveryStream`, `SyncRecoveryCut`, `recovery_streams`, `verify_recovery_cut` | `sync_reset_proof`, `fence_sync_restore`, `prepare_sync_replacement`, `replace_sync_writer`, `reenrollment_preview` and `begin_reenrollment` |
+| sync_actions/session/rotation.rs, sync_actions.rs, lib.rs | Old `begin_recovery_upload` entry point, `SyncRecoverySelection` fields `cutoff_cbor`, `frozen_cbor`, `reset_millis`, `prepare_rotation` reviewed branch `Cut::Reviewed` and floor, `SyncCycle.recovery_approval` | Current-only upload and resume, `start_sync_recovery`, `recovery_candidates`, lost/keep selection and `reenrollment_approval` |
+| WorkspaceSync.swift | `recoveryStreams()`, `verifyRecoveryCut`, `confirmRecovery` cut argument, `cutoffCbor`, `frozenCbor`, `resetMillis` and call to `beginRecoveryUpload` | `recoveryPreview`, current-state confirmation and writer replacement |
+| macos/Sources/AraratUI/SyncSettingsPane.swift | `reviewCut`, `resetClock`, `recoveryStreams`, `recoveryCut`, `recoveryCutControls`, `keepThrough` input, exclusion ranges, clock-floor display and related confirmation gating | Device selection and confirmation of current-state recovery |
+
+Replace prefix, exclusion and clock-reset cases in sync_catchup.rs, sync_catchup/ranges.rs, sync_checkpoint.rs, sync_http/checkpoint.rs, cycle_test.rs, server/test/membership.test.ts and SyncSettingsCheck.swift. Keep coverage for recovery authorization, quota resume and restored-writer fencing. Regenerate the Swift bindings from the revised FFI.
 
 ### Order and checks
 
@@ -243,9 +283,9 @@ Paths below are relative to server/src, core/ararat-core/src/sync and macos/Sour
 | 6 | 5 | Replace State and check both delivery orders for §5 merge and repair cases. |
 | 7 | 4, 6 | Connect transport and store. Test crash before and after Keychain writes and restart of Clear Archive. |
 | 8 | 7 | Connect FFI and macOS over HTTP. In this first working 2-Mac path measure test deployment CPU, billed rows including DELETE, proof bytes, queue fairness and retry latency. |
-| 9 | 7 | Implement signed ACK and DO collection. Test expiry, stale replay and no resurrection of masked rows. |
-| 10 | 8, 9 | Implement reset and fork UI. Check conflicting clocks, lost notifications and preserved local data. |
+| 9 | 7 | Implement signed ACK and DO collection. Test duplicate ACKs, stale replay and no resurrection of masked rows. |
+| 10 | 8, 9 | Implement reset and fork UI. Check conflicting clocks, lost notifications, daily contact with a blocked restore and selective discard before expiry. |
 | 11 | 9 | Implement server staging, switch and cleanup. Check maximum admission, exhausted reserve and uncertain commit. |
 | 12 | 10, 11 | Connect rotation and current-only recovery. Verify pending restore across removal, multiple rotations and offline survivors. |
-| 13 | 8, 9 | Implement pacing and limit UI. Check burst edits and local reset time across midnight. |
+| 13 | 8, 9 | Implement pacing and limit UI. Check concurrent send ceilings, burst edits and local reset time across midnight. |
 | 14 | 12, 13 | Add socket hints and reconnect. Test stale sockets and convergence with every hint lost. Remove superseded routes and fixtures before adoption. |
