@@ -185,6 +185,23 @@ The rotation proof signs both old and new manifest hashes via a separate signed 
 
 In a single transaction recheck lease, roster, head, reservation and complete index. Switch base pointer, empty overlay namespace, manifest, roster, capsule, locator, verifiers and sealed key deliveries to surviving devices. Reauthorize sockets before any further hint. Reject old credentials, invitations and writes. Verify the committed result before showing the new phrase. Keep separate survivor installation ACKs. Old ciphertext can remain decryptable with an old capsule. Retire unreachable rows incrementally outside the switch. If the current state is corrupt, stop at the last verified local copy and recover from a peer or independently supplied backup with explicit preview. There is no arbitrary historical cut or phrase-only repair of a corrupt tail.
 
+### Relay requests for rotation
+
+Register with POST /v2/groups and [genesisBytes, signedManifest]. The relay checks the original genesis envelope, assigns the first 16 bytes of the roster hash as the writer incarnation and sets the boundary to [1, signedManifest]. A replacement inherits the old ACK and starts with no receipt. Pack the retired writer identities and receipts in meta slot −2 for dependency checks. Clear that slot at the epoch change so the switch cost is bounded by the active roster.
+
+The following POST paths are relative to /v2/groups/{group}. Sign the device request in the v2 domain. Recovery candidates also supply the recovery admission proof. The roster, admissions and handoff commitments retain their existing encodings.
+
+| Path | CBOR body | Result |
+|---|---|---|
+| freeze | [rosterHash, headHash, reservedPayloadBytes] | [stageID, expiry, head] with a 30-minute lease |
+| renew | [stageID] | [expiry, nextChunkNumber] |
+| upload | [stageID, number, bytes] | [digest("chunk", bytes)] for a contiguous or identical repeated chunk |
+| abort | [stageID] | null |
+| switch | [rosterBytes, handoffs, stageID, index, capsuleBytes, manifest, linkSignature] | [rosterRevision, rosterHash] |
+| epochs/{epoch}/base | [stageID or null for current base, number] | [index, bytes] under the epoch read proof and page budget |
+
+The index is [stageID, itemCount, directoryDigest, dataChunks, oldMapChunks, dependencies, entries]. List data, old map and new map in that order. Each entry is [number, length, chunkDigest], numbered from zero. The roster base is digest("index", index) with an empty cutoff. Sign [oldManifestHash, newManifestHash, oldRoot, newRoot, rosterHash, base, directoryDigest] in the v2 rotation domain. Store [["rotation", link, linkSignature, index, oldBitmap], manifest] as the proof. For membership without rotation use the same seven fields with null stage, index, capsule and link signature. If a membership response is lost without rotation, fetch the roster via bootstrap and verify that the signed entry at the proposed revision matches the submitted entry. Retry a lost switch response with the identical body and a fresh device request, omitting the recovery proof after admission. A new lease requires a new review.
+
 ### Archive retention (TASK-104)
 
 Keep newly archived tabs for 365 × 24 hours. The owner’s consent covers only new entries while sync is enabled. Never backfill a start time for tabs already in Archive, including those imported or present at first sync. The existing archived_at comes from the originating Mac and remains for display.
