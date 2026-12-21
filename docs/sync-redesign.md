@@ -94,7 +94,7 @@ Each proof contains the old and new descriptors (including absence), bitmap chan
 2. For a missing map, walk proofs backwards. Match each new descriptor and bitmap change before restoring the prior value. At a rotation use the signed maps in §5. Require the reconstructed map and bitmap to reproduce the pinned root.
 3. Verify forward without gaps in group revisions or committed writer sequences. Check parents, authorization at each revision, signatures, observed dependencies, preconditions, exact changes and every resulting root. Reject rollback, omissions, unexplained additions and conflicting hashes. This checks signed continuity. The semantics of overwritten bodies still depend on honest authors.
 
-A read lease briefly freezes publication to let a reader finish a consistent cut. An ACK is a signed acknowledgment of durable installation.
+A read lease briefly freezes publication to let a reader finish a consistent cut. Each group can acquire one 5-second read lease every 10 seconds, leaving writers 5 seconds after expiry to reserve a slot. An ACK is a signed acknowledgment of durable installation.
 
 - Ask for head H. Fetch proofs in order and latest rows using `WHERE e=? AND (v,k)>(?,?) AND v<=? ORDER BY v,k LIMIT ?` with v the revision and k the ID. Stage pages separately, including ties across pages. Apply deletion from proofs. Check the final set against the reconstructed map, verify signatures, AEAD, padding, schema, references and clocks, then merge and repair. If row 105 moved to 120 while reading through 110, extend through 120 or restart at a new head. Never declare 110 complete with a missing body. Under sustained churn take a bounded read lease to finish. Restart on base change. Reuse verified pages only when their digests still match.
 - Keep the prior state and pending edits until a complete candidate is durable. Journal the candidate in SQLite, advance Keychain, then atomically activate the matching state and cursor. After a crash finish the matching journal or refetch through the pin. Never lower the pin. Sign an ACK over scope, incarnation, revision and manifest hash only after activation and reconciliation of older pending operations. A temporary page cursor cannot authorize writes or GC.
@@ -214,7 +214,16 @@ The review also used a fresh DO with the same item keys and index. Insert 1,000 
 [Worker limits](https://developers.cloudflare.com/workers/platform/limits/), [DO pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [DO limits](https://developers.cloudflare.com/durable-objects/platform/limits/) give 100,000 daily requests each, 5,000,000 reads, 100,000 writes, 13,000 GB-s, 5 GB total SQL and 1 GB per Free DO. An always-active 128 MiB DO uses 10,800 GB-s/day at 0.125 GB or 11,059 GB-s/day rounded at 0.128 GB. Share account limits with other workloads.
 
 - Two Macs × 8 hours × 120 sends/hour = 1,920 batches. Assume 1 slot request, 1 commit and 1 combined peer fetch per batch, 576 polls with piggybacked ACKs, 576 Worker-only clock requests, 48 limits requests and two upgrades. Total 6,962 Worker and 6,386 DO requests. Outgoing hints add zero. Count inbound socket messages at 20 per DO request. Excludes retries, extra pages, rotation and alarms.
-- Model 32 reads per DO request for small batches plus 1,920 proof deletions = 206,272 reads/day. Preserve separate bulk reservations of 2,500,000 reads and 8,000 requests per UTC day with durable resume. At 128 rows/page, 100,000 items and 101,760 proofs need 782 + 795 pages plus up to 129 base fetches at seven chunks each, before byte limits and membership. Meter actual scans and stop at the reservation.
+- Model 32 reads per DO request for small batches plus 1,920 proof deletions = 206,272 reads/day. Preserve separate bulk reservations of 2,500,000 reads and 8,000 requests per UTC day. The Mac persists the resume cursor and the time to resume. At 128 rows/page, 100,000 items and 101,760 proofs need 782 + 795 pages plus up to 129 base fetches at seven chunks each, before byte limits and membership. Meter actual scans and stop at the reservation.
+
+| Daily write allocation | Rows per UTC day |
+|---|---:|
+| Ordinary | 50,000 |
+| Protected | 30,000 |
+| `page_budget` | 8,000 |
+| Unallocated headroom | 12,000 |
+
+Each successful page request writes one `page_budget` row, so the 8,000-request cap also bounds these writes. With two Macs and 1,920 commits in total, one peer fetch per commit takes about 1,920 pages. At 128 items per page, an initial set of 10,000 items takes about 80 pages before byte limits.
 
 ### Ordinary writes and pacing
 

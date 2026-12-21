@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import * as membership from "./membership";
 import { genesis, snapshot } from "./objects";
+import { page } from "./pages";
 import { mailbox, newInvite } from "./pairing";
 import {
   authenticate, bodyLimit, deployment, epochRead, fresh, proof, recoveryReadProof, route, type Env, type Route,
@@ -257,7 +258,7 @@ export class Relay extends DurableObject<Env> {
       return current;
     };
 
-    if (target.kind === "slot" || target.kind === "commit" || target.kind === "release") {
+    if (target.kind === "page" || target.kind === "slot" || target.kind === "commit" || target.kind === "release") {
       const { kind, epoch } = target;
       return db.run(() => {
         const current = recheck();
@@ -265,6 +266,11 @@ export class Relay extends DurableObject<Env> {
         requireThat(member && member.removed === null && matches(member.sign, key) &&
           matches(current.read_key, bytes(group.read_key)), 403);
         requireThat(epoch === BigInt(current.epoch), 409);
+        if (kind === "page") return page(db, current, target, auth, body, this.ticket);
+        if (kind === "slot") {
+          const lease = db.lease(current);
+          if (lease?.purpose === "read") throw new HttpError(409, BigInt(lease.expires) - now());
+        }
         return this.publication(db, current, scope.generation, auth.device, key, kind, body);
       });
     }
