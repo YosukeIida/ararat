@@ -1,7 +1,7 @@
 use super::*;
 use crate::sync::crypto::item::{ITEM_LIMIT, hash_value, statement};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 pub fn request_digest(raw: &[u8]) -> Result<Digest> {
     if raw.len() > LOG_LIMIT {
@@ -26,7 +26,7 @@ pub fn state_root(tree: Digest, base: Digest, bitmap: &[u8]) -> Digest {
     )
 }
 
-fn fields(desc: &Value) -> Result<(Group, Group, Digest, bool)> {
+pub(in crate::sync) fn fields(desc: &Value) -> Result<(Group, Group, Digest, bool)> {
     let [generation, version, hash, deleted] = tuple(desc)?;
     Ok((
         fixed(generation)?,
@@ -68,7 +68,13 @@ pub fn verify_leaf(expected: Digest, leaf: &Value) -> Result<()> {
 }
 
 fn pair(left: Digest, right: Digest) -> Digest {
-    hash_value("pair", &array([bytes(left), bytes(right)]))
+    static TEMPLATE: LazyLock<Vec<u8>> =
+        LazyLock::new(|| encode(&statement("pair", &array([bytes([0; 32]), bytes([0; 32])]))));
+    let mut encoded = TEMPLATE.clone();
+    let end = encoded.len();
+    encoded[end - 66..end - 34].copy_from_slice(&left);
+    encoded[end - 32..].copy_from_slice(&right);
+    crypto::digest(&encoded)
 }
 
 static EMPTY: LazyLock<[Digest; 257]> = LazyLock::new(|| {
@@ -89,52 +95,127 @@ fn ascend(key: &mut Digest, bit: usize) -> (Digest, bool) {
     (sibling, right)
 }
 
-// shortcut: caches up to 257 nodes per leaf, compact paths for the 100000-item benchmark in unit 5
-#[derive(Default)]
-pub struct Tree(BTreeMap<(usize, Digest), Digest>);
-impl Tree {
-    fn get(&self, depth: usize, key: Digest) -> Digest {
-        self.0.get(&(depth, key)).copied().unwrap_or(EMPTY[depth])
-    }
+fn side(id: &Digest, bit: usize) -> usize {
+    usize::from(id[bit / 8] & (128 >> (bit % 8)) != 0)
+}
 
-    pub fn root(&self) -> Digest {
-        self.get(0, [0; 32])
-    }
+fn shared(a: &Digest, b: &Digest) -> usize {
+    a.iter()
+        .zip(b)
+        .enumerate()
+        .find_map(|(i, (x, y))| (x != y).then(|| 8 * i + (x ^ y).leading_zeros() as usize))
+        .unwrap_or(256)
+}
 
-    pub fn set(&mut self, mut id: Digest, desc: Option<&Value>) -> Result<()> {
-        let mut hash = desc
-            .map(|d| leaf_hash(id, d))
-            .transpose()?
-            .unwrap_or(EMPTY[256]);
-        for depth in (0..=256).rev() {
-            if hash == EMPTY[depth] {
-                self.0.remove(&(depth, id));
+#[derive(Clone)]
+struct Node {
+    id: Digest,
+    depth: usize,
+    hash: Digest,
+    cached: Digest,
+    children: Option<Arc<[Node; 2]>>,
+}
+
+impl Node {
+    fn above(&self, start: usize) -> Digest {
+        let mut h = self.hash;
+        for bit in (start..self.depth).rev() {
+            let empty = EMPTY[bit + 1];
+            h = if side(&self.id, bit) == 0 {
+                pair(h, empty)
             } else {
-                self.0.insert((depth, id), hash);
-            }
-            if depth == 0 {
-                break;
-            }
-            let (sibling, right) = ascend(&mut id, depth - 1);
-            let other = self.get(depth, sibling);
-            hash = if right {
-                pair(other, hash)
-            } else {
-                pair(hash, other)
+                pair(empty, h)
             };
         }
+        h
+    }
+
+    fn update(mut self, start: usize, id: Digest, value: Option<Digest>) -> Option<Self> {
+        let bit = shared(&self.id, &id);
+        if bit < self.depth {
+            let Some(hash) = value else { return Some(self) };
+            self.cached = self.above(bit + 1);
+            let other = Self::leaf(id, hash, bit + 1);
+            let children = if side(&id, bit) == 0 {
+                [other, self]
+            } else {
+                [self, other]
+            };
+            self = Self {
+                id,
+                depth: bit,
+                hash: pair(children[0].cached, children[1].cached),
+                cached: [0; 32],
+                children: Some(Arc::new(children)),
+            };
+        } else if let Some(children) = self.children.take() {
+            let mut children = Arc::unwrap_or_clone(children);
+            let index = side(&id, self.depth);
+            children.swap(0, index);
+            let [child, mut sibling] = children;
+            let Some(updated) = child.update(self.depth + 1, id, value) else {
+                sibling.cached = sibling.above(start);
+                return Some(sibling);
+            };
+            let mut children = [updated, sibling];
+            children.swap(0, index);
+            self.hash = pair(children[0].cached, children[1].cached);
+            self.children = Some(Arc::new(children));
+        } else {
+            self.hash = value?;
+        }
+        self.cached = self.above(start);
+        Some(self)
+    }
+
+    fn leaf(id: Digest, hash: Digest, start: usize) -> Self {
+        let mut node = Self {
+            id,
+            depth: 256,
+            hash,
+            cached: hash,
+            children: None,
+        };
+        node.cached = node.above(start);
+        node
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Tree(Option<Node>);
+impl Tree {
+    pub fn root(&self) -> Digest {
+        self.0.as_ref().map_or(EMPTY[0], |n| n.cached)
+    }
+    pub fn set(&mut self, id: Digest, desc: Option<&Value>) -> Result<()> {
+        let value = desc.map(|d| leaf_hash(id, d)).transpose()?;
+        self.0 = match self.0.take() {
+            None => value.map(|hash| Node::leaf(id, hash, 0)),
+            Some(node) => node.update(0, id, value),
+        };
         Ok(())
     }
 
-    pub fn proof(&self, mut id: Digest) -> Value {
+    pub fn proof(&self, id: Digest) -> Value {
         let mut path = vec![];
-        for bit in (0..256).rev() {
-            let (sibling, _) = ascend(&mut id, bit);
-            if let Some(hash) = self.0.get(&(bit + 1, sibling)) {
-                path.push(array([uint(bit as u64), bytes(hash)]));
+        let mut current = self.0.as_ref();
+        while let Some(node) = current {
+            let bit = shared(&node.id, &id);
+            if bit < node.depth {
+                path.push(array([uint(bit as u64), bytes(node.above(bit + 1))]));
+                break;
             }
+            let Some(children) = &node.children else {
+                break;
+            };
+            let index = side(&id, node.depth);
+            path.push(array([
+                uint(node.depth as u64),
+                bytes(children[1 - index].cached),
+            ]));
+            current = Some(&children[index]);
         }
-        array(path)
+        array(path.into_iter().rev())
     }
 }
 
@@ -276,7 +357,7 @@ impl Slot {
 
 fn positions(value: &Value) -> Result<()> {
     let entries = list(value)?;
-    if entries.len() > MAX_MEMBERS {
+    if entries.len() > 512 {
         return Err(invalid("Too many positions"));
     }
     let mut last = None;
@@ -322,7 +403,7 @@ impl Batch {
         Ok(batch)
     }
 
-    fn slot(&self, key: &Device) -> Result<Slot> {
+    pub(in crate::sync) fn slot(&self, key: &Device) -> Result<Slot> {
         let [request, _, issued, _, parent, revision] = tuple(&self.ticket)?;
         let [scope, author, incarnation, seq, operation, expires] =
             tuple(&tuple::<2>(request)?[0])?;

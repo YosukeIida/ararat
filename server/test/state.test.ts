@@ -21,6 +21,7 @@ const [create, remove, update, restore] = [12, 13, 14, 15].map(version =>
 const state: Admission = {
   key: binary(read("key")), scope: read("scope"), incarnation: fill(16, 6),
   sequence: 1n, revision: 5n, parent: binary(read("parentHash")), floor: 1n,
+  positions: tuple(tuple(read("parent"), 2)[0], 7)[2],
   ticket: read("ticket"), bitmap: fill(1), base: fill(32, 21), count: 2, now,
   override: id => equal(id, binary(reads[update][0])) ? reads[update][1] : null,
   committed: (id, incarnation) => equal(id, binary(read("parentDevice"))) && equal(incarnation, fill(16, 32)) ? 2n : 0n,
@@ -135,13 +136,23 @@ test("checks stored overrides, base coordinates, receipts and collection floor",
   }
 });
 
-test("accepts at most eight distinct committed dependencies", async () => {
-  const deps = Array.from({ length: 9 }, (_, i) => [fill(32, i), fill(16), 1n, fill(32)]);
-  const trusted = { ...state, committed: () => 1n };
-  await checkCommit(trusted, await resign(fields.with(3, deps.slice(1))));
-  const short = [deps[0].with(1, fill(15))];
-  await expect(checkCommit(trusted, await resign(fields.with(3, short)))).rejects.toThrow();
-  await expect(checkCommit(trusted, await resign(fields.with(3, deps)))).rejects.toThrow();
+test("positions and dependencies include retired writers up to the roster history limit", async () => {
+  const deps = Array.from({ length: 513 }, (_, i) => {
+    const id = fill(32);
+    new DataView(id.buffer).setUint32(28, i);
+    return [id, fill(16), 1n, fill(32)];
+  });
+  const submit = async (positions: Value[], dependencies: Value[]) => {
+    const trusted = { ...state, positions, committed: () => 1n };
+    const body = await resign(fields.with(3, dependencies), rows, m => m.with(2, [...positions,
+      tuple(m[2], 2).find(p => equal(binary(tuple(p, 4)[0]), binary(head[6])))!]));
+    return checkCommit(trusted, body);
+  };
+  const prior = deps.slice(0, 511);
+  await submit(prior, prior);
+  await expect(submit(prior, [deps[0].with(1, fill(15))])).rejects.toThrow();
+  await expect(submit(prior, deps)).rejects.toThrow();
+  await expect(submit(deps.slice(0, 512), [])).rejects.toThrow();
 });
 
 test("only a present base entry may claim an ordinal within the directory and bitmap", async () => {
@@ -246,9 +257,19 @@ test("a signed manifest must describe this transition and writer", async () => {
   }
   const extra = Array.from({ length: 7 }, (_, i) => [fill(32, i), fill(16), 1n, fill(32)]);
   const nine = [...extra, ...positions].sort((a, b) => binary(a[0])[0] - binary(b[0])[0]);
-  for (const invalid of [head.with(0, []), head.with(1, 6n), head.with(3, fill(31)), head.with(4, fill(32)),
+  await checkCommit({ ...state, positions: [...extra, positions[peer]] }, await resign(fields, rows, m => m.with(2, nine)));
+  for (const invalid of [head.with(2, [positions[writer]]),
+    head.with(2, positions.with(peer, positions[peer].with(3, fill(32)))), head.with(0, []), head.with(1, 6n), head.with(3, fill(31)), head.with(4, fill(32)),
     head.with(5, fill(32)), head.with(6, fill(32)), head.with(2, nine), head.with(2, positions.toReversed()),
     head.with(2, positions.toSpliced(writer, 1)), head.with(2, positions.with(writer, positions[writer].with(2, 2n)))]) {
     await expect(checkCommit(state, await resign(fields, rows, () => invalid))).rejects.toThrow();
   }
+});
+
+test("a replacement preserves the last position of the retired writer", async () => {
+  const parent = tuple(tuple(read("retiredParent"), 2)[0], 7);
+  const commit = parseCommit(raw("retiredCommit"));
+  const ticket = tuple(tuple(commit.batch, 2)[0], 6)[0];
+  await checkCommit({ ...state, ticket, revision: 6n, scope: parent[0], positions: parent[2],
+    parent: await digest("manifest", read("retiredParent")) }, raw("retiredCommit"));
 });

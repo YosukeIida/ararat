@@ -12,6 +12,7 @@ export interface Admission {
   sequence: bigint;
   revision: bigint;
   parent: Bytes;
+  positions: Value;
   floor: bigint;
   ticket: Value;
   override(id: Bytes): Value;
@@ -122,8 +123,12 @@ function readSet(state: Admission, reads: Value) {
   return { current: result, coordinates };
 }
 
+const maxPositions = 512;
+
 function checkDependencies(state: Admission, dependencies: Value) {
-  requireThat(Array.isArray(dependencies) && dependencies.length <= 8);
+  requireThat(Array.isArray(state.positions));
+  requireThat(Array.isArray(dependencies) && dependencies.length <= maxPositions);
+  let index = 0;
   let previous;
   for (const position of dependencies) {
     const [device, incarnation, seq, value] = tuple(position, 4);
@@ -131,7 +136,14 @@ function checkDependencies(state: Admission, dependencies: Value) {
     ordered(previous, writer);
     previous = writer;
     binary(value, 32);
-    requireThat(uint(seq, 1n) <= state.committed(writer, binary(incarnation, 16)));
+    const last = state.committed(writer, binary(incarnation, 16));
+    requireThat(uint(seq, 1n) <= last);
+    while (index < state.positions.length && !equal(binary(tuple(state.positions[index], 4)[0]), writer)) index++;
+    requireThat(index < state.positions.length);
+    const [, registered, sequence, digest] = tuple(state.positions[index++], 4);
+    same(incarnation, registered);
+    requireThat(last === sequence);
+    if (seq === last) same(value, digest);
   }
 }
 
@@ -197,7 +209,10 @@ export function checkCommit(state: Admission, commit: ReturnType<typeof parseCom
   same(signer, author);
   same(change, transition);
   binary(root, 32);
-  requireThat(revision === state.revision && Array.isArray(positions) && positions.length <= 8);
+  requireThat(revision === state.revision && Array.isArray(positions) && positions.length <= maxPositions);
+  requireThat(Array.isArray(state.positions));
+  const other = (p: Value) => !equal(binary(tuple(p, 4)[0]), binary(author));
+  same(positions.filter(other), state.positions.filter(other));
   let found = false;
   let last;
   for (const position of positions) {

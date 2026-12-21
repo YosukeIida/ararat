@@ -301,3 +301,19 @@ test("a writer sequence overtaken during a reservation is a conflict", async () 
   await result(await post("commit", body), 409);
   expect(await snapshot()).toEqual(before);
 });
+
+test("retired receipts bound dependencies until the epoch changes", async () => {
+  await sql(db => { db.exec("INSERT INTO device VALUES (?, ?, x'', 1, 4)", binary(read("parentDevice")), binary(read("parentKey"))); });
+  await evictDurableObject(relay());
+  const ticket = await reserve();
+  const dep = tuple(tuple(batch[3], 1)[0], 4);
+  const submit = async (p: Value) => post("commit", await attempt(ticket, batch.with(3, [p])));
+  await result(await submit(dep.with(2, 3n)), 400);
+  await result(await submit(dep.with(3, fill(32, 0))), 400);
+  await result(await submit(dep.with(2, 1n).with(3, fill(32, 0))));
+  const slots = () => sql(db => [db.exec("SELECT slot FROM writer ORDER BY slot").toArray(),
+    db.exec("SELECT n FROM meta WHERE n >= 6 ORDER BY n").toArray()]);
+  expect(await slots()).toEqual([[{slot: 0}, {slot: 1}], [{n: 6}, {n: 8}]]);
+  await sql(db => { db.exec("UPDATE sync_group SET epoch = 4, revision = 5"); });
+  expect(await slots()).toEqual([[{slot: 0}], [{n: 6}]]);
+});

@@ -308,6 +308,42 @@ fn shared_vectors() {
     mutations(&proof, &mut |bad| {
         assert!(manifest.verify_proof(&key, &batch, bad).is_err())
     });
+    let mut retired_slot = slot.clone();
+    *at(&mut retired_slot.scope, 4) = uint(5);
+    *at(&mut retired_slot.scope, 5) = bytes([36; 32]);
+    let replacement = Manifest {
+        scope: retired_slot.scope.clone(),
+        revision: 5,
+        parent: Some(prev),
+        transition: [36; 32],
+        signer: author,
+        ..anchor.clone()
+    };
+    let retired_parent = replacement.sign(&SEED).unwrap();
+    let retired_hash = hash_value("manifest", &retired_parent);
+    let mut retired_batch = batch.clone();
+    retired_batch.ticket = retired_slot
+        .ticket(
+            &retired_slot.sign(&SEED).unwrap(),
+            [24; 16],
+            NOW,
+            retired_hash,
+            6,
+        )
+        .unwrap();
+    let retired_signed = retired_batch.sign(&SEED).unwrap();
+    let mut retired_head = with_transition(&manifest, hash_value("batch", &retired_signed));
+    retired_head.scope = retired_slot.scope.clone();
+    retired_head.revision = 6;
+    retired_head.parent = Some(retired_hash);
+    let retired_proof = retired_head
+        .proof(&SEED, &retired_batch, retired_signed)
+        .unwrap();
+    record("retiredParent", &retired_parent);
+    record(
+        "retiredCommit",
+        &array([retired_proof, array(rows.clone())]),
+    );
     let root_input = array([
         bytes(tree.root()),
         bytes(base),
@@ -468,9 +504,22 @@ fn check_manifest(manifest: &Manifest, batch: &Batch, signed: &Value, head: &Val
     assert!(inconsistent.verify_proof(&key, batch, &proof).is_err());
     let mut reversed = manifest.positions.clone();
     reversed.as_array_mut().unwrap().reverse();
-    let nine =
-        array((0..9).map(|i| array([bytes([i; 32]), bytes([1; 16]), uint(1), bytes([2; 32])])));
-    for positions in [reversed, nine] {
+    let positions_for = |n: u32| {
+        array((0..n).map(|i| {
+            let mut id = [0; 32];
+            id[28..].copy_from_slice(&i.to_be_bytes());
+            array([bytes(id), bytes([1; 16]), uint(1), bytes([2; 32])])
+        }))
+    };
+    let mut observed = batch.clone();
+    observed.dependencies = positions_for(512);
+    observed.sign(&SEED).unwrap();
+    observed.dependencies = positions_for(513);
+    assert!(observed.sign(&SEED).is_err());
+    let mut full = manifest.clone();
+    full.positions = positions_for(512);
+    full.sign(&SEED).unwrap();
+    for positions in [reversed, positions_for(513)] {
         let mut value = original.clone();
         *at(&mut value, 2) = positions;
         assert!(Manifest::from_signed(&key, &encode(&resign("manifest", value))).is_err());

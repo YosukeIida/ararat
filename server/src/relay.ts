@@ -130,11 +130,12 @@ export class Relay extends DurableObject<Env> {
     const lease = db.lease(group);
     if (lease?.purpose === "rotation") throw new HttpError(409, BigInt(lease.expires) - time);
     const head = db.meta(metaSlot.head);
-    const revision = uint(tuple(tuple(head, 2)[0], 7)[1]) + 1n;
+    const [, previous, positions] = tuple(tuple(head, 2)[0], 7);
+    const revision = uint(previous) + 1n;
     const parent = digest("manifest", head);
     const [, base, count] = tuple(db.meta(metaSlot.base), 3);
     const state: Admission = {
-      key, incarnation, sequence, revision, parent, now: time, ticket: live ?? null,
+      key, incarnation, sequence, revision, parent, positions, now: time, ticket: live ?? null,
       scope: [2n, generation, bytes(group.group_id), BigInt(group.epoch), BigInt(group.revision), bytes(group.roster_hash)],
       base: binary(base, 32), count: Number(uint(count)), bitmap: binary(db.meta(metaSlot.bitmap)),
       floor: uint(tuple(db.meta(metaSlot.boundary), 2)[0]),

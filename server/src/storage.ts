@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS meta (n INTEGER PRIMARY KEY, b BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS writer (
   slot INTEGER PRIMARY KEY CHECK (slot >= 0), device BLOB NOT NULL UNIQUE, incarnation BLOB NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS retire_writers AFTER UPDATE OF epoch ON sync_group
+WHEN NEW.epoch > OLD.epoch BEGIN
+  DELETE FROM meta WHERE n IN (
+    SELECT 6 + 2 * slot FROM writer JOIN device ON writer.device = device.id WHERE removed IS NOT NULL
+  );
+  DELETE FROM writer WHERE device IN (SELECT id FROM device WHERE removed IS NOT NULL);
+END;
 `;
 
 export const schema = `
