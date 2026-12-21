@@ -20,8 +20,30 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod journal;
 use journal::{Change, Rows};
+mod ack;
 mod receive;
 mod send;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AckError {
+    Conflict,
+    Wait(u64),
+    Failed(super::Error),
+}
+
+impl From<super::Error> for AckError {
+    fn from(error: super::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+pub type AckResult = std::result::Result<(), AckError>;
+
+#[derive(Debug)]
+pub struct Poll {
+    pub sync: Result<Progress>,
+    pub ack: Option<AckResult>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Progress {
@@ -43,6 +65,7 @@ struct Intent {
 #[derive(Serialize, Deserialize)]
 struct Image {
     pin: StatePin,
+    ack_limit: u64,
     #[serde(skip)]
     directory: Directory,
     #[serde(skip)]
@@ -77,7 +100,7 @@ fn schema(db: &Connection) -> Result<()> {
  slot INTEGER PRIMARY KEY, image BLOB NOT NULL, anchor BLOB NOT NULL, prior BLOB);
  CREATE TABLE IF NOT EXISTS sync_rows(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS sync_pages(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
- CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB);")?;
+ CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0);")?;
     Ok(())
 }
 fn activate(
@@ -190,6 +213,7 @@ impl<'a> Replica<'a> {
     ) -> Result<()> {
         schema(db)?;
         let image = Image {
+            ack_limit: pin.manifest()?.revision,
             pin,
             directory,
             map,
@@ -256,6 +280,9 @@ impl<'a> Replica<'a> {
         self.persist(Change::Control)
     }
     fn persist(&mut self, change: Change) -> Result<()> {
+        if self.image.queue.is_empty() {
+            self.image.ack_limit = self.image.revision()?;
+        }
         let old = self.anchor.take();
         if self.image.pin.generation() > 0 && old.is_none() {
             return Err(invalid("Reopen interrupted sync writer"));
@@ -469,7 +496,7 @@ impl<'a> Replica<'a> {
         self.persist(if rotate {
             Change::Rotate
         } else {
-            Change::Control
+            Change::Evidence
         })?;
         Ok(None)
     }
@@ -510,9 +537,11 @@ impl Session<'_> {
         let now = self.client.request_time(self.seconds)?;
         let tx = db.unchecked_transaction()?;
         let (retry, raw): (i64, Vec<u8>) = tx
-            .query_row("SELECT retry,times FROM sync_pace", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT CASE WHEN ?1 THEN max(retry,ack_retry) ELSE retry END,times FROM sync_pace",
+                [action == "ack"],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?
             .unwrap_or((0, vec![0x80]));
         let retry = u64::try_from(retry).map_err(|_| invalid("Invalid saved retry"))?;
@@ -526,7 +555,7 @@ impl Session<'_> {
         }
         times.push(now);
         tx.execute(
-            "INSERT INTO sync_pace VALUES(1,0,?1,?2) ON CONFLICT(slot) DO UPDATE SET retry=0,times=excluded.times,reservation=coalesce(excluded.reservation,reservation)",
+            "INSERT INTO sync_pace(slot,retry,times,reservation) VALUES(1,0,?1,?2) ON CONFLICT(slot) DO UPDATE SET retry=0,times=excluded.times,reservation=coalesce(excluded.reservation,reservation)",
             params![pack(&times)?,(action=="slot").then_some(&body)],
         )?;
         tx.commit()?;
@@ -553,7 +582,11 @@ impl Session<'_> {
             .checked_add(wait)
             .ok_or_else(|| invalid("Invalid retry time"))?;
         db.execute(
-            "UPDATE sync_pace SET retry=max(retry,?1)",
+            if action == "ack" {
+                "UPDATE sync_pace SET ack_retry=max(ack_retry,?1)"
+            } else {
+                "UPDATE sync_pace SET retry=max(retry,?1)"
+            },
             [i64::try_from(until).map_err(|_| invalid("Invalid retry time"))?],
         )?;
         Ok(Reply::Wait(until))
@@ -657,3 +690,6 @@ fn captured(db: &Connection) -> Result<Vec<(i64, Intent)>> {
     }
     Ok(intents)
 }
+
+#[cfg(test)]
+mod ack_test;

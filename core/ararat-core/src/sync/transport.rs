@@ -1213,7 +1213,7 @@ impl<'a> Client<'a> {
     }
 
     pub fn state_request(&self, epoch: u64, read_key: &Digest, seconds: u64, action: &str, body: Vec<u8>) -> Result<Response> {
-        if !matches!(action, "slot" | "commit" | "release" | "page") {
+        if !matches!(action, "slot" | "commit" | "release" | "page" | "ack") {
             return Err(invalid("Unknown state route"));
         }
         let path = format!("/v2/groups/{}/epochs/{epoch}/{action}", base64url(&self.group));

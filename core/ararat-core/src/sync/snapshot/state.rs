@@ -250,7 +250,7 @@ pub fn verify_path(root: Digest, mut id: Digest, desc: Option<&Value>, path: &Va
     Ok(())
 }
 
-fn signed(domain: &str, seed: &Digest, value: Value) -> Value {
+pub(in crate::sync) fn signed(domain: &str, seed: &Digest, value: Value) -> Value {
     let sig = crypto::sign(seed, &statement(domain, &value));
     array([value, bytes(sig)])
 }
