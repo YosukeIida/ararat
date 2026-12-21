@@ -5,7 +5,9 @@ use ararat_core::sync::{
 };
 use std::{
     collections::BTreeMap,
-    env, thread,
+    env,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -32,10 +34,14 @@ struct Run {
     id: String,
     scope: Value,
     read: Digest,
+    requests: AtomicUsize,
 }
 
 impl Run {
     fn call(&self, path: &str, body: &Value) -> Value {
+        if path != "/v1/time" {
+            self.requests.fetch_add(1, Ordering::Relaxed);
+        }
         let result = http_at(
             LOOPBACK_MEASURE,
             path,
@@ -77,6 +83,7 @@ impl Run {
             ("Ararat-Auth-Device-Proof", proof(seed, "device")),
             ("Ararat-Auth-Epoch-Proof", proof(&self.read, "epoch-read")),
         ];
+        self.requests.fetch_add(1, Ordering::Relaxed);
         let (status, raw) = http_at(LOOPBACK_MEASURE, &target, "POST", &headers, &body);
         assert!(
             status == 200 || (matches!(action, "slot" | "commit") && status == 409),
@@ -319,6 +326,7 @@ fn load() {
         id: hex(&random::<16>()),
         scope: Value::Null,
         read: random(),
+        requests: AtomicUsize::new(0),
     };
     let time = run.call("/v1/time", &Value::Null);
     run.scope = array([
@@ -467,22 +475,10 @@ fn load() {
             }
         }
     }
-    let result = run.call("/finish", &Value::Null);
-    let [
-        rows,
-        deleted,
-        proof_deletes,
-        page_rows,
-        alarms,
-        requests,
-        wakes,
-        drains,
-    ] = tuple(&result).each_ref().map(number);
-    println!("events {requests} {wakes}");
-    assert_eq!(proof_deletes, (devices * count) as u64);
+    assert_eq!(run.call("/finish", &Value::Null), Value::Null);
+    assert_eq!(state.proofs.len(), devices * count);
     assert_eq!(peer_fetches, devices * count * (devices - 1));
     assert_eq!(checks, count.div_ceil(10) * devices);
-    assert_eq!(page_rows, (peer_fetches + checks) as u64);
     let winners = if stagger {
         "staggered".to_string()
     } else {
@@ -498,20 +494,23 @@ fn load() {
             retries[(retries.len() * p as usize).div_ceil(100) - 1].to_string()
         }
     };
-    let header = "| commits | peer fetches | checks + ACKs | inserts | page_budget rows | rowsWritten incl. DELETE | DELETE | real setAlarm | real wakes | forced drains | total | proof mean/max B | first slots | commit 409 retries | slot 409 responses | retried slots | real retry p50/p95 ms | max retries/device | real max wait/device ms | real max slot TTL s | elapsed s |";
-    println!("{header}");
-    println!("|{}", "---|".repeat(header.matches('|').count() - 1));
-    println!(
-        "| {} | {peer_fetches} | {checks} | {} | {page_rows} | {rows} | {deleted} | {alarms} | {wakes} | {drains} | {} | {:.1}/{} | {winners} | {} | {slot_conflicts} | {} | {}/{} | {max_retries:?} | {max_wait:?} | {max_ttl} | {:.2} |",
-        lengths.len(),
-        state.items.len(),
-        rows + alarms,
-        lengths.iter().sum::<usize>() as f64 / lengths.len() as f64,
-        lengths.iter().max().unwrap(),
-        state.commit_retries,
-        retries.len(),
-        percentile(50),
-        percentile(95),
-        start.elapsed().as_secs_f64()
-    );
+    let stats = serde_json::json!({
+        "requests": run.requests.into_inner(),
+        "commits": lengths.len(),
+        "peerFetches": peer_fetches,
+        "checks": checks,
+        "inserts": state.items.len(),
+        "proof": format!("{:.1}/{}", lengths.iter().sum::<usize>() as f64 / lengths.len() as f64,
+            lengths.iter().max().unwrap()),
+        "winners": winners,
+        "commitRetries": state.commit_retries,
+        "slotConflicts": slot_conflicts,
+        "retried": retries.len(),
+        "retryMs": format!("{}/{}", percentile(50), percentile(95)),
+        "maxRetries": format!("{max_retries:?}"),
+        "maxWait": format!("{max_wait:?}"),
+        "maxTtl": max_ttl,
+        "elapsed": format!("{:.2}", start.elapsed().as_secs_f64()),
+    });
+    println!("load {stats}");
 }

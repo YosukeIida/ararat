@@ -83,22 +83,52 @@ export async function events(script, from, to) {
   return page.events;
 }
 
-export async function loadCpu(from, to, requests, wakes, query = events) {
-  const samples = [];
-  for (let start = from; start < to; start += 120000) {
-    const page = await query("ararat-sync-measure", start, Math.min(start + 120000, to));
-    for (const { $workers: runtime } of page) {
-      if (runtime?.eventType !== "fetch" && runtime?.eventType !== "alarm") continue;
-      if (runtime.outcome !== "ok" || !Number.isFinite(runtime.cpuTimeMs)) throw new Error("Invalid CPU sample");
-      samples.push(runtime);
+export function totals(entries, requests) {
+  const sums = { rows: 0, deletions: 0, proofDeletes: 0, pageRows: 0, alarms: 0, drains: 0 };
+  const counts = { start: 0, finish: 0, fetch: 0, alarm: 0 };
+  for (const entry of entries) {
+    if (!entry.object || entry.object !== entries[0].object || !Object.hasOwn(counts, entry.syncMeasure)) {
+      throw new Error("Invalid or overlapping measurement runs");
+    }
+    counts[entry.syncMeasure]++;
+    for (const key of Object.keys(sums)) {
+      if (!Number.isSafeInteger(entry[key]) || entry[key] < 0) throw new Error("Invalid measurement count");
+      sums[key] += entry[key];
     }
   }
-  const worker = samples.filter(s => s.eventType === "fetch" && s.executionModel !== "durableObject" && !s.durableObjectId);
-  const alarms = samples.filter(s => s.eventType === "alarm");
-  if (alarms.length !== wakes || worker.length !== requests + 1 || samples.length !== requests * 2 + 1 + wakes) {
+  if (counts.start !== 1 || counts.finish !== 1 || counts.fetch !== requests - 2) {
+    throw new Error("Incomplete or overlapping DO measurements. Check log ingestion.");
+  }
+  return { ...sums, wakes: counts.alarm };
+}
+
+export async function loadMetrics(from, to, requests, query = events) {
+  const entries = [];
+  let worker = 0;
+  let relay = 0;
+  let alarms = 0;
+  let cpu = 0;
+  for (let start = from; start < to; start += 60000) {
+    const page = await query("ararat-sync-measure", start, Math.min(start + 60000, to));
+    for (const { $workers: runtime, source } of page) {
+      const entry = source?.syncMeasure ? source : source?.message;
+      if (entry?.syncMeasure) {
+        entries.push(entry);
+        continue;
+      }
+      if (runtime?.eventType !== "fetch" && runtime?.eventType !== "alarm") continue;
+      if (runtime.outcome !== "ok" || !Number.isFinite(runtime.cpuTimeMs)) throw new Error("Invalid CPU sample");
+      cpu += runtime.cpuTimeMs;
+      if (runtime.eventType === "alarm") alarms++;
+      else if (runtime.executionModel === "durableObject" || runtime.durableObjectId) relay++;
+      else worker++;
+    }
+  }
+  const result = totals(entries, requests);
+  if (alarms !== result.wakes || worker !== requests + 1 || relay !== requests) {
     throw new Error("Incomplete or overlapping CPU samples. Retry the saved interval after log ingestion.");
   }
-  return samples.reduce((sum, s) => sum + s.cpuTimeMs, 0);
+  return { ...result, cpu };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
