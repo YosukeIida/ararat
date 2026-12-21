@@ -1,6 +1,8 @@
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
-  base64url, binary, decode, encode, equal, hash, logBytes, requireThat, tuple, uint,
-  validSignature, type Bytes, type Value,
+  base64url, binary, decode, encode, equal, logBytes, requireThat, tuple, uint,
+  type Bytes, type Value,
 } from "./wire";
 
 export interface Admission {
@@ -28,8 +30,18 @@ function statement(domain: string, value: Value): Value {
   return ["ararat-sync/v2/" + domain, value];
 }
 
-function digest(domain: string, value: Value) {
-  return hash(encode(statement(domain, value)));
+function validSignature(key: Bytes, message: Value, signature: Bytes) {
+  try {
+    return !ed25519.Point.fromBytes(key, true).isSmallOrder() &&
+      !ed25519.Point.fromBytes(signature.subarray(0, 32)).isSmallOrder() &&
+      ed25519.verify(signature, encode(message), key, { zip215: false });
+  } catch {
+    return false;
+  }
+}
+
+export function digest(domain: string, value: Value) {
+  return sha256(encode(statement(domain, value)));
 }
 
 export function requestDigest(raw: Bytes) {
@@ -37,17 +49,17 @@ export function requestDigest(raw: Bytes) {
   return digest("request", raw);
 }
 
-async function signed(domain: string, key: Bytes, envelope: Value) {
+function signed(domain: string, key: Bytes, envelope: Value) {
   const [value, signature] = tuple(envelope, 2);
-  requireThat(await validSignature(key, statement(domain, value), binary(signature, 64)));
+  requireThat(validSignature(key, statement(domain, value), binary(signature, 64)));
   return value;
 }
 
-export async function checkTicket(state: Admission, ticket: Value) {
-  same(ticket, state.ticket);
+export function checkTicket(state: Admission, ticket: Value) {
+  requireThat(equal(encode(ticket), encode(state.ticket)), 409);
   const [request, id, issued, expires, parent, revision] = tuple(ticket, 6);
   const [scope, author, incarnation, sequence, operation, limit] =
-    tuple(await signed("slot", state.key, request), 6);
+    tuple(signed("slot", state.key, request), 6);
   const [protocol, deployment, group, epoch, roster, tip] = tuple(scope, 6);
   same(scope, state.scope);
   requireThat(protocol === 2n);
@@ -58,7 +70,7 @@ export async function checkTicket(state: Admission, ticket: Value) {
   binary(tip, 32);
   binary(id, 16);
   binary(operation, 16);
-  requireThat(equal(binary(author, 32), await hash(state.key)) &&
+  requireThat(equal(binary(author, 32), sha256(state.key)) &&
     equal(binary(incarnation, 16), state.incarnation) && uint(sequence, 1n) === state.sequence &&
     equal(binary(parent, 32), state.parent) && uint(revision, 2n) === state.revision);
   requireThat(uint(limit) <= uint(issued) + 60n);
@@ -81,10 +93,11 @@ function ordered(previous: Bytes | undefined, id: Bytes) {
   requireThat(i >= 0 && previous[i] < id[i]);
 }
 
-async function readSet(state: Admission, reads: Value) {
+function readSet(state: Admission, reads: Value) {
   requireThat(Array.isArray(reads) && reads.length <= 2048);
   const result = new Map<string, ReturnType<typeof descriptor> | null>();
   const ordinals = new Set<number>();
+  const coordinates = new Map<string, number>();
   let previous;
   for (const read of reads) {
     const [key, old, ordinal] = tuple(read, 3);
@@ -95,17 +108,18 @@ async function readSet(state: Admission, reads: Value) {
       requireThat(state.override(id) === null);
       const [base, index, entry] = tuple(ordinal, 3);
       same(base, state.base);
-      same(entry, await digest("entry", [id, old]));
+      same(entry, digest("entry", [id, old]));
       const n = Number(uint(index));
       requireThat(old !== null && n < state.count && n < 100000 && !ordinals.has(n) &&
         (n >> 3) < state.bitmap.length && !(state.bitmap[n >> 3] & (128 >> (n % 8))));
       ordinals.add(n);
+      coordinates.set(base64url(id), n);
     } else {
       same(old, state.override(id));
     }
     result.set(base64url(id), old === null ? null : descriptor(old));
   }
-  return result;
+  return { current: result, coordinates };
 }
 
 function checkDependencies(state: Admission, dependencies: Value) {
@@ -121,19 +135,28 @@ function checkDependencies(state: Admission, dependencies: Value) {
   }
 }
 
-export async function checkCommit(state: Admission, raw: Bytes) {
+export function parseCommit(raw: Bytes) {
   requireThat(raw.length <= logBytes, 413);
   const [proof, rows] = tuple(decode(raw), 2);
   const [batch, manifest] = tuple(proof, 2);
-  const [ticket, clock, floor, dependencies, reads, writes] =
-    tuple(await signed("batch", state.key, batch), 6);
-  const { group, epoch, author, operation, issued } = await checkTicket(state, ticket);
+  const fields = tuple(tuple(batch, 2)[0], 6);
+  const [slot, id] = tuple(fields[0], 6);
+  const [, author, incarnation, sequence, operation] = tuple(tuple(slot, 2)[0], 6);
+  return { proof, rows, batch, manifest, id, author, incarnation, sequence, operation };
+}
+
+export function checkCommit(state: Admission, commit: ReturnType<typeof parseCommit>) {
+  const { proof, rows, batch, manifest } = commit;
+  const [ticket, clock, floor, dependencies, reads, writes] = tuple(signed("batch", state.key, batch), 6);
+  const { group, epoch, author, operation, issued } = checkTicket(state, ticket);
   const [millis, counter, node] = tuple(clock, 3);
   same(node, author);
   requireThat(uint(millis) <= (issued + 300n) * 1000n && uint(counter) <= 0xffffffffn);
   requireThat(uint(floor) >= state.floor && uint(floor) < state.revision);
   checkDependencies(state, dependencies);
-  const current = await readSet(state, reads);
+  const { current, coordinates } = readSet(state, reads);
+  const items = [];
+  let bitmap;
   requireThat(Array.isArray(writes) && writes.length > 0);
   const bodies = tuple(rows, writes.length);
   let previous;
@@ -142,26 +165,33 @@ export async function checkCommit(state: Admission, raw: Bytes) {
     const id = binary(key, 32);
     ordered(previous, id);
     previous = id;
-    const old = current.get(base64url(id));
+    const name = base64url(id);
+    const old = current.get(name);
+    const ordinal = coordinates.get(name);
+    if (ordinal !== undefined) {
+      bitmap ??= state.bitmap.slice();
+      bitmap[ordinal >> 3] |= 128 >> (ordinal % 8);
+    }
     const { generation, version, content, deleted } = descriptor(next);
     requireThat(old !== undefined);
     if (old === null) requireThat(!deleted);
     else requireThat(!equal(version, old.version) &&
       equal(generation, old.generation) === !(old.deleted && !deleted));
     const row = bodies[i];
+    items.push({ id, value: encode([next, row]), insert: old === null || ordinal !== undefined });
     requireThat(encode(row).length <= logBytes - 4096, 413);
     const [body, signature] = tuple(row, 2);
     const [aad, nonce, ciphertext] = tuple(body, 3);
     same(aad, [2n, group, epoch, author, operation, id, generation, version, deleted]);
     binary(nonce, 24);
     const length = binary(ciphertext).length;
-    requireThat(length >= 1040 && length % 1024 === 16 && equal(content, await digest("row", row)));
-    requireThat(await validSignature(state.key, statement("item", await digest("ciphertext", body)),
+    requireThat(length >= 1040 && length % 1024 === 16 && equal(content, digest("row", row)));
+    requireThat(validSignature(state.key, statement("item", digest("ciphertext", body)),
       binary(signature, 64)));
   }
-  const transition = await digest("batch", batch);
+  const transition = digest("batch", batch);
   const [scope, revision, positions, root, change, parent, signer] =
-    tuple(await signed("manifest", state.key, manifest), 7);
+    tuple(signed("manifest", state.key, manifest), 7);
   same(scope, state.scope);
   same(parent, state.parent);
   same(signer, author);
@@ -184,5 +214,5 @@ export async function checkCommit(state: Admission, raw: Bytes) {
     }
   }
   requireThat(found);
-  return transition;
+  return { transition, items, bitmap, proof, manifest, operation };
 }

@@ -1,5 +1,20 @@
-import { decode, encode, equal, fromKey, now, requireThat, u64key, type Bytes, type Value } from "./wire";
+import { decode, encode, equal, fromKey, now, requireThat, tuple, u64key, type Bytes, type Value } from "./wire";
 import { fresh, principal, type Proof, type Route } from "./routes";
+
+export const metaSlot = { head: 1, base: 2, bitmap: 3, boundary: 4 };
+
+export const stateSchema = `
+CREATE TABLE IF NOT EXISTS base (n INTEGER PRIMARY KEY, b BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS item (
+  e INTEGER NOT NULL, k BLOB NOT NULL, v INTEGER NOT NULL, b BLOB NOT NULL, PRIMARY KEY (e, k)
+);
+CREATE INDEX IF NOT EXISTS item_revision ON item(e, v, k);
+CREATE TABLE IF NOT EXISTS proof (v INTEGER PRIMARY KEY, b BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (n INTEGER PRIMARY KEY, b BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS writer (
+  slot INTEGER PRIMARY KEY CHECK (slot >= 0), device BLOB NOT NULL UNIQUE, incarnation BLOB NOT NULL
+);
+`;
 
 export const schema = `
 CREATE TABLE IF NOT EXISTS sync_group (
@@ -201,6 +216,26 @@ export class RelayStorage {
 
   run<T>(mutate: () => T): T {
     return this.storage.transactionSync(mutate);
+  }
+
+  meta(slot: number): Value {
+    const row = this.get<{ b: ArrayBuffer }>("SELECT b FROM meta WHERE n = ?", slot);
+    return row ? decode(bytes(row.b)) : null;
+  }
+
+  setMeta(slot: number, value: Value) {
+    this.query("INSERT INTO meta VALUES (?, ?) ON CONFLICT(n) DO UPDATE SET b = excluded.b",
+      slot, bind(encode(value)));
+  }
+
+  writer(device: Bytes) {
+    const row = this.get<{ slot: number; incarnation: ArrayBuffer }>(
+      "SELECT slot, incarnation FROM writer WHERE device = ?", bind(device));
+    if (!row) return;
+    const receiptSlot = 6 + 2 * row.slot;
+    const receipt = this.meta(receiptSlot);
+    return { incarnation: bytes(row.incarnation), receiptSlot, ackSlot: receiptSlot + 1,
+      receipt: receipt === null ? null : tuple(receipt, 5) };
   }
 
   group(): GroupRow | undefined {

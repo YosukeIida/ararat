@@ -1,9 +1,11 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { expect, test } from "vitest";
 import fixtures from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json";
-import { checkCommit, checkTicket, requestDigest, type Admission } from "../src/state";
+import { checkCommit as commit, checkTicket as ticketCheck, parseCommit, requestDigest, type Admission } from "../src/state";
 import { binary, decode, encode, equal, hash, logBytes, tuple, type Value } from "../src/wire";
 
+const checkCommit = async (state: Admission, raw: Uint8Array<ArrayBuffer>) => commit(state, parseCommit(raw));
+const checkTicket = async (...args: Parameters<typeof ticketCheck>) => ticketCheck(...args);
 const raw = (name: keyof typeof fixtures) =>
   Uint8Array.from(fixtures[name].match(/../g)!, pair => parseInt(pair, 16));
 const read = (name: keyof typeof fixtures) => decode(raw(name));
@@ -71,7 +73,7 @@ test("Rust's four writes, reservation and receipt round trip", async () => {
   expect(await resign()).toEqual(raw("commit"));
   expect(await replaceRows([update], {})).toEqual(raw("commit"));
   await checkTicket(state, state.ticket);
-  expect(await checkCommit(state, raw("commit"))).toEqual(read("transition"));
+  expect((await checkCommit(state, raw("commit"))).transition).toEqual(read("transition"));
   expect(await requestDigest(raw("commit"))).toEqual(read("requestDigest"));
   const otherRoot = await resign(fields, rows, m => m.with(3, fill(32)));
   expect(await requestDigest(otherRoot)).not.toEqual(read("requestDigest"));
