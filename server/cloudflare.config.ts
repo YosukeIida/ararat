@@ -23,17 +23,23 @@ const stagingOrigin = "https://ararat-sync-staging.invalid";
 const compatibilityDate = "2026-12-08";
 
 export default defineConfig(({ mode }) => {
-  if (mode === "staging-probe") {
+  const probe = mode === "measure-probe";
+  const measure = mode === "measure";
+  const measureName = "ararat-sync-measure";
+  const measureOrigin = process.env.MEASURE_ORIGIN ?? "";
+  if ((measure || probe) && !measureOrigin) throw new Error("Set MEASURE_ORIGIN for the measurement Worker");
+  if (mode === "staging-probe" || probe) {
     return {
       worker: {
-        name: "ararat-sync-staging-probe",
+        name: probe ? "ararat-sync-measure-probe" : "ararat-sync-staging-probe",
         entrypoint: "./scripts/staging-probe.ts",
         compatibilityDate,
         workersDev: false,
         previewUrls: false,
         env: {
-          TARGET: bindings.worker({ worker: stagingName, dev: { remote: true } }),
-          ORIGIN: bindings.text(stagingOrigin),
+          TARGET: bindings.worker({ worker: probe ? measureName : stagingName, dev: { remote: true } }),
+          ORIGIN: bindings.text(probe ? measureOrigin : stagingOrigin),
+          LOOPBACK: bindings.text(probe ? "http://127.0.0.1:18760" : "http://127.0.0.1:8787"),
         },
       },
     };
@@ -51,8 +57,8 @@ export default defineConfig(({ mode }) => {
     generation: "LCwsLCwsLCwsLCwsLCwsLA",
     key: stagingKey,
   } : {
-    name: "ararat-sync-local",
-    origin: mode === "checkpoint-test" || mode === "http-test" ? "http://127.0.0.1:18759" : "http://127.0.0.1:8787",
+    name: measure ? measureName : "ararat-sync-local",
+    origin: measure ? measureOrigin : mode === "checkpoint-test" || mode === "http-test" ? "http://127.0.0.1:18759" : "http://127.0.0.1:8787",
     generation: "KysrKysrKysrKysrKysrKw",
     key: localKey,
   };
@@ -61,11 +67,11 @@ export default defineConfig(({ mode }) => {
     worker: {
       name,
       domains: production ? [productionDomain] : [],
-      entrypoint: mode === "checkpoint-test" ? "./test/checkpoint-clock.ts" : "./src/worker.ts",
+      entrypoint: measure ? "./test/measure.ts" : mode === "checkpoint-test" ? "./test/checkpoint-clock.ts" : "./src/worker.ts",
       compatibilityDate,
       workersDev: false,
       previewUrls: false,
-      observability: { enabled: staging, logs: { invocationLogs: staging, headSamplingRate: 1 } },
+      observability: { enabled: staging || measure, logs: { invocationLogs: staging || measure, headSamplingRate: 1 } },
       env: {
         DEPLOYMENT_GENERATION: bindings.text(generation),
         ORIGIN: bindings.text(origin),
@@ -74,8 +80,8 @@ export default defineConfig(({ mode }) => {
         RETIREMENT_NOTICES: bindings.text("{}"),
         METRICS: bindings.text(staging ? "1" : "0"),
         RELAY: bindings.durableObject({ worker: name, exportName: "Relay" }),
-        SOURCE_LIMIT: bindings.rateLimit({ namespace: production ? "3" : "1", simple: { limit: 120, period: 60 } }),
-        GROUP_LIMIT: bindings.rateLimit({ namespace: production ? "4" : "2", simple: { limit: 240, period: 60 } }),
+        SOURCE_LIMIT: bindings.rateLimit({ namespace: measure ? "5" : production ? "3" : "1", simple: { limit: measure ? 8 * 60 : 120, period: 60 } }),
+        GROUP_LIMIT: bindings.rateLimit({ namespace: measure ? "6" : production ? "4" : "2", simple: { limit: 240, period: 60 } }),
       },
       exports: { Relay: exports.durableObject({ storage: "sqlite" }) },
     },

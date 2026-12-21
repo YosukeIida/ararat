@@ -46,6 +46,14 @@ async function measure() {
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from <= 0 || to <= from) {
     throw new Error("Usage: node scripts/measure.mjs <start-unix-ms> <end-unix-ms>");
   }
+  const data = summarize(await events(script, from, to));
+  console.log(JSON.stringify({ from, to, ...data }, null, 2));
+  if (data.maxWorkerCpuMs >= 10 || data.workerCpu.some(sample => sample.outcome !== "ok")) {
+    process.exitCode = 1;
+  }
+}
+
+export async function events(script, from, to) {
   const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? "";
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (!/^[a-f0-9]{32}$/.test(account) || !token) {
@@ -72,11 +80,25 @@ async function measure() {
   if (page.events.length >= eventLimit || page.count > page.events.length) {
     throw new Error("Staging sample was truncated. Query a shorter interval.");
   }
-  const data = summarize(page.events);
-  console.log(JSON.stringify({ from, to, ...data }, null, 2));
-  if (data.maxWorkerCpuMs >= 10 || data.workerCpu.some(sample => sample.outcome !== "ok")) {
-    process.exitCode = 1;
+  return page.events;
+}
+
+export async function loadCpu(from, to, requests, wakes, query = events) {
+  const samples = [];
+  for (let start = from; start < to; start += 120000) {
+    const page = await query("ararat-sync-measure", start, Math.min(start + 120000, to));
+    for (const { $workers: runtime } of page) {
+      if (runtime?.eventType !== "fetch" && runtime?.eventType !== "alarm") continue;
+      if (runtime.outcome !== "ok" || !Number.isFinite(runtime.cpuTimeMs)) throw new Error("Invalid CPU sample");
+      samples.push(runtime);
+    }
   }
+  const worker = samples.filter(s => s.eventType === "fetch" && s.executionModel !== "durableObject" && !s.durableObjectId);
+  const alarms = samples.filter(s => s.eventType === "alarm");
+  if (alarms.length !== wakes || worker.length !== requests + 1 || samples.length !== requests * 2 + 1 + wakes) {
+    throw new Error("Incomplete or overlapping CPU samples. Retry the saved interval after log ingestion.");
+  }
+  return samples.reduce((sum, s) => sum + s.cpuTimeMs, 0);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
