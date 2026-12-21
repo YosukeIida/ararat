@@ -317,3 +317,213 @@ test("retired receipts bound dependencies until the epoch changes", async () => 
   await sql(db => { db.exec("UPDATE sync_group SET epoch = 4, revision = 5"); });
   expect(await slots()).toEqual([[{slot: 0}], [{n: 6}]]);
 });
+
+const page = (cursor: Value, limit = 128n, freeze = false) => post("page", [cursor, limit, freeze]);
+const fetchPage = async (cursor: Value, limit?: bigint) => tuple(await result(await page(cursor, limit)), 6);
+
+test("pages return the signed proof once and split tied IDs in byte order", async () => {
+  const [proof, bodies] = await attempt(await reserve());
+  await result(await post("commit", [proof, bodies]));
+  const measured = vi.spyOn(RelayStorage.prototype, "run");
+  const expected = tuple(batch[5], 4).map((write, i) => {
+    const [id, descriptor] = tuple(write, 2);
+    return [5n, id, encode([descriptor, bodies[i]])];
+  });
+  for (let i = 0; i < 5; ++i) {
+    const [head, proofs, items, , done] = await fetchPage(4n);
+    expect([head, proofs, items, done]).toEqual([proof[1], [[5n, encode(proof)]], expected, true]);
+  }
+  const counts = measured.mock.contexts.map(db => (db as RelayStorage).rowsRead);
+  console.log("page reads, one proof and four items", counts);
+  expect(counts).toEqual([14, 14, 14, 14, 14]);
+  expect(Math.max(...counts)).toBeLessThanOrEqual(32);
+  const [, proofs, first, cursor, done] = await fetchPage(4n, 3n);
+  expect([proofs, first, done]).toEqual([[[5n, encode(proof)]], expected.slice(0, 2), false]);
+  const [, rest, last, , complete] = await fetchPage(cursor);
+  expect([rest, last, complete]).toEqual([[], expected.slice(2), true]);
+});
+
+test("a pending row overwritten between pages extends the cut to the new head", async () => {
+  await sql(db => {
+    db.exec("INSERT INTO proof VALUES (4, ?)", encode(parent));
+    db.exec("INSERT INTO item VALUES (3, ?, 4, x'01')", fill(32, 0));
+  });
+  const [, , first, cursor, done] = await fetchPage(3n, 2n);
+  expect([first, done]).toEqual([[[4n, fill(32, 0), fill(1, 1)]], false]);
+  const change = await attempt(await reserve());
+  await result(await post("commit", change));
+  const [head, proofs, items, , complete] = await fetchPage(cursor);
+  expect([head, proofs, complete]).toEqual([change[0][1], [[5n, encode(change[0])]], true]);
+  expect(tuple(items, 4).map(row => tuple(row, 3)[0])).toEqual([5n, 5n, 5n, 5n]);
+});
+
+test.each(["requests", "reads"])("page %s stop until UTC rollover and resume after eviction", async column => {
+  await result(await post("commit", await attempt(await reserve())));
+  const [, , first, cursor] = await fetchPage(4n, 2n);
+  await sql(db => db.exec("UPDATE page_budget SET " + column + " = ?", column === "requests" ? 8000 : 2499969).toArray());
+  const stopped = await page(cursor);
+  await result(stopped, 429);
+  expect(stopped.headers.get("Retry-After")).toBe(String(86400 - seconds % 86400));
+  await evictDurableObject(relay());
+  await result(await page(cursor), 429);
+  seconds += 86400 - seconds % 86400;
+  const resumed = await fetchPage(cursor);
+  expect(await fetchPage(cursor)).toEqual(resumed);
+  const [, proofs, rest, , done] = resumed;
+  expect([proofs, done]).toEqual([[], true]);
+  expect([...tuple(first, 1), ...tuple(rest, 3)].map(row => tuple(row, 3)[1]))
+    .toEqual(tuple(batch[5], 4).map(write => tuple(write, 2)[0]));
+});
+
+test("base replacement invalidates explicit cursors", async () => {
+  const [, , , cursor] = await fetchPage(4n);
+  await sql(db => db.exec("UPDATE meta SET b = ? WHERE n = 2", encode([1n, fill(32, 22), 0n])).toArray());
+  await result(await page(cursor), 409);
+  expect(tuple((await fetchPage(4n))[3], 4)[0]).toEqual(fill(32, 22));
+});
+
+test("read lease excludes slots, survives eviction and cannot displace an outstanding ticket", async () => {
+  const ticket = await reserve();
+  await result(await page(4n, 1n, true), 409);
+  await result(await post("release", ticket));
+  expect(tuple(await result(await page(4n, 1n, true)), 6)[5]).toBe(now() + 5n);
+  await evictDurableObject(relay());
+  const blocked = await post("slot", signed("slot", slot));
+  await result(blocked, 409);
+  expect(blocked.headers.get("Retry-After")).toBe("5");
+  seconds += 5;
+  await reserve();
+});
+
+test("page requires v2 signatures and bounds the cursor and row count", async () => {
+  await result(await send("POST", path + "page", await identity(seed), encode([4n, 1n, false]),
+    { epoch: 3n, read: epochSeed }), 401);
+  await result(await page(4n, 129n), 400);
+  await result(await page([fill(32, 21), 4n, 4n, fill(31, 1)]), 400);
+  await result(await page(5n), 409);
+});
+
+test("bulk pages meter actual scans including lookahead and stop before the next large body", async () => {
+  await sql(db => {
+    db.exec("INSERT INTO proof VALUES (4, ?)", encode(parent));
+    for (let i = 0; i < 130; ++i) db.exec("INSERT INTO item VALUES (3, ?, 4, x'01')", fill(32, i));
+  });
+  const measured = vi.spyOn(RelayStorage.prototype, "run");
+  const [, , first, cursor, done] = await fetchPage(3n);
+  expect(first).toHaveLength(127);
+  expect(done).toBe(false);
+  const [, , rest, , complete] = await fetchPage(cursor);
+  expect(rest).toHaveLength(4);
+  expect(complete).toBe(true);
+  const counts = measured.mock.contexts.map(db => (db as RelayStorage).rowsRead);
+  console.log("bulk page reads, 128 and 4 records", counts);
+  expect(counts).toEqual([138, 14]);
+  expect(await sql(db => db.exec("SELECT reads,requests FROM page_budget").one()))
+    .toEqual({ reads: 152, requests: 2 });
+  await sql(db => { db.exec("UPDATE item SET b = zeroblob(600000) WHERE k IN (?, ?)", fill(32, 127), fill(32, 128)); });
+  const [, , large, next, more] = await fetchPage(cursor);
+  expect(large).toHaveLength(1);
+  expect(more).toBe(false);
+  expect((await fetchPage(next))[2]).toHaveLength(3);
+});
+
+test("the final daily request shrinks to the remaining scan budget", async () => {
+  await result(await post("commit", await attempt(await reserve())));
+  await sql(db => { db.exec("INSERT INTO page_budget VALUES (1, ?, 2499968, 7999, 0)", Number(now() / 86400n)); });
+  const [, proofs, items, cursor, done] = await fetchPage(4n);
+  expect(proofs).toHaveLength(1);
+  expect(items).toHaveLength(3);
+  expect(done).toBe(false);
+  const counters = await sql(db => db.exec("SELECT requests, reads FROM page_budget").one());
+  expect(counters.requests).toBe(8000);
+  expect(counters.reads).toBeLessThanOrEqual(2500000);
+  await result(await page(cursor), 429);
+});
+
+test("ordered proof pages reject gaps and cursors below the collection floor", async () => {
+  await result(await post("commit", await attempt(await reserve())));
+  await result(await page(3n), 409);
+  await sql(db => { db.exec("INSERT INTO proof VALUES (4, ?)", encode(parent)); });
+  const [, proofs, items, cursor, done] = await fetchPage(3n, 1n);
+  expect([proofs, items, done]).toEqual([[[4n, encode(parent)]], [], false]);
+  expect((await fetchPage(cursor, 1n))[1]).toHaveLength(1);
+  await sql(db => { db.exec("UPDATE meta SET b = ? WHERE n = 4", encode([5n, parent])); });
+  await result(await page(cursor), 409);
+});
+
+test("a lost reply can only resume from the client's last durable cursor", async () => {
+  await result(await post("commit", await attempt(await reserve())));
+  const cursor = (await fetchPage(4n, 2n))[3];
+  const lost = await fetchPage(cursor, 1n);
+  await evictDurableObject(relay());
+  await result(await page(null), 400);
+  expect(await fetchPage(cursor, 1n)).toEqual(lost);
+  expect(tuple(lost[2], 1)[0]).toEqual(tuple((await fetchPage(4n))[2], 4)[1]);
+});
+
+test("an ordinary page spends one reserved write and no ordinary or protected writes", async () => {
+  const before = await snapshot();
+  const measured = vi.spyOn(RelayStorage.prototype, "run");
+  await fetchPage(4n);
+  await fetchPage(4n);
+  expect(measured.mock.contexts.map(db => (db as RelayStorage).rowsWritten)).toEqual([1, 1]);
+  expect(await snapshot()).toEqual(before);
+  expect(await sql(db => db.exec("SELECT requests FROM page_budget").one())).toEqual({ requests: 2 });
+});
+
+test("a missing final proof and item positions ahead of proofs are conflicts", async () => {
+  await result(await page(3n), 409);
+  await sql(db => { db.exec("INSERT INTO proof VALUES (4, ?)", encode(parent)); });
+  await result(await page([fill(32, 21), 3n, 4n, fill(32, 0)]), 409);
+});
+
+test("a byte-limited proof page defers items until the last proof", async () => {
+  await sql(db => { db.exec("INSERT INTO proof VALUES (3, zeroblob(600000)), (4, zeroblob(600000))"); });
+  const [, proofs, items, cursor, done] = await fetchPage(2n);
+  expect(tuple(tuple(proofs, 1)[0], 2)[0]).toBe(3n);
+  expect([items, done]).toEqual([[], false]);
+  const [, rest, rows, , complete] = await fetchPage(cursor);
+  expect(tuple(tuple(rest, 1)[0], 2)[0]).toBe(4n);
+  expect(rows).toHaveLength(1);
+  expect(complete).toBe(true);
+});
+
+const pageState = () => sql(db => ["page_budget", "lease", "nonce", "day_budget"].map(table =>
+  db.exec("SELECT * FROM " + table).toArray()));
+
+test("a refused lease leaves both budgets and the nonce unchanged", async () => {
+  await sql(db => { db.exec("UPDATE day_budget SET ordinary = 50000"); });
+  const before = await pageState();
+  await result(await page(4n, 1n, true), 507);
+  expect(await pageState()).toEqual(before);
+});
+
+test("read leases leave a five-second publication window across midnight and eviction", async () => {
+  seconds += 86400 - seconds % 86400 - 5;
+  await result(await page(4n, 1n, true));
+  const busy = await page(4n, 1n, true);
+  await result(busy, 409);
+  expect(busy.headers.get("Retry-After")).toBe("5");
+  seconds += 5;
+  await evictDurableObject(relay());
+  await fetchPage(4n);
+  const blocked = await page(4n, 1n, true);
+  await result(blocked, 409);
+  expect(blocked.headers.get("Retry-After")).toBe("5");
+  await result(await post("slot", signed("slot", slot.with(5, now() + 5n))));
+  seconds += 5;
+  await result(await page(4n, 1n, true));
+});
+
+test("unexpected scan costs beyond the reservation roll back the lease and counters", async () => {
+  await fetchPage(4n);
+  await sql(db => { db.exec("UPDATE page_budget SET reads = 2499968"); });
+  const before = await pageState();
+  const meta = RelayStorage.prototype.meta;
+  vi.spyOn(RelayStorage.prototype, "meta").mockImplementationOnce(function (this: RelayStorage, slot) {
+    this.rowsRead += 32;
+    return meta.call(this, slot);
+  });
+  await result(await page(4n, 1n, true), 429);
+  expect(await pageState()).toEqual(before);
+});
