@@ -624,16 +624,23 @@ impl Intent {
                 return false;
             }
         }
+        let mut indices = Vec::with_capacity(next.ops.len());
         for (op, before) in next.ops.iter().zip(&next.before) {
-            if let Some(prev) = self.ops.iter_mut().find(|p| p.key == op.key) {
-                prev.body = op.body.clone();
+            if let Some(i) = self.ops.iter().position(|p| p.key == op.key) {
+                indices.push(i);
+                self.ops[i].body = op.body.clone();
             } else {
+                indices.push(self.ops.len());
                 self.ops.push(op.clone());
                 self.before.push(before.clone());
             }
         }
         self.references.extend_from_slice(&next.references);
-        self.edits += next.edits;
+        self.edits.extend(
+            next.edits
+                .iter()
+                .map(|edit| edit.iter().map(|&i| indices[i]).collect()),
+        );
         true
     }
 }
@@ -642,7 +649,7 @@ impl Intent {
 fn combine_requires_the_previous_value_as_the_next_precondition() {
     let mut first = Intent {
         id: [1; 16],
-        edits: 1,
+        edits: vec![vec![0]],
         clear: false,
         expires: 0,
         references: vec![],
