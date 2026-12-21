@@ -10,6 +10,44 @@ npm exec -- cf dev
 
 The dev server binds `http://127.0.0.1:8787`. Each start uses an empty local SQLite Durable Object. Stop the dev server before running the tests. The Vitest suite runs inside workerd. The HTTP test starts the same local Worker, builds the Rust Core test and uses `curl` over loopback. Its two SQLite stores use disposable synthetic data.
 
+## Measure v2 writes
+
+Run `node scripts/sync-load.mjs --devices 2 --count 120 --stagger --speed 1` in `server/` for one hour of §6 writes on local workerd (port 18760). Each of 1–8 writers commits every 30 seconds. After each commit every peer fetches changes from its last revision. Every ten rounds and at the end each writer checks the page and sends a signed ACK. With two writers, 960 rounds cover eight active hours (1,920 commits, 200 inserts, 3,448 updates).
+
+- `--stagger` spaces writers evenly. Omitting it forces simultaneous slot requests every round. First wins then depend on arrival order. Use at least three writers to study repeated contention since a lone loser retries unopposed. Per-writer maxima count retries per acquisition and time from first request to acquisition. Retry p50 and p95 start at the first slot 409 response. The table counts slot 409 responses and slots requiring retries separately. If the collection floor advances after reservation and commit returns `[409, null]`, the driver fetches the reservation and floor again, signs again and counts a commit retry.
+- `--speed` (default 6) compresses only writes and periodic checks. Slot expiry, 409 waits plus jitter, setAlarm, alarm wakes and collection run in real time. Use `--speed 1` for §6 comparisons.
+- Each run uses a fresh Durable Object. Post-setup rowsWritten includes page_budget updates and proof deletions. The total adds successful setAlarm calls during the run. Forced drains at the end contribute SQL writes only and are excluded from wakes and setAlarm. Eviction invalidates the counters and fails the run. Local CPU is the change in workerd process CPU time from ps, including setup.
+
+At the default speed of 6, up to three writers pass the preflight check. At speed 1, all eight pass. With d writers, each writer requests a slot, commits and fetches d − 1 peer changes per round. Every ten rounds, a page check and an ACK add two requests. Allow `c = 2 × ⌈speed / 5⌉` requests per minute for these checks and ACKs. The relay counts requests within each calendar minute. Rounding up the number of rounds per minute gives the per-writer estimate `r = (d + 1) × ⌈2 × speed⌉ + c`. Before sending any request, the driver requires both `r ≤ 60` per writer and `d × r ≤ 240` per group.
+
+| Writers | Example speed | Per writer/min | Group/min | Preflight |
+|---|---:|---:|---:|---|
+| 3 | 6 | 52 | 156 | Pass |
+| 4 | 5.5 | 59 | 236 | Pass |
+| 4 | 5.6 | 64 | 256 | Reject |
+| 8 | 1.5 | 29 | 232 | Pass |
+| 8 | 2 | 38 | 304 | Reject |
+
+All writers share a source, so the measurement Worker allows 480 requests per minute per source. The estimate excludes retries and any extra check at the end of a partial ten-round cycle. Reduce speed on HTTP 429.
+
+Before sending requests, the driver checks that the entire run fits within one UTC day’s allowances. For `count` rounds per writer, page requests must satisfy `d(d − 1) × count + d × ⌈count / 10⌉ ≤ 8,000` and proof deletions must satisfy `d × count ≤ 6,400`. Reduce `--count` if either limit is exceeded. Eight active hours with two writers produce 192 checks. The 576 daily checks in §6 include another 384 idle checks. Add one page write and two ACK writes per idle check for that daily comparison.
+
+The Free daily quota is shared across the account. On the production account, an eight-hour run consumes about 20,000 writes from the same allowance.
+
+Only design runs private staging. Set MEASURE_ORIGIN to the internal HTTPS origin without a trailing slash and set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN with the permissions below. Use the dedicated measurement Worker through a remote Service Binding. Run one load at a time. After logs arrive, repeat only the last command if samples are missing.
+
+```sh
+npm exec -- cf deploy --dry-run --mode measure
+npm exec -- cf deploy --mode measure
+mkdir -p ../.scratch
+node scripts/sync-load.mjs --staging --stagger --speed 1 > ../.scratch/load.json
+node scripts/sync-load.mjs --report ../.scratch/load.json
+```
+
+After saving the results or abandoning the run, design checks the account and Worker name and removes the dedicated Worker with `npm exec -- cf workers delete ararat-sync-measure`.
+
+The staging table sums Worker and Durable Object CPU milliseconds including alarm invocations. The fixture uses synthetic data and a shared in-memory reference state. It does not measure two Macs or their local stores.
+
 ## Private staging
 
 The `staging` mode uses a separate generation, script name and synthetic operator verifier. The signed origin `https://ararat-sync-staging.invalid` is an internal Service Binding URL. The config disables workers.dev and preview URLs and defines no routes or custom domains. The `staging-probe` mode connects the local loopback server to the deployed staging Worker through a remote Service Binding. The probe is for local development. The fixture signing seeds are public test values.
