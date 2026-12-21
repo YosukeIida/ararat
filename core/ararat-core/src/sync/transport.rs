@@ -1397,6 +1397,7 @@ pub fn base64url(input: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::sync::http_origin::loopback;
     use super::*;
     use std::cell::Cell;
 
@@ -1436,7 +1437,7 @@ mod tests {
                 requests: Cell::new(0),
             };
             let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
-            let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
             client.with_relay_clock(&|| Ok(86400)).proof_range(head, 0, 1, &[4; 32]).err().unwrap()
         };
         assert_eq!(read(uint(60)).0, "Relay returned HTTP 429");
@@ -1452,7 +1453,7 @@ mod tests {
                 requests: Cell::new(0),
             };
             let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
-            let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
             client.proof_range(head, 0, 1, &[4; 32]).err().unwrap().0
         };
         assert_eq!(read(Value::Null), "Relay returned HTTP 409");
@@ -1469,7 +1470,7 @@ mod tests {
                 requests: Cell::new(0),
             };
             let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: end }, digest: [5; 32] };
-            Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32]))
+            Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32]))
                 .unwrap().log_range(head, after, 1, &[4; 32])
         };
         assert!(read(&[], 5, 5).unwrap().entries.is_empty());
@@ -1488,7 +1489,7 @@ mod tests {
                 body: encode(&array(fields.iter().copied().map(uint))),
                 requests: Cell::new(0),
             };
-            Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32]))
+            Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32]))
                 .unwrap().limits(1, 1, &[4; 32])
         };
         let mut fields = [0, 0, 75_000, 168 * LOG_LIMIT as u64, 0, 0, 0, 0, 86400];
@@ -1514,7 +1515,7 @@ mod tests {
         };
         let client = Client::new(
             &relay,
-            "http://127.0.0.1:18759",
+            loopback(),
             [1; 16],
             [2; 16],
             Zeroizing::new([3; 32]),
@@ -1525,7 +1526,7 @@ mod tests {
         let mut fields = [0, 0, 0, 0, 0, 0, 49999, 0, 0].map(uint);
         fields[8] = Value::Null;
         let relay = Bulk { body: encode(&array(fields)), ..relay };
-        let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+        let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
         assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(9), Some(DailyLimit { reset: None }));
     }
 
@@ -1540,7 +1541,7 @@ mod tests {
             };
             let client = Client::new(
                 &relay,
-                "http://127.0.0.1:18759",
+                loopback(),
                 [1; 16],
                 [2; 16],
                 Zeroizing::new([3; 32]),

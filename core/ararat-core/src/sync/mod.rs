@@ -2,6 +2,9 @@ pub(crate) mod archive;
 pub mod catchup;
 pub mod clock;
 pub mod crypto;
+#[cfg(test)]
+#[path = "../../tests/sync_support/http_origin.rs"]
+mod http_origin;
 pub mod initial;
 pub mod merge;
 pub mod membership;

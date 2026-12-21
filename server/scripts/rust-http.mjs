@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer as createListener } from "node:net";
 import { createServer } from "vite";
 
 const [argument] = process.argv.slice(2);
@@ -29,9 +30,17 @@ const tests = cycle ? [
     : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
 ];
 
+if (!staging) {
+  const listener = createListener();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  process.env.ARARAT_SYNC_HTTP_PORT = String(listener.address().port);
+  await new Promise(resolve => listener.close(resolve));
+}
+
 for (const test of tests) {
   const server = await createServer(staging ? { mode: "staging-probe" } : {
-    mode: checkpoint ? "checkpoint-test" : "http-test", server: { port: 18759 },
+    mode: checkpoint ? "checkpoint-test" : "http-test", server: { port: Number(process.env.ARARAT_SYNC_HTTP_PORT) },
   });
   try {
     await server.listen();
