@@ -1,0 +1,251 @@
+# Current state and live sync
+
+TASK-101 · Proposal for review · 2026-12-21 · [日本語](sync-redesign.ja.md)
+
+Store the encrypted current workspace. Send change notifications separately. Keep signed evidence of changes until every member acknowledges them or 30 days elapse. A Mac verifies continuity from its Keychain pin except on its first return after that deadline. The recovery phrase opens the current state only.
+
+This replaces the history path in [protocol §§1–9](sync-protocol.md) and [architecture §8](architecture.md#8-sync). Production had zero groups at the decision. Use a fresh protocol domain and deployment generation, reject old clients on all routes including bootstrap and locator, and build no migration or compatibility path. Keep TASK-098 from stage 1 onward (retain stage 0) and TASK-099 on hold. After acceptance fold these rules and test vectors into both editions of the protocol, update architecture §8 and retire this proposal as a normative source.
+
+The old relay stopped on day 53 at the cumulative 100,000-log limit (TASK-077, 232.72 MB). Normal append checks the writer head and checkpoint. The 50% rejection and about 2.3 s rebuild in TASK-098 describe simultaneous sends in an experimental all-head check. Neither figure predicts the new path.
+
+## 1. State and authority
+
+Keep one SQLite Durable Object (DO) per deployment generation, including the locator. The DO orders requests and sees opaque keys. Rust owns meaning. Each Mac keeps a verified shared state, pending local intent and a derived workspace. Keep the existing scope, administration, OPAQUE pairing, recovery authority, request authentication, epoch read proof, deployment fence, independent pins and limits on clock skew. Assume honest active members. A malicious relay can deny service or isolate branches. A compromised member can sign bad state.
+
+An item here groups one logical entity including existence and all fields, generations, raw causal maxima, dependencies, clocks and unknown versions. A standalone setting or independent record has its own key. Use canonical CBOR and domain-separated hashes and signatures throughout. Derive a separate name key per epoch via HKDF. Use the full HMAC over family and stable internal ID as the 32-byte external ID. Encrypt each replacement under the epoch content key with XChaCha20-Poly1305, fresh nonce, 1 KiB padding and no compression. Bind protocol, group, epoch, author, operation ID, external ID, generation and version in AAD. Sign the ciphertext digest including header and nonce. Recompute names after decryption. Never expose the internal ID or field names. IP, writer, timing, size bucket, repeated touches and items changed together remain visible within an epoch. Rekeying changes names but cannot hide timing correlations.
+
+### Storage layout
+
+A device incarnation is a registered writer identity. Replacement fences the old identity, making its writes invalid (§§3–4 of the protocol). A pin is the verified position kept independently in Keychain. A cut is the complete state at a given group revision. The signed manifest identifies that cut (§3).
+
+The base is the encrypted snapshot installed at genesis or rotation. Its directory gives each item an ordinal. An override is a later row for that item. A leaf describes an item by external ID, generation, version and content digest. A tombstone is a non-live record of a deletion (§4).
+
+| DO storage | Key | Value and lifetime |
+|---|---|---|
+| base(n,b) | Packed slot and chunk number | Immutable encrypted base or descriptor chunk until retirement and collection |
+| item(e,k,v,b) | Epoch e and external ID k | Latest revision v and encrypted live row or tombstone b with signed version header. Index (e,v,k) |
+| proof(v,b) | Group revision | Signed transition and manifest until collection |
+| meta(n,b) | Fixed integer slots | Head, base pointer, bitmap, collection position and boundary manifest (the signed cut at that position) |
+| Writer receipt in meta | Incarnation slot | Last committed sequence, operation ID, ticket ID, signed request digest and result |
+| ACK in meta | Incarnation slot | Highest verified revision, hash, signature and reset status |
+| day_budget, range_budget, nonce | Current UTC day counters or request nonce | Ordinary and protected writes, bulk read reservations, replay protection with expiry (§8) |
+| Ticket in memory | Group | One expiring reservation (§2), no SQL row |
+
+The base mask is a bitmap of superseded ordinals (12,500 bytes for 100,000 items). The base-only version is (base digest, ordinal, leaf digest). On first change check base identity, a bit equal to 0 and no override, then set that bit permanently for this base. The DO checks bounds and bit state. Peers verify the ordinal against the authenticated directory. New IDs have no ordinal.
+
+Read unmasked base items and overlay the latest rows. Collecting a deleted override cannot reveal an old base value. The manifest binds the bitmap digest. Apply §4 to non-live entries before use.
+
+## 2. Atomic changes across items
+
+**Operation ID** is a random ID for a frozen unit of editing intent. Keep it across retries and rebuilds of that intent. Freeze a bundle before requesting a slot. Later edits wait for the next operation. Allow only one outstanding operation per incarnation.
+
+An **attempt** is one ticket for that operation. Its unique random ticket ID identifies the attempt. Retransmission uses identical signed bytes and fresh HTTP authentication. A new ticket always needs a new signature.
+
+The **writer sequence** counts committed operations per incarnation, starting at 1 without gaps. Every attempt proposes last committed sequence plus 1. Rejection stores no receipt and consumes no sequence or revision. Never advance to another operation until the outstanding result is known.
+
+### From reservation to commit
+
+| Step | Mac | DO |
+|---|---|---|
+| 1 | Persist intent and operation ID, catch up and prepare ciphertext. Sign the slot request with scope, incarnation, sequence, operation ID and expiry. | Authenticate, check current roster and sequence. Give rotation priority. Return an existing matching ticket without extension, or create a ticket for the next revision and return the preceding manifest. |
+| 2 | Verify through that parent (§3). Reuse unrelated writes. If a dependency changed, release the ticket, merge and prepare another attempt. | Reserve only final publication, including roster changes. Return 409 with remaining seconds when busy. |
+| 3 | Sign the batch, then its resulting manifest at the ticket revision. Persist the signed body in SQLite and its digest, ticket, operation ID, sequence and signature in device-local Keychain before sending. | Keep the reservation only in memory. The proposed revision is still uncommitted. |
+| 4 | Submit the signed bytes. Reconcile the returned revision and digest before clearing the outbox. | Execute the transaction below. Send a hint only after commit. |
+
+The signed batch binds 3 groups of fields.
+
+- Authority and time. Protocol, group, epoch, roster revision and hash, device, incarnation and HLC (§6 of the protocol).
+- Identity. Writer sequence, operation ID and complete ticket including expiry, parent and proposed revision.
+- Data. Observed dependencies, sorted read set and writes. The read set lists absence or generation and version for every target and required reference. Writes bind fresh versions, ciphertext digests, bitmap changes and deletions.
+
+In a single synchronous transaction recheck current authorization and immutable signed bytes. First match the last SQL receipt by incarnation, sequence, operation ID and signed request digest. Return the stored result on an exact retry even after expiry. Reject any other use of a committed sequence or a gap. Allow a surviving writer to query its own receipt under current credentials after rotation.
+
+For a new commit require the exact live ticket, DO time before expiry, authorized signatures, current epoch and roster, unfenced writer, verified collection position, valid preconditions, complete distinct writes, matching body digests and sufficient budget. Assign the reserved next group revision once. Stamp all rows and atomically update the bitmap, proof, head, receipt and counters. Release the ticket. Failure leaves shared state unchanged. There is no global root CAS.
+
+### Failure handling
+
+| Failure | DO storage and reply | Next Mac action |
+|---|---|---|
+| Slot reply lost | No SQL change. Same live ticket or a fresh reservation after loss. | Repeat the slot request. Sign only for the returned ticket. |
+| Commit request lost | No receipt. Accept exact retry while live, otherwise reject it. | Resend unchanged. After definitive rejection reacquire with the same sequence and operation ID. |
+| Commit reply lost before expiry | Durable receipt returns the original result. | Retry identical bytes and verify the receipt. |
+| Commit reply lost after expiry | Receipt lookup precedes expiry and returns the same result. | Resolve before requesting another ticket. |
+| Mac sleeps holding ticket | Receipt if committed, otherwise only a volatile ticket until loss or expiry. | On wake reconcile any sent attempt first, then reacquire if needed. |
+| Older attempt arrives after rebuild | Reject wrong ticket or conflicting digest at committed sequence. No new receipt. | Continue with the current attempt only. |
+| DO hibernates or restarts | SQL survives. Return a committed result or reject the lost ticket. | Silently reacquire after resolving uncertainty. |
+
+The slot request writes no SQL nonce. Replaying it after commit fails the next-sequence check. Before commit the replay can at most reserve the same intent until the signed request expires. A replacement ticket has a new random ID. A lost ticket cannot authorize a commit and the SQL receipt and sequence prevent a second commit. If SQLite no longer matches Keychain, stop sending and use the restored-writer fence (§4 of the protocol).
+
+Propose a nonrenewable 5-second maximum, capped by request expiry. Retry a busy slot after the indicated delay with jitter within 48 requests per minute. Do not long-poll. The final sleep or quit flush waits at most 150 ms in total and leaves uncertain operations queued. One extra round trip and serialization ensure a signed final cut even if every Mac disconnects. Measure fairness and signing latency in §7.
+
+## 3. Verification and delivery
+
+Order live leaves by raw external ID. Use a sparse binary Merkle tree keyed by the 256 ID bits, most significant first. Hash canonical leaf descriptors, empty subtrees and ordered pairs of child hashes in distinct domains. Cache unchanged subtrees locally. Bind the live tree root, base identity and bitmap digest in the state root. The live tree has no deletion flag. A delete replaces the leaf with absence and binds the signed tombstone digest in the transition.
+
+Each proof contains the old and new descriptors (including absence), bitmap changes, signed batch metadata without bodies and the signed manifest. Hash the batch before signing the manifest. The manifest binds protocol, group, epoch, roster revision and hash, group revision, writer positions and digests, state root, transition digest, previous signed manifest hash and signer. Genesis has an empty parent. Membership changes also advance the chain.
+
+**Cost estimate.** At 100 bytes per leaf, hashing a flat list of 100,000 items across 57,600 revisions would process 576 GB. At an assumed 1 GB/s this alone takes 576 seconds, or 10 ms per publication. Use incremental roots from the start. For one changed ID per revision, 256 pairs of 32-byte hashes per path give about 944 MB of child hashes in total. The byte-rate model excludes short-message overhead, tree construction, signatures and I/O. Measure real time on a Mac before setting the final ticket duration.
+
+**Continuity check**
+
+1. Start from the deployment, group, roster, epoch, group revision, manifest hash, root and writer positions pinned in Keychain. If the local descriptor map is missing, obtain the full current map and the proofs back to the pin.
+2. For a missing map, walk proofs backwards. Match each new descriptor and bitmap change before restoring the prior value. At a rotation use the signed maps in §5. Require the reconstructed map and bitmap to reproduce the pinned root.
+3. Verify forward without gaps in group revisions or committed writer sequences. Check parents, authorization at each revision, signatures, observed dependencies, preconditions, exact changes and every resulting root. Reject rollback, omissions, unexplained additions and conflicting hashes. This checks signed continuity. The semantics of overwritten bodies still depend on honest authors.
+
+A read lease briefly freezes publication to let a reader finish a consistent cut. An ACK is a signed acknowledgment of durable installation.
+
+- Ask for head H. Fetch proofs in order and latest rows using `WHERE e=? AND (v,k)>(?,?) AND v<=? ORDER BY v,k LIMIT ?` with v the revision and k the ID. Stage pages separately, including ties across pages. Apply deletion from proofs. Check the final set against the reconstructed map, verify signatures, AEAD, padding, schema, references and clocks, then merge and repair. If row 105 moved to 120 while reading through 110, extend through 120 or restart at a new head. Never declare 110 complete with a missing body. Under sustained churn take a bounded read lease to finish. Restart on base change. Reuse verified pages only when their digests still match.
+- Keep the prior state and pending edits until a complete candidate is durable. Journal the candidate in SQLite, advance Keychain, then atomically activate the matching state and cursor. After a crash finish the matching journal or refetch through the pin. Never lower the pin. Sign an ACK over scope, incarnation, revision and manifest hash only after activation and reconciliation of older pending operations. A temporary page cursor cannot authorize writes or GC.
+- A Hibernation WebSocket carries only a high-water hint. Coalesce duplicates. On launch, wake, reconnect, gaps and every five minutes fetch from the verified cursor over authenticated HTTP. A successful send or hint alone never completes sync. Persist retry time and staged progress across restarts. Respect UTC reset and per-minute limits even outside a normal cycle.
+
+## 4. Collection and the returning Mac
+
+Keep the deletion frontier (including generation and causal dots) in the encrypted tombstone row until collection. Bind its digest in the deletion proof. While present it participates in the read set and merge even though it contributes no live leaf. A later restore replaces that row only after checking its version. Reclaim by exact ID and deletion version so a concurrent restore survives. Discarding the tombstone leaves the signed live root unchanged. Check the writer's observed floor under the same transaction as admission. At expiry invalidate outstanding tickets from lagging writers before reclaiming anything.
+
+The collection floor is the last revision whose proof may be discarded. Track the highest contiguous ACK per active incarnation. An ACK cannot pass an unresolved restore or older queued write unless it has been safely rebased and no longer needs the old evidence. A join installs a signed cut first. A replacement fences the predecessor and inherits its ACK position and unresolved work. Only signed removal drops a member from the minimum.
+
+Advance through the greater of the minimum ACK and the contiguous prefix aged 30 days from commit. Persist the floor and signed boundary manifest before bounded cleanup of proofs and tombstones. An alarm handles idle groups. Retain membership evidence, current sealed key deliveries (§5 of the protocol), writer fences, base mask and application data including permanent profile deletion markers and unknown live records.
+
+Require a fresh random ID for creation. Never convert a stale put into a create. Restore before collection must observe all deletions and start a new generation. After collection explicit recreation requires a fresh ID. Reject replay and writes based below the floor.
+
+Mark lagging incarnations for reset at expiry. Keep them on the roster but refuse writes until installation. Never authorize discard from a missing proof, an error or relay time alone. Pin the last verified contact with the TLS /time sample (worker.ts, protocol §6), local wall time, boot ID and continuous clock. Require both relay and local elapsed intervals to support 30 days of absence and check the floor against the pin. On the same boot require the continuous clock including sleep to agree with wall time. Across boots require independent corroboration of elapsed time if continuity is unavailable. On conflict or uncertainty keep the edits, stop and seek corroboration from another Mac.
+
+When a Mac returns after expiry verify the signed membership chain, removal evidence, sealed key delivery, active signer, full latest manifest, chunks, overrides and root. Reject any state older than or conflicting with the known pin. Only on this first return accept the signed state without the intervening change proofs. Stage first, then replace shared state, discard unsent shared edits and outstanding old attempts, fence the old writer session and pin the reset cut before enabling writes. Preserve local-only data. Persist the notification with the reset so a crash cannot hide it. Show “This Mac was inactive for a long time and has been updated to match your other Macs.” If applicable also show “Unsent edits on this Mac were discarded.” No new pairing. Subsequent writes sign the reset manifest as ancestor and resume normal checks.
+
+**Fork check.** A pins 120, B last knew 70. A relay shows returning B a valid stale 90. On an honest DO a write based on 90 cannot get a slot on that branch. If an isolated relay accepts B’s 91, A rejects 91 as rollback. If the relay extends that fork to 121, the predecessor at 120 must match A’s exact hash. Replaying B’s signed bytes on A’s branch changes the ticket, parent or position. Even an unrelated item fails verification. Two conflicting signed successors of 90 show a fork only with evidence of acceptance on both branches. A signature from an abandoned attempt alone is insufficient. An older prefix alone shows staleness. A missing link only proves failure to verify. If A never sees B’s branch, or both lose independent evidence and trust the same stale cut, detection is impossible. A signature alone cannot establish global freshness.
+
+On rollback or fork stop both sending and applying changes. Preserve the pin, last verified workspace, outbox, signed conflicting manifests, relevant proofs and roster locally. Show “Sync stopped because the history conflicts with this Mac. Edits are saved here.” Compare independently with another Mac before recovery. Never auto-reset on this error.
+
+## 5. Merge and rotation
+
+Preserve [§§6–7](sync-protocol.md#6-merge-rules) in Rust. The transport revision gives no edit priority. Preserve causal intent separately from the publication parent. Merge per wire key, retain causal maxima, choose existence and generation before dependent fields, let explicit delete win concurrent edits and require restore to observe all deletes. Use (millis, counter, device, sequence) for concurrent values, retain the raw maximum last_selected in the winning generation, and preserve unknown versions. Rebase unsigned intent using existing reorder and clock rules. Never restamp signed operations.
+
+Replace merge.rs State.batches, heads, checkpoint fields and replay via at(heads()) with a persisted map from Key to the frontier of Entry values. A frontier holds causal maxima plus the retained activity maximum. Feed this map to selected, winner and fields::rows, then repair the derived workspace. Keep the verified high-water clock separately.
+
+A Dot identifies an operation by epoch, device incarnation and committed writer sequence. Dependencies store the greatest observed sequence per incarnation in that epoch. Entry::observed_by compares the corresponding component with the dot sequence using ≥. Only a verified rotation establishes coverage of the prior epoch. Preserve original dots on carryover and revalidate pending intent against the new base. Never infer observation from the ticket revision.
+
+Use the destination eligibility rules for Today and relay-time expiry rules for timer-only entries in protocol §§6–7.
+
+- Keep membership, owner and archive state together in item_place. Move descendants changing profiles atomically. Repair a concurrent new child using the full eligible path. Break folder cycles by move HLC and ID. Try a valid previous parent, source Today, eligible Today in the same profile, then Archive. A concurrent space deletion cannot erase a new tab. Keep deleted-profile rescue and binding rules. Derive inherited archive after tree repair and before split collapse. Repair writes no synthetic edits.
+- Order equal fractional keys by ID. When key_between lacks a strict interval, reassign the affected run and insert in the same batch. Check both bounds. Never split an indivisible move or renumbering. If it exceeds the request or daily budget, keep it pending and show the reason.
+- Freeze confirmed Clear Archive IDs using fresh relay time for timer-only entries. Recheck eligibility before each bounded batch, preserving renewals, restores and later additions. Persist progress and operation IDs. Resume after conflict, crash or quota reset.
+
+For removal, phrase change and recovery rotation keep the existing exclusion closure, explicit review, self-removal prohibition and surviving sponsor rules. Verify before freezing, reserve the day and bytes, then freeze roster and final head by lease and verify the final delta. Generate independent epoch and recovery secrets. Canonically serialize all current live state including causal metadata. Re-encrypt in new names and chunks. Persist stage ID, signed index, encrypted bytes and progress before upload. Resume identical chunks, check contiguous indices, lengths and hashes, and review again after a lost freeze.
+
+Include every uncollected tombstone as a non-live base entry in the same chunks. Preserve its original deletion revision and time, causal frontier, generation and version, and authenticate its new ID and ordinal in the signed base. No per-item SQL insert is required. The empty override namespace therefore loses no deletions. Ignore a base tombstone once its deletion revision passes behind or reaches the floor. Physical ciphertext remains until base retirement. Never expose it as live or use it to authorize a restore after collection.
+
+Group revisions, ACK positions, collection floor, writer sequences, receipts, reset status and fences continue across rotation. Installing a key alone never acknowledges data. If A deletes X and B queues a restore before C is removed, B withholds its ACK for X, verifies the rotation and retries against the carried tombstone using its new base coordinate. A concurrent stale edit still loses. Only the expired reset in §4 discards that pending restore.
+
+The rotation proof signs both old and new manifest hashes via a separate signed link between epochs, with old final root, new base root, roster transition and digest of the chunk index. The new manifest names the old parent. Keep the old final descriptor map and bitmap with this link until the normal proof floor passes it, packed into chunks if needed. Verify the old chain through that root and the authorized change of keys, then reconstruct the new map from the new base and verify its root. For several rotations retain each intervening base descriptor map too. The rotator attests to unchanged plaintext across re-encryption. A peer with both states checks the canonical plaintext directly. Never require an old content key from a new member.
+
+In a single transaction recheck lease, roster, head, reservation and complete index. Switch base pointer, empty overlay namespace, manifest, roster, capsule, locator, verifiers and sealed key deliveries to surviving devices. Reauthorize sockets before any further hint. Reject old credentials, invitations and writes. Verify the committed result before showing the new phrase. Keep separate survivor installation ACKs. Old ciphertext can remain decryptable with an old capsule. Retire unreachable rows incrementally outside the switch. If the current state is corrupt, stop at the last verified local copy and recover from a peer or independently supplied backup with explicit preview. There is no arbitrary historical cut or phrase-only repair of a corrupt tail.
+
+## 6. Evidence and budgets
+
+### Measurements
+
+TASK-077 used two Macs and 4,000 tabs. The following steps reuse the stored workload.
+
+1. Open the existing full-v2-2 day 731 SQLite file immutable. Skip four setup rows. For blob rowids 5 through 1,401,604 group by integer quotient (rowid − 5) / 1,920.
+2. Match each count and sum(length + 128) to the 730 daily differences and check the total of 2,295,476,935 bytes against TASK-099.
+3. The generator selects one tab before records::expand. Classify sequence modulo 100 as delete at 98, restore at 99, otherwise long title at multiples of 10 and short title elsewhere. Counts were 14,016, 14,016, 140,160 and 1,233,408 respectively.
+
+By construction 1,401,600 sends each changed 1 ID (100%, median, p95 and maximum all 1). This does not measure real usage or count encrypted fields.
+
+Local Miniflare 5.20261208.1 / workerd 1.20261208.1, fresh SQLite DO per size. Use ordinary rowid tables item(e,k,v,b) with primary key (e,k) and index (e,v,k), proof(v,b), base(n,b) and meta(n,b) with integer primary keys on the latter three. Use globally unique packed base slot and chunk numbers. Consume every SQL cursor and sum rowsRead and rowsWritten. Read databaseSize in bytes after each step. Use 32-byte synthetic IDs and blobs filled with null bytes. These are local counters, with no cloud invoice or CPU measurement.
+
+| Step | Read | Written | 2,048 B items | 4,096 B items |
+|---|---:|---:|---:|---:|
+| Schema and six metadata rows | 12 | 16 | 28,672 | 28,672 |
+| Add 900 × 256 KiB chunks | 900 | 900 | 236,421,120 | 236,421,120 |
+| Add 20,000 items | 0 | 60,000 | 320,454,656 | 330,530,816 |
+| Add 20,000 × 1,024 B proofs | 20,000 | 20,000 | 347,824,128 | 357,900,288 |
+| Update 1 | 11 | 7 | 347,824,128 | 357,900,288 |
+| Update 16 | 41 | 37 | 347,828,224 | 357,904,384 |
+| Update 128 | 265 | 261 | 347,828,224 | 357,904,384 |
+
+Each update reads four metadata rows and k versions, upserts k rows at a common revision, inserts one proof and updates four metadata rows. Fetching 65 remaining ties after ID 63 read 66 rows. Fetching 128 proofs read 129. Deleting 128 proofs cost 129 reads and 128 writes. Deleting an item cost 1 and 1. Test fixtures omit real authentication and payload distributions.
+
+The review also used a fresh DO with the same item keys and index. Insert 1,000 rows of 2,048 bytes, change every revision and delete every row in separate phases. Writes were 3,000, 2,000 and 1,000. Updating a 12,500-byte bitmap cost 1 write. A nonce with an expiry index cost 2 to insert and 1 to expire. These local counts do not establish cloud billing.
+
+### Calculations under stated assumptions
+
+[Worker limits](https://developers.cloudflare.com/workers/platform/limits/), [DO pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [DO limits](https://developers.cloudflare.com/durable-objects/platform/limits/) give 100,000 daily requests each, 5,000,000 reads, 100,000 writes, 13,000 GB-s, 5 GB total SQL and 1 GB per Free DO. An always-active 128 MiB DO uses 10,800 GB-s/day at 0.125 GB or 11,059 GB-s/day rounded at 0.128 GB. Share account limits with other workloads.
+
+- Two Macs × 8 hours × 120 sends/hour = 1,920 batches. Assume 1 slot request, 1 commit and 1 combined peer fetch per batch, 576 polls with piggybacked ACKs, 576 Worker-only clock requests, 48 limits requests and two upgrades. Total 6,962 Worker and 6,386 DO requests. Outgoing hints add zero. Count inbound socket messages at 20 per DO request. Excludes retries, extra pages, rotation and alarms.
+- Model 32 reads per DO request for small batches plus 1,920 proof deletions = 206,272 reads/day. Preserve separate bulk reservations of 2,500,000 reads and 8,000 requests per UTC day with durable resume. At 128 rows/page, 100,000 items and 57,600 proofs need 782 + 450 pages plus up to 129 base fetches at seven chunks each, before byte limits and membership. Meter actual scans and stop at the reservation.
+
+### Ordinary writes and pacing
+
+The 120 sends/hour above are a comparison workload only. Keep the 50,000 ordinary and 30,000 protected allocations. Borrowing from protection could delay removal of a stolen Mac. The following allowances revise the former 16 fixed writes per batch.
+
+| Component | Prior | Proposed | Reason |
+|---|---:|---:|---|
+| Commit | 5 | 5 | Proof, head, receipt, budget and at most one bitmap update. Skip the bitmap write if unchanged, budget the worst case. |
+| Slot | 6 | 0 | Volatile reservation with sequence checks (§2). |
+| Commit nonce | 4 | 4 | Retain authenticated mutation replay checks. Allow indexed insertion and expiry until cloud DELETE billing is known. |
+| Proof deletion | 1 | 1 | Batch cleanup reduces requests, but each deleted proof still costs a row. |
+
+Let i count new SQL rows (including first overrides), u existing rows updated and k = i + u per batch. In steady state allow 10 + 3i + 2u writes. For 1,920 commits and 576 ACKs at 6 writes each, the daily estimate is 22,656 + 1,920 × (3i + 2u) using mean counts. Assume no other writes. The mean k limit is 27,344 / 5,760 ≈ 4.747 for inserts or 27,344 / 3,840 ≈ 7.121 for updates. Use the exact inequality at the boundary.
+
+| k | Inserts only, rows/day | Fits | Updates only, rows/day | Fits |
+|---:|---:|---|---:|---|
+| 1 | 28,416 | yes | 26,496 | yes |
+| 3 | 39,936 | yes | 34,176 | yes |
+| 4 | 45,696 | yes | 38,016 | yes |
+| 5 | 51,456 | no | 41,856 | yes |
+| 7 | 62,976 | no | 49,536 | yes |
+| 8 | 68,736 | no | 53,376 | no |
+
+Proposed defaults for owner edits are 3 seconds of quiet or 10 seconds from the first edit, whichever comes first. Bundle compatible unsigned edits only. Keep the visit-only pacing in protocol §8. For a candidate batch let R be remaining ordinary writes after outstanding ACK, cleanup and retry allowances. Its send ceiling is floor(R / (10 + 3i + 2u)) for batches of that size. Recalculate after bundling and every limits refresh. The DO checks the shared budget atomically and charges actual work on its UTC day, including deferred expiry and cleanup.
+
+Only when R falls below 5,000 rows, lengthen the normal interval to at least the time until reset divided by the positive send ceiling. Continue receiving immediately. If the next unit cannot fit, keep it in the outbox and persist the reset time. On wake or reset refresh limits, revalidate and send with jitter. A unit too large even for an empty day requires a size warning and suspension of daily retries.
+
+In Settings › Sync (§9), show the pending count and reuse SyncDailyLimit.message. Convert the next 00:00 UTC to local time, including “tomorrow” when needed. On the previous local evening in Japan, show “3 edits waiting” and “Today’s sync limit is reached. Edits stay on this Mac and are sent after 9:00 AM tomorrow.”
+
+At 128 per batch, Clear Archive for 20,000 items takes 157 commits. With 3 writes per inserted tombstone and 1 later deletion each, allow 81,570 writes including fixed costs across multiple days. Recheck actual deletion costs before scheduling cleanup.
+
+### Rotation and cleanup
+
+Cap the logical state including uncollected tombstones at 100,000 items. Also cap the overlay at 100,000 rows. Enforce a separate limit of 900 chunks of 262,140 payload bytes (235,926,000 bytes including directory and framing). Check totals before signing and verify the signed totals on admission. At 128 bytes per packed descriptor and a bitmap per map, the pre- and post-rotation maps need 2 × ceil((12,800,000 + 12,500) / 262,140) = 98 chunks.
+
+Using protocol §8 allowances, budget 998 uploads × 8 writes, 64 controls including renewals × 16, 3 switch attempts × 64 and 128 charged retries × 8. Total **10,224 of 16,000 reserved writes**. Enforce these limits and renew the reservation at UTC rollover. If insufficient, release the lease without switching. No per-item copy or mass deletion occurs in the switch.
+
+After retirement, reclaim up to 100,000 old overlay rows, 900 old chunks and 98 descriptor chunks (only after proof collection permits it). At 14,000 remaining protected writes/day, 100,998 deletions take 8 days at 1 write each or 22 days at 3, ignoring overhead. With separate batches of 32 per table and up to 6 extra writes per request, allow 3,125 + 29 + 4 requests in total. Dividing aggregate cost by the daily allowance gives 9 or 23 days. With indivisible requests, budget 38 or 102 writes per full batch. At 368 or 137 batches/day allow 9 or 24 days respectively. Other protection work and waiting for the floor may extend this.
+
+If space cannot cover the next rotation, a second stolen Mac may remain authorized. Show the blocked removal and cleanup progress, pause ordinary publication, prioritize eligible cleanup and retry as soon as the actual required space and reservation are available. Never claim revocation before the atomic switch.
+
+- Reserve 998 × 256 KiB plus 15 MiB for pages, 256 KiB metadata and 64 KiB slack before ordinary growth. Require databaseSize plus projected growth ≤ 1,000,000,000 minus that reserve. Count retained rotation links, old rows, staging and cleanup backlog. Refuse growth early, keep pending edits, allow reads and reserved rotation. Reclaim retired rows before promising another full rotation. Repeated rotations within 30 days can exhaust space.
+- Measured marginal sizes were 4,202 or 4,705 B/item and 1,368 B/proof rounded. At 1,920/day a 30-day backlog of 57,600 similar proofs costs about 79 MB. With a full base and 100,000 overrides at 4,705 B that totals about 786 MB before tombstones and metadata, already above ordinary space. Starting at 10,000 items and adding 0, 50, 100 or 200 net Archive entries/day gives 10,000, 46,500, 83,000 or 156,000 after 730 days (about 47, 219, 391 or 734 MB of overrides at that rate). The last exceeds the count cap. Actual size, proof length, churn and available days are unknown. Never promise 2 years or silently purge Archive.
+
+## 7. Implementation units
+
+Paths below are relative to server/src, core/ararat-core/src/sync and macos/Sources/AraratKit unless qualified. New responsibilities are proposed destinations.
+
+| Area | Remove | Keep | Add or replace |
+|---|---|---|---|
+| Relay | streams.ts append, stream, range, historical proofs and log blobs. storage.ts log, stream_head and lifetime limits | relay.ts authentication, routes.ts dispatch, wire.ts encoding, storage.ts budgets | storage.ts tables in §1, relay.ts ticket and commit, routes.ts revision pages and ACK, relay.ts Hibernation sockets |
+| Membership | snapshots.ts periodic publish and checkpoint replacement | pairing.ts, membership.ts authorization, snapshots.ts staging and chunk checks | membership.ts atomic base switch, snapshots.ts descriptor maps and cleanup |
+| Keys and wire | Old log domains and dependencies on checkpoint cutoffs | crypto.rs primitives, wire.rs CBOR, pairing.rs, membership.rs, roster.rs and clock.rs | crypto.rs item IDs and encryption, snapshot.rs manifest, proofs and rotation maps |
+| Receive and send | catchup.rs replay and verified_prefix, transport.rs publish_checkpoint and resume | initial.rs additive preview, pins.rs independent storage | catchup.rs continuity and paging, transport.rs slot, commit and ACK, pins.rs new pin format |
+| Local data | merge.rs batch history, store.rs sync_log and checkpoint-only tables | records.rs, records/fields.rs, merge.rs winner and selected, ../tree.rs repair, archive.rs, sync_clear, sync_clear_cursor and sync_outbox intent | merge.rs frontier State, store.rs verified map, durable attempts, activation journal and reset transaction |
+| Client | Historical recovery in core/ararat-ffi/src/sync_actions/session/reenrollment.rs and remaining days in SyncPace.swift | SyncPlatformAdapter.swift, WorkspaceSync.swift pending count and SyncDailyLimit.message in SyncPace.swift | core/ararat-ffi/src/sync_actions/cycle.rs progress, WorkspaceSync.swift reconnect and reset, SyncPace.swift pacing, SyncSettingsCheck.swift acceptance |
+
+### Order and checks
+
+| Unit | Requires | Deliverable and check |
+|---|---|---|
+| 1 | — | Trace title, move, folder move, cross-profile move, renumber and Clear Archive from ../edit.rs through records::expand. Group fields by logical ID, deduplicate per atomic unit, classify against the overlay as insert or update, record k and apply §6 before and after bundling. |
+| 2 | 1 | Define common wire vectors for item encryption, ticket, batch, manifest, tombstone and root. Reject modified fields. |
+| 3 | 2 | Create DO tables and commit transaction. Run §2 failures including eviction against vectors. |
+| 4 | 3 | Implement revision pages and bounded reads. Test ties, overwrite during paging and quota resume. |
+| 5 | 2 | Verify proofs and pins in Rust. Test missing maps, tampering, fork and maximum root timings. |
+| 6 | 5 | Replace State and check both delivery orders for §5 merge and repair cases. |
+| 7 | 4, 6 | Connect transport and store. Test crash before and after Keychain writes and restart of Clear Archive. |
+| 8 | 7 | Connect FFI and macOS over HTTP. In this first working 2-Mac path measure test deployment CPU, billed rows including DELETE, proof bytes, queue fairness and retry latency. |
+| 9 | 7 | Implement signed ACK and DO collection. Test expiry, stale replay and no resurrection of masked rows. |
+| 10 | 8, 9 | Implement reset and fork UI. Check conflicting clocks, lost notifications and preserved local data. |
+| 11 | 9 | Implement server staging, switch and cleanup. Check maximum admission, exhausted reserve and uncertain commit. |
+| 12 | 10, 11 | Connect rotation and current-only recovery. Verify pending restore across removal, multiple rotations and offline survivors. |
+| 13 | 8, 9 | Implement pacing and limit UI. Check burst edits and local reset time across midnight. |
+| 14 | 12, 13 | Add socket hints and reconnect. Test stale sockets and convergence with every hint lost. Remove superseded routes and fixtures before adoption. |
