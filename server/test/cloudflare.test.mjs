@@ -58,15 +58,29 @@ test("load instrumentation is isolated from staging and production", () => {
   assert.notEqual(measure.env.SOURCE_LIMIT.namespace, worker("staging").env.SOURCE_LIMIT.namespace);
 });
 
-test("load CPU includes alarms and rejects missing or overlapping invocations", async () => {
-  const { loadCpu } = await import("../scripts/measure.mjs");
-  const sample = (executionModel, eventType = "fetch") => ({
+test("load totals include alarms and reject missing or overlapping samples", async () => {
+  const { loadMetrics } = await import("../scripts/measure.mjs");
+  const cpu = (executionModel, eventType = "fetch") => ({
     $workers: { executionModel, eventType, cpuTimeMs: 2, outcome: "ok" },
   });
-  const fetches = [sample("stateless"), sample("stateless"), sample("durableObject")];
-  const alarm = sample("durableObject", "alarm");
-  const query = async (_, start) => start === 1 ? fetches : [alarm];
-  assert.equal(await loadCpu(1, 120002, 1, 1, query), 8);
-  await assert.rejects(loadCpu(1, 120002, 1, 0, query), /overlapping/);
-  await assert.rejects(loadCpu(1, 100, 1, 1, query), /Incomplete/);
+  const log = (syncMeasure, counts) => ({
+    $workers: { executionModel: "durableObject", eventType: syncMeasure === "alarm" ? "alarm" : "fetch" },
+    source: { syncMeasure, object: "a", rows: 0, deletions: 0, proofDeletes: 0, pageRows: 0, alarms: 0, drains: 0, ...counts },
+  });
+  const first = [cpu("stateless"), cpu("stateless"), cpu("durableObject"), log("start"),
+    cpu("stateless"), cpu("durableObject"), log("fetch", { rows: 8, pageRows: 1, alarms: 1 })];
+  const last = [cpu("durableObject", "alarm"), log("alarm", { rows: 2, deletions: 1, proofDeletes: 1 }),
+    cpu("stateless"), cpu("durableObject"), log("finish", { rows: 3, deletions: 1, proofDeletes: 1, drains: 1 })];
+  last[1].source = { message: last[1].source };
+  const query = async (_, start) => start === 1 ? first : last;
+  assert.deepEqual(await loadMetrics(1, 60002, 3, query), {
+    cpu: 16, rows: 13, deletions: 2, proofDeletes: 2, pageRows: 1, alarms: 1, wakes: 1, drains: 1,
+  });
+  for (const counts of [{ rows: -1 }, { object: "b" }]) {
+    const invalid = [...first, ...last.slice(0, -1), log("finish", counts)];
+    await assert.rejects(loadMetrics(1, 100, 3, async () => invalid), /Invalid/);
+  }
+  for (const broken of [last.slice(1), last.slice(0, -1), [...last, last[1]], [...last, last[0]]]) {
+    await assert.rejects(loadMetrics(1, 60002, 3, async (_, start) => start === 1 ? first : broken), /Incomplete/);
+  }
 });
