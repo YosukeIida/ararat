@@ -4,6 +4,10 @@ import { fresh, principal, type Proof, type Route } from "./routes";
 export const metaSlot = { head: 1, base: 2, bitmap: 3, boundary: 4 };
 
 export const stateSchema = `
+CREATE TABLE IF NOT EXISTS page_budget (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1), day INTEGER NOT NULL, reads INTEGER NOT NULL, requests INTEGER NOT NULL,
+  next_lease INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS base (n INTEGER PRIMARY KEY, b BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS item (
   e INTEGER NOT NULL, k BLOB NOT NULL, v INTEGER NOT NULL, b BLOB NOT NULL, PRIMARY KEY (e, k)
@@ -145,7 +149,7 @@ export interface ProvisionalRow extends Row {
 export interface LeaseRow extends Row {
   id: ArrayBuffer;
   holder: ArrayBuffer;
-  purpose: "initial" | "rotation";
+  purpose: "initial" | "rotation" | "read";
   roster: ArrayBuffer;
   checkpoint: ArrayBuffer;
   heads: ArrayBuffer;
