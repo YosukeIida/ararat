@@ -47,7 +47,7 @@ The **writer sequence** counts committed operations per incarnation, starting at
 
 | Step | Mac | DO |
 |---|---|---|
-| 1 | Persist intent and operation ID, catch up and prepare ciphertext. Sign the slot request with scope, incarnation, sequence, operation ID and expiry. | Authenticate, check current roster and sequence. Give rotation priority. Return an existing matching ticket without extension, or create a ticket for the next revision and return the preceding manifest. |
+| 1 | Persist intent and operation ID, catch up and prepare ciphertext. Sign the slot request with scope, incarnation, sequence, operation ID and expiry. | Authenticate, check current roster and sequence. Give rotation priority. Return an existing matching ticket without extension, or create a ticket for the next revision. Return `[ticket, precedingManifest, floor]` in either case. |
 | 2 | Verify through that parent (§3). Reuse unrelated writes. If a dependency changed, release the ticket, merge and prepare another attempt. | Reserve only final publication, including roster changes. Return 409 with remaining seconds when busy. |
 | 3 | Sign the batch, then its resulting manifest at the ticket revision. Persist the signed body in SQLite and its digest, ticket, operation ID, sequence and signature in device-local Keychain before sending. | Keep the reservation only in memory. The proposed revision is still uncommitted. |
 | 4 | Submit the signed bytes. Reconcile the returned revision and digest before clearing the outbox. | Execute the transaction below. Send a hint only after commit. |
@@ -102,6 +102,8 @@ A read lease briefly freezes publication to let a reader finish a consistent cut
 
 The durable ACK row acts as a receipt per incarnation. Authenticate the signer and check the signed revision and manifest hash against the verified chain. Atomically advance the position only to a higher valid revision. Return the stored position without writing for an identical ACK or an older valid position. If the same ACK carries a new valid contact report (§4), update only the report and time. Write any changes to the row atomically. Reject a conflicting hash at the same position. A replay cannot advance a writer sequence, clear a reset requirement or refresh the Mac’s local contact time.
 
+Send `POST /v2/groups/{group}/epochs/{epoch}/ack` with device and epoch authentication. The CBOR body is `[value, signature]`. Sign `["ararat-sync/v2/ack", value]` with `value = [scope, incarnation, revision, manifestHash, contactSeconds]`. Use the slot scope and Unix seconds. Reject reports more than 120 seconds ahead of receipt. A revision below the floor, beyond the head or without a matching manifest returns 409. Send CBOR null to read without updating. Both operations return `[row, [floor, boundaryManifest]]`. The row is null before the first ACK, then `[highestSignedAck, latestSignedReport, acceptedSeconds]`. Each signed field holds the complete envelope.
+
 ## 4. Collection and the returning Mac
 
 Keep the deletion frontier (including generation and causal dots) in the encrypted tombstone row until collection. Bind its digest in the deletion proof. While present it participates in the read set and merge even though it contributes no live leaf. A later restore replaces that row only after checking its version. Reclaim by exact ID and deletion version so a concurrent restore survives. Discarding the tombstone leaves the signed live root unchanged. Check the writer's observed floor under the same transaction as admission. At expiry invalidate outstanding tickets from lagging writers before reclaiming anything.
@@ -109,6 +111,8 @@ Keep the deletion frontier (including generation and causal dots) in the encrypt
 The collection floor is the last revision whose proof may be discarded. Track the highest contiguous ACK per active incarnation. An ACK cannot pass an unresolved restore or older queued write unless it has been safely rebased and no longer needs the old evidence. A join installs a signed cut first. A replacement fences the predecessor and inherits its ACK position and unresolved work. Only signed removal drops a member from the roster.
 
 For each incarnation, start the 30-day deadline for collection without its ACK at the accepted time in its ACK row. Advance the floor to the minimum ACK among those still within the deadline, or to the head if all have expired. Never lower the floor. Persist the floor and signed boundary manifest before bounded cleanup of proofs and tombstones. An alarm handles idle groups. Retain membership evidence, current sealed key deliveries (§5 of the protocol), writer fences, base mask and application data including permanent profile deletion markers and unknown live records.
+
+The DO checks for collection within a minute of a commit or ACK update and schedules the next relevant expiry. A registered writer without an initial ACK holds the floor until its first report. Each alarm processes up to 32 proofs (1 MiB combined) and 32 tombstones. Check the epoch, ID, revision and complete deletion descriptor from the proof. Keep the proof until all its deletions have been checked. Resume after one second at a batch limit. If the ordinary budget runs out or proof deletion reaches 6,400 per UTC day, schedule the next alarm for midnight UTC. Store the UTC day and number of proofs deleted in `meta` slot 5 in the deletion transaction. Check this counter even when a commit or ACK brings the alarm forward. Start from zero on a new day.
 
 Require a fresh random ID for creation. Never convert a stale put into a create. Restore before collection must observe all deletions and start a new generation. After collection explicit recreation requires a fresh ID. Reject replay and writes based below the floor.
 
@@ -213,8 +217,8 @@ The review also used a fresh DO with the same item keys and index. Insert 1,000 
 
 [Worker limits](https://developers.cloudflare.com/workers/platform/limits/), [DO pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [DO limits](https://developers.cloudflare.com/durable-objects/platform/limits/) give 100,000 daily requests each, 5,000,000 reads, 100,000 writes, 13,000 GB-s, 5 GB total SQL and 1 GB per Free DO. An always-active 128 MiB DO uses 10,800 GB-s/day at 0.125 GB or 11,059 GB-s/day rounded at 0.128 GB. Share account limits with other workloads.
 
-- Two Macs × 8 hours × 120 sends/hour = 1,920 batches. Assume 1 slot request, 1 commit and 1 combined peer fetch per batch, 576 polls with piggybacked ACKs, 576 Worker-only clock requests, 48 limits requests and two upgrades. Total 6,962 Worker and 6,386 DO requests. Outgoing hints add zero. Count inbound socket messages at 20 per DO request. Excludes retries, extra pages, rotation and alarms.
-- Model 32 reads per DO request for small batches plus 1,920 proof deletions = 206,272 reads/day. Preserve separate bulk reservations of 2,500,000 reads and 8,000 requests per UTC day. The Mac persists the resume cursor and the time to resume. At 128 rows/page, 100,000 items and 101,760 proofs need 782 + 795 pages plus up to 129 base fetches at seven chunks each, before byte limits and membership. Meter actual scans and stop at the reservation.
+- Two Macs × 8 hours × 120 sends/hour = 1,920 batches. Assume 1 slot request, 1 commit and 1 combined peer fetch per batch, 576 polls with piggybacked ACKs, 576 Worker-only clock requests, 48 limits requests and two upgrades. Total 6,962 Worker and 6,386 DO requests. Outgoing hints add zero. Count inbound socket messages at 20 per DO request. Add 1,440 active alarms (one per minute) and 200 cleanup alarms (6,400 proofs in batches of 32) for 8,026 DO requests. Excludes retries, extra pages and rotation.
+- Model 32 reads per DO request for small batches plus 6,400 proof deletions = 263,232 reads/day. Preserve separate bulk reservations of 2,500,000 reads and 8,000 requests per UTC day. The Mac persists the resume cursor and the time to resume. At 128 rows/page, 100,000 items and 101,760 proofs need 782 + 795 pages plus up to 129 base fetches at seven chunks each, before byte limits and membership. Meter actual scans and stop at the reservation.
 
 | Daily write allocation | Rows per UTC day |
 |---|---:|
@@ -224,6 +228,8 @@ The review also used a fresh DO with the same item keys and index. Insert 1,000 
 | Unallocated headroom | 12,000 |
 
 Each successful page request writes one `page_budget` row, so the 8,000-request cap also bounds these writes. With two Macs and 1,920 commits in total, one peer fetch per commit takes about 1,920 pages. At 128 items per page, an initial set of 10,000 items takes about 80 pages before byte limits.
+
+For a day with 200 full cleanup batches, allow 2,880 active `setAlarm` writes (two per minute), 200 cleanup `setAlarm` writes, 6,400 proof deletions and 200 counter writes. Allow another 1,152 writes for 576 boundary advances at two rows each. This conservative estimate uses 10,832 of the 12,000 spare rows and leaves 1,168. Boundary writes also count against the ordinary budget. Only the proof count has a hard daily cap here. Smaller batches due to byte or tombstone limits can require more alarms and counter writes.
 
 ### Ordinary writes and pacing
 
@@ -238,7 +244,9 @@ The 120 sends/hour above are a comparison workload only. Keep the 50,000 ordinar
 
 The fixed allowance falls from 16 to 6 writes per batch. At most one update per poll covers both position and time, including time-only updates. At five-minute intervals, 2 × 24 × 12 = 576 updates/day cover two Macs. Each ACK update costs 2 writes for the ACK and budget rows, down from 6. Removing nonce rows from both saves (1,920 + 576) × 4 = 9,984 writes/day compared with the previous draft.
 
-Let i count new SQL rows (including first overrides), u existing rows updated and k = i + u per batch. Budget 6 + 3i + 2u writes. With 1,920 commits and 576 ACKs the fixed daily cost is 12,672 rows. With no other writes, the mean counts must satisfy 1,920 × (3i + 2u) ≤ 37,328. The mean k limit is 37,328 / 5,760 ≈ 6.481 for inserts or 37,328 / 3,840 ≈ 9.721 for updates. Use the exact inequality at the boundary.
+Charge the ordinary budget for proof deletion on the commit day only. Advancing the boundary costs two additional writes including the budget row. A cleanup batch that deletes tombstones costs one write per tombstone plus one budget write. A batch deleting only proofs needs no budget update.
+
+Let i count new SQL rows (including first overrides), u existing rows updated and k = i + u per batch. Budget 6 + 3i + 2u writes. With 1,920 commits and 576 ACKs the fixed daily cost is 12,672 rows. With no other writes, the mean counts must satisfy 1,920 × (3i + 2u) ≤ 37,328. The mean k limit is 37,328 / 5,760 ≈ 6.481 for inserts or 37,328 / 3,840 ≈ 9.721 for updates. Use the exact inequality at the boundary. Subtract boundary and tombstone cleanup costs from 37,328 before applying this limit. With 576 boundary advances alone, 36,176 remain.
 
 | k | Inserts only, rows/day | Fits | Updates only, rows/day | Fits |
 |---:|---:|---|---:|---|
@@ -279,6 +287,8 @@ If space cannot cover the next rotation, a second stolen Mac may remain authoriz
 
 - Reserve 998 × 256 KiB plus 15 MiB for pages, 256 KiB metadata and 64 KiB slack before ordinary growth. Require databaseSize plus projected growth ≤ 1,000,000,000 minus that reserve. Also reserve the projected growth in proofs over the 53 days below, counting proofs already in databaseSize only once. This leaves about 583 MB for ordinary data other than proofs. Count retained rotation links, old rows, staging and cleanup backlog. Refuse growth early, keep pending edits, allow reads and reserved rotation. Reclaim retired rows before promising another full rotation. Repeated rotations within 30 days can exhaust space.
 - Measured marginal sizes were 4,202 or 4,705 B/item and 1,368 B/proof rounded. Allow up to about 53 days if a restore blocks the ACK for 23 days and the Mac then goes offline for 30 days before the ACK advances at the DO. At 1,920/day, 101,760 similar proofs cost about 139 MB. With a full base and 100,000 overrides at 4,705 B that totals about 846 MB before tombstones and metadata, already above ordinary space. Starting at 10,000 items and adding 0, 50, 100 or 200 net Archive entries/day gives 10,000, 46,500, 83,000 or 156,000 after 730 days (about 47, 219, 391 or 734 MB of overrides at that rate). The last exceeds the count cap. Actual size, proof length, churn and available days are unknown. Never promise 2 years or silently purge Archive.
+
+**Cleanup after expiry.** The daily proof deletion limit must exceed the maximum creation rate of 50,000 / 8 = 6,250 proofs per day. At 6,400 deletions and 1,920 new proofs per day, the backlog shrinks by 4,480 per day. Clearing 101,760 proofs takes about 23 days without increasing the 53-day reservation under these assumptions. At 6,250 new proofs per day, 30 days already require 187,500 proofs (about 256 MB). Apply the admission check above before that growth consumes reserved space.
 
 ## 7. Implementation units
 
