@@ -81,7 +81,7 @@ fn fresh_network() -> Net {
             manifest: genesis.snapshot.manifest.clone(),
             chunks: genesis.snapshot.chunks.clone(),
         },
-        state: State::default(),
+        state: LogState::default(),
         logs: Vec::new(),
     }));
     let rosters = vec![genesis.roster.clone()];
@@ -2416,7 +2416,7 @@ fn reset_before_setup(join: bool) {
     let rotation = Proposal::recover_rotate(RecoveryRotation {
         epoch: &net.epoch, secrets: &net.genesis.secrets, candidate: &net.peer,
         lease: [65; 16], snapshot_id: [66; 16], selection: RecoverySelection { lost: &[old], keep: &[] },
-        cut: &State::default(), frozen: &[], floor: None,
+        cut: &LogState::default(), frozen: &[], floor: None,
     }).unwrap();
     let mut history = vec![net.genesis.roster.clone(), rotation.roster];
     let secrets = rotation.rotation.unwrap().secrets;
@@ -2451,7 +2451,7 @@ fn reset_before_setup(join: bool) {
         let keep = if lost.is_empty() { vec![id] } else { vec![] };
         let rotation = Proposal::rotate(ararat_core::sync::membership::DeviceRotation {
             epoch: &added, author: &net.peer, selection: RecoverySelection { lost: &lost, keep: &keep },
-            lease: [67; 16], snapshot_id: [68; 16], cut: &State::default(),
+            lease: [67; 16], snapshot_id: [68; 16], cut: &LogState::default(),
         }).unwrap();
         history.push(rotation.roster);
         let later = verify(&history, &rotation.rotation.unwrap().secrets);

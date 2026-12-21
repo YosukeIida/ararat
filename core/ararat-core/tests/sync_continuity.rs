@@ -396,7 +396,7 @@ fn roster_changes_require_an_authorized_link_and_a_matching_base() {
         membership::{
             DeviceKeys, DeviceRotation, Genesis, Proposal, RecoveryRotation, RecoverySelection,
         },
-        merge::State,
+        merge::LogState,
     };
     let genesis = Genesis::generate("https://example.com".into(), [1; 16]).unwrap();
     let epoch = genesis.epoch().unwrap();
@@ -446,7 +446,7 @@ fn roster_changes_require_an_authorized_link_and_a_matching_base() {
                     lost: &[author],
                     keep: &[],
                 },
-                cut: &State::default(),
+                cut: &LogState::default(),
                 frozen: &[],
                 floor: None,
             })
@@ -461,7 +461,7 @@ fn roster_changes_require_an_authorized_link_and_a_matching_base() {
                 },
                 lease: [5; 16],
                 snapshot_id: [6; 16],
-                cut: &State::default(),
+                cut: &LogState::default(),
             })
             .unwrap()
         };
@@ -1250,7 +1250,7 @@ fn admission_and_replacement_preserve_only_authorized_positions() {
     use ararat_core::sync::{
         crypto::sign,
         membership::{DeviceRotation, RecoverySelection},
-        merge::State,
+        merge::LogState,
     };
     let third = DeviceKeys::generate().unwrap();
     let add = Proposal::add(
@@ -1293,7 +1293,7 @@ fn admission_and_replacement_preserve_only_authorized_positions() {
         },
         lease: [5; 16],
         snapshot_id: [6; 16],
-        cut: &State::default(),
+        cut: &LogState::default(),
     })
     .unwrap();
     history.push(rotate.roster);

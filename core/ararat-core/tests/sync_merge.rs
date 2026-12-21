@@ -1,9 +1,10 @@
 mod sync_support;
+mod sync_world;
 
 use ararat_core::{
     model::{Hlc, Lifecycle, Membership},
     sync::{
-        merge::State,
+        merge::LogState,
         records::{ItemBody, ItemBodyKind, ItemState, SpaceBody},
         snapshot::{self, Purpose},
         wire::*,
@@ -56,8 +57,13 @@ fn tab() -> ItemBodyKind {
     }
 }
 
-fn initial(epoch: &ararat_core::sync::crypto::Epoch) -> State {
-    let mut state = State::default();
+fn initial(epoch: &ararat_core::sync::crypto::Epoch) -> LogState {
+    let mut state = LogState::default();
+    apply(&mut state, epoch, &initial_batch(epoch), 10);
+    state
+}
+
+fn initial_batch(epoch: &ararat_core::sync::crypto::Epoch) -> ararat_core::sync::crypto::Sealed {
     let millis = 10;
     let profile = hex(&PROFILE.0);
     let space = SpaceBody {
@@ -70,8 +76,8 @@ fn initial(epoch: &ararat_core::sync::crypto::Epoch) -> State {
         today: "place:today".into(),
         favorites: "place:favorites".into(),
     };
-    let first = seal(
-        &state,
+    seal(
+        &LogState::default(),
         epoch,
         &A,
         vec![
@@ -93,9 +99,7 @@ fn initial(epoch: &ararat_core::sync::crypto::Epoch) -> State {
             ),
         ],
         millis,
-    );
-    apply(&mut state, epoch, &first, millis);
-    state
+    )
 }
 
 #[test]
@@ -328,7 +332,7 @@ fn malformed_supported_bodies_causal_gaps_and_future_clocks_cannot_advance_state
         )],
         30,
     );
-    let mut absent = State::default();
+    let mut absent = LogState::default();
     assert!(
         absent
             .admit(
@@ -643,7 +647,7 @@ fn incomplete_groups_are_atomic() {
         }
     }
     let check = |ops: Vec<Operation>, ok: bool| {
-        let mut state = State::default();
+        let mut state = LogState::default();
         let log = Log {
             base: epoch.base(),
             dependencies: vec![],
@@ -659,7 +663,7 @@ fn incomplete_groups_are_atomic() {
         let admission = state.admit(&epoch, opened, 1000);
         assert_eq!(admission.is_ok(), ok, "{admission:?}");
         if !ok {
-            assert_eq!(state, State::default());
+            assert_eq!(state, LogState::default());
         }
         let result = snapshot::verify(&epoch, &signed_snapshot(&epoch, &log), 1000);
         assert_eq!(result.is_ok(), ok, "{:?}", result.err());
@@ -725,7 +729,7 @@ fn signed_setting_pairs_and_resets_are_independent() {
         })
         .collect();
     assert_eq!(fields.len(), 19);
-    let base = State::default();
+    let base = LogState::default();
     let key = Key::v1("settings", "workspace");
     for (i, a) in fields.iter().enumerate() {
         for b in &fields[i + 1..] {
@@ -788,6 +792,11 @@ fn changing_the_space_profile_converges_with_old_owner_edits_and_deletions() {
         )
     };
     extra.push(rule("route"));
+    extra.push(put(
+        Key::v1("item", "descendant"),
+        Verb::Create,
+        item(&A, 20, "folder", tab()),
+    ));
     let mut archived = item(&A, 20, "place:today", tab());
     archived.state = ItemState::Archived;
     archived.archived_at = Some(0);
@@ -823,6 +832,11 @@ fn changing_the_space_profile_converges_with_old_owner_edits_and_deletions() {
             Key::v1("item", "new"),
             Verb::Create,
             item(&B, 40, "place:pinned", tab()),
+        ),
+        put(
+            Key::v1("item", "concurrent-child"),
+            Verb::Create,
+            item(&B, 40, "folder", tab()),
         ),
         put(
             Key::v1("item", "tab"),
@@ -863,6 +877,12 @@ fn changing_the_space_profile_converges_with_old_owner_edits_and_deletions() {
                         assert!(view.items.contains_key(id), "{id}");
                     }
                     assert_eq!(view.spaces.len(), 1);
+                    assert_eq!(view.items["descendant"].profile_id, Some(ProfileId([5; 16])));
+                    assert_eq!(view.items["descendant"].membership.parent.as_deref(), Some("folder"));
+                    for id in ["new", "concurrent-child"] {
+                        assert_eq!(view.items[id].profile_id, Some(PROFILE));
+                        assert!(view.is_archived(id));
+                    }
                 }
                 1 => {
                     for op in change(6) {
@@ -948,8 +968,12 @@ fn every_field_is_required_for_deletion_and_restore() {
 
 #[test]
 fn an_item_generation_does_not_mix_concurrent_creations() {
-    let (epoch, _, _, _) = fixture();
-    let base = initial(&epoch);
+    let (_, _, snapshot, lineage) = fixture();
+    let epoch = sync_world::three_member_epoch(lineage);
+    let genesis = snapshot::verify(&epoch, &snapshot, 0).unwrap();
+    let first = initial_batch(&epoch);
+    let mut base = LogState::default();
+    apply(&mut base, &epoch, &first, 10);
     let key = Key::v1("item", "shared");
     let make = |seed, time, kind| {
         seal(
@@ -975,11 +999,19 @@ fn an_item_generation_does_not_mix_concurrent_creations() {
         vec![put(Key::v1("item_title", "shared"), Verb::Put, "old")],
         30,
     );
+    let path = temporary("compacted-page");
+    let (db, _) = store(&path, &sync_world::C, &epoch, &genesis, "Default");
+    for batch in [&first, &a, &edit, &b] {
+        db.receive_sync(epoch.clone(), batch.header.name, batch.raw.clone(), 100).unwrap();
+    }
+    drop(db);
+    let reopened = reopen(&path).0.sync_state().unwrap().frontiers();
     for events in [[&a, &edit, &b], [&b, &a, &edit]] {
         let mut merged = base.clone();
         for event in events {
             apply(&mut merged, &epoch, event, 100);
         }
+        assert_eq!(reopened, merged.frontiers());
         let expected = item(&B, 21, "place:pinned", ItemBodyKind::Folder);
         assert_eq!(
             merged.winners()[&key].operation.body,
@@ -1112,4 +1144,486 @@ fn unknown_bodies_allow_127_levels_of_arrays_and_objects() {
         let body = format!("{{\"a\":{}0{}}}", "[".repeat(n), "]".repeat(n));
         assert_eq!(ararat_core::sync::records::parse(&key, body.as_bytes()).is_ok(), n == 126);
     }
+}
+
+#[test]
+fn cycles_and_equal_keys_repair_only_the_view_in_either_order() {
+    let (epoch, genesis, _, _) = fixture();
+    let (_, bindings) = store(&temporary("cycle"), &A, &epoch, &genesis, "Default");
+    let mut base = initial(&epoch);
+    let other = seal(
+        &base,
+        &epoch,
+        &A,
+        vec![put(
+            Key::v1("item", "other"),
+            Verb::Create,
+            item(&A, 15, "place:pinned", ItemBodyKind::Folder),
+        )],
+        15,
+    );
+    apply(&mut base, &epoch, &other, 100);
+    let movement = |seed, time, id, parent| {
+        let mut body = item(seed, time, parent, ItemBodyKind::Folder);
+        body.membership.previous_parent = Some("place:pinned".into());
+        seal(
+            &base,
+            &epoch,
+            seed,
+            vec![
+                put(Key::v1("item", id), Verb::Put, body),
+                put(
+                    Key::v1("item", &format!("{id}-tab")),
+                    Verb::Create,
+                    item(seed, time, "place:today", tab()),
+                ),
+            ],
+            time,
+        )
+    };
+    let left = movement(&A, 20, "folder", "other");
+    let right = movement(&B, 30, "other", "folder");
+    let mut results = Vec::new();
+    for pair in [[&left, &right], [&right, &left]] {
+        let mut state = base.clone();
+        for event in pair {
+            apply(&mut state, &epoch, event, 100);
+        }
+        let raw = state.frontiers();
+        let mut view = state.workspace(&bindings).unwrap();
+        assert_eq!(
+            view.items["folder"].membership.parent.as_deref(),
+            Some("place:pinned")
+        );
+        assert_eq!(
+            view.items["other"].membership.parent.as_deref(),
+            Some("folder")
+        );
+        let order = |view: &ararat_core::model::Workspace| {
+            view.children("place:today")
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&view), ["folder-tab", "other-tab", "tab"]);
+        let changes = view.move_item("tab", "place:today", 1, false).unwrap();
+        assert!(changes.len() > 1);
+        assert_eq!(order(&view), ["folder-tab", "tab", "other-tab"]);
+        assert!(view.items["folder-tab"].membership.order < view.items["tab"].membership.order);
+        assert!(view.items["tab"].membership.order < view.items["other-tab"].membership.order);
+        let signed: ItemBody = serde_json::from_slice(
+            state.winners()[&Key::v1("item", "folder")]
+                .operation
+                .body
+                .as_ref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(signed.membership.parent.as_deref(), Some("other"));
+        results.push((raw, order(&view)));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn space_deletion_preserves_a_concurrent_tab_in_either_order() {
+    let (epoch, genesis, _, _) = fixture();
+    let (_, bindings) = store(&temporary("lost-space"), &A, &epoch, &genesis, "Default");
+    let base = initial(&epoch);
+    let left = seal(
+        &base,
+        &epoch,
+        &A,
+        vec![delete(&Key::v1("space", "place"))],
+        20,
+    );
+    let right = seal(
+        &base,
+        &epoch,
+        &B,
+        vec![put(
+            Key::v1("item", "new"),
+            Verb::Create,
+            item(&B, 21, "place:today", tab()),
+        )],
+        21,
+    );
+    let mut results = Vec::new();
+    for pair in [[&left, &right], [&right, &left]] {
+        let mut state = base.clone();
+        for event in pair {
+            apply(&mut state, &epoch, event, 100);
+        }
+        let view = state.workspace(&bindings).unwrap();
+        assert!(view.spaces.is_empty());
+        assert!(view.items.contains_key("new") && view.is_archived("new"));
+        results.push((state.frontiers(), view));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn space_deletion_uses_another_today_in_the_same_profile_in_either_order() {
+    let (epoch, genesis, _, _) = fixture();
+    let (_, bindings) = store(&temporary("lost-space"), &A, &epoch, &genesis, "Default");
+    let mut base = initial(&epoch);
+    let other = SpaceBody {
+        profile: hex(&PROFILE.0),
+        title: "Other".into(),
+        order: "W".into(),
+        icon: None,
+        look: None,
+        pinned: "other:pinned".into(),
+        today: "other:today".into(),
+        favorites: "other:favorites".into(),
+    };
+    let seed = seal(
+        &base,
+        &epoch,
+        &A,
+        vec![put(Key::v1("space", "other"), Verb::Create, other)],
+        15,
+    );
+    apply(&mut base, &epoch, &seed, 100);
+    let left = seal(
+        &base,
+        &epoch,
+        &A,
+        vec![delete(&Key::v1("space", "place"))],
+        20,
+    );
+    let right = seal(
+        &base,
+        &epoch,
+        &B,
+        vec![put(
+            Key::v1("item", "new"),
+            Verb::Create,
+            item(&B, 21, "place:today", tab()),
+        )],
+        21,
+    );
+    let mut results = Vec::new();
+    for pair in [[&left, &right], [&right, &left]] {
+        let mut state = base.clone();
+        for event in pair {
+            apply(&mut state, &epoch, event, 100);
+        }
+        let view = state.workspace(&bindings).unwrap();
+        assert_eq!(view.spaces.len(), 1);
+        assert_eq!(
+            view.items["new"].membership.parent.as_deref(),
+            Some("other:today")
+        );
+        results.push((state.frontiers(), view));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn frontier_uses_incarnation_and_sequence_and_keeps_the_verified_clock() {
+    use ararat_core::sync::merge::{Dot, State};
+    let key = Key {
+        kind: "future".into(),
+        id: "x".into(),
+        schema: 2,
+    };
+    let dot = |incarnation, seq| Dot {
+        epoch: 7,
+        device: [1; 32],
+        incarnation: [incarnation; 16],
+        seq,
+    };
+    for (observed, count) in [(1, 2), (2, 1), (3, 1)] {
+        let mut results = Vec::new();
+        for early in [false, true] {
+            let mut state = State::default();
+            let write = |state: &mut State, writer: Dot, deps: &[Dot], ops| {
+                state.merge_verified(
+                    writer,
+                    deps,
+                    Clock {
+                        millis: if writer == dot(2, 1) {
+                            50
+                        } else {
+                            10 * writer.seq
+                        },
+                        counter: 0,
+                        device: writer.device,
+                    },
+                    ops,
+                )
+            };
+            let second = |state: &mut State| {
+                write(
+                    state,
+                    dot(2, 1),
+                    &[dot(1, observed)],
+                    vec![put(key.clone(), Verb::Put, 2)],
+                )
+            };
+            write(&mut state, dot(1, 1), &[], vec![]).unwrap();
+            if early {
+                let result = second(&mut state);
+                assert_eq!(result.is_ok(), observed == 1);
+            }
+            write(
+                &mut state,
+                dot(1, 2),
+                &[],
+                vec![put(key.clone(), Verb::Put, 1)],
+            )
+            .unwrap();
+            write(&mut state, dot(1, 3), &[], vec![]).unwrap();
+            if !early || observed != 1 {
+                second(&mut state).unwrap();
+            }
+            assert_eq!(state.frontiers()[&key].len(), count);
+            let mut bytes = Vec::new();
+            ciborium::into_writer(&state, &mut bytes).unwrap();
+            let mut restored: State = ciborium::from_reader(bytes.as_slice()).unwrap();
+            assert_eq!(restored.frontiers(), state.frontiers());
+            assert_eq!(restored.high_water().millis, 50);
+            assert_eq!(restored, state);
+            let mut later = dot(1, 4);
+            later.epoch += 1;
+            assert!(
+                restored
+                    .merge_verified(
+                        later,
+                        &[],
+                        Clock {
+                            millis: 60,
+                            counter: 0,
+                            device: later.device
+                        },
+                        vec![delete(&key)]
+                    )
+                    .is_err()
+            );
+            assert_eq!(restored, state);
+            results.push(state);
+        }
+        assert_eq!(results[0], results[1]);
+    }
+}
+
+#[test]
+fn concurrent_values_compare_millis_counter_device_then_sequence() {
+    use ararat_core::sync::merge::{Dot, State};
+    let key = Key {
+        kind: "future".into(),
+        id: "x".into(),
+        schema: 2,
+    };
+    let edit = |millis, counter, device, seq, n| {
+        let device = [device; 32];
+        (
+            Dot {
+                epoch: 1,
+                device,
+                incarnation: [n; 16],
+                seq,
+            },
+            Clock {
+                millis,
+                counter,
+                device,
+            },
+        )
+    };
+    for (a, b) in [
+        (edit(1, 9, 9, 9, 1), edit(2, 0, 1, 1, 2)),
+        (edit(2, 0, 9, 9, 1), edit(2, 1, 1, 1, 2)),
+        (edit(2, 1, 1, 9, 1), edit(2, 1, 2, 1, 2)),
+        (edit(2, 1, 2, 1, 2), edit(2, 1, 2, 2, 1)),
+    ] {
+        let mut results = Vec::new();
+        for pair in [[a, b], [b, a]] {
+            let mut state = State::default();
+            for (dot, clock) in pair {
+                for seq in 1..dot.seq {
+                    state
+                        .merge_verified(
+                            Dot { seq, ..dot },
+                            &[],
+                            Clock {
+                                millis: 0,
+                                counter: seq as u32,
+                                device: dot.device,
+                            },
+                            vec![],
+                        )
+                        .unwrap();
+                }
+                state
+                    .merge_verified(
+                        dot,
+                        &[],
+                        clock,
+                        vec![put(key.clone(), Verb::Put, dot.incarnation[0])],
+                    )
+                    .unwrap();
+            }
+            assert_eq!(state.winners()[&key].dot, b.0);
+            assert_eq!(state.frontiers()[&key].len(), 2);
+            results.push(state);
+        }
+        assert_eq!(results[0], results[1]);
+    }
+}
+
+#[test]
+fn concurrent_delete_discards_edits_and_old_activity_before_restore() {
+    let (epoch, _, _, _) = fixture();
+    let base = initial(&epoch);
+    let key = Key::v1("item", "tab");
+    let activity = Key::v1("last_selected", "tab");
+    let left = seal(&base, &epoch, &A, vec![delete(&key)], 20);
+    let right = seal(
+        &base,
+        &epoch,
+        &B,
+        vec![
+            put(key.clone(), Verb::Put, item(&B, 30, "folder", tab())),
+            put(activity.clone(), Verb::Put, 900),
+        ],
+        30,
+    );
+    let mut results = Vec::new();
+    for pair in [[&left, &right], [&right, &left]] {
+        let mut state = base.clone();
+        for event in pair {
+            apply(&mut state, &epoch, event, 100);
+        }
+        assert_eq!(state.winners()[&key].operation.verb, Verb::Delete);
+        assert!(!state.frontiers().contains_key(&activity));
+        assert_eq!(state.high_water().millis, 30);
+        let deleted = state.frontiers();
+        let restore = seal(
+            &state,
+            &epoch,
+            &A,
+            vec![
+                put(
+                    key.clone(),
+                    Verb::Restore,
+                    item(&A, 40, "place:today", tab()),
+                ),
+                put(activity.clone(), Verb::Put, 1),
+            ],
+            40,
+        );
+        apply(&mut state, &epoch, &restore, 100);
+        assert_eq!(
+            state.winners()[&activity].operation.body,
+            Some(b"1".to_vec())
+        );
+        assert_eq!(state.frontiers()[&activity].len(), 1);
+        results.push((deleted, state.frontiers(), state.winners()));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn review_merge_verified_dependent_before_root() {
+    use ararat_core::sync::merge::{Dot, State};
+    use ararat_core::sync::records::expand;
+    let a = Dot {
+        epoch: 1,
+        device: [1; 32],
+        incarnation: [1; 16],
+        seq: 1,
+    };
+    let b = Dot {
+        epoch: 1,
+        device: [2; 32],
+        incarnation: [2; 16],
+        seq: 1,
+    };
+    let clock = |d: Dot, m| Clock {
+        millis: m,
+        counter: 0,
+        device: d.device,
+    };
+    let body = item(&A, 20, "place:today", tab());
+    let create = expand(&put(Key::v1("item", "x"), Verb::Create, body.clone()), None).unwrap();
+    let raw = serde_json::to_vec(&body).unwrap();
+    let mut changed = body.clone();
+    changed.membership.order = "zz".into();
+    let edit: Vec<_> = expand(&put(Key::v1("item", "x"), Verb::Put, changed), Some(&raw)).unwrap();
+    let mut results = Vec::new();
+    for early in [false, true] {
+        let mut state = State::default();
+        if early {
+            assert!(
+                state
+                    .merge_verified(b, &[a], clock(b, 30), edit.clone())
+                    .is_err()
+            );
+            assert_eq!(state, State::default());
+        }
+        state
+            .merge_verified(a, &[], clock(a, 20), create.clone())
+            .unwrap();
+        state
+            .merge_verified(b, &[a], clock(b, 30), edit.clone())
+            .unwrap();
+        assert_eq!(state.frontiers()[&Key::v1("item_place", "x")][0].dot, b);
+        results.push(state);
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn same_writer_restore_observes_delete_and_rejects_invalid_positions() {
+    use ararat_core::sync::merge::{Dot, State};
+    let key = Key::v1("item", "x");
+    let a = Dot {
+        epoch: 1,
+        device: [1; 32],
+        incarnation: [3; 16],
+        seq: 1,
+    };
+    let b = Dot { seq: 2, ..a };
+    let clock = |millis| Clock {
+        millis,
+        counter: 0,
+        device: a.device,
+    };
+    let mut state = State::default();
+    assert!(state.merge_verified(b, &[], clock(2), vec![]).is_err());
+    state
+        .merge_verified(a, &[], clock(1), vec![delete(&key)])
+        .unwrap();
+    let before = state.clone();
+    assert!(
+        state
+            .merge_verified(a, &[], clock(1), vec![delete(&Key::v1("item", "other"))])
+            .is_err()
+    );
+    assert!(state.merge_verified(b, &[b], clock(2), vec![]).is_err());
+    assert!(
+        state
+            .merge_verified(
+                a,
+                &[],
+                clock(1),
+                vec![put(key.clone(), Verb::Create, "folder")]
+            )
+            .is_err()
+    );
+    assert_eq!(state, before);
+    let restore = ararat_core::sync::records::expand(
+        &put(
+            key.clone(),
+            Verb::Restore,
+            item(&A, 2, "place:today", tab()),
+        ),
+        None,
+    )
+    .unwrap();
+    state.merge_verified(b, &[], clock(2), restore).unwrap();
+    assert_eq!(state.winners()[&key].operation.verb, Verb::Restore);
+    assert_eq!(state.frontiers()[&key].len(), 1);
 }

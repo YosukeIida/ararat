@@ -365,7 +365,16 @@ struct SyncSettingsPane: View {
                     }.textSelection(.enabled)
                 }
             }
-            else if model.status.canSetUp && !model.status.receiving { setupCard }
+            else if model.status.canSetUp && !model.status.receiving {
+                if model.status.updateNotice {
+                    card("Sync was turned off by this update.") {
+                        Text("This version of Ararat uses a new sync format. Your tabs, spaces and Archive on this Mac are unchanged.")
+                        Text("To keep your Macs in sync, update Ararat on each Mac, then set up sync again.")
+                        Button("OK") { model.run { try $0.dismissUpdateNotice() } }
+                    }
+                }
+                setupCard
+            }
             if model.pairing || model.status.resumingPairing { pairingCard }
         }
         .background { SettingsMarker(id: "sync-settings") }

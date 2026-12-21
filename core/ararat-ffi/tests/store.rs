@@ -2310,8 +2310,8 @@ fn warn_before_quitting_defaults_on_and_survives_reopen() {
 
 #[test]
 fn only_a_newer_workspace_returns_newer_data() {
-    assert_eq!(ararat_core::storage::SCHEMA_VERSION, 10);
-    for version in 2..=8 {
+    assert_eq!(ararat_core::storage::SCHEMA_VERSION, 11);
+    for version in 2..=10 {
         let path = fresh_db(&format!("old-{version}"));
         let name = path.display().to_string();
         let db = Connection::open(&path).unwrap();
@@ -2320,7 +2320,7 @@ fn only_a_newer_workspace_returns_newer_data() {
         assert_eq!(ararat_ffi::newer_workspace_message(name.clone()), None);
         drop(WorkspaceStore::open_browser(name, true).unwrap());
         let db = Connection::open(&path).unwrap();
-        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 10);
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 11);
     }
     let path = fresh_db("newer");
     let open = || WorkspaceStore::open_browser(path.display().to_string(), true);

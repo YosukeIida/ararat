@@ -6,7 +6,7 @@ use ararat_core::{
         crypto::{Sealed, epoch_key},
         initial::Choices,
         membership::Genesis,
-        merge::State,
+        merge::LogState,
     },
 };
 use std::cell::{Cell, RefCell};
@@ -101,7 +101,7 @@ impl Transport for Network<'_> {
 
 fn edit(
     epoch: &Epoch,
-    state: &State,
+    state: &LogState,
     basis: Digest,
     keys: &DeviceKeys,
     now: u64,
@@ -116,7 +116,7 @@ fn edit(
 
 fn signed_edit(
     epoch: &Epoch,
-    state: &State,
+    state: &LogState,
     basis: Digest,
     keys: &DeviceKeys,
     now: u64,

@@ -23,7 +23,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 pub(crate) const CLEAR_SYNC: &str = "
     DELETE FROM uncaptured_edits;
     DELETE FROM sync_configuration;
@@ -38,7 +38,7 @@ pub(crate) const CLEAR_SYNC: &str = "
     DELETE FROM sync_checkpoint_retry;
     DELETE FROM sync_checkpoint_upload;
     DELETE FROM sync_checkpoint_progress;
-    DELETE FROM sync_checkpoint;
+    DELETE FROM sync_frontier; DELETE FROM sync_log_context; DELETE FROM sync_log_validation;
     DELETE FROM sync_fence;
     DELETE FROM sync_removed;
     DELETE FROM sync_time;
@@ -56,6 +56,7 @@ pub(crate) const CLEAR_SYNC: &str = "
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_reset (id INTEGER PRIMARY KEY CHECK(id = 1), manifest BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS legacy_sync_notice (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
 CREATE TABLE IF NOT EXISTS sync_range_limit (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
@@ -266,6 +267,10 @@ impl Store {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current_version = check_version(&tx)?;
             tx.execute_batch(SCHEMA)?;
+            let reset = (2..SCHEMA_VERSION).contains(&current_version);
+            if reset {
+                tx.execute_batch("DROP TABLE IF EXISTS sync_log; DROP TABLE IF EXISTS sync_checkpoint;")?;
+            }
             tx.execute_batch(crate::sync::store::SCHEMA)?;
             if current_version == 0 && let Some(enable_initial_shortcut) = browser_shortcut {
                 write_ops(&tx, &[Op::Put(Record::RoutingRule {
@@ -300,7 +305,6 @@ impl Store {
                     write_ops(&tx, &ops, true)?;
                 }
             }
-            let reset = (2..9).contains(&current_version);
             if reset {
                 #[derive(serde::Deserialize)]
                 struct Publication { backup: String }
@@ -309,6 +313,8 @@ impl Store {
                     Ok(serde_json::from_slice::<Publication>(&body).ok().map(|p| p.backup))
                 }).optional()?.flatten();
                 tx.execute("INSERT OR REPLACE INTO legacy_sync_cleanup VALUES (1, ?1)", [backup])?;
+                tx.execute("INSERT OR IGNORE INTO legacy_sync_notice SELECT 1 FROM sync_configuration", [])?;
+                tx.execute("DELETE FROM sync_reset", [])?;
                 tx.execute_batch(CLEAR_SYNC)?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

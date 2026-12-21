@@ -9,7 +9,7 @@ pub(super) struct Rebase<'a> {
     local: &'a Workspace,
     now: u64,
     settled: BTreeMap<Key, Option<Vec<u8>>>,
-    pub(super) generations: BTreeMap<Key, Dot>,
+    pub(super) generations: BTreeMap<Key, crate::sync::merge::Dot>,
     refs: References,
     view: Workspace,
     moves: u32,
@@ -24,7 +24,7 @@ pub(super) struct Rebase<'a> {
 pub(super) fn rebase_intents(
     tx: &Transaction<'_>,
     local: &Workspace,
-    state: &State,
+    state: &LogState,
     now: u64,
     next: Clock,
 ) -> Result<()> {
@@ -165,7 +165,7 @@ pub(super) fn rebase_intents(
 pub(super) fn replay<'a>(
     tx: &Transaction<'_>,
     local: &'a Workspace,
-    state: &State,
+    state: &LogState,
 ) -> Result<Rebase<'a>> {
     'retry: loop {
         let mut replay = Rebase::new(local, state, 0, Clock::default())?;
@@ -224,7 +224,7 @@ pub(super) fn replay<'a>(
     }
 }
 
-pub(super) fn repair_local(tx: &Transaction<'_>, state: &State) -> Result<()> {
+pub(super) fn repair_local(tx: &Transaction<'_>, state: &LogState) -> Result<()> {
     let mut local = storage::load(tx)?;
     if local.clone().repair_tree().is_empty() {
         return Ok(());
@@ -240,7 +240,7 @@ pub(super) fn repair_local(tx: &Transaction<'_>, state: &State) -> Result<()> {
     storage::write_ops(tx, &local.repair_tree(), false)
 }
 
-fn repair_from(tx: &Transaction<'_>, local: &Workspace, state: &State) -> Result<Vec<Op>> {
+fn repair_from(tx: &Transaction<'_>, local: &Workspace, state: &LogState) -> Result<Vec<Op>> {
     let mut repaired = local.clone();
     let replay = replay(tx, local, state)?;
     let mut changed = BTreeSet::new();
@@ -304,7 +304,7 @@ fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>>
     )
 }
 
-pub(super) fn shared_view(local: &Workspace, state: &State) -> Result<Workspace> {
+pub(super) fn shared_view(local: &Workspace, state: &LogState) -> Result<Workspace> {
     let mut view = local.clone();
     view.spaces.clear();
     view.items.clear();
@@ -316,7 +316,7 @@ pub(super) fn shared_view(local: &Workspace, state: &State) -> Result<Workspace>
 }
 
 impl<'a> Rebase<'a> {
-    fn new(local: &'a Workspace, state: &State, now: u64, next: Clock) -> Result<Self> {
+    fn new(local: &'a Workspace, state: &LogState, now: u64, next: Clock) -> Result<Self> {
         let winners = state.winners();
         let generations = winners
             .iter()

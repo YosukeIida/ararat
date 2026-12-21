@@ -13,7 +13,7 @@ use super::{
     clock::{Sample, Stamp},
     crypto::{self, Epoch, Sealed},
     invalid,
-    merge::{Batch, State},
+    merge::{Batch, LogState, persistence::load_state},
     membership::AdmissionTarget,
     pins::{PinStorage, Pins},
     records::{self, Body, Edit, ItemState},
@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS sync_configuration (
     clock TEXT NOT NULL,
     paused TEXT
 );
+CREATE TRIGGER IF NOT EXISTS dismiss_legacy_sync_notice AFTER INSERT ON sync_configuration
+BEGIN
+    DELETE FROM legacy_sync_notice;
+END;
 CREATE TABLE IF NOT EXISTS sync_outbox (
     ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
     intent BLOB NOT NULL,
@@ -48,8 +52,7 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
 );
 CREATE TABLE IF NOT EXISTS sync_log (
     coordinate BLOB PRIMARY KEY,
-    digest BLOB NOT NULL,
-    payload BLOB NOT NULL,
+    proof BLOB NOT NULL,
     raw BLOB NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sync_anchor (
@@ -90,9 +93,17 @@ CREATE TABLE IF NOT EXISTS sync_checkpoint_progress (
     stage BLOB NOT NULL,
     uploaded INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE IF NOT EXISTS sync_checkpoint (
+CREATE TABLE IF NOT EXISTS sync_frontier (
+    kind TEXT NOT NULL, schema INTEGER NOT NULL, id TEXT NOT NULL, state BLOB NOT NULL,
+    PRIMARY KEY(kind,schema,id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_log_validation (
+    kind TEXT NOT NULL, schema INTEGER NOT NULL, id TEXT NOT NULL, state BLOB NOT NULL,
+    PRIMARY KEY(kind,schema,id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_log_context (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
-    checkpoint BLOB NOT NULL
+    state BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sync_fence (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
@@ -245,7 +256,7 @@ pub struct Pending {
     pub paused: bool,
 }
 
-fn coordinate(dot: Dot) -> Vec<u8> {
+pub(super) fn coordinate(dot: Dot) -> Vec<u8> {
     [
         dot.epoch.to_be_bytes().as_slice(),
         dot.device.as_slice(),
@@ -254,49 +265,24 @@ fn coordinate(dot: Dot) -> Vec<u8> {
     .concat()
 }
 
-fn load_state(db: &Connection) -> Result<State> {
-    read_state(db, None)
+pub(super) fn stored_dot(key: [u8; 48]) -> Dot {
+    Dot {
+        epoch: u64::from_be_bytes(key[..8].try_into().unwrap()),
+        device: key[8..40].try_into().unwrap(),
+        seq: u64::from_be_bytes(key[40..].try_into().unwrap()),
+    }
 }
 
-fn read_state(db: &Connection, mut bodies: Option<&mut BTreeMap<Dot, Vec<u8>>>) -> Result<State> {
-    let mut state = State::default();
-    let checkpoint: Option<Vec<u8>> = db
-        .query_row("SELECT checkpoint FROM sync_checkpoint", [], |r| r.get(0))
-        .optional()?;
-    if let Some(raw) = checkpoint {
-        let (epoch, hash, clock, heads) = serde_json::from_slice(&raw)?;
-        state.set_checkpoint(epoch, hash, clock, heads);
-    }
-    let mut scan =
-        db.prepare_cached("SELECT coordinate, digest, payload, raw FROM sync_log ORDER BY coordinate")?;
+fn load_bodies(db: &Connection) -> Result<BTreeMap<Dot, Vec<u8>>> {
+    let mut bodies = BTreeMap::new();
+    let mut scan = db.prepare_cached("SELECT coordinate, raw FROM sync_log WHERE length(raw) > 0")?;
     let mut rows = scan.query([])?;
     while let Some(row) = rows.next()? {
-        let (key, digest, payload): (Vec<u8>, Vec<u8>, Vec<u8>) =
-            (row.get(0)?, row.get(1)?, row.get(2)?);
-        let key: [u8; 48] = key
-            .try_into()
-            .map_err(|_| invalid("Invalid stored sync coordinate"))?;
-        let dot = Dot {
-            epoch: u64::from_be_bytes(key[..8].try_into().unwrap()),
-            device: key[8..40].try_into().unwrap(),
-            seq: u64::from_be_bytes(key[40..].try_into().unwrap()),
-        };
-        let head = Head {
-            dot,
-            digest: digest
-                .try_into()
-                .map_err(|_| invalid("Invalid stored sync digest"))?,
-        };
-        let log = Log::parse(&wire::decode(&payload, wire::LOG_LIMIT - 4)?)?;
-        if let Some(bodies) = &mut bodies {
-            let raw: Vec<u8> = row.get(3)?;
-            if !raw.is_empty() {
-                bodies.insert(dot, raw);
-            }
-        }
-        state.load_batch(Batch { head, log });
+        let key: [u8; 48] = row.get(0)?;
+        let dot = stored_dot(key);
+        bodies.insert(dot, row.get(1)?);
     }
-    Ok(state)
+    Ok(bodies)
 }
 
 fn load_clock(db: &Connection) -> Result<Clock> {
@@ -787,7 +773,7 @@ fn capture_edits(
     platform: Option<&dyn PinStorage>,
     before: &Workspace,
     after: &mut Workspace,
-    state: &State,
+    state: &LogState,
 ) -> Result<(Vec<Edit>, Vec<Op>, bool)> {
     let reading = platform.and_then(PinStorage::clock);
     let corrected = sample(tx)?.and_then(|sample| sample.now(reading.as_ref()?));
@@ -1040,7 +1026,7 @@ fn confirm_intent(tx: &Transaction<'_>, ordinal: i64, dot: Dot) -> Result<()> {
         let mut changed = false;
         for edit in &mut edits {
             if !edit.newer && created.contains(&edit.entity_key()) {
-                edit.generation = Some(dot);
+                edit.generation = Some(dot.into());
                 changed = true;
             }
         }
@@ -1088,6 +1074,19 @@ impl Store {
                 params![rendezvous, device], |row| row.get(0),
             )?;
             AdmissionTarget::parse(&wire::decode(&raw, 256)?)
+        })
+    }
+
+    pub fn sync_update_notice(&self) -> Result<bool> {
+        self.sync_transaction(|tx| {
+            Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM legacy_sync_notice)", [], |row| row.get(0))?)
+        })
+    }
+
+    pub fn dismiss_sync_update_notice(&self) -> Result<()> {
+        self.sync_transaction(|tx| {
+            tx.execute("DELETE FROM legacy_sync_notice", [])?;
+            Ok(())
         })
     }
 
@@ -1474,7 +1473,7 @@ impl Store {
     }
 
     pub(super) fn verified_tail(&self, epoch: &Epoch, pins: &mut Pins, checkpoint: Digest, replay: bool)
-        -> Result<Option<(State, BTreeMap<Dot, Vec<u8>>, bool)>> {
+        -> Result<Option<(LogState, BTreeMap<Dot, Vec<u8>>, bool)>> {
         if pins.epoch != epoch.epoch() {
             return Ok(None);
         }
@@ -1489,8 +1488,8 @@ impl Store {
             }
             expected.generation = expected.generation.max(current.generation);
             check_read_pins(tx, &current, &expected, None, "Verified state does not match independent pins")?;
-            let mut raw = BTreeMap::new();
-            let state = read_state(tx, Some(&mut raw))?;
+            let state = load_state(tx)?;
+            let raw = load_bodies(tx)?;
             let retired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_retired_checkpoint WHERE hash = ?1)",
                 [checkpoint.as_slice()], |row| row.get(0))?;
             let tail = ((replay || state.checkpoint == Some(checkpoint)) && state.heads() == current.heads)
@@ -1501,7 +1500,7 @@ impl Store {
         Ok(tail)
     }
 
-    pub fn sync_state(&self) -> Result<State> {
+    pub fn sync_state(&self) -> Result<LogState> {
         self.sync_transaction(|tx| load_state(tx))
     }
 
@@ -2123,7 +2122,7 @@ impl Store {
             };
             let mut state = load_state(tx)?;
             let local = storage::load(tx)?;
-            let Some(batch) = state.admit(&epoch, opened, relay_millis)? else { return Ok(Ok(local)); };
+            let Some((batch, changed)) = state.admit_with_bound(&epoch, opened, Some(relay_millis))? else { return Ok(Ok(local)); };
             recover_edits(tx, Some(relay_millis))?;
             if batch.head.dot.device == scope.device {
                 let expected: Option<(i64, Vec<u8>)> = tx.query_row(
@@ -2135,8 +2134,7 @@ impl Store {
                     return Err(invalid("Own verified log differs from the sealed outbox"));
                 }
             }
-            tx.execute("INSERT INTO sync_log (coordinate, digest, payload, raw) VALUES (?1, ?2, ?3, ?4)",
-                params![coordinate(batch.head.dot), batch.head.digest, wire::encode(&batch.log.value()), raw])?;
+            state.save_receipt(tx, batch.head.dot, &changed, &raw)?;
             let clock = load_clock(tx)?.advance(Some(batch.log.clock), relay_millis, scope.device)?;
             save_clock(tx, clock)?;
             let mut reviewing = false;
@@ -2279,7 +2277,7 @@ fn registered_directories(local: &Workspace) -> Vec<String> {
 }
 
 fn sync_profiles(
-    state: &State,
+    state: &LogState,
     local: &Workspace,
     excluded: &BTreeSet<Key>,
 ) -> Result<(Vec<ProfileId>, Vec<String>)> {
@@ -2356,7 +2354,7 @@ fn bind_profiles(
     storage::write_ops(tx, &ops, false)
 }
 
-fn deleted_items(state: &State) -> BTreeSet<String> {
+fn deleted_items(state: &LogState) -> BTreeSet<String> {
     let opaque = state.opaque_keys();
     state.winning().iter().filter_map(|(key, entry)| {
         (key.schema == 1 && key.kind == "item" && entry.operation.verb == Verb::Delete
@@ -2364,7 +2362,7 @@ fn deleted_items(state: &State) -> BTreeSet<String> {
     }).collect()
 }
 
-fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &State, mut after: Workspace) -> Result<Workspace> {
+fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &LogState, mut after: Workspace) -> Result<Workspace> {
     let mut removed: Vec<_> = before.items.values()
         .filter(|item| (matches!(item.kind, ItemKind::Tab { .. }) || before.folder_collapsed.contains_key(&item.id))
             && !after.items.contains_key(&item.id))
@@ -2434,7 +2432,7 @@ struct SelectedPage {
 fn restore_selected(
     tx: &Transaction<'_>,
     before: &Workspace,
-    state: &State,
+    state: &LogState,
     platform: &dyn PinStorage,
     relay_millis: u64,
 ) -> Result<Workspace> {
@@ -2516,26 +2514,7 @@ fn install_cut(tx: &Transaction<'_>, staged: &Staged, epoch: &Epoch, device: Dev
     if staged.needs_active_author() {
         tx.execute("INSERT INTO sync_retired_checkpoint VALUES (1, ?1)", [staged.advertised.as_slice()])?;
     }
-    tx.execute("DELETE FROM sync_log", [])?;
-    let mut insert = tx.prepare_cached("INSERT INTO sync_log VALUES (?1, ?2, ?3, ?4)")?;
-    for (dot, batch) in &staged.state.batches {
-        let raw = staged.raw.get(dot).map_or(&[][..], Vec::as_slice);
-        insert.execute(params![
-            coordinate(*dot),
-            batch.head.digest,
-            wire::encode(&batch.log.value()),
-            raw
-        ])?;
-    }
-    tx.execute(
-        "INSERT OR REPLACE INTO sync_checkpoint VALUES (1, ?1)",
-        [serde_json::to_vec(&(
-            epoch.epoch(),
-            staged.checkpoint,
-            staged.state.checkpoint_clock,
-            &staged.state.checkpoint_heads,
-        ))?],
-    )?;
+    staged.state.save_cut(tx, &staged.raw)?;
     tx.execute(
         "UPDATE sync_configuration SET scope = ?1, paused = NULL",
         [serde_json::to_string(&Scope::new(epoch, device))?],
@@ -2562,7 +2541,7 @@ mod purge_tests {
         let after = before.clone();
         before.create_tab("w", "https://history.test").unwrap();
         let id = before.selected("w").unwrap();
-        let mut state = State::default();
+        let mut state = LogState::default();
         let device = [1; 32];
         for schema in [1, 2] {
             let seq = schema as u64;

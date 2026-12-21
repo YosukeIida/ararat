@@ -7,7 +7,9 @@ use super::{
     crypto::{Epoch, Opened},
     invalid,
     records::{self, Body, ItemBodyKind, ItemState, Target, fields},
-    wire::{self, Clock, Coordinate, Device, Digest, Dot, Head, Key, Log, Operation, Value, Verb},
+    wire::{
+        self, Clock, Coordinate, Device, Digest, Group, Head, Key, Log, Operation, Value, Verb,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -16,23 +18,61 @@ pub struct Batch {
     pub log: Log,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct Dot {
+    pub epoch: u64,
+    pub device: Device,
+    pub incarnation: Group,
+    pub seq: u64,
+}
+
+impl From<wire::Dot> for Dot {
+    fn from(dot: wire::Dot) -> Self {
+        Self {
+            epoch: dot.epoch,
+            device: dot.device,
+            incarnation: [0; 16],
+            seq: dot.seq,
+        }
+    }
+}
+
+impl Dot {
+    fn coordinate(self) -> wire::Dot {
+        wire::Dot {
+            epoch: self.epoch,
+            device: self.device,
+            seq: self.seq,
+        }
+    }
+}
+
+type Dependencies = BTreeMap<(Device, Group), u64>;
+type Frontiers = BTreeMap<Key, Vec<Entry>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub dot: Dot,
     pub(super) generation: Option<Dot>,
     pub clock: Clock,
     pub operation: Operation,
-    pub dependencies: Vec<Head>,
+    pub dependencies: Dependencies,
 }
 
 impl Entry {
     fn observed_by(&self, other: &Self) -> bool {
-        self.dot.epoch < other.dot.epoch
-            || self.dot.epoch == other.dot.epoch
-                && other
-                    .dependencies
-                    .iter()
-                    .any(|head| head.dot.device == self.dot.device && head.dot.seq >= self.dot.seq)
+        other.observes(self.dot)
+    }
+
+    fn observes(&self, dot: Dot) -> bool {
+        dot.epoch == self.dot.epoch
+            && self
+                .dependencies
+                .get(&(dot.device, dot.incarnation))
+                .is_some_and(|seq| *seq >= dot.seq)
+            || dot.epoch < self.dot.epoch
     }
 
     fn rank(&self) -> (u64, u32, Device, u64) {
@@ -45,208 +85,201 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone)]
 pub struct State {
-    #[serde(skip)]
     rows: std::sync::OnceLock<std::sync::Arc<BTreeMap<Key, Entry>>>,
-    pub(super) batches: BTreeMap<Dot, Batch>,
-    heads: BTreeMap<Device, Head>,
-    pub(super) epoch: u64,
-    pub(super) checkpoint: Option<Digest>,
-    pub(super) checkpoint_clock: Clock,
-    pub(super) checkpoint_heads: Vec<Head>,
-}
-
-pub(super) struct SnapshotCut<'a> {
-    pub base: Option<Digest>,
-    pub heads: &'a [Head],
-    pub epoch: &'a Epoch,
-    pub rotation: bool,
-    pub hash: Digest,
-    pub relay_millis: u64,
+    entries: Frontiers,
+    epoch: u64,
+    high_water: Clock,
+    positions: Dependencies,
 }
 
 impl PartialEq for State {
     fn eq(&self, other: &Self) -> bool {
-        self.batches == other.batches && self.heads == other.heads && self.epoch == other.epoch
-            && self.checkpoint == other.checkpoint && self.checkpoint_clock == other.checkpoint_clock
-            && self.checkpoint_heads == other.checkpoint_heads
+        self.entries == other.entries
+            && self.epoch == other.epoch
+            && self.positions == other.positions
+            && self.high_water == other.high_water
     }
 }
 
 impl Eq for State {}
 
 impl State {
-    pub fn head(&self, device: &Device) -> Option<Head> {
-        self.heads.get(device).copied()
-    }
-    pub fn heads(&self) -> Vec<Head> {
-        self.heads.values().copied().collect()
-    }
     pub fn high_water(&self) -> Clock {
-        self.batches
-            .values()
-            .filter(|batch| batch.head.dot.epoch == self.epoch)
-            .map(|batch| batch.log.clock)
-            .max()
-            .unwrap_or_default()
-            .max(self.checkpoint_clock)
+        self.high_water
     }
 
-    pub(super) fn load_batch(&mut self, batch: Batch) {
-        self.rows.take();
-        let head = batch.head;
-        self.epoch = self.epoch.max(head.dot.epoch);
-        if head.dot.epoch == self.epoch
-            && self
-                .head(&head.dot.device)
-                .is_none_or(|prior| head.dot.seq > prior.dot.seq)
-        {
-            self.heads.insert(head.dot.device, head);
-        }
-        self.batches.insert(head.dot, batch);
+    pub fn frontiers(&self) -> Frontiers {
+        self.entries.clone()
     }
 
-    pub(super) fn basis(&self, scope: &Epoch) -> Digest {
-        self.checkpoint.unwrap_or_else(|| scope.base())
-    }
-
-    pub(super) fn set_checkpoint(
+    pub fn merge_verified(
         &mut self,
-        epoch: u64,
-        hash: Digest,
+        dot: Dot,
+        dependencies: &[Dot],
         clock: Clock,
-        heads: Vec<Head>,
-    ) {
-        self.rows.take();
-        self.epoch = epoch;
-        self.checkpoint = Some(hash);
-        self.checkpoint_clock = clock;
-        self.heads = heads.iter().map(|head| (head.dot.device, *head)).collect();
-        self.checkpoint_heads = heads;
+        operations: Vec<Operation>,
+    ) -> Result<()> {
+        let writer = (dot.device, dot.incarnation);
+        let prior = self.positions.get(&writer).copied().unwrap_or(0);
+        if dot.epoch == 0
+            || dot.seq < prior
+            || dot.seq > prior.saturating_add(1)
+            || dot.seq == 0
+            || self.epoch != 0 && self.epoch != dot.epoch
+            || clock.device != dot.device
+            || dependencies.iter().any(|dep| {
+                let source = (dep.device, dep.incarnation);
+                dep.epoch != dot.epoch
+                    || dep.seq == 0
+                    || source == writer && dep.seq >= dot.seq
+                    || source != writer
+                        && self.positions.get(&source).is_none_or(|seq| dep.seq > *seq)
+            })
+        {
+            return Err(invalid("Invalid verified writer position"));
+        }
+        let mut keys = BTreeSet::new();
+        for op in &operations {
+            if !keys.insert(&op.key) || (op.verb == Verb::Delete) != op.body.is_none() {
+                return Err(invalid("Invalid verified operation"));
+            }
+            validate_field(op)?;
+        }
+        let mut next = self.clone();
+        next.epoch = dot.epoch;
+        next.high_water = next.high_water.max(clock);
+        let previous = (dot.seq > 1).then(|| Dot {
+            seq: dot.seq - 1,
+            ..dot
+        });
+        next.insert(
+            dot,
+            dependencies.iter().copied().chain(previous),
+            clock,
+            operations,
+        )?;
+        if dot.seq == prior && next != *self {
+            return Err(invalid("Conflicting writer position"));
+        }
+        next.positions.insert(writer, dot.seq);
+        next.compact(|_| {});
+        let rows = Self::selected(&next.entries)?;
+        next.rows.set(rows.into()).unwrap();
+        *self = next;
+        Ok(())
     }
 
-    fn at(&self, heads: &[Head]) -> BTreeMap<Key, Vec<Entry>> {
-        self.filtered_history(heads, |_| true)
+    fn insert(
+        &mut self,
+        dot: Dot,
+        deps: impl Iterator<Item = Dot>,
+        clock: Clock,
+        operations: Vec<Operation>,
+    ) -> Result<()> {
+        self.rows.take();
+        let mut dependencies = Dependencies::new();
+        for dep in deps {
+            let seq = dependencies
+                .entry((dep.device, dep.incarnation))
+                .or_default();
+            *seq = (*seq).max(dep.seq);
+        }
+        for operation in operations {
+            let values = self.entries.entry(operation.key.clone()).or_default();
+            let entry = Entry {
+                dot,
+                clock,
+                operation,
+                dependencies: dependencies.clone(),
+                generation: None,
+            };
+            match values.binary_search_by_key(&dot, |entry| entry.dot) {
+                Ok(i) if values[i] != entry => {
+                    return Err(invalid("Contradictory operation at writer position"));
+                }
+                Ok(_) => (),
+                Err(i) => values.insert(i, entry),
+            }
+        }
+        Ok(())
+    }
+
+    fn compact(&mut self, mut discard: impl FnMut(Entry)) {
+        fn reduce(key: &Key, values: &mut Vec<Entry>, discard: &mut impl FnMut(Entry)) {
+            if values.len() < 2 {
+                return;
+            }
+            let activity = (key.schema == 1 && key.kind == "last_selected")
+                .then(|| max_activity(values))
+                .flatten()
+                .map(|e| e.dot);
+            let removed: BTreeSet<_> = values
+                .iter()
+                .filter(|v| {
+                    Some(v.dot) != activity && values.iter().any(|other| v.observed_by(other))
+                })
+                .map(|v| v.dot)
+                .collect();
+            for entry in values.extract_if(.., |v| removed.contains(&v.dot)) {
+                discard(entry);
+            }
+        }
+        let mut roots = BTreeMap::new();
+        for (key, values) in &mut self.entries {
+            if key.schema == 1 && records::entity(&key.kind) {
+                reduce(key, values, &mut discard);
+                if let Some(root) = winner(key, values).filter(|r| r.operation.verb != Verb::Delete)
+                {
+                    roots.insert(key.clone(), root.dot);
+                }
+            }
+        }
+        self.entries.retain(|key, values| {
+            if let Some(kind) = dependent_owner(key) {
+                let root = roots.get(&Key::v1(kind, &key.id));
+                for entry in
+                    values.extract_if(.., |v| !root.is_some_and(|r| v.dot == *r || v.observes(*r)))
+                {
+                    discard(entry);
+                }
+            }
+            if key.schema != 1 || !records::entity(&key.kind) {
+                reduce(key, values, &mut discard);
+            }
+            !values.is_empty()
+        });
     }
 
     pub(super) fn affected_rows(&self, keys: &BTreeSet<Key>) -> Result<BTreeMap<Key, Entry>> {
         let ids: BTreeSet<_> = keys.iter().map(|k| k.id.as_str()).collect();
-        Self::selected(&self.filtered_history(&self.heads(), |key| {
-            key.kind == "profile_name" || ids.contains(key.id.as_str())
-        }))
-    }
-
-    fn filtered_history(&self, heads: &[Head], include: impl Fn(&Key) -> bool) -> BTreeMap<Key, Vec<Entry>> {
-        let mut entries: BTreeMap<_, Vec<Entry>> = BTreeMap::new();
-        let limits: BTreeMap<_, _> = heads
-            .iter()
-            .map(|head| ((head.dot.epoch, head.dot.device), head.dot.seq))
-            .collect();
-        for (dot, batch) in &self.batches {
-            if dot.epoch >= self.epoch
-                && limits
-                    .get(&(dot.epoch, dot.device))
-                    .is_none_or(|seq| dot.seq > *seq)
-            {
-                continue;
-            }
-            for op in &batch.log.operations {
-                if !include(&op.key) { continue; }
-                entries.entry(op.key.clone()).or_default().push(Entry {
-                    dot: *dot,
-                    generation: None,
-                    clock: batch.log.clock,
-                    operation: op.clone(),
-                    dependencies: batch.log.dependencies.clone(),
-                });
-            }
-        }
-        let roots: BTreeMap<_, _> = entries
-            .iter()
-            .filter(|(k, _)| k.schema == 1 && records::entity(&k.kind))
-            .filter_map(|(k, v)| Some((k.clone(), winner(k, v)?.clone())))
-            .collect();
-        entries.retain(|key, values| {
-            let kind = if key.kind.starts_with("ext_item_") {
-                "item"
-            } else if key.kind.starts_with("ext_space_") {
-                "space"
-            } else if key.kind.starts_with("ext_rule_") {
-                "routing_rule"
-            } else if key.schema != 1 {
-                return true;
-            } else if key.kind == "last_selected" {
-                "item"
-            } else if let Some(owner) = fields::owner(&key.kind) {
-                owner
-            } else {
-                return true;
-            };
-            if kind == key.kind || kind == "settings" {
-                return true;
-            }
-            let Some(root) = roots.get(&Key::v1(kind, &key.id)) else {
-                return false;
-            };
-            if root.operation.verb == Verb::Delete {
-                return false;
-            }
-            values.retain(|v| v.dot == root.dot || root.observed_by(v));
-            !values.is_empty()
-        });
-        entries
-    }
-
-    pub fn frontiers(&self) -> BTreeMap<Key, Vec<Entry>> {
-        self.at(&self.heads())
-            .into_iter()
-            .map(|(key, entries)| {
-                let max_activity = (key.schema == 1 && key.kind == "last_selected")
-                    .then(|| max_activity(&entries))
-                    .flatten()
-                    .map(|e| e.dot);
-                let frontier = entries
-                    .iter()
-                    .filter(|entry| {
-                        Some(entry.dot) == max_activity
-                            || !entries.iter().any(|other| entry.observed_by(other))
-                    })
-                    .cloned()
-                    .collect();
-                (key, frontier)
-            })
-            .collect()
+        Self::selected(
+            self.entries
+                .iter()
+                .filter(|(key, _)| key.kind == "profile_name" || ids.contains(key.id.as_str())),
+        )
     }
 
     pub(super) fn opaque_keys(&self) -> BTreeSet<Key> {
-        self.batches
-            .values()
-            .flat_map(|batch| &batch.log.operations)
-            .filter(|op| op.key.schema != 1)
-            .map(|op| {
-                Key::v1(
-                    fields::owner(&op.key.kind).unwrap_or(&op.key.kind),
-                    &op.key.id,
-                )
-            })
+        self.entries
+            .keys()
+            .filter(|k| k.schema != 1)
+            .map(|k| Key::v1(fields::owner(&k.kind).unwrap_or(&k.kind), &k.id))
             .collect()
     }
 
     pub(super) fn opaque_key(&self, key: &Key) -> bool {
-        self.batches
-            .values()
-            .flat_map(|batch| &batch.log.operations)
-            .any(|op| {
-                op.key.schema != 1
-                    && fields::owner(&op.key.kind).unwrap_or(&op.key.kind) == key.kind
-                    && op.key.id == key.id
-            })
+        self.entries.keys().any(|k| {
+            k.schema != 1 && fields::owner(&k.kind).unwrap_or(&k.kind) == key.kind && k.id == key.id
+        })
     }
 
-    fn selected(history: &BTreeMap<Key, Vec<Entry>>) -> Result<BTreeMap<Key, Entry>> {
-        let chosen: BTreeMap<_, _> = history
-            .iter()
+    fn selected<'a>(
+        frontiers: impl IntoIterator<Item = (&'a Key, &'a Vec<Entry>)>,
+    ) -> Result<BTreeMap<Key, Entry>> {
+        let chosen: BTreeMap<_, _> = frontiers
+            .into_iter()
             .filter_map(|(k, v)| Some((k, winner(k, v)?)))
             .collect();
         let rows = fields::rows(
@@ -289,191 +322,10 @@ impl State {
 
     pub(super) fn winning(&self) -> &BTreeMap<Key, Entry> {
         self.rows.get_or_init(|| {
-            Self::selected(&self.at(&self.heads())).expect("validated field groups").into()
+            Self::selected(&self.entries)
+                .expect("validated field groups")
+                .into()
         })
-    }
-
-    pub fn admit(
-        &mut self,
-        scope: &Epoch,
-        opened: Opened,
-        relay_millis: u64,
-    ) -> Result<Option<Batch>> {
-        self.admit_with_bound(scope, opened, Some(relay_millis))
-    }
-
-    pub(super) fn admit_with_bound(
-        &mut self,
-        scope: &Epoch,
-        opened: Opened,
-        relay_millis: Option<u64>,
-    ) -> Result<Option<Batch>> {
-        let header = &opened.header;
-        if header.group != scope.group() || header.epoch != scope.epoch() {
-            return Err(invalid("Verified blob belongs to another sync scope"));
-        }
-        let Coordinate::Log(seq) = header.coordinate else {
-            return Err(invalid("Expected log blob"));
-        };
-        let dot = Dot {
-            epoch: header.epoch,
-            device: header.device,
-            seq,
-        };
-        if let Some(accepted) = self.batches.get(&dot) {
-            if accepted.head.digest == opened.chain {
-                return Ok(None);
-            }
-            return Err(invalid("Conflicting bytes for an admitted dot"));
-        }
-        let previous = self.head(&header.device);
-        if previous.map_or(Some(1), |head| head.dot.seq.checked_add(1)) != Some(seq)
-            || previous.map(|head| head.digest) != header.previous
-        {
-            return Err(invalid("Log predecessor or sequence mismatch"));
-        }
-        if header.checkpoint != Some(self.basis(scope)) {
-            return Err(invalid("Log checkpoint scope mismatch"));
-        }
-        let log = Log::parse(&wire::decode(&opened.payload, wire::LOG_LIMIT - 4)?)?;
-        if log.base != self.basis(scope)
-            || log.clock.device != header.device
-            || relay_millis.is_some_and(|now| log.clock.millis > now.saturating_add(5 * 60_000))
-            || log
-                .dependencies
-                .iter()
-                .find(|head| head.dot.device == header.device)
-                .copied()
-                != previous
-        {
-            return Err(invalid("Invalid log base, clock or author dependency"));
-        }
-        if header.guard.is_some() && log.operations.iter().any(|op| op.verb == Verb::Delete) {
-            return Err(invalid("Guarded initial log contains a delete"));
-        }
-        let batch = Batch {
-            head: Head {
-                dot,
-                digest: opened.chain,
-            },
-            log,
-        };
-        self.validate(scope, &batch)?;
-        self.load_batch(batch.clone());
-        Ok(Some(batch))
-    }
-
-    pub(super) fn validate(&self, scope: &Epoch, batch: &Batch) -> Result<()> {
-        let log = &batch.log;
-        if log.clock <= self.checkpoint_clock {
-            return Err(invalid("Log clock precedes its epoch base"));
-        }
-        if self.checkpoint_heads.iter().any(|floor| {
-            !log.dependencies.iter().any(|head| {
-                head.dot.device == floor.dot.device
-                    && (head.dot.seq > floor.dot.seq || head == floor)
-            })
-        }) {
-            return Err(invalid("Log dependencies precede the installed checkpoint"));
-        }
-        for head in &log.dependencies {
-            if head.dot.epoch != batch.head.dot.epoch {
-                return Err(invalid("Dependency outside log epoch"));
-            }
-            if self.checkpoint_heads.contains(head) {
-                continue;
-            }
-            let dependency = self
-                .batches
-                .get(&head.dot)
-                .filter(|known| known.head == *head)
-                .ok_or_else(|| invalid("Missing or contradictory dependency"))?;
-            if (dependency.log.clock.millis, dependency.log.clock.counter)
-                >= (log.clock.millis, log.clock.counter)
-                || dependency.log.dependencies.iter().any(|prior| {
-                    !log.dependencies.iter().any(|carried| {
-                        carried.dot.device == prior.dot.device && carried.dot.seq >= prior.dot.seq
-                    })
-                })
-            {
-                return Err(invalid(
-                    "Log clock or causal cut does not include its dependencies",
-                ));
-            }
-        }
-        let history = self.at(&log.dependencies);
-        let computed;
-        let selected = if let Some(rows) = self.rows.get().filter(|_| log.dependencies == self.heads()) {
-            rows.as_ref()
-        } else {
-            computed = Self::selected(&history)?;
-            &computed
-        };
-        let old: BTreeMap<_, _> = selected
-            .iter()
-            .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
-            .collect();
-        let operations = fields::rows(&log.operations, &old, false)?;
-        let deletes: BTreeSet<_> = operations
-            .iter()
-            .filter(|op| op.key.schema == 1 && op.key.kind == "item" && op.verb == Verb::Delete)
-            .map(|op| &op.key.id)
-            .collect();
-        let mut activity = BTreeSet::new();
-        for op in &operations {
-            if op.key.schema == 1 && op.key.kind == "last_selected" {
-                if op.verb == Verb::Delete {
-                    activity.insert(&op.key.id);
-                } else if op.verb != Verb::Put {
-                    return Err(invalid("Invalid activity operation"));
-                }
-            }
-        }
-        if activity != deletes {
-            return Err(invalid("Incomplete activity deletion"));
-        }
-        let mut resulting = old.clone();
-        for op in &operations {
-            records::validate_key(&op.key)?;
-            let before = old.contains_key(&op.key);
-            let seen = history.contains_key(&op.key);
-            if op.key.schema == 1 && records::entity(&op.key.kind) {
-                match op.verb {
-                    Verb::Create if !seen => {}
-                    Verb::Put | Verb::Delete if before => {}
-                    Verb::Restore if seen && !before => {}
-                    _ => return Err(invalid("Invalid entity verb at the author's causal cut")),
-                }
-            }
-            if op.key.schema == 1
-                && matches!(op.key.kind.as_str(), "profile_deletion" | "initial_ready")
-                && (op.verb != Verb::Create || seen)
-            {
-                return Err(invalid("Permanent marker may only be created once"));
-            }
-            if op.key.schema == 1
-                && op.key.kind == "device_label"
-                && wire::unhex::<32>(&op.key.id)? != batch.head.dot.device
-            {
-                return Err(invalid("Device labels must be written by their device"));
-            }
-            if op.key.schema == 1
-                && op.key.kind == "initial_ready"
-                && !scope.can_mark_initial_ready(batch.head.dot.device)
-            {
-                return Err(invalid("Initial-ready requires the genesis author or its confirmed recovery replacement"));
-            }
-            match &op.body {
-                Some(body) => {
-                    records::parse(&op.key, body)?;
-                    resulting.insert(&op.key, body);
-                }
-                None => {
-                    resulting.remove(&op.key);
-                }
-            }
-        }
-        References::new(&resulting)?.validate(&operations, &old, log.clock)
     }
 
     pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
@@ -517,12 +369,374 @@ impl State {
             let visit = Key::v1("last_selected", id);
             if !winning.contains_key(&visit)
                 && !pending.contains(&visit)
-                && winning.get(&Key::v1("item", id)).is_some_and(|e| e.generation.is_some())
+                && winning
+                    .get(&Key::v1("item", id))
+                    .is_some_and(|e| e.generation.is_some())
             {
                 ops.extend(records::deletion(local, &visit));
             }
         }
         Ok(ops)
+    }
+}
+
+fn validate_field(op: &Operation) -> Result<()> {
+    records::validate_key(&op.key)?;
+    if let Some(body) = &op.body {
+        if op.key.schema == 1 && fields::owner(&op.key.kind).is_some() {
+            records::json::value(body)?;
+        } else {
+            records::parse(&op.key, body)?;
+        }
+    }
+    Ok(())
+}
+
+fn dependent_owner(key: &Key) -> Option<&str> {
+    if key.kind.starts_with("ext_item_") {
+        Some("item")
+    } else if key.kind.starts_with("ext_space_") {
+        Some("space")
+    } else if key.kind.starts_with("ext_rule_") {
+        Some("routing_rule")
+    } else if key.schema != 1 {
+        None
+    } else if key.kind == "last_selected" {
+        Some("item")
+    } else {
+        fields::owner(&key.kind).filter(|kind| *kind != key.kind && *kind != "settings")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Proof {
+    head: Head,
+    base: Digest,
+    clock: Clock,
+    dependencies: Vec<Head>,
+    order: Vec<Key>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LogState {
+    state: State,
+    proofs: BTreeMap<wire::Dot, Proof>,
+    validation_versions: Frontiers,
+    heads: BTreeMap<Device, Head>,
+    pub(super) checkpoint: Option<Digest>,
+    checkpoint_clock: Clock,
+    pub(super) checkpoint_heads: Vec<Head>,
+}
+
+impl std::ops::Deref for LogState {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+pub(super) struct SnapshotCut<'a> {
+    pub base: Option<Digest>,
+    pub heads: &'a [Head],
+    pub epoch: &'a Epoch,
+    pub rotation: bool,
+    pub hash: Digest,
+    pub relay_millis: u64,
+}
+
+pub(super) mod persistence;
+
+impl LogState {
+    pub fn head(&self, device: &Device) -> Option<Head> {
+        self.heads.get(device).copied()
+    }
+    pub fn heads(&self) -> Vec<Head> {
+        self.heads.values().copied().collect()
+    }
+
+    fn stage(&mut self, head: Head, log: Log) -> Result<()> {
+        let order = log.operations.iter().map(|op| op.key.clone()).collect();
+        self.state.insert(
+            head.dot.into(),
+            log.dependencies.iter().map(|h| h.dot.into()),
+            log.clock,
+            log.operations,
+        )?;
+        self.proofs.insert(
+            head.dot,
+            Proof {
+                head,
+                base: log.base,
+                clock: log.clock,
+                dependencies: log.dependencies,
+                order,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn load_batch(&mut self, batch: Batch) -> BTreeSet<Key> {
+        let mut changed = BTreeSet::new();
+        let head = batch.head;
+        self.state.epoch = head.dot.epoch;
+        self.state.high_water = self.high_water().max(batch.log.clock);
+        self.heads.insert(head.dot.device, head);
+        self.stage(head, batch.log).expect("fresh verified log");
+        self.state.compact(|entry| {
+            let key = &entry.operation.key;
+            changed.insert(key.clone());
+            if key.schema == 1 && (key.kind == "profile_name" || fields::owner(&key.kind).is_some())
+            {
+                self.validation_versions
+                    .entry(key.clone())
+                    .or_default()
+                    .push(entry);
+            }
+        });
+        changed.extend(self.proofs[&head.dot].order.iter().cloned());
+        changed
+    }
+
+    fn author_view(
+        &self,
+        dependencies: &[Head],
+    ) -> Result<std::borrow::Cow<'_, BTreeMap<Key, Entry>>> {
+        if dependencies == self.heads() {
+            return Ok(std::borrow::Cow::Borrowed(self.winning()));
+        }
+        let mut view = State {
+            epoch: self.epoch,
+            ..State::default()
+        };
+        for (key, entries) in self.entries.iter().chain(&self.validation_versions) {
+            for entry in entries {
+                if entry.dot.epoch < self.epoch
+                    || dependencies
+                        .iter()
+                        .any(|h| h.dot.device == entry.dot.device && h.dot.seq >= entry.dot.seq)
+                {
+                    view.entries
+                        .entry(key.clone())
+                        .or_default()
+                        .push(entry.clone());
+                }
+            }
+        }
+        view.compact(|_| {});
+        State::selected(&view.entries).map(std::borrow::Cow::Owned)
+    }
+
+    pub(super) fn basis(&self, scope: &Epoch) -> Digest {
+        self.checkpoint.unwrap_or_else(|| scope.base())
+    }
+
+    pub(super) fn set_checkpoint(
+        &mut self,
+        epoch: u64,
+        hash: Digest,
+        clock: Clock,
+        heads: Vec<Head>,
+    ) {
+        self.state.rows.take();
+        self.state.high_water = clock;
+        self.state.epoch = epoch;
+        self.checkpoint = Some(hash);
+        self.checkpoint_clock = clock;
+        self.heads = heads.iter().map(|head| (head.dot.device, *head)).collect();
+        self.checkpoint_heads = heads;
+    }
+
+    pub fn admit(
+        &mut self,
+        scope: &Epoch,
+        opened: Opened,
+        relay_millis: u64,
+    ) -> Result<Option<Batch>> {
+        self.admit_with_bound(scope, opened, Some(relay_millis))
+            .map(|result| result.map(|(batch, _)| batch))
+    }
+
+    pub(super) fn admit_with_bound(
+        &mut self,
+        scope: &Epoch,
+        opened: Opened,
+        relay_millis: Option<u64>,
+    ) -> Result<Option<(Batch, BTreeSet<Key>)>> {
+        let header = &opened.header;
+        if header.group != scope.group()
+            || header.epoch != scope.epoch()
+            || self.epoch != 0 && self.epoch != header.epoch
+        {
+            return Err(invalid("Verified blob belongs to another sync scope"));
+        }
+        let Coordinate::Log(seq) = header.coordinate else {
+            return Err(invalid("Expected log blob"));
+        };
+        let dot = wire::Dot {
+            epoch: header.epoch,
+            device: header.device,
+            seq,
+        };
+        if let Some(accepted) = self.proofs.get(&dot) {
+            if accepted.head.digest == opened.chain {
+                return Ok(None);
+            }
+            return Err(invalid("Conflicting bytes for an admitted dot"));
+        }
+        let previous = self.head(&header.device);
+        if previous.map_or(Some(1), |head| head.dot.seq.checked_add(1)) != Some(seq)
+            || previous.map(|head| head.digest) != header.previous
+        {
+            return Err(invalid("Log predecessor or sequence mismatch"));
+        }
+        if header.checkpoint != Some(self.basis(scope)) {
+            return Err(invalid("Log checkpoint scope mismatch"));
+        }
+        let log = Log::parse(&wire::decode(&opened.payload, wire::LOG_LIMIT - 4)?)?;
+        if log.base != self.basis(scope)
+            || log.clock.device != header.device
+            || relay_millis.is_some_and(|now| log.clock.millis > now.saturating_add(5 * 60_000))
+            || log
+                .dependencies
+                .iter()
+                .find(|head| head.dot.device == header.device)
+                .copied()
+                != previous
+        {
+            return Err(invalid("Invalid log base, clock or author dependency"));
+        }
+        if header.guard.is_some() && log.operations.iter().any(|op| op.verb == Verb::Delete) {
+            return Err(invalid("Guarded initial log contains a delete"));
+        }
+        let batch = Batch {
+            head: Head {
+                dot,
+                digest: opened.chain,
+            },
+            log,
+        };
+        self.validate(scope, &batch)?;
+        let cached = self.state.rows.take();
+        let changed = self.load_batch(batch.clone());
+        if let Some(mut cache) = cached {
+            let ids: BTreeSet<_> = changed.iter().map(|key| key.id.as_str()).collect();
+            let current = std::sync::Arc::make_mut(&mut cache);
+            current.retain(|key, _| !ids.contains(key.id.as_str()));
+            current.extend(State::selected(
+                self.entries
+                    .iter()
+                    .filter(|(key, _)| ids.contains(key.id.as_str())),
+            )?);
+            self.state.rows.set(cache).unwrap();
+        }
+        Ok(Some((batch, changed)))
+    }
+
+    pub(super) fn validate(&self, scope: &Epoch, batch: &Batch) -> Result<()> {
+        let log = &batch.log;
+        if log.clock <= self.checkpoint_clock {
+            return Err(invalid("Log clock precedes its epoch base"));
+        }
+        if self.checkpoint_heads.iter().any(|floor| {
+            !log.dependencies.iter().any(|head| {
+                head.dot.device == floor.dot.device
+                    && (head.dot.seq > floor.dot.seq || head == floor)
+            })
+        }) {
+            return Err(invalid("Log dependencies precede the installed checkpoint"));
+        }
+        for head in &log.dependencies {
+            if head.dot.epoch != batch.head.dot.epoch {
+                return Err(invalid("Dependency outside log epoch"));
+            }
+            if self.checkpoint_heads.contains(head) {
+                continue;
+            }
+            let dependency = self
+                .proofs
+                .get(&head.dot)
+                .filter(|known| known.head == *head)
+                .ok_or_else(|| invalid("Missing or contradictory dependency"))?;
+            if (dependency.clock.millis, dependency.clock.counter)
+                >= (log.clock.millis, log.clock.counter)
+                || dependency.dependencies.iter().any(|prior| {
+                    !log.dependencies.iter().any(|carried| {
+                        carried.dot.device == prior.dot.device && carried.dot.seq >= prior.dot.seq
+                    })
+                })
+            {
+                return Err(invalid(
+                    "Log clock or causal cut does not include its dependencies",
+                ));
+            }
+        }
+        let selected = self.author_view(&log.dependencies)?;
+        let old: BTreeMap<_, _> = selected
+            .iter()
+            .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
+            .collect();
+        let operations = fields::rows(&log.operations, &old, false)?;
+        let deletes: BTreeSet<_> = operations
+            .iter()
+            .filter(|op| op.key.schema == 1 && op.key.kind == "item" && op.verb == Verb::Delete)
+            .map(|op| &op.key.id)
+            .collect();
+        let mut activity = BTreeSet::new();
+        for op in &operations {
+            if op.key.schema == 1 && op.key.kind == "last_selected" {
+                if op.verb == Verb::Delete {
+                    activity.insert(&op.key.id);
+                } else if op.verb != Verb::Put {
+                    return Err(invalid("Invalid activity operation"));
+                }
+            }
+        }
+        if activity != deletes {
+            return Err(invalid("Incomplete activity deletion"));
+        }
+        let mut resulting = old.clone();
+        for op in &operations {
+            records::validate_key(&op.key)?;
+            let before = old.contains_key(&op.key);
+            let seen = selected.contains_key(&op.key);
+            if op.key.schema == 1 && records::entity(&op.key.kind) {
+                match op.verb {
+                    Verb::Create if !seen => {}
+                    Verb::Put | Verb::Delete if before => {}
+                    Verb::Restore if seen && !before => {}
+                    _ => return Err(invalid("Invalid entity verb at the author's causal cut")),
+                }
+            }
+            if op.key.schema == 1
+                && matches!(op.key.kind.as_str(), "profile_deletion" | "initial_ready")
+                && (op.verb != Verb::Create || seen)
+            {
+                return Err(invalid("Permanent marker may only be created once"));
+            }
+            if op.key.schema == 1
+                && op.key.kind == "device_label"
+                && wire::unhex::<32>(&op.key.id)? != batch.head.dot.device
+            {
+                return Err(invalid("Device labels must be written by their device"));
+            }
+            if op.key.schema == 1
+                && op.key.kind == "initial_ready"
+                && !scope.can_mark_initial_ready(batch.head.dot.device)
+            {
+                return Err(invalid(
+                    "Initial-ready requires the genesis author or its confirmed recovery replacement",
+                ));
+            }
+            match &op.body {
+                Some(body) => {
+                    resulting.insert(&op.key, body);
+                }
+                None => {
+                    resulting.remove(&op.key);
+                }
+            }
+        }
+        References::new(&resulting)?.validate(&operations, &old, log.clock)
     }
 
     pub fn snapshot_value(&self, base: Option<Digest>) -> Value {
@@ -539,9 +753,18 @@ impl State {
             wire::optional(base),
             wire::array(self.heads.values().map(Head::value)),
             floor.value(),
-            wire::array(self.retained().into_iter().map(|(dot, keys)| {
-                let mut log = self.batches[&dot].log.clone();
-                log.operations.retain(|op| keys.contains(&op.key));
+            wire::array(self.retained().into_iter().map(|(dot, entries)| {
+                let proof = &self.proofs[&dot];
+                let log = Log {
+                    base: proof.base,
+                    clock: proof.clock,
+                    dependencies: proof.dependencies.clone(),
+                    operations: proof
+                        .order
+                        .iter()
+                        .filter_map(|key| entries.get(key).map(|e| e.operation.clone()))
+                        .collect(),
+                };
                 wire::array([
                     wire::uint(dot.epoch),
                     wire::bytes(dot.device),
@@ -552,24 +775,30 @@ impl State {
         ])
     }
 
-    fn retained(&self) -> BTreeMap<Dot, BTreeSet<Key>> {
-        let mut retained = BTreeMap::<Dot, BTreeSet<Key>>::new();
-        for (key, entries) in self.frontiers() {
+    fn retained(&self) -> BTreeMap<wire::Dot, BTreeMap<&Key, &Entry>> {
+        let mut retained = BTreeMap::<_, BTreeMap<_, _>>::new();
+        for (key, entries) in &self.entries {
             for entry in entries {
-                retained.entry(entry.dot).or_default().insert(key.clone());
+                retained
+                    .entry(entry.dot.coordinate())
+                    .or_default()
+                    .insert(key, entry);
             }
         }
         retained
     }
 
     pub(super) fn advance_checkpoint(&mut self, hash: Digest) {
-        let retained = self.retained();
         self.set_checkpoint(self.epoch, hash, self.high_water(), self.heads());
-        self.batches.retain(|dot, batch| {
-            let Some(keys) = retained.get(dot) else { return false };
-            batch.log.operations.retain(|op| keys.contains(&op.key));
-            batch.log.operations.shrink_to_fit();
-            true
+        self.validation_versions.clear();
+        let entries = &self.state.entries;
+        self.proofs.retain(|dot, proof| {
+            proof.order.retain(|k| {
+                entries
+                    .get(k)
+                    .is_some_and(|v| v.iter().any(|e| e.dot.coordinate() == *dot))
+            });
+            !proof.order.is_empty()
         });
     }
 
@@ -592,7 +821,7 @@ impl State {
         }
         let mut state = Self::default();
         state.set_checkpoint(cut_epoch, scope.hash, high_water, scope.heads.to_vec());
-        let bound = |dot: Dot| {
+        let bound = |dot: wire::Dot| {
             let heads = if dot.epoch == cut_epoch {
                 scope.heads
             } else {
@@ -605,7 +834,7 @@ impl State {
         };
         for group in wire::list(groups)? {
             let [group_epoch, author, seq, raw] = wire::tuple(group)?;
-            let dot = Dot {
+            let dot = wire::Dot {
                 epoch: wire::natural(group_epoch)?,
                 device: wire::fixed(author)?,
                 seq: wire::natural(seq)?,
@@ -613,7 +842,7 @@ impl State {
             let head = bound(dot).ok_or_else(|| invalid("Retained dot outside snapshot cutoff"))?;
             if dot.epoch > cut_epoch
                 || state
-                    .batches
+                    .proofs
                     .last_key_value()
                     .is_some_and(|(prior, _)| prior >= &dot)
                 || !scope.epoch.roster().author_in_epoch(dot.epoch, &dot.device)
@@ -637,33 +866,24 @@ impl State {
                 return Err(invalid("Retained batch is outside the attested causal cut"));
             }
             for op in &log.operations {
-                records::validate_key(&op.key)?;
-                if let Some(body) = &op.body {
-                    if op.key.schema == 1 && fields::owner(&op.key.kind).is_some() {
-                        records::json::value(body)?;
-                    } else {
-                        records::parse(&op.key, body)?;
-                    }
-                }
+                validate_field(op)?;
             }
-            state.batches.insert(
-                dot,
-                Batch {
-                    head: Head {
-                        dot,
-                        digest: if head.dot == dot {
-                            head.digest
-                        } else {
-                            [0; 32]
-                        },
+
+            state.stage(
+                Head {
+                    dot,
+                    digest: if head.dot == dot {
+                        head.digest
+                    } else {
+                        [0; 32]
                     },
-                    log,
                 },
-            );
+                log,
+            )?;
         }
-        let history = state.at(scope.heads);
-        let selected = Self::selected(&history)?;
-        for (key, values) in &history {
+        state.state.compact(|_| {});
+        let selected = State::selected(&state.entries)?;
+        for (key, values) in &state.entries {
             if key.schema != 1 {
                 continue;
             }
@@ -716,7 +936,7 @@ impl State {
         if scope.rotation {
             state.set_checkpoint(scope.epoch.epoch(), scope.hash, high_water, Vec::new());
         }
-        state.rows.set(selected.into()).unwrap();
+        state.state.rows.set(selected.into()).unwrap();
         Ok(state)
     }
 }
@@ -741,15 +961,12 @@ fn winner<'a>(key: &Key, entries: &'a [Entry]) -> Option<&'a Entry> {
     {
         return Some(entry);
     }
-    entries
-        .iter()
-        .filter(|entry| !entries.iter().any(|other| entry.observed_by(other)))
-        .max_by_key(|entry| {
-            (
-                records::entity(&key.kind) && entry.operation.verb == Verb::Delete,
-                entry.rank(),
-            )
-        })
+    entries.iter().max_by_key(|entry| {
+        (
+            key.schema == 1 && records::entity(&key.kind) && entry.operation.verb == Verb::Delete,
+            entry.rank(),
+        )
+    })
 }
 
 #[derive(Default)]

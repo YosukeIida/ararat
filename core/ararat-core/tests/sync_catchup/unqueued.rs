@@ -299,7 +299,7 @@ fn keep_local_stays_private_and_an_offline_edit_to_a_newer_schema_is_held() {
     let path = temporary("excluded");
     let (reader, _) = store(&path, &A, &epoch, &genesis, "Default");
     let update = seal(
-        &State::default(),
+        &LogState::default(),
         &epoch,
         &B,
         vec![Operation {

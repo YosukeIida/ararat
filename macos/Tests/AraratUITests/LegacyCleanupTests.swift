@@ -78,9 +78,9 @@ func syncResetResumesWithoutRemovingChangedKeys() throws {
         let old = MemorySlot(UUID().uuidString)
         try pins.pinAdvance(expected: nil, next: Data([1]))
         try old.pinAdvance(expected: nil, next: Data([2]))
-        let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: legacy, oldPins: old)
+        let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: legacy, pins: old)])
         let manifest = try keys.manifest()
-        let other = SyncResetKeys(account: old.path, current: current, pins: pins, legacy: legacy, oldPins: old)
+        let other = SyncResetKeys(account: old.path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: legacy, pins: old)])
         #expect(throws: (any Error).self) { try other.remove(manifest) }
         #expect(try old.pinRead() == Data([2]))
         legacy.interrupt = item
@@ -107,7 +107,7 @@ func syncResetRestartsBeforeNetworkOrSetup() async throws {
     pins.onRequest = { Issue.record("Unexpected relay request") }
     let current = LegacyItems()
     let legacy = LegacyItems()
-    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy, oldPins: MemorySlot(path + "-old"))
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: legacy, pins: MemorySlot(path + "-old"))])
     let backups = root.appendingPathComponent("Sync Backups")
     let outside = root.appendingPathComponent("kept")
     try Data([7]).write(to: outside)
@@ -157,7 +157,7 @@ func syncResetChecksProofAndKeysAgainBeforeDeletion() async throws {
     let saved = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([1]), backup: "", creator: true))
     try current.save(saved)
     let legacy = LegacyItems()
-    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy, oldPins: MemorySlot(path + "-old"))
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: legacy, pins: MemorySlot(path + "-old"))])
     _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
     let db = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
     let store = ResetStore(unsafeFromHandle: db.uniffiCloneHandle())
@@ -201,7 +201,7 @@ func syncResetLeavesChangedCredentialsAndResumesNormalReview() async throws {
         let legacy = LegacyItems()
         current.items.removeAll()
         let live = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
-        let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy, oldPins: old)
+        let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: legacy, pins: old)])
         try old.pinAdvance(expected: nil, next: Data([1]))
         try current.save(Data([2]))
         do {
@@ -240,7 +240,7 @@ func removedMacOffersResetWithInstalledDatabase(result: String) async throws {
     current.items.removeAll()
     let saved = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([1]), backup: "", creator: false))
     try current.save(saved)
-    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: LegacyItems(), oldPins: MemorySlot(path + "-old"))
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: LegacyItems(), pins: MemorySlot(path + "-old"))])
     let db = try WorkspaceStore.openSyncPinsFixture(path: path, platform: pins)
     let store = ResetStore(unsafeFromHandle: db.uniffiCloneHandle())
     try store.fenceSyncRestore()
@@ -301,8 +301,7 @@ func pendingResetPreservesARecoveryCandidateCreatedAfterConfirmation() throws {
     try current.remove(.recoveryCandidate)
     try legacy.remove(.recoveryCandidate)
     let pins = MemorySlot(UUID().uuidString)
-    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: legacy,
-                             oldPins: MemorySlot(UUID().uuidString))
+    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: legacy, pins: MemorySlot(UUID().uuidString))])
     let json = try JSONSerialization.jsonObject(with: keys.manifest())
     var pending = try #require(json as? [String: Any])
     pending["candidates"] = nil
@@ -319,8 +318,7 @@ func pendingResetPreservesARecoveryCandidateCreatedAfterConfirmation() throws {
 func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
     let current = LegacyItems()
     let pins = MemorySlot(UUID().uuidString)
-    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: LegacyItems(),
-                             oldPins: MemorySlot(UUID().uuidString))
+    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: LegacyItems(), pins: MemorySlot(UUID().uuidString))])
     func candidate(_ group: Int) throws -> Data {
         let key = Array(repeating: 1, count: 32)
         return try JSONSerialization.data(withJSONObject: [
@@ -350,8 +348,7 @@ func recoveryCandidateSurvivesAnotherPhraseUntilConfirmedReset() async throws {
     let legacy = LegacyItems()
     current.items.removeAll()
     legacy.items.removeAll()
-    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy,
-                             oldPins: MemorySlot(path + "-old"))
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: [LegacySyncSlot(credentials: legacy, pins: MemorySlot(path + "-old"))])
     let db = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
     let sync = WorkspaceSync(store: db, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -406,4 +403,58 @@ func recoveryCandidateSurvivesAnotherPhraseUntilConfirmedReset() async throws {
     try result.get()
     #expect(try db.pendingSyncReset() == nil)
     #expect(try current.read(.recoveryCandidate) == b)
+}
+
+@Test(arguments: [9, 10])
+@MainActor func schemaUpdateCleansBothOldAccountsAndOffersSetup(version: Int) async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("local.sqlite").path
+    let accounts = SyncAccounts(path: path)
+    #expect(accounts.current == accounts.base + "-v11")
+    #expect(accounts.legacy == [accounts.base, accounts.base + "-v9"])
+    let current = LegacyItems()
+    current.items.removeAll()
+    let pins = MemorySlot(accounts.current)
+    let legacy = accounts.legacy.map { LegacySyncSlot(credentials: LegacyItems(), pins: MemorySlot($0)) }
+    _ = try WorkspaceStore.openSyncPinsFixture(path: path, platform: legacy[1].pins)
+    try legacy[0].pins.pinAdvance(expected: nil, next: Data([8]))
+    try SyncPinsCheck.execute(path, "PRAGMA user_version = \(version)")
+    let directory = root.appendingPathComponent("Sync Backups")
+    pins.cleanup = { backup in
+        SyncPlatformAdapter.removeLegacySync(legacy, directory: directory, backup: backup)
+    }
+    for pending in [true, false] {
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+        for old in legacy {
+            #expect(try old.pins.pinRead() == nil)
+            for item in SyncCredentialItem.allCases {
+                #expect(!old.credentials.contains(item))
+                #expect(try old.credentials.read(item) == nil)
+            }
+        }
+        let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: current, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        await withCheckedContinuation { done in
+            sync.perform({ $0.retry() }) { _ in done.resume() }
+        }
+        #expect(model.status.canSetUp)
+        #expect(model.status.progress == "Sync is off")
+        #expect(model.status.restoredWriter == nil)
+        #expect(model.status.updateNotice == pending)
+        if pending {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                sync.perform({ try $0.dismissUpdateNotice() }) { done.resume(with: $0) }
+            }
+            #expect(!model.status.updateNotice)
+        }
+    }
+    try pins.pinAdvance(expected: nil, next: Data([11]))
+    try current.save(Data([11]))
+    #expect(pins.removeLegacySync(backup: nil))
+    #expect(try pins.pinRead() == Data([11]))
+    #expect(try current.read() == Data([11]))
+    try pins.removePins()
 }

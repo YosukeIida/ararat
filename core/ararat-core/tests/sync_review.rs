@@ -6,7 +6,7 @@ use ararat_core::{
     storage::Store,
     sync::{
         initial::{Choice, Choices, Preview, Resolution, preview},
-        merge::State,
+        merge::LogState,
         records::project,
         wire::*,
     },
@@ -59,9 +59,9 @@ fn tabs() -> Workspace {
     }
     w
 }
-fn shared(w: &Workspace) -> State {
+fn shared(w: &Workspace) -> LogState {
     let (epoch, ..) = fixture();
-    let mut s = State::default();
+    let mut s = LogState::default();
     let ops = project(w).unwrap().into_iter().map(|(key, mut body)| {
         if key.kind == "item" {
             let mut v: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -84,7 +84,7 @@ fn pair(l: &Workspace, r: &Workspace) -> Choices {
     }
     c
 }
-fn run(l: &Workspace, s: &State, c: &Choices) -> Result<Preview, String> {
+fn run(l: &Workspace, s: &LogState, c: &Choices) -> Result<Preview, String> {
     preview(fixture().0.group(), l, s, c).map_err(|e| e.0)
 }
 fn res(c: &mut Choices, key: &Key, field: &str, choice: Choice) {
@@ -272,7 +272,7 @@ fn shortcuts_are_whole_and_one_chord_cannot_claim_two_commands() {
 fn oversized_space_is_reported_as_a_space() {
     let mut w = tabs();
     w.spaces[0].title = "X".repeat(LOG_LIMIT);
-    let p = run(&w, &State::default(), &Choices::default()).unwrap();
+    let p = run(&w, &LogState::default(), &Choices::default()).unwrap();
     assert!(p.too_large.contains(&Key::v1("space", "space-tabs")));
     let review = p.review().unwrap();
     assert_eq!(review["oversized"][0]["allowed"], false);
@@ -432,7 +432,7 @@ fn review_names_additions_preferences_and_moves() {
 #[test]
 fn oversized_containers_and_panes_cannot_be_excluded() {
     let l = arc();
-    let mut p = run(&l, &State::default(), &Choices::default()).unwrap();
+    let mut p = run(&l, &LogState::default(), &Choices::default()).unwrap();
     for (kind, id, allow) in [
         ("space", "space-work", false),
         (
@@ -800,8 +800,8 @@ fn deleting_a_local_profile_retires_its_identity_but_an_older_copy_still_has_it(
     ops.extend(w.create_tab("w", "https://example.test/").unwrap());
     let tab = w.selected("w").unwrap().to_owned();
     a.write_confirmed(ops).unwrap();
-    let mut state = State::default();
-    let send = |state: &mut State| {
+    let mut state = LogState::default();
+    let send = |state: &mut LogState| {
         while a.sync_pending().unwrap().queued > 0 {
             let log = a
                 .seal_sync(epoch.clone(), Zeroizing::new(A), NOW)
@@ -917,7 +917,7 @@ fn a_rule_for_another_profiles_space_cannot_be_approved() {
     let mut local = arc();
     local.routing_rules.get_mut("ararat-default-google-meet").unwrap().rule.destination =
         Destination::Space(SpaceTarget::Space("space-home".into()));
-    assert!(run(&local, &State::default(), &Choices::default()).is_err());
+    assert!(run(&local, &LogState::default(), &Choices::default()).is_err());
 }
 
 #[test]

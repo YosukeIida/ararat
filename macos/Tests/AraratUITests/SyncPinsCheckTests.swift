@@ -15,7 +15,8 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
         try SyncProfileDirectory.allocate(count, in: URL(fileURLWithPath: path).deletingLastPathComponent(), registered: registered, existing: existing)
     }
 
-    func removeLegacySync(backup: String?) -> Bool { true }
+    var cleanup: ((String?) -> Bool)?
+    func removeLegacySync(backup: String?) -> Bool { cleanup?(backup) ?? true }
     func pinRead() throws -> Data? { Self.lock.withLock { Self.slots[path] } }
 
     func pinAdvance(expected: Data?, next: Data) throws {
@@ -119,6 +120,7 @@ private final class GroupSlot: SyncCredentialSlot {
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
         let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: slot, installed: {})
         #expect(!store.syncActive())
+        #expect(try !store.syncUpdateNotice())
         #expect(try store.syncWriterState() == nil)
         #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
         func refusesOverwrite(_ attempt: () throws -> Void) throws {

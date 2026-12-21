@@ -5,7 +5,7 @@ use ararat_core::{
     sync::{
         WriterState,
         clock::{Reading, Sample},
-        merge::State,
+        merge::LogState,
         wire::{Key, Operation, Verb},
     },
 };
@@ -93,7 +93,7 @@ fn a_restored_database_keeps_the_newer_independent_tombstone_pin() {
         .unwrap();
     let key = Key::v1("retired_future_record", "one");
     let gone = seal(
-        &State::default(),
+        &LogState::default(),
         &epoch,
         &B,
         vec![Operation {
@@ -468,7 +468,7 @@ fn snapshot_archive_matches_fresh_derivation_after_each_edit_and_clock_jump() {
         match step {
             0..=3 => *pins(&path).reading.lock().unwrap() = Some(reading([720, 721, 719, 0][step])),
             4 => {
-                let log = seal(&State::default(), &epoch, &B, vec![note("received")], base);
+                let log = seal(&LogState::default(), &epoch, &B, vec![note("received")], base);
                 ws = db
                     .receive_sync(epoch.clone(), log.header.name, log.raw, base)
                     .unwrap();

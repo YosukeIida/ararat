@@ -3,7 +3,7 @@ mod sync_world;
 
 use ararat_core::{
     model::Workspace,
-    sync::{initial, merge::State, records, wire::*},
+    sync::{initial, merge::LogState, records, wire::*},
 };
 use sync_world::*;
 
@@ -124,7 +124,7 @@ fn a_removed_command_is_not_offered_for_publication() {
     let preview = initial::preview(
         [0; 16],
         &ws,
-        &State::default(),
+        &LogState::default(),
         &initial::Choices::default(),
     )
     .unwrap();

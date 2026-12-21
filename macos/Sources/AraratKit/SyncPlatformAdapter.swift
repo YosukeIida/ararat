@@ -3,9 +3,26 @@ import Darwin
 import Foundation
 import Security
 
+struct SyncAccounts {
+    let base: String
+    var current: String { base + "-v11" }
+    var legacy: [String] { [base, base + "-v9"] }
+
+    init(path: String) {
+        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        base = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct LegacySyncSlot {
+    let credentials: any SyncCredentialSlot
+    let pins: any SyncPinsSlot
+}
+
 final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
-    private let legacyAccount: String
-    private let legacy: Bool
+    private let accounts: SyncAccounts
+    private let account: String
+    private let path: String
     private let backupDirectory: URL
     private let lock = NSLock()
     private let boot: String?
@@ -17,12 +34,12 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         return try SyncProfileDirectory.allocate(count, in: userData, registered: registered, existing: existing)
     }
 
-    init(path: String, userData: URL? = nil, legacy: Bool = false) {
-        self.legacy = legacy
+    init(path: String, userData: URL? = nil, account: String? = nil) {
+        self.path = path
+        accounts = SyncAccounts(path: path)
+        self.account = account ?? accounts.current
         self.userData = userData
         backupDirectory = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("Sync Backups")
-        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        legacyAccount = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
         var length = 128
         var buffer = [UInt8](repeating: 0, count: length)
         boot = sysctlbyname("kern.bootsessionuuid", &buffer, &length, nil, 0) == 0
@@ -30,16 +47,22 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
             : nil
     }
 
-    func resetKeys(path: String, current: any SyncCredentialSlot) -> SyncResetKeys {
-        SyncResetKeys(account: legacyAccount, current: current, pins: self, legacy: KeychainSyncCredentials(legacyAccount: legacyAccount),
-                      oldPins: SyncPlatformAdapter(path: path, legacy: true))
+    private var legacySlots: [LegacySyncSlot] {
+        accounts.legacy.map {
+            LegacySyncSlot(credentials: KeychainSyncCredentials(legacyAccount: $0),
+                           pins: SyncPlatformAdapter(path: path, account: $0))
+        }
+    }
+
+    func resetKeys(current: any SyncCredentialSlot) -> SyncResetKeys {
+        SyncResetKeys(account: account, current: current, pins: self, legacy: legacySlots)
     }
 
     private var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "net.iodine2.ararat.sync-pins",
-            kSecAttrAccount as String: legacy ? legacyAccount : legacyAccount + "-v9",
+            kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false,
             kSecUseDataProtectionKeychain as String: true,
         ]
@@ -59,14 +82,16 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
     }
 
     func removeLegacySync(backup: String?) -> Bool {
-        var old = query
-        old[kSecAttrAccount as String] = legacyAccount
-        let status = SecItemDelete(old as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
-        let credentials = KeychainSyncCredentials(legacyAccount: legacyAccount)
+        Self.removeLegacySync(legacySlots, directory: backupDirectory, backup: backup)
+    }
+
+    static func removeLegacySync(_ slots: [LegacySyncSlot], directory: URL, backup: String?) -> Bool {
         do {
-            try Self.cleanLegacyPublication(directory: backupDirectory, backup: backup, credentials: credentials) { path in
-                try Self.removeLegacyFile(in: backupDirectory, path: path)
+            for slot in slots {
+                try slot.pins.removePins()
+                try cleanLegacyPublication(directory: directory, backup: backup, credentials: slot.credentials) { path in
+                    try removeLegacyFile(in: directory, path: path)
+                }
             }
             return true
         } catch {
@@ -209,8 +234,7 @@ struct SyncResetKeys {
     let account: String
     let current: any SyncCredentialSlot
     let pins: any SyncPinsSlot
-    let legacy: any SyncCredentialSlot
-    let oldPins: any SyncPinsSlot
+    let legacy: [LegacySyncSlot]
 
     private struct Manifest: Codable {
         let account: String
@@ -226,12 +250,15 @@ struct SyncResetKeys {
                 ({ try slot.read(item) }, { try slot.remove(item) })
             }
         }
-        return [(oldPins.pinRead, oldPins.removePins)] + credentials(legacy)
+        let old: [Entry] = legacy.flatMap { slot in
+            [(slot.pins.pinRead, slot.pins.removePins)] + credentials(slot.credentials)
+        }
+        return old
             + [(pins.pinRead, pins.removePins)] + credentials(current)
     }
 
     private var candidates: [Entry] {
-        [legacy, current].map { slot in
+        (legacy.map(\.credentials) + [current]).map { slot in
             ({ try slot.read(.recoveryCandidate) }, { try slot.remove(.recoveryCandidate) })
         }
     }
@@ -249,7 +276,7 @@ struct SyncResetKeys {
     func remove(_ manifest: Data) throws {
         let expected = try JSONDecoder().decode(Manifest.self, from: manifest)
         let keys = entries + candidates
-        let hashes = expected.hashes + (expected.candidates ?? [nil, nil])
+        let hashes = expected.hashes + (expected.candidates ?? Array(repeating: nil, count: candidates.count))
         let changed = CoreError.Store(message: "The sync keys on this Mac changed.")
         guard expected.account == account, expected.hashes.count == entries.count, hashes.count == keys.count else { throw changed }
         func matches(_ index: Int) throws -> Bool {

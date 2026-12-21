@@ -7,7 +7,7 @@ use ararat_core::{
     sync::{
         catchup::{CatchUp, Staged},
         crypto::{Epoch, Sealed, digest, epoch_key, public_key, sign},
-        merge::State,
+        merge::LogState,
         pins::Pins,
         records::{self, Body, ItemBodyKind},
         snapshot::{self, Purpose, Snapshot},
@@ -226,7 +226,7 @@ fn interruption_after_advancing_the_frozen_target_leaves_sqlite_behind_and_fence
     let (epoch, genesis, snapshot, _) = fixture();
     let path = temporary("install-fault");
     let (origin, _) = store(&path, &A, &epoch, &genesis, "Default");
-    let remote = seal(&State::default(), &epoch, &B, Vec::new(), NOW);
+    let remote = seal(&LogState::default(), &epoch, &B, Vec::new(), NOW);
     let relay = Relay::fixture(&epoch, &[end(&remote)], &snapshot, &[&remote]);
     let before = origin.independent_pins().unwrap().unwrap();
     let staged = relay.stage(&epoch, before.clone(), false).unwrap();
@@ -389,7 +389,7 @@ fn checkpoint_rebase_reseals_only_after_proven_absence_and_preserves_concurrent_
 #[test]
 fn verified_prefix_lifts_only_the_confirmed_historical_clock_bound() {
     let (epoch, _, snapshot, _) = fixture();
-    let future = seal(&State::default(), &epoch, &B, Vec::new(), NOW + 300_001);
+    let future = seal(&LogState::default(), &epoch, &B, Vec::new(), NOW + 300_001);
     let fake = Relay::fixture(&epoch, &[end(&future)], &snapshot, &[&future]);
     let client = Client::new(&fake, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
     let catchup = CatchUp {
@@ -497,7 +497,7 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
     let uncertain = seal_outbox(&origin, &epoch);
     origin.sync_mark_sent(uncertain.header.name).unwrap();
 
-    let mut cut = State::default();
+    let mut cut = LogState::default();
     apply(&mut cut, &epoch, &shared, NOW);
     let pending: Vec<u8> = rusqlite::Connection::open(&path)
         .unwrap()
@@ -814,7 +814,7 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
 fn replacement_checkpoint(author: &[u8; 32], include_suffix: bool) -> (Epoch, Snapshot) {
     use ararat_core::sync::roster::Replacement;
     let (epoch, _, _, mut lineage) = fixture();
-    let mut state = State::default();
+    let mut state = LogState::default();
     let first_key = Key::v1("future_item", "before-replacement");
     let first = seal(
         &state,
@@ -959,7 +959,7 @@ fn recovery_candidates_cross_retired_admissions_and_the_initiating_device() {
     );
 }
 
-fn rotate_cut(epoch: &Epoch, cut: &State, mut lineage: Vec<Vec<u8>>, next_secret: [u8; 32]) -> (Arc<Epoch>, Snapshot) {
+fn rotate_cut(epoch: &Epoch, cut: &LogState, mut lineage: Vec<Vec<u8>>, next_secret: [u8; 32]) -> (Arc<Epoch>, Snapshot) {
     let replacement =
         snapshot::seal_rotation(epoch, cut, &next_secret, [77; 16], &A, None).unwrap();
     let old = decode(lineage.last().unwrap(), 4096).unwrap();
@@ -1290,7 +1290,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .create_space("owner", "Archive", "one")
         .unwrap();
     let root = fixture_workspace.spaces[0].today.clone();
-    let mut remote = State::default();
+    let mut remote = LogState::default();
     let foundation = records::project(&fixture_workspace)
         .unwrap()
         .into_iter()
@@ -1645,7 +1645,7 @@ fn checkpoint_deletions_survive_restart_and_one_acknowledgement_stops_replay() {
     let mut projected = records::project(&local).unwrap();
     let tab = projected.remove(&Key::v1("item", &id)).unwrap();
     projected.retain(|key, _| key.kind != "last_selected");
-    let mut state = State::default();
+    let mut state = LogState::default();
     let (peer, _) = store(&temporary("direct-purges"), &A, &epoch, &genesis, "Default");
     let mut append = |ops, now| {
         let batch = seal(&state, &epoch, &B, ops, now);
@@ -1665,7 +1665,7 @@ fn checkpoint_deletions_survive_restart_and_one_acknowledgement_stops_replay() {
             key: key.clone(), verb: Verb::Create, body: Some(tab.clone()),
         }).collect(), NOW + 1 + n as u64);
     }
-    let install = |db: &ararat_core::storage::Store, state: &State, nonce, proof: Option<&Sealed>| {
+    let install = |db: &ararat_core::storage::Store, state: &LogState, nonce, proof: Option<&Sealed>| {
         let checkpoint = snapshot::seal(&epoch, state, Purpose::Periodic, [nonce; 16], &B).unwrap();
         let mut relay = Relay::fixture(&epoch, &state.heads(), &checkpoint, &[]);
         if let Some(log) = proof {
@@ -1755,3 +1755,134 @@ mod ranges;
 
 #[path = "sync_catchup/upgrade.rs"]
 mod upgrade;
+
+#[test]
+fn clear_resumes_after_concurrent_restore_and_first_page_in_either_order() {
+    let mut results = Vec::new();
+    for remote_first in [true, false] {
+        let (epoch, genesis, _, _) = fixture();
+        let path = temporary("clear-resume");
+        let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+        let mut ops = ws.create_space("owner", "One", "one").unwrap();
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            ops.extend(
+                ws.create_tab("owner", &format!("https://example.test/{n}"))
+                    .unwrap(),
+            );
+            let id = ws.selected("owner").unwrap().to_owned();
+            ops.extend(ws.archive_item(&id).unwrap());
+            ids.push(id);
+        }
+        db.write_confirmed(ops).unwrap();
+        while let Some(batch) = db.seal_sync(epoch.clone(), Zeroizing::new(A), NOW).unwrap() {
+            ws = db
+                .receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW)
+                .unwrap();
+        }
+        ws.restore_item("owner", &ids[1]).unwrap();
+        let key = Key::v1("item", &ids[1]);
+        let body = records::project(&ws).unwrap().remove(&key).unwrap();
+        let restore = seal(
+            &db.sync_state().unwrap(),
+            &epoch,
+            &B,
+            vec![Operation {
+                key,
+                verb: Verb::Put,
+                body: Some(body),
+            }],
+            NOW + 1,
+        );
+        db.confirm_clear(vec![ids[0].clone()]).unwrap().unwrap();
+        assert!(db.confirm_clear(ids[..2].to_vec()).unwrap().is_none());
+        let first = seal_outbox(&db, &epoch);
+        let pair = if remote_first {
+            [restore, first]
+        } else {
+            [first, restore]
+        };
+        for batch in pair {
+            db.receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW + 1)
+                .unwrap();
+        }
+        drop(db);
+        let (db, ws) = reopen(&path);
+        assert!(db.sync_advance_clear().unwrap().is_none());
+        assert!(!ws.items.contains_key(&ids[0]));
+        assert!(ws.items.contains_key(&ids[1]) && !ws.is_archived(&ids[1]));
+        assert!(ws.is_archived(&ids[2]));
+        results.push(
+            ids.iter()
+                .map(|id| {
+                    ws.items
+                        .get(id)
+                        .map(|item| (item.lifecycle.clone(), ws.is_archived(id)))
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+#[ignore]
+fn review_receive_cost_with_many_tabs() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("review-cost");
+    let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("owner", "One", "one").unwrap();
+    for n in 0..4000 {
+        ops.extend(
+            ws.create_tab("owner", &format!("https://example.test/{n}"))
+                .unwrap(),
+        );
+    }
+    db.write_confirmed(ops).unwrap();
+    let mut batches = 0;
+    let start = std::time::Instant::now();
+    while let Some(batch) = db.seal_sync(epoch.clone(), Zeroizing::new(A), NOW).unwrap() {
+        ws = db
+            .receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW)
+            .unwrap();
+        batches += 1;
+    }
+    eprintln!(
+        "REVIEW initial batches={batches} items={} elapsed={:?}",
+        ws.items.len(),
+        start.elapsed()
+    );
+    for round in 0..5 {
+        let id = ws.selected("owner").unwrap().to_owned();
+        let edit = ws.archive_item(&id).unwrap();
+        db.write_confirmed(edit).unwrap();
+        let t = std::time::Instant::now();
+        let batch = db
+            .seal_sync(epoch.clone(), Zeroizing::new(A), NOW)
+            .unwrap()
+            .unwrap();
+        let sealed = t.elapsed();
+        let t = std::time::Instant::now();
+        ws = db
+            .receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW)
+            .unwrap();
+        eprintln!(
+            "REVIEW round={round} seal={sealed:?} receive={:?}",
+            t.elapsed()
+        );
+    }
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    let frontier: i64 = sql
+        .query_row("SELECT sum(length(state)) FROM sync_frontier", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let log: i64 = sql
+        .query_row(
+            "SELECT coalesce(sum(length(raw)),0) FROM sync_log",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    eprintln!("REVIEW frontier_bytes={frontier:?} sync_log_raw_bytes={log}");
+}
