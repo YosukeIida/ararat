@@ -55,6 +55,13 @@ enum WindowChrome {
         return nil
     }
 
+    static func pressButton(with event: NSEvent, in view: NSView) -> Bool {
+        guard let parent = view.superview,
+              let button = button(at: parent.convert(event.locationInWindow, from: nil), in: view) else { return false }
+        if button.isEnabled { button.mouseDown(with: event) }
+        return true
+    }
+
     static func layout(window: NSWindow, lights: SidebarWindowButtons?, centerFromTop: CGFloat = 23.5) {
         let fullScreen = window.styleMask.contains(.fullScreen)
         lights?.isHidden = fullScreen || lights?.sidebarHidden == true

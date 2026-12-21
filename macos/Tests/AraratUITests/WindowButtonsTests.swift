@@ -69,6 +69,97 @@ func littleWindowButtonsAlignWithTheBarAndMainWindow() throws {
     try check()
 }
 
+@Test(arguments: [false, true]) @MainActor
+func windowButtonEventsDoNotLoopThroughTheContent(littleWindow: Bool) throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    let content = try #require(window.contentView)
+    let view: NSView
+    if littleWindow {
+        view = LittleWindowBarView()
+        content.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: content.topAnchor),
+            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            view.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
+        ])
+    } else {
+        let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+        view = SidebarContainerView(sidebar: sidebar, page: NSView())
+        view.frame = content.bounds
+        content.addSubview(view)
+        for type in WindowChrome.types { window.standardWindowButton(type)?.isHidden = false }
+    }
+    if littleWindow { window.layoutIfNeeded() }
+    for type in WindowChrome.types {
+        let button = try #require(window.standardWindowButton(type))
+        #expect(!button.isHiddenOrHasHiddenAncestor)
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        #expect(content.hitTest(point) === view)
+        let cursor = try #require(NSEvent.enterExitEvent(
+            with: .cursorUpdate, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        button.cursorUpdate(with: cursor)
+        let drag = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        button.mouseDragged(with: drag)
+        let press = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        button.isEnabled = false
+        button.mouseDown(with: press)
+        view.mouseDown(with: press)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func contentPassesAPressOnAWindowButtonToThatButton(littleWindow: Bool) throws {
+    _ = NSApplication.shared
+    let window = PressedButtonWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+                                     styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    let content = try #require(window.contentView)
+    let view: NSView
+    if littleWindow {
+        view = LittleWindowBarView()
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.frame = NSRect(x: 0, y: 352, width: 640, height: 48)
+    } else {
+        let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+        view = SidebarContainerView(sidebar: sidebar, page: NSView())
+        view.frame = content.bounds
+    }
+    content.addSubview(view)
+    window.close.isHidden = false
+    content.addSubview(window.close)
+    let press = try #require(NSEvent.mouseEvent(
+        with: .leftMouseDown, location: NSPoint(x: window.close.frame.midX, y: window.close.frame.minY + 1),
+        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    view.mouseDown(with: press)
+    #expect(window.close.presses == 1)
+    window.close.isEnabled = false
+    view.mouseDown(with: press)
+    #expect(window.close.presses == 1)
+}
+
+private final class PressedButton: NSButton {
+    var presses = 0
+    override func mouseDown(with event: NSEvent) { presses += 1 }
+}
+
+private final class PressedButtonWindow: NSWindow {
+    let close = PressedButton(frame: NSRect(x: 12, y: 369, width: 14, height: 14))
+    override func standardWindowButton(_ type: NSWindow.ButtonType) -> NSButton? {
+        type == .closeButton ? close : nil
+    }
+}
+
 private final class FlippedTitlebar: NSView {
     override var isFlipped: Bool { true }
 }
