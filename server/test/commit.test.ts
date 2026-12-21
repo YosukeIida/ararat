@@ -1,8 +1,8 @@
-import { evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import vectors from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json";
 import { RelayStorage } from "../src/storage";
-import { requestDigest } from "../src/state";
+import { digest, requestDigest } from "../src/state";
 import { base64url, binary, decode, encode, equal, hash, now, tuple, type Value } from "../src/wire";
 import { config, epochSeed, fill, generation, identity, result, send, sign, sql as legacySql } from "./support";
 
@@ -49,8 +49,9 @@ async function post(action: string, body: Value, epoch = 3n) {
     { epoch, read: epochSeed, domain: "ararat-sync/v2/request" });
 }
 
-async function reserve() {
-  const [ticket, preceding] = tuple(await result(await post("slot", signed("slot", slot))), 2);
+async function reserve(expectedFloor = 1n) {
+  const [ticket, preceding, floor] = tuple(await result(await post("slot", signed("slot", slot))), 3);
+  expect(floor).toBe(expectedFloor);
   expect(preceding).toEqual(parent);
   return tuple(ticket, 6);
 }
@@ -201,11 +202,11 @@ test("a proof collision rolls back the item, bitmap and budget writes and preser
   await sql(db => { db.exec("DELETE FROM proof WHERE v = 5"); });
   await result(await post("commit", body));
   const next = signed("slot", slot.with(3, 2n).with(4, fill(16, 44)));
-  const [ticket, head] = tuple(await result(await post("slot", next)), 2);
+  const [ticket, head] = tuple(await result(await post("slot", next)), 3);
   expect(tuple(ticket, 6)[5]).toBe(6n);
   expect(head).toEqual(body[0][1]);
   await result(await post("commit", body));
-  expect(tuple(await result(await post("slot", next)), 2)[0]).toEqual(ticket);
+  expect(tuple(await result(await post("slot", next)), 3)[0]).toEqual(ticket);
 });
 
 test("dependencies must refer to an already committed sequence of that incarnation", async () => {
@@ -526,4 +527,298 @@ test("unexpected scan costs beyond the reservation roll back the lease and count
   });
   await result(await page(4n, 1n, true), 429);
   expect(await pageState()).toEqual(before);
+});
+
+const ack = (manifest: Value, time = now(), incarnation = slot[2], area = scope) =>
+  signed("ack", [area, incarnation, tuple(tuple(manifest, 2)[0], 7)[1], digest("manifest", manifest), time]);
+const scheduled = () => runInDurableObject(relay(), (_, ctx) => ctx.storage.getAlarm());
+const midnight = () => (Math.floor(seconds / 86400) + 1) * 86400000;
+const day = () => now() / 86400n;
+const alarm = async () => expect(await runDurableObjectAlarm(relay())).toBe(true);
+const meta = (n: number) => sql(db => decode(new Uint8Array(
+  db.exec<{ b: ArrayBuffer }>("SELECT b FROM meta WHERE n=?", n).one().b)));
+
+test("signed ACK advances position and contact independently without charging replays", async () => {
+  const first = ack(parent, now() - 60n);
+  const measured = vi.spyOn(RelayStorage.prototype, "run");
+  const submit = async (body: Value) => tuple(await result(await post("ack", body)), 2)[0];
+  expect(await submit(first)).toEqual([first, first, now() - 60n]);
+  expect(await scheduled()).toBe(Date.now() + 60000);
+  const contact = ack(parent, now() + 30n);
+  const stored = [first, contact, now()];
+  expect(await submit(contact)).toEqual(stored);
+  ++seconds;
+  expect(await submit(contact)).toEqual(stored);
+  expect(await submit(first)).toEqual(stored);
+  const writes = measured.mock.contexts.map(db => (db as RelayStorage).rowsWritten);
+  console.log("ACK, contact, duplicate, stale", writes);
+  expect(writes).toEqual([2, 2, 0, 0]);
+  expect(await meta(7)).toEqual(stored);
+  const body = await attempt(await reserve());
+  await result(await post("commit", body));
+  await sql(db => { db.exec("INSERT INTO proof VALUES (4, ?)", encode([null, parent])); });
+  const next = ack(body[0][1]);
+  expect(await submit(next)).toEqual([next, contact, now() - 1n]);
+  expect(await submit(first)).toEqual([next, contact, now() - 1n]);
+  const before = await snapshot();
+  expect(await submit(ack(parent, now() + 60n))).toEqual([next, contact, now() - 1n]);
+  expect(await snapshot()).toEqual(before);
+  expect(before[4][0].ordinary).toBe(23);
+});
+
+test("ACK rejects a forged report, wrong scope, incarnation, hash and unknown writer", async () => {
+  const valid = ack(parent);
+  await result(await post("ack", ack(parent, now() + 121n)), 400);
+  const before = await snapshot();
+  await result(await post("ack", [valid[0], fill(64, 0)]), 400);
+  await result(await post("ack", ack(parent, now(), slot[2], tuple(read("scope"), 6))), 400);
+  await result(await post("ack", ack(parent, now(), fill(16, 1))), 400);
+  await result(await post("ack", ack([anchor, fill(64, 1)])), 409);
+  expect(await snapshot()).toEqual(before);
+  await sql(db => { db.exec("DELETE FROM writer WHERE slot=0"); });
+  await result(await post("ack", valid), 403);
+});
+
+const absence = 30 * 86400;
+async function pendingCollection(blocked = false) {
+  const peer = await identity(fill(32, 31));
+  await sql(db => {
+    db.exec("INSERT INTO device VALUES (?, ?, x'', 1, NULL)", peer.id, peer.sign);
+    db.exec("INSERT INTO proof VALUES (4, ?)", encode([[batch.with(5, []), null], parent]));
+  });
+  const report = ack(parent, now() - 10n, fill(16, 32))[0];
+  await result(await send("POST", path + "ack", peer,
+    encode([report, sign(fill(32, 31), ["ararat-sync/v2/ack", report])]),
+    { epoch: 3n, read: epochSeed, domain: "ararat-sync/v2/request" }));
+  const body = await attempt(await reserve());
+  await result(await post("commit", body));
+  await result(await post("ack", ack(blocked ? parent : body[0][1])));
+  return body[0][1];
+}
+
+test("an idle group collects at the minimum ACK until exactly 30 days after accepted contact", async () => {
+  const head = await pendingCollection();
+  const saved = await meta(7);
+  await evictDurableObject(relay());
+  seconds += absence - 11;
+  await alarm();
+  expect(await scheduled()).toBe(Date.now() + 1000);
+  expect(await meta(4)).toEqual([4n, parent]);
+  expect((await snapshot())[2]).toHaveLength(1);
+  ++seconds;
+  const measured = vi.spyOn(RelayStorage.prototype, "run");
+  await alarm();
+  const counts = [...new Set(measured.mock.contexts as RelayStorage[])].map(db => db.rowsWritten);
+  console.log("boundary, proof and tombstone cleanup", counts);
+  expect(counts).toEqual([6]);
+  expect(await meta(4)).toEqual([5n, head]);
+  const [items, , proofs, , budget] = await snapshot();
+  expect(items).toHaveLength(3);
+  expect(proofs).toEqual([]);
+  expect(await meta(3)).toEqual(fill(1, 192));
+  expect(budget[0].ordinary).toBe(6);
+  await result(await post("ack", ack(parent)), 409);
+  expect(await result(await post("ack", null))).toEqual([saved, [5n, head]]);
+  seconds -= 20;
+  await result(await post("ack", ack(head, now() + 60n)));
+  await alarm();
+  expect(await meta(4)).toEqual([5n, head]);
+});
+
+test("all expired writers permit collection to head while a restored row survives", async () => {
+  const head = await pendingCollection(true);
+  const [id] = tuple(tuple(batch[5], 4).find(w => tuple(tuple(w, 2)[1], 4)[3])!, 2);
+  await sql(db => {
+    db.exec("UPDATE item SET b=? WHERE k=?", encode([previous[1], null]), binary(id));
+  });
+  seconds += absence - 1;
+  const next = slot.with(3, 2n).with(4, fill(16, 88)).with(5, now() + 5n);
+  const [ticket] = tuple(await result(await post("slot", signed("slot", next))), 3);
+  ++seconds;
+  await alarm();
+  await result(await post("release", ticket), 409);
+  expect(await meta(4)).toEqual([5n, head]);
+  expect((await snapshot())[0]).toHaveLength(4);
+});
+
+test("rotation removes the retiring receipt and ACK together and preserves survivor contact", async () => {
+  await pendingCollection();
+  const survivor = await meta(7);
+  await sql(db => {
+    db.exec("UPDATE device SET removed=5 WHERE id=?", binary(read("parentDevice")));
+    db.exec("UPDATE sync_group SET epoch=4, revision=5");
+  });
+  expect(await meta(7)).toEqual(survivor);
+  expect(await sql(db => db.exec("SELECT n FROM meta WHERE n IN (8,9)").toArray())).toEqual([]);
+});
+
+test("the boundary survives a cleanup pause and the next UTC day charges only tombstone and budget", async () => {
+  const head = await pendingCollection();
+  seconds += absence;
+  await sql(db => { db.exec("UPDATE day_budget SET day=?, ordinary=49998", Number(now() / 86400n)); });
+  await alarm();
+  expect(await meta(4)).toEqual([5n, head]);
+  const pending = await snapshot();
+  expect(pending[2]).toHaveLength(1);
+  expect(pending[4][0].ordinary).toBe(50000);
+  expect(await scheduled()).toBe(midnight());
+  await result(await post("ack", ack(head)), 507);
+  expect(await snapshot()).toEqual(pending);
+  await evictDurableObject(relay());
+  seconds += 86400;
+  await alarm();
+  const done = await snapshot();
+  expect(done[2]).toEqual([]);
+  expect(done[4][0].ordinary).toBe(2);
+});
+
+test("a proof with 33 deletions survives until the second alarm", async () => {
+  const head = await pendingCollection();
+  const [, descriptor] = tuple(tuple(batch[5], 4).find(w => tuple(tuple(w, 2)[1], 4)[3])!, 2);
+  const writes = Array.from({ length: 33 }, (_, i) => [fill(32, i), descriptor]);
+  await sql(db => {
+    db.exec("DELETE FROM item");
+    for (const [id] of writes) db.exec("INSERT INTO item VALUES (3, ?, 5, ?)", binary(id), encode([descriptor, null]));
+    db.exec("UPDATE proof SET b=? WHERE v=5", encode([[batch.with(5, writes), null], head]));
+  });
+  seconds += absence;
+  await alarm();
+  const first = await snapshot();
+  expect(first[0]).toHaveLength(1);
+  expect(first[2]).toHaveLength(1);
+  expect(first[4][0].ordinary).toBe(35);
+  await alarm();
+  const second = await snapshot();
+  expect(second[0]).toEqual([]);
+  expect(second[2]).toEqual([]);
+  expect(second[4][0].ordinary).toBe(37);
+});
+
+test("a writer without a confirmed contact prevents expiry", async () => {
+  await result(await post("commit", await attempt(await reserve())));
+  seconds += absence;
+  await alarm();
+  expect(await meta(4)).toEqual([1n, null]);
+  expect((await snapshot())[2]).toHaveLength(1);
+});
+
+test("proof collection stops at 32 and charges no additional rows for proofs", async () => {
+  await pendingCollection();
+  await sql(db => {
+    const manifest = [anchor.with(1, 33n), parent[1]];
+    db.exec("UPDATE meta SET b=? WHERE n=1", encode(manifest));
+    for (let v = 1; v <= 33; ++v) {
+      db.exec("INSERT OR REPLACE INTO proof VALUES (?, ?)", v,
+        encode([[batch.with(5, []), null], [anchor.with(1, BigInt(v)), parent[1]]]));
+    }
+  });
+  seconds += absence;
+  await alarm();
+  const first = await snapshot();
+  expect(first[2].map(row => row.v)).toEqual([33]);
+  expect(await scheduled()).toBe(Date.now() + 1000);
+  expect(first[4][0].ordinary).toBe(2);
+  await alarm();
+  const second = await snapshot();
+  expect(second[2]).toEqual([]);
+  expect(second[4]).toEqual(first[4]);
+});
+
+test("the initial signed boundary supports time-only ACKs after a commit without an initial proof", async () => {
+  await sql(db => { db.exec("UPDATE meta SET b=? WHERE n=4", encode([4n, parent])); });
+  const first = ack(parent);
+  await result(await post("ack", first));
+  await result(await post("commit", await attempt(await reserve(4n), batch.with(2, 4n))));
+  ++seconds;
+  const newer = ack(parent);
+  await result(await post("ack", newer));
+  expect(await meta(7)).toEqual([first, newer, now()]);
+  await alarm();
+  expect(await meta(4)).toEqual([4n, parent]);
+  expect((await snapshot())[2].map(row => row.v)).toEqual([5]);
+});
+
+test("one remaining ordinary write defers the boundary until UTC midnight", async () => {
+  const head = await pendingCollection();
+  await sql(db => { db.exec("UPDATE day_budget SET ordinary=49999"); });
+  await alarm();
+  expect(await scheduled()).toBe(midnight());
+  expect(await meta(4)).toEqual([1n, null]);
+  expect((await snapshot())[2]).toHaveLength(2);
+  seconds = midnight() / 1000;
+  await alarm();
+  expect(await meta(4)).toEqual([4n, parent]);
+  expect(await meta(1)).toEqual(head);
+});
+
+test("a retained proof below the floor and a stray proof beyond the head cannot authorize ACKs", async () => {
+  const head = await pendingCollection();
+  const future = signed("manifest", anchor.with(1, 6n));
+  await sql(db => {
+    db.exec("UPDATE meta SET b=? WHERE n=4", encode([5n, head]));
+    db.exec("INSERT INTO proof VALUES (6, ?)", encode([null, future]));
+  });
+  await result(await post("ack", ack(parent)), 409);
+  await result(await post("ack", ack(future)), 409);
+});
+
+test("cleanup leaves the same deletion descriptor at a different revision", async () => {
+  await pendingCollection();
+  await sql(db => { db.exec("UPDATE item SET v=6 WHERE v=5"); });
+  seconds += absence;
+  await alarm();
+  expect((await snapshot())[0]).toHaveLength(4);
+});
+
+test("two proofs exceeding one MiB together require separate alarms", async () => {
+  await pendingCollection();
+  await sql(db => {
+    db.exec("UPDATE proof SET b=?", encode([[batch.with(5, []), fill(530000, 1)], parent]));
+  });
+  seconds += absence;
+  await alarm();
+  expect((await snapshot())[2].map(row => row.v)).toEqual([5]);
+  expect(await scheduled()).toBe(Date.now() + 1000);
+  await alarm();
+  expect((await snapshot())[2]).toEqual([]);
+});
+
+const collected = (count: bigint) => sql(db => {
+  db.exec("INSERT INTO meta VALUES (5, ?)", encode([day(), count]));
+});
+
+test("collection stops at 6,400 proofs per UTC day and leaves the 6,401st until midnight despite an ACK", async () => {
+  const head = await pendingCollection();
+  seconds += absence;
+  await collected(6399n);
+  await alarm();
+  expect(await meta(5)).toEqual([day(), 6400n]);
+  expect((await snapshot())[2].map(row => row.v)).toEqual([5]);
+  expect(await scheduled()).toBe(midnight());
+  await evictDurableObject(relay());
+  await result(await post("ack", ack(head)));
+  expect(await scheduled()).toBe(Date.now() + 60000);
+  seconds += 60;
+  await alarm();
+  expect(await scheduled()).toBe(midnight());
+  expect(await meta(5)).toEqual([day(), 6400n]);
+  expect((await snapshot())[2].map(row => row.v)).toEqual([5]);
+  seconds = midnight() / 1000;
+  await alarm();
+  expect(await meta(5)).toEqual([day(), 1n]);
+  expect((await snapshot())[2]).toEqual([]);
+});
+
+test("a commit schedules collection but cannot bypass the daily proof quota", async () => {
+  await collected(6400n);
+  await result(await post("commit", await attempt(await reserve())));
+  expect(await scheduled()).toBe(Date.now() + 60000);
+  await sql(db => {
+    db.exec("UPDATE meta SET b=? WHERE n=4", encode([4n, parent]));
+    db.exec("INSERT INTO proof VALUES (4, ?)", encode([[batch.with(5, []), null], parent]));
+  });
+  await alarm();
+  expect(await meta(5)).toEqual([day(), 6400n]);
+  expect((await snapshot())[2]).toHaveLength(2);
+  expect(await scheduled()).toBe(midnight());
 });
