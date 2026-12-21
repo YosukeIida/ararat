@@ -45,7 +45,8 @@ export class Relay extends BaseRelay {
     if (new URL(request.url).pathname === "/seed-state") {
       const db = this.ctx.storage.sql;
       const [head, read, writers, base] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 4);
-      const [scope] = tuple(tuple(decode(binary(head)), 2)[0], 7);
+      const manifest = decode(binary(head));
+      const [scope, revision] = tuple(tuple(manifest, 2)[0], 7);
       const [, , group, , roster, hash] = tuple(scope, 6);
       const fill = (size: number, n: number) => new Uint8Array(size).fill(n);
       db.exec(`INSERT INTO sync_group (slot, group_id, epoch, revision, roster_hash, locator, read_key,
@@ -56,8 +57,8 @@ export class Relay extends BaseRelay {
         db.exec("INSERT INTO device VALUES (?, ?, x'', 1, NULL)", binary(id), binary(key));
         db.exec("INSERT INTO writer VALUES (?, ?, ?)", i, binary(id), fill(16, i + 1));
       });
-      db.exec("INSERT INTO meta VALUES (1, ?), (2, ?), (3, ?), (4, ?)",
-        binary(head), encode([0n, base, 0n]), encode(fill(0, 0)), encode([1n, null]));
+      db.exec("INSERT INTO meta(n,b) VALUES (1, ?), (2, ?), (3, ?), (4, ?)",
+        binary(head), encode([0n, base, 0n]), encode(fill(0, 0)), encode([revision, manifest]));
       return new Response();
     }
     if (request.headers.has("X-Test-Quota")) {
