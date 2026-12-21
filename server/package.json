@@ -10,7 +10,8 @@
     "test": "tsc --noEmit && node --test test/cloudflare.test.mjs && vitest run && node scripts/rust-http.mjs && node scripts/rust-http.mjs --checkpoint && node scripts/rust-http.mjs --lease && node scripts/rust-http.mjs --cycle"
   },
   "dependencies": {
-    "@noble/curves": "2.5.0"
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.3",

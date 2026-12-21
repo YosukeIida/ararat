@@ -28,6 +28,7 @@ export type Route =
   | (Group & { kind: "bootstrap"; after: bigint })
   | (Group & { kind: "membership" | "stage" | "checkpoint" | "lease" })
   | (Group & { kind: "chunk"; stage: Bytes; index: number })
+  | (Epoch & { kind: "slot" | "commit" | "release" })
   | (Epoch & { kind: "append" | "blob" | "manifest"; name: Bytes })
   | (Epoch & { kind: "heads" | "ack" | "limits" | "claim" | "claims" })
   | (Epoch & { kind: "bulk"; names: Bytes[] })
@@ -36,6 +37,8 @@ export type Route =
 
 export function bodyLimit(route: Route): number {
   switch (route.kind) {
+    case "slot": case "release": return 512;
+    case "commit": return logBytes;
     case "append": return logBytes + 512;
     case "chunk": return chunkBytes + 512;
     case "membership": case "recover": case "checkpoint": return 128 * 1024;
@@ -66,6 +69,12 @@ export function route(request: Request, origin: string): Route {
   const pair = /^\/v1\/pair\/([A-Za-z0-9_-]+)$/.exec(target);
   if (pair && (method === "GET" || method === "POST")) return { kind: "pair", target, pair: id(pair[1], 16, 404) };
 
+  const state = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/epochs\/([0-9]+)\/(slot|commit|release)$/.exec(target);
+  if (state && method === "POST") {
+    const kind = state[3];
+    requireThat(kind === "slot" || kind === "commit" || kind === "release", 404);
+    return { kind, target, group: id(state[1], 16, 404), epoch: decimal(state[2], 1n) };
+  }
   const groupPath = /^\/v1\/groups\/([A-Za-z0-9_-]+)\/(.+)$/.exec(url.pathname);
   requireThat(groupPath, 404);
   const group = id(groupPath[1], 16, 404);
@@ -161,7 +170,7 @@ export function recoveryReadProof(request: Request) {
 }
 
 export function epochRead(target: Route): boolean {
-  return ["blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
+  return ["slot", "commit", "release", "blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
 }
 
 export function proof(request: Request, target: Route): Proof {
@@ -191,14 +200,15 @@ export async function authenticate(
   request: Request, origin: string, route: Route, proof: Proof, body: Bytes,
   key: Bytes, epochKey: Bytes | null, recoveryKey: Bytes | null = null,
 ) {
+  const domain = route.target.startsWith("/v2/") ? "ararat-sync/v2/request" : "ararat-sync/v1/request";
   const digest = await hash(body);
   const scope = [
     request.method, origin, route.target, principal(route, proof),
     "epoch" in route ? route.epoch : null, proof.timestamp, proof.nonce, digest,
   ];
-  requireThat(await validSignature(key, ["ararat-sync/v1/request", "device", ...scope], proof.signature), 401);
+  requireThat(await validSignature(key, [domain, "device", ...scope], proof.signature), 401);
   if (proof.epochProof) {
-    requireThat(epochKey && await validSignature(epochKey, ["ararat-sync/v1/request", "epoch-read", ...scope], proof.epochProof), 401);
+    requireThat(epochKey && await validSignature(epochKey, [domain, "epoch-read", ...scope], proof.epochProof), 401);
   }
   if (proof.recoveryProof) {
     requireThat(recoveryKey && await validSignature(recoveryKey, ["ararat-sync/v1/request", "recovery-admit", ...scope], proof.recoveryProof), 401);

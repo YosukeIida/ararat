@@ -6,16 +6,18 @@ import {
   authenticate, bodyLimit, deployment, epochRead, fresh, proof, recoveryReadProof, route, type Env, type Route,
 } from "./routes";
 import { chunkInput, exclusive, ingest, publish, stageSnapshot } from "./snapshots";
-import { bind, bytes, matches, RelayStorage, schema, type GroupRow } from "./storage";
+import { checkCommit, checkTicket, digest, parseCommit, requestDigest, type Admission } from "./state";
+import { bind, bytes, matches, metaSlot, randomId, RelayStorage, schema, stateSchema, type GroupRow } from "./storage";
 import * as streams from "./streams";
 import {
-  HttpError, base64url, binary, boundedBody, cbor, decode, equal, failure,
-  hash, now, raw, requireThat, tuple, validSignature, type Bytes,
+  HttpError, base64url, binary, boundedBody, cbor, decode, encode, equal, failure,
+  hash, now, raw, requireThat, tuple, uint, validSignature, type Bytes, type Value,
 } from "./wire";
 
 const limitProfile = "history-v2";
 
 export class Relay extends DurableObject<Env> {
+  private ticket?: Value[];
   private ranges = { day: -1, reserved: 0, requests: 0, rowsLeft: 0, callsLeft: 0 };
   private minute = 0n;
   private groupRequests = 0;
@@ -25,6 +27,7 @@ export class Relay extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(schema);
+    if (ctx.id.name?.startsWith("v2/")) ctx.storage.sql.exec(stateSchema);
   }
 
   private readRange(db: RelayStorage, group: GroupRow, target: Extract<Route, { through: bigint }>) {
@@ -93,6 +96,86 @@ export class Relay extends DurableObject<Env> {
     }
     if (operation !== "bulk" || response.status !== 200) report(response.status);
     return response;
+  }
+
+  private publication(
+    db: RelayStorage, group: GroupRow, generation: Bytes, device: Bytes, key: Bytes,
+    action: "slot" | "commit" | "release", body: Bytes,
+  ) {
+    const registration = db.writer(device);
+    requireThat(registration, 403);
+    const { receipt, incarnation, receiptSlot } = registration;
+    const sequence = receipt ? uint(receipt[0]) + 1n : 1n;
+    const commit = action === "commit" ? parseCommit(body) : null;
+    const request = commit && requestDigest(body);
+    if (commit && request) {
+      requireThat(equal(binary(commit.author, 32), device) && equal(binary(commit.incarnation, 16), incarnation));
+      if (receipt && commit.sequence === receipt[0]) {
+        requireThat(equal(binary(commit.operation, 16), binary(receipt[1])) &&
+          equal(binary(commit.id, 16), binary(receipt[2])) && equal(request, binary(receipt[3], 32)), 409);
+        return cbor([receipt[4], request]);
+      }
+      requireThat(commit.sequence === sequence, 409);
+    }
+
+    const time = now();
+    const live = this.ticket && time < uint(this.ticket[3]) ? this.ticket : undefined;
+    if (action === "release") {
+      requireThat(live && equal(body, encode(live)), 409);
+      const slot = tuple(tuple(live[0], 2)[0], 6);
+      requireThat(equal(binary(slot[1]), device) && equal(binary(slot[2]), incarnation), 403);
+      this.ticket = undefined;
+      return cbor(null);
+    }
+    const lease = db.lease(group);
+    if (lease?.purpose === "rotation") throw new HttpError(409, BigInt(lease.expires) - time);
+    const head = db.meta(metaSlot.head);
+    const revision = uint(tuple(tuple(head, 2)[0], 7)[1]) + 1n;
+    const parent = digest("manifest", head);
+    const [, base, count] = tuple(db.meta(metaSlot.base), 3);
+    const state: Admission = {
+      key, incarnation, sequence, revision, parent, now: time, ticket: live ?? null,
+      scope: [2n, generation, bytes(group.group_id), BigInt(group.epoch), BigInt(group.revision), bytes(group.roster_hash)],
+      base: binary(base, 32), count: Number(uint(count)), bitmap: binary(db.meta(metaSlot.bitmap)),
+      floor: uint(tuple(db.meta(metaSlot.boundary), 2)[0]),
+      override(id) {
+        const row = db.get<{ b: ArrayBuffer }>("SELECT b FROM item WHERE e = ? AND k = ?", group.epoch, bind(id));
+        return row ? tuple(decode(bytes(row.b)), 2)[0] : null;
+      },
+      committed(id, registration) {
+        const writer = db.writer(id);
+        return writer?.receipt && equal(registration, writer.incarnation) ? uint(writer.receipt[0]) : 0n;
+      },
+    };
+    if (action === "slot") {
+      const signed = decode(body);
+      const slot = tuple(tuple(signed, 2)[0], 6);
+      requireThat(slot[3] === sequence, 409);
+      const limit = uint(slot[5]);
+      const ticket = live && equal(encode(live[0]), body) ? live :
+        [signed, randomId(), time, limit < time + 5n ? limit : time + 5n, parent, revision];
+      checkTicket({ ...state, ticket }, ticket);
+      if (live && ticket !== live) throw new HttpError(409, uint(live[3]) - time);
+      this.ticket = ticket;
+      return cbor([ticket, head]);
+    }
+
+    requireThat(live && commit && request, 409);
+    const change = checkCommit(state, commit);
+    requireThat(revision <= BigInt(Number.MAX_SAFE_INTEGER) && db.fits(body.length + 4096), 507);
+    const writes = change.items.reduce((n, item) => n + (item.insert ? 3 : 2), 6);
+    db.charge(writes, "ordinary");
+    for (const item of change.items) {
+      db.query(`INSERT INTO item VALUES (?, ?, ?, ?)
+        ON CONFLICT(e, k) DO UPDATE SET v = excluded.v, b = excluded.b`,
+        group.epoch, bind(item.id), Number(revision), bind(item.value));
+    }
+    if (change.bitmap) db.setMeta(metaSlot.bitmap, change.bitmap);
+    db.query("INSERT INTO proof VALUES (?, ?)", Number(revision), bind(encode(change.proof)));
+    db.setMeta(metaSlot.head, change.manifest);
+    db.setMeta(receiptSlot, [sequence, change.operation, live[1], request, revision]);
+    this.ticket = undefined;
+    return cbor([revision, request]);
   }
 
   private async handle(
@@ -172,6 +255,18 @@ export class Relay extends DurableObject<Env> {
       }
       return current;
     };
+
+    if (target.kind === "slot" || target.kind === "commit" || target.kind === "release") {
+      const { kind, epoch } = target;
+      return db.run(() => {
+        const current = recheck();
+        const member = db.device(auth.device);
+        requireThat(member && member.removed === null && matches(member.sign, key) &&
+          matches(current.read_key, bytes(group.read_key)), 403);
+        requireThat(epoch === BigInt(current.epoch), 409);
+        return this.publication(db, current, scope.generation, auth.device, key, kind, body);
+      });
+    }
 
     if (target.kind === "claim" || target.kind === "claims") {
       requireThat(device, 403);
