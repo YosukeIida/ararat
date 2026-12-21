@@ -73,6 +73,15 @@ fn base64url(input: &[u8]) -> String {
 }
 
 fn http(route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (u16, Vec<u8>) {
+    let origin = if std::env::var("ARARAT_SYNC_SCENARIO").as_deref() == Ok("staging") {
+        "http://127.0.0.1:8787"
+    } else {
+        LOOPBACK
+    };
+    http_at(origin, route, method, headers, body)
+}
+
+fn http_at(origin: &str, route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (u16, Vec<u8>) {
     assert!(route.starts_with('/'));
     let mut command = Command::new("curl");
     command.args([
@@ -89,7 +98,7 @@ fn http(route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (
         "--write-out",
         "%{http_code}",
         "--url",
-        &format!("{}{route}", if std::env::var("ARARAT_SYNC_SCENARIO").as_deref() == Ok("staging") { "http://127.0.0.1:8787" } else { LOOPBACK }),
+        &format!("{origin}{route}"),
     ]);
     for (key, value) in headers {
         command.args(["--header", &format!("{key}: {value}")]);
@@ -760,3 +769,5 @@ mod checkpoint;
 
 #[path = "sync_http/state.rs"]
 mod state;
+#[path = "sync_http/measure.rs"]
+mod measure;

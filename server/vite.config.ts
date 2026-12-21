@@ -18,6 +18,6 @@ const canonicalPath: Plugin = {
 };
 
 export default defineConfig(({ mode }) => ({
-  plugins: [canonicalPath, cloudflare({ persistState: false, remoteBindings: mode === "staging-probe" })],
+  plugins: [canonicalPath, cloudflare({ persistState: false, remoteBindings: mode === "staging-probe" || mode === "measure-probe" })],
   server: { host: "127.0.0.1", port: 8787, strictPort: true },
 }));
