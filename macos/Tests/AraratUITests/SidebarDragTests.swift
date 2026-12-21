@@ -42,15 +42,45 @@ func favoriteDropUsesTheVisibleSlotsAcrossTheResizeBoundary() throws {
     let space = dragSpace(today: [dragged], favorites: favorites)
     let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: space.id, selectedId: nil, spaces: [space])
     let sidebar = SidebarView(snapshot: snapshot)
-    for (width, secondColumnX, vacantSlotX, vacantSlotY) in [(227.0, 130.0, 130.0, 55.0), (228, 70, 185, 0)] {
+    for (width, secondColumnX, targetX, targetY, index) in [
+        (172.0, 100.0, 100.0, 55.0, 3),
+        (227, 100, 185, 0, 2),
+        (228, 100, 185, 0, 3),
+    ] {
         sidebar.frame = NSRect(x: 0, y: 0, width: width, height: 720)
         sidebar.layoutSubtreeIfNeeded()
         sidebar.layoutSubtreeIfNeeded()
         let geometry = try #require(sidebar.dragGeometry())
         let y = geometry.favorites.minY + 10
         #expect(resolveSidebarDrop(position: CGPoint(x: secondColumnX, y: y), geometry: geometry, dragged: dragged) == .favorites(container: "fs", index: 1))
-        #expect(resolveSidebarDrop(position: CGPoint(x: vacantSlotX, y: y + vacantSlotY), geometry: geometry, dragged: dragged) == .favorites(container: "fs", index: 3))
+        #expect(resolveSidebarDrop(position: CGPoint(x: targetX, y: y + targetY), geometry: geometry, dragged: dragged) == .favorites(container: "fs", index: index))
     }
+}
+
+@Test @MainActor
+func thirdColumnDropLeavesAPlaceholderAndWrapsTheThirdFavorite() throws {
+    let favorites = (0..<3).map { dragRow("fav\($0)", "fs", UInt32($0)) }
+    let (window, sidebar) = dragWindow(dragSpace(today: [dragRow("moving", "ts")], favorites: favorites))
+    defer { window.contentView = nil }
+    window.setContentSize(NSSize(width: 173, height: 700))
+    sidebar.layoutSubtreeIfNeeded()
+    _ = try startDrag(sidebar, id: "moving")
+    defer { sidebar.cancelOperation(nil) }
+    let grid = try #require(sidebar.dragGeometry()).favorites
+    sidebar.moveDrag(to: CGPoint(x: 130, y: grid.minY + 10))
+    #expect(sidebar.dropTarget == .favorites(container: "fs", index: 2))
+    let tiles = dragDescendants(sidebar).compactMap { $0 as? FavoriteTile }
+    let second = try #require(tiles.first { $0.row.id == "fav1" })
+    let third = try #require(tiles.first { $0.row.id == "fav2" })
+    let row = try #require(second.superview as? NSStackView)
+    try #require(row.arrangedSubviews.count == 3)
+    let placeholder = row.arrangedSubviews[2]
+    #expect(!(placeholder is FavoriteTile))
+    #expect(sidebar.convert(placeholder.bounds, from: placeholder).minX == 118)
+    #expect(placeholder.frame.width == 47)
+    let wrapped = sidebar.convert(third.bounds, from: third)
+    #expect(wrapped.minX == 8)
+    #expect(sidebar.convert(second.bounds, from: second).minY - wrapped.minY == 55)
 }
 
 @Test @MainActor

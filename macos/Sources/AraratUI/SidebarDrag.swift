@@ -16,7 +16,10 @@ enum SidebarDragMetrics {
     static let autoscrollSpeed: CGFloat = 240
 
     static func favoriteColumns(sidebarWidth: CGFloat) -> Int {
-        sidebarWidth >= 228 ? 4 : 2
+        let spacing: CGFloat = 8
+        let minimumTileWidth: CGFloat = 47
+        let capacity = (sidebarWidth - spacing) / (minimumTileWidth + spacing)
+        return Int(min(4, max(2, capacity)))
     }
 }
 

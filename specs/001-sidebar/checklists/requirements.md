@@ -39,4 +39,4 @@ The first draft omitted checks for extension placement, column counts, folder re
 - Story 2, cases 1–6 cover FR-003 through 005, 007 and SC-002.
 - Story 3, cases 1–4 cover FR-006 and FR-008. Together with story 2, case 1, they cover SC-003.
 
-The owner approved the nine design recommendations on 14 December 2026. All screen decisions are settled. We checked the SQ-2 radius and SQ-15 timings by interaction against the code. For SQ-3, the app uses two columns below 228 pt of full sidebar width and four at 228 pt and wider. Empty slots retain their width. The mock shows the states before and after a folder toggle.
+The owner approved the nine design recommendations on 14 December 2026. All screen decisions are settled. We checked the SQ-2 radius and SQ-15 timings by interaction against the code. Under the 2026-12-21 SQ-3 update, the app switches from two to three columns at 173 pt and to four at 228 pt. Empty slots retain their width. The mock shows the states before and after a folder toggle.

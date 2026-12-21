@@ -27,14 +27,14 @@ func dockCheckUsesTheOwningSidebarWithANestedPreview() {
 }
 
 @Test @MainActor
-func favoritesUseTwoColumnsBelow228PointsAndFourFrom228() {
+func favoritesFitAsManyColumnsAsTheirMinimumWidthAllows() {
     let favorites = (0..<8).map {
         Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "fav-\($0)", title: "Favorite", url: nil, depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
     }
     let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [
         SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "space", title: "Work", icon: nil, look: nil, favorites: favorites, pinned: [favorites[0]], today: [])
     ])
-    for (width, columns) in [(164.0, 2), (173, 2), (178, 2), (227, 2), (228, 4), (240, 4)] {
+    for (width, columns) in [(164.0, 2), (172, 2), (173, 3), (174, 3), (227, 3), (228, 4), (240, 4)] {
         let sidebar = SidebarView(snapshot: snapshot)
         let rowBeforeLayout = descendants(of: sidebar).first { $0 is SidebarRowView }!
         sidebar.frame = NSRect(x: 0, y: 0, width: width, height: 720)
@@ -55,7 +55,7 @@ func favoritesUseTwoColumnsBelow228PointsAndFourFrom228() {
     }
 }
 
-@Test(arguments: [(173.0, 74.5, 8.0, 55.0), (178, 77, 8, 55), (227, 101.5, 8, 55), (228, 47, 118, 0), (240, 50, 124, 0)])
+@Test(arguments: [(172.0, 74.0, 8.0, 55.0), (173, 47, 118, 0), (227, 65, 154, 0), (228, 47, 118, 0), (240, 50, 124, 0)])
 @MainActor
 func spareFavoriteSlotsKeepTheirWidth(width: CGFloat, tileWidth: CGFloat, thirdX: CGFloat, thirdRowOffset: CGFloat) {
     for count in [1, 3] {
@@ -461,6 +461,7 @@ func pinnedExtensionUsesClickableTileAt173Points() throws {
     #expect(sidebar.checkRowActionIDs == [action.id])
     let tile = try #require(sidebar.checkActionButton(action.id))
     let frame = tile.convert(tile.bounds, to: nil)
+    #expect(frame.width == 47)
     #expect(frame.height == 32)
     #expect(frame.maxY <= sidebar.urlFieldCheckFrame.minY)
     #expect(sidebar.hitTest(NSPoint(x: frame.midX, y: frame.midY)) === tile)

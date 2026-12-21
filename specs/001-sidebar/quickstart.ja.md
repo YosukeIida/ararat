@@ -9,7 +9,7 @@ uv run --offline --no-project python specs/check-mock-tokens.py
 
 127画面と150遷移が生成される．オフラインで[Flows](mock/index.html)を開き，フロー名を選んで各開始画面のPlayを押す．例ごとにデータは独立している．
 
-1. HomeからMoreを開いてReloadを選び，W200とW232の操作と比べる．SplitでReefを選んで再読み込みするとReefだけに読み込み中の印が出る．W178は2列，Wideは4列になる．
+1. HomeからMoreを開いてReloadを選び，W200とW232の操作と比べる．SplitでReefを選んで再読み込みするとReefだけに読み込み中の印が出る．Minは2列，W178は3列，Wideは4列になる．
 2. TodayでClearのホバーと押下を順にたどり，Undoを押すと2行が元の順で薄く表示される．PinHoverからUnloadedに進むと行が残り，OffHoverからRemovedに進むと消える．
 3. DenseとDockを比べる．Denseでは現在の記号と11個の点が並ぶ．ChildでSurveysを畳んでもDune mapは深さ3のまま残る．
 4. Componentsで分割行のペインを選び，レイヤーを調べる．間隔と角半径をTokensと[操作仕様](contracts/sidebar.ja.md)に照らす．時間と実ページへの作用はアプリで検査する．

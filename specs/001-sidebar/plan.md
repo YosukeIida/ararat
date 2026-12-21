@@ -16,7 +16,7 @@ The macOS 15+ desktop app uses Swift 6 tools, AppKit and a Rust workspace backed
 
 [mock_tokens.py](../mock_tokens.py) reads Swift and `mock-values.json` and defines the shared tokens. [mock_components.py](../mock_components.py) draws rows, tiles and header buttons. [gen.py](mock/gen.py) supplies sidebar states, transitions and component sheets.
 
-Sidebar layout and drop targets use the same width rule in `SidebarDragMetrics.favoriteColumns`. The app's tests cover partial rows and the 228 pt boundary.
+Sidebar layout and drop targets use the same width rule in `SidebarDragMetrics.favoriteColumns`. The app's tests cover partial rows and the 173 pt and 228 pt boundaries.
 
 ## Constitution check
 

@@ -22,13 +22,13 @@ type Epoch = Group & { epoch: bigint };
 export type Route =
   | (Target & { kind: "time" | "create" })
   | (Target & { kind: "recovery" | "prepare" | "recover"; locator: Bytes })
-  | (Group & { kind: "retired" })
+  | (Group & { kind: "retired" | "freeze" | "upload" | "renew" | "abort" | "switch" })
   | (Target & { kind: "pair"; pair: Bytes })
   | (Group & { kind: "pair-create"; pair: Bytes })
   | (Group & { kind: "bootstrap"; after: bigint })
   | (Group & { kind: "membership" | "stage" | "checkpoint" | "lease" })
   | (Group & { kind: "chunk"; stage: Bytes; index: number })
-  | (Epoch & { kind: "slot" | "commit" | "release" | "page" | "state-ack" })
+  | (Epoch & { kind: "slot" | "commit" | "release" | "page" | "state-ack" | "base" })
   | (Epoch & { kind: "append" | "blob" | "manifest"; name: Bytes })
   | (Epoch & { kind: "heads" | "ack" | "limits" | "claim" | "claims" })
   | (Epoch & { kind: "bulk"; names: Bytes[] })
@@ -38,7 +38,9 @@ export type Route =
 export function bodyLimit(route: Route): number {
   switch (route.kind) {
     case "state-ack": case "page": case "slot": case "release": return 512;
-    case "commit": return logBytes;
+    case "base": case "freeze": case "renew": case "abort": return 256;
+    case "upload": return chunkBytes + 64;
+    case "switch": case "commit": return logBytes;
     case "append": return logBytes + 512;
     case "chunk": return chunkBytes + 512;
     case "membership": case "recover": case "checkpoint": return 128 * 1024;
@@ -55,9 +57,15 @@ export function route(request: Request, origin: string): Route {
   const target = url.pathname + url.search;
   const method = request.method;
   if (method === "GET" && target === "/v1/time") return { kind: "time", target };
-  if (method === "POST" && target === "/v1/groups") return { kind: "create", target };
-  if (target.startsWith("/v1/recovery/")) {
-    const lookup = /^\/v1\/recovery\/([A-Za-z0-9_-]+)(?:\/(prepare|devices))?$/.exec(target);
+  const rotation = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/(freeze|upload|renew|abort|switch)$/.exec(target);
+  if (rotation && method === "POST") {
+    const kind = rotation[2];
+    requireThat(kind === "freeze" || kind === "upload" || kind === "renew" || kind === "abort" || kind === "switch");
+    return { kind, target, group: id(rotation[1], 16) };
+  }
+  if (method === "POST" && (target === "/v1/groups" || target === "/v2/groups")) return { kind: "create", target };
+  if (/^\/v[12]\/recovery\//.test(target)) {
+    const lookup = /^\/v[12]\/recovery\/([A-Za-z0-9_-]+)(?:\/(prepare|devices))?$/.exec(target);
     requireThat(lookup && method === (lookup[2] ? "POST" : "GET"), 401);
     return {
       kind: lookup[2] === "prepare" ? "prepare" : lookup[2] ? "recover" : "recovery",
@@ -66,16 +74,17 @@ export function route(request: Request, origin: string): Route {
   }
   const retired = /^\/v1\/retired\/([A-Za-z0-9_-]+)$/.exec(target);
   if (retired && method === "GET") return { kind: "retired", target, group: id(retired[1], 16, 404) };
-  const pair = /^\/v1\/pair\/([A-Za-z0-9_-]+)$/.exec(target);
+  const pair = /^\/v[12]\/pair\/([A-Za-z0-9_-]+)$/.exec(target);
   if (pair && (method === "GET" || method === "POST")) return { kind: "pair", target, pair: id(pair[1], 16, 404) };
 
-  const state = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/epochs\/([0-9]+)\/(slot|commit|release|page|ack)$/.exec(target);
+  const state = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/epochs\/([0-9]+)\/(slot|commit|release|page|ack|base)$/.exec(target);
   if (state && method === "POST") {
     const kind = state[3] === "ack" ? "state-ack" : state[3];
-    requireThat(kind === "slot" || kind === "commit" || kind === "release" || kind === "page" || kind === "state-ack", 404);
+    requireThat(kind === "slot" || kind === "commit" || kind === "release" || kind === "page" || kind === "state-ack" || kind === "base", 404);
     return { kind, target, group: id(state[1], 16, 404), epoch: decimal(state[2], 1n) };
   }
-  const groupPath = /^\/v1\/groups\/([A-Za-z0-9_-]+)\/(.+)$/.exec(url.pathname);
+  if (target.startsWith("/v2/")) requireThat(/^\/v2\/groups\/[^/]+\/(bootstrap\?|pair\/|membership$)/.test(target), 404);
+  const groupPath = /^\/v[12]\/groups\/([A-Za-z0-9_-]+)\/(.+)$/.exec(url.pathname);
   requireThat(groupPath, 404);
   const group = id(groupPath[1], 16, 404);
   const rest = groupPath[2];
@@ -170,7 +179,7 @@ export function recoveryReadProof(request: Request) {
 }
 
 export function epochRead(target: Route): boolean {
-  return ["state-ack", "page", "slot", "commit", "release", "blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
+  return ["base", "state-ack", "page", "slot", "commit", "release", "blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
 }
 
 export function proof(request: Request, target: Route): Proof {
@@ -180,7 +189,7 @@ export function proof(request: Request, target: Route): Proof {
   const needsEpoch = epochRead(target);
   const recovery = request.headers.has("Ararat-Auth-Recovery-Admit-Proof");
   requireThat(needsEpoch === request.headers.has("Ararat-Auth-Epoch-Proof") &&
-    (!recovery || ["prepare", "recover", "lease", "stage", "chunk"].includes(target.kind)) &&
+    (!recovery || ["prepare", "recover", "lease", "stage", "chunk", "freeze", "renew", "abort", "upload", "switch"].includes(target.kind)) &&
     ((target.kind !== "prepare" && target.kind !== "recover") || recovery), 401);
   return {
     timestamp,

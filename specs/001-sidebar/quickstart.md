@@ -9,7 +9,7 @@ uv run --offline --no-project python specs/check-mock-tokens.py
 
 Expect 127 screens and 150 transitions. Open [Flows](mock/index.html) offline. Select a flow title, then Play on each starting screen. Each example has independent data.
 
-1. Compare Home → More → Reload with W200 and W232. Select Reef in Split and reload. Only Reef shows a spinner. Compare W178 and Wide for two and four columns.
+1. Compare Home → More → Reload with W200 and W232. Select Reef in Split and reload. Only Reef shows a spinner. Compare Min, W178 and Wide for two, three and four columns.
 2. In Today follow Clear through hover and press, then choose Undo. Both rows return dimmed in order. Compare PinHover → Unloaded with OffHover → Removed. Only the latter loses the row.
 3. Compare Dense with Dock. Eleven dots share the dock with one active glyph in the dense case. Fold Surveys in Child and check that Dune map stays at depth three.
 4. In Components select a split segment and inspect its layers. Compare the gap and corners with Tokens and the [UI contract](contracts/sidebar.md). Timing and live page effects require the app.

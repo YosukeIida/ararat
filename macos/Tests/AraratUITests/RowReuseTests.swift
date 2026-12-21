@@ -39,7 +39,7 @@ func favoriteKeepsFocusWhenChangingRowsDuringResize() throws {
 
     let fourth = try tile("d")
     try #require(window.makeFirstResponder(fourth))
-    for (width, columns) in [(227, 2), (228, 4), (227, 2)] {
+    for (width, columns) in [(172, 2), (173, 3), (228, 4), (227, 3), (172, 2)] {
         sidebar.frame.size.width = CGFloat(width)
         sidebar.layoutSubtreeIfNeeded()
         let first = try tile("a")

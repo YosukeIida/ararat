@@ -125,7 +125,7 @@ function readSet(state: Admission, reads: Value) {
 
 const maxPositions = 512;
 
-function checkDependencies(state: Admission, dependencies: Value) {
+export function checkDependencies(state: Pick<Admission, "positions" | "committed">, dependencies: Value) {
   requireThat(Array.isArray(state.positions));
   requireThat(Array.isArray(dependencies) && dependencies.length <= maxPositions);
   let index = 0;
@@ -191,7 +191,7 @@ export function checkCommit(state: Admission, commit: ReturnType<typeof parseCom
     else requireThat(!equal(version, old.version) &&
       equal(generation, old.generation) === !(old.deleted && !deleted));
     const row = bodies[i];
-    items.push({ id, value: encode([next, row]), insert: old === null || ordinal !== undefined });
+    items.push({ id, value: encode([next, row]), insert: old === null || ordinal !== undefined, added: old === null });
     requireThat(encode(row).length <= logBytes - 4096, 413);
     const [body, signature] = tuple(row, 2);
     const [aad, nonce, ciphertext] = tuple(body, 3);
