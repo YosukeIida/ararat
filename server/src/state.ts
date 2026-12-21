@@ -50,7 +50,7 @@ export function requestDigest(raw: Bytes) {
   return digest("request", raw);
 }
 
-function signed(domain: string, key: Bytes, envelope: Value) {
+export function signed(domain: string, key: Bytes, envelope: Value) {
   const [value, signature] = tuple(envelope, 2);
   requireThat(validSignature(key, statement(domain, value), binary(signature, 64)));
   return value;

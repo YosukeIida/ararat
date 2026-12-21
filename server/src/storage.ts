@@ -1,7 +1,7 @@
 import { decode, encode, equal, fromKey, now, requireThat, tuple, u64key, type Bytes, type Value } from "./wire";
 import { fresh, principal, type Proof, type Route } from "./routes";
 
-export const metaSlot = { head: 1, base: 2, bitmap: 3, boundary: 4 };
+export const metaSlot = { head: 1, base: 2, bitmap: 3, boundary: 4, collected: 5 };
 
 export const stateSchema = `
 CREATE TABLE IF NOT EXISTS page_budget (
@@ -22,6 +22,7 @@ CREATE TRIGGER IF NOT EXISTS retire_writers AFTER UPDATE OF epoch ON sync_group
 WHEN NEW.epoch > OLD.epoch BEGIN
   DELETE FROM meta WHERE n IN (
     SELECT 6 + 2 * slot FROM writer JOIN device ON writer.device = device.id WHERE removed IS NOT NULL
+    UNION ALL SELECT 7 + 2 * slot FROM writer JOIN device ON writer.device = device.id WHERE removed IS NOT NULL
   );
   DELETE FROM writer WHERE device IN (SELECT id FROM device WHERE removed IS NOT NULL);
 END;
