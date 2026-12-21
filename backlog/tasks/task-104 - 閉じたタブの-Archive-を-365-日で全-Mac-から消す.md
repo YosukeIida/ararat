@@ -1,10 +1,10 @@
 ---
 id: TASK-104
 title: 閉じたタブの Archive を 365 日で全 Mac から消す
-status: In Progress
+status: To Do
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T11:21:39Z'
+updated_date: '2026-12-21T11:22:01Z'
 labels: []
 dependencies:
   - TASK-101
@@ -39,4 +39,6 @@ ordinal: 110000
 2026-12-21: 設計書の節（§5，§7 単位 9a，日英）を origin/docs/archive-retention 043a4703（develop 73597a91 の上）に push．design の判断: 対象は適用後に明示的に Archive に入れたものだけ（起点は中継の UTC），予告は全 Mac が共通の期限から 7 日前に出す，DO が自分の時計で期限を確かめて削除を受ける，上限 1,024 件/UTC 日（回収込み 4,176 行），単位 8・9 の後．
 
 実装時の注意: 節は期限切れの件数を day_budget に数えると書くが，day_budget は v1 と共有の schema で charge() が位置で INSERT する（syncack-review-1.md M-1）．列を足すと旧経路と既存の DO に及ぶので，単位 9 の中継側と同じく meta の空き行を使うかを実装の単位で決める．
+
+2026-12-21: 設計書の節を develop に統合（52fc11dd）．実装（AC #2〜#4）は単位 8・9 の後．
 <!-- SECTION:NOTES:END -->
