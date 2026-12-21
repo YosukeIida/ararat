@@ -1,4 +1,6 @@
+import { values } from "../src/objects";
 import { binary, decode, encode, tuple } from "../src/wire";
+import { RelayStorage } from "../src/storage";
 import type { Env } from "../src/routes";
 import worker, { Relay as BaseRelay } from "../src/worker";
 
@@ -30,14 +32,30 @@ export class Relay extends BaseRelay {
   override async fetch(request: Request) {
     setClock(request);
     this.env.GROUP_LIMIT = group;
-    if (new URL(request.url).pathname === "/admit-state") {
+    const path = new URL(request.url).pathname;
+    if (path === "/rotate-state") {
       const db = this.ctx.storage.sql;
-      const [head, key, id] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 3);
+      const [head, base, read] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 3);
+      const [scope] = tuple(tuple(head, 2)[0], 7);
+      const [, , , epoch, roster, hash] = tuple(scope, 6);
+      db.exec("UPDATE sync_group SET epoch=?, revision=?, roster_hash=?, base_hash=?, read_key=?",
+        Number(epoch), Number(roster), binary(hash), binary(base), binary(read));
+      db.exec("UPDATE meta SET b=? WHERE n=1", encode(head));
+      db.exec("UPDATE meta SET b=? WHERE n=2", encode([1n, base, 0n]));
+      return new Response();
+    }
+    if (path === "/admit-state" || path === "/replace-state") {
+      const db = this.ctx.storage.sql;
+      const [head, key, id, prior] = tuple(decode(new Uint8Array(await request.arrayBuffer())), path === "/replace-state" ? 4 : 3);
       const [scope, revision] = tuple(tuple(head, 2)[0], 7);
       const [, , , , roster, hash] = tuple(scope, 6);
       db.exec("UPDATE sync_group SET revision=?, roster_hash=?", Number(roster), binary(hash));
       db.exec("INSERT INTO device VALUES (?, ?, x'', ?, NULL)", binary(id), binary(key), Number(roster));
       db.exec("INSERT INTO writer VALUES ((SELECT max(slot)+1 FROM writer), ?, ?)", binary(id), binary(hash).slice(0, 16));
+      if (prior) {
+        db.exec("UPDATE device SET removed=? WHERE id=?", Number(roster), binary(prior));
+        new RelayStorage(this.ctx.storage).replaceWriter(binary(prior), binary(id));
+      }
       db.exec("INSERT INTO proof VALUES (?, ?)", Number(revision), encode([["membership", hash], head]));
       db.exec("UPDATE meta SET b=? WHERE n=1", encode(head));
       return new Response();
@@ -52,7 +70,7 @@ export class Relay extends BaseRelay {
       db.exec(`INSERT INTO sync_group (slot, group_id, epoch, revision, roster_hash, locator, read_key,
         recovery_read, recovery_admit, capsule, provision, base_hash, checkpoint, metadata)
         VALUES (1, ?, 1, ?, ?, x'', ?, x'', x'', x'', x'', x'', x'', 0)`, binary(group), Number(roster), binary(hash), binary(read));
-      tuple(writers, 2).forEach((writer, i) => {
+      values(writers, 8).forEach((writer, i) => {
         const [id, key] = tuple(writer, 2);
         db.exec("INSERT INTO device VALUES (?, ?, x'', 1, NULL)", binary(id), binary(key));
         db.exec("INSERT INTO writer VALUES (?, ?, ?)", i, binary(id), fill(16, i + 1));
@@ -74,7 +92,7 @@ export class Relay extends BaseRelay {
 export default {
   async fetch(request: Request, env: Env) {
     setClock(request);
-    if (["/seed-state", "/admit-state"].includes(new URL(request.url).pathname)) {
+    if (["/seed-state", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
       return env.RELAY.getByName("v2/" + env.DEPLOYMENT_GENERATION).fetch(request);
     }
     const relay = request.headers.has("X-Test-Second-Group")
