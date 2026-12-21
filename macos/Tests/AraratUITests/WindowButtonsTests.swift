@@ -117,26 +117,34 @@ func windowButtonEventsDoNotLoopThroughTheContent(littleWindow: Bool) throws {
     }
 }
 
-@Test @MainActor
-func contentPassesAPressOnAWindowButtonToThatButton() throws {
+@Test(arguments: [false, true]) @MainActor
+func contentPassesAPressOnAWindowButtonToThatButton(littleWindow: Bool) throws {
     _ = NSApplication.shared
     let window = PressedButtonWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
                                      styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
     defer { window.contentView = nil }
     let content = try #require(window.contentView)
-    let bar = LittleWindowBarView()
-    bar.translatesAutoresizingMaskIntoConstraints = true
-    bar.frame = NSRect(x: 0, y: 352, width: 640, height: 48)
-    content.addSubview(bar)
+    let view: NSView
+    if littleWindow {
+        view = LittleWindowBarView()
+        view.translatesAutoresizingMaskIntoConstraints = true
+        view.frame = NSRect(x: 0, y: 352, width: 640, height: 48)
+    } else {
+        let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+        view = SidebarContainerView(sidebar: sidebar, page: NSView())
+        view.frame = content.bounds
+    }
+    content.addSubview(view)
+    window.close.isHidden = false
     content.addSubview(window.close)
     let press = try #require(NSEvent.mouseEvent(
         with: .leftMouseDown, location: NSPoint(x: window.close.frame.midX, y: window.close.frame.minY + 1),
         modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
         context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-    bar.mouseDown(with: press)
+    view.mouseDown(with: press)
     #expect(window.close.presses == 1)
     window.close.isEnabled = false
-    bar.mouseDown(with: press)
+    view.mouseDown(with: press)
     #expect(window.close.presses == 1)
 }
 
