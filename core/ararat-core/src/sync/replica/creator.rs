@@ -148,7 +148,7 @@ impl Creator {
         for ops in std::mem::take(&mut preview.batches) {
             pending.extend(ops.iter().map(|op| op.key.clone()));
             replica.image.queue.push_back(Intent {
-                edits: 1,
+                edits: vec![(0..ops.len()).collect()],
                 id: crypto::random()?,
                 before: ops
                     .iter()

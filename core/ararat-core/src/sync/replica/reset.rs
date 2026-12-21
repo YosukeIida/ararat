@@ -241,10 +241,20 @@ impl Replica<'_> {
                     removed.insert(op.key.clone());
                     intent.ops.remove(i);
                     intent.before.remove(i);
+                    for edit in &mut intent.edits {
+                        edit.retain_mut(|index| {
+                            let keep = *index != i;
+                            if *index > i {
+                                *index -= 1;
+                            }
+                            keep
+                        });
+                    }
                     changed = true;
                 }
             }
             if changed {
+                intent.edits.retain(|edit| !edit.is_empty());
                 intent.id = crypto::random()?;
                 intent.expires = 0;
             }
@@ -300,7 +310,8 @@ impl Replica<'_> {
         let old = tuple::<6>(&prior.scope)?;
         let number = natural(&old[4])?;
         let epoch = roster.tip().epoch;
-        if epoch == s.epoch
+        let rotated = epoch != s.epoch;
+        if !rotated
             && !roster
                 .revisions
                 .iter()
@@ -318,9 +329,14 @@ impl Replica<'_> {
             Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
             Reply::Conflict => return Ok(Some(Progress::NewBase)),
         };
-        let [floor, signed] = tuple(&tuple::<2>(&reply)?[1])?;
+        let boundary = &tuple::<2>(&reply)?[1];
+        let [floor, signed] = tuple(boundary)?;
         let floor = natural(floor)?;
-        if floor <= prior.revision {
+        let retained = floor <= prior.revision;
+        if retained && !rotated {
+            return Ok(None);
+        }
+        if retained && !matches!(self.image.recovery, Recovery::Matching { .. }) {
             return Ok(Some(Progress::NewBase));
         }
         let fields = tuple::<7>(&tuple::<2>(signed)?[0])?;
@@ -332,12 +348,21 @@ impl Replica<'_> {
             .get(&fixed::<32>(&fields[6])?)
             .ok_or_else(|| invalid("Unauthorized state writer"))?;
         if scope[..3] != old[..3]
-            || n < number
+            || (!retained && n < number)
+            || (retained && n > number)
             || natural(&scope[3])? != revision.epoch
             || fixed::<32>(&scope[5])? != revision.hash
             || Manifest::from_signed(&signer.sign, &encode(signed))?.revision != floor
         {
             return Err(invalid("Wrong signed boundary"));
+        }
+        if retained {
+            self.image.pin.collect(boundary)?;
+            self.db
+                .execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
+            self.image.recovery = Recovery::Normal;
+            self.persist(Change::Evidence)?;
+            return Ok(Some(Progress::NewBase));
         }
         self.stop(StopReason::MembershipChanged, floor)
             .map(|_| None)
@@ -367,6 +392,7 @@ impl Replica<'_> {
                 return Err(invalid("Verify membership before reset"));
             }
             let mut members = pin.stored.members.clone();
+            members.retain(|(key, _)| revision.members.contains_key(&digest(key)));
             for (id, member) in &revision.members {
                 if pin.member(*id).is_err() {
                     let hash = roster
@@ -588,6 +614,7 @@ impl Replica<'_> {
         let mut updates = vec![];
         let mut clocks = BTreeSet::new();
         let epoch = natural(&tuple::<6>(&manifest.scope)?[3])?;
+        let row_member = |pin: &StatePin, id| pin.member(id).or_else(|_| self.image.pin.member(id));
         for (id, (revision, raw)) in rows {
             let value = decode(&raw, LOG_LIMIT)?;
             let [desc, row] = tuple(&value)?;
@@ -606,7 +633,7 @@ impl Replica<'_> {
             if header.descriptor(row) != *desc {
                 return Err(invalid("Invalid reset descriptor"));
             }
-            let plain = keys.open(&pin.member(author)?.0, &header, row)?;
+            let plain = keys.open(&row_member(&pin, author)?.0, &header, row)?;
             let [kind, name, body] = tuple(&plain)?;
             let kind = string(kind)?.to_owned();
             let name = string(name)?.to_owned();
@@ -621,7 +648,7 @@ impl Replica<'_> {
                         let dot = merge::Dot {
                             epoch: natural(e)?,
                             device,
-                            incarnation: pin.member(device)?.1,
+                            incarnation: row_member(&pin, device)?.1,
                             seq: natural(seq)?,
                         };
                         entries.push(merge::Entry {

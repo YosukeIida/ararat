@@ -65,7 +65,7 @@ pub enum Progress {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Intent {
-    edits: usize,
+    edits: Vec<Vec<usize>>,
     id: Group,
     ops: Vec<Operation>,
     before: Vec<Option<Vec<u8>>>,
@@ -239,7 +239,7 @@ impl Image {
             .collect();
         for chunk in ops.chunks(64) {
             self.queue.push_back(Intent {
-                edits: 1,
+                edits: vec![(0..chunk.len()).collect()],
                 id: crypto::random()?,
                 before: chunk
                     .iter()
@@ -444,7 +444,7 @@ impl<'a> Replica<'a> {
                 return Err(invalid("New edits during reset"));
             }
             tx.execute("DELETE FROM sync_rows", [])?;
-            tx.execute("UPDATE sync_pace SET reservation=NULL,schedule=NULL", [])?;
+            tx.execute("UPDATE sync_pace SET reservation=NULL, schedule=CASE WHEN schedule IS NOT NULL THEN ?1 END", [pack(&pace::Pace::default())?])?;
             self.rows = Rows::default();
         }
         let refresh = change.refresh(&self.image.state);
@@ -480,7 +480,7 @@ impl<'a> Replica<'a> {
         &self.image.state
     }
     pub fn pending(&self) -> usize {
-        self.image.queue.iter().map(|i| i.edits).sum()
+        self.image.queue.iter().map(|i| i.edits.len()).sum()
     }
     pub fn workspace(&self, local: &Workspace) -> Result<Workspace> {
         self.state().workspace(local)
@@ -514,7 +514,7 @@ impl<'a> Replica<'a> {
         references: Vec<Key>,
     ) -> Result<()> {
         self.image.queue.push_back(Intent {
-            edits: 1,
+            edits: vec![(0..ops.len()).collect()],
             before,
             id: crypto::random()?,
             ops,
@@ -831,7 +831,7 @@ fn changes(before: &Workspace, after: &Workspace, excluded: &BTreeSet<Key>) -> R
         return Ok(None);
     }
     Ok(Some(Intent {
-        edits: 1,
+        edits: vec![(0..ops.len()).collect()],
         id: crypto::random()?,
         before: prior,
         ops,
@@ -898,14 +898,18 @@ pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
 }
 
 pub(crate) fn pending_count(db: &rusqlite::Transaction<'_>) -> Result<u64> {
-    let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica WHERE slot=0", [], |row| row.get(0))?;
+    let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica ORDER BY slot DESC LIMIT 1", [], |row| row.get(0))?;
     let (image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
     let extra: i64 = db.query_row(
         "SELECT count(*) FROM sync_outbox WHERE status='state' AND ordinal>?1",
         [image.imported],
         |row| row.get(0),
     )?;
-    Ok(ids.len() as u64 + extra as u64)
+    let mut count = extra as u64;
+    for id in ids {
+        count += journal::load_intent(db, id)?.edits.len() as u64;
+    }
+    Ok(count)
 }
 
 fn captured(db: &Connection) -> Result<Vec<(i64, Intent)>> {
