@@ -1,0 +1,644 @@
+use super::*;
+use crate::sync::transport::{Request, Response, Transport};
+use crypto::public_key;
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+    sync::Mutex,
+};
+use zeroize::Zeroizing;
+
+const A: Digest = [45; 32];
+const READ: Digest = [44; 32];
+const URL: &str = "http://127.0.0.1:18759";
+const NOW: u64 = 1796000000;
+
+#[derive(Default)]
+struct Pins(Mutex<Option<Vec<u8>>>);
+impl PinStorage for Pins {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn compare_and_set(&self, old: Option<&[u8]>, new: &[u8]) -> Result<()> {
+        let mut value = self.0.lock().unwrap();
+        assert_eq!(value.as_deref(), old);
+        *value = Some(new.to_vec());
+        Ok(())
+    }
+}
+fn initial() -> (Manifest, Directory, StatePin) {
+    let dir = Directory {
+        base: [8; 32],
+        entries: vec![],
+    };
+    let signer = digest(&public_key(&A));
+    let m = Manifest {
+        scope: array([
+            uint(2),
+            bytes([43; 16]),
+            bytes([42; 16]),
+            uint(1),
+            uint(1),
+            bytes([9; 32]),
+        ]),
+        revision: 1,
+        positions: array([]),
+        root: state_root(Tree::default().root(), dir.base, &[]),
+        transition: [7; 32],
+        parent: None,
+        signer,
+    };
+    let pin = StatePin::from_trusted(
+        &encode(&m.sign(&A).unwrap()),
+        vec![(public_key(&A), [1; 16])],
+        &dir,
+        signer,
+    )
+    .unwrap();
+    (m, dir, pin)
+}
+#[test]
+fn only_verified_boundary_collects_own_rows() -> Result<()> {
+    let (mut m, _, mut pin) = initial();
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE sync_anchor(only_row INTEGER PRIMARY KEY,pins BLOB)")?;
+    let pins = Pins::default();
+    let mut head = m.clone();
+    head.parent = Some(pin.hash());
+    head.revision = 2;
+    pin.stored.signed = encode(&head.sign(&A)?);
+    pin.own.insert(([1; 16], 1), (1, [3; 32]));
+    pin.own.insert(([1; 16], 2), (2, [4; 32]));
+    let tx = db.unchecked_transaction()?;
+    pin.install(&tx, &pins)?;
+    tx.commit()?;
+    let mut pin = StatePin::check(&db, &pins)?;
+    let boundary = |v, m: &Manifest| array([uint(v), m.sign(&A).unwrap()]);
+    assert!(pin.collect(&boundary(2, &m)).is_err());
+    m.root = [0; 32];
+    assert!(pin.collect(&boundary(1, &m)).is_err());
+    assert_eq!(pin.own.len(), 2);
+    pin.collect(&boundary(1, &initial().0))?;
+    let tx = db.unchecked_transaction()?;
+    pin.install(&tx, &pins)?;
+    tx.commit()?;
+    let saved = StatePin::check(&db, &pins)?;
+    assert_eq!(saved.own, BTreeMap::from([(([1; 16], 2), (2, [4; 32]))]));
+    Ok(())
+}
+struct Boundary(Value, std::cell::Cell<u8>);
+impl Transport for Boundary {
+    fn execute(&self, r: Request) -> Result<Response> {
+        if !r.url.ends_with("/ack") {
+            return Http.execute(r);
+        }
+        let ack = decode(&r.body, LOG_LIMIT)?;
+        let n = self.1.get();
+        assert!(n < 2);
+        assert_eq!(ack.is_null(), n == 0);
+        self.1.set(n + 1);
+        let row = if ack.is_null() {
+            Value::Null
+        } else {
+            array([ack.clone(), ack, uint(NOW + 3)])
+        };
+        Ok(Response {
+            status: 200,
+            body: encode(&array([row, self.0.clone()])),
+        })
+    }
+}
+struct Http;
+impl Transport for Http {
+    fn execute(&self, r: Request) -> Result<Response> {
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "-sS",
+            "--noproxy",
+            "*",
+            "--max-time",
+            "10",
+            "-w",
+            "%{http_code}",
+            "-H",
+            "Content-Type: application/cbor",
+            "--data-binary",
+            "@-",
+            &r.url,
+        ]);
+        for (k, v) in r.headers {
+            cmd.args(["-H", &format!("{k}: {v}")]);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&r.body).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let mut body = output.stdout;
+        let status = String::from_utf8(body.split_off(body.len() - 3))
+            .unwrap()
+            .parse()
+            .unwrap();
+        Ok(Response { status, body })
+    }
+}
+#[test]
+#[ignore]
+fn periodic_ack_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let client = Client::new(&Http, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let check = |m: &mut Replica<'_>, now| {
+        let result = m.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default());
+        assert_eq!(result.ack, Some(Ok(())));
+        result.sync
+    };
+    let post = |value: &Value| client.state_request(1, &READ, NOW + 2, "ack", encode(value));
+    let row = || -> Result<Value> {
+        Ok(tuple::<2>(&decode(&post(&Value::Null)?.body, LOG_LIMIT)?)?[0].clone())
+    };
+    assert_eq!(
+        mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default())?,
+        Progress::Current
+    );
+    assert_eq!(row()?, Value::Null);
+    assert_eq!(check(&mut mac, NOW)?, Progress::Current);
+    let first = row()?;
+    let [old, _, time] = tuple(&first)?;
+    assert_eq!(natural(time)?, NOW);
+    assert_eq!(post(old)?.status, 200);
+    assert_eq!(row()?, first);
+    mac.queue(
+        vec![Operation {
+            key: Key::v1("future", "one"),
+            verb: Verb::Put,
+            body: Some(b"true".to_vec()),
+        }],
+        vec![],
+    )?;
+    assert_eq!(check(&mut mac, NOW + 1)?, Progress::Current);
+    let held = row()?;
+    let [highest, _, time] = tuple(&held)?;
+    assert_eq!(highest, old);
+    assert_eq!(natural(time)?, NOW + 1);
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.image.pin.own.len(), 1);
+    assert_eq!(check(&mut mac, NOW + 2)?, Progress::Current);
+    let latest = row()?;
+    let [ack, _, time] = tuple(&latest)?;
+    assert_eq!(natural(time)?, NOW + 2);
+    let mut fields = tuple::<5>(&tuple::<2>(ack)?[0])?.clone();
+    assert_eq!(natural(&fields[2])?, 2);
+    fields[3] = bytes([0; 32]);
+    assert_eq!(post(&signed("ack", &A, array(fields)))?.status, 409);
+    assert_eq!(post(old)?.status, 200);
+    assert_eq!(row()?, latest);
+    let head = decode(&mac.image.pin.stored.signed, LOG_LIMIT)?;
+    let poll = |boundary: Value| {
+        let relay = Boundary(boundary, Default::default());
+        let client = Client::new(&relay, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+        let result = Replica::open(&db, &pins)?.periodic_sync(
+            &client,
+            &READ,
+            &READ,
+            NOW + 3,
+            128,
+            &Workspace::default(),
+        );
+        assert_eq!(result.sync?, Progress::Current);
+        let ack = result.ack.unwrap();
+        assert_eq!(relay.1.get(), if ack.is_ok() { 2 } else { 1 });
+        Ok::<_, crate::sync::Error>(ack)
+    };
+    let mut fork = initial().0;
+    fork.root = [0; 32];
+    assert!(poll(array([uint(1), fork.sign(&A)?]))?.is_err());
+    assert_eq!(Replica::open(&db, &pins)?.image.pin.own.len(), 1);
+    assert_eq!(poll(array([uint(2), head]))?, Ok(()));
+    let saved = Replica::open(&db, &pins)?;
+    assert!(saved.image.pin.own.is_empty());
+    assert_eq!(saved.state(), mac.state());
+    Ok(())
+}
+
+fn seed_group(head: &[u8], base: Digest) -> Result<()> {
+    fixture(
+        "seed-state",
+        array([
+            bytes(head),
+            bytes(public_key(&READ)),
+            array(
+                [A, [46; 32]]
+                    .map(|s| array([bytes(digest(&public_key(&s))), bytes(public_key(&s))])),
+            ),
+            bytes(base),
+        ]),
+    )
+}
+
+fn fixture(path: &str, body: Value) -> Result<()> {
+    assert_eq!(
+        Http.execute(Request {
+            url: format!("{URL}/{path}"),
+            method: crate::sync::transport::Method::Post,
+            headers: vec![],
+            body: encode(&body),
+            response_limit: 128
+        })?
+        .status,
+        200
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn removed_signer_http() -> Result<()> {
+    let (mut m, dir, _) = initial();
+    let removed = [50; 32];
+    m.signer = digest(&public_key(&removed));
+    let mut head = m.sign(&removed)?;
+    let keys = [A, [46; 32], [47; 32], [48; 32]];
+    fixture(
+        "seed-state",
+        array([
+            bytes(encode(&head)),
+            bytes(public_key(&READ)),
+            array(
+                keys[..2]
+                    .iter()
+                    .map(|s| array([bytes(digest(&public_key(s))), bytes(public_key(s))])),
+            ),
+            bytes(dir.base),
+        ]),
+    )?;
+    let mut members = vec![];
+    for (i, seed) in keys.iter().enumerate() {
+        let key = public_key(seed);
+        let n = i as u8 + 1;
+        members.push((key, [n; 16]));
+        if i < 2 {
+            continue;
+        }
+        m.parent = Some(hash_value("manifest", &head));
+        m.revision += 1;
+        m.signer = digest(&key);
+        m.transition = [n; 32];
+        let mut scope = tuple::<6>(&m.scope)?.clone();
+        scope[4] = uint(m.revision);
+        scope[5] = bytes(m.transition);
+        m.scope = array(scope);
+        head = m.sign(seed)?;
+        fixture(
+            "admit-state",
+            array([head.clone(), bytes(key), bytes(m.signer)]),
+        )?;
+    }
+    let client = |seed| Client::new(&Http, URL, [42; 16], [43; 16], Zeroizing::new(seed));
+    for (i, seed) in keys[..3].iter().enumerate() {
+        let ack = signed(
+            "ack",
+            seed,
+            array([
+                m.scope.clone(),
+                bytes([i as u8 + 1; 16]),
+                uint(3),
+                bytes(hash_value("manifest", &head)),
+                uint(NOW),
+            ]),
+        );
+        assert_eq!(
+            client(*seed)?
+                .state_request(1, &READ, NOW, "ack", encode(&ack))?
+                .status,
+            200
+        );
+    }
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let pin = StatePin::from_trusted(&encode(&head), members, &dir, m.signer)?;
+    Replica::install(
+        &db,
+        &pins,
+        pin,
+        dir,
+        Map {
+            items: BTreeMap::new(),
+            bitmap: vec![],
+        },
+        State::default(),
+    )?;
+    let client = client(keys[3])?;
+    let floor = || -> Result<u64> {
+        let response = client.state_request(1, &READ, NOW, "ack", encode(&Value::Null))?;
+        let reply = decode(&response.body, LOG_LIMIT)?;
+        natural(&tuple::<2>(&tuple::<2>(&reply)?[1])?[0])
+    };
+    assert_eq!(floor()?, 1);
+    let mut mac = Replica::open(&db, &pins)?;
+    let result = mac.periodic_sync(&client, &READ, &READ, NOW, 128, &Workspace::default());
+    assert_eq!(result.sync?, Progress::Current);
+    assert_eq!(result.ack, Some(Ok(())));
+    for _ in 0..40 {
+        if floor()? == 3 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(floor()?, 3);
+    Ok(())
+}
+
+fn successor() -> Result<(StatePin, Value)> {
+    let (mut m, dir, pin) = initial();
+    m.parent = Some(pin.hash());
+    m.revision = 2;
+    let head = m.sign(&A)?;
+    Ok((
+        StatePin::from_trusted(
+            &encode(&head),
+            vec![(public_key(&A), [1; 16])],
+            &dir,
+            m.signer,
+        )?,
+        head,
+    ))
+}
+#[test]
+fn boundary_cannot_regress() -> Result<()> {
+    let (mut pin, head) = successor()?;
+    pin.collect(&array([uint(2), head]))?;
+    assert!(
+        pin.collect(&array([uint(1), initial().0.sign(&A)?]))
+            .is_err()
+    );
+    assert_eq!(pin.floor, 2);
+    Ok(())
+}
+#[test]
+fn boundary_cannot_pass_head() -> Result<()> {
+    let (_, _, mut pin) = initial();
+    let (_, head) = successor()?;
+    let err = pin.collect(&array([uint(2), head])).unwrap_err();
+    assert_eq!(err.0, "Collection boundary outside verified range");
+    Ok(())
+}
+#[test]
+fn older_than_install_never_collects() -> Result<()> {
+    let (_, head) = successor()?;
+    let (mut m, dir, _) = initial();
+    m.parent = Some(hash_value("manifest", &head));
+    m.revision = 3;
+    let mut pin = StatePin::from_trusted(
+        &encode(&m.sign(&A)?),
+        vec![(public_key(&A), [1; 16])],
+        &dir,
+        m.signer,
+    )?;
+    pin.own.insert(([1; 16], 1), (1, [3; 32]));
+    pin.collect(&array([uint(1), initial().0.sign(&A)?]))?;
+    assert_eq!(pin.floor, 0);
+    assert_eq!(pin.own.len(), 1);
+    Ok(())
+}
+
+fn install(db: &Connection, pins: &Pins) -> Result<()> {
+    let (_, dir, pin) = initial();
+    Replica::install(
+        db,
+        pins,
+        pin,
+        dir,
+        Map {
+            items: BTreeMap::new(),
+            bitmap: vec![],
+        },
+        State::default(),
+    )
+}
+fn edit(id: &str) -> Operation {
+    Operation {
+        key: Key::v1("future", id),
+        verb: Verb::Put,
+        body: Some(b"true".to_vec()),
+    }
+}
+struct Receipt {
+    boundary: Value,
+    highest: Option<Value>,
+    sent: std::cell::RefCell<Option<Value>>,
+}
+impl Transport for Receipt {
+    fn execute(&self, r: Request) -> Result<Response> {
+        assert!(r.url.ends_with("/ack"));
+        let ack = decode(&r.body, LOG_LIMIT)?;
+        let row = if ack.is_null() {
+            Value::Null
+        } else {
+            self.sent.replace(Some(ack.clone()));
+            let highest = self.highest.clone().unwrap_or_else(|| ack.clone());
+            array([highest, ack, uint(NOW)])
+        };
+        Ok(Response {
+            status: 200,
+            body: encode(&array([row, self.boundary.clone()])),
+        })
+    }
+}
+impl Receipt {
+    fn send(&self, mac: &mut Replica<'_>) -> AckResult {
+        let client = Client::new(self, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+        mac.acknowledge(&Session {
+            client: &client,
+            epoch: 1,
+            keys: ItemKeys::new(&READ, [42; 16], 1),
+            read: &READ,
+            seconds: NOW,
+            size: 128,
+        })
+    }
+}
+#[test]
+fn boundary_cannot_pass_pending_write() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("pending")], vec![])?;
+    let (pin, head) = successor()?;
+    mac.image.pin = pin;
+    let relay = Receipt {
+        boundary: array([uint(2), head]),
+        highest: None,
+        sent: Default::default(),
+    };
+    assert_eq!(
+        relay.send(&mut mac),
+        Err(AckError::Failed(invalid(
+            "Collection passed pending operations"
+        )))
+    );
+    assert!(relay.sent.borrow().is_none());
+    Ok(())
+}
+#[test]
+fn queued_write_holds_ack_across_activation() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("pending")], vec![])?;
+    let (_, head) = successor()?;
+    let hash = mac.image.pin.hash();
+    mac.image.pin.ancestors.insert(1, hash);
+    mac.image.pin.stored.signed = encode(&head);
+    mac.persist(Change::Evidence)?;
+    let relay = Receipt {
+        boundary: array([uint(1), initial().0.sign(&A)?]),
+        highest: None,
+        sent: Default::default(),
+    };
+    relay.send(&mut Replica::open(&db, &pins)?).unwrap();
+    let sent = relay.sent.into_inner().unwrap();
+    let [_, _, revision, digest, time] = tuple(&tuple::<2>(&sent)?[0])?;
+    assert_eq!(
+        (natural(revision)?, fixed(digest)?, natural(time)?),
+        (1, hash, NOW)
+    );
+    Ok(())
+}
+
+fn check_highest(revision: u64, hash: Digest, seed: Digest) -> Result<AckResult> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let m = initial().0;
+    let highest = signed(
+        "ack",
+        &seed,
+        array([
+            m.scope.clone(),
+            bytes([1; 16]),
+            uint(revision),
+            bytes(hash),
+            uint(NOW - 1),
+        ]),
+    );
+    let relay = Receipt {
+        boundary: array([uint(1), m.sign(&A)?]),
+        highest: Some(highest),
+        sent: Default::default(),
+    };
+    Ok(relay.send(&mut Replica::open(&db, &pins)?))
+}
+#[test]
+fn highest_matches_both_revision_and_hash() -> Result<()> {
+    let hash = initial().2.hash();
+    assert_eq!(check_highest(1, hash, A)?, Ok(()));
+    for (n, h) in [(2, hash), (1, [0; 32])] {
+        assert_eq!(
+            check_highest(n, h, A)?,
+            Err(AckError::Failed(invalid("Unexpected ACK receipt")))
+        );
+    }
+    Ok(())
+}
+#[test]
+fn highest_requires_local_signature() -> Result<()> {
+    assert_eq!(
+        check_highest(1, initial().2.hash(), [46; 32])?,
+        Err(AckError::Failed(invalid("Invalid sync signature")))
+    );
+    Ok(())
+}
+
+struct RejectAck(u16);
+impl Transport for RejectAck {
+    fn execute(&self, r: Request) -> Result<Response> {
+        if !r.url.ends_with("/ack") || r.body == encode(&Value::Null) {
+            return Http.execute(r);
+        }
+        if self.0 == 0 {
+            return Err(crate::sync::Error::network());
+        }
+        let delay = if self.0 == 429 { uint(10) } else { Value::Null };
+        Ok(Response {
+            status: self.0,
+            body: encode(&array([uint(self.0.into()), delay])),
+        })
+    }
+}
+#[test]
+#[ignore]
+fn failing_ack_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    for (i, status) in [409, 409, 0, 0, 429, 429].into_iter().enumerate() {
+        let relay = RejectAck(status);
+        let client = Client::new(&relay, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.queue(vec![edit(&i.to_string())], vec![])?;
+        let now = NOW + i as u64;
+        let result = mac.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default());
+        assert_eq!(result.sync?, Progress::Current);
+        assert_eq!(
+            result.ack,
+            Some(Err(match status {
+                409 => AckError::Conflict,
+                0 => AckError::Failed(crate::sync::Error::network()),
+                _ => AckError::Wait(NOW + 14),
+            }))
+        );
+        let saved = Replica::open(&db, &pins)?;
+        assert_eq!(saved.pending(), 0);
+        assert_eq!(saved.image.revision()?, i as u64 + 2);
+    }
+    Ok(())
+}
+
+struct Forged;
+impl Transport for Forged {
+    fn execute(&self, r: Request) -> Result<Response> {
+        let ack = decode(&r.body, LOG_LIMIT)?;
+        let row = if ack.is_null() {
+            Value::Null
+        } else {
+            let [value, _] = tuple(&ack)?;
+            array([signed("ack", &[46; 32], value.clone()), ack, uint(NOW)])
+        };
+        Ok(Response {
+            status: 200,
+            body: encode(&array([row, array([uint(1), initial().0.sign(&A)?])])),
+        })
+    }
+}
+#[test]
+fn matching_report_still_requires_signature() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let client = Client::new(&Forged, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+    let result = Replica::open(&db, &pins)?.acknowledge(&Session {
+        client: &client,
+        epoch: 1,
+        keys: ItemKeys::new(&READ, [42; 16], 1),
+        read: &READ,
+        seconds: NOW,
+        size: 128,
+    });
+    assert_eq!(
+        result,
+        Err(AckError::Failed(invalid("Invalid sync signature")))
+    );
+    Ok(())
+}

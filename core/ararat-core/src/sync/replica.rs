@@ -657,3 +657,6 @@ fn captured(db: &Connection) -> Result<Vec<(i64, Intent)>> {
     }
     Ok(intents)
 }
+
+#[cfg(test)]
+mod ack_test;
