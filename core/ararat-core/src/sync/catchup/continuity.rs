@@ -131,9 +131,10 @@ fn chain(pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut) -> Verificatio
         let batch = Batch::from_signed(&key, &encode(signed))?;
         manifest.verify_proof(&key, &batch, &proof)?;
         let slot = batch.slot(&key)?;
+        let parent_hash = pin.hash();
         if manifest.scope != parent.scope
             || slot.incarnation != incarnation
-            || manifest.parent != Some(pin.hash())
+            || manifest.parent != Some(parent_hash)
             || manifest.revision != parent.revision + 1
         {
             return Err(invalid("Discontinuous state authority or parent").into());
@@ -209,6 +210,7 @@ fn chain(pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut) -> Verificatio
             batch,
             root: manifest.root,
         });
+        pin.ancestors.insert(parent.revision, parent_hash);
         parent = manifest;
         pin.stored.signed = next;
     }
@@ -419,6 +421,7 @@ impl Candidate {
             members.push((member.sign, incarnation));
         }
         pin.stored.members = members;
+        pin.ancestors.insert(parent.revision, prior);
         pin.stored.signed = signed.to_vec();
         let next = pin.manifest()?;
         let mut positions = vec![];

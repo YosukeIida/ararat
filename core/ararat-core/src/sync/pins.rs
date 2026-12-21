@@ -117,6 +117,7 @@ pub struct StatePin {
     prior: Option<Digest>,
     saved_revision: u64,
     pub(super) floor: u64,
+    pub(super) ancestors: BTreeMap<u64, Digest>,
     pub(super) own: BTreeMap<(Group, u64), (u64, Digest)>,
     pub(super) deletions: Deletions,
 }
@@ -141,10 +142,14 @@ impl StatePin {
             deletions: Deletions::new(),
             saved_revision: 0,
             floor: 0,
+            ancestors: BTreeMap::new(),
             own: BTreeMap::new(),
         };
         let manifest = pin.manifest()?;
         pin.member(local)?;
+        if let Some(parent) = manifest.parent {
+            pin.ancestors.insert(manifest.revision - 1, parent);
+        }
         for entry in list(&manifest.positions)? {
             let [writer, inc, seq, hash] = tuple(entry)?;
             if fixed::<32>(writer)? == local {
@@ -228,12 +233,17 @@ impl StatePin {
             deletions: Deletions::new(),
             saved_revision: 0,
             floor: 0,
+            ancestors: BTreeMap::new(),
             own: BTreeMap::new(),
         };
         if pin.stored.generation == 0 {
             return Err(invalid("Invalid writer generation"));
         }
-        pin.saved_revision = pin.manifest()?.revision;
+        let head = pin.manifest()?;
+        pin.saved_revision = head.revision;
+        if let Some(parent) = head.parent {
+            pin.ancestors.insert(head.revision - 1, parent);
+        }
         let mut statement =
             db.prepare("SELECT incarnation,sequence,revision,hash FROM sync_state_own")?;
         let mut rows = statement.query([])?;

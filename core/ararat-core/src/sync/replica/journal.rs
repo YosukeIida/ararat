@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) enum Change<'a> {
     Control,
+    Evidence,
     Install,
     Receive { state: &'a State, map: &'a Map },
     Rotate,
@@ -40,6 +41,7 @@ enum Row {
     Frontier(Key),
     Item(Digest),
     Mask(usize),
+    Ancestor(u64),
     Own(Group, u64),
     Deleted(Digest),
     Intent(Group),
@@ -97,6 +99,9 @@ impl Rows {
                         .bitmap
                         .resize(image.map.bitmap.len().max(start + chunk.len()), 0);
                     image.map.bitmap[start..start + chunk.len()].copy_from_slice(&chunk);
+                }
+                Row::Ancestor(n) => {
+                    image.pin.ancestors.insert(*n, unpack(v)?);
                 }
                 Row::Own(inc, n) => {
                     image.pin.own.insert((*inc, *n), unpack(v)?);
@@ -172,7 +177,7 @@ impl Rows {
                 }
             }
         }
-        if !matches!(change, Change::Control) {
+        if !matches!(change, Change::Control | Change::Evidence) {
             let old = match change {
                 Change::Receive { map, .. } => Some(map),
                 _ => None,
@@ -185,11 +190,20 @@ impl Rows {
             for (index, chunk) in image.map.bitmap.chunks(512).enumerate() {
                 self.put(db, Row::Mask(index), &chunk)?;
             }
-            for (&(inc, n), value) in &image.pin.own {
-                self.put(db, Row::Own(inc, n), value)?;
-            }
             for (&id, value) in &image.pin.deletions {
                 self.put(db, Row::Deleted(id), value)?;
+            }
+        }
+        if !matches!(change, Change::Control) {
+            for (&n, value) in &image.pin.ancestors {
+                if !self.hashes.contains_key(&Row::Ancestor(n)) {
+                    self.put(db, Row::Ancestor(n), value)?;
+                }
+            }
+            for (&(inc, n), value) in &image.pin.own {
+                if !self.hashes.contains_key(&Row::Own(inc, n)) {
+                    self.put(db, Row::Own(inc, n), value)?;
+                }
             }
             let removed: Vec<_> = self
                 .hashes
@@ -199,6 +213,7 @@ impl Rows {
                     Row::Mask(i) if *i >= image.map.bitmap.len().div_ceil(512) => {
                         Some(Row::Mask(*i))
                     }
+                    Row::Ancestor(n) if *n < image.pin.floor => Some(Row::Ancestor(*n)),
                     Row::Own(inc, n) if !image.pin.own.contains_key(&(*inc, *n)) => {
                         Some(Row::Own(*inc, *n))
                     }
@@ -225,10 +240,12 @@ impl Rows {
         }
         let expires = image.queue.front().map_or(0, |i| i.expires);
         let entries = std::mem::take(&mut image.state.entries);
+        let ancestors = std::mem::take(&mut image.pin.ancestors);
         let own = std::mem::take(&mut image.pin.own);
         let deletions = std::mem::take(&mut image.pin.deletions);
         let raw = pack(&(&*image, ids, expires, self.root(), refresh));
         image.state.entries = entries;
+        image.pin.ancestors = ancestors;
         image.pin.own = own;
         image.pin.deletions = deletions;
         raw

@@ -294,6 +294,35 @@ impl Replica<'_> {
         size: u64,
         local: &Workspace,
     ) -> Result<Progress> {
+        self.run_sync(
+            self.session(client, content, read, seconds, size)?,
+            local,
+            None,
+        )
+    }
+    pub fn periodic_sync(
+        &mut self,
+        client: &Client<'_>,
+        content: &Digest,
+        read: &Digest,
+        seconds: u64,
+        size: u64,
+        local: &Workspace,
+    ) -> Poll {
+        let mut ack = None;
+        let sync = self
+            .session(client, content, read, seconds, size)
+            .and_then(|s| self.run_sync(s, local, Some(&mut ack)));
+        Poll { sync, ack }
+    }
+    fn session<'s>(
+        &self,
+        client: &'s Client<'s>,
+        content: &Digest,
+        read: &'s Digest,
+        seconds: u64,
+        size: u64,
+    ) -> Result<Session<'s>> {
         let manifest = self.image.pin.manifest()?;
         let [_, generation, group, epoch, _, _] = tuple(&manifest.scope)?;
         let group = fixed(group)?;
@@ -304,14 +333,23 @@ impl Replica<'_> {
         {
             return Err(invalid("Invalid replica session"));
         }
-        let s = Session {
+        Ok(Session {
             client,
             epoch,
             keys: ItemKeys::new(content, group, epoch),
             read,
             seconds,
             size,
-        };
+        })
+    }
+    fn run_sync(
+        &mut self,
+        s: Session<'_>,
+        local: &Workspace,
+        mut ack: Option<&mut Option<AckResult>>,
+    ) -> Result<Progress> {
+        let client = s.client;
+        let seconds = s.seconds;
         loop {
             if self.anchor.is_none() || self.pins.read()? != self.anchor {
                 return Err(invalid("Stale writer"));
@@ -337,6 +375,12 @@ impl Replica<'_> {
                 self.save()?;
             }
             self.import_pending()?;
+            if let Some(outcome) = ack.take() {
+                *outcome = Some(self.acknowledge(&s));
+                if self.anchor.is_none() || self.pins.read()? != self.anchor {
+                    return Err(invalid("Stale writer"));
+                }
+            }
             let Some(intent) = self.image.queue.front() else {
                 return Ok(Progress::Current);
             };
