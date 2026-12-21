@@ -1,0 +1,700 @@
+use super::*;
+use crate::sync::clock::Reading;
+
+const DAY: u64 = 86400;
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Contact {
+    pub(super) relay: u64,
+    pub(super) wall: u64,
+    pub(super) reading: Option<Reading>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Contacts {
+    pub(super) installed: Option<Contact>,
+    pub(super) pending: Option<(Digest, Contact)>,
+    pub(super) confirmed: Option<(u64, Contact)>,
+    pub(super) blocked_since: Option<u64>,
+}
+impl Contacts {
+    pub(super) fn absent(&self, now: &Contact) -> bool {
+        let (Some((accepted, confirmed)), Some(installed)) = (&self.confirmed, &self.installed)
+        else {
+            return false;
+        };
+        let duration = 30 * DAY;
+        if now.relay.saturating_sub(*accepted) < duration {
+            return false;
+        }
+        [confirmed, installed].into_iter().all(|then| {
+            let (Some(a), Some(b)) = (&then.reading, &now.reading) else {
+                return false;
+            };
+            let wall = now.wall.saturating_sub(then.wall);
+            let elapsed = b.monotonic_millis.saturating_sub(a.monotonic_millis);
+            a.boot == b.boot
+                && !a.boot.is_empty()
+                && wall >= duration
+                && elapsed >= duration * 1000
+                && elapsed.abs_diff(wall.saturating_mul(1000)) <= 2000
+                && now.relay.saturating_sub(then.relay) >= duration
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopReason {
+    ClockConflict,
+    MissingProofs,
+    MembershipChanged,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Review {
+    pub reason: StopReason,
+    pub edits: usize,
+    generation: u64,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) enum Recovery {
+    Normal,
+    Stopped(StopReason, u64),
+    Matching { floor: u64, edits: usize },
+    Fork(Vec<Vec<u8>>),
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Notice {
+    Matched { discarded: usize },
+    RestoreDiscarded(Key),
+}
+
+impl Replica<'_> {
+    pub fn notices(&self) -> &[Notice] {
+        &self.image.notices
+    }
+    pub fn dismiss_notice(&mut self) -> Result<()> {
+        if !self.image.notices.is_empty() {
+            self.image.notices.remove(0);
+            self.save()?;
+        }
+        Ok(())
+    }
+    pub fn accepted_contact(&self) -> Option<u64> {
+        self.image.contact.confirmed.as_ref().map(|c| c.0)
+    }
+    pub fn forked(&self) -> bool {
+        matches!(self.image.recovery, Recovery::Fork(_))
+    }
+    pub fn review(&self) -> Option<Review> {
+        match self.image.recovery {
+            Recovery::Stopped(reason, _) => Some(Review {
+                reason,
+                edits: self.pending(),
+                generation: self.image.pin.generation(),
+            }),
+            _ => None,
+        }
+    }
+    pub fn decide(&mut self, review: Review, confirm: bool) -> Result<()> {
+        if !confirm {
+            return Ok(());
+        }
+        self.import_pending()?;
+        if review.reason == StopReason::MembershipChanged || self.review() != Some(review) {
+            return Err(invalid("Stale reset confirmation"));
+        }
+        let Recovery::Stopped(_, floor) = self.image.recovery else {
+            return Err(invalid("No pending reset"));
+        };
+        self.image.recovery = Recovery::Matching {
+            floor,
+            edits: review.edits,
+        };
+        self.save()
+    }
+    pub(super) fn ensure_running(&self) -> Result<()> {
+        match self.image.recovery {
+            Recovery::Normal => Ok(()),
+            Recovery::Fork(_) => Err(invalid("Conflicting sync history")),
+            _ => Err(invalid("Sync stopped pending reset")),
+        }
+    }
+    pub(super) fn contact(&self, relay: u64) -> Contact {
+        #[cfg(test)]
+        if let Some((wall, reading)) = &self.local_time {
+            return Contact {
+                relay,
+                wall: *wall,
+                reading: Some(reading.clone()),
+            };
+        }
+        Contact {
+            relay,
+            wall: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |v| v.as_secs()),
+            reading: self.pins.clock(),
+        }
+    }
+    pub(super) fn conflict(&mut self, evidence: Vec<Vec<u8>>) -> Result<()> {
+        self.image.recovery = Recovery::Fork(evidence);
+        self.save()
+    }
+    pub(super) fn stop(&mut self, reason: StopReason, floor: u64) -> Result<()> {
+        self.image.recovery = Recovery::Stopped(reason, floor);
+        self.save()?;
+        self.ensure_running()
+    }
+}
+
+impl Replica<'_> {
+    fn restores(&self, op: &Operation) -> bool {
+        op.verb == Verb::Restore
+            || op.verb == Verb::Create
+                && self
+                    .state()
+                    .winning()
+                    .get(&op.key)
+                    .is_some_and(|e| e.operation.verb == Verb::Delete)
+    }
+    pub fn blocked_restores(&self) -> Vec<Key> {
+        self.image
+            .queue
+            .iter()
+            .flat_map(|intent| &intent.ops)
+            .filter(|op| self.restores(op))
+            .map(|op| op.key.clone())
+            .collect()
+    }
+    pub fn restore_deadline(&self) -> Option<u64> {
+        self.image.contact.blocked_since?.checked_add(23 * DAY)
+    }
+    pub fn discard_restore(&mut self, key: Key) -> Result<()> {
+        self.ensure_running()?;
+        if !self.blocked_restores().contains(&key) {
+            return Err(invalid("No pending restore"));
+        }
+        self.image.discard.insert(key);
+        self.save()
+    }
+    pub(super) fn sample(&self, s: &Session<'_>, sample: &mut Option<Contact>) -> Result<Contact> {
+        if let Some(now) = sample {
+            return Ok(now.clone());
+        }
+        let now = self.contact(s.client.time()?);
+        *sample = Some(now.clone());
+        Ok(now)
+    }
+    pub(super) fn due(
+        &mut self,
+        s: &Session<'_>,
+        sample: &mut Option<Contact>,
+        install: bool,
+    ) -> Result<BTreeSet<Key>> {
+        let restores = self.blocked_restores();
+        let behind = !restores.is_empty() && self.image.ack_limit < self.image.revision()?;
+        let mut expired = false;
+        if behind || install {
+            let now = self.sample(s, sample)?;
+            let start = behind && self.image.contact.blocked_since.is_none();
+            if start {
+                self.image.contact.blocked_since = Some(now.relay);
+            }
+            expired = behind
+                && self
+                    .restore_deadline()
+                    .is_some_and(|deadline| now.relay >= deadline);
+            let update = install && self.image.contact.installed.as_ref() != Some(&now);
+            if update {
+                self.image.contact.installed = Some(now);
+            }
+            if start || update {
+                self.save()?;
+            }
+        }
+        Ok(restores
+            .into_iter()
+            .filter(|k| expired || self.image.discard.contains(k))
+            .collect())
+    }
+    pub(super) fn release_attempt(&self, s: &Session<'_>) -> Result<Option<Progress>> {
+        let Some(raw) = &self.image.attempt else {
+            return Ok(None);
+        };
+        let commit = decode(raw, LOG_LIMIT)?;
+        let signed = &tuple::<2>(&tuple::<2>(&commit)?[0])?[0];
+        let ticket = &tuple::<6>(&tuple::<2>(signed)?[0])?[0];
+        if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
+            return Ok(Some(Progress::Wait(t)));
+        }
+        Ok(None)
+    }
+    pub(super) fn discard_due(&mut self, due: BTreeSet<Key>) -> Result<()> {
+        if due.is_empty() {
+            return Ok(());
+        }
+        let mut removed = BTreeSet::new();
+        for intent in &mut self.image.queue {
+            let mut changed = false;
+            for i in (0..intent.ops.len()).rev() {
+                let op = &intent.ops[i];
+                if matches!(op.verb, Verb::Restore | Verb::Create) && due.contains(&op.key) {
+                    removed.insert(op.key.clone());
+                    intent.ops.remove(i);
+                    intent.before.remove(i);
+                    changed = true;
+                }
+            }
+            if changed {
+                intent.id = crypto::random()?;
+                intent.expires = 0;
+            }
+        }
+        self.image.queue.retain(|i| !i.ops.is_empty());
+        for key in &removed {
+            self.image
+                .notices
+                .push(Notice::RestoreDiscarded(key.clone()));
+        }
+        self.image.discard.clear();
+        self.persist(Change::Discard(removed))
+    }
+}
+
+impl Replica<'_> {
+    pub fn set_reset_roster(&mut self, roster: &Roster) -> Result<()> {
+        self.reset_roster = None;
+        let pin = &self.image.pin;
+        let prior = pin.manifest()?;
+        let [_, generation, group, epoch, number, hash] = tuple(&prior.scope)?;
+        let number = natural(number)?;
+        let pinned = roster.revision(number)?;
+        if roster.group != fixed::<16>(group)?
+            || roster.generation != fixed::<16>(generation)?
+            || pinned.hash != fixed::<32>(hash)?
+            || pinned.epoch != natural(epoch)?
+            || pinned.members.len() != pin.stored.members.len()
+            || !pin
+                .stored
+                .members
+                .iter()
+                .all(|(key, _)| pinned.members.contains_key(&digest(key)))
+        {
+            return Err(invalid("Roster does not extend pinned authority"));
+        }
+        if !roster.tip().members.contains_key(&pin.stored.local)
+            && !roster.revisions[number as usize..].iter().any(|r| {
+                r.replacement
+                    .is_some_and(|(old, _)| old == pin.stored.local)
+            })
+        {
+            return Err(invalid("Unauthorized state writer"));
+        }
+        self.reset_roster = Some(roster.clone());
+        Ok(())
+    }
+    pub(super) fn changed_membership(&mut self, s: &mut Session<'_>) -> Result<Option<Progress>> {
+        let Some(roster) = &self.reset_roster else {
+            return Ok(None);
+        };
+        let prior = self.image.pin.manifest()?;
+        let old = tuple::<6>(&prior.scope)?;
+        let number = natural(&old[4])?;
+        let epoch = roster.tip().epoch;
+        if epoch == s.epoch
+            && !roster
+                .revisions
+                .iter()
+                .skip(number as usize)
+                .any(|r| r.replacement.is_some())
+        {
+            return Ok(None);
+        }
+        if self.membership_staged()? {
+            return Ok(Some(Progress::NewBase));
+        }
+        s.epoch = epoch;
+        let reply = match s.post(self.db, "ack", encode(&Value::Null))? {
+            Reply::Data(v) => v,
+            Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+            Reply::Conflict => return Ok(Some(Progress::NewBase)),
+        };
+        let [floor, signed] = tuple(&tuple::<2>(&reply)?[1])?;
+        let floor = natural(floor)?;
+        if floor <= prior.revision {
+            return Ok(Some(Progress::NewBase));
+        }
+        let fields = tuple::<7>(&tuple::<2>(signed)?[0])?;
+        let scope = tuple::<6>(&fields[0])?;
+        let n = natural(&scope[4])?;
+        let revision = roster.revision(n)?;
+        let signer = revision
+            .members
+            .get(&fixed::<32>(&fields[6])?)
+            .ok_or_else(|| invalid("Unauthorized state writer"))?;
+        if scope[..3] != old[..3]
+            || n < number
+            || natural(&scope[3])? != revision.epoch
+            || fixed::<32>(&scope[5])? != revision.hash
+            || Manifest::from_signed(&signer.sign, &encode(signed))?.revision != floor
+        {
+            return Err(invalid("Wrong signed boundary"));
+        }
+        self.stop(StopReason::MembershipChanged, floor)
+            .map(|_| None)
+    }
+    fn needs_roster(&self, signed: &Value) -> Result<bool> {
+        Ok(self.reset_roster.is_none()
+            && tuple::<7>(&tuple::<2>(signed)?[0])?[0] != self.image.pin.manifest()?.scope)
+    }
+    pub(super) fn check_head(
+        &mut self,
+        head: &Value,
+        latest: bool,
+    ) -> Result<(Manifest, StatePin)> {
+        let pin = &self.image.pin;
+        let prior = pin.manifest()?;
+        let scope = &tuple::<7>(&tuple::<2>(head)?[0])?[0];
+        let members = if let Some(roster) = &self.reset_roster {
+            let fields = tuple::<6>(scope)?;
+            let number = natural(&fields[4])?;
+            let revision = roster.revision(number)?;
+            let old = tuple::<6>(&prior.scope)?;
+            if fields[..4] != old[..4]
+                || number < natural(&old[4])?
+                || revision.hash != fixed::<32>(&fields[5])?
+                || latest && number != roster.revisions.len() as u64
+            {
+                return Err(invalid("Verify membership before reset"));
+            }
+            let mut members = pin.stored.members.clone();
+            for (id, member) in &revision.members {
+                if pin.member(*id).is_err() {
+                    let hash = roster
+                        .admission_hash(id)
+                        .ok_or_else(|| invalid("Unauthorized state writer"))?;
+                    members.push((member.sign, hash[..16].try_into().unwrap()));
+                }
+            }
+            members
+        } else {
+            if scope != &prior.scope {
+                return Err(invalid("Verify membership before reset"));
+            }
+            pin.stored.members.clone()
+        };
+        let candidate = StatePin::from_trusted(
+            &encode(head),
+            members,
+            &self.image.directory,
+            pin.stored.local,
+        )?;
+        let manifest = candidate.manifest()?;
+        let hash = hash_value("manifest", head);
+        let mut conflict = manifest.revision < prior.revision
+            || manifest.revision == prior.revision && hash != pin.hash()
+            || prior.revision.checked_add(1) == Some(manifest.revision)
+                && manifest.parent != Some(pin.hash());
+        for old in list(&prior.positions)? {
+            let [id, inc, seq, _] = tuple(old)?;
+            let mut found = false;
+            for pos in list(&manifest.positions)? {
+                let [writer, instance, next, _] = tuple(pos)?;
+                if writer == id && instance == inc {
+                    found = natural(next)? > natural(seq)? || pos == old;
+                }
+            }
+            conflict |= !found;
+        }
+        if let Some((n, h)) = self.image.receipt {
+            conflict |= manifest.revision < n || manifest.revision == n && hash != h;
+        }
+        if conflict {
+            self.conflict(vec![encode(head)])?;
+            return Err(invalid("Conflicting sync history"));
+        }
+        Ok((manifest, candidate))
+    }
+    pub(super) fn rejected_page(
+        &mut self,
+        s: &Session<'_>,
+        sample: &mut Option<Contact>,
+    ) -> Result<Option<Progress>> {
+        let reply = match s.post(self.db, "ack", encode(&Value::Null))? {
+            Reply::Data(v) => v,
+            Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+            Reply::Conflict => return Ok(Some(Progress::NewBase)),
+        };
+        let [row, boundary] = tuple(&reply)?;
+        let [floor, signed] = tuple(boundary)?;
+        let floor = natural(floor)?;
+        if floor > self.image.revision()? && self.needs_roster(signed)? {
+            return Ok(Some(Progress::ResetRoster));
+        }
+        self.receipt_time(row, false)?;
+        if floor <= self.image.revision()? {
+            let mut pin = self.image.pin.clone();
+            pin.collect(boundary)?;
+            return self.stop(StopReason::MissingProofs, floor).map(|_| None);
+        }
+        if self.check_head(signed, false)?.0.revision != floor {
+            return Err(invalid("Wrong signed boundary"));
+        }
+        let absent = self.image.contact.absent(&self.sample(s, sample)?);
+        if !absent {
+            return self.stop(StopReason::ClockConflict, floor).map(|_| None);
+        }
+        self.match_current(s, floor)
+    }
+    pub(super) fn match_current(
+        &mut self,
+        s: &Session<'_>,
+        floor: u64,
+    ) -> Result<Option<Progress>> {
+        if let Some(progress) = self.release_attempt(s)? {
+            return Ok(Some(progress));
+        }
+        let start = floor.max(self.image.revision()?.saturating_add(1));
+        let reply = match s.post(
+            self.db,
+            "page",
+            encode(&array([uint(start), uint(1), Value::Bool(false)])),
+        )? {
+            Reply::Data(v) => v,
+            Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+            Reply::Conflict => return Ok(Some(Progress::NewBase)),
+        };
+        let [head, _, _, cursor, _, _] = tuple(&reply)?;
+        let base = self.image.directory.base;
+        if fixed::<32>(&tuple::<4>(cursor)?[0])? != base {
+            return Ok(Some(Progress::NewBase));
+        }
+        if self.needs_roster(head)? {
+            return Ok(Some(Progress::ResetRoster));
+        }
+        let (manifest, pin) = self.check_head(head, true)?;
+        if manifest.revision < floor {
+            return Err(invalid("Reset below collection boundary"));
+        }
+        if matches!(self.image.recovery, Recovery::Normal) {
+            self.image.recovery = Recovery::Matching {
+                floor,
+                edits: self.pending(),
+            };
+            self.save()?;
+        }
+        let mut after = (0, [255; 32]);
+        let mut rows = BTreeMap::new();
+        let mut page = 0;
+        loop {
+            let cursor = array([
+                bytes(base),
+                uint(manifest.revision),
+                uint(after.0),
+                bytes(after.1),
+            ]);
+            page += 1;
+            let saved: Option<Vec<u8>> = self
+                .db
+                .query_row(
+                    "SELECT data FROM sync_pages WHERE slot=?1",
+                    [-1 - page],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let reply = if let Some(raw) = &saved {
+                decode(raw, 2 * LOG_LIMIT)?
+            } else {
+                match s.post(
+                    self.db,
+                    "page",
+                    encode(&array([cursor, uint(128), Value::Bool(false)])),
+                )? {
+                    Reply::Data(v) => v,
+                    Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+                    Reply::Conflict => return Ok(Some(Progress::NewBase)),
+                }
+            };
+            let [current, proofs, items, next, done, _] = tuple(&reply)?;
+            if current != head || !list(proofs)?.is_empty() {
+                self.db
+                    .execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
+                return Err(invalid("Reset head changed"));
+            }
+            let [identity, n, v, k] = tuple(next)?;
+            if fixed::<32>(identity)? != base || natural(n)? != manifest.revision {
+                return Err(invalid("Invalid reset cursor"));
+            }
+            for row in list(items)? {
+                let [revision, key, raw] = tuple(row)?;
+                let pair = (natural(revision)?, fixed(key)?);
+                if pair <= after
+                    || pair.0 > manifest.revision
+                    || rows
+                        .insert(pair.1, (pair.0, binary(raw)?.to_vec()))
+                        .is_some()
+                {
+                    return Err(invalid("Invalid reset row"));
+                }
+                after = pair;
+            }
+            if done == &Value::Bool(true) {
+                if (natural(v)?, fixed::<32>(k)?) != (manifest.revision, [255; 32]) {
+                    return Err(invalid("Invalid final reset cursor"));
+                }
+                break;
+            }
+            if done != &Value::Bool(false)
+                || list(items)?.is_empty()
+                || after != (natural(v)?, fixed(k)?)
+            {
+                return Err(invalid("Invalid reset continuation"));
+            }
+            if saved.is_none() {
+                self.db.execute(
+                    "INSERT INTO sync_pages VALUES(?1,?2)",
+                    params![-1 - page, encode(&reply)],
+                )?;
+            }
+        }
+        self.install_current(&s.keys, floor, pin, manifest, rows)?;
+        Ok(None)
+    }
+    fn install_current(
+        &mut self,
+        keys: &ItemKeys,
+        floor: u64,
+        mut pin: StatePin,
+        manifest: Manifest,
+        rows: BTreeMap<Digest, (u64, Vec<u8>)>,
+    ) -> Result<()> {
+        pin.floor = floor;
+        pin.stored.generation = self.image.pin.generation();
+        let mut map = self.image.map.clone();
+        let mut state = self.image.state.clone();
+        let mut base = BTreeSet::new();
+        for (index, (id, _, _)) in self.image.directory.entries.iter().enumerate() {
+            let mask = 128 >> (index % 8);
+            if rows.contains_key(id) {
+                map.bitmap[index / 8] |= mask;
+            } else if map.bitmap[index / 8] & mask == 0 {
+                base.insert(*id);
+            }
+        }
+        map.items.retain(|id, _| base.contains(id));
+        state
+            .entries
+            .retain(|key, _| base.contains(&keys.name(family(key), &key.id)));
+        let mut changed = BTreeSet::new();
+        let mut updates = vec![];
+        let mut clocks = BTreeSet::new();
+        let epoch = natural(&tuple::<6>(&manifest.scope)?[3])?;
+        for (id, (revision, raw)) in rows {
+            let value = decode(&raw, LOG_LIMIT)?;
+            let [desc, row] = tuple(&value)?;
+            let (generation, version, _, deleted) = fields(desc)?;
+            let aad = &tuple::<3>(&tuple::<2>(row)?[0])?[0];
+            let fields = tuple::<9>(aad)?;
+            let author = fixed(&fields[3])?;
+            let header = ItemHeader {
+                author,
+                operation: fixed(&fields[4])?,
+                id,
+                generation,
+                version,
+                deleted,
+            };
+            if header.descriptor(row) != *desc {
+                return Err(invalid("Invalid reset descriptor"));
+            }
+            let plain = keys.open(&pin.member(author)?.0, &header, row)?;
+            let [kind, name, body] = tuple(&plain)?;
+            let kind = string(kind)?.to_owned();
+            let name = string(name)?.to_owned();
+            let mut entries = vec![];
+            if header.deleted {
+                map.items.remove(&id);
+                if revision > floor {
+                    pin.deletions.insert(id, (desc.clone(), revision));
+                    for dot in list(&tuple::<2>(body)?[1])? {
+                        let [e, device, seq] = tuple(dot)?;
+                        let device = fixed(device)?;
+                        let dot = merge::Dot {
+                            epoch: natural(e)?,
+                            device,
+                            incarnation: pin.member(device)?.1,
+                            seq: natural(seq)?,
+                        };
+                        entries.push(merge::Entry {
+                            dot,
+                            clock: Clock {
+                                device,
+                                ..Default::default()
+                            },
+                            dependencies: BTreeMap::new(),
+                            generation: None,
+                            operation: Operation {
+                                key: Key::v1(&kind, &name),
+                                verb: Verb::Delete,
+                                body: None,
+                            },
+                        });
+                    }
+                }
+            } else {
+                map.items.insert(id, desc.clone());
+                for entry in list(body)? {
+                    entries.push(receive::parse_entry(entry)?);
+                }
+                if entries.is_empty() {
+                    return Err(invalid("Empty reset item"));
+                }
+            }
+            clocks.extend(entries.iter().map(|e| e.clock));
+            changed.insert(name.clone());
+            updates.push((kind, name, entries));
+        }
+        pin.stored.deletion_hash =
+            crate::sync::catchup::continuity::deletion_digest(&pin.deletions);
+        let candidate = verify(
+            &pin,
+            &self.image.directory,
+            Source::Pinned(map),
+            &[],
+            HeadCut {
+                revision: manifest.revision,
+                hash: pin.hash(),
+                floor,
+            },
+        )
+        .map_err(|_| invalid("Invalid reset root"))?;
+        if let Some(&clock) = clocks.last().filter(|c| **c > state.high_water()) {
+            let mut checkpoint = merge::LogState::default();
+            checkpoint.set_checkpoint(epoch, pin.hash(), clock, vec![]);
+            let entries = state.entries;
+            state = (*checkpoint).clone();
+            state.entries = entries;
+        }
+        state.rotate_verified(&manifest)?;
+        for (kind, name, entries) in updates {
+            state.replace_verified(entries, &kind, &name)?;
+        }
+        state.finish_verified(&State::default(), &changed)?;
+        state.check_received(self.state(), &clocks)?;
+        self.image.state = state;
+        self.image.map = candidate.map().clone();
+        self.cache = candidate.cache;
+        self.image.pin = candidate.pin;
+        self.image.notices.push(Notice::Matched {
+            discarded: self.pending(),
+        });
+        self.image.queue.clear();
+        self.image.attempt = None;
+        self.image.receipt = None;
+        self.image.discard.clear();
+        self.reset_roster = None;
+        self.image.recovery = Recovery::Normal;
+        self.image.contact.installed = None;
+        self.image.contact.pending = None;
+        self.persist(Change::Reset)
+    }
+}

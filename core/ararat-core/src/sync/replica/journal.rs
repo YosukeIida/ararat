@@ -2,8 +2,10 @@ use super::*;
 
 pub(super) enum Change<'a> {
     Control,
+    Discard(BTreeSet<Key>),
     Evidence,
     Install,
+    Reset,
     Receive { state: &'a State, map: &'a Map },
     Rotate,
 }
@@ -11,11 +13,14 @@ pub(super) enum Change<'a> {
 pub(super) enum Refresh {
     None,
     All,
+    Reset,
     Keys(BTreeSet<Key>),
 }
 impl Change<'_> {
     pub(super) fn refresh(&self, current: &State) -> Refresh {
         match self {
+            Self::Discard(keys) => Refresh::Keys(keys.clone()),
+            Self::Reset => Refresh::Reset,
             Self::Install => Refresh::All,
             Self::Receive { state, .. } => {
                 let old = state.winning();
@@ -158,10 +163,13 @@ impl Rows {
         change: Change,
         refresh: &Refresh,
     ) -> Result<Vec<u8>> {
-        if matches!(change, Change::Install | Change::Rotate) {
+        if matches!(change, Change::Install | Change::Reset | Change::Rotate) {
             self.put(db, Row::Directory, &image.directory)?;
         }
-        if matches!(change, Change::Install | Change::Receive { .. }) {
+        if matches!(
+            change,
+            Change::Install | Change::Reset | Change::Receive { .. }
+        ) {
             let old = match change {
                 Change::Receive { state, .. } => Some(&state.entries),
                 _ => None,
@@ -177,7 +185,10 @@ impl Rows {
                 }
             }
         }
-        if !matches!(change, Change::Control | Change::Evidence) {
+        if !matches!(
+            change,
+            Change::Control | Change::Discard(_) | Change::Evidence
+        ) {
             let old = match change {
                 Change::Receive { map, .. } => Some(map),
                 _ => None,
@@ -194,7 +205,7 @@ impl Rows {
                 self.put(db, Row::Deleted(id), value)?;
             }
         }
-        if !matches!(change, Change::Control) {
+        if !matches!(change, Change::Control | Change::Discard(_)) {
             for (&n, value) in &image.pin.ancestors {
                 if !self.hashes.contains_key(&Row::Ancestor(n)) {
                     self.put(db, Row::Ancestor(n), value)?;

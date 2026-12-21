@@ -25,7 +25,7 @@ const tests = cycle ? [
   "recovery_resumes_admission_without_adding_a_second_device",
   "restored_copy_replacement",
 ].map(name => "sync_actions::cycle_test::" + name) : [
-  ...(argument === "--checkpoint" ? ["sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
+  ...(argument === "--checkpoint" ? ["sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "sync::replica::ack_test::reset_test::collected_admission_http", "sync::replica::ack_test::reset_test::collected_reset_http", "sync::replica::ack_test::reset_test::long_absence_without_hint_http", "sync::replica::ack_test::reset_test::lost_response_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
   checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
     : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
 ];

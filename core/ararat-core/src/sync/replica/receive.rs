@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Default)]
 struct Pages {
+    contact: Option<Contact>,
     proofs: Vec<Vec<u8>>,
     rows: BTreeMap<Digest, (u64, Vec<u8>)>,
     cursor: Option<Value>,
@@ -127,7 +128,7 @@ impl Pages {
         Ok(done)
     }
 }
-fn parse_entry(value: &Value) -> Result<merge::Entry> {
+pub(super) fn parse_entry(value: &Value) -> Result<merge::Entry> {
     let [dot, clock, deps, op] = tuple(value)?;
     let [epoch, id, inc, seq] = tuple(dot)?;
     let dot = merge::Dot {
@@ -158,12 +159,17 @@ fn parse_entry(value: &Value) -> Result<merge::Entry> {
     })
 }
 impl Replica<'_> {
-    pub(super) fn receive(&mut self, s: &Session<'_>) -> Result<Option<Progress>> {
+    pub(super) fn receive(
+        &mut self,
+        s: &Session<'_>,
+        sample: &mut Option<Contact>,
+    ) -> Result<Option<Progress>> {
         let start = self.image.revision()?;
         let (mut pages, completed) = Pages::staged(self.db, start)?;
         if completed.is_some() {
             return Ok(Some(Progress::NewBase));
         }
+        let mut retried = false;
         loop {
             let freeze = pages.moved >= 2 && !pages.frozen;
             let request = array([
@@ -176,7 +182,11 @@ impl Replica<'_> {
                 Reply::Conflict => {
                     self.db.execute("DELETE FROM sync_pages WHERE slot>0", [])?;
                     if pages.cursor.is_none() {
-                        return Ok(Some(Progress::NewBase));
+                        if !retried {
+                            retried = true;
+                            continue;
+                        }
+                        return self.rejected_page(s, sample);
                     }
                     pages = Pages {
                         frozen: pages.frozen,
@@ -195,6 +205,30 @@ impl Replica<'_> {
             if position(cursor)?.0 != self.image.directory.base {
                 self.db.execute("DELETE FROM sync_pages", [])?;
                 return Ok(Some(Progress::NewBase));
+            }
+            let fields = tuple::<7>(&tuple::<2>(head)?[0])?;
+            let revision = natural(&fields[1])?;
+            let pinned = self.image.pin.manifest()?;
+            if fields[0] == pinned.scope {
+                let through = start + pages.proofs.len() as u64;
+                let proofs = list(&tuple::<6>(&reply)?[1])?;
+                let mut expected = through;
+                let mut gap = false;
+                for proof in proofs {
+                    expected = expected
+                        .checked_add(1)
+                        .ok_or_else(|| invalid("Invalid proof index"))?;
+                    gap |= natural(&tuple::<2>(proof)?[0])? != expected;
+                }
+                if revision < start
+                    || revision == start && hash_value("manifest", head) != self.image.pin.hash()
+                    || gap
+                    || expected < revision
+                        && (proofs.is_empty() || tuple::<6>(&reply)?[4] == Value::Bool(true))
+                {
+                    self.check_head(head, false)?;
+                    self.stop(StopReason::MissingProofs, self.image.pin.floor)?;
+                }
             }
             if pages.append(start, &reply, s.size)? {
                 let scope = &tuple::<7>(&tuple::<2>(head)?[0])?[0];
@@ -218,6 +252,7 @@ impl Replica<'_> {
                     return Ok(Some(Progress::NewBase));
                 }
                 self.db.execute("DELETE FROM sync_pages", [])?;
+                pages.contact = sample.clone();
                 self.complete(&s.keys, pages, head)?;
                 return Ok(None);
             }
@@ -340,8 +375,18 @@ impl Replica<'_> {
             Source::Cached(&self.cache),
             &pages.proofs,
             target,
-        )
-        .map_err(|_| invalid("State continuity check failed"))?;
+        );
+        let candidate = match candidate {
+            Ok(c) => c,
+            Err(
+                crate::sync::catchup::continuity::VerifyError::Fork
+                | crate::sync::catchup::continuity::VerifyError::Rollback,
+            ) => {
+                self.conflict(pages.proofs.into_iter().chain([encode(head)]).collect())?;
+                return Err(invalid("State continuity check failed"));
+            }
+            Err(_) => return Err(invalid("State continuity check failed")),
+        };
         self.merge_pages(keys, pages, candidate, BTreeMap::new())
     }
     fn merge_pages(
@@ -362,6 +407,7 @@ impl Replica<'_> {
             if revision != self.image.revision()? + 1
                 || hash_value("manifest", &tuple::<2>(&proof)?[1]) != hash
             {
+                self.conflict(pages.proofs.clone())?;
                 return Err(invalid("Receipt fork"));
             }
         }
@@ -502,6 +548,7 @@ impl Replica<'_> {
         let old_map = std::mem::replace(&mut self.image.map, candidate.map().clone());
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
+        self.image.contact.installed = pages.contact;
         if self.image.receipt.take().is_some() {
             self.image.attempt = None;
             self.image.queue.pop_front();

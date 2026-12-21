@@ -417,17 +417,48 @@ impl Replica<'_> {
     }
     fn run_sync(
         &mut self,
-        s: Session<'_>,
+        mut s: Session<'_>,
         local: &Workspace,
         mut ack: Option<&mut Option<AckResult>>,
     ) -> Result<Progress> {
         let client = s.client;
         let seconds = s.seconds;
+        let mut sample = None;
         loop {
             if self.anchor.is_none() || self.pins.read()? != self.anchor {
                 return Err(invalid("Stale writer"));
             }
             self.import_pending()?;
+            if matches!(
+                self.image.recovery,
+                Recovery::Normal | Recovery::Matching { .. }
+            ) && let Some(progress) = self.changed_membership(&mut s)?
+            {
+                return Ok(progress);
+            }
+            if let Recovery::Matching { floor, edits } = self.image.recovery {
+                if self.pending() != edits {
+                    self.stop(StopReason::ClockConflict, floor)?;
+                }
+                if let Some(progress) = self.match_current(&s, floor)? {
+                    return Ok(progress);
+                }
+            }
+            self.ensure_running()?;
+            if self.image.contact.pending.is_some() && !self.blocked_restores().is_empty() {
+                match s.post(self.db, "ack", encode(&Value::Null))? {
+                    Reply::Wait(t) => return Ok(Progress::Wait(t)),
+                    Reply::Conflict => return Ok(Progress::NewBase),
+                    Reply::Data(v) => self.receipt_time(&tuple::<2>(&v)?[0], false)?,
+                }
+            }
+            if self.image.attempt.is_some()
+                && self.image.receipt.is_none()
+                && !self.due(&s, &mut sample, false)?.is_empty()
+                && let Some(progress) = self.release_attempt(&s)?
+            {
+                return Ok(progress);
+            }
             let awaiting = self.image.receipt.is_none();
             if awaiting && let Some(raw) = &self.image.attempt {
                 if let Some(mut schedule) = pace::Pace::load(self.db)?
@@ -446,7 +477,7 @@ impl Replica<'_> {
                     Reply::Data(value) => self.record_receipt(&value)?,
                 }
             }
-            let received = self.receive(&s);
+            let received = self.receive(&s, &mut sample);
             if awaiting && self.image.receipt.is_some() && self.anchor.is_some() {
                 self.save()?;
             }
@@ -458,6 +489,10 @@ impl Replica<'_> {
                 self.save()?;
             }
             self.import_pending()?;
+            let install =
+                ack.is_some() || self.pins.clock().is_some() || self.accepted_contact().is_some();
+            let due = self.due(&s, &mut sample, install)?;
+            self.discard_due(due)?;
             if let Some(outcome) = ack.take() {
                 *outcome = Some(self.acknowledge(&s));
                 if self.anchor.is_none() || self.pins.read()? != self.anchor {
@@ -533,7 +568,7 @@ impl Replica<'_> {
                 return Err(invalid("Mismatched reservation"));
             }
             if hash_value("manifest", parent) != self.image.pin.hash() {
-                if let Some(progress) = self.receive(&s)? {
+                if let Some(progress) = self.receive(&s, &mut sample)? {
                     return Ok(progress);
                 }
                 let ids = list(&p.reads)?

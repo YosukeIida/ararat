@@ -114,6 +114,8 @@ impl Transport for Http {
         let mut cmd = Command::new("curl");
         cmd.args([
             "-sS",
+            "-X",
+            r.method.as_str(),
             "--noproxy",
             "*",
             "--max-time",
@@ -122,11 +124,12 @@ impl Transport for Http {
             "%{http_code}",
             "-H",
             "Content-Type: application/cbor",
-            "--data-binary",
-            "@-",
             &r.url,
         ]);
         cmd.args(["-X", r.method.as_str()]);
+        if !r.body.is_empty() {
+            cmd.args(["--data-binary", "@-"]);
+        }
         for (k, v) in r.headers {
             cmd.args(["-H", &format!("{k}: {v}")]);
         }
@@ -990,3 +993,6 @@ fn review_capacity_507_http() -> Result<()> {
     assert_eq!(relay.reads.get(), 2);
     Ok(())
 }
+
+#[path = "reset_test.rs"]
+mod reset_test;

@@ -9,6 +9,7 @@ use super::{
     invalid,
     merge::{self, State},
     pins::{PinStorage, StatePin},
+    roster::Roster,
     snapshot::state::*,
     transport::Client,
     wire::*,
@@ -23,8 +24,11 @@ use journal::{Change, Rows};
 mod ack;
 mod pace;
 mod receive;
+mod reset;
 mod send;
 pub use pace::{Limit, SendStatus};
+use reset::{Contact, Contacts, Recovery};
+pub use reset::{Notice, Review, StopReason};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AckError {
@@ -52,6 +56,7 @@ pub enum Progress {
     Current,
     Wait(u64),
     NewBase,
+    ResetRoster,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,6 +74,10 @@ struct Intent {
 struct Image {
     pin: StatePin,
     ack_limit: u64,
+    contact: Contacts,
+    recovery: Recovery,
+    notices: Vec<Notice>,
+    discard: BTreeSet<Key>,
     #[serde(skip)]
     directory: Directory,
     #[serde(skip)]
@@ -88,6 +97,9 @@ pub struct Replica<'a> {
     cache: CachedMap,
     rows: Rows,
     hint: u64,
+    reset_roster: Option<Roster>,
+    #[cfg(test)]
+    local_time: Option<(u64, super::clock::Reading)>,
 }
 fn pack(v: &impl Serialize) -> Result<Vec<u8>> {
     let mut raw = vec![];
@@ -141,9 +153,17 @@ fn activate(
                 journal::Refresh::Keys(keys) => Some(keys),
                 _ => None,
             };
-            let ops = image
+            let mut ops = image
                 .state
                 .materialization_of(&local, &local, &pending, changed)?;
+            if matches!(refresh, journal::Refresh::Reset) {
+                let winning = image.state.winning();
+                for key in records::project(&local)?.keys() {
+                    if !winning.contains_key(key) && !pending.contains(key) {
+                        ops.extend(records::deletion(&local, key));
+                    }
+                }
+            }
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
             crate::storage::write_ops(&tx, &workspace.repair_tree(), false)?;
@@ -219,6 +239,10 @@ impl<'a> Replica<'a> {
     ) -> Result<()> {
         schema(db)?;
         let image = Image {
+            contact: Contacts::default(),
+            recovery: Recovery::Normal,
+            notices: vec![],
+            discard: BTreeSet::new(),
             ack_limit: pin.manifest()?.revision,
             pin,
             directory,
@@ -238,6 +262,9 @@ impl<'a> Replica<'a> {
             cache,
             rows: Rows::default(),
             hint: 0,
+            reset_roster: None,
+            #[cfg(test)]
+            local_time: None,
         }
         .persist(Change::Install)
     }
@@ -269,6 +296,9 @@ impl<'a> Replica<'a> {
             image,
             cache,
             hint: 0,
+            reset_roster: None,
+            #[cfg(test)]
+            local_time: None,
         };
         replica.import_pending()?;
         Ok(replica)
@@ -289,8 +319,16 @@ impl<'a> Replica<'a> {
         self.persist_with_pace(change, None)
     }
     fn persist_with_pace(&mut self, change: Change, pace: Option<&pace::Pace>) -> Result<()> {
-        if self.image.queue.is_empty() {
-            self.image.ack_limit = self.image.revision()?;
+        let discarded = matches!(change, Change::Discard(_));
+        let empty = self.image.queue.is_empty();
+        if empty
+            || (discarded || self.image.contact.blocked_since.is_some())
+                && self.blocked_restores().is_empty()
+        {
+            if empty || discarded {
+                self.image.ack_limit = self.image.revision()?;
+            }
+            self.image.contact.blocked_since = None;
         }
         let old = self.anchor.take();
         if self.image.pin.generation() > 0 && old.is_none() {
@@ -313,6 +351,17 @@ impl<'a> Replica<'a> {
         }
         if let Some(pace) = pace {
             pace.save(&tx)?;
+        }
+        if matches!(change, Change::Reset) {
+            if captured(&tx)?
+                .iter()
+                .any(|(id, _)| *id > self.image.imported)
+            {
+                return Err(invalid("New edits during reset"));
+            }
+            tx.execute("DELETE FROM sync_rows", [])?;
+            tx.execute("UPDATE sync_pace SET reservation=NULL,schedule=NULL", [])?;
+            self.rows = Rows::default();
         }
         let refresh = change.refresh(&self.image.state);
         let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
@@ -406,6 +455,13 @@ impl<'a> Replica<'a> {
         }
         self.save()
     }
+    fn membership_staged(&self) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_pages WHERE slot=-1)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
     pub fn change_roster(
         &mut self,
         roster: &super::roster::Roster,
@@ -416,6 +472,7 @@ impl<'a> Replica<'a> {
         read: &Digest,
         seconds: u64,
     ) -> Result<Option<Progress>> {
+        self.ensure_running()?;
         let parent = self.image.pin.manifest()?;
         let [_, generation, group, epoch, _, _] = tuple(&parent.scope)?;
         let group = fixed(group)?;
@@ -426,13 +483,7 @@ impl<'a> Replica<'a> {
         {
             return Err(invalid("Invalid roster session"));
         }
-        if rotation.is_none()
-            && self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_pages WHERE slot=-1)",
-                [],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
+        if rotation.is_none() && self.membership_staged()? {
             self.resume_membership(
                 &ItemKeys::new(old_content, group, natural(epoch)?),
                 roster,
