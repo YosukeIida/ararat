@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T21:48:51Z'
+updated_date: '2026-12-21T22:09:46Z'
 labels: []
 dependencies:
   - TASK-101
@@ -51,4 +51,6 @@ ordinal: 110000
 2026-12-22: design の決定（design-to-orch-unit9a-96.md）．タイマーの起点は最後の活動＋30 日（ArchiveAfter の最大値）．期限切れ batch の 507 は削除だけを翌日の UTC 0 時まで待たせ，通常の同期は続ける．1 日の残りが batch より少なければ翌日に回す．件数 removed は状態を入れ直しても引き継ぐ．単位 13 の統合の後に直す（syncarchive-implementation-2.md）．
 
 2026-12-22: 基点を単位 13 の先頭（394d0482）に移し，t1vf が競合の解消と審査の指摘の直しを開始（syncarchive-implementation-2.md）．
+
+2026-12-22: t1vf が基点の移動と審査 1 の指摘の直しを完了（syncarchive-2.md．snapshot は refs/orch/syncarchive-2）．Rust 1,237/0/54，npm test が成功（t1vf の記録）．review-2 が審査 2 を実行中．受理の後，単位 10 が入った develop に移す．
 <!-- SECTION:NOTES:END -->

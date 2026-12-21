@@ -4,7 +4,7 @@ title: '同期の作り直しの単位 8: FFI と macOS を HTTP でつなぐ'
 status: In Progress
 assignee: []
 created_date: '2026-12-21T15:16:14Z'
-updated_date: '2026-12-21T22:05:06Z'
+updated_date: '2026-12-21T22:11:24Z'
 labels: []
 dependencies:
   - TASK-112
@@ -86,4 +86,8 @@ docs/sync-redesign.md §7 の単位 8．単位 7 の Rust の transport と stor
 2026-12-22: 定期確認から ACK を送る経路ができた（syncffi-10.md）．Rust 1,215，Swift 1,388，npm test が成功（t1vc の記録）．次は基点を develop 5bfcc1fb に移す（競合 5 ファイル，t1vc）．審査 5 は写しで継続中，8E は審査 6 で見る．
 
 2026-12-22: 基点を develop 5bfcc1fb に移した（syncffi-11.md．snapshot は refs/orch/syncffi-11）．Rust 1,234，Swift 1,388，npm test，syncsettings，syncinvitation が成功（t1vc の記録）．審査 5 の結果の後，t1vd に審査 6（8E と基点の移動）を渡す．
+
+2026-12-22: ステージングの計測（reports/measure-staging-1/．2 台 × 毎時 120 回，1 時間，等速，開始をずらした条件）．確定 240，相手の取得 240，確認と ACK 24．書き込みは rowsWritten 2,486（証明の削除 240 行を含む）+ setAlarm 101 = 2,587 行で，1 確定あたり 10.8 行．証明長は平均 1,419.6，最大 1,451 バイト．確定の 409 の再送は 5 回（どれも回収位置が進んだためで，すべて成功）．slot の 409 と再試行は 0．端末ごとの最大の待ち時間は 589 ms と 1,131 ms．CPU は合計 3,354 ms（780 要求，単純平均 4.3 ms，アラームを含む）．同じ負荷が 8 時間続くと約 20,700 行で，日次 100,000 行の約 21%（単純な 8 倍）．AC #5 の限界: 再試行時間と公平性は，競合が無く未測定．合成データで 1 グループ．Cloudflare の請求側の集計とは未照合．CPU の要求ごとの最大は未集計．開始をそろえた短い計測は，単位 8 の統合の後に design が行う．
+
+2026-12-22: 審査 5 は合格（syncffi-review-5.md），must-fix なし．試験の不足 3 件を足し，単位 10 が入った develop（e3a486db）に移す（syncffi-implementation-10.md，t1vc）．その後，t1vd の審査 6 で 8E と基点の移動を見る．
 <!-- SECTION:NOTES:END -->

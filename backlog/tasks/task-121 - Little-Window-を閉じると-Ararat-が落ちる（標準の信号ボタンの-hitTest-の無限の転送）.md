@@ -4,7 +4,7 @@ title: Little Window を閉じると Ararat が落ちる（標準の信号ボタ
 status: Review
 assignee: []
 created_date: '2026-12-21T21:47:51Z'
-updated_date: '2026-12-21T22:01:03Z'
+updated_date: '2026-12-21T22:10:54Z'
 labels: []
 dependencies: []
 priority: high
@@ -32,4 +32,8 @@ ordinal: 127000
 2026-12-22: design の VM 確認（macOS 27.2.1）．実際のポインタで Little Window を開閉すると，配布版 0.0.8 は 2 回とも落ち，スタックはオーナーの報告と同じ．修正版（73bf77d7）は 10 回続けて落ちず，zoom ボタンも動いた（reports/buttonloop-vm/）．審査は review-2 が実行中．
 
 2026-12-22: review-2 が承認（buttonloop-review-1.md），must-fix なし．標準のボタンを hitTest から返す所はほかに無い．should-fix: SidebarContainerView の pressButton を外しても試験が失敗しない（同じ試験を両方の view で流す）．sheet の表示中，ホバー，AXPress，押したまま外で離す操作は未確認で，VM で見る．
+
+2026-12-22: 審査の should-fix 1 を直した（27baa424，試験だけ）．VM の追加の確認（macOS 27.2.1）: 下端 1 pt と 2 pt のクリック，背面の 1 クリック（3 回中 3 回），押したまま外で離す，⌘W，ホバー，緑のボタンの長押し，全画面に入る操作が正常で，クラッシュは 0 件．未確認: sheet の表示中，AXPress，プライベートのポップアップ，macOS 15．main への統合と Stable 0.0.9 はオーナーの承認待ち．
+
+2026-12-22: オーナーが Stable 0.0.9 の公開を承認．main に統合（33fb1243）．design が release.sh を実行中．公開の確認と，main から develop への統合の後に Done にする．
 <!-- SECTION:NOTES:END -->
