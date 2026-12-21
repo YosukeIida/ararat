@@ -37,13 +37,13 @@ widths = dict(Home=int(metric("defaultWidth")), Min=int(metric("minimumWidth")),
               NarrowKey=173, NarrowMenu=173, One=173, Eight=240, Triple=320, Middle=320, Third=320)
 widths.update({f"W{w}":w for w in [178,199,200,231,232]})
 notes = {
-    "Home":"SQ-1 · Default 173 pt. Two columns under SQ-3.",
+    "Home":"SQ-1 · Default 173 pt. Three columns under SQ-3.",
     "Wide":"SQ-1 · The 240 pt reference width. Drag the edge to resize.",
     "Max":"SQ-2 · Keep the first control at x 80 pt and More 4 pt from the right.",
     "More":"SQ-2 · Keep the current 4 pt radius on the pressed button.",
-    "W178":"SQ-3 · At 178 pt, the sidebar shows two 77 pt tiles per row.",
+    "W178":"SQ-3 · At 178 pt, the sidebar shows three equal tiles per row.",
     "Three":"SQ-3 · Three 50 pt tiles. The fourth slot stays empty.",
-    "One":"SQ-3 · One 74.5 pt tile in the first of two slots.",
+    "One":"SQ-3 · One 47 pt tile in the first of three slots.",
     "Empty":"SQ-4 · An empty grid leaves just 8 pt below the field.",
     "TileLoading":"SQ-4 · The 16 pt image stays inside its 20 pt box.",
     "TileRead":"SQ-5 · All tiles use label colour at 8%. The host changes without a selection border.",
@@ -85,7 +85,7 @@ auto = dict(**loading_base, TileLoading="TileRead", Retry="Loaded", Keys="Histor
             FolderPress="Nested", DockPress="Other", TilePress="TileLoading")
 titles = dict(Home="Default width", Min="Minimum width", Max="Maximum width", Wide="Reference width",
               W199="Reload hidden", W200="Reload visible", W231="Toggle hidden", W232="Toggle visible",
-              W178="Two columns", More="Page menu", DataMenu="Site actions disabled", BusyMenu="Menu while loading",
+              W178="Three columns", More="Page menu", DataMenu="Site actions disabled", BusyMenu="Menu while loading",
               OffHover="Archive a saved pin", Keys="⌘[ held", Tip="Back tooltip", Kept="Current pin retained",
               ClearPress="Clear pressed", NewPress="New Tab pressed", Hidden="New Tab hidden", HiddenPins="Only pins",
               HiddenToday="Only Today", HiddenEmpty="Name only", Plus="Creation menu", Space="Pins expanded",
@@ -481,7 +481,7 @@ for menu,source in menus.items():
 
 m.question("SQ-1", "What width should the sidebar start at?", screens=["Home", "Wide"], decision="Start at 173 pt and show 240 pt separately.")
 m.question("SQ-2", "How rounded should header buttons be on hover and press?", screens=["Header", "More", "Max"], decision="Keep a 4 pt corner radius for both fills.")
-m.question("SQ-3", "How many columns should favourites use?", screens=["Home", "W178", "One", "Three"], decision="Use two below 228 pt and four at 228 pt or wider. Reserve empty slots without drawing placeholders.")
+m.question("SQ-3", "How many columns should favourites use?", screens=["Home", "W178", "One", "Three"], decision="Use two columns below 173 pt, three from 173 pt and four from 228 pt. Reserve empty slots without drawing placeholders.")
 m.question("SQ-4", "How much space should empty favourites and tile icons take?", screens=["Empty", "TileLoading"], decision="Leave an 8 pt gap when empty. Fit each 16 pt icon in a 20 pt box.")
 m.question("SQ-5", "Should the tile fill change on hover, press or selection?", screens=["TileHover", "TilePress", "TileRead"], decision="Keep the label colour at 8% for all three. The URL field identifies the open page.")
 m.question("SQ-6", "What replaces a missing image?", screens=["Globe", "Crashed", "Tiles"], decision="Use a globe on rows and an initial on tiles. Increase text contrast as needed.")
@@ -518,7 +518,7 @@ locked=True
 sheet("Header","Buttons stay 24 pt square. More remains at the trailing edge as the host stretches. Reload appears at 200 pt and Toggle Sidebar at 232 pt.",
       "Min Home W199 W200 W231 W232 Header Max Tip Keys Focus NarrowKey More Loading Stopped History Empty Data Dark",
       lambda s,w: header(s,w,address(s)),1250)
-sheet("Favourites","Each row reserves two slots below 228 pt and four above or at it. Empty slots keep their width. With no tiles the space name follows the field after 8 pt.",
+sheet("Favourites","Each row reserves as many slots as fit at 47 pt or wider, from two to four. Empty slots keep their width. With no tiles the space name follows the field after 8 pt.",
       "One Three Home W178 W231 Eight Tiles TileHover TilePress TileFocus TileLoading TileRead TileRename Dark Extensions Empty",
       lambda s,w: favorites(s,w) or header(s,w,address(s))+space(s),1400)
 sheet("Space name","The disclosure keeps its 16 pt icon. The title yields to the menu and truncates at the trailing edge.",

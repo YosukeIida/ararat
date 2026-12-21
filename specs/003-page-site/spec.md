@@ -173,7 +173,7 @@ A tab owns a live address and pending dialogs. A site decision belongs to an ori
 
 ## Assumptions
 
-The [decisions in §7](../../docs/architecture.md#7-macos-ui) and [review ledger](../../docs/mock-parity.md#review-ledger) define the scope. The URL field menu remains unimplemented. Portrait capture and the translation tile are deferred. No built-in blocker is planned. The examples assume a teal Look, two or four favourite columns at the 228 pt threshold and 8% favourite fill. Clicks stand in for time, hover, typing and drag. Clicking the permission sheet text simulates Esc. System sheets and destinations outside C are illustrative.
+The [decisions in §7](../../docs/architecture.md#7-macos-ui) and [review ledger](../../docs/mock-parity.md#review-ledger) define the scope. The URL field menu remains unimplemented. Portrait capture and the translation tile are deferred. No built-in blocker is planned. The examples assume a teal Look, two to four favourite columns with transitions at 173 and 228 pt and 8% favourite fill. Clicks stand in for time, hover, typing and drag. Clicking the permission sheet text simulates Esc. System sheets and destinations outside C are illustrative.
 
 ### Settled differences and examples
 
