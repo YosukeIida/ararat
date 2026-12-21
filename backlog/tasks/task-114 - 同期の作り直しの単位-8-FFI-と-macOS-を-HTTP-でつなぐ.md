@@ -4,7 +4,7 @@ title: '同期の作り直しの単位 8: FFI と macOS を HTTP でつなぐ'
 status: In Progress
 assignee: []
 created_date: '2026-12-21T15:16:14Z'
-updated_date: '2026-12-21T23:06:06Z'
+updated_date: '2026-12-21T23:11:37Z'
 labels: []
 dependencies:
   - TASK-112
@@ -24,7 +24,7 @@ docs/sync-redesign.md §7 の単位 8．単位 7 の Rust の transport と stor
 - [x] #2 macOS の同期の設定と編集の送受信が v2 の中継を通り，手元の workerd で 2 台の送受信を試験している
 - [x] #3 旧経路の試験と Swift の試験がすべて通る
 - [ ] #4 design の VM 確認で 2 台が同期する
-- [ ] #5 staging での計測（CPU，課金行数，証明長，公平性，再試行時間）を design が記録している
+- [x] #5 staging での計測（CPU，課金行数，証明長，公平性，再試行時間）を design が記録している
 - [x] #6 製品のコードが旧 FFI 関数に届かないことを check-conventions.py の規則で検査している
 - [x] #7 作成から 30 日以上たち floor が revision 1 を越えたグループへの参加が成功する試験がある
 - [x] #8 v2 のグループの Settings › Sync に除名，交代，復旧，旧 held edit の破棄，旧リセットのボタンが無いことを試験している
@@ -100,4 +100,6 @@ docs/sync-redesign.md §7 の単位 8．単位 7 の Rust の transport と stor
 2026-12-22: 審査 6 で must-fix は大きな取り込みの 1 件だけ（TASK-122 で直す）．feat/sync-ffi-http に push した（af1ecb74 試験，2cfe5e46 実装，d326911e 設計書）．統合と，ステージングでの競合の計測を design に依頼（orch-to-design-unit8-115.md）．
 
 2026-12-22: develop に統合した（844fa26b）．統合後の macOS の全試験は design が流して成功（XCTest 8，Swift Testing 1,383）．残りは AC #4（2 台の VM．TASK-122 の後）と AC #5（ステージングでの競合の計測を design が実施中）．
+
+2026-12-22: 競合の計測（design，ステージング，全台が同時に slot を要求，各 20 回，4 倍速，合成データ，1 グループ，各 1 回．証拠は reports/measure-staging-2/）．2 台: 確定 40／40，slot の 409 は 20，最初の 409 から取得まで p50 5,188 ms，p95 5,399 ms，1 確定あたり 10.5 行，CPU 合計 708 ms．3 台: 確定 60／60，409 は 40，p50 5,494 ms，p95 6,294 ms，11.4 行，CPU 1,344 ms．先に取れた回数は 2 台で 11，9，3 台で 9，8，3．負けた端末はどの回も 1 回の再試行で取れた．待ち時間の約 5 秒は slot の期限による．受信の間隔が 15 秒なので許容する．4 台以上は未計測．
 <!-- SECTION:NOTES:END -->

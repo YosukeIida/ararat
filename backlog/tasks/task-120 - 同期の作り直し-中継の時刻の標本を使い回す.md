@@ -1,10 +1,10 @@
 ---
 id: TASK-120
 title: '同期の作り直し: 中継の時刻の標本を使い回す'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-21T21:22:49Z'
-updated_date: '2026-12-21T21:32:51Z'
+updated_date: '2026-12-21T23:30:17Z'
 labels: []
 dependencies:
   - TASK-114
@@ -30,4 +30,8 @@ ordinal: 126000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-22: 114 件は，招待する側と参加する側の 2 台の合計の推計（t1vc）．
+
+2026-12-22: t1vc が開始．worktree synctime，TASK-122 の実装の上に重ねている（synctime-implementation-1.md）．
+
+2026-12-22: 時刻の取得の規則を改めた（design-to-orch-time-119.md）: 接続の標本を取得して保存するのは，定期確認で ACK を送る回，最初の導入，再設定の完了時だけ．手元の「最後に追い付いた時刻」は最大 5 分古くなるが，design が許容した．
 <!-- SECTION:NOTES:END -->

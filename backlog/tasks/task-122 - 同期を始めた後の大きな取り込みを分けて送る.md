@@ -4,7 +4,7 @@ title: 同期を始めた後の大きな取り込みを分けて送る
 status: In Progress
 assignee: []
 created_date: '2026-12-21T22:45:47Z'
-updated_date: '2026-12-21T22:54:56Z'
+updated_date: '2026-12-21T23:26:43Z'
 labels: []
 dependencies: []
 priority: high
@@ -42,4 +42,6 @@ ordinal: 128000
 2026-12-22: 大きすぎる編集を保留すると，送信待ちが空にならず ACK が進まない．削除済みの項目を戻す復元が無く，載せ直しが済み，未解決の送信が無いときだけ ACK を進める形で直す（orch-to-design-heldack-113.md）．
 
 2026-12-22: ACK の条件を design が了承し，条件と試験を足した（design-to-orch-heldack-114.md）．§4 の日英にも書く．
+
+2026-12-22: 実装 1 が終わり（synclarge-1.md），単位 8 の入った develop に移した（refs/orch/synclarge-1b）．実測: 200／500／700／2,000／5,000 タブの取り込みが 1／2／2／5／12 commit で届き，もう 1 台と一致．通常枠の行数は計算で 621／1,527／2,127／6,045／15,087．t1vd が審査 1 を開始．
 <!-- SECTION:NOTES:END -->

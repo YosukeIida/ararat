@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T22:59:33Z'
+updated_date: '2026-12-21T23:30:32Z'
 labels: []
 dependencies:
   - TASK-101
@@ -23,6 +23,7 @@ ordinal: 110000
 - [ ] #2 これから Archive に入るタブだけが 365 日で全 Mac から消え，今ある Archive と期限前の Archive は消えないことを試験で確かめている
 - [ ] #3 Settings に期間が示され，消す前に design の文言で知らせる
 - [ ] #4 削除が回収の規則（同意済みの範囲，1 日の上限）に従い，日をまたいで再開できる
+- [ ] #5 期限切れの削除の送信が，次の編集の送信間隔を延ばさない．削除を送ると通常枠の残りが 5,000 行を下回るときは，表示を出さずに翌日の UTC 0 時まで見送る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -59,4 +60,8 @@ ordinal: 110000
 2026-12-22: 期限前のオフラインの復元は，削除が勝つ規則を変えず，失った Mac に通知する（design-to-orch-unit9a-106.md）．この単位には入れず，統合の後に別の小さな回（TASK-117 の一部）で作る．
 
 2026-12-22: 審査 2 の指摘を直し，単位 10 と 13 の入った develop（2435cdf1）に移した（syncarchive-3.md，refs/orch/syncarchive-3）．review-2 が審査 3 を開始．
+
+2026-12-22: 審査 3 で差し戻し（syncarchive-review-3.md）．前回の指摘と単位 10 との統合は受理．残りの must-fix: 同期の実行をまたぐと同じタブの操作がまとまらず，残りの枠が少ない日に未送信の編集が溜まる．t1vf が TASK-122 の実装の上に重ねて直す（syncarchive-implementation-2-4.md）．削除の送信が次の編集を待たせる件は design に確認中（orch-to-design-expiry-119.md）．
+
+2026-12-22: 削除と編集の送信間隔の決定（design-to-orch-expiry-120.md）を，t1vf の今の回に入れた．残りが毎日 5,000 行を下回ってから Mac を使う場合は削除が進まないが，許容して設計書に書く．
 <!-- SECTION:NOTES:END -->
