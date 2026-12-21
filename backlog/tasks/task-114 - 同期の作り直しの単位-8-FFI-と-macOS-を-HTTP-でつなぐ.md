@@ -4,7 +4,7 @@ title: '同期の作り直しの単位 8: FFI と macOS を HTTP でつなぐ'
 status: In Progress
 assignee: []
 created_date: '2026-12-21T15:16:14Z'
-updated_date: '2026-12-21T22:11:24Z'
+updated_date: '2026-12-21T22:58:00Z'
 labels: []
 dependencies:
   - TASK-112
@@ -90,4 +90,12 @@ docs/sync-redesign.md §7 の単位 8．単位 7 の Rust の transport と stor
 2026-12-22: ステージングの計測（reports/measure-staging-1/．2 台 × 毎時 120 回，1 時間，等速，開始をずらした条件）．確定 240，相手の取得 240，確認と ACK 24．書き込みは rowsWritten 2,486（証明の削除 240 行を含む）+ setAlarm 101 = 2,587 行で，1 確定あたり 10.8 行．証明長は平均 1,419.6，最大 1,451 バイト．確定の 409 の再送は 5 回（どれも回収位置が進んだためで，すべて成功）．slot の 409 と再試行は 0．端末ごとの最大の待ち時間は 589 ms と 1,131 ms．CPU は合計 3,354 ms（780 要求，単純平均 4.3 ms，アラームを含む）．同じ負荷が 8 時間続くと約 20,700 行で，日次 100,000 行の約 21%（単純な 8 倍）．AC #5 の限界: 再試行時間と公平性は，競合が無く未測定．合成データで 1 グループ．Cloudflare の請求側の集計とは未照合．CPU の要求ごとの最大は未集計．開始をそろえた短い計測は，単位 8 の統合の後に design が行う．
 
 2026-12-22: 審査 5 は合格（syncffi-review-5.md），must-fix なし．試験の不足 3 件を足し，単位 10 が入った develop（e3a486db）に移す（syncffi-implementation-10.md，t1vc）．その後，t1vd の審査 6 で 8E と基点の移動を見る．
+
+2026-12-22: 単位 10 が入った develop（e3a486db）への移動と，審査 5 の試験 3 件の追加ができた（syncffi-12.md．snapshot は refs/orch/syncffi-12）．Rust 1,264，Swift 1,389，npm test（HTTP 40）が成功（t1vc の記録）．t1vd が審査 6 を実行中．
+
+2026-12-22: 審査 6 の途中で must-fix 1 件: 同期を始めた後に 500 タブ以上を取り込むと，1 つの commit が 1 MiB を超え，その Mac の同期が止まる（編集は手元に残る）．直しは worktree synclarge で t1vc が開始．単位 8 に含めるかは design に確認中（orch-to-design-largeimport-107.md）．
+
+2026-12-22: 既知の問題: 大きな取り込みで同期が止まる件は，design の決定で単位 8 に含めず，次の単位 synclarge（TASK-122）で直す（design-to-orch-largeimport-108.md）．審査 6 にほかの must-fix が無ければ，このまま統合する．
+
+2026-12-22: 審査 6 で must-fix は大きな取り込みの 1 件だけ（TASK-122 で直す）．feat/sync-ffi-http に push した（af1ecb74 試験，2cfe5e46 実装，d326911e 設計書）．統合と，ステージングでの競合の計測を design に依頼（orch-to-design-unit8-115.md）．
 <!-- SECTION:NOTES:END -->

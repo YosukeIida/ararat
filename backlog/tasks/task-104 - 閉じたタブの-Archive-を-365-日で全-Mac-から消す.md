@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T22:09:46Z'
+updated_date: '2026-12-21T22:59:33Z'
 labels: []
 dependencies:
   - TASK-101
@@ -53,4 +53,10 @@ ordinal: 110000
 2026-12-22: 基点を単位 13 の先頭（394d0482）に移し，t1vf が競合の解消と審査の指摘の直しを開始（syncarchive-implementation-2.md）．
 
 2026-12-22: t1vf が基点の移動と審査 1 の指摘の直しを完了（syncarchive-2.md．snapshot は refs/orch/syncarchive-2）．Rust 1,237/0/54，npm test が成功（t1vf の記録）．review-2 が審査 2 を実行中．受理の後，単位 10 が入った develop に移す．
+
+2026-12-22: 審査 2 で差し戻し（syncarchive-review-2.md）．審査 1 の指摘は直っている．must-fix: 続けたタブの操作が 1 つの commit にまとまらない，期限切れの削除が保留の件数と上限の表示と送信間隔に出る．t1vf が単位 10 の入った develop に移して直す（syncarchive-implementation-2-3.md）．期限前のオフラインの復元が負ける件は design に確認中（orch-to-design-unit9a-105.md）．
+
+2026-12-22: 期限前のオフラインの復元は，削除が勝つ規則を変えず，失った Mac に通知する（design-to-orch-unit9a-106.md）．この単位には入れず，統合の後に別の小さな回（TASK-117 の一部）で作る．
+
+2026-12-22: 審査 2 の指摘を直し，単位 10 と 13 の入った develop（2435cdf1）に移した（syncarchive-3.md，refs/orch/syncarchive-3）．review-2 が審査 3 を開始．
 <!-- SECTION:NOTES:END -->
