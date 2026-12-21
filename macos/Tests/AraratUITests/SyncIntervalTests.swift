@@ -3,6 +3,46 @@ import Testing
 @testable import AraratKit
 @testable import AraratUI
 
+@Test func pendingResetStopsAutomaticSyncEvenWhenResumingPairing() {
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.recordFailure(CoreError.Sync(message: "Sync stopped pending reset", kind: .other))
+    #expect(!status.canRetryAutomatically)
+    status.resumingPairing = true
+    #expect(status.canRetry)
+    #expect(!status.canRetryAutomatically)
+    status.recordFailure(CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork))
+    #expect(status.canRetryAutomatically)
+}
+
+@Test func replicaPollDeadlineSurvivesWakeReconnectAndRetry() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    #expect(pace.poll == start)
+    pace.polled(at: start)
+    for second in [1, 5, 61, 299] {
+        let now = start + .seconds(second)
+        pace.activity(true, at: now, wake: true)
+        pace.reconnected(at: now)
+        pace.retry(at: now)
+        #expect(pace.poll > now)
+        pace.received(at: now, jitter: 0)
+    }
+    #expect(pace.poll == start + .seconds(300))
+}
+
+@Test func replicaWaitUsesOnlyTheRelayDeadline() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    pace.waitForReplica(retryAt: 1030, relayNow: 1000, at: start)
+    pace.reconnected(at: start + .seconds(2))
+    pace.retry(at: start + .seconds(4))
+    #expect(!pace.ready(at: start + .seconds(29)))
+    #expect(pace.ready(at: start + .seconds(30)))
+    pace.waitForReplica(retryAt: 1000, relayNow: 1030, at: start)
+    #expect(pace.retryAfter == start)
+}
+
 @Test func syncConnectionFailureWaitsUntilWakeOrActivation() {
     let start = ContinuousClock.now
     let error = "Relay request failed"
@@ -319,4 +359,25 @@ import Testing
         reset.formatted(date: .abbreviated, time: .shortened)) == true)
     #expect(status.historyMessage(at: reset) == nil)
     #expect(status.retryAt == nil && status.dailyLimit == nil)
+}
+
+@Test func replicaFailuresBackOffAndRespectRecovery() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    _ = pace.connectionFailed(at: start, jitter: 1)
+    #expect(!pace.ready(at: start + .seconds(300)))
+    #expect(pace.ready(at: start + .seconds(301)))
+    pace.activity(true, at: start + .seconds(1))
+    var now = start + .seconds(1)
+    for seconds in [15, 24, 48, 96, 192, 192] {
+        #expect(pace.ready(at: now))
+        _ = pace.connectionFailed(at: now, jitter: 0)
+        now += .seconds(seconds)
+        #expect(!pace.ready(at: now - .seconds(1)))
+    }
+    pace.reconnected(at: now)
+    #expect(pace.ready(at: now))
+    _ = pace.connectionFailed(at: now, jitter: 3)
+    #expect(!pace.ready(at: now + .seconds(1)))
+    #expect(pace.ready(at: now + .seconds(2)))
 }

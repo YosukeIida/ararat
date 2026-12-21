@@ -273,7 +273,7 @@ func pairedWindowsWaitForExplicitCreationAndSelectTheChosenProfileAfterReceive()
     let slot = MemorySlot(path)
     defer { try? slot.removePins() }
     let session = WorkspaceSession()
-    let store = try WorkspaceStore.openSyncPinsFixture(path: path, platform: slot)
+    let store = try WorkspaceStore.openReplicaFixture(path: path, platform: slot)
     session.store = store
     let first = try EngineAdapter(path: path, windowID: "first", card: NSView(), session: session)
     defer { first.shutdown() }

@@ -9,16 +9,23 @@ import Testing
 private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     private let lock = NSLock()
     private var enabled = true
-    var initial = false
-    override func syncInitialLease() throws -> Data? {
-        initial ? Data(repeating: 7, count: 16) : try super.syncInitialLease()
+    var waits = false
+    var recordPolls = false
+    private(set) var polls: [Bool] = []
+    private(set) var requests = 0
+
+    override func runReplicaSync(bytes: Data, platform: SyncPlatform, periodic: Bool) throws -> SyncReplicaCycle {
+        if recordPolls {
+            polls.append(periodic)
+            return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), installed: false, progress: .current)
+        }
+        if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic) }
+        requests += 1
+        return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), installed: false,
+                                progress: .wait(retryAtSeconds: 1030, relayNowSeconds: 1000))
     }
+
     private var delay = false
-    private var sample: SyncCheckProgress?
-    func report(_ progress: SyncCheckProgress) { lock.withLock { sample = progress } }
-    override func syncCheckProgress() -> SyncCheckProgress? {
-        lock.withLock { sample } ?? super.syncCheckProgress()
-    }
     let reading = DispatchSemaphore(value: 0)
     let finish = DispatchSemaphore(value: 0)
 
@@ -28,10 +35,10 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         lock.withLock { delay = false }
         finish.signal()
     }
-    override func syncActive() -> Bool { lock.withLock { enabled } && super.syncActive() }
+    override func replicaActive() -> Bool { lock.withLock { enabled } && super.replicaActive() }
 
-    override func syncPending() throws -> SyncPending {
-        let pending = try super.syncPending()
+    override func replicaPending() throws -> UInt64 {
+        let pending = try super.replicaPending()
         if lock.withLock({ delay }) {
             reading.signal()
             _ = finish.wait(timeout: .now() + 4)
@@ -56,10 +63,10 @@ private struct FixtureCredentials: SyncCredentialSlot {
             "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": 1
         ]
         let credentials = try JSONSerialization.data(withJSONObject: values)
-        data = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: false))
+        data = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: false, replica: true))
     }
 
-    func contains(_ item: SyncCredentialItem) -> Bool { marker == item || item == .group && store.syncActive() }
+    func contains(_ item: SyncCredentialItem) -> Bool { marker == item || item == .group && store.replicaActive() }
     func read(_ item: SyncCredentialItem) throws -> Data? { item == .group && contains(item) ? data : nil }
     func save(_ data: Data, as item: SyncCredentialItem) throws { Issue.record("Unexpected credential write") }
     func remove(_ item: SyncCredentialItem) throws { Issue.record("Unexpected credential removal") }
@@ -79,10 +86,9 @@ func syncStatusDuringReceive() async throws {
         _ = resume.wait(timeout: .now() + 12)
     }
     defer { resume.signal() }
-    let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+    let fixture = try WorkspaceStore.openReplicaFixture(path: path, platform: platform)
     let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: try FixtureCredentials(store: store), installed: {})
-    store.report(SyncCheckProgress(step: "short", checked: 1, target: 2, waiting: nil))
     let before = SyncSettingsModel(sync: sync)
     #expect(before.status.connectionStatus == "Checking…")
     var notices: [String] = []
@@ -104,7 +110,6 @@ func syncStatusDuringReceive() async throws {
     try await Task.sleep(for: .seconds(3))
     #expect(before.status.connectionStatus == "Receiving edits…")
     #expect(during.status.connectionStatus == "Receiving edits…")
-    try await waitUntil { during.status.check?.step == "short" }
     #expect(!during.status.checkingHistory && during.status.historyDetail == nil)
     #expect(during.status.connectionStatus == "Receiving edits…")
     #expect(notices.contains("Receiving edits…"))
@@ -113,10 +118,10 @@ func syncStatusDuringReceive() async throws {
     _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
     sync.workspaceChanged()
     try await Task.sleep(for: .milliseconds(250))
-    let pending = try store.syncPending()
-    #expect(pending.queued > 0)
+    let pending = try store.replicaPending()
+    #expect(pending > 0)
     #expect(during.status.connectionStatus == "Waiting to send")
-    #expect(during.status.pending?.queued == pending.queued)
+    #expect(during.status.pending?.queued == pending)
     let ending = SyncSettingsModel(sync: sync)
     ending.attach()
     resume.signal()
@@ -130,7 +135,7 @@ func syncStatusDuringReceive() async throws {
     let reading: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 1) == .success }
     let waiting = await Task.detached { reading() }.value
     #expect(waiting)
-    #expect(during.status.pending?.queued == pending.queued)
+    #expect(during.status.pending?.queued == pending)
     store.turnOff()
     await withCheckedContinuation { done in
         sync.perform({ $0.retry() }) { _ in done.resume() }
@@ -157,7 +162,7 @@ func syncStatusDisabledSession() async throws {
 }
 
 @Test @MainActor
-func syncStatusShortReceiveKeepsFocusAndQueuesTheClick() async throws {
+func syncStatusShortReceiveQueuesTheClick() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
     defer { try? FileManager.default.removeItem(atPath: path) }
     let platform = MemorySlot(path)
@@ -168,37 +173,22 @@ func syncStatusShortReceiveKeepsFocusAndQueuesTheClick() async throws {
         _ = resume.wait(timeout: .now() + 5)
     }
     defer { resume.signal() }
-    let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+    let fixture = try WorkspaceStore.openReplicaFixture(path: path, platform: platform)
     let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: try FixtureCredentials(store: store), installed: {})
     let model = SyncSettingsModel(sync: sync)
-    model.recoveryDevices = []
-    model.candidates = []
-    model.reviewCut = true
-    let id = Data(repeating: 1, count: 32)
-    model.lost = [id]
-    model.recoveryStreams = [SyncRecoveryStream(device: id, head: 10, keepThrough: 7)]
     let host = NSHostingView(rootView: SyncSettingsPane(model: model))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .titled, backing: .buffered, defer: true)
     window.isReleasedWhenClosed = false
     window.contentView = host
     defer { window.contentView = nil; model.detach() }
-    func field(_ view: NSView) -> NSTextField? {
-        if let text = view as? NSTextField, text.isEditable { return text }
-        return view.subviews.lazy.compactMap { field($0) }.first
-    }
-    host.layoutSubtreeIfNeeded()
     model.attach()
-    let text = try #require(field(host))
-    try #require(window.makeFirstResponder(text))
-    let editor = try #require(text.currentEditor())
     sync.perform({ $0.retry() }) { _ in }
     let started: @Sendable () -> Bool = { entered.wait(timeout: .now() + 2) == .success }
     let waiting = await Task.detached { started() }.value
     try #require(waiting)
     try await Task.sleep(for: .milliseconds(120))
     host.layoutSubtreeIfNeeded()
-    #expect(text.isEnabled && text.currentEditor() === editor)
     var clicks = 0
     model.run({ _ in 1 }) { clicks += $0 }
     #expect(model.busy && clicks == 0)
@@ -208,17 +198,17 @@ func syncStatusShortReceiveKeepsFocusAndQueuesTheClick() async throws {
 }
 
 @Test @MainActor
-func syncStatusLeftoverMarksOfferRestoreOnlyWithGroupCredentials() async throws {
+func syncStatusLeftoverMarksNeverResumeRecovery() async throws {
     for item in SyncCredentialItem.allCases {
         let root = try testTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("local.sqlite").path
         let platform = MemorySlot(path)
         defer { try? platform.removePins() }
-        _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: platform)
+        _ = try WorkspaceStore.openReplicaFixture(path: root.appendingPathComponent("live.sqlite").path, platform: platform)
         let fixture = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
         let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
-        #expect(!store.syncActive())
+        #expect(!store.replicaActive())
         var credentials = try FixtureCredentials(store: store)
         credentials.marker = item
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: credentials, installed: {})
@@ -228,51 +218,9 @@ func syncStatusLeftoverMarksOfferRestoreOnlyWithGroupCredentials() async throws 
         await withCheckedContinuation { done in
             sync.perform({ $0.retry() }) { _ in done.resume() }
         }
-        #expect(model.status.connectionStatus != "Checking…")
-        if item == .group {
-            #expect(!model.status.setupAvailable)
-            #expect(model.status.restoredWriter?.pinsSurvived == true)
-            #expect(!model.status.canSetUp)
-            #expect(model.status.connectionStatus == "This Mac was restored and can’t send edits yet")
-        } else {
-            #expect(model.status.connectionStatus == "Sync is off")
-            #expect(!model.status.rotating && !model.status.replacing && !model.status.resumingPairing)
-        }
-        model.detach()
-    }
-}
-
-@Test @MainActor
-func syncStatusFirstPublicationAndPreview() async throws {
-    for publishing in [true, false] {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-        defer { try? FileManager.default.removeItem(atPath: path) }
-        let platform = MemorySlot(path)
-        let entered = DispatchSemaphore(value: 0)
-        let resume = DispatchSemaphore(value: 0)
-        platform.onRequest = {
-            entered.signal()
-            _ = resume.wait(timeout: .now() + 8)
-        }
-        defer { resume.signal() }
-        let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
-        let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
-        store.initial = publishing
-        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: try FixtureCredentials(store: store), installed: {})
-        var finished = false
-        sync.perform({ sync in
-            if publishing { sync.retry() } else { try sync.resumePreview() }
-        }) { _ in finished = true }
-        let started: @Sendable () -> Bool = { entered.wait(timeout: .now() + 2) == .success }
-        let waiting = await Task.detached { started() }.value
-        try #require(waiting)
-        let model = SyncSettingsModel(sync: sync)
-        model.attach()
-        try await Task.sleep(for: .milliseconds(3200))
-        #expect(model.status.connectionStatus == (publishing ? "First sync" : "Receiving edits…"))
-        resume.signal()
-        try await waitUntil { finished }
-        #expect(model.status.connectionStatus != "Receiving edits…")
+        #expect(!model.status.rotating && !model.status.replacing && !model.status.resumingPairing)
+        #expect(model.status.restoredWriter == nil)
+        #expect(!model.status.active)
         model.detach()
     }
 }
@@ -280,69 +228,82 @@ func syncStatusFirstPublicationAndPreview() async throws {
 private final class StatusSlot: SyncCredentialSlot, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [SyncCredentialItem: Data]
+    var interruptRemoval = false
     init(_ items: [SyncCredentialItem: Data]) { self.items = items }
     func contains(_ item: SyncCredentialItem) -> Bool { lock.withLock { items[item] != nil } }
     func read(_ item: SyncCredentialItem) throws -> Data? { lock.withLock { items[item] } }
     func save(_ data: Data, as item: SyncCredentialItem) throws { lock.withLock { items[item] = data } }
-    func remove(_ item: SyncCredentialItem) throws { lock.withLock { items[item] = nil } }
+    func remove(_ item: SyncCredentialItem) throws {
+        if interruptRemoval { throw CoreError.Store(message: "Interrupted") }
+        lock.withLock { items[item] = nil }
+    }
 }
 
-@MainActor private func statusParts(full: Bool = false) throws -> (String, MemorySlot, StatusStore, StatusSlot) {
+@MainActor private func statusParts() throws -> (String, MemorySlot, StatusStore, StatusSlot) {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
     let platform = MemorySlot(path)
-    let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+    let fixture = try WorkspaceStore.openReplicaFixture(path: path, platform: platform)
     let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
     let data = try FixtureCredentials(store: store).data
-    var saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data)
-    if full { saved.storageFull = true }
-    return (path, platform, store, StatusSlot([.group: try JSONEncoder().encode(saved)]))
+    return (path, platform, store, StatusSlot([.group: data]))
+}
+
+@Test func syncSettingsOmitLegacyActions() throws {
+    let mac = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let ui = mac.appendingPathComponent("Sources/AraratUI")
+    let controls = try String(contentsOf: ui.appendingPathComponent("SyncSettingsPane.swift"), encoding: .utf8)
+    #expect(!FileManager.default.fileExists(atPath: ui.appendingPathComponent("SyncHeldEdits.swift").path))
+    for label in ["Pair a Mac", "Pair with another Mac", "Show Recovery Phrase"] {
+        #expect(controls.contains("Button(\"\(label)\""))
+    }
+    for action in ["Join with a recovery phrase", "Remove…", "Change Recovery Phrase", "Re-enroll",
+                   "Confirm Rotation", "SyncHeldEdits", "SyncResetConfirmation", "Reset Sync", "Restore sync",
+                   "recoveryCard", "restoredCard", "removalReview"] {
+        #expect(!controls.contains(action))
+    }
 }
 
 @Test @MainActor
-func syncStatusHistoryDuringBlockedReceive() async throws {
+func replicaPollsAtMostOnceInFiveMinutesAcrossEditsAndRetries() throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
-    let resume = DispatchSemaphore(value: 0)
-    let entered = DispatchSemaphore(value: 0)
-    platform.onRequest = {
-        entered.signal()
-        _ = resume.wait(timeout: .now() + 12)
-    }
-    defer { resume.signal(); store.resumeRead() }
-    store.report(SyncCheckProgress(step: "logs", checked: 256, target: 800, waiting: nil))
+    store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
-    let first = SyncSettingsModel(sync: sync)
-    let second = SyncSettingsModel(sync: sync)
-    first.attach()
-    defer { first.detach(); second.detach() }
-    sync.perform({ $0.retry() }) { _ in }
-    let wait: @Sendable () -> Bool = { entered.wait(timeout: .now() + 2) == .success }
-    let started = await Task.detached { wait() }.value
-    try #require(started)
-    #expect(!first.status.checkingHistory)
-    try await waitUntil { first.status.checkingHistory }
-    #expect(first.status.connectionStatus == "Checking history…")
-    #expect(first.status.historyDetail?.hasPrefix("256 of 800 changes checked.") == true)
-    first.detach()
-    store.delayRead()
-    second.attach()
-    first.attach()
-    let reading: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 1) == .success }
-    let blocked = await Task.detached { reading() }.value
-    try #require(blocked)
-    store.report(SyncCheckProgress(step: "logs", checked: 512, target: 800, waiting: nil))
-    let message = "512 of 800 changes checked. You can quit Ararat or close your Mac. The check will continue from here."
-    try await waitUntil { second.status.historyDetail == message && first.status.historyDetail == message }
-    #expect(second.status.waitingEdits(2) == "2 edits waiting. They’ll be sent when the check finishes.")
-    store.report(SyncCheckProgress(step: "proofs", checked: 64, target: 128, waiting: nil))
-    try await waitUntil { first.status.check?.step == "proofs" }
-    #expect(first.status.connectionStatus == "Checking history…")
-    #expect(first.status.historyDetail == nil)
-    store.resumeRead()
-    resume.signal()
-    try await waitUntil { second.status.error != nil }
-    try await Task.sleep(for: .milliseconds(600))
-    #expect(first.status.check == nil && second.status.check == nil)
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
+    sync.retry()
+    sync.tick(flush: true, now: start + .seconds(10))
+    for second in stride(from: 15, through: 285, by: 15) {
+        sync.tick(now: start + .seconds(second))
+    }
+    sync.tick(now: start + .seconds(299))
+    sync.tick(now: start + .seconds(301))
+    sync.tick(now: start + .seconds(310))
+    #expect(store.polls == [true] + Array(repeating: false, count: 22) + [true, false])
+}
+
+@Test @MainActor
+func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.waits = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(model.status.retryAt != nil)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "During wait", spaceId: "wait", directory: "Default")
+    sync.workspaceChanged()
+    try await waitUntil { model.status.pending?.queued == 1 }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(store.requests == 1)
+    await withCheckedContinuation { done in
+        sync.perform({ $0.tick(now: .now + .seconds(31)) }) { _ in done.resume() }
+    }
+    #expect(store.requests == 2)
 }
 
 @Test func syncStatusHistoryMessages() {
@@ -376,11 +337,11 @@ func syncStatusAnotherStatusDoesNotBringBackAnOldCount() async throws {
     #expect(model.status.pending?.queued == 0)
     _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
     sync.workspaceChanged()
-    let now = try store.syncPending().queued
+    let now = try store.replicaPending()
     try await waitUntil { model.status.pending?.queued == now }
     store.delayRead()
     defer { store.finish.signal() }
-    await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
+    await withCheckedContinuation { done in sync.perform({ try $0.dismissUpdateNotice() }) { _ in done.resume() } }
     let wait: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 2) == .success }
     let started = await Task.detached { wait() }.value
     try #require(started)
@@ -389,11 +350,58 @@ func syncStatusAnotherStatusDoesNotBringBackAnOldCount() async throws {
     model.detach()
 }
 
+@Test
+func pairingMessagesOnlyAffectPairing() {
+    for reason in ["Invalid pinned deletion evidence", "Pairing anchor below collection floor",
+                   "Unexpected CBOR tuple length", "Sponsor pin mismatch", "Collection floor below pairing anchor"] {
+        #expect(SyncSettingsPane.statusMessage(reason, pairing: true) ==
+            "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac.")
+        #expect(SyncSettingsPane.statusMessage(reason) == reason)
+    }
+    #expect(SyncSettingsPane.statusMessage("Relay request failed", pairing: true) ==
+            SyncSettingsPane.statusMessage("Relay request failed"))
+}
+
+@Test @MainActor
+func interruptedPairingCancellationFinishesOnRestart() throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let saved = try WorkspaceSync.approvedPair(
+        deployment: SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 3, count: 16),
+                                   operator: Data(repeating: 4, count: 32)),
+        rendezvous: Data(repeating: 5, count: 16), device: SyncDeviceAction.generate(),
+        reservation: SyncReservedPairing(slot: Data(repeating: 6, count: 16), expires: 4_000_000_000, now: 1),
+        message: Data([1]), backup: path)
+    let group = WorkspaceSync.SavedGroup(credentials: Data(), backup: path, creator: false, replica: true)
+    let slot = StatusSlot([.pairing: saved, .group: try JSONEncoder().encode(group)])
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    slot.interruptRemoval = true
+    #expect(throws: CoreError.self) { try sync.cancelPairing() }
+    slot.interruptRemoval = false
+    let restarted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    restarted.retry()
+    #expect(!slot.contains(.group) && !slot.contains(.pairing))
+}
+
+@Test @MainActor
+func syncStatusRejectsCancellationWithIndependentPin() throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    try slot.save(Data([1]), as: .pairing)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    #expect(throws: CoreError.self) { try sync.cancelPairing() }
+    #expect(slot.contains(.pairing) && slot.contains(.group))
+}
+
 @Test @MainActor
 func syncStatusCancellingPairingClearsItsError() async throws {
-    let (path, platform, store, _) = try statusParts()
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
     defer { try? FileManager.default.removeItem(atPath: path) }
-    store.turnOff()
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
     let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 3, count: 16),
                                     operator: Data(repeating: 4, count: 32))
     let saved = try WorkspaceSync.approvedPair(deployment: deployment, rendezvous: Data(repeating: 5, count: 16),
@@ -415,49 +423,22 @@ func syncStatusCancellingPairingClearsItsError() async throws {
 }
 
 @Test @MainActor
-func syncStatusReplacementDropsTheOldCountBeforeReviewAndPublication() async throws {
+func syncStatusIgnoresSavedLegacyJobs() async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
-    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+    store.turnOff()
+    platform.onRequest = { Issue.record("Legacy job reached the relay") }
+    for item in [SyncCredentialItem.rotation, .replacement, .recoveryCandidate] {
+        try slot.save(Data([1]), as: item)
+    }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
     defer { model.detach() }
     await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
-    try await waitUntil { model.status.pending?.queued == 1 }
-    store.turnOff()
-    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
-    #expect(model.status.connectionStatus == "Review Workspace Merge")
-    #expect(model.status.pending == nil)
-    store.initial = true
-    var counts: [UInt64] = []
-    let seen = model.$status.sink { if let pending = $0.pending { counts.append(pending.queued) } }
-    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
-    seen.cancel()
-    #expect(model.status.publishing)
-    #expect(counts.isEmpty)
-}
-
-@Test @MainActor
-func syncStatusAnErrorStaysWhenTheUnfinishedStepIsGone() async throws {
-    let (path, platform, store, _) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
-    store.turnOff()
-    let slot = StatusSlot([.rotation: Data("{}".utf8)])
-    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
-    let model = SyncSettingsModel(sync: sync)
-    model.attach()
-    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
-    await Task.yield()
-    let first = model.status.error
-    try slot.save(Data(), as: .pairing)
-    await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
-    #expect(model.status.error == first)
-    try slot.remove(.rotation)
-    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
-    await Task.yield()
-    #expect(first != nil && model.status.error == first)
-    model.detach()
+    #expect(model.status.setupAvailable && !model.status.active && !model.status.rotating && !model.status.replacing)
+    #expect(model.status.error == nil)
+    #expect(slot.contains(.rotation) && slot.contains(.replacement) && slot.contains(.recoveryCandidate))
 }
 
 @Test @MainActor
@@ -483,25 +464,6 @@ func syncStatusTheCountStaysOnTheScreenDuringEdits() async throws {
 }
 
 @Test @MainActor
-func syncStatusFullStorageDuringALongReceive() async throws {
-    let (path, platform, store, slot) = try statusParts(full: true)
-    defer { try? FileManager.default.removeItem(atPath: path) }
-    let resume = DispatchSemaphore(value: 0)
-    platform.onRequest = { _ = resume.wait(timeout: .now() + 8) }
-    defer { resume.signal() }
-    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
-    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
-    let model = SyncSettingsModel(sync: sync)
-    model.attach()
-    sync.perform({ $0.retry() }) { _ in }
-    try await Task.sleep(for: .seconds(1))
-    let early = model.status.connectionStatus
-    try await Task.sleep(for: .seconds(3))
-    #expect(early == "Sending stopped" && model.status.connectionStatus == "Sending stopped")
-    model.detach()
-}
-
-@Test @MainActor
 func syncStatusStartingPairingOrRotationEndsSetup() async throws {
     let (path, platform, store, _) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
@@ -521,62 +483,6 @@ func syncStatusStartingPairingOrRotationEndsSetup() async throws {
     #expect(!queued.canSetUp)
     queued.rotating = false
     #expect(!queued.canSetUp)
-}
-
-@Test @MainActor
-func escapeCancelsSyncResetConfirmation() throws {
-    _ = NSApplication.shared
-    var cancelled = false
-    let host = NSHostingView(rootView: SyncResetConfirmation(unfinished: false, cancel: { cancelled = true },
-                                                              confirm: { Issue.record("Escape confirmed reset") }))
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 504, height: 260), styleMask: [], backing: .buffered, defer: false)
-    window.contentView = host
-    defer { window.contentView = nil }
-    host.layoutSubtreeIfNeeded()
-    let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-        isARepeat: false, keyCode: 53))
-    #expect(window.performKeyEquivalent(with: escape))
-    #expect(cancelled)
-}
-
-@Test @MainActor
-func escapeDismissesAttachedSyncResetSheetAfterEditingText() async throws {
-    _ = NSApplication.shared
-    let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [], backing: .buffered, defer: false)
-    let field = NSTextField(string: "Edited")
-    parent.contentView = field
-    let sheet = NSWindow()
-    for window in [parent, sheet] {
-        window.alphaValue = 0
-        window.animationBehavior = .none
-        window.setFrameOrigin(NSPoint(x: -50000, y: -50000))
-    }
-    defer {
-        if sheet.sheetParent === parent { parent.endSheet(sheet) }
-        sheet.contentViewController = nil
-        sheet.orderOut(nil)
-        parent.orderOut(nil)
-    }
-    try #require(parent.makeFirstResponder(field))
-    try #require((parent.firstResponder as? NSTextView)?.isFieldEditor == true)
-    var cancelled = false
-    sheet.contentViewController = NSHostingController(rootView: SyncResetConfirmation(unfinished: false) {
-        cancelled = true
-        parent.endSheet(sheet)
-    } confirm: {
-        Issue.record("Escape confirmed reset")
-    })
-    parent.beginSheet(sheet, completionHandler: nil)
-    try #require(parent.attachedSheet === sheet)
-    sheet.contentView?.layoutSubtreeIfNeeded()
-    let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-        isARepeat: false, keyCode: 53))
-    sheet.sendEvent(escape)
-    try await waitUntil { parent.attachedSheet == nil }
-    #expect(cancelled)
-    #expect(field.stringValue == "Edited")
 }
 
 @Test @MainActor
