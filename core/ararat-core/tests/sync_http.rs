@@ -1,3 +1,6 @@
+#[path = "sync_support/http_origin.rs"]
+mod http_origin;
+use http_origin::loopback;
 mod sync_support;
 
 use std::{
@@ -31,7 +34,6 @@ use sync_support::{
 const OPERATOR: [u8; 32] = [66; 32];
 const RECOVERY: [u8; 32] = [47; 32];
 const STAGING_ORIGIN: &str = "https://ararat-sync-staging.invalid";
-const LOOPBACK: &str = "http://127.0.0.1:18759";
 
 struct CurlTransport<'a>(&'a str);
 
@@ -76,7 +78,7 @@ fn http(route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (
     let origin = if std::env::var("ARARAT_SYNC_SCENARIO").as_deref() == Ok("staging") {
         "http://127.0.0.1:8787"
     } else {
-        LOOPBACK
+        loopback()
     };
     http_at(origin, route, method, headers, body)
 }
@@ -285,7 +287,7 @@ impl<'a> Mailbox<'a> {
         let keys = DeviceKeys::generate().unwrap();
         let sign = keys.candidate().unwrap().sign;
         let newcomer =
-            SyncClient::new(transport, LOOPBACK, [0; 16], GENERATION, keys.signing).unwrap();
+            SyncClient::new(transport, loopback(), [0; 16], GENERATION, keys.signing).unwrap();
         sponsor.create_pair(rendezvous, 0).unwrap();
         let (slot, expires) = newcomer.reserve_pair(rendezvous, sign).unwrap();
         Self {
@@ -343,11 +345,11 @@ fn successful(response: (u16, Vec<u8>)) -> Vec<u8> {
 fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     let (origin, expected_generation, operator) =
         match std::env::var("ARARAT_SYNC_SCENARIO").as_deref() {
-            Ok("local") => (LOOPBACK, GENERATION, OPERATOR),
+            Ok("local") => (loopback(), GENERATION, OPERATOR),
             Ok("staging") => (STAGING_ORIGIN, [44; 16], [67; 32]),
             _ => panic!("Run the local or staging script in server/"),
         };
-    if origin == LOOPBACK {
+    if origin == loopback() {
         SyncClient::new(
             &CurlTransport(STAGING_ORIGIN),
             STAGING_ORIGIN,
@@ -589,7 +591,7 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     );
     origin.sync_mark_sent(sent.header.name).unwrap();
     sync.append(&sent, 0).unwrap();
-    if client.origin == LOOPBACK {
+    if client.origin == loopback() {
         let head = sync.heads(1, 0, &client.relay_seed).unwrap().heads[0];
         let logs = sync.log_range(head, 0, 0, &client.relay_seed).unwrap();
         assert_eq!(logs.entries, [sent.raw.clone()]);
@@ -608,7 +610,7 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     .unwrap();
     origin.install_sync(epoch, staged, millis).unwrap();
     assert_eq!(origin.sync_pending().unwrap().sealed, 0);
-    if client.origin == LOOPBACK {
+    if client.origin == loopback() {
         let operator_key = public_key(&operator);
         let unchanged = || {
             let after = sync.bootstrap(0, &operator_key).unwrap();

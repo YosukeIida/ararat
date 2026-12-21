@@ -1,3 +1,6 @@
+#[path = "../../../ararat-core/tests/sync_support/http_origin.rs"]
+mod http_origin;
+use http_origin::loopback;
 use super::*;
 use crate::{SyncClockReading, SyncHttpRequest, SyncHttpResponse};
 use ararat_core::model::{Op, ProfileId, ProfileName, Record};
@@ -18,7 +21,6 @@ pub fn advance(ms: u64) {
     NOW.fetch_add(ms, SeqCst);
 }
 
-const ORIGIN: &str = "http://127.0.0.1:18759";
 const GENERATION: [u8; 16] = [43; 16];
 const OPERATOR: [u8; 32] = [66; 32];
 static SECOND_GROUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -32,10 +34,11 @@ fn send(
     use std::io::{Read, Write};
     REQS.fetch_add(1, SeqCst);
     advance(100);
-    let mut s = std::net::TcpStream::connect("127.0.0.1:18759").unwrap();
-    let path = url.strip_prefix(ORIGIN).unwrap();
+    let host = loopback().strip_prefix("http://").unwrap();
+    let mut s = std::net::TcpStream::connect(host).unwrap();
+    let path = url.strip_prefix(loopback()).unwrap();
     let mut m = format!(
-        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:18759\r\nConnection: close\r\nX-Test-Clock: {}\r\n",
+        "{method} {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\nX-Test-Clock: {}\r\n",
         NOW.load(SeqCst)
     );
     if SECOND_GROUP.load(SeqCst) {
@@ -260,7 +263,7 @@ impl Peer {
     fn client(&self) -> Client<'static> {
         Client::new(
             &Raw,
-            ORIGIN,
+            loopback(),
             self.epoch.group(),
             GENERATION,
             self.keys.signing.clone(),
@@ -415,7 +418,7 @@ fn begin(
     let backup = dir.join("backup").to_string_lossy().into_owned();
     let g = ws
         .prepare_sync_genesis(
-            ORIGIN.into(),
+            loopback().into(),
             GENERATION.to_vec(),
             backup.clone(),
             "{}".into(),
@@ -614,7 +617,7 @@ fn setup(
     let keys = DeviceKeys::generate().unwrap();
     let c = Client::new(
         &Raw,
-        ORIGIN,
+        loopback(),
         group.epoch.group(),
         GENERATION,
         keys.signing.clone(),
@@ -657,7 +660,7 @@ impl SyncGenesisAction {
         let p = Platform(p);
         let c = Client::new(
             &p,
-            ORIGIN,
+            loopback(),
             g.request.group,
             GENERATION,
             g.keys.signing.clone(),
@@ -676,7 +679,7 @@ impl SyncGenesisAction {
                     sealing: g.keys.sealing.clone(),
                 },
             }),
-            origin: ORIGIN.into(),
+            origin: loopback().into(),
             operator: op,
         })
     }
@@ -1581,7 +1584,7 @@ fn recovery_resumes_admission_without_adding_a_second_device() {
         start_sync_recovery(
             saved,
             phrase.into(),
-            ORIGIN.into(),
+            loopback().into(),
             GENERATION.to_vec(),
             public_key(&OPERATOR).to_vec(),
             mac.clone(),
@@ -1909,7 +1912,7 @@ fn daily_history_during_join_and_recovery() {
     advance(61_000);
     let ws = open(&dir.join("recover.sqlite"), fresh.clone());
     let recovery = start_sync_recovery(
-        None, group.recovery_phrase().unwrap(), ORIGIN.into(), GENERATION.to_vec(),
+        None, group.recovery_phrase().unwrap(), loopback().into(), GENERATION.to_vec(),
         public_key(&OPERATOR).to_vec(), fresh.clone(),
     ).unwrap();
     let streams = recovery.recovery_streams(fresh.clone()).unwrap();

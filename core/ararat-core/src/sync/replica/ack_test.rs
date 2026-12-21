@@ -1,3 +1,4 @@
+use crate::sync::http_origin::loopback;
 use super::*;
 use crate::sync::transport::{Request, Response, Transport};
 use crypto::public_key;
@@ -10,7 +11,6 @@ use zeroize::Zeroizing;
 
 const A: Digest = [45; 32];
 const READ: Digest = [44; 32];
-const URL: &str = "http://127.0.0.1:18759";
 const NOW: u64 = 1796000000;
 
 #[derive(Default)]
@@ -153,7 +153,7 @@ fn periodic_ack_http() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     install(&db, &pins)?;
-    let client = Client::new(&Http, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+    let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
     let mut mac = Replica::open(&db, &pins)?;
     let check = |m: &mut Replica<'_>, now| {
         let result = m.periodic_sync(&client, &READ, &READ, now, 128, &Workspace::default());
@@ -203,7 +203,7 @@ fn periodic_ack_http() -> Result<()> {
     let head = decode(&mac.image.pin.stored.signed, LOG_LIMIT)?;
     let poll = |boundary: Value| {
         let relay = Boundary(boundary, Default::default());
-        let client = Client::new(&relay, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
         let result = Replica::open(&db, &pins)?.periodic_sync(
             &client,
             &READ,
@@ -246,7 +246,7 @@ fn seed_group(head: &[u8], base: Digest) -> Result<()> {
 fn fixture(path: &str, body: Value) -> Result<()> {
     assert_eq!(
         Http.execute(Request {
-            url: format!("{URL}/{path}"),
+            url: format!("{}/{path}", loopback()),
             method: crate::sync::transport::Method::Post,
             headers: vec![],
             body: encode(&body),
@@ -301,7 +301,7 @@ fn removed_signer_http() -> Result<()> {
             array([head.clone(), bytes(key), bytes(m.signer)]),
         )?;
     }
-    let client = |seed| Client::new(&Http, URL, [42; 16], [43; 16], Zeroizing::new(seed));
+    let client = |seed| Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(seed));
     for (i, seed) in keys[..3].iter().enumerate() {
         let ack = signed(
             "ack",
@@ -454,7 +454,7 @@ impl Transport for Receipt {
 }
 impl Receipt {
     fn send(&self, mac: &mut Replica<'_>) -> AckResult {
-        let client = Client::new(self, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+        let client = Client::new(self, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
         mac.acknowledge(&Session {
             client: &client,
             epoch: 1,
@@ -585,7 +585,7 @@ fn failing_ack_http() -> Result<()> {
     install(&db, &pins)?;
     for (i, status) in [409, 409, 0, 0, 429, 429].into_iter().enumerate() {
         let relay = RejectAck(status);
-        let client = Client::new(&relay, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
         let mut mac = Replica::open(&db, &pins)?;
         mac.queue(vec![edit(&i.to_string())], vec![])?;
         let now = NOW + i as u64;
@@ -627,7 +627,7 @@ fn matching_report_still_requires_signature() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     install(&db, &pins)?;
-    let client = Client::new(&Forged, URL, [42; 16], [43; 16], Zeroizing::new(A))?;
+    let client = Client::new(&Forged, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
     let result = Replica::open(&db, &pins)?.acknowledge(&Session {
         client: &client,
         epoch: 1,

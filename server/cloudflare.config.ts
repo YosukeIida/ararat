@@ -58,7 +58,7 @@ export default defineConfig(({ mode }) => {
     key: stagingKey,
   } : {
     name: measure ? measureName : "ararat-sync-local",
-    origin: measure ? measureOrigin : mode === "checkpoint-test" || mode === "http-test" ? "http://127.0.0.1:18759" : "http://127.0.0.1:8787",
+    origin: measure ? measureOrigin : mode === "checkpoint-test" || mode === "http-test" ? `http://127.0.0.1:${process.env.ARARAT_SYNC_HTTP_PORT ?? "18759"}` : "http://127.0.0.1:8787",
     generation: "KysrKysrKysrKysrKysrKw",
     key: localKey,
   };

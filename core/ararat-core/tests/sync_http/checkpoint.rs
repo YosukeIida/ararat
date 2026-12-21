@@ -11,20 +11,19 @@ use ararat_core::{
 };
 use std::cell::{Cell, RefCell};
 
-const ORIGIN: &str = "http://127.0.0.1:18759";
-
 struct Local;
 
 impl Transport for Local {
     fn execute(&self, request: Request) -> Result<Response, StoreError> {
         use std::{io::Read, net::TcpStream, time::Duration};
-        let mut stream = TcpStream::connect("127.0.0.1:18759").unwrap();
+        let host = loopback().strip_prefix("http://").unwrap();
+        let mut stream = TcpStream::connect(host).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
-        let path = request.url.strip_prefix(ORIGIN).unwrap();
+        let path = request.url.strip_prefix(loopback()).unwrap();
         let mut message = format!(
-            "{} {path} HTTP/1.0\r\nHost: 127.0.0.1:18759\r\nConnection: close\r\n",
+            "{} {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n",
             request.method.as_str()
         );
         for (name, value) in request.headers {
@@ -159,7 +158,7 @@ fn checkpoint_continuity() {
         Ok(seconds.get())
     };
     let now = || seconds.get() * 1000;
-    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+    let genesis = Genesis::generate(loopback().into(), GENERATION).unwrap();
     let epoch = Arc::new(genesis.epoch().unwrap());
     let group = epoch.group();
     let read = epoch_key(&genesis.secrets.content, group, 1, "relay");
@@ -168,7 +167,7 @@ fn checkpoint_continuity() {
     let b = DeviceKeys::generate().unwrap();
     let peer = b.candidate().unwrap().id;
     let plain = Local;
-    let other = SyncClient::new(&plain, ORIGIN, group, GENERATION, b.signing.clone())
+    let other = SyncClient::new(&plain, loopback(), group, GENERATION, b.signing.clone())
         .unwrap()
         .with_relay_clock(&tick);
     let peer_db = reopen(&temporary("checkpoint-peer")).0;
@@ -178,7 +177,7 @@ fn checkpoint_continuity() {
         attempts: Cell::new(0),
         during: RefCell::new(None),
     };
-    let client = SyncClient::new(&net, ORIGIN, group, GENERATION, a.signing.clone())
+    let client = SyncClient::new(&net, loopback(), group, GENERATION, a.signing.clone())
         .unwrap()
         .with_relay_clock(&tick);
     client
@@ -338,7 +337,7 @@ fn checkpoint_continuity() {
     eprintln!("initial publication {total} bytes, {resets} restarts");
     let mut previous = staged.checkpoint();
     let lid = Sleeping(Cell::new(false));
-    let sleeping = SyncClient::new(&lid, ORIGIN, group, GENERATION, b.signing.clone())
+    let sleeping = SyncClient::new(&lid, loopback(), group, GENERATION, b.signing.clone())
         .unwrap()
         .with_relay_clock(&tick);
     let mut state = staged.state().clone();
@@ -506,7 +505,7 @@ fn checkpoint_continuity() {
     assert_eq!(replay.state.winners(), staged.state().winners());
     let new = SyncClient::new(
         &plain,
-        ORIGIN,
+        loopback(),
         group,
         GENERATION,
         replacement.signing.clone(),
@@ -540,7 +539,7 @@ fn checkpoint_continuity() {
     );
 
     let recoverer = DeviceKeys::generate().unwrap();
-    let rescue = SyncClient::new(&plain, ORIGIN, group, GENERATION, recoverer.signing.clone())
+    let rescue = SyncClient::new(&plain, loopback(), group, GENERATION, recoverer.signing.clone())
         .unwrap()
         .with_relay_clock(&tick);
     let phrase = genesis.secrets.phrase().unwrap();
@@ -629,12 +628,12 @@ fn checkpoint_continuity_recovers_lost_lease_after_restart() {
             Err(StoreError::network())
         }
     }
-    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+    let genesis = Genesis::generate(loopback().into(), GENERATION).unwrap();
     let epoch = genesis.epoch().unwrap();
     let make = |transport| {
         SyncClient::new(
             transport,
-            ORIGIN,
+            loopback(),
             epoch.group(),
             GENERATION,
             genesis.keys.signing.clone(),

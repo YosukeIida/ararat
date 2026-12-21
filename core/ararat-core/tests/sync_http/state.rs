@@ -113,7 +113,7 @@ struct Relay {
 }
 impl Transport for Relay {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
-        let path = r.url.strip_prefix(LOOPBACK).unwrap();
+        let path = r.url.strip_prefix(loopback()).unwrap();
         assert!(path.starts_with("/v2/"));
         let action = path.rsplit('/').next().unwrap();
         let fault = self.fault.get();
@@ -134,7 +134,7 @@ impl Transport for Relay {
             });
         }
         let lost = fault == action;
-        let result = CurlTransport(LOOPBACK).execute(r)?;
+        let result = CurlTransport(loopback()).execute(r)?;
         if lost {
             return Err(StoreError::new("reply lost".into()));
         }
@@ -160,7 +160,7 @@ fn two_writers() {
     start(&a, &pa, A);
     start(&b, &pb, B);
     let client =
-        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+        |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
     let run = |db: &Connection, p: &MemoryPins, s, t| {
         Replica::open(db, p)?.sync(&client(s), &CONTENT, &CONTENT, t, 1, &Workspace::default())
     };
@@ -361,7 +361,7 @@ fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
     let db = Connection::open_in_memory().unwrap();
     let pins = MemoryPins::default();
     start(&db, &pins, A);
-    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
     let run = |t| {
         Replica::open(&db, &pins)
             .unwrap()
@@ -511,7 +511,7 @@ impl Transport for LocalState {
 fn one_commit_after_eviction_busy_and_crashes_around_receiving_pin() {
     let relay = LocalState::default();
     let client =
-        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+        |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
     let db = Connection::open_in_memory().unwrap();
     let pins = MemoryPins::default();
     start(&db, &pins, A);
@@ -597,7 +597,7 @@ fn clear_rechecks_shared_archive_before_deleting() {
     let db = Connection::open_in_memory().unwrap();
     let pins = MemoryPins::default();
     start(&db, &pins, A);
-    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
     let mut writer = Replica::open(&db, &pins).unwrap();
     writer.queue_workspace(&Workspace::default(), &ws).unwrap();
     assert_eq!(
@@ -652,7 +652,7 @@ fn store_captures_local_changes_and_activates_remote_records() {
     let relay = LocalState::default();
     relay.restarts.set(1);
     let client =
-        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+        |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
     let mut writer = Replica::open(&db, pins.as_ref()).unwrap();
     assert_eq!(writer.pending(), 1);
     assert_eq!(
@@ -750,7 +750,7 @@ fn concurrent_clear(restore: bool) {
     start(&a, &pa, A);
     start(&b, &pb, B);
     let client =
-        |s| SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+        |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
     let run = |db: &Connection, p: &MemoryPins, s, t| {
         Replica::open(db, p)
             .unwrap()
@@ -788,7 +788,7 @@ fn hints_are_coalesced_and_requests_are_paced_across_reopen() {
     let pins = MemoryPins::default();
     start(&db, &pins, A);
     let relay = LocalState::default();
-    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
     let mut mac = Replica::open(&db, &pins).unwrap();
     assert!(!mac.accept_hint(1).unwrap());
     assert!(mac.accept_hint(10).unwrap());
@@ -838,7 +838,7 @@ fn overwritten_body_during_paging_extends_the_verified_cut() {
     start(&a, &pa, A);
     start(&b, &pb, B);
     let mut writer = Replica::open(&a, &pa).unwrap();
-    let client = SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
     let mut replies = std::collections::VecDeque::new();
     for (i, body) in [b"true".as_slice(), b"false"].into_iter().enumerate() {
         let mut op = edit("changing");
@@ -884,7 +884,7 @@ fn overwritten_body_during_paging_extends_the_verified_cut() {
         });
     }
     let script = Script(RefCell::new(replies), RefCell::default());
-    let client = SyncClient::new(&script, LOOPBACK, GROUP, GENERATION, Zeroizing::new(B)).unwrap();
+    let client = SyncClient::new(&script, loopback(), GROUP, GENERATION, Zeroizing::new(B)).unwrap();
     let mut reader = Replica::open(&b, &pb).unwrap();
     assert_eq!(
         reader
@@ -944,7 +944,7 @@ fn slot_releases_only_for_changed_dependencies() {
         start(&b, &pb, B);
         let mut writer = Replica::open(&a, &pa).unwrap();
         let client =
-            SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+            SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
         writer.queue(vec![edit("changed")], vec![]).unwrap();
         writer
             .sync(&client, &CONTENT, &CONTENT, NOW, 128, &Workspace::default())
@@ -955,7 +955,7 @@ fn slot_releases_only_for_changed_dependencies() {
             released: Cell::default(),
         };
         let client =
-            SyncClient::new(&race, LOOPBACK, GROUP, GENERATION, Zeroizing::new(B)).unwrap();
+            SyncClient::new(&race, loopback(), GROUP, GENERATION, Zeroizing::new(B)).unwrap();
         let mut second = Replica::open(&b, &pb).unwrap();
         second
             .queue(
@@ -1016,7 +1016,7 @@ fn crashes_either_side_of_the_attempt_pin_send_exactly_once() {
             before,
         };
         let first =
-            SyncClient::new(&interrupted, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+            SyncClient::new(&interrupted, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
         let mut writer = Replica::open(&db, &pins).unwrap();
         writer.queue(vec![edit("durable")], vec![]).unwrap();
         assert!(
@@ -1026,7 +1026,7 @@ fn crashes_either_side_of_the_attempt_pin_send_exactly_once() {
         );
         assert!(relay.commits.borrow().is_empty());
         let client =
-            SyncClient::new(&relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+            SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
         for _ in 0..2 {
             let mut reopened = Replica::open(&db, &pins).unwrap();
             assert_eq!(
@@ -1055,7 +1055,7 @@ fn crashes_either_side_of_the_attempt_pin_send_exactly_once() {
 }
 
 fn run(mac: &mut Replica<'_>, relay: &dyn Transport, seed: Digest) -> Result<Progress, StoreError> {
-    let client = SyncClient::new(relay, LOOPBACK, GROUP, GENERATION, Zeroizing::new(seed)).unwrap();
+    let client = SyncClient::new(relay, loopback(), GROUP, GENERATION, Zeroizing::new(seed)).unwrap();
     mac.sync(&client, &CONTENT, &CONTENT, NOW, 128, &Workspace::default())
 }
 #[test]
@@ -1173,7 +1173,7 @@ fn clear_releases_when_unrelated_commit_advances_parent() {
         before_slot: Cell::new(relay.commits.borrow_mut().pop()),
         released: Cell::default(),
     };
-    let client = SyncClient::new(&race, LOOPBACK, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let client = SyncClient::new(&race, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
     assert_eq!(
         writer
             .sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws)
@@ -1323,7 +1323,7 @@ fn transition(case: &str) {
     relay.inner.restarts.set(1);
     let client = SyncClient::new(
         &relay,
-        LOOPBACK,
+        loopback(),
         epoch.group(),
         epoch.generation(),
         Zeroizing::new(seed),
@@ -1472,7 +1472,7 @@ fn transition(case: &str) {
         );
         let page = SyncClient::new(
             &script,
-            LOOPBACK,
+            loopback(),
             epoch.group(),
             epoch.generation(),
             Zeroizing::new(seed),
@@ -1545,7 +1545,7 @@ fn transition(case: &str) {
     current.origin.replace(Some((signed, next.base(), rev)));
     let client = SyncClient::new(
         &current,
-        LOOPBACK,
+        loopback(),
         next.group(),
         next.generation(),
         Zeroizing::new(seed),
@@ -1735,7 +1735,7 @@ fn rotation_removing_this_device_stops_before_activation() {
     let relay = LocalState::default();
     let client = SyncClient::new(
         &relay,
-        LOOPBACK,
+        loopback(),
         epoch.group(),
         GENERATION,
         Zeroizing::new(b),
@@ -1810,7 +1810,7 @@ fn admission(initial: &[&str], after: &[Option<&str>]) {
     let client = |seed| {
         SyncClient::new(
             &relay,
-            LOOPBACK,
+            loopback(),
             epoch.group(),
             GENERATION,
             Zeroizing::new(seed),
