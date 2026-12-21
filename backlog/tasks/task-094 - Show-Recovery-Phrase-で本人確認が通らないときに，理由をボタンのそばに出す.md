@@ -1,0 +1,30 @@
+---
+id: TASK-094
+title: Show Recovery Phrase で本人確認が通らないときに，理由をボタンのそばに出す
+status: To Do
+assignee: []
+created_date: '2026-12-18T06:35:27Z'
+updated_date: '2026-12-18T06:35:49Z'
+labels: []
+dependencies: []
+ordinal: 100000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+design の VM（第 2 の更新 991b7e56）で Show Recovery Phrase を押しても，本人確認の窓もエラーも出なかった（止まった箇所は未確定）．コードでは，認証の失敗は理由を捨てて Device authentication failed. を上部の Connection にだけ出し，応答が来ない間は何も出さない．canEvaluatePolicy の事前確認と待機の表示がない．グループの作成の後も同じ認証を通るので，作成直後に 24 語を見られないことがある（docs/sync-protocol.md は有効化の後に 24 語を表示すると書く）．調査と最小の直し方: reports/phrasevm-1.md．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 押すと，本人確認の窓か，確認できない理由（LAError の説明，または「この Mac では本人確認ができません」）がボタンのそばに必ず出る
+- [ ] #2 本人確認を待つ間は待機の表示と取り消しがあり，重ねて押しても要求は 1 つだけ
+- [ ] #3 作成の直後に本人確認が通らなくても，あとで同じ画面から 24 語を表示できる
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+design の VM: Show Recovery Phrase を 2 回（AX とマウス）押した後も Connection は Up to date のままで，Device authentication failed. は出なかった．認証の応答が来ていない側とみる（窓も出ていない）．直すときは，応答を待つ間の表示と取り消し，canEvaluatePolicy の結果の表示を先に入れ，診断の記録で止まる箇所を確かめる．
+<!-- SECTION:NOTES:END -->

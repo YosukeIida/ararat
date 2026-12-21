@@ -4,7 +4,7 @@ title: 更新前のデータを戻しても，同期を設定し直せるよう�
 status: In Progress
 assignee: []
 created_date: '2026-12-17T16:09:21Z'
-updated_date: '2026-12-17T21:06:17Z'
+updated_date: '2026-12-18T05:09:41Z'
 labels: []
 dependencies: []
 priority: medium
@@ -41,4 +41,16 @@ Stable の後に入れる 8 件の積み重ねに入った（afterstable-1.md，
 積み重ね 30c66a30 で私の側の全試験も終えた（core と FFI，Swift．結果は finalcheck の orch-core8.log と orch-serial8.log）．
 
 審査（afterstable-review-1.md，2026-12-18）: 最初の更新に入れてよい．必須の修正なし．091 を重ねた積み重ね（d4c52cf0）に載せた．小さい指摘は stacknits で直す．
+
+最初の更新の完成版 f22c669e（7836c371 の上の 35 commit）で orchestrator の全試験が成功: core と FFI 1,089 件（27 件は既定の対象外），Swift 415 件と 949 件，XCTest 8 件，失敗 0．審査の乱数の試験の後に push する．
+
+審査の乱数の試験も合格（update1-review-1.md）．origin/merge/first-update（f22c669e）を push し，design に渡した（orch-to-design-update1-39.md）．merge と VM を待つ．
+
+design の VM（8cdf3b7e）手順 1〜2 で合格: Trip（親，空，タブ入りのフォルダ）を消すと，確認一覧にフォルダ 3 件とタブが出て，別プロファイルのタブは出ない．確定直後に再起動しても，両方の Mac で 4 件と開閉状態が消え，残すタブは残った．手順 3〜5（オフラインの移動，B の並べ替え）は確認中．
+
+design の VM 手順 3（削除が先に届く順）で合格: B1 をオフラインにしてタブを Trip2 のフォルダへ移し，A1 で Trip2 を消して Clear Archive（フォルダ 3 件とタブ）を確定．B1 を戻すと，両方でタブは同じ Space の Today に残り，Trip2 の 4 件は両方から消えた．逆順と手順 4〜5 は確認中．
+
+訂正: 2026-12-18 にこのタスクへ書いた「design の VM 手順 1〜3」の 2 件は，フォルダの Clear Archive（TASK-083）と TASK-067 の結果である（design が 081 と呼んだ）．このタスク（同期の設定し直し）の VM は，版 8 のビルドが要り，まだ行っていない．
+
+最初の更新が develop に入った（4b0e95cd）．版 8 のビルドでの確認（syncagain）が残るので In Progress のまま．
 <!-- SECTION:NOTES:END -->

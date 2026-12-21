@@ -1,10 +1,10 @@
 ---
 id: TASK-067
 title: 削除されたフォルダの外に表示されたタブの並べ替えが，受信を 2 回挟むと別の Mac の移動に勝つのを直す
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-17T04:57:31Z'
-updated_date: '2026-12-17T21:06:17Z'
+updated_date: '2026-12-18T05:09:41Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,7 +19,7 @@ ordinal: 73000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 この場面で，タブが別の Mac の移した先に残り，両方の Mac が一致する
+- [x] #1 この場面で，タブが別の Mac の移した先に残り，両方の Mac が一致する
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -40,4 +40,12 @@ Stable の後に入れる 8 件の積み重ねに入った（afterstable-1.md，
 積み重ね 30c66a30 で私の側の全試験も終えた（core と FFI，Swift．結果は finalcheck の orch-core8.log と orch-serial8.log）．
 
 審査（afterstable-review-1.md，2026-12-18）: 最初の更新に入れてよい．必須の修正なし．091 を重ねた積み重ね（d4c52cf0）に載せた．小さい指摘は stacknits で直す．
+
+最初の更新の完成版 f22c669e（7836c371 の上の 35 commit）で orchestrator の全試験が成功: core と FFI 1,089 件（27 件は既定の対象外），Swift 415 件と 949 件，XCTest 8 件，失敗 0．審査の乱数の試験の後に push する．
+
+審査の乱数の試験も合格（update1-review-1.md）．origin/merge/first-update（f22c669e）を push し，design に渡した（orch-to-design-update1-39.md）．merge と VM を待つ．
+
+design の VM（8cdf3b7e）で合格: 改名だけが届き並べ替えが送信待ちのまま，受信を挟んで再起動し，別の Mac が Work の Pinned へ移してから同期すると，両方で Pinned の同じ位置（Jzzz）に残り，送信待ちは 0．逆の順は試していない．
+
+最初の更新が develop に入った（origin/develop 4b0e95cd，design の merge）．
 <!-- SECTION:NOTES:END -->

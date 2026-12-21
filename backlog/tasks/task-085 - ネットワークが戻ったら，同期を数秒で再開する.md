@@ -1,10 +1,10 @@
 ---
 id: TASK-085
 title: ネットワークが戻ったら，同期を数秒で再開する
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-17T16:47:04Z'
-updated_date: '2026-12-17T21:06:18Z'
+updated_date: '2026-12-18T05:09:41Z'
 labels: []
 dependencies:
   - TASK-059
@@ -20,8 +20,8 @@ ordinal: 91000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 長い切断の後でも，ネットワークが戻って中継に届くようになってから数秒で同期が再開する
-- [ ] #2 中継が求めた待ちと要求数の上限は，復帰の後も守られる
+- [x] #1 長い切断の後でも，ネットワークが戻って中継に届くようになってから数秒で同期が再開する
+- [x] #2 中継が求めた待ちと要求数の上限は，復帰の後も守られる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -36,4 +36,10 @@ Stable の後に入れる 8 件の積み重ねに入った（afterstable-1.md，
 積み重ね 30c66a30 で私の側の全試験も終えた（core と FFI，Swift．結果は finalcheck の orch-core8.log と orch-serial8.log）．
 
 審査（afterstable-review-1.md，2026-12-18）: 最初の更新に入れてよい．必須の修正なし．091 を重ねた積み重ね（d4c52cf0）に載せた．小さい指摘は stacknits で直す．
+
+最初の更新の完成版 f22c669e（7836c371 の上の 35 commit）で orchestrator の全試験が成功: core と FFI 1,089 件（27 件は既定の対象外），Swift 415 件と 949 件，XCTest 8 件，失敗 0．審査の乱数の試験の後に push する．
+
+審査の乱数の試験も合格（update1-review-1.md）．origin/merge/first-update（f22c669e）を push し，design に渡した（orch-to-design-update1-39.md）．merge と VM を待つ．
+
+最初の更新が develop に入った（origin/develop 4b0e95cd，design の merge）．条件は審査（netreturn-review-1.md，afterstable-review-1.md）と試験（復帰後の次の試行 195 秒→2 秒，429，日次枠，毎分 48 要求が変わらない）で確かめた．VM では個別に見ていない．
 <!-- SECTION:NOTES:END -->

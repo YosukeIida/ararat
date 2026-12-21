@@ -1,0 +1,24 @@
+---
+id: TASK-095
+title: バックアップから戻した Mac の置き換えの画面の文を，利用者の言葉にする
+status: To Do
+assignee: []
+created_date: '2026-12-18T07:01:58Z'
+labels: []
+dependencies: []
+ordinal: 101000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+replacepins-1.md の画面案を design が採った（replace-design-1.md）．入れる文は 3 つだけ: 通常の見出しと本文（Restore sync on this Mac / This Mac was restored from a backup. It can’t send edits yet. Review the change to reconnect this Mac, then choose how to merge your workspaces.），確認中の Checking sync history…，確認済みの履歴に届かない時の文（Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing.）．旧版向けの文は入れない．Previous device ID と New device ID の全文は確認画面だけに出す．置き換えが止まる退行の直し（replacepins-2）とは別の単位．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 写しを戻した Mac の見出しと本文が上の文になり，内部の言葉が出ない
+- [ ] #2 置き換えの確認中は Checking sync history… が出る
+- [ ] #3 確認済みの履歴に届かないときは上の文で止まり，送信しない
+- [ ] #4 端末 ID の全文は確認画面だけに出る
+<!-- AC:END -->

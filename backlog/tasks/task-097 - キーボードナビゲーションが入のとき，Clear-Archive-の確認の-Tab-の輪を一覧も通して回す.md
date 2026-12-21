@@ -1,0 +1,23 @@
+---
+id: TASK-097
+title: キーボードナビゲーションが入のとき，Clear Archive の確認の Tab の輪を一覧も通して回す
+status: To Do
+assignee: []
+created_date: '2026-12-18T09:13:35Z'
+labels: []
+dependencies: []
+ordinal: 103000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+design の前面の VM（focusring-design-2.md）: キーボードナビゲーションが入のとき，bc1b8dea と 068c1288 の両方で，(1) 一覧に入った後の Tab で一覧から出ない（4 回押しても一覧のまま），(2) Cancel から Shift-Tab で一覧ではなく Clear Archive に移り，Shift-Tab の輪が Clear Archive ⇄ Cancel だけになる．切のときは輪が正しく回る．第 2 の更新の後の単位．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 入のとき Tab で Cancel → Clear Archive → 一覧 → Cancel と何周でも回る
+- [ ] #2 入のとき Shift-Tab で逆回りに何周でも回る
+- [ ] #3 切のときの輪，枠，TASK-088 の位置の動きは変わらない
+<!-- AC:END -->
