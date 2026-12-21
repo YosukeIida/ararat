@@ -68,6 +68,7 @@ export default defineConfig(({ mode }) => {
       name,
       domains: production ? [productionDomain] : [],
       entrypoint: measure ? "./test/measure.ts" : mode === "checkpoint-test" ? "./test/checkpoint-clock.ts" : "./src/worker.ts",
+      ...(measure && { compatibilityFlags: ["nodejs_als"] }),
       compatibilityDate,
       workersDev: false,
       previewUrls: false,

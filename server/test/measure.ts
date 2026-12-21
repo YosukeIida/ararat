@@ -1,28 +1,63 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Env } from "../src/routes";
 import { binary, cbor, decode, encode, now, tuple } from "../src/wire";
 import worker, { Relay as BaseRelay } from "../src/worker";
 
+function counters(syncMeasure: string, object: string) {
+  return { syncMeasure, object, rows: 0, deletions: 0, proofDeletes: 0, pageRows: 0, alarms: 0, drains: 0 };
+}
+
+const invocation = new AsyncLocalStorage<ReturnType<typeof counters>>();
+
 export class Relay extends BaseRelay {
-  private requests = 0;
-  private wakes = 0;
-  private rows = 0;
-  private deletions = 0;
-  private proofDeletes = 0;
-  private pageRows = 0;
-  private alarms = 0;
-  private started = false;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const storage = ctx.storage;
+    const sql = storage.sql;
+    const exec = sql.exec.bind(sql);
+    sql.exec = <T extends Record<string, SqlStorageValue>>(statement: string, ...args: SqlStorageValue[]) => {
+      const cursor = exec<T>(statement, ...args);
+      const sample = invocation.getStore();
+      if (!sample || sample.syncMeasure === "start") return cursor;
+      sample.rows += cursor.rowsWritten;
+      if (/^\s*DELETE\s+FROM\s+/i.test(statement)) {
+        sample.deletions += cursor.rowsWritten;
+        if (/^\s*DELETE\s+FROM\s+proof\b/i.test(statement)) sample.proofDeletes += cursor.rowsWritten;
+      }
+      if (/\bINTO\s+page_budget\b/i.test(statement)) sample.pageRows += cursor.rowsWritten;
+      return cursor;
+    };
+    const setAlarm = storage.setAlarm.bind(storage);
+    storage.setAlarm = async (...args) => {
+      await setAlarm(...args);
+      const sample = invocation.getStore();
+      if (sample && sample.syncMeasure !== "finish") sample.alarms++;
+    };
+  }
+
+  private async measure<T>(kind: string, work: (sample: ReturnType<typeof counters>) => Promise<T>) {
+    const sample = counters(kind, this.ctx.id.toString());
+    try {
+      return await invocation.run(sample, work, sample);
+    } finally {
+      console.log(this.env.ORIGIN === "http://127.0.0.1:18760" ? JSON.stringify(sample) : sample);
+    }
+  }
 
   override async alarm() {
-    this.wakes++;
-    await super.alarm();
+    await this.measure("alarm", () => super.alarm());
   }
 
   override async fetch(request: Request) {
-    this.requests++;
     const path = new URL(request.url).pathname;
+    const kind = path === "/start" ? "start" : path === "/finish" ? "finish" : "fetch";
+    return this.measure(kind, sample => this.dispatch(request, sample));
+  }
+
+  private async dispatch(request: Request, sample: ReturnType<typeof counters>) {
     const storage = this.ctx.storage;
     const sql = storage.sql;
-    if (path === "/start") {
+    if (sample.syncMeasure === "start") {
       const [head, read, writers] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 3);
       const scope = tuple(tuple(tuple(head, 2)[0], 7)[0], 6);
       if (!Array.isArray(writers)) return new Response(null, { status: 400 });
@@ -40,37 +75,20 @@ export class Relay extends BaseRelay {
           encode([0n, new Uint8Array(32), 0n]), encode(new Uint8Array()), encode([1n, head]));
         sql.exec("INSERT INTO day_budget VALUES (1, ?, 0, 0, 0, 0)", Number(now() / 86400n));
       });
-      const exec = sql.exec.bind(sql);
-      sql.exec = <T extends Record<string, SqlStorageValue>>(statement: string, ...args: SqlStorageValue[]) => {
-        const cursor = exec<T>(statement, ...args);
-        this.rows += cursor.rowsWritten;
-        if (/^\s*DELETE\s+FROM\s+/i.test(statement)) {
-          this.deletions += cursor.rowsWritten;
-          if (/^\s*DELETE\s+FROM\s+proof\b/i.test(statement)) this.proofDeletes += cursor.rowsWritten;
-        }
-        if (/\bINTO\s+page_budget\b/i.test(statement)) this.pageRows += cursor.rowsWritten;
-        return cursor;
-      };
-      const setAlarm = storage.setAlarm.bind(storage);
-      storage.setAlarm = async (...args) => {
-        await setAlarm(...args);
-        this.alarms++;
-      };
-      this.started = true;
       return cbor(null);
     }
-    if (!this.started) return new Response(null, { status: 503 });
-    if (path === "/finish") {
-      const alarms = this.alarms;
-      let drains = 0;
+    if (!sql.exec("SELECT 1 FROM sync_group WHERE slot = 1").toArray().length) {
+      return new Response(null, { status: 503 });
+    }
+    if (sample.syncMeasure === "finish") {
       while (sql.exec("SELECT 1 FROM proof LIMIT 1").toArray().length) {
-        const before = this.proofDeletes;
+        const before = sample.proofDeletes;
         await storage.deleteAlarm();
         await super.alarm();
-        drains++;
-        if (before === this.proofDeletes) throw new Error("Uncollected proofs");
+        sample.drains++;
+        if (before === sample.proofDeletes) throw new Error("Uncollected proofs");
       }
-      return cbor([this.rows, this.deletions, this.proofDeletes, this.pageRows, alarms, this.requests, this.wakes, drains].map(BigInt));
+      return cbor(null);
     }
     return super.fetch(request);
   }

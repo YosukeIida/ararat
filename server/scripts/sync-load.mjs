@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { loadCpu } from "./measure.mjs";
+import { loadMetrics, totals } from "./measure.mjs";
 import { once } from "node:events";
 import { parseArgs } from "node:util";
-import { createServer } from "vite";
+import { createLogger, createServer } from "vite";
 
 const { values: { count, devices, speed, stagger, staging, report } } = parseArgs({ options: {
   count: { type: "string", default: "120" },
@@ -13,18 +13,32 @@ const { values: { count, devices, speed, stagger, staging, report } } = parseArg
   report: { type: "string" },
   staging: { type: "boolean" },
 } });
-function print(table, label, seconds) {
-  console.log(table[0], label, "|");
-  console.log(table[1] + "---|");
-  console.log(table[2], seconds, "|");
+function print(stats, metrics, label) {
+  const { commits, peerFetches, checks, inserts, proof, winners, commitRetries, slotConflicts,
+    retried, retryMs, maxRetries, maxWait, maxTtl, elapsed } = stats;
+  const { rows, deletions, proofDeletes, pageRows, alarms, wakes, drains, cpu } = metrics;
+  if (proofDeletes !== commits || pageRows !== peerFetches + checks) {
+    throw new Error("Proof deletions or page_budget writes differ from the driver counts");
+  }
+  const columns = {
+    commits, "peer fetches": peerFetches, "checks + ACKs": checks, inserts, "page_budget rows": pageRows,
+    "rowsWritten incl. DELETE": rows, DELETE: deletions, "real setAlarm": alarms, "real wakes": wakes,
+    "forced drains": drains, total: rows + alarms, "proof mean/max B": proof, "first slots": winners,
+    "commit 409 retries": commitRetries, "slot 409 responses": slotConflicts, "retried slots": retried,
+    "real retry p50/p95 ms": retryMs, "max retries/device": maxRetries, "real max wait/device ms": maxWait,
+    "real max slot TTL s": maxTtl, "elapsed s": elapsed, [label]: cpu,
+  };
+  console.log("| " + Object.keys(columns).join(" | ") + " |");
+  console.log("|" + "---|".repeat(Object.keys(columns).length));
+  console.log("| " + Object.values(columns).join(" | ") + " |");
 }
 
 if (report) {
-  const { from, to, requests, wakes, table } = JSON.parse(readFileSync(report, "utf8"));
-  if (![from, to, requests, wakes].every(Number.isSafeInteger) || to <= from || requests < 1) {
+  const { from, to, stats } = JSON.parse(readFileSync(report, "utf8"));
+  if (![from, to, stats?.requests].every(Number.isSafeInteger) || to <= from || stats.requests < 2) {
     throw new Error("Invalid staging interval");
   }
-  print(table, "Worker + DO CPU ms", await loadCpu(from, to, requests, wakes));
+  print(stats, await loadMetrics(from, to, stats.requests), "Worker + DO CPU ms");
   process.exit();
 }
 
@@ -44,7 +58,14 @@ function cpu() {
 }
 
 process.env.MEASURE_ORIGIN = origin;
-const server = await createServer({ logLevel: "error", mode: staging ? "measure-probe" : "measure", server: { port: 18760 } });
+const entries = [];
+const logger = createLogger("error");
+logger.info = line => {
+  if (line.startsWith('{"syncMeasure":')) entries.push(JSON.parse(line));
+};
+const server = await createServer({
+  customLogger: logger, mode: staging ? "measure-probe" : "measure", server: { port: 18760 },
+});
 try {
   await server.listen();
   const from = Date.now();
@@ -59,13 +80,13 @@ try {
   let output = "";
   child.stdout.on("data", chunk => output += chunk);
   const [code] = await once(child, "close");
-  const table = output.split("\n").filter(line => line.startsWith("|"));
-  if (code !== 0 || table.length !== 3) throw new Error(output);
+  const line = output.split("\n").find(line => line.startsWith("load "));
+  if (code !== 0 || !line) throw new Error(output);
+  const stats = JSON.parse(line.slice(5));
   if (staging) {
-    const [, requests, wakes] = output.match(/events (\d+) (\d+)/).map(Number);
-    console.log(JSON.stringify({ from, to: Date.now(), requests, wakes, table }));
+    console.log(JSON.stringify({ from, to: Date.now(), stats }));
   } else {
-    print(table, "workerd CPU s", (cpu() - before).toFixed(2));
+    print(stats, { ...totals(entries, stats.requests), cpu: (cpu() - before).toFixed(2) }, "workerd CPU s");
   }
 } finally {
   await server.close();
