@@ -83,7 +83,7 @@ export function route(request: Request, origin: string): Route {
     requireThat(kind === "slot" || kind === "commit" || kind === "release" || kind === "page" || kind === "state-ack" || kind === "base", 404);
     return { kind, target, group: id(state[1], 16, 404), epoch: decimal(state[2], 1n) };
   }
-  if (target.startsWith("/v2/")) requireThat(/^\/v2\/groups\/[^/]+\/(bootstrap\?|pair\/|membership$)/.test(target), 404);
+  if (target.startsWith("/v2/")) requireThat(/^\/v2\/groups\/[^/]+\/(bootstrap\?|pair\/|membership$|epochs\/[0-9]+\/limits$)/.test(target), 404);
   const groupPath = /^\/v[12]\/groups\/([A-Za-z0-9_-]+)\/(.+)$/.exec(url.pathname);
   requireThat(groupPath, 404);
   const group = id(groupPath[1], 16, 404);

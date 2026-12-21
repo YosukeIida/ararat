@@ -1,0 +1,248 @@
+use super::*;
+use crate::sync::transport::Limits;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Limit {
+    Interval(u64),
+    Ordinary(u64),
+    Capacity(u64),
+    Pages(u64),
+    Oversized,
+}
+
+#[derive(Debug)]
+pub struct SendStatus {
+    pub pending: usize,
+    pub limit: Option<Limit>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Pace {
+    window: Option<(Group, u64, u64)>,
+    budget: Option<(u64, u64)>,
+    last: u64,
+    jitter_until: u64,
+    limit: Option<Limit>,
+}
+
+pub(super) fn midnight(now: u64) -> u64 {
+    (now / 86400 + 1).saturating_mul(86400)
+}
+
+pub(super) fn remaining(rows: u64, seconds: u64, writers: u64, retry: u64) -> u64 {
+    rows.saturating_sub(seconds.div_ceil(300) * 2 * writers)
+        .saturating_sub(retry)
+}
+
+fn resume_at(now: u64) -> Result<u64> {
+    Ok(now.saturating_add(1 + u64::from(crypto::random::<1>()?[0] % 2)))
+}
+
+impl StatePin {
+    fn estimate(&self, rows: u64, seconds: u64) -> u64 {
+        remaining(rows, seconds, self.stored.members.len() as u64, 9)
+    }
+
+    pub(super) fn fits_day(&self, cost: u64) -> Result<bool> {
+        Ok(self.allowance(self.estimate(50000, 86400), cost)? > 0)
+    }
+
+    pub(super) fn allowance(&self, rows: u64, cost: u64) -> Result<u64> {
+        self.member(self.stored.local)?;
+        Ok(rows / self.stored.members.len() as u64 / cost)
+    }
+}
+
+pub(super) fn plan(
+    pin: &StatePin,
+    rows: u64,
+    cost: u64,
+    now: u64,
+    last: u64,
+) -> Result<Option<Limit>> {
+    let reset = midnight(now);
+    if !pin.fits_day(cost)? {
+        return Ok(Some(Limit::Oversized));
+    }
+    let sends = pin.allowance(rows, cost)?;
+    if sends == 0 {
+        return Ok(Some(Limit::Ordinary(reset)));
+    }
+    if rows < 5000 {
+        let due = last.saturating_add((reset - now).div_ceil(sends));
+        if due > now {
+            return Ok(Some(Limit::Interval(due.min(reset))));
+        }
+    }
+    Ok(None)
+}
+
+impl Replica<'_> {
+    pub fn schedule(&mut self, now: u64, resumed: bool) -> Result<Option<u64>> {
+        self.import_pending()?;
+        let mut pace = Pace::load(self.db)?.unwrap_or_default();
+        if resumed {
+            pace.budget = None;
+            pace.jitter_until = resume_at(now)?;
+        }
+        let due = pace.observe(&self.image, now);
+        pace.save(self.db)?;
+        Ok(due)
+    }
+
+    pub fn send_status(&self) -> Result<SendStatus> {
+        let daily = self
+            .db
+            .query_row(
+                "SELECT daily,retry FROM sync_pace WHERE daily IS NOT NULL AND retry>0",
+                [],
+                |r| {
+                    let at = r.get::<_, i64>(1)? as u64;
+                    Ok(match r.get::<_, String>(0)?.as_str() {
+                        "pages" => Limit::Pages(at),
+                        "capacity" => Limit::Capacity(at),
+                        _ => Limit::Ordinary(at),
+                    })
+                },
+            )
+            .optional()?;
+        let limit = daily.or(Pace::load(self.db)?.and_then(|p| p.limit));
+        Ok(SendStatus {
+            pending: self.pending(),
+            limit,
+        })
+    }
+}
+
+impl Pace {
+    pub(super) fn load(db: &Connection) -> Result<Option<Self>> {
+        let row = db
+            .query_row(
+                "SELECT schedule,stale FROM sync_pace WHERE schedule IS NOT NULL",
+                [],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        let Some((raw, stale)) = row else {
+            return Ok(None);
+        };
+        let mut pace: Self = unpack(&raw)?;
+        if stale {
+            pace.budget = None;
+        }
+        Ok(Some(pace))
+    }
+
+    pub(super) fn save(&self, db: &Connection) -> Result<()> {
+        db.execute("INSERT INTO sync_pace(slot,retry,times,schedule) VALUES(1,0,x'80',?1) ON CONFLICT(slot) DO UPDATE SET schedule=excluded.schedule", [pack(self)?])?;
+        Ok(())
+    }
+
+    fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
+        let Some(tail) = image.queue.back() else {
+            self.window = None;
+            self.limit = None;
+            return None;
+        };
+        let (id, first, latest) = self.window.unwrap_or((tail.id, now, now));
+        let latest = if tail.id == id { latest } else { now };
+        self.window = Some((tail.id, first, latest));
+        Some(
+            first
+                .saturating_add(10)
+                .min(latest.saturating_add(3))
+                .max(self.jitter_until),
+        )
+    }
+
+    pub(super) fn check(
+        &mut self,
+        replica: &Replica<'_>,
+        s: &Session<'_>,
+        now: u64,
+        cost: Option<u64>,
+    ) -> Result<Option<Progress>> {
+        let db = replica.db;
+        let pin = &replica.image.pin;
+        let due = self.observe(&replica.image, now);
+        let reset = midnight(now);
+        if let Some(Limit::Capacity(at)) = self.limit
+            && now < at
+        {
+            return Ok(Some(Progress::Wait(at)));
+        }
+        let estimate = |rows| pin.estimate(rows, reset - now);
+        let rollover = self.budget.is_some_and(|(at, _)| midnight(at) != reset);
+        let waiting = match self.limit {
+            Some(Limit::Ordinary(t) | Limit::Interval(t)) if now < t => match (self.budget, cost) {
+                (Some((_, rows)), Some(cost)) => {
+                    plan(pin, estimate(rows), cost, now, self.last)?.is_some()
+                }
+                _ => true,
+            },
+            _ => false,
+        };
+        let sending = !waiting && cost.is_some() && due.is_some_and(|at| now >= at);
+        if rollover
+            || self.budget.is_none_or(|(at, rows)| {
+                sending && (now.saturating_sub(at) >= 600 || estimate(rows) < 5000)
+            })
+        {
+            let value = match s.post(db, "limits", vec![])? {
+                Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+                Reply::Conflict => return Ok(Some(Progress::NewBase)),
+                Reply::Data(value) => value,
+            };
+            let limits = Limits::parse(&value, now)?;
+            self.budget = Some((now, 50000 - limits.used));
+            if rollover
+                || matches!(self.limit,Some(Limit::Ordinary(at) | Limit::Capacity(at)) if at<=now)
+            {
+                self.jitter_until = resume_at(now)?;
+            }
+            db.execute("UPDATE sync_pace SET stale=0,daily=NULL", [])?;
+        }
+        let Some(cost) = cost else {
+            self.save(db)?;
+            return Ok(None);
+        };
+        let (_, balance) = self.budget.ok_or_else(|| invalid("Missing send budget"))?;
+        let rows = estimate(balance);
+        let next = plan(pin, rows, cost, now, self.last)?;
+        self.limit = match (self.limit, next) {
+            (Some(Limit::Interval(t)), Some(Limit::Interval(other))) if t > other && t > now => {
+                Some(Limit::Interval(t))
+            }
+            _ => next,
+        };
+        self.save(db)?;
+        let mut at = due.unwrap_or(now).max(self.jitter_until);
+        match self.limit {
+            Some(Limit::Oversized) => return Err(invalid("Sync unit exceeds daily budget")),
+            Some(
+                Limit::Ordinary(t) | Limit::Interval(t) | Limit::Pages(t) | Limit::Capacity(t),
+            ) => at = at.max(t),
+            None => {}
+        }
+        Ok((at > now).then_some(Progress::Wait(at)))
+    }
+
+    pub(super) fn oversized(&mut self, db: &Connection) -> Result<Progress> {
+        self.limit = Some(Limit::Oversized);
+        self.save(db)?;
+        Err(invalid("Sync unit exceeds size limit"))
+    }
+
+    pub(super) fn refused(&mut self, limit: Limit) {
+        self.limit = Some(limit);
+        self.budget = None;
+    }
+
+    pub(super) fn sent(&mut self, db: &Connection, now: u64, cost: u64) -> Result<()> {
+        self.last = now;
+        if let Some((_, rows)) = &mut self.budget {
+            *rows = rows.saturating_sub(cost);
+        }
+        self.save(db)
+    }
+}

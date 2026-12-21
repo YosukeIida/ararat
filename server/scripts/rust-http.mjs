@@ -25,7 +25,7 @@ const tests = cycle ? [
   "recovery_resumes_admission_without_adding_a_second_device",
   "restored_copy_replacement",
 ].map(name => "sync_actions::cycle_test::" + name) : [
-  ...(argument === "--checkpoint" ? ["state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
+  ...(argument === "--checkpoint" ? ["sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
   checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
     : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
 ];
@@ -46,7 +46,7 @@ for (const test of tests) {
     await server.listen();
     const result = spawn("cargo", [
       "test", "--locked", "--release", "--manifest-path", "../core/Cargo.toml",
-      "-p", ...(cycle ? ["ararat-ffi", "--lib"] : ["ararat-core", "--test", "sync_http"]),
+      "-p", ...(cycle ? ["ararat-ffi", "--lib"] : ["ararat-core", ...(test.startsWith("sync::") ? ["--lib"] : ["--test", "sync_http"])]),
       test, "--", "--ignored", "--nocapture", "--exact",
     ], {
       stdio: "inherit",

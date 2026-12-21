@@ -163,7 +163,8 @@ test("rechecks registration, roster, floor, overrides and ordinary budget withou
   ] as const) {
     await sql(db => { db.exec(change); });
     const before = await snapshot();
-    await result(await post("commit", body), status);
+    const reply = await result(await post("commit", body), status);
+    if (status === 507) expect(reply).toEqual([507n, 86400n - now() % 86400n]);
     expect(await snapshot()).toEqual(before);
     await sql(db => { db.exec(restore); });
   }
@@ -241,7 +242,7 @@ test("insufficient physical space leaves the budget and ticket available for ret
   const body = await attempt(await reserve());
   const before = await snapshot();
   vi.spyOn(RelayStorage.prototype, "fits").mockReturnValueOnce(false);
-  await result(await post("commit", body), 507);
+  expect(await result(await post("commit", body), 507)).toEqual([507n, null]);
   expect(await snapshot()).toEqual(before);
   await result(await post("commit", body));
 });
@@ -827,7 +828,7 @@ test("a commit schedules collection but cannot bypass the daily proof quota", as
 test.each(["overlay", "added"])("one excess item in %s rejects the commit without consuming its ticket", async column => {
   const body = await attempt(await reserve());
   await sql(db => { db.exec("UPDATE meta SET " + column + "=99998 WHERE n=1"); });
-  await result(await post("commit", body), 507);
+  expect(await result(await post("commit", body), 507)).toEqual([507n, null]);
   await sql(db => { db.exec("UPDATE meta SET " + column + "=99997 WHERE n=1"); });
   await result(await post("commit", body));
 });
@@ -837,7 +838,7 @@ test("commit reserves the next rotation and unused proof allowance down to the l
   const reserveBytes = 998 * 262144 + 15 * 1024 * 1024 + 256 * 1024 + 101760 * 1368;
   let free = reserveBytes + encode(body).length + 4096 - 1;
   vi.spyOn(RelayStorage.prototype, "fits").mockImplementation(growth => growth <= free);
-  await result(await post("commit", body), 507);
+  expect(await result(await post("commit", body), 507)).toEqual([507n, null]);
   ++free;
   await result(await post("commit", body));
 });
@@ -857,4 +858,29 @@ test("an old epoch tombstone cannot free space for overlay row 100001", async ()
   });
   const response = await post("commit", await attempt(await reserve()));
   expect([overlay, response.status]).toEqual([0, 507]);
+});
+
+test("v2 limits reads leave day_budget unchanged across UTC midnight", async () => {
+  const sender = await identity(seed);
+  const limits = async () => tuple(await result(await send("GET", path + "limits", sender, undefined,
+    { epoch: 3n, read: epochSeed, domain: "ararat-sync/v2/request" })), 9).slice(6);
+  await sql(db => { db.exec("UPDATE day_budget SET ordinary=49990"); });
+  const before = await snapshot();
+  const reset = (now() / 86400n + 1n) * 86400n;
+  expect(await limits()).toEqual([49990n, 0n, reset]);
+  await collected(6400n);
+  expect(await limits()).toEqual([49990n, 0n, reset]);
+  const withCollection = await snapshot();
+  seconds = Number(reset);
+  expect(await limits()).toEqual([0n, 0n, reset + 86400n]);
+  expect(await snapshot()).toEqual(withCollection);
+  expect(withCollection[4]).toEqual(before[4]);
+});
+
+test("concurrent commits spend the last 17 ordinary rows only once", async () => {
+  const body = await attempt(await reserve());
+  await sql(db => { db.exec("UPDATE day_budget SET ordinary=49983"); });
+  const replies = await Promise.all([post("commit", body), post("commit", body)]);
+  expect(await result(replies[0])).toEqual(await result(replies[1]));
+  expect((await snapshot())[4][0].ordinary).toBe(50000);
 });

@@ -39,11 +39,34 @@ pub struct Limits {
     pub bytes: u64,
     pub metadata: u64,
     pub available: u64,
-    used: u64,
+    pub(super) used: u64,
     reset: Option<u64>,
 }
 
 impl Limits {
+    pub(super) fn parse(value: &Value, seconds: u64) -> Result<Self> {
+        let [tail, size, logs, bytes, metadata, available, used, protection, reset] = tuple(value)?;
+        let logs = number(logs)?;
+        let bytes = number(bytes)?;
+        let metadata = number(metadata)?;
+        let available = number(available)?;
+        if number(tail)? > logs.min(1024) || number(size)? > bytes.min(8 * 1024 * 1024)
+            || logs > 100_000 || bytes > 224 * 1024 * 1024 || metadata > 16 * 1024 * 1024
+            || available > 1_000_000_000 || number(protection)? > 30_000
+        {
+            return Err(invalid("Invalid relay capacity"));
+        }
+        let used = number(used)?;
+        let reset = match reset {
+            Value::Null => None,
+            value => Some(natural(value)?),
+        };
+        if used > 50_000 || reset.is_some_and(|at| at != (seconds / 86400 + 1).saturating_mul(86400)) {
+            return Err(invalid("Invalid daily write limits"));
+        }
+        Ok(Limits { logs, bytes, metadata, available, used, reset })
+    }
+
     pub fn daily_reset(&self, charge: u64) -> Option<DailyLimit> {
         (50_000 - self.used < charge).then_some(DailyLimit { reset: self.reset })
     }
@@ -1144,26 +1167,7 @@ impl<'a> Client<'a> {
             256,
         )?;
         let value = decode(&raw, 256)?;
-        let [tail, size, logs, bytes, metadata, available, used, protection, reset] = tuple(&value)?;
-        let logs = number(logs)?;
-        let bytes = number(bytes)?;
-        let metadata = number(metadata)?;
-        let available = number(available)?;
-        if number(tail)? > logs.min(1024) || number(size)? > bytes.min(8 * 1024 * 1024)
-            || logs > 100_000 || bytes > 224 * 1024 * 1024 || metadata > 16 * 1024 * 1024
-            || available > 1_000_000_000 || number(protection)? > 30_000
-        {
-            return Err(invalid("Invalid relay capacity"));
-        }
-        let used = number(used)?;
-        let reset = match reset {
-            Value::Null => None,
-            value => Some(natural(value)?),
-        };
-        if used > 50_000 || reset.is_some_and(|at| at != (seconds / 86400 + 1).saturating_mul(86400)) {
-            return Err(invalid("Invalid daily write limits"));
-        }
-        Ok(Limits { logs, bytes, metadata, available, used, reset })
+        Limits::parse(&value, seconds)
     }
 
     pub fn append(&self, sealed: &Sealed, seconds: u64) -> Result<()> {
@@ -1213,12 +1217,13 @@ impl<'a> Client<'a> {
     }
 
     pub fn state_request(&self, epoch: u64, read_key: &Digest, seconds: u64, action: &str, body: Vec<u8>) -> Result<Response> {
-        if !matches!(action, "slot" | "commit" | "release" | "page" | "ack") {
+        if !matches!(action, "slot" | "commit" | "release" | "page" | "ack" | "limits") {
             return Err(invalid("Unknown state route"));
         }
         let path = format!("/v2/groups/{}/epochs/{epoch}/{action}", base64url(&self.group));
         let auth = Auth { seconds, epoch: Some(epoch), read_key: Some(read_key), recovery: None };
-        self.exchange(Method::Post, &path, body, 2 * LOG_LIMIT, Some(auth), None).map(|(response, _)| response)
+        let (method, cap) = if action == "limits" { (Method::Get, 256) } else { (Method::Post, 2 * LOG_LIMIT) };
+        self.exchange(method, &path, body, cap, Some(auth), None).map(|(response, _)| response)
     }
 
     pub(super) fn matches_state(&self, group: Group, generation: Group) -> bool {

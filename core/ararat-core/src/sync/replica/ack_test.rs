@@ -126,6 +126,7 @@ impl Transport for Http {
             "@-",
             &r.url,
         ]);
+        cmd.args(["-X", r.method.as_str()]);
         for (k, v) in r.headers {
             cmd.args(["-H", &format!("{k}: {v}")]);
         }
@@ -640,5 +641,352 @@ fn matching_report_still_requires_signature() -> Result<()> {
         result,
         Err(AckError::Failed(invalid("Invalid sync signature")))
     );
+    Ok(())
+}
+
+#[test]
+fn continuous_edits_wait_at_most_ten_seconds() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    for i in 0..=9 {
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.queue(vec![edit(&i.to_string())], vec![])?;
+        assert_eq!(mac.schedule(NOW + i, false)?, Some(NOW + (i + 3).min(10)));
+    }
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 10);
+    Ok(())
+}
+
+#[test]
+fn absent_writer_shares_budget_and_roster_changes_recompute_it() -> Result<()> {
+    let mut pin = initial().2;
+    assert_eq!(pin.allowance(35, 9)?, 3);
+    pin.stored.members.push((public_key(&[46; 32]), [2; 16]));
+    assert_eq!(pin.allowance(35, 9)?, 1);
+    assert_eq!(pin.allowance(35, 8)?, 2);
+    assert_eq!(pin.allowance(17, 9)?, 0);
+    pin.stored.members.remove(0);
+    assert!(pin.allowance(35, 9).is_err());
+    Ok(())
+}
+
+#[test]
+fn low_rows_extend_interval_only_below_five_thousand() -> Result<()> {
+    let pin = initial().2;
+    let plan = |rows, cost| pace::plan(&pin, rows, cost, 86400, 86400);
+    assert_eq!(plan(5000, 9)?, None);
+    assert_eq!(plan(4999, 9)?, Some(Limit::Interval(86400 + 156)));
+    assert_eq!(plan(8, 9)?, Some(Limit::Ordinary(172800)));
+    assert_eq!(plan(50000, 50001)?, Some(Limit::Oversized));
+    assert_eq!(
+        pace::plan(&pin, 0, 9, 172799, 0)?,
+        Some(Limit::Ordinary(172800))
+    );
+    assert_eq!(pace::plan(&pin, 50000, 9, 172800, 0)?, None);
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn paced_edits_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("a")], vec![])?;
+    mac.schedule(NOW, false)?;
+    mac.queue(vec![edit("b")], vec![])?;
+    mac.schedule(NOW + 1, false)?;
+    let sync = |mac: &mut Replica<'_>, now| {
+        mac.sync(&client, &READ, &READ, now, 128, &Workspace::default())
+    };
+    assert_eq!(sync(&mut mac, NOW + 3)?, Progress::Wait(NOW + 4));
+    assert_eq!(sync(&mut mac, NOW + 4)?, Progress::Current);
+    assert_eq!(mac.image.revision()?, 2);
+    assert_eq!(mac.pending(), 0);
+    let reply = client.state_request(1, &READ, NOW + 4, "limits", vec![])?;
+    assert_eq!(number(&tuple::<9>(&decode(&reply.body, 256)?)?[6])?, 12);
+    Ok(())
+}
+
+#[test]
+fn reserve_only_future_acks_and_retry_rows() {
+    assert_eq!(pace::remaining(100, 600, 2, 9), 83);
+    assert_eq!(pace::remaining(1, 600, 2, 9), 0);
+}
+
+struct PageLimit;
+impl Transport for PageLimit {
+    fn execute(&self, r: Request) -> Result<Response> {
+        assert!(r.url.ends_with("/page"));
+        Ok(Response {
+            status: 429,
+            body: encode(&array([uint(429), uint(86400 - NOW % 86400)])),
+        })
+    }
+}
+#[test]
+fn page_limit_survives_reopen() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let client = Client::new(&PageLimit, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("one")], vec![])?;
+    let reset = NOW + 86400 - NOW % 86400;
+    assert_eq!(
+        mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default())?,
+        Progress::Wait(reset)
+    );
+    let status = Replica::open(&db, &pins)?.send_status()?;
+    assert_eq!(status.pending, 1);
+    assert_eq!(status.limit, Some(Limit::Pages(reset)));
+    Ok(())
+}
+
+#[derive(Default)]
+struct Quota {
+    capacity: std::cell::Cell<bool>,
+    commits: std::cell::Cell<u32>,
+    slots: std::cell::Cell<u32>,
+    reads: std::cell::Cell<u32>,
+    exhaust: std::cell::Cell<bool>,
+    used: std::cell::Cell<Option<u64>>,
+    pages: std::cell::Cell<u32>,
+}
+impl Transport for Quota {
+    fn execute(&self, mut r: Request) -> Result<Response> {
+        if r.url.ends_with("/limits") {
+            self.reads.set(self.reads.get() + 1);
+            if let Some(used) = self.used.get() {
+                let mut reply = Http.execute(r)?;
+                let mut fields = tuple::<9>(&decode(&reply.body, 256)?)?.clone();
+                fields[6] = uint(used);
+                reply.body = encode(&array(fields));
+                return Ok(reply);
+            }
+        }
+        if r.url.ends_with("/page") {
+            self.pages.set(self.pages.get() + 1);
+        }
+        if r.url.ends_with("/slot") {
+            self.slots.set(self.slots.get() + 1);
+        }
+        if r.url.ends_with("/commit") {
+            self.commits.set(self.commits.get() + 1);
+            if self.capacity.get() {
+                return Ok(Response {
+                    status: 507,
+                    body: encode(&array([uint(507), Value::Null])),
+                });
+            }
+        }
+        if r.url.ends_with("/commit") && self.exhaust.replace(false) {
+            r.headers.push(("X-Test-Quota".into(), "1".into()));
+        }
+        Http.execute(r)
+    }
+}
+
+#[test]
+#[ignore]
+fn quota_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let relay = Quota::default();
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run =
+        |t| Replica::open(&db, &pins)?.sync(&client, &READ, &READ, t, 128, &Workspace::default());
+    let enqueue = |id, t| {
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.queue(vec![edit(id)], vec![])?;
+        mac.schedule(t, false)
+    };
+    enqueue("first", NOW)?;
+    assert_eq!(run(NOW + 3)?, Progress::Current);
+    assert_eq!(run(NOW + 300)?, Progress::Current);
+    assert_eq!(relay.reads.get(), 1);
+    enqueue("second", NOW + 301)?;
+    relay.exhaust.set(true);
+    let reset = NOW + 86400 - NOW % 86400;
+    assert_eq!(run(NOW + 304)?, Progress::Wait(reset));
+    let status = Replica::open(&db, &pins)?.send_status()?;
+    assert_eq!(status.pending, 1);
+    assert_eq!(status.limit, Some(Limit::Ordinary(reset)));
+    let before = relay.pages.get();
+    assert_eq!(run(NOW + 605)?, Progress::Wait(reset));
+    assert!(relay.pages.get() > before);
+    assert_eq!(relay.reads.get(), 2);
+    assert_eq!(run(NOW + 905)?, Progress::Wait(reset));
+    assert_eq!(relay.reads.get(), 2);
+    let Progress::Wait(at) = run(reset)? else {
+        panic!()
+    };
+    assert!((reset + 1..=reset + 2).contains(&at));
+    assert_eq!(run(at)?, Progress::Current);
+    assert_eq!(relay.reads.get(), 3);
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.pending(), 0);
+    assert_eq!(mac.send_status()?.limit, None);
+    Ok(())
+}
+
+#[test]
+fn concurrent_writers_cannot_plan_more_than_the_shared_rows() -> Result<()> {
+    let mut pin = initial().2;
+    pin.stored.members.push((public_key(&[46; 32]), [2; 16]));
+    for rows in [0, 17, 18, 35, 36, 4999, 50000] {
+        let a = pin.allowance(rows, 9)?;
+        pin.stored.local = digest(&public_key(&[46; 32]));
+        let b = pin.allowance(rows, 12)?;
+        assert!(a * 9 + b * 12 <= rows);
+        pin.stored.local = digest(&public_key(&A));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn low_balance_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let relay = Quota::default();
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run =
+        |t| Replica::open(&db, &pins)?.sync(&client, &READ, &READ, t, 128, &Workspace::default());
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.schedule(NOW, true)?;
+    assert_eq!(run(NOW)?, Progress::Current);
+    assert_eq!(run(NOW + 600)?, Progress::Current);
+    assert_eq!(relay.reads.get(), 1);
+    mac.queue(vec![edit("one")], vec![])?;
+    mac.schedule(NOW + 601, false)?;
+    relay.used.set(Some(47000));
+    assert_eq!(run(NOW + 604)?, Progress::Current);
+    assert_eq!(relay.reads.get(), 2);
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("two")], vec![])?;
+    mac.schedule(NOW + 605, false)?;
+    let Progress::Wait(at) = run(NOW + 608)? else {
+        panic!()
+    };
+    assert!(at > NOW + 608);
+    assert_eq!(relay.reads.get(), 3);
+    assert_eq!(mac.send_status()?.limit, Some(Limit::Interval(at)));
+    relay.used.set(Some(50000));
+    let reset = NOW + 86400 - NOW % 86400;
+    assert_eq!(run(at)?, Progress::Wait(reset));
+    assert_eq!(relay.reads.get(), 4);
+    assert_eq!(
+        Replica::open(&db, &pins)?.send_status()?.limit,
+        Some(Limit::Ordinary(reset))
+    );
+    relay.used.set(None);
+    Replica::open(&db, &pins)?.schedule(at + 1, true)?;
+    assert_eq!(run(at + 4)?, Progress::Current);
+    assert_eq!(relay.reads.get(), 5);
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn indivisible_unit_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let relay = Quota::default();
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(
+        vec![edit("one")],
+        (0..2048)
+            .map(|i| Key::v1("future", &i.to_string()))
+            .collect(),
+    )?;
+    mac.schedule(NOW, false)?;
+    for t in [NOW + 3, NOW + 86400] {
+        let mut mac = Replica::open(&db, &pins)?;
+        assert!(
+            mac.sync(&client, &READ, &READ, t, 128, &Workspace::default())
+                .is_err()
+        );
+        let saved = Replica::open(&db, &pins)?;
+        assert_eq!(saved.pending(), 1);
+        assert_eq!(saved.send_status()?.limit, Some(Limit::Oversized));
+        assert_eq!(saved.image.revision()?, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn full_day_reserves_eight_writers_acks_before_sizing() -> Result<()> {
+    let mut pin = initial().2;
+    for i in 2..=8 {
+        pin.stored.members.push((public_key(&[i; 32]), [i; 16]));
+    }
+    assert_eq!(
+        pace::plan(&pin, 0, 5672, 86400, 0)?,
+        Some(Limit::Ordinary(172800))
+    );
+    assert_eq!(pace::plan(&pin, 0, 5673, 86400, 0)?, Some(Limit::Oversized));
+    Ok(())
+}
+
+#[test]
+fn wake_delays_an_already_due_edit() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("one")], vec![])?;
+    mac.schedule(NOW, false)?;
+    assert!((NOW + 21..=NOW + 22).contains(&mac.schedule(NOW + 20, true)?.unwrap()));
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn review_capacity_507_http() -> Result<()> {
+    let (_, dir, pin) = initial();
+    seed_group(&pin.stored.signed, dir.base)?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let relay = Quota::default();
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run =
+        |t| Replica::open(&db, &pins)?.sync(&client, &READ, &READ, t, 128, &Workspace::default());
+    relay.capacity.set(true);
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("one")], vec![])?;
+    mac.schedule(NOW, false)?;
+    let reset = NOW + 86400 - NOW % 86400;
+    for t in [3, 300, 600, 900] {
+        assert_eq!(run(NOW + t)?, Progress::Wait(reset));
+    }
+    assert_eq!(relay.commits.get(), 1);
+    assert_eq!(relay.slots.get(), 1);
+    assert_eq!(relay.reads.get(), 1);
+    assert!(relay.pages.get() >= 4);
+    assert_eq!(mac.send_status()?.limit, Some(Limit::Capacity(reset)));
+    relay.capacity.set(false);
+    let Progress::Wait(at) = run(reset)? else {
+        panic!()
+    };
+    assert!((reset + 1..=reset + 2).contains(&at));
+    assert_eq!(run(at)?, Progress::Current);
+    assert_eq!(relay.reads.get(), 2);
     Ok(())
 }

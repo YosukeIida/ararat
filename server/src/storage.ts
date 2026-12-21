@@ -1,4 +1,4 @@
-import { binary, decode, encode, equal, fromKey, now, requireThat, tuple, u64key, uint, type Bytes, type Value } from "./wire";
+import { binary, decode, encode, equal, fromKey, HttpError, now, requireThat, tuple, u64key, uint, type Bytes, type Value } from "./wire";
 import { fresh, principal, type Proof, type Route } from "./routes";
 
 export const metaSlot = { retired: -2, switched: -1, head: 1, base: 2, bitmap: 3, boundary: 4, collected: 5 };
@@ -385,10 +385,12 @@ export class RelayStorage {
     return budget?.day === day ? budget : { day, ordinary: 0, protection: 0, remaining: 0, replacements: 0 };
   }
 
-  charge(writes: number, mode: "ordinary" | "protection" | "reserve" | "cleanup", replace = false, release = false) {
+  charge(writes: number, mode: "commit" | "ordinary" | "protection" | "reserve" | "cleanup", replace = false, release = false) {
     const budget = this.budget();
-    if (mode === "ordinary") {
-      requireThat(budget.ordinary + writes <= 50000, 507);
+    if (mode === "ordinary" || mode === "commit") {
+      if (budget.ordinary + writes > 50000) {
+        throw new HttpError(507, mode === "commit" ? 86400n - now() % 86400n : null);
+      }
       budget.ordinary += writes;
     } else if (mode === "cleanup") {
       requireThat(budget.protection + writes <= cleanupLimit, 507);
