@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: To Do
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T05:38:01Z'
+updated_date: '2026-12-21T08:34:04Z'
 labels: []
 dependencies:
   - TASK-101
@@ -29,4 +29,6 @@ ordinal: 110000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-21: design の判断で単位 9（回収）の後の単位 9a に入れる．Settings の期間と消す前の知らせも 9a に含め，単位 13 に分けない（消す仕組みだけが知らせ無しで develop にある状態を作らないため）．文言は 9a の指示書を書く前に design に聞く．設計書の保存期間の節は 9a の前に小さい commit で足す．
+
+2026-12-21 design の文言（画面は英語）: Settings › Sync の行は見出し “Archived tabs”，値 “Kept for 1 year”，補足 “Tabs you archive from now on are removed from all your Macs after 1 year. Tabs already in Archive are kept.”．消す 7 日前から Archive の一覧の上に帯 “n tabs will be removed from Archive within 7 days. Restore a tab to keep it.”（n = 1 は “1 tab will be removed …”）．消した後は次に Archive を開いたとき 1 回 “n tabs archived more than a year ago were removed.”．同期を使っていない Mac では期限で消さないので，行も帯も出さない．
 <!-- SECTION:NOTES:END -->
