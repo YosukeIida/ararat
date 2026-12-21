@@ -12,7 +12,7 @@ The owner accepted the design recommendations on 14 December 2026. All three que
 
 [Architecture §7](../../docs/architecture.md#7-macos-ui) keeps the inactive tint, one axis per split and a warning through retry. U20’s success banner would repeat the result already visible when the warning disappears.
 
-The mock follows [A’s SQ-3 and SQ-5](../001-sidebar/spec.md) with two columns below 228 pt, four otherwise and 8% fill.
+The mock follows [A’s SQ-3 and SQ-5](../001-sidebar/spec.md) with two columns below 173 pt, three from 173 pt, four from 228 pt and 8% fill.
 
 [WorkspaceSession.swift](../../macos/Sources/AraratKit/WorkspaceSession.swift) retries deletion of saved tab history files. Under FR-008, dismissal records the failed request IDs and removes the profile from `announcedProfiles`. A retry of a dismissed ID stays silent. When a new ID fails, [SidebarView.swift](../../macos/Sources/AraratUI/SidebarView.swift) shows the warning again. Only the first window to claim the announcement requests it. Additional failures share the visible warning. See [the dismissal test](../../macos/Tests/AraratUITests/HistoryFailureTests.swift).
 

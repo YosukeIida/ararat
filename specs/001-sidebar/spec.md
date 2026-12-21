@@ -40,7 +40,7 @@ I want to archive temporary tabs without losing saved destinations.
 1. When I press − on the pin, the saved row stays. Pressing × on that unloaded pin archives it and removes the pin.
 2. When I clear Today, the divider disappears. Undo on the toast or Edit › Undo Clear Tabs within five seconds restores unchanged entries unloaded in order and skips changed ones.
 3. When I open a favourite, its icon stays during loading. Muting an audible row changes its speaker.
-4. With eight favourites, widths of 164, 173, 178 and 227 pt give two columns. At 228 and 240 pt the grid has four columns. Removing the last tile hides the grid.
+4. With eight favourites, widths of 164 and 172 pt give two columns. Widths of 173, 178 and 227 pt give three columns. At 228 and 240 pt the grid has four columns. Removing the last tile hides the grid.
 5. Hide New Tab with Today empty. Only saved items remain below the name. ⌘T still opens the command bar.
 6. On pinning, the rename hint lasts three seconds. Navigating away shows the new host. With audio in a hidden tab, the media heading returns to its source.
 
@@ -112,9 +112,11 @@ During a drag, hovering over a folder for [600 ms](../../macos/Sources/AraratUI/
 
 **SQ-3 Favourite columns**
 
-[Resize the sidebar › Default width · 173 pt](mock/index.html#Home)<br>[Resize the sidebar › Two columns · 178 pt](mock/index.html#W178)<br>[Open favourites › First favourite · 173 pt](mock/index.html#One)<br>[Open favourites › Three favourites · 240 pt](mock/index.html#Three)
+[Resize the sidebar › Default width · 173 pt](mock/index.html#Home)<br>[Resize the sidebar › Three columns · 178 pt](mock/index.html#W178)<br>[Open favourites › First favourite · 173 pt](mock/index.html#One)<br>[Open favourites › Three favourites · 240 pt](mock/index.html#Three)
 
 Use Cra's rule in the [layout measurements](../../docs/research/arc-sidebar-layout.md). The full sidebar width includes both 8 pt side insets. Four tiles at least 47 pt wide need 228 pt in total, including 24 pt of gaps between tiles. The app uses two columns below 228 pt and four columns at 228 pt and wider. Empty slots retain their width and have no visible placeholder. One favourite at 173 pt takes the left 74.5 pt slot. Three at 240 pt take 50 pt each and leave the fourth slot empty. [Product change `91137873`](https://github.com/YosukeIida/ararat/commit/91137873cf79ecc32f09d46ee47dc0d95d1ae3db).
+
+**Change on 2026-12-21** The owner chose two to four columns depending on width. Three columns need 47 × 3 + 8 × 4 = 173 pt. At the default width of 173 pt, one favourite occupies the leftmost 47 pt slot and leaves two slots empty.
 
 **SQ-5 Favourite fill**
 
@@ -135,7 +137,7 @@ Keep the current fill at 8% of the label colour on hover, press and selection. T
 
 - **FR-001** Allow widths of 164 to 500 pt. New windows and Reset Sidebar Width use 173 pt. Show Toggle Sidebar from 232 pt and Reload from 200 pt. Keep both commands in More. Show shortcut feedback on the visible control, including More for hidden buttons. Use a 4 pt radius on hover and press for header buttons.
 - **FR-002** Show the focused host. Move all pinned extensions below the field if the host would have less than 64 pt. Show one segment per pane and highlight only the focused segment.
-- **FR-003** Keep favourites per space. Use two columns below 228 pt of full sidebar width and four at or above it. Keep empty slots in partial rows. Keep every tile 47 pt tall and leave 8 pt between tiles and at each side. Use the same 8% label colour fill in every state without a selection border. Hide the grid when empty. Retain the icon during loading and mark unread, playing and muted items. Show an initial when the tile has no image.
+- **FR-003** Keep favourites per space. Use the most columns from two to four that keep tiles at least 47 pt wide. Use two below 173 pt of full sidebar width, three from 173 pt up to 228 pt and four at 228 pt or wider. Keep empty slots in partial rows. Keep every tile 47 pt tall and leave 8 pt between tiles and at each side. Use the same 8% label colour fill in every state without a selection border. Hide the grid when empty. Retain the icon during loading and mark unread, playing and muted items. Show an initial when the tile has no image.
 - **FR-004** Select one row. Replace the icon with a spinner during loading or a warning on crash. Mark title changes only on loaded tabs outside the current view. Clear the mark on display. A speaker click toggles mute. Crashed and unloaded rows start at 45% opacity with a text contrast floor. For background playback, show the media card above the dock with source, playback, mute, picture in picture and hide controls. Use a globe for a row without an image.
 - **FR-005** On hover offer Close Tab for a loaded pin and Archive Tab for an unloaded pin or Today tab. Show the close shortcut only for the current tab. Closing a loaded pin preserves its saved destination. Folder and split rows omit this button. Keep Close Tab separate from Remove Favorite in the favourite menu. Rename… edits the name on the tile. Show Double-click to rename for three seconds after pinning and an 11 pt host away from home.
 - **FR-006** Toggle folders on release. Keep the active pin and its parent folders at their original depths through collapsed groups. Rename folders and spaces from their menus. Open new folders in rename mode. Show or hide child rows without animation on click. Show the configured space icon and a 16 pt disclosure control. Leave the name row unfilled on hover.

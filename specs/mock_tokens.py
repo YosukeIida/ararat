@@ -55,9 +55,10 @@ assert f"button.layer?.cornerRadius = {HEADER_RADIUS}" in header_source
 assert f"heightAnchor.constraint(equalToConstant: {TILE})" in (UI / "SidebarRowView.swift").read_text()
 
 def favorite_columns(width):
-    return 4 if width >= 5 * GAP + 4 * TILE else 2
+    capacity = (width - GAP) / (TILE + GAP)
+    return int(min(4, max(2, capacity)))
 
-assert [favorite_columns(w) for w in [164, 173, 178, 227.99, 228, 240, 500]] == [2, 2, 2, 2, 4, 4, 4]
+assert [favorite_columns(w) for w in [164, 172.99, 173, 178, 227.99, 228, 240, 500]] == [2, 2, 3, 3, 3, 4, 4, 4]
 PITCH = metric("rowHeight")
 FILL = metric("rowFillHeight")
 

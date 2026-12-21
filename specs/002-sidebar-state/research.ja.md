@@ -12,7 +12,7 @@
 
 [アーキテクチャ第7節](../../docs/architecture.ja.md)に従い，非アクティブな窓でも色を保ち，ペインの分割方向を1つにそろえる．再試行中も警告を残す．成功すると警告が消えるので，U20の成功通知は省く．
 
-モックは[AのSQ-3とSQ-5](../001-sidebar/spec.ja.md)に従い，228pt未満で2列，それ以上で4列とし，塗りの濃さを8%に保つ．
+モックは[AのSQ-3とSQ-5](../001-sidebar/spec.ja.md)に従い，173pt未満で2列，173pt以上228pt未満で3列，228pt以上で4列とし，塗りの濃さを8%に保つ．
 
 [WorkspaceSession.swift](../../macos/Sources/AraratKit/WorkspaceSession.swift)が再試行するのはタブごとの履歴ファイルの削除である．FR-008の警告を閉じると，失敗した依頼のIDを控え，そのプロファイルを`announcedProfiles`から除く．同じIDの再試行が失敗しても読み上げない．新しいIDの依頼が失敗すると，[SidebarView.swift](../../macos/Sources/AraratUI/SidebarView.swift)が警告を再表示する．同じプロファイルの窓のうち最初の1つだけが読み上げを要求する．表示中の失敗は同じ警告にまとめる．[警告を閉じた後のテスト](../../macos/Tests/AraratUITests/HistoryFailureTests.swift)で再表示の条件を確認できる．
 
