@@ -1,6 +1,7 @@
 import { evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import vectors from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json";
+import { collect } from "../src/collection";
 import { RelayStorage } from "../src/storage";
 import { digest, requestDigest } from "../src/state";
 import { base64url, binary, decode, encode, equal, hash, now, tuple, type Value } from "../src/wire";
@@ -35,7 +36,7 @@ beforeEach(async () => {
     db.exec("INSERT INTO device VALUES (?, ?, x'', 1, NULL)", binary(slot[1]), binary(read("key")));
     db.exec("INSERT INTO writer VALUES (0, ?, ?), (1, ?, ?)", binary(slot[1]), binary(slot[2]),
       binary(read("parentDevice")), fill(16, 32));
-    db.exec("INSERT INTO meta VALUES (1, ?), (2, ?), (3, ?), (4, ?), (8, ?)",
+    db.exec("INSERT INTO meta(n,b) VALUES (1, ?), (2, ?), (3, ?), (4, ?), (8, ?)",
       encode(parent), encode([0n, fill(32, 21), 2n]), encode(fill(1, 0)), encode([1n, null]),
       encode([2n, fill(16, 1), fill(16, 2), fill(32, 3), 4n]));
     db.exec("INSERT INTO item VALUES (3, ?, 4, ?)", binary(previous[0]), encode([previous[1], null]));
@@ -296,7 +297,7 @@ test("a matching digest cannot override inconsistent receipt fields", async () =
 
 test("a writer sequence overtaken during a reservation is a conflict", async () => {
   const body = await attempt(await reserve());
-  await sql(db => { db.exec("INSERT INTO meta VALUES (6, ?)",
+  await sql(db => { db.exec("INSERT INTO meta(n,b) VALUES (6, ?)",
     encode([2n, fill(16, 61), fill(16, 62), fill(32, 63), 6n])); });
   const before = await snapshot();
   await result(await post("commit", body), 409);
@@ -784,7 +785,7 @@ test("two proofs exceeding one MiB together require separate alarms", async () =
 });
 
 const collected = (count: bigint) => sql(db => {
-  db.exec("INSERT INTO meta VALUES (5, ?)", encode([day(), count]));
+  db.exec("INSERT INTO meta(n,b) VALUES (5, ?)", encode([day(), count]));
 });
 
 test("collection stops at 6,400 proofs per UTC day and leaves the 6,401st until midnight despite an ACK", async () => {
@@ -821,4 +822,39 @@ test("a commit schedules collection but cannot bypass the daily proof quota", as
   expect(await meta(5)).toEqual([day(), 6400n]);
   expect((await snapshot())[2]).toHaveLength(2);
   expect(await scheduled()).toBe(midnight());
+});
+
+test.each(["overlay", "added"])("one excess item in %s rejects the commit without consuming its ticket", async column => {
+  const body = await attempt(await reserve());
+  await sql(db => { db.exec("UPDATE meta SET " + column + "=99998 WHERE n=1"); });
+  await result(await post("commit", body), 507);
+  await sql(db => { db.exec("UPDATE meta SET " + column + "=99997 WHERE n=1"); });
+  await result(await post("commit", body));
+});
+
+test("commit reserves the next rotation and unused proof allowance down to the last byte", async () => {
+  const body = await attempt(await reserve());
+  const reserveBytes = 998 * 262144 + 15 * 1024 * 1024 + 256 * 1024 + 101760 * 1368;
+  let free = reserveBytes + encode(body).length + 4096 - 1;
+  vi.spyOn(RelayStorage.prototype, "fits").mockImplementation(growth => growth <= free);
+  await result(await post("commit", body), 507);
+  ++free;
+  await result(await post("commit", body));
+});
+
+test("an old epoch tombstone cannot free space for overlay row 100001", async () => {
+  const [, descriptor] = tuple(tuple(batch[5], 4).find(w => tuple(tuple(w, 2)[1], 4)[3])!, 2);
+  const key = fill(32, 101);
+  const old = anchor.with(0, scope.with(3, 2n)).with(1, 1n);
+  const proof = [[batch.with(5, [[key, descriptor]]), null], [old, null]];
+  const overlay = await runInDurableObject(relay(), (_, ctx) => {
+    const db = new RelayStorage(ctx.storage);
+    db.query("INSERT INTO item VALUES (2,?,1,?)", key.buffer, encode([descriptor, null]).buffer);
+    db.query("INSERT INTO proof VALUES (1,?)", encode(proof).buffer);
+    db.run(() => collect(db, 1n));
+    db.query("UPDATE meta SET overlay=99998 WHERE n=1");
+    return db.get("SELECT overlay FROM meta WHERE n=5")!.overlay;
+  });
+  const response = await post("commit", await attempt(await reserve()));
+  expect([overlay, response.status]).toEqual([0, 507]);
 });
