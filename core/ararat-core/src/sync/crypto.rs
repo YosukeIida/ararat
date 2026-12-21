@@ -565,3 +565,7 @@ pub fn open_handoff(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "../../tests/fixtures/sync-v2/vectors.rs"]
+mod vectors;
