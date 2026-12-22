@@ -4,7 +4,7 @@ title: 取り込み中の「Next send at」に，実際に送れる時刻を出�
 status: In Progress
 assignee: []
 created_date: '2026-12-22T09:52:57Z'
-updated_date: '2026-12-22T11:29:02Z'
+updated_date: '2026-12-22T13:48:55Z'
 labels: []
 dependencies: []
 ordinal: 132000
@@ -21,3 +21,9 @@ VM の確認（syncfull-vm.md の指摘 1，3）で見つかった．取り込�
 - [ ] #1 原因を実測で確かめ，1 分あたりの上限で待つ間は，実際に送れる時刻を出す．時刻が来るまで表示が延びない
 - [ ] #2 「Dismiss All」のヒントが，全部の通知を閉じることを述べる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-22: 直した版（refs/orch/syncwait-2）を再審査中．参加側で待ちが切れてから数秒 Retry の文が出る点も含む．
+<!-- SECTION:NOTES:END -->
