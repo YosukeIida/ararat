@@ -1,6 +1,6 @@
 import { values } from "../src/objects";
 import { binary, decode, encode, tuple } from "../src/wire";
-import { RelayStorage } from "../src/storage";
+import { metaSlot, RelayStorage } from "../src/storage";
 import type { Env } from "../src/routes";
 import worker, { Relay as BaseRelay } from "../src/worker";
 
@@ -35,6 +35,12 @@ export class Relay extends BaseRelay {
     setClock(request);
     this.env.GROUP_LIMIT = group;
     const path = new URL(request.url).pathname;
+    if (path === "/rotation-status") {
+      const db = new RelayStorage(this.ctx.storage);
+      const writers = db.query("SELECT device FROM writer");
+      const reports = db.query("SELECT device FROM writer JOIN meta ON n=7+2*slot");
+      return new Response(encode([BigInt(writers.length), BigInt(reports.length), tuple(db.meta(metaSlot.boundary), 2)[0]]));
+    }
     if (path === "/rotate-roster") {
       const db = this.ctx.storage.sql;
       const [entry, hash, read, device, box, removed] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 6);
@@ -109,7 +115,7 @@ export class Relay extends BaseRelay {
 export default {
   async fetch(request: Request, env: Env) {
     setClock(request);
-    if (["/seed-state", "/rotate-roster", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
+    if (["/rotation-status", "/seed-state", "/rotate-roster", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
       return env.RELAY.getByName("v2/" + env.DEPLOYMENT_GENERATION).fetch(request);
     }
     const relay = request.headers.has("X-Test-Second-Group")

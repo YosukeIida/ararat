@@ -38,7 +38,7 @@ thread_local! {
 mod reset;
 mod retention;
 pub(crate) mod rotation;
-pub use rotation::RotationBase;
+pub use rotation::{PendingRotation, RotationBase, RotationPayload};
 mod send;
 pub(super) use send::import_conflict;
 pub use pace::{Limit, SendStatus};

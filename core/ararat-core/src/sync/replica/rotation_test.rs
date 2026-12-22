@@ -92,10 +92,12 @@ pub(crate) fn base_vector(record: &mut dyn FnMut(&'static str, &Value)) {
     let mut n = 0;
     let base = sample(0)
         .unwrap()
-        .base(&OLD, &NEW, &LEASE, || {
+        .base(&OLD, &NEW, || {
             n += 1;
             Ok([n; 24])
         })
+        .unwrap()
+        .bind(&LEASE)
         .unwrap();
     record("baseIndex", &base.index);
     record("baseChunks", &array(base.chunks.iter().map(bytes)));
@@ -171,7 +173,7 @@ fn check(image: &Image, base: &RotationBase) -> Result<()> {
 #[test]
 fn rotation_preserves_frontiers_and_rejects_incomplete_uploads() -> Result<()> {
     let image = sample(300)?;
-    let mut base = image.base(&OLD, &NEW, &LEASE, crypto::random)?;
+    let mut base = image.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;
     check(&image, &base)?;
     assert!(base.chunks.len() >= 5);
     assert!(
@@ -202,7 +204,7 @@ fn measure_base() -> Result<()> {
     let tabs = std::env::var("TABS").unwrap().parse().unwrap();
     let image = sample(tabs)?;
     let start = std::time::Instant::now();
-    let base = image.base(&OLD, &NEW, &LEASE, crypto::random)?;
+    let base = image.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;
     let elapsed = start.elapsed();
     check(&image, &base)?;
     eprintln!(

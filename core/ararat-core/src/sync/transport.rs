@@ -509,7 +509,7 @@ impl<'a> Client<'a> {
         )
     }
 
-    fn rotation_request(
+    pub(super) fn rotation_request(
         &self, action: &str, body: Value, recovery: Option<&RecoveryAuthorization>, seconds: u64,
     ) -> RotationResult<(Value, u64)> {
         let seed = recovery.map(RecoveryAuthorization::admit_seed);
@@ -829,10 +829,18 @@ impl<'a> Client<'a> {
     }
 
     pub fn lookup_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
+        self.lookup_at("v1", phrase, seconds)
+    }
+
+    pub fn lookup_replica_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
+        self.lookup_at("v2", phrase, seconds)
+    }
+
+    fn lookup_at(&self, version: &str, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
         let entropy = EpochSecrets::entropy(phrase)?;
         let locator = EpochSecrets::locator(&entropy);
         let seed = EpochSecrets::recovery_key(&entropy, "read");
-        let path = format!("/v1/recovery/{}", base64url(&locator));
+        let path = format!("/{version}/recovery/{}", base64url(&locator));
         let raw = self.execute(
             Method::Get,
             &path,
@@ -1551,7 +1559,7 @@ impl<'a> Client<'a> {
                     text(target),
                     bytes(
                         auth.recovery
-                            .filter(|_| target.starts_with("/v1/recovery/"))
+                            .filter(|_| target.starts_with("/v1/recovery/") || target.starts_with("/v2/recovery/"))
                             .map(|recovery| recovery.locator.to_vec())
                             .or_else(|| pairing.map(|id| id.to_vec()))
                             .unwrap_or_else(|| device.to_vec()),

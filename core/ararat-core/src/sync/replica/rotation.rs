@@ -1,6 +1,7 @@
 use super::*;
 use crate::sync::{
-    membership::RecoveryAuthorization,
+    crypto::Epoch,
+    membership::{EpochSecrets, Proposal, RecoveryAuthorization, RecoverySelection},
     snapshot::CHUNK_PAYLOAD,
     transport::{RotationError, RotationLease},
 };
@@ -66,17 +67,12 @@ impl RotationBase {
 }
 
 impl Replica<'_> {
-    pub fn rotation_base(
-        &self,
-        old: &Digest,
-        new: &Digest,
-        lease: &RotationLease,
-    ) -> Result<RotationBase> {
+    pub fn rotation_base(&self, old: &Digest, new: &Digest) -> Result<RotationPayload> {
         self.ensure_running()?;
         if old == new || self.anchor.is_none() || self.pins.read()? != self.anchor {
             return Err(invalid("Invalid rotation state"));
         }
-        self.image.base(old, new, lease, crypto::random)
+        self.image.base(old, new, crypto::random)
     }
 }
 
@@ -85,9 +81,8 @@ impl Image {
         &self,
         old: &Digest,
         new: &Digest,
-        lease: &RotationLease,
         mut nonce: impl FnMut() -> Result<[u8; 24]>,
-    ) -> Result<RotationBase> {
+    ) -> Result<RotationPayload> {
         let manifest = self.pin.manifest()?;
         let [_, _, group, epoch, _, _] = tuple(&manifest.scope)?;
         let group = fixed(group)?;
@@ -191,23 +186,244 @@ impl Image {
         let entries = directory.value()?;
         let digest = hash_value("directory", &entries);
         bounded(count, data, old, append(entries))?;
-        let index = array([
-            bytes(lease.id),
+        let fields = [
             uint(count as u64),
             bytes(digest),
             uint(data as u64),
             uint(old as u64),
             manifest.positions,
             array(chunks.iter().enumerate().map(|(i, c)| entry(i, c))),
-        ]);
-        directory.base = hash_value("index", &index);
-        let base = RotationBase {
-            index,
+        ];
+        Ok(RotationPayload {
+            fields,
             directory,
             chunks,
+        })
+    }
+}
+
+pub struct RotationPayload {
+    fields: [Value; 6],
+    directory: Directory,
+    chunks: Vec<Vec<u8>>,
+}
+
+impl RotationPayload {
+    pub fn size(&self) -> u64 {
+        self.chunks.iter().map(|c| c.len() as u64).sum()
+    }
+
+    pub fn bind(self, lease: &RotationLease) -> Result<RotationBase> {
+        if self.size() > lease.reserved_bytes {
+            return Err(invalid("Insufficient rotation reservation"));
+        }
+        let index = array(std::iter::once(bytes(lease.id)).chain(self.fields));
+        let mut directory = self.directory;
+        directory.base = hash_value("index", &index);
+        Ok(RotationBase {
+            index,
+            directory,
+            chunks: self.chunks,
+        })
+    }
+}
+
+pub struct PendingRotation {
+    lease: RotationLease,
+    base: RotationBase,
+    body: Value,
+    secrets: EpochSecrets,
+    genesis: Device,
+    signer: Device,
+    group: Group,
+    generation: Group,
+    revision: u64,
+}
+
+impl Replica<'_> {
+    pub fn prepare_rotation(
+        &mut self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        content: &Digest,
+        selection: RecoverySelection<'_>,
+        reviewed: &[Device],
+        seconds: u64,
+    ) -> std::result::Result<PendingRotation, RotationError> {
+        self.ensure_running()?;
+        let signer = digest(&crypto::public_key(&client.signing));
+        self.check_sponsor(epoch, signer)?;
+        let group = epoch.group();
+        let generation = epoch.generation();
+        let roster = epoch.roster();
+        let read = crypto::epoch_key(content, group, epoch.epoch(), "relay");
+        let (members, candidates) = Proposal::survivors(epoch, signer, selection)?;
+        if !client.matches_state(group, generation)
+            || roster.tip().hash != epoch.roster_tip()
+            || crypto::public_key(&read) != roster.read_key(roster.tip())
+            || candidates != reviewed
+        {
+            return Err(invalid("Rotation review does not match verified roster").into());
+        }
+        let secrets = EpochSecrets::generate()?;
+        let mut retried = false;
+        let (payload, tree, lease, hash) = loop {
+            let hash = self.image.pin.hash();
+            let payload = self.rotation_base(content, &secrets.content)?;
+            let mut tree = Tree::default();
+            for (id, desc, rev) in &payload.directory.entries {
+                if rev.is_none() {
+                    tree.set(*id, Some(desc))?;
+                }
+            }
+            let tree = tree.root();
+            match client.freeze_rotation(epoch.roster_tip(), hash, payload.size(), None, seconds) {
+                Ok(lease) => break (payload, tree, lease, hash),
+                Err(RotationError::Http(409)) if !retried => {
+                    drop(payload);
+                    let session = self.image.session(client, content, &read, seconds, 128)?;
+                    if self.receive(&session, &mut None)?.is_some() || self.image.pin.hash() == hash
+                    {
+                        return Err(RotationError::Http(409));
+                    }
+                    self.check_sponsor(epoch, signer)?;
+                    retried = true;
+                }
+                Err(e) => return Err(e),
+            }
         };
-        base.check(lease)?;
-        Ok(base)
+        let build = || -> Result<_> {
+            self.check_sponsor(epoch, signer)?;
+            let parent = self.image.pin.manifest()?;
+            let base = payload.bind(&lease)?;
+            let directory = &base.directory;
+            let (proposal, capsule) = Proposal::rotation_roster(
+                epoch,
+                &client.signing,
+                &members,
+                &secrets,
+                directory.base,
+                &[],
+            )?;
+            let tip = digest(&proposal.roster);
+            let bitmap = vec![0; directory.entries.len().div_ceil(8)];
+            let root = state_root(tree, directory.base, &bitmap);
+            let mut positions = vec![];
+            for p in list(&parent.positions)? {
+                if members.contains_key(&fixed::<32>(&tuple::<4>(p)?[0])?) {
+                    positions.push(p.clone());
+                }
+            }
+            let head = Manifest {
+                scope: array([
+                    uint(2),
+                    bytes(generation),
+                    bytes(group),
+                    uint(epoch.epoch() + 1),
+                    uint(epoch.revision() + 1),
+                    bytes(tip),
+                ]),
+                revision: parent
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("Revision exhausted"))?,
+                positions: array(positions),
+                root,
+                transition: tip,
+                parent: Some(hash),
+                signer,
+            }
+            .sign(&client.signing)?;
+            let link = array([
+                bytes(hash),
+                bytes(hash_value("manifest", &head)),
+                bytes(parent.root),
+                bytes(root),
+                bytes(tip),
+                bytes(directory.base),
+                tuple::<7>(&base.index)?[2].clone(),
+            ]);
+            let signature =
+                crypto::sign(&client.signing, &crypto::item::statement("rotation", &link));
+            let body = array([
+                bytes(&proposal.roster),
+                proposal.handoffs(),
+                bytes(lease.id),
+                base.index.clone(),
+                Value::Bytes(capsule),
+                head,
+                bytes(signature),
+            ]);
+            Ok((base, body))
+        };
+        let (base, body) = build().inspect_err(|_| {
+            let _ = client.abort_rotation(lease.id, None, seconds);
+        })?;
+        Ok(PendingRotation {
+            lease,
+            base,
+            body,
+            secrets,
+            genesis: roster.genesis_key,
+            signer,
+            group,
+            generation,
+            revision: epoch.revision() + 1,
+        })
+    }
+}
+
+impl PendingRotation {
+    pub fn lease(&self) -> &RotationLease {
+        &self.lease
+    }
+
+    fn check_client(&self, client: &Client<'_>) -> Result<()> {
+        if !client.matches_state(self.group, self.generation)
+            || digest(&crypto::public_key(&client.signing)) != self.signer
+        {
+            return Err(invalid("Rotation client changed"));
+        }
+        Ok(())
+    }
+
+    pub fn upload(
+        &self,
+        client: &Client<'_>,
+        seconds: u64,
+    ) -> std::result::Result<(), RotationError> {
+        self.check_client(client)?;
+        self.base.upload(client, &self.lease, None, seconds)
+    }
+
+    pub fn switch(
+        &self,
+        client: &Client<'_>,
+        operator: &Device,
+        seconds: u64,
+    ) -> std::result::Result<&EpochSecrets, RotationError> {
+        self.check_client(client)?;
+        let (receipt, _) = client.rotation_request("switch", self.body.clone(), None, seconds)?;
+        let roster = binary(&tuple::<7>(&self.body)?[0])?;
+        if receipt != array([uint(self.revision), bytes(digest(roster))]) {
+            return Err(invalid("Invalid rotation receipt").into());
+        }
+        let bootstrap = client.replica_bootstrap(seconds, operator)?;
+        let verified = Epoch::verify_roster(
+            &bootstrap.revisions,
+            self.group,
+            self.generation,
+            self.genesis,
+            &self.secrets.content,
+        )?;
+        let entry = verified.roster().revision(self.revision)?;
+        if entry.hash != digest(roster)
+            || entry.epoch != verified.epoch()
+            || bootstrap.epoch != verified.epoch()
+        {
+            return Err(invalid("Rotation differs from verified roster").into());
+        }
+        Ok(&self.secrets)
     }
 }
 

@@ -109,6 +109,7 @@ fn interrupted_activation_and_restored_writer() {
 
 #[derive(Default)]
 struct Relay {
+    uploaded: Cell<u64>,
     relay_time: Cell<u64>,
     fault: Cell<&'static str>,
     attempts: RefCell<Vec<Vec<u8>>>,
@@ -126,6 +127,11 @@ impl Transport for Relay {
         }
         assert!(path.starts_with("/v2/"));
         let action = path.rsplit('/').next().unwrap();
+        if action == "upload" {
+            let value = decode(&r.body, LOG_LIMIT).unwrap();
+            let chunk = tuple::<3>(&value)[2].as_bytes().unwrap();
+            self.uploaded.set(self.uploaded.get() + chunk.len() as u64);
+        }
         let fault = self.fault.get();
         if action == "commit" {
             self.attempts.borrow_mut().push(r.body.clone());
@@ -149,14 +155,22 @@ impl Transport for Relay {
                 body: encode(&array([uint(429), uint(60)])),
             });
         }
+        let changed = action == "switch" && fault == "wrong_receipt";
         let lost = fault == action;
         let lose_receipt = fault == "archive_receipt" && action == "commit";
         let result = CurlTransport(loopback()).execute(r)?;
+        if changed {
+            self.fault.set("");
+            return Ok(Response { status: 200, body: encode(&array([uint(3), bytes([0; 32])])) });
+        }
         if lose_receipt && result.status == 200 {
             self.fault.set("");
             return Err(StoreError::new("expiry receipt lost".into()));
         }
         if lost {
+            if fault == "switch" {
+                assert_eq!(result.status, 200);
+            }
             return Err(StoreError::new("reply lost".into()));
         }
         Ok(result)
@@ -359,8 +373,9 @@ fn rotation_requests() {
     let pins = MemoryPins::default();
     start(&db, &pins, A);
     let mac = Replica::open(&db, &pins).unwrap();
-    let lease = freeze(8192, expiry).unwrap();
-    let base = mac.rotation_base(&CONTENT, &[77; 32], &lease).unwrap();
+    let payload = mac.rotation_base(&CONTENT, &[77; 32]).unwrap();
+    let lease = freeze(payload.size(), expiry).unwrap();
+    let base = payload.bind(&lease).unwrap();
     base.upload(&client, &lease, None, expiry).unwrap();
     assert_eq!(client.renew_rotation_stage(lease.id, None, expiry).unwrap().1, 3);
 }
@@ -5269,3 +5284,6 @@ fn archive_retention_sends_behind_a_hold_and_its_dependent_edit() {
     mac.queue(vec![edit("next")], vec![]).unwrap();
     assert_eq!(mac.schedule(due + 2, false).unwrap(), Some(due + 5));
 }
+
+#[path = "rotation_switch.rs"]
+mod rotation_switch;
