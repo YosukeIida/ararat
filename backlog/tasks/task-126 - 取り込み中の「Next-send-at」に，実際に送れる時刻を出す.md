@@ -4,7 +4,7 @@ title: 取り込み中の「Next send at」に，実際に送れる時刻を出�
 status: In Progress
 assignee: []
 created_date: '2026-12-22T09:52:57Z'
-updated_date: '2026-12-22T13:48:55Z'
+updated_date: '2026-12-22T14:13:33Z'
 labels: []
 dependencies: []
 ordinal: 132000
@@ -26,4 +26,6 @@ VM の確認（syncfull-vm.md の指摘 1，3）で見つかった．取り込�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-22: 直した版（refs/orch/syncwait-2）を再審査中．参加側で待ちが切れてから数秒 Retry の文が出る点も含む．
+
+2026-12-22: 審査 2-7 で受理，統合を依頼（847e24e5）．残る条件: 1 分の枠が残り少ない送信に，5 分ごとの ACK が重なると，表示が一度延びる（固定時計の例で 9 秒後から 57 秒後）．送信の時刻は変わらない．順序を変えると ACK の側の確認がもう一度要るので，直さない（design の決定 198）．
 <!-- SECTION:NOTES:END -->
