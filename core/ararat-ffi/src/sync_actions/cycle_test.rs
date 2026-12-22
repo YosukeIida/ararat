@@ -100,6 +100,8 @@ fn send(
 type Hook = Box<dyn FnMut(&str, &str, &[u8], u16) + Send>;
 #[derive(Default)]
 pub struct Mac {
+    lag: AtomicU64,
+    relay: Arc<crate::SyncRelayClock>,
     on_read: Mutex<Option<Box<dyn Fn() + Send>>>,
     pins: Mutex<Option<Vec<u8>>>,
     lose_reply: Mutex<Option<String>>,
@@ -111,6 +113,7 @@ pub struct Mac {
     refuse_pin: std::sync::atomic::AtomicBool,
     hide_deletions: AtomicU64,
     boundary: Mutex<Option<Value>>,
+    ack_posts: AtomicUsize,
     reject_ack: Mutex<Option<u16>>,
     replay: std::sync::atomic::AtomicBool,
     range_limit: AtomicUsize,
@@ -121,6 +124,7 @@ pub struct Mac {
     log: Mutex<Vec<(u64, String, String, u16)>>,
 }
 impl SyncPlatform for Mac {
+    fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.relay.clone() }
     fn allocate_profiles(
         &self,
         n: u64,
@@ -151,7 +155,7 @@ impl SyncPlatform for Mac {
     fn clock(&self) -> Option<SyncClockReading> {
         Some(SyncClockReading {
             boot: "b".into(),
-            monotonic_millis: NOW.load(SeqCst),
+            monotonic_millis: NOW.load(SeqCst) - self.lag.load(SeqCst),
         })
     }
     fn request(&self, mut q: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
@@ -160,6 +164,7 @@ impl SyncPlatform for Mac {
         {
             return Err(invalid("cut"));
         }
+        if q.url.ends_with("/ack") && q.body != encode(&Value::Null) { self.ack_posts.fetch_add(1, SeqCst); }
         if q.url.ends_with("/ack") && q.body != encode(&Value::Null)
             && let Some(status) = self.reject_ack.lock().unwrap().take()
         {
@@ -2328,7 +2333,6 @@ fn pair_replicas(collection: Collection) {
         reject(0, "Expected positive integer");
         reject(1, "Collection floor below pairing anchor");
     }
-    advance(61_000);
     let choices = map_profile(&first);
     let review = || preview(choices.clone());
     let old = review();
@@ -3318,3 +3322,266 @@ fn large_import(n: usize, parent: bool) {
 
 #[path = "split_test.rs"]
 mod split_test;
+
+#[test]
+#[ignore]
+fn one_report_per_poll_across_admissions() {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joiner = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&joiner, &other).unwrap();
+    let keys = joiner.1.credential_bytes().unwrap();
+    let own = group.credential_bytes().unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), false).unwrap();
+    a.run_replica_sync(own.clone(), mac.clone(), false).unwrap();
+    for (index, at) in ["", "/slot", "/commit"].into_iter().enumerate() {
+        advance(300_000);
+        let (c, third) = second(&dir, &format!("p{index}"));
+        c.initial_sync_backup(dir.join(format!("before-p{index}")).display().to_string()).unwrap();
+        let sponsor = restore_replica_group(keys.clone(), other.clone()).unwrap();
+        let (channel, proof, _device, _id) = pair_offer(&b, &other, &sponsor, &c, &third);
+        a.create_tab("w".into(), format!("https://poll.test/{index}")).unwrap();
+        let mut job = Some((channel, proof, sponsor, b.clone(), other.clone()));
+        if at.is_empty() {
+            let (channel, proof, sponsor, b, other) = job.take().unwrap();
+            channel.admit_replica(b, proof, sponsor, other).unwrap();
+        } else {
+            *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+                if url.ends_with(at) && let Some((channel, proof, sponsor, b, other)) = job.take() {
+                    channel.admit_replica(b, proof, sponsor, other).unwrap();
+                }
+            }));
+        }
+        let (posts, start) = (mac.ack_posts.load(SeqCst), mac.log.lock().unwrap().len());
+        let cycle = a.run_replica_sync(own.clone(), mac.clone(), true).unwrap();
+        mac.hook.lock().unwrap().take();
+        let trail: Vec<_> = mac.log.lock().unwrap()[start..].iter().map(|r| format!("{} {}", r.2.rsplit('/').next().unwrap(), r.3)).collect();
+        assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+        assert_eq!((cycle.pending, cycle.devices.len()), (0, index + 3));
+        assert!(trail.iter().any(|t| t.starts_with("bootstrap")));
+        assert_eq!(mac.ack_posts.load(SeqCst) - posts, 1, "{at}");
+        b.run_replica_sync(keys.clone(), other.clone(), false).unwrap();
+    }
+}
+
+#[derive(Default)]
+struct ClockMac {
+    relay: Arc<crate::SyncRelayClock>,
+    reading: Mutex<Option<SyncClockReading>>,
+    requests: Mutex<Vec<SyncHttpRequest>>,
+    status: AtomicU64,
+    text: std::sync::atomic::AtomicBool,
+    fail_time: std::sync::atomic::AtomicBool,
+}
+
+impl SyncPlatform for ClockMac {
+    fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.relay.clone() }
+    fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
+    fn remove_legacy_sync(&self, _: Option<String>) -> bool { unreachable!() }
+    fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> { unreachable!() }
+    fn pin_advance(&self, _: Option<Vec<u8>>, _: Vec<u8>) -> Result<(), CoreError> { unreachable!() }
+    fn clock(&self) -> Option<SyncClockReading> {
+        self.reading.lock().unwrap().as_ref().map(|r| SyncClockReading {
+            boot: r.boot.clone(), monotonic_millis: r.monotonic_millis,
+        })
+    }
+    fn request(&self, request: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        let time = request.url.ends_with("/time");
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(request);
+        if time && self.fail_time.load(SeqCst) {
+            return Ok(SyncHttpResponse { status: 401, body: vec![], retry_after: None });
+        }
+        if self.text.load(SeqCst) {
+            return Ok(SyncHttpResponse { status: 401, body: b"Unauthorized".to_vec(), retry_after: None });
+        }
+        Ok(SyncHttpResponse {
+            retry_after: None,
+            status: if time { 200 } else { self.status.load(SeqCst) as u16 },
+            body: if time { encode(&array([uint(1000 + requests.len() as u64), bytes(GENERATION)])) } else { vec![] },
+        })
+    }
+}
+
+#[test]
+fn relay_sample_across_clients() {
+    let mac = Arc::new(ClockMac::default());
+    let platform = Platform(mac.clone());
+    let client = |origin, generation| Client::new(&platform, origin, [1; 16], generation, Zeroizing::new([2; 32])).unwrap();
+    let origin = "https://clock.test";
+    let time = || client(origin, GENERATION).time().unwrap();
+    let set = |boot: &str, monotonic_millis| {
+        *mac.reading.lock().unwrap() = Some(SyncClockReading { boot: boot.into(), monotonic_millis });
+    };
+    set("a", 1000);
+    assert_eq!(time(), 1001);
+    set("a", 301000);
+    assert_eq!(time(), 1301);
+    set("a", 301001);
+    assert_eq!(time(), 1002);
+    set("b", 301002);
+    assert_eq!(time(), 1003);
+    set("b", 301001);
+    assert_eq!(time(), 1004);
+    assert!(client(origin, [9; 16]).time().is_err());
+    assert_eq!(client("https://other.test", GENERATION).time().unwrap(), 1006);
+    assert_eq!(time(), 1004);
+    mac.reading.lock().unwrap().take();
+    assert_eq!(time(), 1007);
+    assert_eq!(time(), 1008);
+}
+
+#[test]
+fn relay_sample_retries_unauthorized_commit_once() {
+    let mac = Arc::new(ClockMac::default());
+    *mac.reading.lock().unwrap() = Some(SyncClockReading { boot: "a".into(), monotonic_millis: 1 });
+    let platform = Platform(mac.clone());
+    let client = Client::new(&platform, "https://retry.test", [1; 16], GENERATION, Zeroizing::new([2; 32])).unwrap();
+    let seconds = client.time().unwrap();
+    mac.status.store(401, SeqCst);
+    let reply = client.state_request(1, &[3; 32], seconds, "commit", vec![4, 5]).unwrap();
+    assert_eq!(reply.status, 401);
+    let log = mac.requests.lock().unwrap();
+    assert_eq!(log.len(), 4);
+    assert!(log[2].url.ends_with("/time"));
+    assert_eq!(log[1].url, log[3].url);
+    assert_eq!(log[1].body, log[3].body);
+    assert_eq!(log[1].headers["Ararat-Auth-Time"], "1001");
+    assert_eq!(log[3].headers["Ararat-Auth-Time"], "1003");
+    for name in ["Ararat-Auth-Nonce", "Ararat-Auth-Device-Proof", "Ararat-Auth-Epoch-Proof"] {
+        assert_ne!(log[1].headers[name], log[3].headers[name]);
+    }
+}
+
+#[test]
+#[ignore]
+fn foreground_clock_requests() {
+    let (store, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    mac.log.lock().unwrap().clear();
+    for tick in 0..20 {
+        advance(15_000);
+        store.run_replica_sync(keys.clone(), mac.clone(), tick == 0).unwrap();
+    }
+    let log = mac.log.lock().unwrap();
+    assert_eq!(log.iter().filter(|r| r.2.ends_with("/page")).count(), 20);
+    assert_eq!(log.iter().filter(|r| r.2.ends_with("/time")).count(), 1);
+    drop(log);
+    mac.log.lock().unwrap().clear();
+    advance(15_001);
+    store.run_replica_sync(keys, mac.clone(), true).unwrap();
+    let log = mac.log.lock().unwrap();
+    assert_eq!(log.iter().filter(|r| r.2.ends_with("/time")).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn invitation_crosses_a_relay_second() {
+    let (_, mac, _, group) = creator();
+    let other = Arc::new(Mac::default());
+    let device = SyncDeviceAction::generate().unwrap();
+    advance(999 - NOW.load(SeqCst) % 1000);
+    let now = device.pairing_seconds(group.deployment(), other.clone()).unwrap();
+    advance(1);
+    let invite = group.create_invitation(mac.clone()).unwrap();
+    let id = invite.rendezvous;
+    let r = device.reserve_invitation(group.deployment(), id.clone(), other.clone()).unwrap();
+    assert_eq!(r.now, now + 1);
+    assert_eq!(r.expires, r.now + 300);
+    start_sync_pairing(id.clone(), invite.code.clone(), r.expires, r.now).unwrap();
+    for expiry in [now - 1, now, now + 302] {
+        assert!(start_sync_pairing(id.clone(), invite.code.clone(), expiry, now).is_err());
+    }
+    let expired = group.create_invitation(mac.clone()).unwrap();
+    advance(300_000);
+    let error = device.reserve_invitation(group.deployment(), expired.rendezvous, other)
+        .err().expect("relay accepted an expired invitation");
+    assert!(matches!(error, CoreError::Store { message } if message == "Relay returned HTTP 404"));
+}
+
+#[test]
+fn unauthorized_refresh_is_scoped_to_one_valid_sample() {
+    let mac = Arc::new(ClockMac::default());
+    let platform = Platform(mac.clone());
+    let client = Client::new(&platform, "https://clock.test", [1; 16], GENERATION, Zeroizing::new([2; 32])).unwrap();
+    let set = |ms| *mac.reading.lock().unwrap() = Some(SyncClockReading { boot: "a".into(), monotonic_millis: ms });
+    let count = || mac.requests.lock().unwrap().iter().filter(|r| r.url.ends_with("/time")).count();
+    let send = || client.state_request(1, &[3; 32], 1000, "page", vec![]);
+    set(0);
+    mac.status.store(401, SeqCst);
+    assert_eq!(send().unwrap().status, 401);
+    set(299_999);
+    assert_eq!(send().unwrap().status, 401);
+    assert_eq!(count(), 2);
+    set(300_001);
+    assert_eq!(send().unwrap().status, 401);
+    assert_eq!(count(), 4);
+    client.fresh_time().unwrap();
+    mac.fail_time.store(true, SeqCst);
+    assert_eq!(send().err().unwrap(), ararat_core::storage::StoreError::network());
+    mac.fail_time.store(false, SeqCst);
+    assert_eq!(send().unwrap().status, 401);
+    assert_eq!(count(), 8);
+}
+
+#[test]
+fn text_unauthorized_is_a_network_failure() {
+    let mac = Arc::new(ClockMac::default());
+    mac.text.store(true, SeqCst);
+    let platform = Platform(mac);
+    let client = Client::new(&platform, "https://clock.test", [1; 16], GENERATION, Zeroizing::new([2; 32])).unwrap();
+    assert_eq!(client.time().unwrap_err(), ararat_core::storage::StoreError::network());
+}
+
+fn waiting_for_sponsor(rounds: usize) {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let backup = dir.join("before-b").display().to_string();
+    b.initial_sync_backup(backup.clone()).unwrap();
+    let (channel, proof, device, id) = pair_offer(&a, &mac, &group, &b, &other);
+    let finish = || device.finish_pairing(b.clone(), loopback().into(), GENERATION.to_vec(),
+        public_key(&OPERATOR).to_vec(), id.clone(), other.clone());
+    let start = other.log.lock().unwrap().len();
+    for _ in 0..rounds {
+        advance(5_000);
+        assert!(finish().err().unwrap().to_string().ends_with("Relay returned HTTP 401"));
+    }
+    {
+        let log = other.log.lock().unwrap();
+        assert_eq!(log[start..].iter().filter(|r| r.2.contains("/bootstrap?")).count(), rounds + 1);
+        assert_eq!(log[start..].iter().filter(|r| r.2.ends_with("/time")).count(), 1);
+    }
+    channel.admit_replica(a, proof, group, mac).unwrap();
+    install(&(b.clone(), finish().unwrap(), backup), &other).unwrap();
+    assert_eq!(other.log.lock().unwrap()[start..].iter().filter(|r| r.2.ends_with("/time")).count(), 2);
+}
+
+#[test]
+#[ignore]
+fn one_wait_for_sponsor() { waiting_for_sponsor(1); }
+
+#[test]
+#[ignore]
+fn six_waits_for_sponsor() { waiting_for_sponsor(6); }
+
+#[test]
+#[ignore]
+fn invitation_and_ticket_ahead_of_sample() {
+    let (store, mac, _, group) = creator();
+    let other = Arc::new(Mac::default());
+    let device = SyncDeviceAction::generate().unwrap();
+    device.pairing_seconds(group.deployment(), other.clone()).unwrap();
+    advance(10_000);
+    other.lag.store(2_500, SeqCst);
+    let invite = group.create_invitation(mac.clone()).unwrap();
+    let r = device.reserve_invitation(group.deployment(), invite.rendezvous.clone(), other).unwrap();
+    assert_eq!(r.expires, r.now + 300);
+    start_sync_pairing(invite.rendezvous, invite.code, r.expires, r.now).unwrap();
+    mac.lag.store(2_500, SeqCst);
+    store.create_tab("w".into(), "https://ticket.test".into()).unwrap();
+    let start = mac.log.lock().unwrap().len();
+    let cycle = store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    let log = mac.log.lock().unwrap();
+    assert!(log[start..].windows(3).any(|w| w[0].2.ends_with("/slot") && w[1].2.ends_with("/time") && w[2].2.ends_with("/commit")));
+}

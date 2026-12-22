@@ -156,6 +156,8 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         }
     }
 
+    private let samples = SyncRelayClock()
+    func relayClock() -> SyncRelayClock { samples }
     func clock() -> SyncClockReading? {
         guard let boot, !boot.isEmpty else { return nil }
         var info = mach_timebase_info_data_t()

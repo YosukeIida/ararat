@@ -373,7 +373,7 @@ impl Replica<'_> {
         if let Some(now) = sample {
             return Ok(now.clone());
         }
-        let now = self.contact(s.client.time()?);
+        let now = self.contact(s.client.fresh_time()?);
         *sample = Some(now.clone());
         Ok(now)
     }
@@ -386,7 +386,11 @@ impl Replica<'_> {
         let restores = self.blocked_restores();
         let behind = !restores.is_empty() && self.image.ack_limit < self.image.revision()?;
         let mut expired = false;
-        if behind || install {
+        let check = behind && match self.restore_deadline() {
+            None => true,
+            Some(deadline) => s.client.request_time(s.seconds)? >= deadline,
+        };
+        if check || install {
             let now = self.sample(s, sample)?;
             let start = behind && self.image.contact.blocked_since.is_none();
             if start {
@@ -650,12 +654,13 @@ impl Replica<'_> {
         if !absent {
             return self.stop(StopReason::ClockConflict, floor).map(|_| None);
         }
-        self.match_current(s, floor)
+        self.match_current(s, floor, sample)
     }
     pub(super) fn match_current(
         &mut self,
         s: &Session<'_>,
         floor: u64,
+        sample: &mut Option<Contact>,
     ) -> Result<Option<Progress>> {
         if let Some(progress) = self.release_attempt(s)? {
             return Ok(Some(progress));
@@ -763,7 +768,8 @@ impl Replica<'_> {
                 )?;
             }
         }
-        self.install_current(&s.keys, floor, pin, manifest, rows)?;
+        let contact = self.sample(s, sample)?;
+        self.install_current(&s.keys, floor, pin, manifest, rows, contact)?;
         Ok(None)
     }
     fn install_current(
@@ -773,6 +779,7 @@ impl Replica<'_> {
         mut pin: StatePin,
         manifest: Manifest,
         rows: BTreeMap<Digest, (u64, Vec<u8>)>,
+        contact: Contact,
     ) -> Result<()> {
         pin.floor = floor;
         pin.stored.generation = self.image.pin.generation();
@@ -905,7 +912,7 @@ impl Replica<'_> {
         self.image.discard.clear();
         self.reset_roster = None;
         self.image.recovery = Recovery::Normal;
-        self.image.contact.installed = None;
+        self.image.contact.installed = Some(contact);
         self.image.contact.pending = None;
         self.persist(Change::Reset)
     }

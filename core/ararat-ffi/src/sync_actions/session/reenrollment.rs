@@ -55,7 +55,7 @@ impl WorkspaceStore {
             return Ok(None);
         }
         let client = group.client(&adapter)?;
-        let clock = paced_clock(&adapter, &client, u64::MAX, |_| Ok(()));
+        let clock = paced_clock(&client, u64::MAX, |_| Ok(()));
         let client = group.client(&adapter)?.with_relay_clock(&clock);
         let new = group.device.keys.candidate()?.id;
         let seed = epoch_key(&group.secrets.content, epoch.group(), epoch.epoch(), "relay");
@@ -161,7 +161,7 @@ pub fn replace_sync_writer(
             ));
         }
         let current_client = current.client(&adapter)?;
-        let clock = paced_clock(&adapter, &current_client, u64::MAX, |_| Ok(()));
+        let clock = paced_clock(&current_client, u64::MAX, |_| Ok(()));
         let current_client = current.client(&adapter)?.with_relay_clock(&clock);
         let (staged, _) =
             current.enrollment_stage(&current_client, &workspace, Some(&old), None)?;
@@ -226,7 +226,7 @@ pub fn replace_sync_writer(
         origin: old.origin.clone(),
         operator: old.operator,
     });
-    let clock = paced_clock(&adapter, &client, u64::MAX, |_| Ok(()));
+    let clock = paced_clock(&client, u64::MAX, |_| Ok(()));
     let client = result.client(&adapter)?.with_relay_clock(&clock);
     let (staged, _) = result.enrollment_stage(&client, &workspace, Some(&old), Some(proof))?;
     workspace
@@ -302,7 +302,7 @@ impl SyncGroupAction {
             .prior_credentials
             .map(Credentials::read)
             .transpose()?;
-        let clock = paced_clock(&adapter, &client, u64::MAX, |_| Ok(()));
+        let clock = paced_clock(&client, u64::MAX, |_| Ok(()));
         let client = self.client(&adapter)?.with_relay_clock(&clock);
         let (staged, _) =
             self.enrollment_stage(&client, &workspace, prior.as_ref(), Some(proof))?;
@@ -341,7 +341,7 @@ impl SyncGroupAction {
         let result = (|| {
             let lease_id = lease.id;
             let candidate = self.device.keys.candidate()?;
-            let clock = super::rotation::paced_clock(&adapter, &client, 1500, |now| {
+            let clock = super::rotation::paced_clock(&client, 1500, |now| {
                 client.renew_rotation(lease_id, candidate, None, now)
             });
             let paced = self.client(&adapter)?.with_relay_clock(&clock).under_lease();
@@ -526,7 +526,7 @@ impl SyncRecoveryAction {
             recovery_approval: None,
         };
         let candidate = self.group.device.keys.candidate()?;
-        let clock = super::rotation::paced_clock(&adapter, &client, 480, |seconds| {
+        let clock = super::rotation::paced_clock(&client, 480, |seconds| {
             client
                 .prepare_recovery(&self.offer, candidate, None, seconds)
                 .map(|_| ())

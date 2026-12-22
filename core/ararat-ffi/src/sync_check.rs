@@ -131,9 +131,10 @@ mod tests {
     use ararat_core::model::Workspace;
 
     #[derive(Default)]
-    struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<SyncHttpResponse>>, Mutex<std::sync::Weak<WorkspaceStore>>);
+    struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<SyncHttpResponse>>, Mutex<std::sync::Weak<WorkspaceStore>>, Arc<crate::SyncRelayClock>, std::sync::atomic::AtomicU64);
 
     impl SyncPlatform for Slot {
+        fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.4.clone() }
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
         fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
@@ -148,7 +149,7 @@ mod tests {
             *slot = Some(next);
             Ok(())
         }
-        fn clock(&self) -> Option<SyncClockReading> { Some(SyncClockReading { boot: "test".into(), monotonic_millis: 0 }) }
+        fn clock(&self) -> Option<SyncClockReading> { Some(SyncClockReading { boot: "test".into(), monotonic_millis: self.5.load(std::sync::atomic::Ordering::SeqCst) }) }
         fn request(&self, request: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
             if request.url.ends_with("/page") {
                 assert!(request.url.contains("/v2/"));
@@ -156,7 +157,7 @@ mod tests {
                     assert!(store.workspace.try_lock().is_ok());
                     store.rename_profile("main".into(), "Default".into(), "During HTTP".into())?;
                     assert_eq!(store.replica_pending()?, 1);
-                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    self.5.fetch_add(1000, std::sync::atomic::Ordering::SeqCst);
                 }
             }
             Ok(self.2.lock().unwrap().pop().unwrap())
@@ -243,7 +244,7 @@ mod tests {
         })).unwrap();
         let time = || SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([uint(1000), bytes(GENERATION)])) };
         let run = |store: &WorkspaceStore| store.run_replica_sync(credentials.clone(), slot.clone(), false);
-        slot.2.lock().unwrap().extend([time(), SyncHttpResponse {
+        slot.2.lock().unwrap().extend([SyncHttpResponse {
             status: 200, retry_after: None, body: encode(&array([
                 signed.clone(), array([]), array([]), array([bytes([8; 32]), uint(1), uint(1), bytes([255; 32])]),
                 Value::Bool(true), Value::Null,
@@ -253,12 +254,12 @@ mod tests {
         let conflict = || SyncHttpResponse {
             status: 409, retry_after: None, body: encode(&array([uint(409), Value::Null])),
         };
-        slot.2.lock().unwrap().extend([conflict(), conflict(), conflict(), time()]);
+        slot.2.lock().unwrap().extend([conflict(), conflict(), conflict()]);
         assert!(matches!(run(&store).unwrap().progress, SyncReplicaProgress::NewBase));
         *slot.3.lock().unwrap() = Arc::downgrade(&store);
-        slot.2.lock().unwrap().extend([time(), SyncHttpResponse {
+        slot.2.lock().unwrap().extend([SyncHttpResponse {
             status: 429, retry_after: Some(99), body: encode(&array([uint(429), uint(30)])),
-        }, time()]);
+        }]);
         let first = run(&store).unwrap();
         assert_eq!(first.group, GROUP);
         assert_eq!(first.devices, vec![id.to_vec()]);
@@ -274,10 +275,11 @@ mod tests {
             directory: "Default".into(), value: ProfileName { name: name.into(), user_renamed: true },
         })]).unwrap();
         change("Before wait");
-        slot.2.lock().unwrap().push(time());
+
         assert!(run(&restarted).unwrap().installed);
         assert_eq!(restarted.sync_install_count(), 1);
         change("Before error");
+        slot.5.store(301_000, std::sync::atomic::Ordering::SeqCst);
         slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
         assert!(matches!(run(&restarted), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
         assert_eq!(restarted.sync_install_count(), 2);
@@ -293,6 +295,7 @@ mod tests {
         let mut changed = signed.clone();
         changed.as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[4] = uint(2);
         for (floor, head) in [(2, changed), (1, signed)] {
+            slot.5.fetch_add(301_000, std::sync::atomic::Ordering::SeqCst);
             let boundary = array([uint(floor), head]);
             slot.2.lock().unwrap().extend([
                 SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([Value::Null, boundary])) },
@@ -315,7 +318,7 @@ mod tests {
 
     #[test]
     fn relay_waits_include_the_lease_and_the_tail_limit_without_a_header() {
-        use ararat_core::sync::{clock::{Reading, Sample}, transport::{Method, Request, Transport}, wire::*};
+        use ararat_core::sync::{transport::{Method, Request, Transport}, wire::*};
         use crate::sync_actions::{CycleTransport, Receive};
         for (status, seconds, expected) in [(409, 123, Some(123)), (409, 0, None), (409, 1801, None), (507, 300, Some(300))] {
             let slot = Arc::new(Slot::default());
@@ -324,7 +327,6 @@ mod tests {
             });
             let network = CycleTransport {
                 adapter: &Platform(slot),
-                sample: Sample { reading: Reading { boot: "test".into(), monotonic_millis: 0 }, relay_millis: 0 }.into(),
                 receive: &Receive::default(), delay: Default::default(), waiting_for_lease: Default::default(), quota: Default::default(), failure: Default::default(),
             };
             network.execute(Request {
@@ -660,6 +662,7 @@ mod tests {
     }
 
     impl SyncPlatform for Cycling {
+        fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.pins.relay_clock() }
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
         fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
@@ -1117,6 +1120,7 @@ mod tests {
             kind: OperatorAction::Provision, origin: origin.into(), generation: GENERATION, group: GROUP, roster: Some(genesis),
         }.sign(&operator);
         let proof = array([text(origin), bytes(GENERATION), bytes(GROUP), bytes(genesis), bytes(signature)]);
+        slot.5.fetch_add(301_000, std::sync::atomic::Ordering::SeqCst);
         *slot.2.lock().unwrap() = vec![
             encode(&array([uint(next.epoch()), bytes(next.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
             encode(&array([uint(1_796_000_000), bytes(GENERATION)])),

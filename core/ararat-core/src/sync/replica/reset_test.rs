@@ -42,6 +42,13 @@ fn both_clocks_and_latest_unconfirmed_installation_limit_absence() -> Result<()>
         assert!(!mac.image.contact.absent(&current));
     }
     assert!(mac.image.contact.absent(&sample(30)));
+    for (seconds, expected) in [(30 * DAY - 600, false), (30 * DAY + 300, true)] {
+        let mut current = sample(0);
+        current.wall += seconds;
+        current.relay += seconds;
+        current.reading.as_mut().unwrap().monotonic_millis += seconds * 1000;
+        assert_eq!(mac.image.contact.absent(&current), expected);
+    }
     let mut now = sample(31);
     now.wall += 3;
     assert!(!mac.image.contact.absent(&now));
@@ -181,7 +188,10 @@ fn only_confirmation_discards_the_reviewed_edits() -> Result<()> {
             assert!(mac.notices().is_empty());
             mac.decide(review, true)?;
             relay.missing.set(false);
-            assert_eq!(poll(&mut mac, &relay, 90)?, Progress::Current);
+            relay.time.set(sample(90).relay);
+            let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+            assert_eq!(mac.sync(&client, &READ, &READ, sample(90).relay, 128, &Workspace::default())?, Progress::Current);
+            assert_eq!(Replica::open(&db, &pins)?.image.contact.installed.unwrap().relay, sample(90).relay);
             let mac = Replica::open(&db, &pins)?;
             assert_eq!((mac.image.revision()?, mac.pending()), (2, 0));
             assert_eq!(mac.notices(), &[Notice::Matched { discarded: n }]);
@@ -871,11 +881,21 @@ fn restore_uses_relay_time_only_while_behind_and_restarts_after_catching_up() ->
     };
     assert!(run(&mut mac, 0).is_err());
     assert_eq!(mac.restore_deadline(), None);
-    run(&mut mac, 27)?;
-    assert_eq!(mac.restore_deadline(), Some(sample(50).relay));
+    relay.time.set(sample(27).relay);
+    mac.sync(&client, &READ, &READ, sample(27).relay, 128, &Workspace::default())?;
+    assert_eq!(Replica::open(&db, &pins)?.restore_deadline(), Some(sample(50).relay));
+    relay.time.set(0);
+    mac.sync(&client, &READ, &READ, sample(48).relay, 128, &Workspace::default())?;
     run(&mut mac, 49)?;
     assert_eq!(mac.pending(), 1);
-    run(&mut mac, 50)?;
+    let deadline = sample(50).relay;
+    relay.time.set(0);
+    assert!(mac.sync(&client, &READ, &READ, deadline, 128, &Workspace::default()).is_err());
+    relay.time.set(deadline - 1);
+    mac.sync(&client, &READ, &READ, deadline, 128, &Workspace::default())?;
+    assert_eq!(mac.pending(), 1);
+    relay.time.set(deadline);
+    mac.periodic_sync(&client, &READ, &READ, deadline + 60, 128, &Workspace::default()).sync?;
     assert_eq!(mac.pending(), 0);
     assert_eq!(mac.restore_deadline(), None);
     mac.queue(vec![restore], vec![])?;
@@ -3290,4 +3310,74 @@ fn recreation_by_a_joined_mac(early: bool) -> Result<()> {
     group.settle(&mut macs)?;
     assert_eq!(live_keys(&macs[1]), ["keep", "later", "latest", "one", "two"]);
     Ok(())
+}
+
+#[test]
+fn only_periodic_contact_is_saved_even_when_ack_is_limited() -> Result<()> {
+    struct Limited(PagesRelay, Cell<usize>);
+    impl Transport for Limited {
+        fn execute(&self, request: Request) -> Result<Response> {
+            if request.url.ends_with("/time") {
+                self.1.update(|n| n + 1);
+            }
+            if request.url.ends_with("/ack") && request.body != encode(&Value::Null) {
+                return Ok(Response { status: 429, body: encode(&array([uint(429), uint(60)])) });
+            }
+            self.0.execute(request)
+        }
+    }
+    let (db, pins) = setup()?;
+    let relay = Limited(pages(1, initial().0.sign(&A)?), Cell::new(0));
+    for tick in 0..=40 {
+        let mut mac = Replica::open(&db, &pins)?;
+        let seconds = NOW + tick * 15;
+        relay.0.time.set(seconds);
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+        if tick % 20 == 0 {
+            let poll = mac.periodic_sync(&client, &READ, &READ, seconds, 128, &Workspace::default());
+            poll.sync?;
+            assert!(matches!(poll.ack, Some(Err(AckError::Wait(_)))));
+        } else {
+            mac.sync(&client, &READ, &READ, seconds, 128, &Workspace::default())?;
+        }
+        let saved = Replica::open(&db, &pins)?;
+        assert_eq!(saved.image.contact.installed.as_ref().unwrap().relay, NOW + tick / 20 * 300);
+        assert_eq!(relay.1.get() as u64, 1 + tick / 20);
+    }
+    Ok(())
+}
+
+#[test]
+fn creator_persists_fresh_contact_at_installation() -> Result<()> {
+    use std::sync::Arc;
+    use crate::sync::{clock::Reading, transport::RelayClock};
+    struct Clock(Arc<RelayClock>, PagesRelay);
+    impl Transport for Clock {
+        fn relay_clock(&self) -> Option<(Arc<RelayClock>, Option<Reading>)> {
+            Some((self.0.clone(), sample(0).reading))
+        }
+        fn execute(&self, r: Request) -> Result<Response> { self.1.execute(r) }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let (store, _) = crate::storage::Store::open_pinned(
+        &root.path().join("workspace"), None, Arc::new(Pins::default()),
+    ).unwrap();
+    let backup = root.path().join("backup");
+    store.sync_backup(backup.clone())?;
+    let (head, directory, pin) = initial();
+    let relay = Clock(Default::default(), pages(1, head.sign(&A)?));
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert_eq!(client.time()?, NOW);
+    relay.1.time.set(NOW + 10);
+    let creator = Creator {
+        pin, directory, map: Map { items: Default::default(), bitmap: vec![] },
+        state: State::default(), group: [42; 16], client: &client,
+    };
+    let choices = Default::default();
+    let approval = creator.preview(&backup, &choices)?.approved_content;
+    creator.install(&store, &backup, &choices, approval)?;
+    store.with_replica(|mac| {
+        assert_eq!(mac.image.contact.installed.as_ref().unwrap().relay, NOW + 10);
+        Ok(())
+    })
 }

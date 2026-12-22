@@ -11,12 +11,14 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     private var enabled = true
     var waits = false
     var recordPolls = false
+    var pollError: CoreError?
     private(set) var polls: [Bool] = []
     private(set) var requests = 0
 
     override func runReplicaSync(bytes: Data, platform: SyncPlatform, periodic: Bool) throws -> SyncReplicaCycle {
         if recordPolls {
             polls.append(periodic)
+            if let pollError { throw pollError }
             return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), installed: false, progress: .current)
         }
         if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic) }
@@ -525,4 +527,44 @@ func syncUpgradeRequiredDuringSyncJoiningAndRecovery() async throws {
     try await waitUntil { !model.busy }
     let operation = try #require(model.error)
     #expect(SyncSettingsPane.statusMessage(operation) == expected)
+}
+
+@Test @MainActor
+func replicaFailedPollKeepsTheFiveMinuteLimit() throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    #expect(store.polls == [true])
+    store.pollError = nil
+    sync.retry()
+    for second in stride(from: 15, through: 285, by: 15) { sync.tick(now: start + .seconds(second)) }
+    #expect(store.polls.count > 2 && store.polls.dropFirst().allSatisfy { !$0 })
+    sync.tick(now: start + .seconds(301))
+    #expect(store.polls.last == true)
+}
+
+@Test @MainActor
+func pendingResetIsNotRetriedWhileResumingPairing() throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    try platform.removePins()
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    #expect(store.polls.isEmpty)
+    store.pollError = .Sync(message: "Sync stopped pending reset", kind: .other)
+    sync.retry()
+    #expect(store.polls.count == 1)
+    for second in stride(from: 15, through: 600, by: 15) { sync.tick(now: start + .seconds(second)) }
+    #expect(store.polls.count == 1)
+    store.pollError = nil
+    sync.retry()
+    #expect(store.polls.count == 2)
+    sync.tick(now: start + .seconds(700))
+    #expect(store.polls.count == 3)
 }

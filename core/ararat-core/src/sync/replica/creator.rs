@@ -33,13 +33,13 @@ pub(in crate::sync) fn creator_head(epoch: &Epoch, seed: &Digest) -> Result<Valu
     .sign(seed)
 }
 
-pub struct Creator {
+pub struct Creator<'a> {
     pub(super) pin: StatePin,
     pub(super) directory: Directory,
     pub(super) map: Map,
     pub(super) state: State,
     pub(super) group: Group,
-    pub(super) now: u64,
+    pub(super) client: &'a Client<'a>,
 }
 
 fn version(local: &Workspace) -> Result<Digest> {
@@ -47,8 +47,8 @@ fn version(local: &Workspace) -> Result<Digest> {
     Ok(digest(&pack(&(records::project(local)?, bindings))?))
 }
 
-impl Creator {
-    pub fn verify(client: &Client<'_>, epoch: &Epoch, content: &Digest) -> Result<Self> {
+impl<'a> Creator<'a> {
+    pub fn verify(client: &'a Client<'a>, epoch: &Epoch, content: &Digest) -> Result<Self> {
         if !client.matches_state(epoch.group(), epoch.generation()) {
             return Err(invalid("Invalid creator session"));
         }
@@ -101,7 +101,7 @@ impl Creator {
             },
             state: State::default(),
             group: epoch.group(),
-            now: seconds.saturating_mul(1000),
+            client,
         })
     }
 
@@ -134,6 +134,7 @@ impl Creator {
         if !preview.ready() || preview.approved_content != approval {
             return Err(changed());
         }
+        let seconds = self.client.fresh_time()?;
         let connection = store
             .replica_db
             .try_lock()
@@ -144,6 +145,7 @@ impl Creator {
         store.flush()?;
         let mut replica =
             Replica::new_install(db, pins, self.pin, self.directory, self.map, self.state)?;
+        replica.image.contact.installed = Some(replica.contact(seconds));
         let mut pending = preview.local_only.clone();
         let edit = crypto::random()?;
         for ops in std::mem::take(&mut preview.batches) {
@@ -175,7 +177,7 @@ impl Creator {
             if installed(tx)? || store.sync_enabled() || version(&local)? != baseline {
                 return Err(changed());
             }
-            super::super::store::apply_mapping(tx, &local, &preview, &pending, &state, self.now)
+            super::super::store::apply_mapping(tx, &local, &preview, &pending, &state, seconds.saturating_mul(1000))
         });
         store
             .replica_active

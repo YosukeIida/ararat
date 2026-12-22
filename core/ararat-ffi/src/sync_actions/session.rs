@@ -64,6 +64,7 @@ pub struct SyncReplicaCycle {
 struct ReplicaTransport(Platform);
 
 impl Transport for ReplicaTransport {
+    fn relay_clock(&self) -> Option<(Arc<ararat_core::sync::transport::RelayClock>, Option<ararat_core::sync::clock::Reading>)> { self.0.relay_clock() }
     fn execute(&self, request: Request) -> SyncResult<Response> {
         let reply = self.0.request_raw(request)?;
         Ok(Response { status: reply.status, body: reply.body })
@@ -83,21 +84,13 @@ impl Credentials {
         let client = Client::new(
             transport, &self.origin, self.group, self.generation, Zeroizing::new(self.signing),
         )?;
-        let seconds = client.time()?;
-        let start = std::time::Instant::now();
-        let now = || seconds.checked_add(start.elapsed().as_secs())
-            .ok_or_else(|| StoreError::new("Relay time overflow".into()));
+        let now = || client.time();
         let read = epoch_key(&self.content, self.group, self.epoch, "relay");
-        let client = client.with_relay_clock(&now);
         let progress = loop {
             let local = replica.local_workspace()?;
-            let result = if periodic {
-                let poll = replica.periodic_sync(&client, &self.content, &read, seconds, 128, &local);
-                periodic = poll.ack.is_none();
-                poll.sync?
-            } else {
-                replica.sync(&client, &self.content, &read, seconds, 128, &local)?
-            };
+            let poll = replica.sync_with_clock(&client, &self.content, &read, periodic, &local);
+            periodic &= poll.ack.is_none();
+            let result = poll.sync?;
             if result != Progress::NewBase || !replica.admission_pending() { break result }
             let bootstrap = client.replica_bootstrap(now()?, &self.operator)?;
             if bootstrap.epoch != self.epoch { break result }
@@ -293,7 +286,7 @@ impl SyncGroupAction {
         let seconds = client.time()?;
         let lease = match client.renew_initial(sync_fixed(id)?, seconds) {
             Err(error) if error.0 == "Relay returned HTTP 409" => {
-                let clock = rotation::paced_clock(&platform, &client, u64::MAX, |_| Ok(()));
+                let clock = rotation::paced_clock(&client, u64::MAX, |_| Ok(()));
                 let reader = self.client(&platform)?.with_relay_clock(&clock);
                 self.stage(&reader, &workspace, None)?;
                 self.acquire_initial_lease(&platform, &client)?
@@ -387,7 +380,7 @@ impl SyncGroupAction {
 
     pub(super) fn acquire_initial_lease(&self, platform: &Platform, client: &Client<'_>) -> SyncResult<Lease> {
         use ararat_core::sync::transport::SNAPSHOT_CLEANUP;
-        let clock = rotation::paced_clock(platform, client, u64::MAX, |_| Ok(()));
+        let clock = rotation::paced_clock(client, u64::MAX, |_| Ok(()));
         let paced = self.client(platform)?.with_relay_clock(&clock);
         let seconds = client.time()?;
         for _ in 0..88 {
@@ -414,7 +407,7 @@ impl SyncGroupAction {
         let client = self.client(adapter)?;
         let mut snapshot_id = [0; 16];
         getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
-        let clock = rotation::paced_clock(adapter, &client, u64::MAX, |_| Ok(()));
+        let clock = rotation::paced_clock(&client, u64::MAX, |_| Ok(()));
         let reader = self.client(adapter)?.with_relay_clock(&clock);
         let (staged, _) = self.stage(&reader, workspace, None)?;
         let seconds = client.time()?;
@@ -422,7 +415,7 @@ impl SyncGroupAction {
         let proposal = (|| {
             let lease_id = lease.id;
             let candidate = self.device.keys.candidate()?;
-            let clock = rotation::paced_clock(adapter, &client, 1500, |now| client.renew_rotation(lease_id, candidate, None, now));
+            let clock = rotation::paced_clock(&client, 1500, |now| client.renew_rotation(lease_id, candidate, None, now));
             let paced = self.client(adapter)?.with_relay_clock(&clock);
             let seed = epoch_key(&self.secrets.content, self.epoch.group(), self.epoch.epoch(), "relay");
             let state = CatchUp {
@@ -675,6 +668,7 @@ impl SyncDeviceAction {
         let now = client.time()?;
         let (slot, expires) =
             client.reserve_pair(sync_fixed(rendezvous)?, self.keys.candidate()?.sign)?;
+        let now = if expires > now.saturating_add(300) { client.fresh_time()? } else { now };
         Ok(SyncReservedPairing {
             slot: slot.to_vec(),
             now,

@@ -10,6 +10,12 @@ if (argument && !checkpoint && argument !== "--staging") throw new Error("Unexpe
 const staging = argument === "--staging";
 const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
 const tests = cycle ? [
+  "foreground_clock_requests",
+  "invitation_crosses_a_relay_second",
+  "one_wait_for_sponsor",
+  "six_waits_for_sponsor",
+  "invitation_and_ticket_ahead_of_sample",
+  "one_report_per_poll_across_admissions",
   "cancel_interrupted_install_then_pair_again",
   "joined_mac_acks_and_sponsors_after_collection",
   "joined_mac_sponsors_with_a_floor_before_its_chain",

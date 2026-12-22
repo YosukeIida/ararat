@@ -2,8 +2,6 @@ use super::*;
 use ararat_core::{
     storage::StoreError,
     sync::{
-        clock::Sample,
-        pins::PinStorage,
         transport::{Method, Request, Response, Transport},
     },
 };
@@ -34,7 +32,6 @@ pub(crate) struct Received {
 
 pub(crate) struct CycleTransport<'a> {
     pub adapter: &'a Platform,
-    pub sample: RefCell<Sample>,
     pub receive: &'a Receive,
     pub quota: Cell<Option<u64>>,
     pub delay: Cell<Option<u64>>,
@@ -44,22 +41,8 @@ pub(crate) struct CycleTransport<'a> {
 
 impl CycleTransport<'_> {
     pub fn now(&self, client: &Client<'_>) -> SyncResult<u64> {
-        let reading = self
-            .adapter
-            .clock()
-            .ok_or_else(|| StoreError::new("Continuous clock unavailable".into()))?;
-        if let Some(ms) = self.sample.borrow().now(&reading) {
-            return Ok(ms);
-        }
-        let relay_millis = client
-            .time()?
-            .checked_mul(1000)
-            .ok_or_else(|| StoreError::new("Relay time overflow".into()))?;
-        self.sample.replace(Sample {
-            reading,
-            relay_millis,
-        });
-        Ok(relay_millis)
+        client.time()?.checked_mul(1000)
+            .ok_or_else(|| StoreError::new("Relay time overflow".into()))
     }
 
     pub fn seconds(&self, client: &Client<'_>) -> SyncResult<u64> {
@@ -82,6 +65,7 @@ impl CycleTransport<'_> {
 }
 
 impl Transport for CycleTransport<'_> {
+    fn relay_clock(&self) -> Option<(Arc<ararat_core::sync::transport::RelayClock>, Option<ararat_core::sync::clock::Reading>)> { self.adapter.relay_clock() }
     fn execute(&self, request: Request) -> SyncResult<Response> {
         if let Some(reason) = self.failure.borrow().as_ref() {
             return Err(reason.clone());
@@ -108,7 +92,7 @@ impl Transport for CycleTransport<'_> {
         if range && response.range_limit() {
             return Ok(response);
         }
-        if reply.status == 429 || (!matches!(reply.status, 409 | 507) && reply.status >= 400 && reply.retry_after.is_some()) {
+        if reply.status == 429 || (!matches!(reply.status, 401 | 409 | 507) && reply.status >= 400 && reply.retry_after.is_some()) {
             let delay = reply.retry_after.unwrap_or(60);
             let reason = StoreError::new(format!("Sync is busy. Retry in {delay} seconds."));
             self.failure.replace(Some(reason.clone()));
