@@ -1,10 +1,10 @@
 ---
 id: TASK-120
 title: '同期の作り直し: 中継の時刻の標本を使い回す'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-21T21:22:49Z'
-updated_date: '2026-12-22T07:13:15Z'
+updated_date: '2026-12-22T07:14:09Z'
 labels: []
 dependencies:
   - TASK-114
@@ -56,4 +56,6 @@ ordinal: 126000
 2026-12-22: 載せ替えの審査は受理，乱数の 500 本は失敗 0．branch feat/sync-time-sample を push し，統合を依頼した（orch-to-design-synctime-157.md）．
 
 2026-12-22: 完了条件 1 は，design-to-orch-count-131.md の条件（承認から導入まで 2 件以下，再招待から 3 件以下，合計は 1 分 70 件以下）で満たしたと判定した．実測は 2 件，3 件，58 件．
+
+2026-12-22: develop に統合した（38a292a4）．
 <!-- SECTION:NOTES:END -->
