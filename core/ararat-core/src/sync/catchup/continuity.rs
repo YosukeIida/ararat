@@ -69,6 +69,7 @@ pub enum VerifyError {
     Rollback,
     Fork,
     InvalidProof(crate::sync::Error),
+    InvalidMembership(crate::sync::Error),
 }
 
 impl From<crate::sync::Error> for VerifyError {
@@ -103,12 +104,21 @@ pub struct Candidate {
     pub cache: CachedMap,
 }
 
+pub type Authorities = BTreeMap<u64, BTreeMap<Device, (Device, Group)>>;
+
 struct Step {
+    revision: u64,
     batch: Batch,
     root: Digest,
 }
 
-fn chain(pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut) -> Verification<Vec<Step>> {
+fn chain(
+    pin: &mut StatePin,
+    proofs: &[Vec<u8>],
+    target: HeadCut,
+    roster: Option<&Roster>,
+    authorities: &mut Authorities,
+) -> Verification<Vec<Step>> {
     let mut parent = pin.manifest()?;
     if parent.revision < target.floor {
         return Err(VerifyError::BelowFloor);
@@ -125,6 +135,27 @@ fn chain(pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut) -> Verificatio
     for raw in proofs {
         let proof = decode(raw, LOG_LIMIT)?;
         let [signed, envelope] = tuple(&proof)?;
+        if tuple::<2>(signed)?[0].as_text() == Some("membership") {
+            let roster = roster.ok_or_else(|| invalid("Missing membership authority"))?;
+            let previous = pin
+                .stored
+                .members
+                .iter()
+                .map(|&(key, inc)| (crypto::digest(&key), (key, inc)))
+                .collect();
+            pin.advance_roster(roster, &encode(envelope), None)
+                .map_err(|error| match error {
+                    VerifyError::InvalidProof(cause) => VerifyError::InvalidMembership(cause),
+                    other => other,
+                })?;
+            parent = pin.manifest()?;
+            if fixed::<32>(&tuple::<2>(signed)?[1])? != parent.transition {
+                return Err(invalid("Invalid membership proof").into());
+            }
+            pin.member(pin.stored.local)?;
+            authorities.insert(parent.revision, previous);
+            continue;
+        }
         let signer = fixed(&tuple::<7>(&tuple::<2>(envelope)?[0])?[6])?;
         let (key, incarnation) = pin.member(signer)?;
         let next = encode(envelope);
@@ -210,6 +241,7 @@ fn chain(pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut) -> Verificatio
             );
         }
         steps.push(Step {
+            revision: manifest.revision,
             batch,
             root: manifest.root,
         });
@@ -300,8 +332,20 @@ pub fn verify(
     proofs: &[Vec<u8>],
     target: HeadCut,
 ) -> Verification<Candidate> {
+    Ok(verify_epoch(pin, directory, source, proofs, target, None)?.0)
+}
+
+pub fn verify_epoch(
+    pin: &StatePin,
+    directory: &Directory,
+    source: Source<'_>,
+    proofs: &[Vec<u8>],
+    target: HeadCut,
+    roster: Option<&Roster>,
+) -> Verification<(Candidate, Authorities)> {
     let mut next = pin.clone();
-    let steps = chain(&mut next, proofs, target)?;
+    let mut authorities = BTreeMap::new();
+    let steps = chain(&mut next, proofs, target, roster, &mut authorities)?;
     if directory.digest()? != pin.stored.directory
         || directory
             .entries
@@ -349,8 +393,7 @@ pub fn verify(
     if state_root(tree.root(), directory.base, &map.bitmap) != pin.manifest()?.root {
         return Err(invalid("Pinned root mismatch").into());
     }
-    let first = target.revision - steps.len() as u64;
-    for (i, step) in steps.iter().enumerate() {
+    for step in steps {
         let batch = &step.batch;
         for (id, (old, ordinal)) in reads(batch)? {
             let tombstone = deleted.get(&id);
@@ -388,7 +431,7 @@ pub fn verify(
             tree.set(id, live(new)?)?;
             if fields(new)?.3 {
                 map.items.remove(&id);
-                deleted.insert(id, (new.clone(), first + i as u64 + 1));
+                deleted.insert(id, (new.clone(), step.revision));
             } else {
                 deleted.remove(&id);
                 map.items.insert(id, new.clone());
@@ -403,10 +446,13 @@ pub fn verify(
     deleted.retain(|id, _| !base.contains_key(id));
     next.stored.deletion_hash = deletion_digest(&deleted);
     next.deletions = deleted;
-    Ok(Candidate {
-        pin: next,
-        cache: CachedMap { map, tree },
-    })
+    Ok((
+        Candidate {
+            pin: next,
+            cache: CachedMap { map, tree },
+        },
+        authorities,
+    ))
 }
 
 impl Candidate {
@@ -420,7 +466,21 @@ impl Candidate {
         rotation: Option<(&Directory, [u8; 64])>,
     ) -> Verification<Self> {
         let mut pin = self.pin.clone();
-        let parent = pin.manifest()?;
+        let cache = pin
+            .advance_roster(roster, signed, rotation)?
+            .unwrap_or_else(|| self.cache.clone());
+        Ok(Self { pin, cache })
+    }
+}
+
+impl StatePin {
+    fn advance_roster(
+        &mut self,
+        roster: &Roster,
+        signed: &[u8],
+        rotation: Option<(&Directory, [u8; 64])>,
+    ) -> Verification<Option<CachedMap>> {
+        let parent = self.manifest()?;
         let [_, deployment, group, epoch, revision, hash] = tuple(&parent.scope)?;
         let number = natural(revision)?;
         let previous = roster.revision(number)?;
@@ -433,20 +493,20 @@ impl Candidate {
         {
             return Err(invalid("Roster does not extend pinned authority").into());
         }
-        let prior = pin.hash();
+        let prior = self.hash();
         let mut members = vec![];
         for (&id, member) in &current.members {
             let incarnation = if previous.members.contains_key(&id) {
-                pin.member(id)?.1
+                self.member(id)?.1
             } else {
                 current.hash[..16].try_into().unwrap()
             };
             members.push((member.sign, incarnation));
         }
-        pin.stored.members = members;
-        pin.ancestors.insert(parent.revision, prior);
-        pin.stored.signed = signed.to_vec();
-        let next = pin.manifest()?;
+        self.stored.members = members;
+        self.ancestors.insert(parent.revision, prior);
+        self.stored.signed = signed.to_vec();
+        let next = self.manifest()?;
         let mut positions = vec![];
         for entry in list(&parent.positions)? {
             if previous.epoch == current.epoch
@@ -476,16 +536,18 @@ impl Candidate {
                 bytes(current.hash),
             ])
             || next.signer != signer
-            || next.parent != Some(prior)
             || parent.revision.checked_add(1) != Some(next.revision)
             || next.transition != current.hash
             || next.positions != array(positions)
         {
             return Err(invalid("Invalid membership manifest").into());
         }
+        if next.parent != Some(prior) {
+            return Err(VerifyError::Fork);
+        }
         let cache = match rotation {
             None if previous.epoch == current.epoch && parent.root == next.root => {
-                self.cache.clone()
+                return Ok(None);
             }
             Some((directory, signature))
                 if current.epoch != previous.epoch && directory.base == current.base =>
@@ -500,7 +562,7 @@ impl Candidate {
                 let hash = directory.digest()?;
                 let link = array([
                     bytes(prior),
-                    bytes(pin.hash()),
+                    bytes(self.hash()),
                     bytes(parent.root),
                     bytes(next.root),
                     bytes(current.hash),
@@ -508,7 +570,7 @@ impl Candidate {
                     bytes(hash),
                 ]);
                 crypto::verify(
-                    &pin.member(next.signer)?.0,
+                    &self.member(next.signer)?.0,
                     &statement("rotation", &link),
                     &signature,
                 )?;
@@ -524,9 +586,9 @@ impl Candidate {
                 if state_root(tree.root(), directory.base, &bitmap) != next.root {
                     return Err(invalid("Invalid rotation root").into());
                 }
-                pin.stored.directory = hash;
-                pin.deletions.clear();
-                pin.stored.deletion_hash = deletion_digest(&pin.deletions);
+                self.stored.directory = hash;
+                self.deletions.clear();
+                self.stored.deletion_hash = deletion_digest(&self.deletions);
                 CachedMap {
                     map: Map { items, bitmap },
                     tree,
@@ -534,6 +596,6 @@ impl Candidate {
             }
             _ => return Err(invalid("Missing or unexpected rotation link").into()),
         };
-        Ok(Self { pin, cache })
+        Ok(Some(cache))
     }
 }
