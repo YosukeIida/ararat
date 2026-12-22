@@ -123,6 +123,7 @@ pub struct Mac {
     busy: std::sync::atomic::AtomicBool,
     prepare_conflict: std::sync::atomic::AtomicBool,
     hook: Mutex<Option<Hook>>,
+    reply: Mutex<Option<RosterReply>>,
     before: Mutex<Option<Box<dyn FnMut(&str, &str) -> bool + Send>>>,
     log: Mutex<Vec<(u64, String, String, u16)>>,
 }
@@ -162,6 +163,11 @@ impl SyncPlatform for Mac {
         })
     }
     fn request(&self, mut q: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        if let Some(reply) = self.reply.lock().unwrap().as_ref() {
+            let (status, body) = reply(&q);
+            let body = if status == 200 { body } else { array([uint(status.into()), Value::Null]) };
+            return Ok(SyncHttpResponse { status, retry_after: None, body: encode(&body) });
+        }
         if let Some(f) = self.before.lock().unwrap().as_mut()
             && f(&q.method, &q.url)
         {
@@ -549,7 +555,7 @@ fn replica_creator_resumes_initial_publication() {
                 assert_eq!(cycle.pending, 0);
                 break;
             }
-            SyncReplicaProgress::NewBase => panic!("unexpected base change"),
+            _ => panic!("unexpected base change"),
         }
     }
     ws.store
@@ -3660,6 +3666,52 @@ fn bad_slot_after_an_ordinary_commit() {
     assert_eq!(cycle.pending, 0);
 }
 
+fn bad_slot_with_admission(prior_admission: bool) {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joiner = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&joiner, &other).unwrap();
+    let keys = joiner.1.credential_bytes().unwrap();
+    let own = group.credential_bytes().unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    a.run_replica_sync(own.clone(), mac.clone(), false, false).unwrap();
+    advance(300_000);
+    let offer = |name: &str| {
+        let (c, third) = second(&dir, name);
+        c.initial_sync_backup(dir.join(format!("before-{name}")).display().to_string()).unwrap();
+        let sponsor = restore_replica_group(keys.clone(), other.clone()).unwrap();
+        let (channel, proof, _, _) = pair_offer(&b, &other, &sponsor, &c, &third);
+        (channel, proof, sponsor)
+    };
+    if prior_admission {
+        let first = offer("c");
+        first.0.admit_replica(b.clone(), first.1, first.2, other.clone()).unwrap();
+        b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    }
+    let next = offer("d");
+    a.create_tab("w".into(), "https://a.test/".into()).unwrap();
+    let (peer, theirs) = (b.clone(), other.clone());
+    *mac.bad_slot.lock().unwrap() = Some(Box::new(move || {
+        next.0.admit_replica(peer, next.1, next.2, theirs).unwrap();
+    }));
+    let cycle = a.run_replica_sync(own, mac.clone(), false, false).unwrap();
+    assert!(mac.bad_slot.lock().unwrap().is_none());
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert_eq!((cycle.pending, cycle.devices.len()), (0, if prior_admission { 4 } else { 3 }));
+}
+
+#[test]
+#[ignore]
+fn bad_slot_during_admission() {
+    bad_slot_with_admission(false)
+}
+
+#[test]
+#[ignore]
+fn bad_slot_during_second_admission() {
+    bad_slot_with_admission(true)
+}
+
 #[test]
 #[ignore]
 fn scheduled_flush_before_sleep() {
@@ -3688,11 +3740,386 @@ fn fork_stops_scheduling_and_reports_conflicting_history() {
     let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
     let page = client.state_request(1, &read, client.time().unwrap(), "page",
         encode(&array([uint(1), uint(128), Value::Bool(false)]))).unwrap();
+    assert_eq!(page.status, 200);
+    discard_restore(&store, &mac, &group);
     store.create_tab("w".into(), "https://first.test/".into()).unwrap();
     assert_eq!(run().unwrap().pending, 0);
     store.create_tab("w".into(), "https://pending.test/".into()).unwrap();
     mac.old_page.lock().unwrap().replace(page.body);
     let error = run().err().unwrap();
     assert!(error.to_string().contains("history conflicts"), "{error}");
+    assert_eq!(store.replica_pending().unwrap(), 1);
+    store.store.with_replica(|r| {
+        assert!(r.forked() && r.review().is_none());
+        assert_eq!(r.notices().len(), 1);
+        Ok(())
+    }).unwrap();
     assert_eq!(store.schedule_replica(keys, mac, false).unwrap(), None);
+}
+
+#[test]
+#[ignore]
+fn reset_after_absent_admission() {
+    NOW.store(1_780_000_000_000, SeqCst);
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joined = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&joined, &other).unwrap();
+    let keys = joined.1.credential_bytes().unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    advance(300_000);
+    assert!(poll(&b, &other, &joined.1));
+    let (c, third) = second(&dir, "c");
+    let latest = admit(&a, &mac, &group, &c, &third, dir.join("before-c").display().to_string());
+    install(&latest, &third).unwrap();
+    c.run_replica_sync(latest.1.credential_bytes().unwrap(), third.clone(), false, false).unwrap();
+    advance(31 * 86400 * 1000);
+    let current = restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
+    let floor = collection_floor(&mac, &current);
+    assert!(poll(&a, &mac, &current));
+    assert!(poll(&c, &third, &latest.1));
+    for _ in 0..75 {
+        advance(2000);
+        if collection_floor(&mac, &current) > floor { break }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert!(collection_floor(&mac, &current) > floor);
+    b.create_tab("w".into(), "https://local.test/one".into()).unwrap();
+    let start = other.log.lock().unwrap().len();
+    let sync = || b.run_replica_sync(keys.clone(), other.clone(), true, false).unwrap();
+    let stopped = sync();
+    assert_eq!(stopped.pending, 1);
+    let trail = other.log.lock().unwrap()[start..].to_vec();
+    assert_eq!(trail.iter().filter(|r| r.2.ends_with("/v1/time")).count(), 1);
+    assert!(trail.iter().any(|r| r.2.contains("/bootstrap?after=")));
+    let SyncReplicaProgress::Review { review } = stopped.progress else { panic!("expected review") };
+    assert_eq!(review.edits, 1);
+    assert!(matches!(review.reason, SyncResetReason::ClockConflict));
+    let mut stale = review.clone();
+    stale.reason = SyncResetReason::MissingProofs;
+    assert!(b.confirm_replica_reset(stale).is_err());
+    let mut stale = review.clone();
+    stale.generation += 1;
+    assert!(b.confirm_replica_reset(stale).is_err());
+    b.create_tab("w".into(), "https://local.test/two".into()).unwrap();
+    assert!(matches!(b.confirm_replica_reset(review), Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
+    let requests = other.log.lock().unwrap().len();
+    assert_eq!(b.schedule_replica(keys.clone(), other.clone(), false).unwrap(), None);
+    let flushed = b.run_replica_sync(keys.clone(), other.clone(), false, true).unwrap();
+    assert_eq!(other.log.lock().unwrap().len(), requests);
+    let SyncReplicaProgress::Review { review } = flushed.progress else { panic!("lost review") };
+    assert_eq!(review.edits, 2);
+    b.confirm_replica_reset(review).unwrap();
+    let editor = b.clone();
+    let mut pages = 0;
+    *other.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if url.ends_with("/page") {
+            pages += 1;
+            if pages == 2 {
+                editor.create_tab("w".into(), "https://local.test/during".into()).unwrap();
+                editor.store.flush().unwrap();
+            }
+        }
+    }));
+    let refreshed = sync();
+    other.hook.lock().unwrap().take();
+    assert_eq!((refreshed.pending, refreshed.matched), (3, None));
+    let SyncReplicaProgress::Review { review } = refreshed.progress else { panic!("lost review") };
+    assert_eq!(review.edits, 3);
+    b.confirm_replica_reset(review).unwrap();
+    let cycle = sync();
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert_eq!((cycle.pending, cycle.devices.len(), cycle.matched), (0, 3, Some(3)));
+    assert_eq!(sync().matched, Some(3));
+    b.dismiss_replica_match().unwrap();
+    assert_eq!(sync().matched, None);
+}
+
+#[test]
+#[ignore]
+fn second_admission_after_the_roster_is_fetched() {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joiner = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&joiner, &other).unwrap();
+    let keys = joiner.1.credential_bytes().unwrap();
+    let own = group.credential_bytes().unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    a.run_replica_sync(own.clone(), mac.clone(), false, false).unwrap();
+    advance(300_000);
+    let offer = |name: &str| {
+        let (c, third) = second(&dir, name);
+        c.initial_sync_backup(dir.join(format!("before-{name}")).display().to_string()).unwrap();
+        let sponsor = restore_replica_group(keys.clone(), other.clone()).unwrap();
+        let (channel, proof, device, _) = pair_offer(&b, &other, &sponsor, &c, &third);
+        (channel, proof, sponsor, device, c, third)
+    };
+    let first = offer("c");
+    first.0.admit_replica(b.clone(), first.1.clone(), first.2.clone(), other.clone()).unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    let next = offer("d");
+    let mut job = Some((next.0, next.1, next.2, b.clone(), other.clone()));
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if url.contains("/bootstrap") && let Some((channel, proof, sponsor, b, other)) = job.take() {
+            channel.admit_replica(b, proof, sponsor, other).unwrap();
+        }
+    }));
+    let cycle = a.run_replica_sync(own, mac.clone(), true, false).unwrap();
+    mac.hook.lock().unwrap().take();
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert_eq!(cycle.devices.len(), 4);
+}
+
+#[test]
+#[ignore]
+fn rotated_roster_after_unauthorized_page() {
+    use ararat_core::sync::{
+        crypto::digest,
+        membership::{DeviceRotation, Proposal, RecoverySelection},
+    };
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joined = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&joined, &other).unwrap();
+    let own = group.credential_bytes().unwrap();
+    let peer = joined.1.credential_bytes().unwrap();
+    b.run_replica_sync(peer.clone(), other.clone(), false, false).unwrap();
+    a.run_replica_sync(own.clone(), mac.clone(), false, false).unwrap();
+    let author = &group.device.keys;
+    let device = author.candidate().unwrap().id;
+    let removed = joined.1.device.keys.candidate().unwrap().id;
+    let proposal = Proposal::rotate(DeviceRotation {
+        epoch: &joined.1.epoch, author,
+        selection: RecoverySelection { lost: &[removed], keep: &[] },
+        lease: [5; 16], snapshot_id: [6; 16], cut: &LogState::default(),
+    }).unwrap();
+    let content = &proposal.rotation.unwrap().secrets.content;
+    let read = public_key(&epoch_key(content, group.epoch.group(), 2, "relay"));
+    let body = array([
+        bytes(&proposal.roster), bytes(digest(&proposal.roster)), bytes(read),
+        bytes(device), bytes(&proposal.boxes[&device]), bytes(removed),
+    ]);
+    assert_eq!(send("POST", &format!("{}/rotate-roster", loopback()), vec![], &encode(&body)).0, 200);
+    for (store, platform, keys, active) in [(a, mac, own, true), (b, other, peer, false)] {
+        store.create_tab("w".into(), "https://local.test/one".into()).unwrap();
+        let start = platform.log.lock().unwrap().len();
+        let result = store.run_replica_sync(keys, platform.clone(), true, false);
+        let log = platform.log.lock().unwrap();
+        let trail = &log[start..];
+        let refused = trail.iter().position(|r| r.2.ends_with("/epochs/1/page") && r.3 == 401).unwrap();
+        assert!(trail[refused + 1..].iter().any(|r| r.2.contains("/bootstrap?after=") && r.3 == 200));
+        if active {
+            assert!(matches!(result.unwrap().progress, SyncReplicaProgress::NewBase));
+            assert!(trail.iter().any(|r| r.2.ends_with("/epochs/2/ack") && r.3 == 200));
+        } else {
+            assert!(matches!(result, Err(CoreError::Sync { message, .. }) if message == "Signed roster no longer admits this device"));
+        }
+        assert_eq!(store.replica_pending().unwrap(), 1);
+    }
+}
+
+#[test]
+#[ignore]
+fn discarded_restore_does_not_report_a_workspace_match() {
+    let (store, mac, _dir, group) = creator();
+    discard_restore(&store, &mac, &group);
+}
+
+fn discard_restore(store: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction) {
+    use ararat_core::sync::replica::{Notice, RestoreLoss};
+    let key = Key::v1("future", "restore");
+    store.store.with_replica(|replica| {
+        replica.queue(vec![Operation { key: key.clone(), verb: Verb::Restore, body: Some(b"true".to_vec()) }], vec![])?;
+        replica.discard_restore(key.clone())
+    }).unwrap();
+    let cycle = store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
+    assert_eq!((cycle.pending, cycle.matched), (0, None));
+    store.store.with_replica(|replica| {
+        assert!(matches!(replica.notices(), [Notice::RestoreDiscarded { key: lost, reason: RestoreLoss::UserDiscard, .. }] if *lost == key));
+        Ok(())
+    }).unwrap();
+}
+
+type RosterReply = Box<dyn Fn(&SyncHttpRequest) -> (u16, Value) + Send + Sync>;
+
+fn roster_store(
+    mac: &Arc<Mac>, genesis: &Genesis, epoch: &Epoch, keys: &DeviceKeys,
+    pinned: &Value, members: Vec<(Device, [u8; 16])>,
+) -> (Arc<WorkspaceStore>, Vec<u8>, PathBuf) {
+    use ararat_core::sync::{
+        catchup::continuity::{Directory, Map}, crypto::digest, merge::State, pins::StatePin, replica::Replica,
+    };
+    let path = std::env::temp_dir().join(format!("roster-{}.sqlite", getrandom::u64().unwrap()));
+    let store = open(&path, mac.clone());
+    store.register_regular_profiles(vec!["Default".into()]).unwrap();
+    drop(store);
+    let dir = Directory { base: epoch.base(), entries: vec![] };
+    let pin = StatePin::from_trusted(&encode(pinned), members, &dir, digest(&public_key(&keys.signing))).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    Replica::install(&db, &Platform(mac.clone()), pin, dir, Map { items: Default::default(), bitmap: vec![] }, State::default()).unwrap();
+    let store = open(&path, mac.clone());
+    store.create_space("main".into(), "Home".into(), "home".into()).unwrap();
+    let credentials = serde_json::to_vec(&serde_json::json!({
+        "origin": genesis.request.origin, "generation": GENERATION, "group": epoch.group(),
+        "genesis": public_key(&genesis.keys.signing), "operator": public_key(&OPERATOR),
+        "signing": *keys.signing, "sealing": *keys.sealing, "content": *genesis.secrets.content,
+        "recovery": *genesis.secrets.content, "epoch": epoch.epoch()
+    })).unwrap();
+    (store, credentials, path)
+}
+
+#[test]
+fn rotation_and_removal_while_away() {
+    use ararat_core::sync::crypto::digest;
+    use ararat_core::sync::{
+        membership::{AdmissionTarget, DeviceRotation, Proposal, RecoverySelection},
+        snapshot::state::{Manifest, Tree, state_root},
+    };
+    let origin = "https://relay.test";
+    let genesis = Genesis::generate(origin.into(), GENERATION).unwrap();
+    let first = genesis.epoch().unwrap();
+    let peer = DeviceKeys::generate().unwrap();
+    let add = Proposal::add(&first, &genesis.secrets, peer.admit(&AdmissionTarget::current(&first), None).unwrap(), None).unwrap();
+    let founder = public_key(&genesis.keys.signing);
+    let verify = |h: &[Vec<u8>], secret: &[u8; 32]| Epoch::verify_roster(h, first.group(), GENERATION, founder, secret).unwrap();
+    let mut history = vec![genesis.roster.clone(), add.roster];
+    let epoch = verify(&history, &genesis.secrets.content);
+    let head = |revision: u64, signer: &DeviceKeys, parent| Manifest {
+        scope: array([uint(2), bytes(GENERATION), bytes(epoch.group()), uint(epoch.epoch()), uint(epoch.revision()), bytes(epoch.roster_tip())]),
+        revision, positions: array([]), root: state_root(Tree::default().root(), epoch.base(), &[]), transition: epoch.roster_tip(), parent,
+        signer: digest(&public_key(&signer.signing)),
+    }.sign(&signer.signing).unwrap();
+    let pinned = head(2, &peer, Some([3; 32]));
+    let later = head(3, &genesis.keys, Some(ararat_core::sync::crypto::item::hash_value("manifest", &pinned)));
+    let peer_id = digest(&public_key(&peer.signing));
+    let lost = [peer_id];
+    let rotated = Proposal::rotate(DeviceRotation {
+        epoch: &epoch, author: &genesis.keys, selection: RecoverySelection { lost: &lost, keep: &[] },
+        lease: [5; 16], snapshot_id: [6; 16], cut: &LogState::default(),
+    }).unwrap();
+    let old = history.clone();
+    history.push(rotated.roster);
+    let content = &rotated.rotation.as_ref().unwrap().secrets.content;
+    let next = verify(&history, content);
+    let proof = {
+        let id = digest(&history[0]);
+        let signature = genesis.request.sign(&OPERATOR);
+        array([text(origin), bytes(GENERATION), bytes(first.group()), bytes(id), bytes(signature)])
+    };
+    let own = digest(&founder);
+    let handoff = rotated.boxes[&own].clone();
+    let reply = |e: u64, tip, rows: &[Vec<u8>], boxed: Value| array([uint(e), bytes(tip), array(rows.iter().map(bytes)), boxed, proof.clone()]);
+    let good = reply(next.epoch(), next.roster_tip(), &history, bytes(&handoff));
+    let mut broken = handoff.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    let cases = [
+        ("rotated, boundary at the pin", true, 200, good.clone(), array([uint(2), pinned.clone()]), 200),
+        ("rotated, boundary past the pin", true, 200, good.clone(), array([uint(3), later.clone()]), 200),
+        ("rotated, new epoch unreachable", true, 200, good.clone(), Value::Null, 503),
+        ("removed", false, 200, reply(next.epoch(), next.roster_tip(), &history, Value::Null), Value::Null, 401),
+        ("same epoch 401", true, 200, reply(1, epoch.roster_tip(), &old, Value::Null), Value::Null, 401),
+        ("bootstrap 503", true, 503, Value::Null, Value::Null, 401),
+        ("bootstrap 401", true, 401, Value::Null, Value::Null, 401),
+        ("broken handoff", true, 200, reply(next.epoch(), next.roster_tip(), &history, bytes(&broken)), Value::Null, 200),
+        ("wrong operator proof", true, 200, { let mut v = good.clone(); v.as_array_mut().unwrap()[4].as_array_mut().unwrap()[4] = bytes([1; 64]); v }, Value::Null, 200),
+        ("new epoch with the old roster", true, 200, reply(next.epoch(), epoch.roster_tip(), &old, bytes(&handoff)), Value::Null, 200),
+        ("old epoch number with the new roster", true, 200, reply(0, next.roster_tip(), &history, Value::Null), Value::Null, 200),
+    ];
+    for (name, founder_away, status, bootstrap, boundary, ack) in cases {
+        let keys = if founder_away { &genesis.keys } else { &peer };
+        let mac = Arc::new(Mac::default());
+        *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+            if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_000_000), bytes(GENERATION)])) }
+            if q.url.contains("/bootstrap?") { return (status, bootstrap.clone()) }
+            if q.url.contains("/epochs/2/ack") {
+                return (ack, array([Value::Null, boundary.clone()]))
+            }
+            (401, Value::Null)
+        }));
+        let members = vec![(founder, [1; 16]), (public_key(&peer.signing), [2; 16])];
+        let (store, credentials, path) = roster_store(&mac, &genesis, &epoch, keys, &pinned, members);
+        let before = store.replica_pending().unwrap();
+        let cycle = store.run_replica_sync(credentials, mac.clone(), true, false);
+        assert_eq!((before, store.replica_pending().unwrap()), (1, 1));
+        match name {
+            "rotated, boundary at the pin" => assert!(matches!(cycle.unwrap().progress, SyncReplicaProgress::NewBase)),
+            "rotated, boundary past the pin" => assert!(matches!(cycle.unwrap().progress, SyncReplicaProgress::Review {
+                review: SyncResetReview { reason: SyncResetReason::MembershipChanged, edits: 1, .. }
+            })),
+            "rotated, new epoch unreachable" | "bootstrap 503" => {
+                assert!(matches!(cycle, Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
+            }
+            _ => {
+                let Err(CoreError::Sync { message, .. }) = cycle else { panic!("{name}") };
+                assert_eq!(message, match name {
+                    "removed" => "Signed roster no longer admits this device",
+                    "same epoch 401" | "bootstrap 401" => "Relay returned HTTP 401",
+                    "broken handoff" => "Handoff does not match its signed digest",
+                    "wrong operator proof" => "Invalid sync signature",
+                    "new epoch with the old roster" => "No signed handoff for this recipient",
+                    "old epoch number with the new roster" => "Expected positive integer",
+                    _ => unreachable!(),
+                });
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn only_a_roster_transition_failure_pauses() {
+    use ararat_core::sync::{
+        crypto::{digest, item::hash_value}, membership::{AdmissionTarget, Proposal},
+        snapshot::state::{Manifest, Tree, state_root},
+    };
+    let origin = "https://relay.test";
+    let genesis = Genesis::generate(origin.into(), GENERATION).unwrap();
+    let first = genesis.epoch().unwrap();
+    let peer = DeviceKeys::generate().unwrap();
+    let add = Proposal::add(&first, &genesis.secrets, peer.admit(&AdmissionTarget::current(&first), None).unwrap(), None).unwrap();
+    let founder = public_key(&genesis.keys.signing);
+    let history = vec![genesis.roster.clone(), add.roster];
+    let second = Epoch::verify_roster(&history, first.group(), GENERATION, founder, &genesis.secrets.content).unwrap();
+    let head = |epoch: &Epoch, revision: u64, signer: &DeviceKeys, parent, root| Manifest {
+        scope: array([uint(2), bytes(GENERATION), bytes(epoch.group()), uint(1), uint(epoch.revision()), bytes(epoch.roster_tip())]),
+        revision, positions: array([]), root, transition: epoch.roster_tip(), parent, signer: digest(&public_key(&signer.signing)),
+    }.sign(&signer.signing).unwrap();
+    let root = state_root(Tree::default().root(), first.base(), &[]);
+    let pinned = head(&first, 1, &genesis.keys, None, root);
+    let parent = Some(hash_value("manifest", &pinned));
+    let good = head(&second, 2, &peer, parent, root);
+    let wrong = head(&second, 2, &peer, parent, [9; 32]);
+    let mut unsigned = good.clone();
+    unsigned.as_array_mut().unwrap()[1] = bytes([0; 64]);
+    let id = digest(&history[0]);
+    let signature = genesis.request.sign(&OPERATOR);
+    let bootstrap = array([uint(1), bytes(second.roster_tip()), array(history.iter().map(bytes)), Value::Null,
+        array([text(origin), bytes(GENERATION), bytes(first.group()), bytes(id), bytes(signature)])]);
+    let (base, tip) = (first.base(), second.roster_tip());
+    let relay = move |link: Value, status: u16| -> RosterReply { let bootstrap = bootstrap.clone(); Box::new(move |q| {
+        if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_000_000), bytes(GENERATION)])) }
+        if q.url.contains("/bootstrap?") { return (status, bootstrap.clone()) }
+        if q.url.ends_with("/page") {
+            let start = decode(&q.body, 4096).unwrap().as_array().unwrap()[0].as_integer().and_then(|i| u64::try_from(i).ok()).unwrap();
+            let proofs = if start == 1 { vec![array([uint(2), bytes(encode(&array([array([text("membership"), bytes(tip)]), link.clone()])))])] } else { vec![] };
+            return (200, array([link.clone(), array(proofs), array([]), array([bytes(base), uint(2), uint(2), bytes([255; 32])]), Value::Bool(true), Value::Null]))
+        }
+        (503, Value::Null)
+    }) };
+    let mac = Arc::new(Mac::default());
+    *mac.reply.lock().unwrap() = Some(relay(unsigned, 200));
+    let (store, credentials, path) = roster_store(&mac, &genesis, &first, &genesis.keys, &pinned, vec![(founder, [1; 16])]);
+    let anchor = mac.pin_read().unwrap();
+    let run = || store.run_replica_sync(credentials.clone(), mac.clone(), false, false);
+    assert!(matches!(run(), Err(CoreError::Sync { message, .. }) if message == "Invalid sync signature"));
+    *mac.reply.lock().unwrap() = Some(relay(wrong.clone(), 503));
+    assert!(matches!(run(), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
+    *mac.reply.lock().unwrap() = Some(relay(wrong, 200));
+    assert!(matches!(run().unwrap().progress, SyncReplicaProgress::DeviceChange));
+    assert_eq!((mac.pin_read().unwrap(), store.replica_pending().unwrap()), (anchor.clone(), 1));
+    *mac.reply.lock().unwrap() = Some(relay(good, 200));
+    assert!(!matches!(run(), Ok(SyncReplicaCycle { progress: SyncReplicaProgress::DeviceChange, .. })));
+    assert_ne!(mac.pin_read().unwrap(), anchor);
+    assert_eq!(store.replica_pending().unwrap(), 1);
+    std::fs::remove_file(path).unwrap();
 }

@@ -6,7 +6,7 @@ use super::*;
 use ararat_core::{
     storage::{StoreError, StoreFailure},
     sync::{
-        replica::{AckError, Limit, Progress, Replica, StopReason},
+        replica::{AckError, Limit, Notice, Progress, Replica, Review, StopReason},
         transport::{Request, Response, Transport},
         wire::Group,
     },
@@ -45,11 +45,41 @@ struct Credentials {
     epoch: u64,
 }
 
+#[derive(uniffi::Enum, Clone, PartialEq)]
+pub enum SyncResetReason {
+    ClockConflict,
+    MissingProofs,
+    MembershipChanged,
+}
+
+#[derive(uniffi::Record, Clone, PartialEq)]
+pub struct SyncResetReview {
+    pub reason: SyncResetReason,
+    pub edits: u64,
+    pub generation: u64,
+}
+
+impl From<Review> for SyncResetReview {
+    fn from(review: Review) -> Self {
+        Self {
+            reason: match review.reason {
+                StopReason::ClockConflict => SyncResetReason::ClockConflict,
+                StopReason::MissingProofs => SyncResetReason::MissingProofs,
+                StopReason::MembershipChanged => SyncResetReason::MembershipChanged,
+            },
+            edits: review.edits as u64,
+            generation: review.generation,
+        }
+    }
+}
+
 #[derive(uniffi::Enum)]
 pub enum SyncReplicaProgress {
     Current,
     Wait { retry_at_seconds: u64, relay_now_seconds: u64 },
     NewBase,
+    Review { review: SyncResetReview },
+    DeviceChange,
 }
 
 #[derive(uniffi::Enum)]
@@ -69,6 +99,7 @@ pub struct SyncReplicaCycle {
     pub pending: u64,
     pub limit: Option<SyncSendLimit>,
     pub installed: bool,
+    pub matched: Option<u64>,
     pub progress: SyncReplicaProgress,
 }
 
@@ -90,17 +121,20 @@ impl Credentials {
         mut periodic: bool,
         flush: bool,
     ) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
-        let stopped = || StoreError("Ararat can’t verify the changes made while this Mac was away.".into(), StoreFailure::SyncReview);
-        if replica.review().is_some() || replica.forked() { return Err(stopped()) }
+        if replica.review().is_some() || replica.forked() {
+            return Err(StoreError::new("Sync stopped pending review".into()));
+        }
         replica.devices(self.epoch)?;
         let client = Client::new(
             transport, &self.origin, self.group, self.generation, Zeroizing::new(self.signing),
         )?;
         let now = || client.time();
-        let read = epoch_key(&self.content, self.group, self.epoch, "relay");
+        let mut read = epoch_key(&self.content, self.group, self.epoch, "relay");
+        let mut verified = None;
+        let mut sample = None;
         let progress = loop {
             let local = replica.local_workspace()?;
-            let poll = replica.sync_with_clock(&client, &self.content, &read, periodic, flush, &local);
+            let poll = replica.sync_with_clock(&client, &self.content, &read, periodic, flush, &local, &mut sample);
             if let Some(Err(error)) = &poll.ack {
                 match error {
                     AckError::Conflict => eprintln!("Sync ACK failed: conflict"),
@@ -109,23 +143,49 @@ impl Credentials {
                 }
             }
             periodic &= poll.ack.is_none();
-            let result = poll.sync?;
-            if result != Progress::NewBase || !replica.admission_pending() { break result }
-            let bootstrap = client.replica_bootstrap(now()?, &self.operator)?;
-            if bootstrap.epoch != self.epoch { break result }
-            let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
-            if !replica.follow_admission(&client, &roster, &self.content, &read, now()?)? { break result }
+            let refused = matches!(&poll.sync, Err(e) if *e == StoreError::http(401));
+            if verified.is_none() && (refused || matches!(poll.sync, Ok(Progress::ResetRoster | Progress::NewBase))) {
+                let bootstrap = client.replica_bootstrap(now()?, &self.operator)?;
+                if refused && bootstrap.epoch == self.epoch { return Err(poll.sync.unwrap_err()) }
+                let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
+                let mut content = Zeroizing::new(self.content);
+                if bootstrap.epoch != self.epoch {
+                    let device = ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(&self.signing));
+                    if !roster.active_devices().iter().any(|(id, _)| *id == device) {
+                        return Err(StoreError::new("Signed roster no longer admits this device".into()));
+                    }
+                    let handoff = bootstrap.handoff.ok_or_else(|| StoreError::new("Missing epoch handoff".into()))?;
+                    let keys = roster.open_handoff(bootstrap.epoch, &device, &self.sealing, &handoff)?;
+                    *content = keys[1];
+                    read = epoch_key(&content, self.group, bootstrap.epoch, "relay");
+                }
+                let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &content)?;
+                if bootstrap.epoch < self.epoch || epoch.roster_tip() != bootstrap.tip {
+                    return Err(StoreError::new("Bootstrap does not match the signed roster.".into()));
+                }
+                replica.set_reset_roster(epoch.roster())?;
+                verified = Some(epoch);
+                continue;
+            }
+            match poll.sync? {
+                Progress::Current => break SyncReplicaProgress::Current,
+                Progress::Wait(retry_at_seconds) => break SyncReplicaProgress::Wait {
+                    retry_at_seconds, relay_now_seconds: now()?,
+                },
+                Progress::ResetRoster => return Err(StoreError::new("Roster changed during reset".into())),
+                Progress::NewBase => {
+                    let Some(epoch) = &verified else { unreachable!() };
+                    if !replica.admission_pending() { break SyncReplicaProgress::NewBase }
+                    match replica.follow_admission(&client, epoch.roster(), &self.content, &read, now()?) {
+                        Ok(true) => verified = None,
+                        Ok(false) => break SyncReplicaProgress::NewBase,
+                        Err(e) if e.0 == "Invalid roster transition" => break SyncReplicaProgress::DeviceChange,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
         };
-        let devices = replica.devices(self.epoch)?;
-        let progress = match progress {
-            Progress::ResetRoster => return Err(stopped()),
-            Progress::Current => SyncReplicaProgress::Current,
-            Progress::NewBase => SyncReplicaProgress::NewBase,
-            Progress::Wait(retry_at_seconds) => SyncReplicaProgress::Wait {
-                retry_at_seconds, relay_now_seconds: now()?,
-            },
-        };
-        Ok((devices, progress))
+        Ok((replica.devices(self.epoch)?, progress))
     }
 
     fn read(bytes: Vec<u8>) -> Result<Self, CoreError> {
@@ -179,16 +239,11 @@ impl WorkspaceStore {
             if replica.forked() {
                 return Err(StoreError("Sync stopped because the history conflicts with this Mac. Edits are saved here.".into(), StoreFailure::SyncReview));
             }
-            if let Some(stop) = replica.review() {
-                let message = match stop.reason {
-                    StopReason::ClockConflict => "Ararat can’t confirm when this Mac last synced.",
-                    StopReason::MissingProofs | StopReason::MembershipChanged =>
-                        "Ararat can’t verify the changes made while this Mac was away.",
-                };
-                return Err(StoreError(message.into(), StoreFailure::SyncReview));
-            }
-            let (devices, progress) = result?;
             replica.refresh_pending()?;
+            let (devices, progress) = match replica.review() {
+                Some(stop) => (replica.devices(credentials.epoch)?, SyncReplicaProgress::Review { review: stop.into() }),
+                None => result?,
+            };
             let send = replica.send_status()?;
             Ok(SyncReplicaCycle {
                 group: credentials.group.to_vec(),
@@ -203,6 +258,10 @@ impl WorkspaceStore {
                     Limit::Validation => SyncSendLimit::Validation,
                 }),
                 installed,
+                matched: replica.notices().iter().find_map(|notice| match notice {
+                    Notice::Matched { discarded } => Some(*discarded as u64),
+                    Notice::RestoreDiscarded { .. } => None,
+                }),
                 progress,
             })
         }).map_err(|error| CoreError::Sync {
@@ -214,6 +273,19 @@ impl WorkspaceStore {
                 _ => SyncFailureKind::Other,
             },
         })
+    }
+
+    pub fn confirm_replica_reset(&self, review: SyncResetReview) -> Result<(), CoreError> {
+        Ok(self.store.with_replica(|replica| {
+            replica.refresh_pending()?;
+            let current = replica.review().filter(|r| SyncResetReview::from(*r) == review)
+                .ok_or_else(StoreError::stale_reset)?;
+            replica.decide(current, true)
+        })?)
+    }
+
+    pub fn dismiss_replica_match(&self) -> Result<(), CoreError> {
+        Ok(self.store.with_replica(|replica| replica.dismiss_match())?)
     }
 
     pub fn sync_install_count(&self) -> u64 {

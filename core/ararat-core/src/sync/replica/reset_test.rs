@@ -170,14 +170,22 @@ fn only_confirmation_discards_the_reviewed_edits() -> Result<()> {
             confirmed(&mut mac)?;
             mac.image.contact.installed = Some(sample(28));
             mac.save()?;
-            for i in 0..n {
-                mac.queue(vec![edit(&i.to_string())], vec![])?;
+            mac.queue(vec![item("saved", Verb::Restore)], vec![])?;
+            mac.discard_restores(BTreeSet::from([edit("saved").key]), RestoreLoss::RemoteDeletion)?;
+            let lost = mac.notices().to_vec();
+            assert!(matches!(lost.as_slice(), [Notice::RestoreDiscarded { reason: RestoreLoss::RemoteDeletion, .. }]));
+            if n == 2 {
+                queue_held_recreation(&mut mac, Plan::Validation)?;
+            } else if n == 1 {
+                mac.queue(vec![edit("one")], vec![])?;
             }
             let relay = pages(floor, successor()?.1);
             relay.missing.set(true);
             assert!(poll(&mut mac, &relay, 31).is_err());
             let review = mac.review().unwrap();
             assert_eq!((review.reason, review.edits), (reason, n));
+            let send = mac.send_status()?;
+            assert_eq!((send.pending, send.limit), (n, (n == 2).then_some(Limit::Validation)));
             let anchor = pins.read()?;
             mac.decide(review, false)?;
             assert_eq!(pins.read()?, anchor);
@@ -185,7 +193,7 @@ fn only_confirmation_discards_the_reviewed_edits() -> Result<()> {
             assert!(poll(&mut mac, &relay, 90).is_err());
             assert_eq!(mac.pending(), n);
             assert_eq!(mac.image.revision()?, 1);
-            assert!(mac.notices().is_empty());
+            assert_eq!(mac.notices(), lost);
             mac.decide(review, true)?;
             relay.missing.set(false);
             relay.time.set(sample(90).relay);
@@ -194,7 +202,11 @@ fn only_confirmation_discards_the_reviewed_edits() -> Result<()> {
             assert_eq!(Replica::open(&db, &pins)?.image.contact.installed.unwrap().relay, sample(90).relay);
             let mac = Replica::open(&db, &pins)?;
             assert_eq!((mac.image.revision()?, mac.pending()), (2, 0));
-            assert_eq!(mac.notices(), &[Notice::Matched { discarded: n }]);
+            assert_eq!(mac.send_status()?.limit, None);
+            assert_eq!(mac.notices(), &[lost[0].clone(), Notice::Matched { discarded: n }]);
+            let mut mac = Replica::open(&db, &pins)?;
+            mac.dismiss_match()?;
+            assert_eq!(Replica::open(&db, &pins)?.notices(), lost);
         }
     }
     Ok(())
@@ -1508,6 +1520,12 @@ fn replacement_follows_the_signed_chain_with_a_reset_roster() -> Result<()> {
     head.parent = Some(hash_value("manifest", &a.heads[1]));
     head.signer = digest(&public_key(&replacement.signing));
     mac.set_reset_roster(&roster)?;
+    let mut bad = a.heads[1].clone();
+    bad.as_array_mut().unwrap()[1] = bytes([0; 64]);
+    assert_eq!(
+        mac.change_roster(&roster, &encode(&bad), None, &client, &a.genesis.secrets.content, &READ, NOW),
+        Err(invalid("Invalid sync signature"))
+    );
     for signed in [&a.heads[1], &head.sign(&replacement.signing)?] {
         mac.change_roster(
             &roster,
@@ -1565,11 +1583,14 @@ fn reopened_confirmed_reset_asks_for_the_roster() -> Result<()> {
 }
 
 fn rotated_admissions() -> Result<(Admissions, Epoch, Zeroizing<Digest>)> {
+    rotate_group(Admissions::new(0)?)
+}
+
+fn rotate_group(a: Admissions) -> Result<(Admissions, Epoch, Zeroizing<Digest>)> {
     use crate::sync::{
         membership::{DeviceRotation, RecoverySelection},
         merge::LogState,
     };
-    let a = Admissions::new(0)?;
     let proposal = Proposal::rotate(DeviceRotation {
         epoch: &a.epoch,
         author: &a.genesis.keys,
@@ -1855,6 +1876,12 @@ fn replacement_reset_roster_http() -> Result<()> {
             bytes(digest(&public_key(&peer))),
         ]),
     )?;
+    let (away, prior) = a.setup()?;
+    let mut returning = Replica::open(&away, &prior)?;
+    returning.set_reset_roster(roster)?;
+    assert!(a.run(&mut returning, &relay, 31).is_err());
+    assert_eq!(returning.review().unwrap().reason, StopReason::MembershipChanged);
+    assert_eq!(returning.pending(), 1);
     let mut mac = Replica::open(&db, &pins)?;
     mac.queue(vec![edit("keep")], vec![])?;
     mac.set_reset_roster(roster)?;
@@ -1874,6 +1901,31 @@ fn replacement_reset_roster_http() -> Result<()> {
     assert!(mac.state().winning().contains_key(&edit("remote").key));
     assert_eq!(a.run(&mut mac, &relay, 0)?, Progress::Current);
     assert_eq!(mac.pending(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn collected_rotation_stops_after_admission_http() -> Result<()> {
+    let (a, next, content) = rotate_group(Admissions::new(1)?)?;
+    a.seed(1)?;
+    let (db, pins) = a.setup()?;
+    let head = Manifest::from_signed(&public_key(&a.peers[0].signing), &encode(&a.heads[1]))?;
+    let seed = &a.genesis.keys.signing;
+    let signed = replacement_head(head, hash_value("manifest", &a.heads[1]), &next, seed)?;
+    let read = crypto::epoch_key(&content, next.group(), next.epoch(), "relay");
+    fixture("rotate-state", array([signed, bytes(next.base()), bytes(public_key(&read)), uint(0)]))?;
+    let relay = BoundaryHttp(Cell::new(false));
+    let client = Client::new(&relay, loopback(), next.group(), next.generation(), Zeroizing::new(**seed))?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.set_reset_roster(next.roster())?;
+    assert!(mac.sync(&client, &a.genesis.secrets.content, &read, NOW, 128, &Workspace::default()).is_err());
+    assert!(relay.0.get());
+    let mut reopened = Replica::open(&db, &pins)?;
+    let review = reopened.review().unwrap();
+    assert_eq!((review.reason, review.edits), (StopReason::MembershipChanged, 1));
+    assert!(reopened.decide(review, true).is_err());
+    assert_eq!(reopened.image.revision()?, 1);
     Ok(())
 }
 
@@ -3495,5 +3547,191 @@ fn collected_restore_releases_dependent_edits() -> Result<()> {
         assert_eq!(mac.send_status()?.limit, None);
         assert_eq!(mac.schedule(NOW + 1, false)?, Some(NOW + 4));
     }
+    Ok(())
+}
+
+#[test]
+fn resumed_membership_reports_a_bad_signature() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let mut bad = a.heads[1].clone();
+    bad.as_array_mut().unwrap()[1] = bytes([0; 64]);
+    let mut moved = Manifest::from_signed(&public_key(&a.peers[0].signing), &encode(&a.heads[1]))?;
+    moved.root = [9; 32];
+    for (link, message) in [(bad, "Invalid sync signature"), (moved.sign(&a.peers[0].signing)?, "Invalid roster transition")] {
+        let (db, pins) = a.setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        let proof = encode(&array([array([text("membership"), bytes(a.epoch.roster_tip())]), link.clone()]));
+        let page = array([
+            link.clone(),
+            array([array([uint(2), bytes(proof)])]),
+            array([]),
+            array([bytes(a.epoch.base()), uint(2), uint(2), bytes([255; 32])]),
+            Value::Bool(true),
+            Value::Null,
+        ]);
+        db.execute("INSERT INTO sync_pages VALUES(-1,?1)", [encode(&page)])?;
+        let client = Client::new(&Missing, loopback(), a.epoch.group(), a.epoch.generation(), Zeroizing::new(*a.genesis.keys.signing))?;
+        let anchor = pins.read()?;
+        assert_eq!(
+            mac.change_roster(a.epoch.roster(), &encode(&link), None, &client, &a.genesis.secrets.content, &READ, NOW),
+            Err(invalid(message))
+        );
+        assert_eq!((pins.read()?, mac.pending()), (anchor, 1));
+    }
+    Ok(())
+}
+struct TwoPages<'a> {
+    db: &'a Connection,
+    head: std::cell::RefCell<Value>,
+    boundary: Value,
+    base: Digest,
+    rows: Value,
+    late: Cell<bool>,
+}
+impl Transport for TwoPages<'_> {
+    fn execute(&self, r: Request) -> Result<Response> {
+        let head = self.head.borrow().clone();
+        let value = match r.url.rsplit('/').next().unwrap() {
+            "ack" => array([Value::Null, array([uint(1), self.boundary.clone()])]),
+            "time" => array([uint(sample(31).relay), bytes([43; 16])]),
+            "limits" => array([0, 0, 0, 0, 0, 0, 0, 0, sample(32).relay].map(uint)),
+            "page" => {
+                let q = decode(&r.body, LOG_LIMIT)?;
+                let cursor = &tuple::<3>(&q)?[0];
+                let rev = tuple::<7>(&tuple::<2>(&head)?[0])?[1].clone();
+                let end = array([bytes(self.base), rev.clone(), rev.clone(), bytes([255; 32])]);
+                if *cursor == uint(2) {
+                    return Ok(Response {
+                        status: 409,
+                        body: encode(&array([uint(409), Value::Null])),
+                    });
+                }
+                if matches!(cursor, Value::Integer(_)) {
+                    array([
+                        head,
+                        array([]),
+                        array([]),
+                        end,
+                        Value::Bool(true),
+                        Value::Null,
+                    ])
+                } else if tuple::<4>(cursor)?[2] == uint(0) {
+                    let row = tuple::<3>(&list(&self.rows)?[0])?.clone();
+                    let next = array([bytes(self.base), rev, row[0].clone(), row[1].clone()]);
+                    array([
+                        head,
+                        array([]),
+                        self.rows.clone(),
+                        next,
+                        Value::Bool(false),
+                        Value::Null,
+                    ])
+                } else {
+                    if self.late.replace(false) {
+                        let (db, pins) = setup()?;
+                        let mut writer = Replica::open(&db, &pins)?;
+                        writer.queue(vec![edit("late")], vec![])?;
+                        self.db.execute(
+                            "INSERT INTO sync_outbox(intent,status) VALUES(?1,'state')",
+                            [pack(&writer.image.queue[0])?],
+                        )?;
+                    }
+                    array([
+                        head,
+                        array([]),
+                        array([]),
+                        end,
+                        Value::Bool(true),
+                        Value::Null,
+                    ])
+                }
+            }
+            _ => return Err(crate::sync::Error::network()),
+        };
+        Ok(Response {
+            status: 200,
+            body: encode(&value),
+        })
+    }
+}
+
+#[test]
+fn reconfirm_after_late_edit_and_new_head() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (next, head, _, rows) = replacement_after_commit(&a)?;
+    let (db, pins) = install_peer(&a, &a.genesis.keys.signing)?;
+    db.execute_batch(
+        "CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY,intent BLOB,status TEXT)",
+    )?;
+    let relay = TwoPages {
+        db: &db,
+        head: head.clone().into(),
+        boundary: a.heads[0].clone(),
+        base: a.epoch.base(),
+        rows,
+        late: Cell::new(false),
+    };
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("keep")], vec![])?;
+    assert!(a.run(&mut mac, &relay, 31).is_err());
+    let first = mac.review().unwrap();
+    assert_eq!((first.reason, first.edits), (StopReason::MissingProofs, 1));
+    mac.decide(first, true)?;
+    mac.set_reset_roster(next.roster())?;
+    let snapshot = |m: &Replica<'_>| {
+        (
+            m.image.pin.stored.signed.clone(),
+            m.image.pin.floor,
+            m.image.revision().unwrap(),
+            m.image.attempt.clone(),
+            m.image.receipt,
+            m.image.contact.installed.is_some(),
+        )
+    };
+    let before = snapshot(&mac);
+    relay.late.set(true);
+    assert!(a.run(&mut mac, &relay, 31).is_err());
+    let live = mac.review();
+    let mut mac = Replica::open(&db, &pins)?;
+    let review = mac.review().unwrap();
+    assert_eq!(live, Some(review));
+    assert_eq!(
+        (review.reason, review.edits),
+        (StopReason::ClockConflict, 2)
+    );
+    assert!(matches!(mac.image.recovery, Recovery::Stopped(_, 1)));
+    assert_eq!(snapshot(&mac), before);
+    assert!(mac.notices().is_empty() && !mac.state().winning().contains_key(&edit("remote").key));
+    assert_eq!(
+        mac.image
+            .queue
+            .iter()
+            .flat_map(|i| &i.ops)
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![edit("keep"), edit("late")]
+    );
+    {
+        let mut m = Manifest::from_signed(
+            &{
+                let id = tuple::<7>(&tuple::<2>(&head)?[0])?[6].clone();
+                next.roster().tip().members[&fixed::<32>(&id)?].sign
+            },
+            &encode(&head),
+        )?;
+        m.revision += 1;
+        m.parent = Some(hash_value("manifest", &head));
+        m.signer = digest(&public_key(&a.genesis.keys.signing));
+        *relay.head.borrow_mut() = m.sign(&a.genesis.keys.signing)?;
+    }
+    mac.decide(review, true)?;
+    mac.set_reset_roster(next.roster())?;
+    assert_eq!(a.run(&mut mac, &relay, 31)?, Progress::Current);
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!(
+        (mac.pending(), mac.notices()),
+        (0, &[Notice::Matched { discarded: 2 }][..])
+    );
+    assert!(mac.state().winning().contains_key(&edit("remote").key));
     Ok(())
 }

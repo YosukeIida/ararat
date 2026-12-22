@@ -11,8 +11,14 @@ const staging = argument === "--staging";
 const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
 const tests = cycle ? [
   "bad_slot_after_an_ordinary_commit",
+  "bad_slot_during_admission",
+  "bad_slot_during_second_admission",
   "scheduled_flush_before_sleep",
   "fork_stops_scheduling_and_reports_conflicting_history",
+  "discarded_restore_does_not_report_a_workspace_match",
+  "rotated_roster_after_unauthorized_page",
+  "second_admission_after_the_roster_is_fetched",
+  "reset_after_absent_admission",
   "foreground_clock_requests",
   "scheduled_replica_receives_during_capacity_wait",
   "invitation_crosses_a_relay_second",
@@ -88,6 +94,7 @@ const tests = cycle ? [
   "restored_copy_replacement",
 ].map(name => "sync_actions::cycle_test::" + name) : [
   ...(argument === "--checkpoint" ? [
+    "sync::replica::ack_test::reset_test::collected_rotation_stops_after_admission_http",
     "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
     "sync::replica::ack_test::reset_test::replacement_reset_roster_http",
     "sync::replica::ack_test::reset_test::recreation_after_rotation_http",

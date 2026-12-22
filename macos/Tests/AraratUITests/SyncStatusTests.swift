@@ -14,8 +14,23 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var scheduleError: CoreError?
     var limit: SyncSendLimit?
     var pollError: CoreError?
+    var progress: SyncReplicaProgress = .current
     private(set) var schedules: [Bool] = []
     private(set) var flushes: [Bool] = []
+    var matched: UInt64?
+    var unsent: UInt64 = 0
+    private(set) var confirmed: [SyncResetReview] = []
+
+    override func confirmReplicaReset(review: SyncResetReview) throws {
+        guard progress == .review(review: review) else {
+            throw CoreError.Sync(message: "Stale reset confirmation", kind: .reviewRequired)
+        }
+        confirmed.append(review)
+        progress = .current
+        matched = review.edits
+    }
+
+    override func dismissReplicaMatch() throws { matched = nil }
     private(set) var polls: [Bool] = []
     private(set) var requests = 0
 
@@ -32,11 +47,11 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
             polls.append(periodic)
             flushes.append(flush)
             if let pollError { throw pollError }
-            return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false, progress: .current)
+            return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false, matched: matched, progress: progress)
         }
         if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic, flush: flush) }
         requests += 1
-        return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false,
+        return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false, matched: nil,
                                 progress: .wait(retryAtSeconds: 1030, relayNowSeconds: 1000))
     }
 
@@ -58,7 +73,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
             reading.signal()
             _ = finish.wait(timeout: .now() + 4)
         }
-        return pending
+        return pending + unsent
     }
 }
 
@@ -586,6 +601,37 @@ func pendingResetIsNotRetriedWhileResumingPairing() throws {
 }
 
 @Test @MainActor
+func deviceChangeWaitsForNextReceiveAndClearsAutomatically() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.progress = .deviceChange
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    try await waitUntil { model.status.pausedForDeviceChange }
+    #expect(model.status.resetReview == nil)
+    #expect(!model.status.canRetry)
+    store.progress = .current
+    sync.tick(edited: true, now: start + .seconds(15))
+    #expect(store.polls == [true])
+    sync.tick(now: start + .seconds(301))
+    try await waitUntil { !model.status.pausedForDeviceChange }
+    #expect(store.polls == [true, true])
+    store.progress = .deviceChange
+    sync.tick(now: start + .seconds(602))
+    try await waitUntil { model.status.pausedForDeviceChange }
+    store.pollError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    sync.tick(now: start + .seconds(903))
+    try await waitUntil { model.status.error != nil }
+    #expect(!model.status.pausedForDeviceChange)
+    #expect(model.status.canRetryAutomatically)
+}
+
+@Test @MainActor
 func idleReplicaOnlyReceivesEveryFiveMinutesInBackground() throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
@@ -708,4 +754,199 @@ func capacityWaitShowsLimitAndSchedulesRetryWithoutAnotherEdit() async throws {
         sync.perform({ $0.tick(now: .now + .seconds(31)) }) { _ in done.resume() }
     }
     #expect(store.requests == 2)
+}
+
+@Test @MainActor
+func stoppedMacWaitsForAMatchingConfirmation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let shown = SyncResetReview(reason: .clockConflict, edits: 1, generation: 7)
+    let newer = SyncResetReview(reason: .clockConflict, edits: 2, generation: 7)
+    store.progress = .review(review: shown)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    try await waitUntil { model.status.resetReview == shown }
+    #expect(!model.status.canRetry && !model.status.membershipAvailable)
+    store.progress = .review(review: newer)
+    let schedules = store.schedules.count
+    sync.tick(edited: true, now: start + .seconds(20))
+    try await waitUntil { model.status.resetReview == newer }
+    #expect(store.schedules.count == schedules)
+    for second in stride(from: 305, through: 900, by: 5) { sync.tick(now: start + .seconds(second)) }
+    sync.tick(flush: true, now: start + .seconds(901))
+    #expect(store.polls.count == 2)
+    #expect(store.confirmed.isEmpty)
+    let latest = SyncResetReview(reason: .clockConflict, edits: 3, generation: 7)
+    store.progress = .review(review: latest)
+    model.run { try $0.confirmReset(newer) }
+    try await waitUntil { !model.busy }
+    #expect(model.error == nil)
+    #expect(model.status.resetReview == latest)
+    #expect(store.confirmed.isEmpty)
+    let polls = store.polls.count
+    model.run { try $0.confirmReset(latest) }
+    try await waitUntil { !model.busy && model.status.matched != nil }
+    #expect(store.confirmed == [latest])
+    #expect(store.polls.count == polls + 1)
+    #expect(model.status.resetReview == nil)
+    #expect(model.status.matched == WorkspaceSyncStatus.matchMessage(discarded: 3))
+    model.run { try $0.dismissMatch() }
+    try await waitUntil { !model.busy && model.status.matched == nil }
+    let next = store.polls.count
+    sync.tick(now: .now + .seconds(400))
+    #expect(store.polls.count == next + 1)
+    #expect(store.matched == nil)
+    #expect(model.status.matched == nil)
+}
+
+@Test @MainActor
+func staleConfirmationClearsReviewWhenAlreadyCurrent() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let shown = SyncResetReview(reason: .clockConflict, edits: 1, generation: 7)
+    store.progress = .review(review: shown)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.resetReview == shown }
+    store.progress = .current
+    model.run { try $0.confirmReset(shown) }
+    try await waitUntil { !model.busy }
+    #expect(model.error == nil)
+    #expect(store.confirmed.isEmpty)
+    #expect(model.status.resetReview == nil)
+    #expect(model.status.membershipAvailable)
+}
+
+@Test @MainActor
+func failedPollRequiresExplicitRetryOrReview() async throws {
+    for (canRetry, result, error) in [
+        (true, SyncReplicaProgress.current, CoreError.Sync(message: "Unexpected error", kind: .other) as CoreError?),
+        (false, .newBase, nil)
+    ] {
+        let (path, platform, store, slot) = try statusParts()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        store.recordPolls = true
+        store.progress = result
+        store.pollError = error
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        let start = ContinuousClock.now
+        sync.tick(now: start)
+        try await waitUntil { model.status.error != nil }
+        store.progress = .current
+        store.pollError = nil
+        for second in stride(from: 15, through: 900, by: 15) { sync.tick(edited: second % 60 == 0, now: start + .seconds(second)) }
+        #expect(store.polls.count == 1)
+        #expect(model.status.canRetry == canRetry)
+        sync.retry()
+        #expect(store.polls.count == (canRetry ? 2 : 1))
+    }
+}
+
+@Test @MainActor
+func pauseHoldsWhileEditsAreUnsent() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.unsent = 1
+    store.progress = .deviceChange
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    #expect(store.polls.count == 1)
+    let schedules = store.schedules.count
+    for second in stride(from: 5, through: 295, by: 5) { sync.tick(edited: second % 20 == 0, now: start + .seconds(second)) }
+    #expect(store.polls.count == 1)
+    sync.tick(flush: true, now: start + .seconds(296))
+    #expect(store.polls.count == 1)
+    sync.tick(edited: true, now: start + .seconds(302))
+    #expect(store.schedules.count == schedules)
+    #expect(store.polls.count == 2)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func editsResumeAfterDeviceChange(wake: Bool) async throws {
+    try await checkEditAfterPause(.deviceChange, wake: wake)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func editsResumeAfterStaleConfirmation(wake: Bool) async throws {
+    let shown = SyncResetReview(reason: .clockConflict, edits: 1, generation: 7)
+    try await checkEditAfterPause(.review(review: shown), wake: wake)
+}
+
+@MainActor private func checkEditAfterPause(_ held: SyncReplicaProgress, wake: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.progress = held
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    if wake {
+        sync.changeActivity(false, wake: true)
+        await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    }
+    store.progress = .current
+    var lifted = start + .seconds(301)
+    if case let .review(confirm) = held {
+        try sync.confirmReset(confirm)
+        lifted = .now
+    } else {
+        sync.tick(now: lifted)
+    }
+    store.unsent = 1
+    let schedules = store.schedules.count
+    let polls = store.polls.count
+    sync.tick(edited: true, now: lifted + .seconds(10))
+    #expect(store.schedules.count == schedules + 1)
+    sync.tick(now: lifted + .seconds(14))
+    #expect(store.polls.count == polls + 1)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.unsent = 2
+    store.limit = .validation
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    try await waitUntil { model.status.pending?.queued == 2 && model.status.sendLimit == .validation }
+    #expect(model.status.connectionStatus == "Waiting to send")
+    #expect(model.status.waitingEdits(2) == "2 edits waiting")
+    if fork {
+        store.pollError = .Sync(message: "Sync stopped because the history conflicts with this Mac. Edits are saved here.", kind: .reviewRequired)
+    } else {
+        store.progress = .review(review: SyncResetReview(reason: .missingProofs, edits: 2, generation: 7))
+    }
+    sync.tick(now: start + .seconds(301))
+    try await waitUntil { model.status.error != nil || model.status.resetReview != nil }
+    #expect(model.status.pending?.queued == 2)
+    #expect(!model.status.canRetry && !model.status.membershipAvailable)
+    #expect(model.status.matched == nil)
+    if fork {
+        #expect(model.status.resetReview == nil)
+        #expect(model.status.connectionStatus == "Sync can’t continue on this Mac")
+    } else {
+        let choice = try #require(model.status.resetReview?.choice)
+        #expect(choice.title == "Discard 2 local edits and match your other Macs?")
+        #expect(choice.confirm == "Discard and Match" && choice.cancel == "Cancel")
+    }
 }

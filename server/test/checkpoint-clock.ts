@@ -35,6 +35,15 @@ export class Relay extends BaseRelay {
     setClock(request);
     this.env.GROUP_LIMIT = group;
     const path = new URL(request.url).pathname;
+    if (path === "/rotate-roster") {
+      const db = this.ctx.storage.sql;
+      const [entry, hash, read, device, box, removed] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 6);
+      db.exec("INSERT INTO roster VALUES (3, 2, ?, ?)", binary(hash), binary(entry));
+      db.exec("INSERT INTO handoff VALUES (2, ?, ?)", binary(device), binary(box));
+      db.exec("UPDATE device SET removed=3 WHERE id=?", binary(removed));
+      db.exec("UPDATE sync_group SET epoch=2, revision=3, roster_hash=?, read_key=?", binary(hash), binary(read));
+      return new Response();
+    }
     if (path === "/rotate-state") {
       const db = this.ctx.storage.sql;
       const [head, base, read, count] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 4);
@@ -100,7 +109,7 @@ export class Relay extends BaseRelay {
 export default {
   async fetch(request: Request, env: Env) {
     setClock(request);
-    if (["/seed-state", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
+    if (["/seed-state", "/rotate-roster", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
       return env.RELAY.getByName("v2/" + env.DEPLOYMENT_GENERATION).fetch(request);
     }
     const relay = request.headers.has("X-Test-Second-Group")

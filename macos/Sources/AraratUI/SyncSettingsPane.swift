@@ -267,6 +267,38 @@ struct SyncConnectionStatus: View {
     }
 }
 
+extension SyncResetReview {
+    var heading: String { "Sync stopped on this Mac" }
+    var message: String {
+        reason == .clockConflict ? "Ararat can’t confirm when this Mac last synced." :
+            "Ararat can’t verify the changes made while this Mac was away."
+    }
+
+    struct Choice {
+        let detail: String
+        let title: String
+        let button = "Match Other Macs…"
+        let cancel = "Cancel"
+        let body: String?
+        let confirm: String
+    }
+
+    var choice: Choice? {
+        guard reason != .membershipChanged else { return nil }
+        if edits == 0 {
+            return Choice(detail: "To continue, match your other Macs.", title: "Match your other Macs?",
+                          body: nil, confirm: "Match")
+        }
+        let detail = edits == 1
+            ? "This Mac has 1 local edit that hasn’t been sent. To continue, discard it and match your other Macs."
+            : "This Mac has \(edits) local edits that haven’t been sent. To continue, discard them and match your other Macs."
+        let title = edits == 1 ? "Discard 1 local edit and match your other Macs?" : "Discard \(edits) local edits and match your other Macs?"
+        return Choice(detail: detail, title: title,
+                      body: "This Mac will be updated to match your other Macs. The discarded edits can’t be recovered.",
+                      confirm: "Discard and Match")
+    }
+}
+
 struct SyncSettingsPane: View {
 
 
@@ -277,6 +309,7 @@ struct SyncSettingsPane: View {
     @State private var pairingLink = ""
     @State private var pairingCode = ""
     @State private var phraseStored = false
+    @State private var confirmation: SyncResetReview?
 
     init(sync: WorkspaceSync) {
         self.init(model: SyncSettingsModel(sync: sync))
@@ -288,7 +321,28 @@ struct SyncSettingsPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.cardGap) {
-            statusCard
+            if let review = model.status.resetReview {
+                card(review.heading) {
+                    Text(verbatim: review.message)
+                    if let choice = review.choice {
+                        Text(verbatim: choice.detail)
+                        Button(choice.button) { confirmation = review }
+                    }
+                    if let error = model.error { Text(verbatim: error) }
+                }
+            } else if model.status.pausedForDeviceChange {
+                card("Connection") {
+                    Text("Sync is paused. This Mac needs to catch up after a device change. Your edits are kept on this Mac.")
+                }
+            } else {
+                statusCard
+            }
+            if let matched = model.status.matched {
+                card("Sync") {
+                    Text(verbatim: matched)
+                    Button("OK") { model.run { try $0.dismissMatch() } }
+                }
+            }
             if model.status.resumingPairing && !model.status.setupAvailable {}
             else if let preview = model.preview { previewCard(preview) }
             else if model.status.setupAvailable && (!model.status.publishing || model.status.reviewingPublication) {
@@ -318,6 +372,18 @@ struct SyncSettingsPane: View {
                 setupCard
             }
             if model.pairing || model.status.resumingPairing { pairingCard }
+        }
+        .alert(confirmation?.choice?.title ?? "", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { review in
+            if let choice = review.choice {
+                Button(choice.confirm, role: review.edits == 0 ? nil : .destructive) {
+                    model.run { try $0.confirmReset(review) }
+                }
+                Button(choice.cancel, role: .cancel) {}
+            }
+        } message: { review in
+            if let body = review.choice?.body { Text(verbatim: body) }
         }
         .background { SettingsMarker(id: "sync-settings") }
         .onAppear { model.attach() }
