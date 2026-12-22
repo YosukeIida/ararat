@@ -284,7 +284,7 @@ fn activate(
             };
             let mut ops = image
                 .state
-                .materialization_of(&local, &local, &pending, changed)?;
+                .materialization_of(&local, &local, &pending, changed, true)?;
             if matches!(refresh, journal::Refresh::Reset) {
                 let winning = image.state.winning();
                 for key in records::project(&local)?.keys() {

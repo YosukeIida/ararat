@@ -886,7 +886,7 @@ impl Replica<'_> {
             state.replace_verified(entries, &kind, &name)?;
         }
         state.finish_verified(&State::default(), &changed)?;
-        state.check_received(self.state(), &clocks)?;
+        state.check_current(self.state(), &clocks)?;
         self.image.state = state;
         self.image.map = candidate.map().clone();
         self.cache = candidate.cache;
