@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-22T03:35:14Z'
+updated_date: '2026-12-22T06:17:09Z'
 labels: []
 dependencies:
   - TASK-101
@@ -82,4 +82,12 @@ ordinal: 110000
 2026-12-22: 審査 4 は差し戻し（syncarchive-review-4.md）．保留に依存する編集か Clear が残ると，その Mac は期限切れの削除を送らない．データの喪失と誤削除は無い．t1vf が直す（syncarchive-implementation-2-6.md）．
 
 2026-12-22: 審査 4 の 3 件を直した（syncarchive-6.md，refs/orch/syncarchive-6）．t1vf の試験は Rust 1,347 件，npm（HTTP 65 件）が成功．審査 5 待ち（syncarchive-review-2-5.md）．
+
+2026-12-22: 審査 5 も差し戻し（syncarchive-review-5.md）．送信待ちや分割を挟むと Clear が効かず，タブが残る．誤って消す問題は無い．t1vf が直し，保存し忘れを検出する確認も試験に入れる（syncarchive-implementation-2-7.md）．
+
+2026-12-22: 審査 5 の 2 件を直した（syncarchive-7.md，refs/orch/syncarchive-7）．送信待ちの保存し忘れを試験のビルドで毎回検出する．審査 6 待ち（syncarchive-review-2-6.md）．
+
+2026-12-22: 審査 6 で受理（syncarchive-review-6.md，指摘なし）．syncnotice が develop に入ったら refs/orch/syncarchive-7 を載せ替え，乱数の試験 500 本を流して統合を頼む．
+
+2026-12-22: syncnotice の上に載せ替えた（syncarchive-8.md，refs/orch/syncarchive-8）．載せ替えの審査と，orchestrator の試験を進めている．
 <!-- SECTION:NOTES:END -->
