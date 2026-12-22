@@ -682,10 +682,19 @@ fn same_workspace(a: &WorkspaceStore, b: &WorkspaceStore) {
     for key in left.keys().chain(right.keys()) {
         assert_eq!(left.get(key), right.get(key), "{key:?}");
     }
+    same_contents(a, b);
+}
+
+fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
+    assert_eq!(a.routing(), b.routing());
     let projected_without_windows_selection_collapsed_state_and_move_clocks = |w: &WorkspaceStore| {
         let mut view = w.store.replica_local().unwrap();
         view.check_tree().unwrap();
-        let shared = w.store.with_replica(|r| r.workspace(&view)).unwrap();
+        let mut shared = w.store.with_replica(|r| r.workspace(&view)).unwrap();
+        for workspace in [&mut view, &mut shared] {
+            let rules = workspace.routing().rules;
+            workspace.routing_rules.retain(|id, _| rules.iter().any(|rule| &rule.id == id));
+        }
         view.collapse_splits();
         for item in view.items.values_mut() {
             if let Some(record) = shared.items.get(&item.id) {
@@ -1447,6 +1456,33 @@ fn random_edits() {
             quiet_receive(&a, &mac, &group);
             eprintln!("quiet receives {}", ararat_core::sync::replica::UNCHANGED_RECEIVES.get());
         }
+        a.create_space("w".into(), "Temporary".into(), "temporary".into()).unwrap();
+        a.create_tab("w".into(), "https://temporary.test".into()).unwrap();
+        advance(61_000);
+        drain(&a, &mac, &group);
+        let temporary = a.store.replica_local().unwrap();
+        let tab = temporary.selected("w").unwrap().to_owned();
+        let space = temporary.spaces.iter().find(|s| s.id == "temporary").unwrap();
+        let parent = space.pinned.clone();
+        let destination = temporary.spaces.iter().find(|s| s.id != space.id && s.profile == space.profile).unwrap();
+        a.archive_item("w".into(), tab.clone()).unwrap();
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+        a.restore_item("w".into(), tab.clone(), None).unwrap();
+        a.move_item("w".into(), tab, destination.pinned.clone(), 0, false).unwrap();
+        a.create_folder("w".into(), "temp-folder".into(), "Folder".into(), parent, 0, vec![]).unwrap();
+        advance(61_000);
+        drain(&a, &mac, &group);
+        a.delete_folder("w".into(), "temp-folder".into()).unwrap();
+        a.live_delete_space("w".into(), "temporary".into()).unwrap();
+        reorder_and_close(&a, &mac, &group);
+        let (c, third) = late_join(&a, &mac, &dir, &group, seed % 2 == 0);
+        reset_absent(&a, &mac, &group, &peer, &other, Some((&c, &third)));
+        same_contents(&a, &c.0);
+        let kinds = ["archive", "favorites", "split", "folder", "profile"];
+        SECOND_GROUP.store(true, SeqCst);
+        deletion_round(kinds[(seed % 5) as usize]);
+        SECOND_GROUP.store(false, SeqCst);
     }));
     if let Err(error) = result {
         eprintln!(
@@ -2193,4 +2229,447 @@ fn second_writer_advancing_during_page_does_not_fork() {
     assert!(matches!(during.unwrap().progress, SyncReplicaProgress::Current));
     assert!(matches!(after.unwrap().progress, SyncReplicaProgress::Current));
     same_workspace(&a, &peer.0);
+}
+
+fn reorder_and_close(a: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction) {
+    a.create_space("w".into(), "Order".into(), "order".into()).unwrap();
+    for n in 0..3 {
+        a.create_tab("w".into(), format!("https://order.test/{n}")).unwrap();
+    }
+    advance(61_000);
+    assert_eq!(drain(a, mac, group), 0);
+    let view = a.store.replica_local().unwrap();
+    let tab = view.selected("w").unwrap().to_owned();
+    let item = &view.items[&tab];
+    let parent = item.membership.parent.clone().unwrap().to_string();
+    for index in 0..3 {
+        a.move_item("w".into(), tab.clone(), parent.clone(), index, false).unwrap();
+        if a.workspace.lock().unwrap().items[&tab].membership.order != item.membership.order { break; }
+    }
+    assert_ne!(a.workspace.lock().unwrap().items[&tab].membership.order, item.membership.order);
+    advance(61_000);
+    assert_eq!(drain(a, mac, group), 0);
+    a.archive_item("w".into(), tab).unwrap();
+    advance(61_000);
+    assert_eq!(drain(a, mac, group), 0);
+}
+
+fn reset_absent(a: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction,
+    peer: &AdmittedPeer, other: &Arc<Mac>, third: Option<(&AdmittedPeer, &Arc<Mac>)>) {
+    let b = &peer.0;
+    b.create_tab("w".into(), "https://offline.test/".into()).unwrap();
+    b.store.flush().unwrap();
+    for days in [15, 16] {
+        advance(days * 86_400_000);
+        assert_eq!(drain(a, mac, group), 0);
+        if let Some((c, platform)) = third { assert_eq!(drain(&c.0, platform, &c.1), 0); }
+    }
+    let stopped = b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false).unwrap();
+    let SyncReplicaProgress::Review { review } = stopped.progress else { panic!("expected reset") };
+    b.confirm_replica_reset(review).unwrap();
+    assert_eq!(drain(b, other, &peer.1), 0);
+    same_contents(a, b);
+}
+
+#[test]
+#[ignore]
+fn reset_after_reordered_tab_closes() {
+    let (a, mac, _, group, peer, other) = pair();
+    reorder_and_close(&a, &mac, &group);
+    reset_absent(&a, &mac, &group, &peer, &other, None);
+}
+
+fn late_join(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, dir: &std::path::Path, group: &Arc<SyncGroupAction>,
+    recreate: bool) -> (AdmittedPeer, Arc<Mac>) {
+    let pinned = a.store.replica_local().unwrap().spaces.into_iter().find(|s| s.id == "home").unwrap().pinned;
+    let folder = || a.create_folder("w".into(), "reused".into(), "Reused".into(), pinned.clone(), 0, vec![]).unwrap();
+    if recreate {
+        folder();
+        advance(61_000);
+        assert_eq!(drain(a, mac, group), 0);
+        a.delete_folder("w".into(), "reused".into()).unwrap();
+        advance(61_000);
+        assert_eq!(drain(a, mac, group), 0);
+    }
+    let (c, third) = second(dir, "late");
+    let joined = admit(a, mac, group, &c, &third, dir.join("before-late").display().to_string());
+    if recreate {
+        folder();
+        advance(61_000);
+        assert_eq!(drain(a, mac, group), 0);
+    }
+    install(&joined, &third).unwrap();
+    assert_eq!(drain(&c, &third, &joined.1), 0);
+    assert_eq!(drain(a, mac, group), 0);
+    same_contents(a, &c);
+    (joined, third)
+}
+
+#[test]
+#[ignore]
+fn join_after_reordered_tab_closes() {
+    let (a, mac, dir, group) = creator();
+    reorder_and_close(&a, &mac, &group);
+    let (b, other) = second(&dir, "retry");
+    let invite = |name| admit(&a, &mac, &group, &b, &other, dir.join(name).display().to_string());
+    let first = invite("before-first");
+    *other.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/page")));
+    install(&first, &other).unwrap_err();
+    other.before.lock().unwrap().take();
+    b.cancel_replica_pairing(None, Some(first.1.credential_bytes().unwrap())).unwrap();
+    let again = invite("before-second");
+    install(&again, &other).unwrap();
+    assert_eq!(drain(&b, &other, &again.1), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    same_contents(&a, &b);
+}
+
+#[test]
+#[ignore]
+fn join_after_recreation_during_admission() {
+    let (a, mac, dir, group, _peer, _other) = pair();
+    late_join(&a, &mac, &dir, &group, true);
+}
+
+#[test]
+#[ignore]
+fn join_after_one_commit() {
+    let (a, mac, dir, group) = creator();
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+    late_join(&a, &mac, &dir, &group, false);
+}
+
+#[test]
+#[ignore]
+fn join_after_profile_deletion() {
+    let (a, mac, dir, group, peer, other) = pair();
+    a.register_regular_profiles(vec!["Default".into(), "Profile 2".into()]).unwrap();
+    a.create_space_in_profile("w".into(), "Temporary".into(), "temporary".into(), "Profile 2".into()).unwrap();
+    a.show_space("w".into(), "temporary".into()).unwrap();
+    a.create_tab("w".into(), "https://temporary.test".into()).unwrap();
+    drain(&a, &mac, &group);
+    a.live_delete_space("w".into(), "temporary".into()).unwrap();
+    let preview = a.preview_profile_deletion("Profile 2".into()).unwrap();
+    a.begin_profile_deletion(preview).unwrap();
+    a.finish_profile_deletion("Profile 2".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let (c, third) = late_join(&a, &mac, &dir, &group, false);
+    reset_absent(&a, &mac, &group, &peer, &other, Some((&c, &third)));
+    same_contents(&a, &c.0);
+}
+
+fn relay_head(mac: &Arc<Mac>, group: &SyncGroupAction) -> (u64, Value) {
+    let platform = Platform(mac.clone());
+    let client = group.client(&platform).unwrap();
+    let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let response = client
+        .state_request(
+            1,
+            &read,
+            client.time().unwrap(),
+            "page",
+            encode(&array([Value::Text("start".into())])),
+        )
+        .unwrap();
+    assert_eq!(response.status, 200);
+    let value = decode(&response.body, 2 * LOG_LIMIT).unwrap();
+    let manifest = value.as_array().unwrap()[0].as_array().unwrap()[0]
+        .as_array()
+        .unwrap();
+    (
+        manifest[1].as_integer().unwrap().try_into().unwrap(),
+        manifest[3].clone(),
+    )
+}
+
+fn deletion_round(kind: &str) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let join = |name: &str| {
+        let (w, m) = second(&dir, name);
+        let j = admit(
+            &a,
+            &mac,
+            &group,
+            &w,
+            &m,
+            dir.join(format!("before-{name}")).display().to_string(),
+        );
+        install(&j, &m).unwrap();
+        (j, m)
+    };
+    let (normal, holder) = join("holder");
+    let h = &normal.0;
+    let b = &peer.0;
+    let sync = || {
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+        assert_eq!(drain(h, &holder, &normal.1), 0);
+    };
+    sync();
+    drain(b, &other, &peer.1);
+    let offline = |w: &WorkspaceStore| {
+        w.create_tab("w".into(), "https://offline.test".into()).unwrap();
+        w.store.flush().unwrap();
+    };
+    let reset = |j: &AdmittedPeer, m: &Arc<Mac>| {
+        let w = &j.0;
+        let stopped = w
+            .run_replica_sync(j.1.credential_bytes().unwrap(), m.clone(), true, false)
+            .unwrap();
+        let SyncReplicaProgress::Review { review } = stopped.progress else {
+            panic!("expected review")
+        };
+        w.confirm_replica_reset(review).unwrap();
+        assert_eq!(drain(w, m, &j.1), 0);
+    };
+    offline(b);
+    for days in [15, 16] {
+        advance(days * 86_400_000);
+        sync();
+    }
+    if kind == "profile" {
+        a.register_regular_profiles(vec!["Default".into(), "Profile 2".into()])
+            .unwrap();
+        a.create_space_in_profile("w".into(), "Tmp".into(), "tmp".into(), "Profile 2".into())
+            .unwrap();
+        a.show_space("w".into(), "tmp".into()).unwrap();
+    } else {
+        a.create_space("w".into(), "Tmp".into(), "tmp".into()).unwrap();
+    }
+    let mut ids = vec![];
+    for n in 0..2 {
+        a.create_tab("w".into(), format!("https://probe.test/{n}"))
+            .unwrap();
+        ids.push(a.store.replica_local().unwrap().selected("w").unwrap().to_owned());
+    }
+    let v = a.store.replica_local().unwrap();
+    let first = ids[0].clone();
+    let space = v.spaces.iter().find(|s| s.id == "tmp").unwrap();
+    match kind {
+        "archive" => {
+            a.archive_item("w".into(), ids[0].clone()).unwrap();
+        }
+        "favorites" => {
+            a.move_item(
+                "w".into(),
+                ids[0].clone(),
+                space.favorites.clone().unwrap(),
+                0,
+                false,
+            )
+            .unwrap();
+        }
+        "split" => {
+            ids[0] = a
+                .add_split_pane("w".into(), ids[0].clone(), crate::SplitSide::Right)
+                .unwrap()
+                .split;
+        }
+        "folder" => {
+            a.move_item("w".into(), ids[0].clone(), space.pinned.clone(), 0, false)
+                .unwrap();
+            a.create_folder(
+                "w".into(),
+                "outer".into(),
+                "Outer".into(),
+                space.pinned.clone(),
+                0,
+                vec![ids[0].clone()],
+            )
+            .unwrap();
+            a.create_folder(
+                "w".into(),
+                "inner".into(),
+                "Inner".into(),
+                "outer".into(),
+                0,
+                vec![ids[0].clone()],
+            )
+            .unwrap();
+        }
+        _ => {}
+    }
+    sync();
+    if kind == "folder" {
+        a.delete_folder("w".into(), "outer".into()).unwrap();
+        sync();
+    }
+    a.live_delete_space("w".into(), "tmp".into()).unwrap();
+    if kind == "profile" {
+        a.begin_profile_deletion(a.preview_profile_deletion("Profile 2".into()).unwrap())
+            .unwrap();
+        a.finish_profile_deletion("Profile 2".into()).unwrap();
+        let local = h.store.replica_local().unwrap();
+        let directory = local.spaces.iter().find(|s| s.id == "tmp").unwrap().profile.directory().to_owned();
+        let profile = crate::Profile::Named(directory.clone());
+        let destination = crate::Destination::LittleWindow(profile.clone());
+        h.add_rule("w".into(), crate::Rule {
+            id: "offline-rule".into(),
+            conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: "probe.test".into() }],
+            destination: destination.clone(),
+            profile,
+        }).unwrap();
+        h.set_default_destination("w".into(), destination).unwrap();
+        h.create_space_in_profile("w".into(), "Offline".into(), "offline-space".into(), directory).unwrap();
+        h.show_space("w".into(), "offline-space".into()).unwrap();
+        h.create_tab("w".into(), "https://offline-space.test".into()).unwrap();
+        advance(61_000);
+        assert_eq!(drain(h, &holder, &normal.1), 0);
+    }
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    if kind == "profile" {
+        let raw = a.store.with_replica(|r| Ok(r.state().winners())).unwrap();
+        for (kind, id) in [("routing_rule", "offline-rule"), ("space", "offline-space")] {
+            assert!(raw.iter().any(|(k, e)| k.kind == kind && k.id == id && e.operation.body.is_some()));
+        }
+    }
+    let (revision, root) = relay_head(&mac, &group);
+    assert!(collection_floor(&mac, &group) < revision);
+    let (early, third) = join("early");
+    reset(&peer, &other);
+    assert_eq!(relay_head(&mac, &group).1, root);
+    assert!(collection_floor(&mac, &group) < revision);
+    offline(h);
+    let active = || {
+        assert_eq!(drain(&a, &mac, &group), 0);
+        assert_eq!(drain(&early.0, &third, &early.1), 0);
+        assert_eq!(drain(b, &other, &peer.1), 0);
+    };
+    active();
+    for days in [15, 16] {
+        advance(days * 86_400_000);
+        active();
+    }
+    advance(61_000);
+    active();
+    assert!(collection_floor(&mac, &group) >= revision);
+    let (_, root) = relay_head(&mac, &group);
+    let (late, fourth) = join("late");
+    reset(&normal, &holder);
+    assert_eq!(relay_head(&mac, &group).1, root);
+    let c = &late.0;
+    let settle = || {
+        advance(61_000);
+        assert_eq!(drain(c, &fourth, &late.1), 0);
+        active();
+        assert_eq!(drain(h, &holder, &normal.1), 0);
+        assert_eq!(drain(c, &fourth, &late.1), 0);
+        for w in [h, b, &early.0, c] {
+            same_contents(&a, w);
+        }
+    };
+    settle();
+    if kind == "profile" {
+        use crate::{Destination, Profile, SpaceTarget};
+        let peers = [(&a, "a", &mac), (h, "holder", &holder), (b, "b", &other),
+            (&early.0, "early", &third), (c, "late", &fourth)];
+        let check = |w: &WorkspaceStore, expected: &Destination| {
+            assert_eq!(&w.routing().default, expected);
+            let decision = w.route("https://probe.test/".into());
+            assert_eq!(decision.rule_id, None);
+            assert_eq!(&decision.destination, expected);
+        };
+        assert!(h.store.replica_local().unwrap().routing_rules.contains_key("offline-rule"));
+        let routes = |w: &WorkspaceStore| w.store.with_replica(|r| Ok(r.state().winners()
+            .into_iter().filter(|(k, _)| matches!(k.kind.as_str(), "routing_default" | "routing_rule"))
+            .collect::<Vec<_>>())).unwrap();
+        let original = routes(&a);
+        assert!(original.iter().any(|(k, e)| k.kind == "routing_default" && e.operation.body.is_some()));
+        for (w, name, m) in peers {
+            let expected = Destination::LittleWindow(Profile::Default);
+            check(w, &expected);
+            w.store.flush().unwrap();
+            check(&open(&dir.join(format!("{name}.sqlite")), m.clone()), &expected);
+            assert_eq!(routes(w), original);
+            assert_eq!(w.replica_pending().unwrap().edits, 0);
+        }
+        let chosen = Destination::Space(SpaceTarget::Space("home".into()));
+        c.set_default_destination("w".into(), chosen.clone()).unwrap();
+        settle();
+        for (w, _, _) in peers {
+            check(w, &chosen);
+        }
+        for id in ["first", "second"] {
+            h.add_rule("w".into(), crate::Rule {
+                id: id.into(),
+                conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: id.into() }],
+                destination: Destination::Space(SpaceTarget::MostRecent),
+                profile: Profile::Default,
+            }).unwrap();
+        }
+        h.move_rule("w".into(), "first".into(), 1).unwrap();
+        sync();
+        settle();
+        for (w, _, _) in peers {
+            let ids = w.routing().rules.into_iter().map(|rule| rule.id).collect::<Vec<_>>();
+            assert_eq!(ids, ["second", "first"]);
+        }
+    }
+    let home = a
+        .store
+        .replica_local()
+        .unwrap()
+        .spaces
+        .into_iter()
+        .find(|s| s.id == "home")
+        .unwrap();
+    for (w, id) in [(&a, &ids[0]), (c, &ids[1])] {
+        w.restore_item(
+            "w".into(),
+            id.clone(),
+            (kind == "profile").then(|| "Default".into()),
+        )
+        .unwrap();
+        w.move_item("w".into(), id.clone(), home.pinned.clone(), 0, false)
+            .unwrap();
+        let tab = if kind == "split" && id == &ids[0] {
+            first.clone()
+        } else {
+            id.clone()
+        };
+        w.rename_tab("w".into(), tab, "Restored".into()).unwrap();
+        settle();
+    }
+}
+
+#[test]
+#[ignore]
+fn join_after_offline_routes_and_space_outlive_their_profile() {
+    deletion_round("profile");
+}
+
+#[test]
+#[ignore]
+fn pending_space_rename_meets_deletion() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    a.register_regular_profiles(vec!["Default".into(), "Profile 2".into()]).unwrap();
+    a.create_space_in_profile("w".into(), "Work".into(), "work".into(), "Profile 2".into()).unwrap();
+    a.show_space("w".into(), "work".into()).unwrap();
+    a.create_tab("w".into(), "https://pin.test/".into()).unwrap();
+    let view = a.store.replica_local().unwrap();
+    let pin = view.spaces.iter().find(|s| s.id == "work").unwrap().pinned.clone();
+    let tab = view.selected("w").unwrap().to_owned();
+    a.move_item("w".into(), tab.clone(), pin.clone(), 0, false).unwrap();
+    a.create_folder("w".into(), "docs".into(), "Docs".into(), pin.clone(), 0, vec![tab]).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    b.rename_space("w".into(), "work".into(), "Mine".into()).unwrap();
+    b.store.flush().unwrap();
+    a.live_delete_space("w".into(), "work".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(b.replica_pending().unwrap().edits, 1);
+    let pending = b.store.replica_local().unwrap();
+    assert_eq!(pending.spaces.iter().find(|s| s.id == "work").unwrap().title, "Mine");
+    assert_eq!(pending.items["docs"].membership.parent.as_ref(), Some(&pin));
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    converge(&a, &mac, &group, &peer, &other);
+    let joined = b.store.replica_local().unwrap();
+    assert!(!joined.spaces.iter().any(|s| s.id == "work"));
+    assert!(joined.is_archived("docs"));
+    let placement = &joined.items["docs"].membership;
+    assert_eq!(placement.parent.as_ref(), Some(&pin));
+    late_join(&a, &mac, &dir, &group, false);
 }
