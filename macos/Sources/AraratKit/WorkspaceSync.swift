@@ -169,11 +169,18 @@ public struct WorkspaceSyncStatus: Sendable {
     private var sendingStopped: Bool {
         authorizationRefused || (pending?.paused == true && restoredWriter == nil)
     }
+    private var sendPaused: Bool {
+        sendingStopped || pausedForDeviceChange || resetReview != nil || reset != nil ||
+            failureKind == .reviewRequired || restoredWriter != nil || rejected
+    }
     public var checkingHistory: Bool { receiving && historyHeading != nil && reset == nil && !sendingStopped }
     public func waitingEdits(_ count: UInt64) -> String {
         let one = count == 1
-        let text = one ? "1 edit waiting" : "\(count) edits waiting"
-        guard checkingHistory else { return text }
+        var text = one ? "1 edit waiting" : "\(count) edits waiting"
+        if let items = pending?.items, items > count {
+            text += " (\(items) tabs and folders left to send)"
+        }
+        guard checkingHistory, !sendPaused, !stalled else { return text }
         return text + (one ? ". It’ll be sent when the check finishes." : ". They’ll be sent when the check finishes.")
     }
     var historyHeading: String? {
@@ -205,6 +212,22 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var resetReview: SyncResetReview?
     public fileprivate(set) var pausedForDeviceChange = false
     public fileprivate(set) var matched: String?
+    fileprivate struct Restores {
+        var notice: SyncRestoreNotice?
+        var readError: String?
+        var actionError: String?
+        var busy = false
+    }
+    fileprivate var restores = Restores()
+    public var restoreNotice: SyncRestoreNotice? { restores.notice }
+    public var restoreBusy: Bool { restores.busy }
+    public var restoreError: String? { restores.actionError }
+    public var restoreReadFailed: Bool { restores.readError != nil }
+    public var restoreReadMessage: String? {
+        guard let reason = restores.readError else { return nil }
+        if error != nil && !checkingHistory && !pausedForDeviceChange && resetReview == nil { return nil }
+        return restoreNotice == nil ? reason : "Couldn’t read restore notices. Reopen Sync settings to try again."
+    }
 
     static func matchMessage(discarded: UInt64) -> String {
         let message = "This Mac could no longer verify all changes since it last finished syncing. This Mac has been updated to match your other Macs."
@@ -319,8 +342,17 @@ public struct WorkspaceSyncStatus: Sendable {
         if setupAvailable && !publishing && !active { return "Review Workspace Merge" }
         return active && error != nil || resetInterrupted ? "Sync interrupted" : progress
     }
+    public var retryMessage: String? {
+        guard let retryAt, !authorizationRefused else { return nil }
+        let time = retryAt.formatted(date: .omitted, time: .standard)
+        if error == nil, (pending?.queued ?? 0) > 0, dailyLimitMessage == nil, !waitingForMac, !sendPaused, !stalled {
+            return "Next send at \(time)."
+        }
+        return "Ararat will try again at \(time)."
+    }
     public var dailyLimitMessage: String? {
-        guard !authorizationRefused else { return nil }
+        guard !sendPaused else { return nil }
+        if stalled && (sendLimit == .validation || sendLimit == .oversized) { return nil }
         if let sendLimit { return sendLimit.message() }
         guard let dailyLimit else { return nil }
         if let reset = dailyLimit.reset, Double(reset) <= Date().timeIntervalSince1970 { return nil }
@@ -429,6 +461,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let invitationLifetime: Duration
     @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
     @MainActor private var displayed = WorkspaceSyncStatus()
+    @MainActor private var restoreRead: Task<Void, Never>?
     @MainActor private var pendingRead: Task<Void, Never>?
     @MainActor private var progressRead: Task<Void, Never>?
     @MainActor private var pendingChanged = false
@@ -515,12 +548,62 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard let receive else { return }
         receive(.status(displayed))
         refreshDisplayedPending()
+        refreshRestoreNotice()
         queue.async {
             self.checkDisabled()
             let events = [self.pendingPreview, self.visiblePairApproval].compactMap { $0 }
             DispatchQueue.main.async {
                 for event in events { self.observers[id]?(event) }
             }
+        }
+    }
+
+    @MainActor private func refreshRestoreNotice() {
+        restoreRead?.cancel()
+        restoreRead = Task {
+            let result = await Task.detached { [store] in
+                Result { try store.replicaActive() ? store.replicaRestoreNotice() : nil }
+            }.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let notice):
+                if notice?.first != displayed.restoreNotice?.first { displayed.restores.actionError = nil }
+                displayed.restores.notice = notice
+                displayed.restores.readError = nil
+            case .failure(let error):
+                displayed.restores.readError = message(error)
+            }
+            notify(.status(displayed))
+        }
+    }
+
+    @MainActor public func beginRestore(_ notice: SyncRestoreNotice) -> Bool {
+        guard !displayed.restoreBusy, !displayed.restoreReadFailed,
+              displayed.restoreNotice?.first == notice.first else { return false }
+        displayed.restores.busy = true
+        displayed.restores.actionError = nil
+        notify(.status(displayed))
+        return true
+    }
+
+    @MainActor public func finishRestore(_ notice: SyncRestoreNotice, all: Bool, opened: Bool = true) {
+        guard opened else {
+            displayed.restores.busy = false
+            displayed.restores.actionError = "Couldn’t open the tab. Try again."
+            notify(.status(displayed))
+            return
+        }
+        perform({ try $0.store.dismissReplicaRestores(first: notice.first, count: all ? notice.count : 1) }) { [self] result in
+            displayed.restores.busy = false
+            switch result {
+            case .success(let next):
+                restoreRead?.cancel()
+                displayed.restores.notice = next
+                displayed.restores.readError = nil
+            case .failure(let error):
+                displayed.restores.actionError = message(error)
+            }
+            notify(.status(displayed))
         }
     }
 
@@ -586,9 +669,19 @@ public final class WorkspaceSync: @unchecked Sendable {
             pendingRead = nil
             let changed = next.receiveStarted != displayed.receiveStarted
             if !changed { next.check = displayed.check }
+            if next.canSetUp && !store.replicaActive() {
+                restoreRead?.cancel()
+            } else {
+                next.restores = displayed.restores
+            }
             displayed = next
             refreshDisplayedPending()
-            if changed { watchProgress() }
+            if changed {
+                watchProgress()
+                if next.receiveStarted == nil && !observers.isEmpty {
+                    refreshRestoreNotice()
+                }
+            }
             notify(.status(displayed))
         } else {
             notify(event)
@@ -640,7 +733,9 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         DispatchQueue.main.async {
             guard self.displayed.showsPending else { return }
-            if let pending = self.displayed.pending, pending.queued == 0 && pending.reviews.isEmpty { self.displayed.pending = nil }
+            if let pending = self.displayed.pending, pending.queued == 0, pending.sealed == 0, pending.reviews.isEmpty {
+                self.displayed.pending = nil
+            }
             self.notify(.status(self.displayed))
             self.refreshDisplayedPending()
         }
@@ -653,8 +748,9 @@ public final class WorkspaceSync: @unchecked Sendable {
         pendingRead = Task {
             repeat {
                 pendingChanged = false
-                let pending = await Task.detached { [store] in
-                    try? Self.replicaPending(store.replicaPending())
+                let pending = await Task.detached { [store] () -> SyncPending? in
+                    guard let counts = try? store.replicaPending() else { return nil }
+                    return Self.replicaPending(counts.edits, items: counts.items, sealed: counts.sealed)
                 }.value
                 guard !Task.isCancelled else { return }
                 if pendingChanged { continue }
@@ -760,7 +856,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             let receive = !status.active || force || now >= pace.receive || pace.failures > 0 || status.resetReview != nil
             do {
                 pace.checked(at: now)
-                if !resumed, status.resetReview == nil, !status.pausedForDeviceChange, edited || (!receive && scheduledSend == nil), try store.replicaPending() > 0 {
+                if !resumed, status.resetReview == nil, !status.pausedForDeviceChange, edited || (!receive && scheduledSend == nil), try store.replicaPending().edits > 0 {
                     let delay = try store.scheduleReplica(bytes: savedGroup.credentials, platform: platform, resumed: false)
                     scheduledSend = delay.map { now + .seconds(Double($0)) }
                 }
@@ -820,7 +916,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         status.matched = cycle.matched.map(WorkspaceSyncStatus.matchMessage)
         status.resetReview = nil
         status.pausedForDeviceChange = false
-        status.pending = Self.replicaPending(cycle.pending)
+        status.pending = Self.replicaPending(cycle.pending, items: cycle.pendingItems, sealed: cycle.sealed)
         status.sendLimit = cycle.limit
         if cycle.progress == .current, Set(status.devices.map(\.id)) != Set(cycle.devices) {
             group = nil
@@ -868,8 +964,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    private static func replicaPending(_ count: UInt64) -> SyncPending {
-        SyncPending(visitsOnly: false, visitsFirst: false, queued: count, sealed: 0, oversized: 0,
+    private static func replicaPending(_ count: UInt64, items: UInt64, sealed: UInt64) -> SyncPending {
+        SyncPending(items: items, visitsOnly: false, visitsFirst: false, queued: count - sealed, sealed: sealed, oversized: 0,
                     blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
     }
 

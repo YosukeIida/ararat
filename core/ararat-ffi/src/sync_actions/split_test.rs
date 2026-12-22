@@ -21,7 +21,7 @@ fn named(n: usize, folder: &str, added: &[String]) -> serde_json::Value {
     data
 }
 
-fn pair() -> (
+pub(super) fn pair() -> (
     Arc<WorkspaceStore>,
     Arc<Mac>,
     PathBuf,
@@ -1124,15 +1124,22 @@ fn select_deleted_tab_then_collect() {
 #[test]
 #[ignore]
 fn delete_against_restore() {
-    use ararat_core::sync::replica::Notice;
     let (a, mac, _dir, group, peer, other) = pair();
+    lose_restore(&a, &mac, &group, &peer, &other);
+}
+
+pub(super) fn lose_restore(a: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction, peer: &AdmittedPeer, other: &Arc<Mac>) {
+    delete_during_restore(a, mac, group, peer, other, archived(a, "https://restore.test"));
+}
+
+fn delete_during_restore(a: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction, peer: &AdmittedPeer, other: &Arc<Mac>, id: String) {
+    use ararat_core::sync::replica::Notice;
     let b = &peer.0;
-    let id = archived(&a, "https://restore.test");
-    drain(&a, &mac, &group);
-    drain(b, &other, &peer.1);
+    drain(a, mac, group);
+    drain(b, other, &peer.1);
     b.restore_item("w".into(), id.clone(), None).unwrap();
     a.delete_archive_item("w".into(), id.clone()).unwrap();
-    converge(&a, &mac, &group, &peer, &other);
+    converge(a, mac, group, peer, other);
     assert!(!tabs(b).contains(&id));
     assert!(
         b.store
@@ -1510,6 +1517,10 @@ fn tabs_return_to_a_folder_wrapped_during_its_profile_move() {
 
 fn stale_edit(days: u64) {
     let (a, mac, _dir, group, peer, other) = pair();
+    import_data(&a, little());
+    converge(&a, &mac, &group, &peer, &other);
+    a.archive_item("w".into(), "small".into()).unwrap();
+    delete_during_restore(&a, &mac, &group, &peer, &other, "small".into());
     let previous = Arc::new(Mutex::new(None));
     let captured = previous.clone();
     mac.hook
@@ -1525,7 +1536,6 @@ fn stale_edit(days: u64) {
     mac.hook.lock().unwrap().take();
     let signed = previous.lock().unwrap().take().unwrap();
     let b = &peer.0;
-    discard_restore(b, &other, &peer.1);
     if days == 29 {
         advance(2 * 86_400_000);
         a.create_tab("w".into(), "https://marker.test".into())
@@ -1537,7 +1547,7 @@ fn stale_edit(days: u64) {
     b.rename_tab("w".into(), "small".into(), "Old edit".into())
         .unwrap();
     b.store.flush().unwrap();
-    assert!(b.replica_pending().unwrap() > 0);
+    assert!(b.replica_pending().unwrap().edits > 0);
     other.log.lock().unwrap().clear();
     let floor = collection_floor(&mac, &group);
     a.archive_item("w".into(), "small".into()).unwrap();
@@ -1561,7 +1571,7 @@ fn stale_edit(days: u64) {
     let stopped = sync();
     let SyncReplicaProgress::Review { review } = stopped.progress else { panic!("expected review") };
     assert_eq!((review.edits, stopped.pending, stopped.matched), (1, 1, None));
-    assert_eq!(b.replica_pending().unwrap(), 1);
+    assert_eq!(b.replica_pending().unwrap().edits, 1);
     assert_eq!(b.store.replica_local().unwrap().items["small"].title.as_deref(), Some("Old edit"));
     b.confirm_replica_reset(review).unwrap();
     assert_eq!(drain(b, &other, &peer.1), 0);
@@ -1912,4 +1922,58 @@ fn idle_poll_keeps_held_rows() {
     }
     converge(&a, &mac, &group, &peer, &other);
     assert_eq!(order(&a), order(&peer.0));
+}
+
+#[test]
+#[ignore]
+fn flush_sends_an_edit_behind_a_held_folder() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    import(&a, 440, "pin-named");
+    drain(&a, &mac, &group);
+    drain(&peer.0, &other, &peer.1);
+    let keys = group.credential_bytes().unwrap();
+    let schedule = |resumed| a.schedule_replica(keys.clone(), mac.clone(), resumed).unwrap();
+    schedule(true);
+    hold(&a, &mac, &group);
+    assert_eq!(schedule(false), None);
+    advance(61_000);
+    a.rename_space("w".into(), "space-b".into(), "Free".into()).unwrap();
+    assert_eq!(schedule(false), Some(3));
+    let cycle = a.run_replica_sync(keys.clone(), mac.clone(), false, true).unwrap();
+    assert_eq!(cycle.pending, 1);
+    assert_eq!(schedule(false), None);
+}
+
+#[test]
+#[ignore]
+fn import_counts_remaining_items_across_commits() {
+    let (a, mac, _dir, group, _peer, _other) = pair();
+    let keys = group.credential_bytes().unwrap();
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    import(&a, 5000, "pin-named");
+    let initial = a.replica_pending().unwrap();
+    assert_eq!(initial.edits, 1);
+    assert!(initial.items >= 5000);
+    let mut remaining = vec![initial.items];
+    let mut delay = a.schedule_replica(keys.clone(), mac.clone(), false).unwrap();
+    for _ in 0..60 {
+        let Some(seconds) = delay else { break };
+        advance(seconds * 1000);
+        let cycle = a.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap();
+        let reread = a.replica_pending().unwrap();
+        assert_eq!((cycle.pending, cycle.pending_items, cycle.sealed), (reread.edits, reread.items, reread.sealed));
+        assert!(reread.items <= *remaining.last().unwrap());
+        if reread.items != *remaining.last().unwrap() {
+            remaining.push(reread.items);
+        }
+        delay = match cycle.progress {
+            SyncReplicaProgress::Wait { retry_at_seconds, relay_now_seconds } =>
+                Some(retry_at_seconds.saturating_sub(relay_now_seconds)),
+            SyncReplicaProgress::Current => a.schedule_replica(keys.clone(), mac.clone(), false).unwrap(),
+            _ => panic!(),
+        };
+    }
+    assert!(remaining.len() > 2, "{remaining:?}");
+    assert_eq!(remaining.last(), Some(&0));
+    assert_eq!(a.replica_pending().unwrap().edits, 0);
 }

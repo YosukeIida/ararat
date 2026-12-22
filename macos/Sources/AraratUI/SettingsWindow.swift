@@ -80,7 +80,10 @@ public final class SettingsWindowController: NSWindowController {
     public func refreshShortcuts() { model.readShortcuts() }
     public func setArcImport(_ action: (() -> Void)?) { model.importFromArc = action }
 
-    public func setWorkspaceSync(_ sync: WorkspaceSync?) { model.workspaceSync = sync }
+    public func setWorkspaceSync(_ sync: WorkspaceSync?, openTab: @escaping (String, @escaping (Bool) -> Void) -> Void) {
+        model.openRestoreTab = openTab
+        model.workspaceSync = sync
+    }
 
     public func refreshGeneralSettings() { model.readGeneral() }
     public func configureSearchEngines(host: any SearchEngineSettingsHost) {
@@ -602,7 +605,7 @@ struct SettingsDetail: View {
                     switch model.page {
                     case .sync:
                         if let sync = model.workspaceSync {
-                            SyncSettingsPane(sync: sync)
+                            SyncSettingsPane(sync: sync, openTab: model.openRestoreTab)
                         } else {
                             Text("Sync is unavailable for this workspace.")
                         }

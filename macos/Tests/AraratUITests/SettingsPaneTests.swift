@@ -405,7 +405,7 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path)
     let model = settingsTestModel()
     let controller = SettingsWindowController(model: model)
-    controller.setWorkspaceSync(try #require(session.workspaceSync))
+    controller.setWorkspaceSync(try #require(session.workspaceSync)) { _, _ in Issue.record("Unexpected tab opening") }
     let window = try #require(controller.window)
     defer { window.contentViewController = nil }
     let probe = try #require(controller.checkProbe())

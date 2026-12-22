@@ -107,7 +107,8 @@ struct SyncSettingsChoices: Codable, Sendable {
 @MainActor
 final class SyncSettingsModel: ObservableObject {
     @Published var status = WorkspaceSyncStatus()
-    @Published var busy = false
+    @Published private var running = false
+    var busy: Bool { running || status.restoreBusy }
     @Published var error: String?
     @Published var preview: SyncInitialPreview?
     @Published var choices = SyncSettingsChoices()
@@ -160,16 +161,28 @@ final class SyncSettingsModel: ObservableObject {
     func run<T: Sendable>(_ action: @escaping @Sendable (WorkspaceSync) throws -> T,
                           accept: @escaping @MainActor (T) -> Void = { _ in }) {
         guard !busy else { return }
-        busy = true
+        running = true
         error = nil
         sync.perform(action) { [weak self] result in
             guard let self else { return }
-            self.busy = false
+            self.running = false
             switch result {
             case .success(let value): accept(value)
             case .failure(let error): self.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription
             }
         }
+    }
+
+    func openRestore(_ notice: SyncRestoreNotice, using open: (String, @escaping (Bool) -> Void) -> Void) {
+        guard !busy, let url = notice.openableURL, sync.beginRestore(notice) else { return }
+        open(url) { [sync] opened in
+            sync.finishRestore(notice, all: false, opened: opened)
+        }
+    }
+
+    func dismissRestore(_ notice: SyncRestoreNotice, all: Bool) {
+        guard !busy, sync.beginRestore(notice) else { return }
+        sync.finishRestore(notice, all: all)
     }
 
     func revealPhrase() {
@@ -267,6 +280,28 @@ struct SyncConnectionStatus: View {
     }
 }
 
+extension SyncRestoreNotice {
+    var message: String {
+        switch reason {
+        case .remoteDeletion: "“\(title)” was deleted on another Mac before your restore was sent."
+        case .retryDeadline: "“\(title)” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days."
+        }
+    }
+
+    func selectableURL(canOpen: Bool) -> String? {
+        guard let url, !url.isEmpty, title != url, !canOpen || openableURL == nil else { return nil }
+        return url
+    }
+
+    var openableURL: String? {
+        guard let url, url.first?.isWhitespace == false, !url.contains(where: \.isNewline),
+              let address = URL(string: url),
+              let scheme = address.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = address.host, !host.isEmpty else { return nil }
+        return url
+    }
+}
+
 extension SyncResetReview {
     var heading: String { "Sync stopped on this Mac" }
     var message: String {
@@ -311,11 +346,14 @@ struct SyncSettingsPane: View {
     @State private var phraseStored = false
     @State private var confirmation: SyncResetReview?
 
-    init(sync: WorkspaceSync) {
-        self.init(model: SyncSettingsModel(sync: sync))
+    private let openTab: ((String, @escaping (Bool) -> Void) -> Void)?
+
+    init(sync: WorkspaceSync, openTab: ((String, @escaping (Bool) -> Void) -> Void)?) {
+        self.init(model: SyncSettingsModel(sync: sync), openTab: openTab)
     }
 
-    init(model: @autoclosure @escaping () -> SyncSettingsModel) {
+    init(model: @autoclosure @escaping () -> SyncSettingsModel, openTab: ((String, @escaping (Bool) -> Void) -> Void)? = nil) {
+        self.openTab = openTab
         _model = StateObject(wrappedValue: model())
     }
 
@@ -341,6 +379,35 @@ struct SyncSettingsPane: View {
                 card("Sync") {
                     Text(verbatim: matched)
                     Button("OK") { model.run { try $0.dismissMatch() } }
+                        .accessibilityHint(Text(verbatim: matched))
+                }
+            }
+            if model.status.restoreReadFailed {
+                if let message = model.status.restoreReadMessage {
+                    Text(verbatim: message).textSelection(.enabled)
+                }
+            } else if let notice = model.status.restoreNotice {
+                card("Restore not completed") {
+                    if notice.count > 1 { Text("1 of \(notice.count)") }
+                    Text(verbatim: notice.message).textSelection(.enabled)
+                    if let url = notice.selectableURL(canOpen: openTab != nil) {
+                        Text(verbatim: url).textSelection(.enabled)
+                    }
+                    if let error = model.status.restoreError {
+                        Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+                    }
+                    HStack {
+                        if let openTab, notice.openableURL != nil {
+                            Button("Open in New Tab") { model.openRestore(notice, using: openTab) }
+                                .accessibilityHint(Text(verbatim: notice.message))
+                        }
+                        Button("OK") { model.dismissRestore(notice, all: false) }
+                            .accessibilityHint(Text(verbatim: notice.message))
+                        if notice.count > 1 {
+                            Button("Dismiss All") { model.dismissRestore(notice, all: true) }
+                                .accessibilityHint(Text(verbatim: notice.message))
+                        }
+                    }
                 }
             }
             if model.status.resumingPairing && !model.status.setupAvailable {}
@@ -413,8 +480,8 @@ struct SyncSettingsPane: View {
             if let reason = model.status.dailyLimitMessage {
                 Text(verbatim: reason).textSelection(.enabled)
             }
-            if let retry = model.status.retryAt, !model.status.authorizationRefused {
-                Text("Ararat will try again at \(retry.formatted(date: .omitted, time: .standard)).")
+            if let retry = model.status.retryMessage {
+                Text(verbatim: retry)
             }
             if model.busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
             if let error = model.error, error != model.status.error {

@@ -900,7 +900,7 @@ fn page_limit_survives_reopen() -> Result<()> {
         Progress::Wait(reset)
     );
     let status = Replica::open(&db, &pins)?.send_status()?;
-    assert_eq!(status.pending, 1);
+    assert_eq!(status.pending.edits, 1);
     assert_eq!(status.limit, Some(Limit::Pages(reset)));
     Ok(())
 }
@@ -975,7 +975,7 @@ fn quota_http() -> Result<()> {
     let reset = NOW + 86400 - NOW % 86400;
     assert_eq!(run(NOW + 304)?, Progress::Wait(reset));
     let status = Replica::open(&db, &pins)?.send_status()?;
-    assert_eq!(status.pending, 1);
+    assert_eq!(status.pending.edits, 1);
     assert_eq!(status.limit, Some(Limit::Ordinary(reset)));
     let before = relay.pages.get();
     assert_eq!(run(NOW + 605)?, Progress::Wait(reset));

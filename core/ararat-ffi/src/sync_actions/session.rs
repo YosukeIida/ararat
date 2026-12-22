@@ -6,7 +6,7 @@ use super::*;
 use ararat_core::{
     storage::{StoreError, StoreFailure},
     sync::{
-        replica::{AckError, Limit, Notice, Progress, Replica, Review, StopReason},
+        replica::{AckError, Limit, Notice, Progress, Replica, RestoreLoss, Review, StopReason},
         transport::{Request, Response, Transport},
         wire::Group,
     },
@@ -43,6 +43,39 @@ struct Credentials {
     content: Device,
     recovery: Device,
     epoch: u64,
+}
+
+#[derive(uniffi::Enum)]
+pub enum SyncRestoreLoss {
+    RemoteDeletion,
+    RetryDeadline,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncRestoreNotice {
+    pub first: u64,
+    pub count: u64,
+    pub title: String,
+    pub url: Option<String>,
+    pub reason: SyncRestoreLoss,
+}
+
+fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
+    let mut losses = notices.iter().filter_map(|notice| match notice {
+        Notice::RestoreDiscarded { title, url, reason, .. } => Some((title, url, reason)),
+        Notice::Matched { .. } => None,
+    });
+    let (title, url, reason) = losses.next()?;
+    Some(SyncRestoreNotice {
+        first,
+        count: 1 + losses.count() as u64,
+        title: title.clone(),
+        url: url.clone(),
+        reason: match reason {
+            RestoreLoss::RemoteDeletion => SyncRestoreLoss::RemoteDeletion,
+            RestoreLoss::RetryDeadline => SyncRestoreLoss::RetryDeadline,
+        },
+    })
 }
 
 #[derive(uniffi::Enum, Clone, PartialEq)]
@@ -93,10 +126,19 @@ pub enum SyncSendLimit {
 }
 
 #[derive(uniffi::Record)]
+pub struct SyncReplicaPending {
+    pub sealed: u64,
+    pub edits: u64,
+    pub items: u64,
+}
+
+#[derive(uniffi::Record)]
 pub struct SyncReplicaCycle {
     pub group: Vec<u8>,
     pub devices: Vec<Vec<u8>>,
     pub pending: u64,
+    pub pending_items: u64,
+    pub sealed: u64,
     pub limit: Option<SyncSendLimit>,
     pub installed: bool,
     pub matched: Option<u64>,
@@ -248,7 +290,9 @@ impl WorkspaceStore {
             Ok(SyncReplicaCycle {
                 group: credentials.group.to_vec(),
                 devices: devices.into_iter().map(|id| id.to_vec()).collect(),
-                pending: send.pending as u64,
+                pending: send.pending.edits,
+                pending_items: send.pending.items,
+                sealed: send.pending.sealed,
                 limit: send.limit.map(|reason| match reason {
                     Limit::Interval(reset) => SyncSendLimit::Interval { reset },
                     Limit::Ordinary(reset) => SyncSendLimit::Ordinary { reset },
@@ -284,6 +328,18 @@ impl WorkspaceStore {
         })?)
     }
 
+    pub fn replica_restore_notice(&self) -> Result<Option<SyncRestoreNotice>, CoreError> {
+        let (first, notices) = self.store.replica_notices()?;
+        Ok(restore_notice(first, &notices))
+    }
+
+    pub fn dismiss_replica_restores(&self, first: u64, count: u64) -> Result<Option<SyncRestoreNotice>, CoreError> {
+        Ok(self.store.with_replica(|replica| {
+            replica.dismiss_restores(first, count)?;
+            Ok(restore_notice(replica.restore_offset(), replica.notices()))
+        })?)
+    }
+
     pub fn dismiss_replica_match(&self) -> Result<(), CoreError> {
         Ok(self.store.with_replica(|replica| replica.dismiss_match())?)
     }
@@ -305,8 +361,9 @@ impl WorkspaceStore {
         Ok(self.store.replica_backup_matches(std::path::Path::new(&path))?)
     }
 
-    pub fn replica_pending(&self) -> Result<u64, CoreError> {
-        Ok(self.store.replica_pending()?)
+    pub fn replica_pending(&self) -> Result<SyncReplicaPending, CoreError> {
+        let counts = self.store.replica_pending()?;
+        Ok(SyncReplicaPending { sealed: counts.sealed, edits: counts.edits, items: counts.items })
     }
 
     pub fn cancel_replica_pairing(&self, pairing: Option<Vec<u8>>, group: Option<Vec<u8>>) -> Result<(), CoreError> {

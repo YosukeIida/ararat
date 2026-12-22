@@ -127,6 +127,9 @@ import Testing
         status.recordAttempt(first: 7, now: start + .seconds(seconds))
     }
     #expect(status.connectionStatus == "Sending stopped")
+    status.sendLimit = .validation
+    #expect(status.dailyLimitMessage == nil)
+    status.sendLimit = nil
     status.dailyLimit = SyncDailyLimit(reset: UInt64(Date().timeIntervalSince1970) + 3600)
     #expect(status.connectionStatus == "Waiting to send")
 }

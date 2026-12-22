@@ -877,6 +877,18 @@ final class Runtime: NSObject, NSMenuItemValidation {
     return alert
   }
 
+  private func externalWindowContext(_ session: WorkspaceSession) -> ([Runtime], Runtime, WorkspaceSnapshot)? {
+    let windows = windowTree.filter { !$0.isPrivateWindow && $0.hasUsableHost }
+    let kept = session.queue.sync { session.store?.keptWindows() ?? [] }
+    let recent = windows.first { $0.host?.window().isKeyWindow == true }
+      ?? kept.compactMap { record in windows.first { $0.windowID == record.id } }.first ?? windows.first ?? self
+    guard var current = session.queue.sync(execute: { session.store?.snapshot(windowId: recent.windowID) }) else { return nil }
+    if windows.isEmpty || current.shownSpaceId == nil {
+      current.shownSpaceId = session.queue.sync { session.store?.mostRecentSpace() }
+    }
+    return (windows, recent, current)
+  }
+
   func openNextExternalURL() {
     guard !openingExternalURL, let entry = externalURLs.first, let workspace, let session = adapter?.session else { return }
     openingExternalURL = true
@@ -891,14 +903,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
         if case .failure(let error) = result { report(error) }
         done(false); return
       }
-      let windows = windowTree.filter { !$0.isPrivateWindow && $0.hasUsableHost }
-      let kept = session.queue.sync { session.store?.keptWindows() ?? [] }
-      let recent = windows.first { $0.host?.window().isKeyWindow == true }
-        ?? kept.compactMap { record in windows.first { $0.windowID == record.id } }.first ?? self
-      guard var current = session.queue.sync(execute: { session.store?.snapshot(windowId: recent.windowID) }) else { done(false); return }
-      if windows.isEmpty || current.shownSpaceId == nil {
-        current.shownSpaceId = session.queue.sync { session.store?.mostRecentSpace() }
-      }
+      guard let (windows, recent, current) = externalWindowContext(session) else { done(false); return }
       guard let destination = Self.externalDestination(decision.destination, snapshot: current) else { done(false); return }
       switch destination {
       case .space(let id, let profile):
@@ -3071,7 +3076,18 @@ final class Runtime: NSObject, NSMenuItemValidation {
                                preview: preview, keyBindings: keyBindings, airTraffic: airTraffic)
     }
     owner.settingsOwner = self
-    owner.settings?.setWorkspaceSync(adapter?.session.workspaceSync)
+    owner.settings?.setWorkspaceSync(adapter?.session.workspaceSync) { [weak owner] url, done in
+      guard let owner, let session = owner.adapter?.session,
+            let (windows, recent, current) = owner.externalWindowContext(session),
+            let space = current.spaces.first(where: { $0.id == current.shownSpaceId }) else {
+        done(false)
+        return
+      }
+      let target: Runtime
+      do { target = windows.isEmpty ? try owner.openRegularWindow(space: space.id) : recent }
+      catch { owner.report(error); done(false); return }
+      target.openExternalSpace((url, true), space: space.id, profile: space.profileName, deadline: .now() + 10, completion: done)
+    }
     owner.settings?.setArcImport(Runtime.onboardingEntryVisible ? { [weak self] in self?.openOnboarding() } : nil)
     let shownProfile = (spaceID ?? snapshot.shownSpaceId).flatMap { id in
       snapshot.spaces.first(where: { $0.id == id })?.profileName

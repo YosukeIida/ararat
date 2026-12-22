@@ -185,7 +185,7 @@ fn only_confirmation_discards_the_reviewed_edits() -> Result<()> {
             let review = mac.review().unwrap();
             assert_eq!((review.reason, review.edits), (reason, n));
             let send = mac.send_status()?;
-            assert_eq!((send.pending, send.limit), (n, (n == 2).then_some(Limit::Validation)));
+            assert_eq!((send.pending.edits as usize, send.limit), (n, (n == 2).then_some(Limit::Validation)));
             let anchor = pins.read()?;
             mac.decide(review, false)?;
             assert_eq!(pins.read()?, anchor);
@@ -502,7 +502,7 @@ fn collected_reset_http() -> Result<()> {
 }
 
 #[test]
-fn explicit_discard_preserves_other_restores_and_edits() -> Result<()> {
+fn remote_deletion_preserves_other_restores_and_edits() -> Result<()> {
     let (db, pins) = setup()?;
     let mut mac = Replica::open(&db, &pins)?;
     confirmed(&mut mac)?;
@@ -511,7 +511,7 @@ fn explicit_discard_preserves_other_restores_and_edits() -> Result<()> {
     let mut b = edit("two");
     b.verb = Verb::Restore;
     mac.queue(vec![a.clone(), b.clone(), edit("keep")], vec![])?;
-    mac.discard_restore(a.key.clone())?;
+    mac.discard_restores(BTreeSet::from([a.key.clone()]), RestoreLoss::RemoteDeletion)?;
     let relay = pages(1, initial().0.sign(&A)?);
     assert!(matches!(poll(&mut mac, &relay, 1)?, Progress::Wait(_)));
     let mac = Replica::open(&db, &pins)?;
@@ -522,7 +522,7 @@ fn explicit_discard_preserves_other_restores_and_edits() -> Result<()> {
             key: a.key,
             title: "one".into(),
             url: None,
-            reason: RestoreLoss::UserDiscard,
+            reason: RestoreLoss::RemoteDeletion,
         }]
     );
     Ok(())
@@ -1383,7 +1383,7 @@ fn discarding_one_restore_keeps_the_limit_and_start() -> Result<()> {
     mac.queue(vec![a.clone(), b], vec![])?;
     let relay = pages(1, behind(&mut mac)?);
     poll(&mut mac, &relay, 1)?;
-    mac.discard_restore(a.key)?;
+    mac.discard_restores(BTreeSet::from([a.key]), RestoreLoss::RemoteDeletion)?;
     poll(&mut mac, &relay, 5)?;
     assert_eq!(mac.blocked_restores().len(), 1);
     assert_eq!(mac.image.ack_limit, 1);
@@ -1658,15 +1658,15 @@ fn discard_counts_only_edits_with_surviving_operations() -> Result<()> {
     mac.schedule(NOW, false)?;
     poll(&mut mac, &pages(1, initial().0.sign(&A)?), 1)?;
     assert_eq!(mac.image.queue.len(), 1);
-    mac.discard_restore(restore.key)?;
     let mut mac = Replica::open(&db, &pins)?;
     assert_eq!(mac.pending(), 4);
-    assert_eq!(pending_count(&db.unchecked_transaction()?)?, 4);
+    assert_eq!(pending_count(&db.unchecked_transaction()?)?.edits, 4);
+    mac.discard_due(BTreeSet::from([restore.key]))?;
     poll(&mut mac, &pages(1, initial().0.sign(&A)?), 2)?;
     let mut mac = Replica::open(&db, &pins)?;
     assert_eq!(mac.image.queue[0].ops, vec![edit("keep")]);
     assert_eq!(mac.pending(), 2);
-    assert_eq!(pending_count(&db.unchecked_transaction()?)?, 2);
+    assert_eq!(pending_count(&db.unchecked_transaction()?)?.edits, 2);
     assert!(mac.stop(StopReason::MissingProofs, 1).is_err());
     assert_eq!(mac.review().unwrap().edits, 2);
     Ok(())
@@ -1690,14 +1690,14 @@ fn pending_count_includes_captured_clear_once_across_import() -> Result<()> {
     for clear in mac.image.queue.drain(..) {
         enqueue_captured(&db, &clear)?;
     }
-    assert_eq!(pending_count(&db.unchecked_transaction()?)?, 1);
+    assert_eq!(pending_count(&db.unchecked_transaction()?)?.edits, 1);
     mac.save_pending()?;
     assert_eq!(mac.pending(), 1);
-    assert_eq!(pending_count(&db.unchecked_transaction()?)?, 1);
+    assert_eq!(pending_count(&db.unchecked_transaction()?)?.edits, 1);
     db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica BEGIN SELECT RAISE(ABORT,'interrupted'); END")?;
     assert!(mac.queue(vec![edit("later")], vec![]).is_err());
     db.execute_batch("DROP TRIGGER interrupt")?;
-    assert_eq!(pending_count(&db.unchecked_transaction()?)?, 2);
+    assert_eq!(pending_count(&db.unchecked_transaction()?)?.edits, 2);
     assert_eq!(Replica::open(&db, &pins)?.pending(), 2);
     Ok(())
 }
@@ -2316,7 +2316,7 @@ fn second_discard_uses_the_shifted_operations() -> Result<()> {
     poll(&mut mac, &relay, 1)?;
     assert_eq!(mac.image.queue.len(), 1);
     for (id, left, day) in [("a", 2, 2), ("b", 1, 3)] {
-        mac.discard_restore(edit(id).key)?;
+        mac.discard_restores(BTreeSet::from([edit(id).key]), RestoreLoss::RemoteDeletion)?;
         poll(&mut mac, &relay, day)?;
         mac = Replica::open(&db, &pins)?;
         assert_eq!(mac.pending(), left);
@@ -2584,7 +2584,7 @@ fn pending_count_after_combining_splitting_and_discarding() -> Result<()> {
         "CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY,intent BLOB,status TEXT)",
     )?;
     let reopen = |expected: usize| -> Result<_> {
-        let count = pending_count(&db.unchecked_transaction()?)?;
+        let count = pending_count(&db.unchecked_transaction()?)?.edits;
         let mac = Replica::open(&db, &pins)?;
         assert_eq!(mac.pending(), expected);
         assert_eq!(count, mac.pending() as u64);
@@ -2972,14 +2972,12 @@ fn discard_consumes_only_the_requested_keys_and_keeps_the_ack() -> Result<()> {
     b.verb = Verb::Restore;
     mac.queue(vec![a.clone(), b.clone(), edit("waiting")], vec![])?;
     behind(&mut mac)?;
-    mac.discard_restore(a.key.clone())?;
-    mac.discard_restore(b.key.clone())?;
-    mac.discard_due(BTreeSet::from([a.key]))?;
+    mac.discard_restores(BTreeSet::from([a.key]), RestoreLoss::RemoteDeletion)?;
     let mut mac = Replica::open(&db, &pins)?;
-    assert_eq!(mac.image.discard, BTreeSet::from([b.key.clone()]));
+    assert_eq!(mac.blocked_restores(), vec![b.key.clone()]);
     mac.discard_due(BTreeSet::from([b.key]))?;
     let mac = Replica::open(&db, &pins)?;
-    assert!(mac.image.discard.is_empty());
+    assert!(mac.blocked_restores().is_empty());
     assert_eq!(mac.image.ack_limit, 1);
     Ok(())
 }
@@ -3004,24 +3002,37 @@ fn held_rebase_can_remove_the_last_operation() -> Result<()> {
 }
 
 #[test]
-fn key_only_notice_is_migrated_on_save() -> Result<()> {
+fn restore_dismissal_only_consumes_the_displayed_range() -> Result<()> {
     let (db, pins) = setup()?;
     let mut mac = Replica::open(&db, &pins)?;
-    let key = Key::v1("item", "lost");
-    let old = pack(&[BTreeMap::from([("RestoreDiscarded", &key)])])?;
-    #[derive(Deserialize)]
-    struct Saved(#[serde(deserialize_with = "reset::load_notices")] Vec<Notice>);
-    mac.image.notices = unpack::<Saved>(&old)?.0;
+    let loss = Notice::RestoreDiscarded {
+        key: edit("same").key,
+        title: "Same title".into(),
+        url: Some("https://same.test/".into()),
+        reason: RestoreLoss::RemoteDeletion,
+    };
+    let matched = Notice::Matched { discarded: 4 };
+    mac.image.notices = vec![loss.clone(); 500];
+    mac.image.notices.insert(1, matched.clone());
     mac.save()?;
-    assert_eq!(
-        Replica::open(&db, &pins)?.notices(),
-        &[Notice::RestoreDiscarded {
-            key,
-            title: "lost".into(),
-            url: None,
-            reason: RestoreLoss::Unknown
-        }]
-    );
+    let mut mac = Replica::open(&db, &pins)?;
+    let first = mac.restore_offset();
+    assert_eq!(mac.notices().len(), 501);
+    mac.image.notices.push(loss.clone());
+    mac.save()?;
+    mac.dismiss_restores(first, 1)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.dismiss_restores(first, 1)?;
+    assert_eq!(mac.notices().len(), 501);
+    mac.dismiss_restores(first, 500)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.notices(), &[matched.clone(), loss.clone()]);
+    mac.dismiss_restores(first, 1)?;
+    assert_eq!(mac.restore_offset(), first + 500);
+    mac.dismiss_restores(first, 500)?;
+    assert_eq!(mac.notices(), &[matched.clone(), loss]);
+    mac.dismiss_restores(mac.restore_offset(), 1)?;
+    assert_eq!(Replica::open(&db, &pins)?.notices(), &[matched]);
     Ok(())
 }
 
@@ -3512,7 +3523,7 @@ fn discarded_restore_clears_interval_and_leaves_one_notice() -> Result<()> {
     pace.refused(interval);
     pace.save(&db)?;
     assert_eq!(mac.send_status()?.limit, Some(interval));
-    mac.discard_restore(edit("retry").key)?;
+    mac.discard_due(BTreeSet::from([edit("retry").key]))?;
     let relay = pages(1, initial().0.sign(&A)?);
     for _ in 0..2 {
         let mut mac = Replica::open(&db, &pins)?;
@@ -3521,7 +3532,7 @@ fn discarded_restore_clears_interval_and_leaves_one_notice() -> Result<()> {
         assert_eq!(mac.send_status()?.limit, None);
         assert!(matches!(
             mac.notices(),
-            [Notice::RestoreDiscarded { key, reason: RestoreLoss::UserDiscard, .. }] if key.id == "retry"
+            [Notice::RestoreDiscarded { key, reason: RestoreLoss::RetryDeadline, .. }] if key.id == "retry"
         ));
     }
     Ok(())
@@ -3849,12 +3860,147 @@ fn archive_expiry_waits_for_recovery_http() -> Result<()> {
     assert_eq!(mac.archive_removals()?, 0);
     assert!(mac.queue_expired(&ws, &client, due)?);
     assert!(!mac.has_sendable_edits());
-    assert_eq!(mac.send_status()?.pending, 0);
+    let pending = mac.send_status()?.pending;
+    assert_eq!((pending.edits, pending.items, pending.sealed), (0, 0, 0));
     assert_eq!(mac.schedule(due, false)?, None);
     for _ in 0..2 {
         assert_eq!(run(&mut mac)?, Progress::Current);
         assert_eq!(mac.archive_removals()?, 1);
         assert_eq!(relay.slots.get(), 1);
     }
+    Ok(())
+}
+
+#[test]
+fn closing_notices_preserves_only_the_current_reset_review() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("one")], vec![])?;
+    mac.image.notices = vec![
+        Notice::Matched { discarded: 4 },
+        Notice::RestoreDiscarded {
+            key: edit("same").key,
+            title: "Same title".into(),
+            url: None,
+            reason: RestoreLoss::RemoteDeletion,
+        },
+    ];
+    assert!(mac.stop(StopReason::MissingProofs, 1).is_err());
+    let review = mac.review().unwrap();
+    mac.dismiss_match()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.review(), Some(review));
+    mac.dismiss_restores(0, 1)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.review(), Some(review));
+    mac.queue(vec![edit("two")], vec![])?;
+    assert!(mac.decide(review, true).is_err());
+    mac.decide(mac.review().unwrap(), true)
+}
+
+#[test]
+fn a_second_stop_or_replaced_edit_invalidates_the_review_after_dismissal() -> Result<()> {
+    for replace in [false, true] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.queue(vec![edit("one")], vec![])?;
+        mac.image.notices.push(Notice::Matched { discarded: 1 });
+        assert!(mac.stop(StopReason::MissingProofs, 1).is_err());
+        let old = mac.review().unwrap();
+        mac.dismiss_match()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!(mac.review(), Some(old));
+        if replace {
+            mac.image.queue.clear();
+            mac.queue(vec![edit("other")], vec![])?;
+        } else {
+            assert!(mac.stop(StopReason::MissingProofs, 2).is_err());
+        }
+        let mut mac = Replica::open(&db, &pins)?;
+        let current = mac.review().unwrap();
+        assert_eq!((current.reason, current.edits), (old.reason, old.edits));
+        assert!(mac.decide(old, true).is_err(), "replace={replace}");
+        mac.decide(current, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn remaining_items_exclude_held_and_signed_intents_and_count_each_id_once() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let item = |id: &str| Operation { key: Key::v1("item", id), ..edit(id) };
+    mac.queue(vec![item("signed")], vec![])?;
+    for id in ["large", "blocked", "child"] {
+        mac.queue(vec![item(id)], vec![])?;
+    }
+    mac.queue(vec![item("one"), item("two"), edit("other")], vec![])?;
+    mac.queue(vec![item("one")], vec![])?;
+    let plans = [Plan::Oversized, Plan::Validation, Plan::Dependent, Plan::Packed];
+    for (intent, plan) in mac.image.queue.iter_mut().skip(1).zip(plans) {
+        intent.plan = plan;
+        intent.id = crypto::random()?;
+    }
+    assert_eq!(mac.send_status()?.pending.items, 3);
+    mac.save()?;
+    let reread = pending_count(&db.unchecked_transaction()?)?;
+    assert_eq!((reread.edits, reread.items, reread.sealed), (6, 3, 0));
+    mac.image.attempt = Some(vec![1]);
+    let status = mac.send_status()?.pending;
+    assert_eq!((status.edits, status.items, status.sealed), (6, 2, 1));
+    let signed = mac.image.queue[0].edits.clone();
+    mac.image.queue[1].edits = signed;
+    assert_eq!(mac.send_status()?.pending.sealed, 0);
+    Ok(())
+}
+
+#[test]
+fn lost_restore_skips_blank_titles() -> Result<()> {
+    for (title, saved, expected) in [("", "Saved", "Saved"), (" \t", "  ", "https://lost.test/")] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        let mut ws = Workspace::default();
+        ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+        ws.create_space("w", "Home", "home").unwrap();
+        ws.create_tab("w", "https://lost.test/").unwrap();
+        let tab = ws.selected("w").unwrap().to_owned();
+        let item = ws.items.get_mut(&tab).unwrap();
+        item.title = Some(title.into());
+        let crate::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else { panic!() };
+        *saved_title = Some(saved.into());
+        let key = Key::v1("item", &tab);
+        let body = Some(records::project(&ws)?[&key].clone());
+        mac.queue(vec![Operation { key: key.clone(), verb: Verb::Restore, body }], vec![])?;
+        mac.discard_due(BTreeSet::from([key]))?;
+        assert!(matches!(mac.notices(), [Notice::RestoreDiscarded { title, .. }] if title == expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn expiry_does_not_count_as_waiting_or_sealed_beside_an_edit() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let deletes = (0..128).map(|i| Operation {
+        key: Key::v1("item", &format!("expired-{i}")),
+        verb: Verb::Delete,
+        body: None,
+    }).collect();
+    mac.queue(deletes, vec![])?;
+    let intent = &mut mac.image.queue[0];
+    intent.action = Action::Expire(1);
+    intent.edits.clear();
+    intent.id = crypto::random()?;
+    let expiry = mac.send_status()?.pending;
+    assert_eq!((expiry.edits, expiry.items, expiry.sealed), (0, 0, 0));
+    assert_eq!(mac.schedule(NOW, false)?, None);
+    mac.queue(vec![Operation { key: Key::v1("item", "live"), ..edit("live") }], vec![])?;
+    let reread = pending_count(&db.unchecked_transaction()?)?;
+    assert_eq!((reread.edits, reread.items, reread.sealed), (1, 1, 0));
+    let before = mac.send_status()?.pending;
+    assert_eq!((before.edits, before.items, before.sealed), (1, 1, 0));
+    mac.image.attempt = Some(vec![1]);
+    let signed = mac.send_status()?.pending;
+    assert_eq!((signed.edits, signed.items, signed.sealed), (1, 1, 0));
     Ok(())
 }
