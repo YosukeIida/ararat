@@ -40,10 +40,6 @@ CREATE TABLE IF NOT EXISTS sync_configuration (
     clock TEXT NOT NULL,
     paused TEXT
 );
-CREATE TRIGGER IF NOT EXISTS dismiss_legacy_sync_notice AFTER INSERT ON sync_configuration
-BEGIN
-    DELETE FROM legacy_sync_notice;
-END;
 CREATE TABLE IF NOT EXISTS sync_outbox (
     ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
     intent BLOB NOT NULL,
