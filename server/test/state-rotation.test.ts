@@ -69,6 +69,14 @@ async function proposal(id: Value, positions: Value = [], dependencies: Value = 
 
 const upload = (id: Value, i: number, b = chunks[i]) => post("upload", [id, BigInt(i), b]);
 
+test("generated base chunks match the lengths and digests checked at switch", () => {
+  const chunks = tuple(vector("baseChunks"), 3).map(value => binary(value));
+  const [, count, , data, oldMap, , entries] = tuple(vector("baseIndex"), 7);
+  expect([count, data, oldMap]).toEqual([3n, 1n, 1n]);
+  expect(entries).toEqual(chunks.map((chunk, i) =>
+    [BigInt(i), BigInt(chunk.length), digest("chunk", chunk)]));
+});
+
 test("shared rotation vector verifies the Rust signature and stores the same link", async () => {
   const index = tuple(vector("rotationIndex"), 7);
   const id = binary(index[0]);

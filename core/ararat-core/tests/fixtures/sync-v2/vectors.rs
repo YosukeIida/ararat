@@ -399,6 +399,7 @@ fn shared_vectors() {
         record(name, &value);
     }
     rotation_vectors(&mut record);
+    crate::sync::replica::rotation::tests::base_vector(&mut record);
     let json = serde_json::to_string_pretty(&vectors).unwrap() + "\n";
     let path = "tests/fixtures/sync-v2/vectors.json";
     if std::env::var_os("UPDATE_SYNC_V2").is_some() {
