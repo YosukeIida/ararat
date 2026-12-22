@@ -1,9 +1,10 @@
 ---
 id: TASK-126
 title: 取り込み中の「Next send at」に，実際に送れる時刻を出す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22T09:52:57Z'
+updated_date: '2026-12-22T11:29:02Z'
 labels: []
 dependencies: []
 ordinal: 132000
