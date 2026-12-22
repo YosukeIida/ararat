@@ -339,7 +339,7 @@ impl State {
 
     pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
         let mut projected = bindings_and_local_state.clone();
-        let ops = self.materialization(bindings_and_local_state, &projected, &BTreeSet::new())?;
+        let ops = self.materialization_of(bindings_and_local_state, &projected, &BTreeSet::new(), None, true)?;
         for op in &ops {
             projected.apply(op);
         }
@@ -354,7 +354,7 @@ impl State {
         local: &Workspace,
         pending: &BTreeSet<Key>,
     ) -> Result<Vec<Op>> {
-        self.materialization_of(before, local, pending, None)
+        self.materialization_of(before, local, pending, None, false)
     }
     pub(super) fn materialization_of(
         &self,
@@ -362,6 +362,7 @@ impl State {
         local: &Workspace,
         pending: &BTreeSet<Key>,
         changed: Option<&BTreeSet<Key>>,
+        replica: bool,
     ) -> Result<Vec<Op>> {
         let winning = self.winning();
         let retired: BTreeSet<_> = winning
@@ -374,8 +375,17 @@ impl State {
             if pending.contains(key)
                 || key.schema != 1
                 || changed.is_some_and(|keys| !keys.contains(key))
+                    && !(replica && key.kind == "routing_default" && !retired.is_empty())
                     && !displaced(key, entry.operation.body.as_deref(), local)?
             {
+                continue;
+            }
+            if replica && key.kind == "routing_default"
+                && let Some(raw) = entry.operation.body.as_deref()
+                && let Some(Body::RoutingDefault(Target::LittleWindow { profile })) = records::parse(key, raw)?
+                && retired.contains(&profile)
+            {
+                ops.extend(records::deletion(local, key));
                 continue;
             }
             ops.extend(records::reflect(
@@ -1127,10 +1137,16 @@ impl References {
     }
 
     pub(super) fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
-        self.valid_path(id, item, true)
+        self.valid_path(id, item, true, false)
     }
 
-    fn valid_path(&self, id: &str, item: &records::ItemBody, allow_space: bool) -> bool {
+    fn valid_path(
+        &self,
+        id: &str,
+        item: &records::ItemBody,
+        allow_space: bool,
+        allow_missing: bool,
+    ) -> bool {
         let mut top = item;
         let mut visited = BTreeSet::from([id]);
         let mut parent = item.membership.parent.as_deref();
@@ -1143,13 +1159,12 @@ impl References {
                     && space.profile == item.profile
                     && (space.favorites != id || matches!(top.kind, ItemBodyKind::Tab { .. }));
             }
-            let Some(ancestor) = self
-                .items
-                .get(id)
-                .filter(|ancestor| ancestor.profile == item.profile)
-            else {
-                return false;
+            let Some(ancestor) = self.items.get(id) else {
+                return allow_missing;
             };
+            if ancestor.profile != item.profile {
+                return false;
+            }
             if !matches!(
                 (&ancestor.kind, &top.kind),
                 (ItemBodyKind::Folder, _)
@@ -1168,10 +1183,25 @@ impl References {
     }
 
     pub(super) fn accepts(&self, id: &str, body: &Body, former: Option<&Body>) -> bool {
-        match body {
-            Body::Space(space) => {
-                self.profiles.contains(&space.profile) && !self.retired.contains(&space.profile)
+        self.check_reference(id, body, former, false)
+    }
+
+    fn check_reference(
+        &self,
+        id: &str,
+        body: &Body,
+        former: Option<&Body>,
+        allow_missing: bool,
+    ) -> bool {
+        let available = |profile: &str| {
+            if self.retired.contains(profile) {
+                allow_missing
+            } else {
+                self.profiles.contains(profile)
             }
+        };
+        match body {
+            Body::Space(space) => available(&space.profile),
             Body::Item(item) => {
                 let former = match former {
                     Some(Body::Item(former)) => Some(former),
@@ -1187,17 +1217,17 @@ impl References {
                     || self.valid_path(
                         id,
                         item,
-                        !ownership_changed
-                            || self.profiles.contains(&item.profile)
-                                && !self.retired.contains(&item.profile),
+                        !ownership_changed || available(&item.profile),
+                        allow_missing,
                     )
             }
             Body::RoutingRule(rule) => {
-                self.profiles.contains(&rule.profile)
+                (self.profiles.contains(&rule.profile)
+                    || allow_missing && self.retired.contains(&rule.profile))
                     && self.target(&rule.destination, Some(&rule.profile))
             }
             Body::RoutingDefault(target) => self.target(target, None),
-            Body::LastSelected(_) => self.items.contains_key(id),
+            Body::LastSelected(_) => allow_missing || self.items.contains_key(id),
             _ => true,
         }
     }
@@ -1347,6 +1377,14 @@ impl State {
         self.required_keys(prior, &refs)
     }
     pub(super) fn check_received(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
+        self.check_rows(prior, clocks, true)
+    }
+
+    pub(super) fn check_current(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
+        self.check_rows(prior, clocks, false)
+    }
+
+    fn check_rows(&self, prior: &State, clocks: &BTreeSet<Clock>, proofs: bool) -> Result<()> {
         let resulting = self
             .winning()
             .iter()
@@ -1378,11 +1416,16 @@ impl State {
                     device: wire::unhex(&hlc.node)?,
                 };
                 let retained = matches!(&former,Some(Body::Item(old)) if old.same_placement(item) && old.membership.hlc==*hlc);
-                if !retained && (movement > entry.clock || !clocks.contains(&movement)) {
+                let invalid_clock = if proofs {
+                    !retained && (movement > entry.clock || !clocks.contains(&movement))
+                } else {
+                    movement > entry.clock
+                };
+                if invalid_clock {
                     return Err(invalid("Unverified membership clock"));
                 }
             }
-            if !refs.accepts(&key.id, &body, former.as_ref())
+            if !refs.check_reference(&key.id, &body, former.as_ref(), !proofs)
                 && (clocks.len() == 1
                     || !self.winning().iter().any(|(key, entry)| {
                         entry.operation.verb == Verb::Delete

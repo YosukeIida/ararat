@@ -253,7 +253,11 @@ fn live(value: &Value) -> Result<Option<&Value>> {
     })
 }
 
-pub(in crate::sync) fn restore_batch(map: &mut Map, batch: &Batch) -> Result<()> {
+pub(in crate::sync) fn restore_batch(
+    map: &mut Map,
+    batch: &Batch,
+    mut overwritten: Option<&mut BTreeMap<Digest, Value>>,
+) -> Result<()> {
     let reads = reads(batch)?;
     for write in list(&batch.writes)? {
         let [id, new] = tuple(write)?;
@@ -273,6 +277,12 @@ pub(in crate::sync) fn restore_batch(map: &mut Map, batch: &Batch) -> Result<()>
                 return Err(invalid("Missing base mask"));
             }
             *byte &= !mask;
+        }
+        if let Some(deletions) = overwritten.as_deref_mut() {
+            deletions.remove(&id);
+            if ordinal.is_null() && !old.is_null() && fields(old)?.3 {
+                deletions.insert(id, old.clone());
+            }
         }
         if let Some(value) = live(old)? {
             map.items.insert(id, value.clone());
@@ -304,7 +314,7 @@ pub fn verify(
         Source::Cached(CachedMap { map, tree }) => (map.clone(), Some(tree.clone())),
         Source::Pinned(map) => (map, None),
         Source::Current(mut map) => {
-            for step in steps.iter().rev() { restore_batch(&mut map, &step.batch)?; }
+            for step in steps.iter().rev() { restore_batch(&mut map, &step.batch, None)?; }
             (map, None)
         }
     };

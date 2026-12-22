@@ -2801,7 +2801,12 @@ fn map_profile(first: &SyncInitialPreview) -> String {
         .as_str()
         .expect(&first.preview_json);
 
-    serde_json::json!({"profiles": {key: options["shared"]["profiles"][0]["id"]}}).to_string()
+    let shared = options["shared"]["profiles"].as_array().unwrap();
+    let mut choices = serde_json::json!({"profiles": {key: shared[0]["id"]}, "directories": {}});
+    for (i, profile) in shared.iter().enumerate().skip(1) {
+        choices["directories"][profile["id"].as_str().unwrap()] = serde_json::json!(format!("Profile {i}"));
+    }
+    choices.to_string()
 }
 
 fn prepare_creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, String) {
@@ -2903,8 +2908,22 @@ fn install(j: &AdmittedPeer, other: &Arc<Mac>) -> Result<(), CoreError> {
     advance(61_000);
     let (b, paired, backup) = j;
     let first = paired.join_replica_preview(b.clone(), backup.clone(), "{}".into(), other.clone())?;
-    let answers = if first.readiness { "{}".into() } else { map_profile(&first) };
-    let approved = paired.join_replica_preview(b.clone(), backup.clone(), answers.clone(), other.clone())?;
+    let mut answers = if first.readiness { "{}".into() } else { map_profile(&first) };
+    let preview = |answers: &String| paired.join_replica_preview(b.clone(), backup.clone(), answers.clone(), other.clone());
+    let mut approved = preview(&answers)?;
+    if !approved.readiness {
+        let info: serde_json::Value = serde_json::from_str(&approved.preview_json).unwrap();
+        let mut choices = info["choices"].clone();
+        for question in info["questions"].as_array().unwrap() {
+            assert_eq!(question["key"]["kind"], "profile_name");
+            assert_eq!(question["field"], "name");
+            choices["values"].as_array_mut().unwrap().push(serde_json::json!({
+                "key": question["key"], "field": "name", "choice": "Remote"
+            }));
+        }
+        answers = choices.to_string();
+        approved = preview(&answers)?;
+    }
     assert!(approved.readiness, "{}", approved.preview_json);
     paired.install_replica(b.clone(), backup.clone(), approved.approval, answers, other.clone())
 }

@@ -4025,3 +4025,69 @@ fn expiry_does_not_count_as_waiting_or_sealed_beside_an_edit() -> Result<()> {
     assert_eq!((signed.edits, signed.items, signed.sealed), (1, 1, 0));
     Ok(())
 }
+
+#[test]
+fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
+    use crate::sync::{merge::{Dot, State}, wire::{Clock, hex}};
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://movement.test/").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    let device = [3; 32];
+    let dot = Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 };
+    let clock = Clock { millis: 11, counter: 0, device };
+    let prior = State::default();
+    for millis in [10, 11, 12] {
+        let movement = Clock { millis, ..clock };
+        ws.items.get_mut(&tab).unwrap().membership.hlc =
+            crate::model::Hlc { millis, counter: 0, node: hex(&device) };
+        let mut ops = Vec::new();
+        for (key, body) in records::project(&ws)? {
+            ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+        }
+        let mut state = State::default();
+        let clocks = BTreeSet::from([clock]);
+        if millis == 11 {
+            let mut orphan = State::default();
+            let partial = ops.iter().filter(|op| !op.key.kind.starts_with("space")).cloned().collect();
+            orphan.merge_verified(dot, &[], clock, partial)?;
+            assert_eq!(orphan.check_received(&prior, &clocks).unwrap_err().0, "Unverified item reference");
+            orphan.check_current(&prior, &clocks)?;
+            for cycle in [false, true] {
+                let mut broken = ws.clone();
+                if cycle {
+                    let root = broken.spaces[0].pinned.clone();
+                    broken.create_folder("outer", "Outer", &root, 0, &[]).unwrap();
+                    broken.create_folder("inner", "Inner", "outer", 0, &[]).unwrap();
+                    for (id, parent) in [("outer", "inner"), ("inner", "outer")] {
+                        let item = broken.items.get_mut(id).unwrap();
+                        item.membership.parent = Some(parent.into());
+                        item.membership.hlc = ws.items[&tab].membership.hlc.clone();
+                    }
+                } else {
+                    broken.items.get_mut(&tab).unwrap().profile_id = Some(crate::model::ProfileId([9; 16]));
+                }
+                let mut invalid = State::default();
+                let mut edits = Vec::new();
+                for (key, body) in records::project(&broken)? {
+                    edits.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+                }
+                invalid.merge_verified(dot, &[], clock, edits)?;
+                assert_eq!(invalid.check_received(&prior, &clocks).unwrap_err().0, "Unverified item reference");
+                assert_eq!(invalid.check_current(&prior, &clocks).unwrap_err().0, "Unverified item reference");
+            }
+        }
+        state.merge_verified(dot, &[], clock, ops)?;
+        let received = state.check_received(&prior, &clocks);
+        if millis == 11 {
+            received?;
+        } else {
+            assert_eq!(received.unwrap_err().0, "Unverified membership clock");
+        }
+        assert_eq!(state.check_received(&prior, &BTreeSet::from([clock, movement])).is_ok(), millis <= 11);
+        assert_eq!(state.check_current(&prior, &clocks).is_ok(), millis <= 11);
+    }
+    Ok(())
+}

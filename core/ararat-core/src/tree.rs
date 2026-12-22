@@ -17,7 +17,7 @@ impl Workspace {
             match self.walk(&id) {
                 Walk::Root => {}
                 Walk::Cycle(ids) => return Err(format!("cycle {ids:?}")),
-                Walk::Orphan(at) if self.items[&at].membership.parent.is_none() && self.is_archived(&at) => {}
+                Walk::Orphan(at) if self.detached_archive(&at) => {}
                 Walk::Orphan(at) => return Err(format!("{id} is cut off at {at}")),
             }
         }
@@ -99,7 +99,7 @@ impl Workspace {
             while let Some((id, cycle)) = match self.walk(id) {
                 Walk::Cycle(cycle) => cycle.into_iter().min_by(|a, b|
                     (&self.items[a].membership.hlc, a).cmp(&(&self.items[b].membership.hlc, b))).map(|id| (id, true)),
-                Walk::Orphan(at) if self.items[&at].membership.parent.is_some() || !self.is_archived(&at) => Some((at, false)),
+                Walk::Orphan(at) if !self.detached_archive(&at) => Some((at, false)),
                 _ => None,
             } {
                 self.repair_item(&id, cycle);
@@ -125,6 +125,13 @@ impl Workspace {
             }
         }
         changed.into_iter().map(|id| Op::Put(Record::Item(self.items[&id].clone()))).collect()
+    }
+
+    fn detached_archive(&self, id: &str) -> bool {
+        let item = &self.items[id];
+        self.is_archived(id) && (item.membership.parent.is_none()
+            || item.archive.as_ref().and_then(|info| info.source_today.as_ref())
+                .is_some_and(|today| !self.spaces.iter().any(|space| &space.today == today)))
     }
 
     fn is_misplaced(&self, id: &str) -> bool {

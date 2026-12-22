@@ -1734,6 +1734,9 @@ fn joining_with_hold(id: &str, operation: &str, remote: &str) {
         arc_into,
     );
     let path = backup.with_extension("joining");
+    let held_space = (remote == "deleted" && operation == "edit")
+        .then(|| wb.spaces.iter().find(|s| s.id == id).cloned())
+        .flatten();
     let key = local_hold(&b, &mut wb, &path, id, operation);
     if remote == "deleted" {
         a.write_confirmed(drop_held_target(&mut wa, id)).unwrap();
@@ -1803,6 +1806,22 @@ fn joining_with_hold(id: &str, operation: &str, remote: &str) {
         a.sync_state().unwrap().heads(),
         b.sync_state().unwrap().heads()
     );
+    if let Some(space) = held_space {
+        assert_eq!(here.spaces.iter().find(|s| s.id == id).unwrap().title, "Mine");
+        let archive = |w: &Workspace| w.archive().iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(archive(&here), archive(&there));
+        let mut rows = local;
+        assert!(rows.remove(&key).is_some());
+        assert_eq!(rows, peer);
+        let mut restored = here;
+        b.write_confirmed(restored.rename_space(id, &space.title).unwrap()).unwrap();
+        let joined = drain(&net, &b, true).unwrap();
+        let owner = drain(&net, &a, false).unwrap();
+        assert_eq!(b.sync_pending().unwrap().blocked, 0);
+        assert_eq!(ararat_core::sync::records::project(&joined).unwrap(), peer);
+        assert_eq!(ararat_core::sync::records::project(&owner).unwrap(), peer);
+        return;
+    }
     for (key, value) in &peer {
         if key.kind == "item" && (!retained || key.id != id) {
             assert_eq!(

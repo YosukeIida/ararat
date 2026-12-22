@@ -241,7 +241,7 @@ impl<'a> Creator<'a> {
             return Err(invalid("Pairing anchor does not match the admitted device"));
         }
         let read = crypto::epoch_key(content, target.group, target.epoch, "relay");
-        let get = |route, body| fetch(client, target.epoch, &read, route, body);
+        let get = |route: &str, body| fetch(client, target.epoch, &read, route, body);
         let ack = get("ack", Value::Null)?;
         let [floor, boundary] = tuple(&tuple::<2>(&ack)?[1])?;
         let floor = natural(floor)?;
@@ -336,6 +336,7 @@ impl<'a> Creator<'a> {
                 map.items.insert(id, descriptor.clone());
             }
         }
+        let mut overwritten = BTreeMap::new();
         for raw in pages.proofs.iter().rev() {
             let proof = decode(raw, LOG_LIMIT)?;
             let [event, signed] = tuple(&proof)?;
@@ -350,7 +351,22 @@ impl<'a> Creator<'a> {
                 .ok_or_else(|| invalid("Unknown author"))?
                 .sign;
             let batch = Batch::from_signed(&key, &encode(event))?;
-            super::super::catchup::continuity::restore_batch(&mut map, &batch)?;
+            super::super::catchup::continuity::restore_batch(
+                &mut map,
+                &batch,
+                Some(&mut overwritten),
+            )?;
+        }
+        if !overwritten.is_empty() && deletion_digest(&deleted) != anchor.deletions {
+            restore_deletions(
+                &get,
+                roster,
+                target.epoch,
+                floor,
+                start,
+                overwritten,
+                &mut deleted,
+            )?;
         }
         pin.stored.deletion_hash = anchor.deletions;
         let pin = pin.with_deletions(deleted)?;
@@ -410,6 +426,60 @@ impl<'a> Creator<'a> {
             client,
         })
     }
+}
+
+fn restore_deletions(
+    get: &impl Fn(&str, Value) -> Result<Value>,
+    roster: &Roster,
+    epoch: u64,
+    mut after: u64,
+    start: u64,
+    mut missing: BTreeMap<Digest, Value>,
+    deleted: &mut super::super::catchup::continuity::Deletions,
+) -> Result<()> {
+    while after < start && !missing.is_empty() {
+        let page = get(
+            "page",
+            array([
+                uint(after),
+                uint((start - after).min(128)),
+                Value::Bool(false),
+            ]),
+        )?;
+        let proofs = list(&tuple::<6>(&page)?[1])?;
+        if proofs.is_empty() {
+            return Err(invalid("Missing deletion proof"));
+        }
+        for proof in proofs {
+            let [index, raw] = tuple(proof)?;
+            if after >= start || natural(index)? != after + 1 {
+                return Err(invalid("Invalid deletion revision"));
+            }
+            after += 1;
+            let proof = decode(binary(raw)?, LOG_LIMIT)?;
+            let [event, signed] = tuple(&proof)?;
+            if tuple::<2>(event)?[0].as_text() == Some("membership") {
+                continue;
+            }
+            let author = fixed(&tuple::<7>(&tuple::<2>(signed)?[0])?[6])?;
+            let key = roster.row_member(epoch, author)?.0;
+            let batch = Batch::from_signed(&key, &encode(event))?;
+            let manifest = Manifest::from_signed(&key, &encode(signed))?;
+            manifest.verify_proof(&key, &batch, &proof)?;
+            if manifest.revision != after {
+                return Err(invalid("Invalid deletion revision"));
+            }
+            for write in list(&batch.writes)? {
+                let [id, desc] = tuple(write)?;
+                let id = fixed(id)?;
+                if missing.get(&id) == Some(desc) {
+                    deleted.insert(id, (desc.clone(), after));
+                    missing.remove(&id);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn joined_state(
@@ -500,6 +570,6 @@ pub(super) fn joined_state(
         return Err(invalid("Missing admitted deletions"));
     }
     state.finish_verified(&State::default(), &BTreeSet::new())?;
-    state.check_received(&State::default(), &clocks)?;
+    state.check_current(&State::default(), &clocks)?;
     Ok(state)
 }
