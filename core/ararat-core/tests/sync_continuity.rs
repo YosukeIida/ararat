@@ -764,6 +764,18 @@ fn distinguishes_stops_and_checks_the_reported_revision() {
 }
 
 #[test]
+fn signed_root_rejects_a_changed_base_with_the_same_directory_digest() {
+    let (pin, mut dir, map) = start();
+    let digest = dir.digest().unwrap();
+    dir.base[0] ^= 1;
+    assert_eq!(dir.digest().unwrap(), digest);
+    assert!(matches!(
+        verify(&pin, &dir, Source::Pinned(map), &[], at_pin(&pin)),
+        Err(VerifyError::InvalidProof(_))
+    ));
+}
+
+#[test]
 fn rejects_inconsistent_pin_directory_and_unmasked_entries() {
     let (pin, mut dir, mut map) = start();
     let run = |pin: &StatePin, dir: &Directory, map: Map| {

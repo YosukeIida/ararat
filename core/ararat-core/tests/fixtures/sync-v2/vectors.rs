@@ -1,4 +1,5 @@
 use crate::sync::{
+    catchup::continuity::Directory,
     crypto::{digest, item::*, public_key, sign},
     snapshot::state::*,
     wire::*,
@@ -377,12 +378,111 @@ fn shared_vectors() {
     ] {
         record(name, &value);
     }
+    rotation_vectors(&mut record);
     let json = serde_json::to_string_pretty(&vectors).unwrap() + "\n";
     let path = "tests/fixtures/sync-v2/vectors.json";
     if std::env::var_os("UPDATE_SYNC_V2").is_some() {
         std::fs::write(path, &json).unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), json);
+}
+
+fn rotation_index(entries: &Value) -> Value {
+    let directory = hash_value("directory", entries);
+    let chunks = [vec![8; 42], vec![7; 12], encode(entries)];
+    array([
+        bytes([17; 16]),
+        uint(1),
+        bytes(directory),
+        uint(1),
+        uint(1),
+        array([]),
+        array(chunks.iter().enumerate().map(|(n, data)| {
+            array([
+                uint(n as u64),
+                uint(data.len() as u64),
+                bytes(hash_value("chunk", &bytes(data))),
+            ])
+        })),
+    ])
+}
+
+fn rotation_vectors(record: &mut dyn FnMut(&'static str, &Value)) {
+    let seed = [45; 32];
+    let id = [3; 32];
+    let desc = descriptor([4; 16], [5; 16], [6; 32], false);
+    let entries = array([array([bytes(id), desc.clone(), Value::Null])]);
+    let index = rotation_index(&entries);
+    let directory = tuple::<7>(&index).unwrap()[2].clone();
+    let base = hash_value("index", &index);
+    let old_tip =
+        unhex("b77260ba928a5b315b105170a9f449aef3c3f63c6e3e36987006c447e6bf140c").unwrap();
+    let tip = unhex("baeabccf41fd5607bf1031d1f4bf9f219a1c6d6240c7adbbde51d51a80986804").unwrap();
+    let scope = |n, roster: Digest| {
+        array([
+            uint(2),
+            bytes([43; 16]),
+            bytes([42; 16]),
+            uint(n),
+            uint(n),
+            bytes(roster),
+        ])
+    };
+    let old = Manifest {
+        scope: scope(1, old_tip),
+        revision: 1,
+        positions: array([]),
+        root: [37; 32],
+        transition: old_tip,
+        parent: None,
+        signer: digest(&public_key(&seed)),
+    };
+    let parent = hash_value("manifest", &old.sign(&seed).unwrap());
+    let mut tree = Tree::default();
+    tree.set(id, Some(&desc)).unwrap();
+    let next = Manifest {
+        scope: scope(2, tip),
+        revision: 2,
+        root: state_root(tree.root(), base, &[0]),
+        transition: tip,
+        parent: Some(parent),
+        ..old.clone()
+    };
+    let manifest = next.sign(&seed).unwrap();
+    let link = array([
+        bytes(parent),
+        bytes(hash_value("manifest", &manifest)),
+        bytes(old.root),
+        bytes(next.root),
+        bytes(tip),
+        bytes(base),
+        directory,
+    ]);
+    record("rotationEntries", &entries);
+    record("rotationIndex", &index);
+    record("rotationBase", &bytes(base));
+    record("rotationManifest", &manifest);
+    record("rotationLink", &link);
+    record(
+        "rotationSignature",
+        &bytes(sign(&seed, &statement("rotation", &link))),
+    );
+}
+
+#[test]
+fn rotation_directory_digest_is_independent_of_base() {
+    let mut directory = Directory {
+        base: [0; 32],
+        entries: vec![([3; 32], descriptor([4; 16], [5; 16], [6; 32], false), None)],
+    };
+    let (id, desc, _) = &directory.entries[0];
+    let entries = array([array([bytes(id), desc.clone(), Value::Null])]);
+    let index = rotation_index(&entries);
+    directory.base = hash_value("index", &index);
+    assert_eq!(
+        bytes(directory.digest().unwrap()),
+        tuple::<7>(&index).unwrap()[2]
+    );
 }
 
 fn at(value: &mut Value, i: usize) -> &mut Value {
