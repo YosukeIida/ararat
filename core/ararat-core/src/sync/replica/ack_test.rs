@@ -14,7 +14,7 @@ const READ: Digest = [44; 32];
 const NOW: u64 = 1796000000;
 
 #[derive(Default)]
-struct Pins(Mutex<Option<Vec<u8>>>);
+pub(super) struct Pins(Mutex<Option<Vec<u8>>>);
 impl PinStorage for Pins {
     fn read(&self) -> Result<Option<Vec<u8>>> {
         Ok(self.0.lock().unwrap().clone())
@@ -26,7 +26,7 @@ impl PinStorage for Pins {
         Ok(())
     }
 }
-fn initial() -> (Manifest, Directory, StatePin) {
+pub(super) fn initial() -> (Manifest, Directory, StatePin) {
     let dir = Directory {
         base: [8; 32],
         entries: vec![],
@@ -413,7 +413,7 @@ fn older_than_install_never_collects() -> Result<()> {
     Ok(())
 }
 
-fn install(db: &Connection, pins: &Pins) -> Result<()> {
+pub(super) fn install(db: &Connection, pins: &Pins) -> Result<()> {
     let (_, dir, pin) = initial();
     Replica::install(
         db,
@@ -427,7 +427,7 @@ fn install(db: &Connection, pins: &Pins) -> Result<()> {
         State::default(),
     )
 }
-fn edit(id: &str) -> Operation {
+pub(super) fn edit(id: &str) -> Operation {
     Operation {
         key: Key::v1("future", id),
         verb: Verb::Put,
@@ -715,6 +715,15 @@ fn paced_edits_http() -> Result<()> {
     assert_eq!(mac.pending(), 0);
     let reply = client.state_request(1, &READ, NOW + 4, "limits", vec![])?;
     assert_eq!(number(&tuple::<9>(&decode(&reply.body, 256)?)?[6])?, 12);
+    for name in ["first", "second", "third", "fourth"] {
+        let references = (0..800).map(|i| Key::v1("future", &format!("{name}-{i}"))).collect();
+        mac.queue(vec![edit(name)], references)?;
+    }
+    assert_eq!(mac.pending(), 4);
+    mac.schedule(NOW + 10, false)?;
+    assert_eq!(sync(&mut mac, NOW + 13)?, Progress::Current);
+    assert_eq!(mac.image.revision()?, 4);
+    assert_eq!(mac.pending(), 0);
     Ok(())
 }
 
@@ -923,10 +932,7 @@ fn indivisible_unit_http() -> Result<()> {
     mac.schedule(NOW, false)?;
     for t in [NOW + 3, NOW + 86400] {
         let mut mac = Replica::open(&db, &pins)?;
-        assert!(
-            mac.sync(&client, &READ, &READ, t, 128, &Workspace::default())
-                .is_err()
-        );
+        assert_eq!(mac.sync(&client, &READ, &READ, t, 128, &Workspace::default())?, Progress::Current);
         let saved = Replica::open(&db, &pins)?;
         assert_eq!(saved.pending(), 1);
         assert_eq!(saved.send_status()?.limit, Some(Limit::Oversized));
@@ -998,3 +1004,51 @@ fn review_capacity_507_http() -> Result<()> {
 
 #[path = "reset_test.rs"]
 mod reset_test;
+
+#[test]
+fn one_clear_across_batches_survives_restart() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.clear_archive(&(0..65).map(|i| i.to_string()).collect::<Vec<_>>())?;
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    mac.image.queue.pop_front();
+    mac.save()?;
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn reassigning_equal_space_keys_keeps_the_insert_in_the_same_unit() -> Result<()> {
+    let edit = |id: &str, old: Option<&str>, new: &str| {
+        let body = |order: &str| {
+            serde_json::to_vec(&records::SpaceBody {
+                title: id.into(),
+                order: order.into(),
+                profile: hex(&[1; 16]),
+                icon: None,
+                look: None,
+                pinned: format!("{id}:pinned"),
+                today: format!("{id}:today"),
+                favorites: format!("{id}:favorites"),
+            })
+        };
+        records::Edit::between(
+            Key::v1("space", id),
+            old.map(body).transpose()?,
+            Some(body(new)?),
+        )
+    };
+    let edits = [
+        edit("a", Some("M"), "N")?,
+        edit("b", Some("M"), "P")?,
+        edit("c", None, "O")?,
+    ];
+    assert_eq!(records::units(&edits, &Workspace::default())?.len(), 1);
+    assert_eq!(
+        records::ordered_units(&edits, &Workspace::default(), true)?.units,
+        [vec![0], vec![2], vec![1]]
+    );
+    Ok(())
+}
