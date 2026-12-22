@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS journal (
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreFailure {
     TemporaryNetwork,
-    HttpRefusal,
+    Http(u16, Option<u64>),
     DatabaseBusy,
     SyncDatabaseBusy,
     SyncReview,
@@ -113,9 +113,13 @@ impl StoreError {
     }
 
     pub fn http(status: u16) -> Self {
+        Self::http_retry(status, None)
+    }
+
+    pub fn http_retry(status: u16, retry_after: Option<u64>) -> Self {
         let kind = match status {
             408 | 500 | 502 | 503 | 504 => StoreFailure::TemporaryNetwork,
-            _ => StoreFailure::HttpRefusal,
+            _ => StoreFailure::Http(status, retry_after),
         };
         Self(format!("Relay returned HTTP {status}"), kind)
     }

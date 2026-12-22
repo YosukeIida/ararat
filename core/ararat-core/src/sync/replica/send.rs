@@ -616,7 +616,13 @@ impl Replica<'_> {
             let due = self.due(&s, sample, ack.is_some())?;
             self.discard_due(due)?;
             if let Some(outcome) = ack.take() {
-                *outcome = Some(self.acknowledge(&s));
+                let report = self.acknowledge(&s);
+                if let Err(AckError::Failed(error)) = &report
+                    && matches!(error.1, crate::storage::StoreFailure::Http(429, _))
+                {
+                    return Err(error.clone());
+                }
+                *outcome = Some(report);
                 if self.anchor.is_none() || self.pins.read()? != self.anchor {
                     return Err(invalid("Stale writer"));
                 }

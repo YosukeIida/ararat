@@ -97,6 +97,12 @@ impl Response {
     pub fn range_limit(&self) -> bool {
         self.status == 429 && self.body == encode(&array([uint(429), text("range")]))
     }
+    pub fn busy_delay(&self) -> Option<u64> {
+        let value = decode(&self.body, 32).ok()?;
+        let [code, delay] = tuple(&value).ok()?;
+        let seconds = natural(delay).ok()?;
+        (number(code).ok()? == 429 && seconds <= 86400).then_some(seconds)
+    }
     pub fn lease_wait(&self) -> Option<u64> {
         if self.status != 409 {
             return None;
@@ -1535,7 +1541,10 @@ impl<'a> Client<'a> {
         {
             return Ok(first);
         }
-        let now = self.fetch_time(true).map_err(|_| super::Error::network())?;
+        let now = self.fetch_time(true).map_err(|error| match error.1 {
+            crate::storage::StoreFailure::Http(429, _) => error,
+            _ => super::Error::network(),
+        })?;
         send(body, Some(now))
     }
 

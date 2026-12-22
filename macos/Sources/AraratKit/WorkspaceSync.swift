@@ -251,7 +251,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var error: String? {
         didSet { failureKind = .other }
     }
-    private(set) var failureKind: SyncFailureKind = .other
+    package private(set) var failureKind: SyncFailureKind = .other
 
     mutating func recordFailure(_ error: Error, resetting: Bool = false) {
         self.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription
@@ -261,6 +261,7 @@ public struct WorkspaceSyncStatus: Sendable {
             failureKind = .interruptedReset
         }
     }
+    public fileprivate(set) var approvalNotice: String?
     public var invitationNotice: String?
     package fileprivate(set) var invitationFailure: String?
 
@@ -312,6 +313,7 @@ public struct WorkspaceSyncStatus: Sendable {
     fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
         guard failureKind != .reviewRequired else { return false }
+        if case .relayBusy = failureKind, active { return false }
         if error != nil && (resumingPairing || active && failureKind == .other) {
             return receiveStarted == nil && retryAt == nil
         }
@@ -325,6 +327,7 @@ public struct WorkspaceSyncStatus: Sendable {
     package var retriesAutomatically: Bool {
         switch failureKind {
         case .interruptedReset: return true
+        case .relayBusy: return active
         case .temporaryNetwork, .temporaryDatabase:
             return active && !waitingForLease && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true && restoredWriter == nil
@@ -794,7 +797,13 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         let now = ContinuousClock.now
-        let deadline = pace.failed(reason, at: now, jitter: Double.random(in: 0...3))
+        let jitter = Double.random(in: 0...3)
+        let deadline: ContinuousClock.Instant
+        if case let CoreError.Sync(_, .relayBusy(seconds)) = error {
+            deadline = pace.relayBusy(seconds, at: now, jitter: jitter)
+        } else {
+            deadline = pace.failed(reason, at: now, jitter: jitter)
+        }
         if status.active && !status.resumingPairing {
             status.recordInvitationFailure(error, reason: reason, candidate: candidate, waiting: !pace.ready(at: now))
         } else {
@@ -827,7 +836,21 @@ public final class WorkspaceSync: @unchecked Sendable {
         tick(force: true)
     }
 
+    @discardableResult private func expirePairing() -> Bool {
+        guard let deadline = pairDeadline, ContinuousClock.now >= deadline else { return false }
+        switch pair {
+        case .joinWait, .joinTarget, .joinConfirm:
+            stopPairing()
+            pairingFailed(invalid("The pairing invitation expired."))
+        default:
+            status.invitationNotice = "The pairing invitation expired. If the other Mac showed an error, update Ararat on both Macs and create a new invitation."
+            stopPairing()
+        }
+        return true
+    }
+
     func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
+        expirePairing()
         if status.expireWait(at: Date()) { emit(.status(status)) }
         guard pace.ready(at: now) else { return }
         let heartbeat = now >= nextPair
@@ -835,16 +858,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         func sendDue() -> Bool { scheduledSend.map { now >= $0 && now >= pace.writesAfter } ?? false }
         let due = status.active && (now >= pace.receive || now >= pace.edit || sendDue() || edited)
         guard heartbeat || force || flush || due else { return }
-        if let deadline = pairDeadline, ContinuousClock.now >= deadline {
-            switch pair {
-            case .joinWait, .joinTarget, .joinConfirm:
-                stopPairing()
-                pairingFailed(invalid("The pairing invitation expired."))
-            default:
-                status.invitationNotice = "The pairing invitation expired. If the other Mac showed an error, update Ararat on both Macs and create a new invitation."
-                stopPairing()
-            }
-        } else if pair != nil, heartbeat || force {
+        if pair != nil, heartbeat || force {
             do { try advancePair() }
             catch {
                 if case .joinTarget = pair, message(error) == "Unexpected CBOR tuple length" {
@@ -887,6 +901,10 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.pausedForDeviceChange = false
                 status.recordFailure(error)
                 switch status.failureKind {
+                case let .relayBusy(seconds):
+                    let finished = max(now, ContinuousClock.now)
+                    nextSync = pace.relayBusy(seconds, at: finished, jitter: Double.random(in: 0...3))
+                    status.retryAt = Date().addingTimeInterval(TimeInterval(finished.duration(to: nextSync).components.seconds + 1))
                 case .temporaryNetwork, .temporaryDatabase:
                     nextSync = now
                     _ = pace.connectionFailed(at: now, jitter: Double.random(in: 0...3))
@@ -960,6 +978,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         nextSync = finished
         switch cycle.progress {
         case .current:
+            status.approvalNotice = nil
             scheduledSend = nil
             pace.writesAfter = finished
             status.lastVerified = Date()
@@ -1277,6 +1296,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func stopPairing() {
+        status.approvalNotice = nil
         retryInitialPreview = false
         pair = nil
         pairDeadline = nil
@@ -1289,8 +1309,15 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func approvePairing() throws {
         switch pair {
         case .sponsorConfirm(let group, let invite, let channel, let candidate, let code):
+            if expirePairing() { return }
+            do { try requirePairingWriter() }
+            catch {
+                status.approvalNotice = "This Mac isn’t up to date yet. Click Approve Pairing again when Connection shows Up to date."
+                emit(.status(status))
+                return
+            }
+            status.approvalNotice = nil
             do {
-                try requirePairingWriter()
                 let message = try channel.confirmReplica(workspace: store, candidate: candidate, group: group, platform: platform)
                 try group.pairingSend(rendezvous: invite.rendezvous, ordinal: 2, payload: message, platform: platform)
                 pair = .sponsorCommit(group, invite, channel, code)

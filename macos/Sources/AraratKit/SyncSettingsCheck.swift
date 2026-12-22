@@ -10,6 +10,7 @@ public enum SyncSettingsCheck {
         private let name: String
         private let lock = NSLock()
         private var pins: Data?
+        var offline = false
         private var limitNext = false
         private var limitedAt: ContinuousClock.Instant?
         private(set) var retryDelay: Duration?
@@ -31,12 +32,14 @@ public enum SyncSettingsCheck {
             }
         }
 
-        func relayClock() -> SyncRelayClock { transport.relayClock() }
+        private let samples = SyncRelayClock()
+        func relayClock() -> SyncRelayClock { samples }
         func clock() -> SyncClockReading? { transport.clock() }
         func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
             guard request.url.hasPrefix(origin + "/v2/") || request.url == origin + "/v1/time" else {
                 throw CoreError.Store(message: "Unexpected sync endpoint.")
             }
+            if offline { throw CoreError.Store(message: "Offline") }
             if limitNext {
                 limitNext = false
                 limitedAt = .now
@@ -234,6 +237,16 @@ public enum SyncSettingsCheck {
         }
         try third.call { try $0.joinPair(deployment: deployment, link: used.link, code: used.code) }
         try wait("The inviting workspace did not ask for approval.") { inviter.approval != nil }
+        let candidate = inviter.approval
+        try inviter.call { sync in
+            _ = try first.store.createSpace(windowId: "window", name: "During approval", spaceId: "during-approval")
+            sync.tick(force: true, edited: true)
+            try sync.approvePairing()
+        }
+        try expect(inviter.status.approvalNotice != nil && inviter.status.error == nil, "The queued edit closed the invitation.")
+        try wait("The queued edit did not sync.") { inviter.status.membershipAvailable }
+        try expect(inviter.status.approvalNotice == nil && inviter.approval == candidate && third.approval == nil,
+                   "Syncing the edit sent or discarded the approval.")
         try inviter.call { try $0.approvePairing() }
         try wait("The joining workspace did not ask for approval.") { third.approval != nil }
         try expect(inviter.approval == third.approval, "The approvals name different devices.")
@@ -258,6 +271,18 @@ public enum SyncSettingsCheck {
         let retry = try inviter.call { try $0.invite() }
         try third.call { try $0.joinPair(deployment: deployment, link: retry.link, code: retry.code) }
         try wait("Missing sponsor retry approval.") { inviter.approval != nil }
+        let retryCandidate = inviter.approval
+        try inviter.call { sync in
+            first.slot.offline = true
+            defer { first.slot.offline = false }
+            sync.tick(force: true)
+            try sync.approvePairing()
+        }
+        try expect(inviter.status.approvalNotice != nil && inviter.status.error != nil, "The outage closed the invitation.")
+        try inviter.call { $0.retry() }
+        try wait("The inviter did not recover.") { inviter.status.membershipAvailable }
+        try expect(inviter.status.approvalNotice == nil && inviter.approval == retryCandidate && third.approval == nil,
+                   "Reconnecting sent or discarded the approval.")
         FileHandle.standardError.write(Data("syncinvitation approval\n".utf8))
         try inviter.call { try $0.approvePairing() }
         try wait("Missing joiner retry approval.") { third.approval != nil }

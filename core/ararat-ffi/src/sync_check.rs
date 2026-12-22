@@ -242,6 +242,17 @@ mod tests {
             "genesis": key, "operator": key, "signing": DEVICE_SEED, "sealing": DEVICE_SEED,
             "content": CONTENT, "recovery": CONTENT, "epoch": 1
         })).unwrap();
+        for (retry_after, body, expected) in [
+            (None, vec![], None),
+            (Some(u64::MAX), encode(&array([uint(429), uint(u64::MAX)])), None),
+            (None, encode(&array([uint(429), uint(60)])), Some(60)),
+        ] {
+            slot.2.lock().unwrap().push(SyncHttpResponse { status: 429, retry_after, body });
+            let result = store.schedule_replica(credentials.clone(), slot.clone(), true);
+            assert!(matches!(result, Err(CoreError::Sync {
+                kind: crate::SyncFailureKind::RelayBusy { retry_after }, ..
+            }) if retry_after == expected));
+        }
         let time = || SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([uint(1000), bytes(GENERATION)])) };
         let run = |store: &WorkspaceStore| store.run_replica_sync(credentials.clone(), slot.clone(), false, false);
         slot.2.lock().unwrap().extend([SyncHttpResponse {
@@ -267,7 +278,7 @@ mod tests {
         assert_eq!(first.devices, vec![id.to_vec()]);
         assert_eq!(first.pending, 1);
         assert!(!first.installed);
-        assert!(matches!(first.progress, SyncReplicaProgress::Wait { retry_at_seconds: 1030, relay_now_seconds } if relay_now_seconds > 1000));
+        assert!(matches!(first.progress, SyncReplicaProgress::Wait { retry_at_seconds: 1099, relay_now_seconds } if relay_now_seconds > 1000));
         drop(store);
         let restarted = open();
         assert_eq!(run(&restarted).unwrap().pending, 1);
@@ -1655,7 +1666,8 @@ fn sync_retry_uses_the_failure_source() {
         error.0 = "changed wording".into();
         assert!(matches!(CoreError::from(error), CoreError::Sync { kind: SyncFailureKind::TemporaryNetwork, .. }));
     }
-    for status in [401, 403, 409, 429, 507] {
+    assert!(matches!(CoreError::from(StoreError::http(429)), CoreError::Sync { kind: SyncFailureKind::RelayBusy { retry_after: None }, .. }));
+    for status in [401, 403, 409, 426, 507, 524] {
         assert!(matches!(CoreError::from(StoreError::http(status)), CoreError::Store { .. }));
     }
     for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED] {

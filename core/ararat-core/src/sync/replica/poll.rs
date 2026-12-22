@@ -62,7 +62,7 @@ impl Store {
                             Ok(Reply::Data(page)) if unchanged(&image, page).unwrap_or(false)
                                 && pace::midnight(client.request_time(now)?) == pace::midnight(now) => Some(None),
                             Ok(Reply::Wait(at)) => Some(Some((*at, image.send_status(db)?.limit))),
-                            Err(error) if error.1 == StoreFailure::TemporaryNetwork => {
+                            Err(error) if matches!(error.1, StoreFailure::TemporaryNetwork | StoreFailure::Http(429, _)) => {
                                 return Err(error.clone());
                             }
                             _ => None,

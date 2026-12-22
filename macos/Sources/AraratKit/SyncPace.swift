@@ -57,6 +57,13 @@ struct SyncPace {
         return retryAfter
     }
 
+    mutating func relayBusy(_ seconds: UInt64?, at now: ContinuousClock.Instant, jitter: Double) -> ContinuousClock.Instant {
+        let backoff = failed(nil, at: now, jitter: jitter)
+        retryAfter = seconds.map { now + .seconds(Double($0) + jitter) } ?? backoff
+        receive = retryAfter
+        return retryAfter
+    }
+
     mutating func connectionFailed(at now: ContinuousClock.Instant, jitter: Double) -> ContinuousClock.Instant {
         if active, let recoveryUntil, now < recoveryUntil {
             let deadline = now + .seconds(2)

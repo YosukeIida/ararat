@@ -218,6 +218,7 @@ impl Pace {
         {
             let limits = match s.post(db, "limits", vec![]) {
                 Ok(Reply::Data(value)) => Limits::parse(&value, now),
+                Err(e) if matches!(e.1, crate::storage::StoreFailure::Http(429, _)) => return Err(e),
                 _ if expiry && cost.is_some() => return Ok(Some(Progress::Current)),
                 Ok(Reply::Wait(t)) => return Ok(Some(Progress::Wait(t))),
                 Ok(Reply::Conflict) => return Ok(Some(Progress::NewBase)),
@@ -233,7 +234,7 @@ impl Pace {
             {
                 self.jitter_until = resume_at(now)?;
             }
-            db.execute("UPDATE sync_pace SET stale=0,daily=NULL", [])?;
+            db.execute("UPDATE sync_pace SET stale=0", [])?;
         }
         let Some(cost) = cost else {
             self.save(db)?;
