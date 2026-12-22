@@ -1,9 +1,10 @@
 ---
 id: TASK-135
 title: ディスクが混んでいるときに Swift の試験 4 か所が時間切れで失敗しないようにする
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-22T21:23:12Z'
+updated_date: '2026-12-22T22:11:13Z'
 labels: []
 dependencies: []
 priority: medium
@@ -18,6 +19,6 @@ externalLinksKeepTrustAndOrderAcrossARefusal が 1 回失敗した．原因は�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 4 か所の待ちが，回数でなく時刻の期限で打ち切られる
-- [ ] #2 ディスクの書き込みの負荷の中で，対象の試験がくり返し成功する
+- [x] #1 4 か所の待ちが，回数でなく時刻の期限で打ち切られる
+- [x] #2 ディスクの書き込みの負荷の中で，対象の試験がくり返し成功する
 <!-- AC:END -->
