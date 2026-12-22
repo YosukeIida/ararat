@@ -354,6 +354,15 @@ fn rotation_requests() {
     client
         .upload_rotation(restarted.id, 0, b"abcde", None, expiry)
         .unwrap();
+    client.abort_rotation(restarted.id, None, expiry).unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mac = Replica::open(&db, &pins).unwrap();
+    let lease = freeze(8192, expiry).unwrap();
+    let base = mac.rotation_base(&CONTENT, &[77; 32], &lease).unwrap();
+    base.upload(&client, &lease, None, expiry).unwrap();
+    assert_eq!(client.renew_rotation_stage(lease.id, None, expiry).unwrap().1, 3);
 }
 
 #[test]

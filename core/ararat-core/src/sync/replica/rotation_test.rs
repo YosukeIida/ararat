@@ -1,0 +1,215 @@
+use super::*;
+use crate::sync::replica::ack_test::{Pins, edit, install};
+use crypto::item::descriptor;
+
+const OLD: Digest = [8; 32];
+const NEW: Digest = [9; 32];
+const LEASE: RotationLease = RotationLease {
+    id: [17; 16],
+    expires: 1800,
+    reserved_bytes: 998 * CHUNK_PAYLOAD as u64,
+};
+
+fn sample(tabs: usize) -> Result<Image> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut image = Replica::open(&db, &pins)?.image;
+    let mut ws = Workspace::default();
+    ws.profile_bindings
+        .insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    for _ in 0..tabs {
+        ws.create_tab("w", "https://example.test").unwrap();
+    }
+    let keys = ItemKeys::new(&OLD, [42; 16], 1);
+    let dot = merge::Dot {
+        epoch: 1,
+        device: [1; 32],
+        incarnation: [2; 16],
+        seq: 1,
+    };
+    let clock = Clock {
+        millis: 1_800_000_000_000,
+        counter: 7,
+        device: dot.device,
+    };
+    let mut ops = vec![edit("unknown")];
+    if tabs > 0 {
+        for (key, body) in records::project(&ws)? {
+            ops.extend(records::expand(
+                &Operation {
+                    key,
+                    body: Some(body),
+                    verb: Verb::Create,
+                },
+                None,
+            )?);
+        }
+    }
+    for op in &ops {
+        image.map.items.insert(
+            keys.name(family(&op.key), &op.key.id),
+            descriptor([1; 16], [2; 16], [3; 32], false),
+        );
+    }
+    image.state.merge_verified(dot, &[], clock, ops)?;
+    let mut deletes = vec![];
+    for (i, name) in ["kept", "overlay", "expired", "masked", "unknown"]
+        .iter()
+        .enumerate()
+    {
+        let id = keys.name("future", name);
+        let desc = descriptor([4; 16], [5; 16], [6; 32], true);
+        if i == 1 {
+            image.pin.deletions.insert(id, (desc, 5));
+        } else {
+            image
+                .directory
+                .entries
+                .push((id, desc, Some(if i == 2 { 2 } else { 4 })));
+        }
+        if i != 4 {
+            deletes.push(Operation {
+                key: Key::v1("future", name),
+                verb: Verb::Delete,
+                body: None,
+            });
+        }
+    }
+    image.state.merge_verified(
+        merge::Dot { seq: 2, ..dot },
+        &[dot],
+        clock.advance(None, clock.millis, dot.device)?,
+        deletes,
+    )?;
+    image.map.bitmap = vec![0x30];
+    image.pin.floor = 2;
+    Ok(image)
+}
+
+pub(crate) fn base_vector(record: &mut dyn FnMut(&'static str, &Value)) {
+    let mut n = 0;
+    let base = sample(0)
+        .unwrap()
+        .base(&OLD, &NEW, &LEASE, || {
+            n += 1;
+            Ok([n; 24])
+        })
+        .unwrap();
+    record("baseIndex", &base.index);
+    record("baseChunks", &array(base.chunks.iter().map(bytes)));
+}
+
+fn check(image: &Image, base: &RotationBase) -> Result<()> {
+    base.check(&LEASE)?;
+    let [_, count, digest, data, old, _, _] = tuple(&base.index)?;
+    let n = natural(data)? as usize;
+    let end = n + natural(old)? as usize;
+    let read = |chunks: &[Vec<u8>]| decode(&chunks.concat(), 900 * CHUNK_PAYLOAD);
+    let previous = read(&base.chunks[n..end])?;
+    let [items, bitmap] = tuple(&previous)?;
+    assert!(binary(bitmap)? == image.map.bitmap);
+    assert!(
+        *items
+            == array(
+                image
+                    .map
+                    .items
+                    .iter()
+                    .map(|(id, d)| array([bytes(id), d.clone()]))
+            )
+    );
+    assert!(read(&base.chunks[end..])? == base.directory.value()?);
+    assert!(fixed::<32>(digest)? == base.directory.digest()?);
+    let body = read(&base.chunks[..n])?;
+    let [clock, rows] = tuple(&body)?;
+    let open = |secret, row: &Value, aad| -> Result<Value> {
+        let key = crypto::derive(
+            secret,
+            b"ararat-sync/v2/epoch",
+            array([text("base"), bytes([42; 16]), uint(2)]),
+        );
+        let [nonce, data] = tuple(row)?;
+        let raw = crypto::decrypt(&key, &fixed(nonce)?, binary(data)?, &encode(&aad))?;
+        decode(crypto::unpad(&raw)?, raw.len())
+    };
+    assert!(open(&NEW, clock, Value::Null)? == image.state.high_water().value());
+    let mut expected = image.state.frontiers();
+    for name in ["expired", "masked"] {
+        expected.remove(&Key::v1("future", name));
+    }
+    let names = ItemKeys::new(&NEW, [42; 16], 2);
+    let mut actual = BTreeMap::<_, Vec<_>>::new();
+    assert_eq!(number(count)? as usize, image.map.items.len() + 2);
+    assert_eq!(list(rows)?.len(), base.directory.entries.len());
+    let mut last = None;
+    for (row, (id, desc, rev)) in list(rows)?.iter().zip(&base.directory.entries) {
+        assert!(last < Some(*id));
+        last = Some(*id);
+        let (g, v, h, deleted) = fields(desc)?;
+        assert!(h == hash_value("row", row));
+        let aad = array([bytes(id), bytes(g), bytes(v), rev.map_or(Value::Null, uint)]);
+        assert!(open(&OLD, row, aad.clone()).is_err());
+        for value in list(&open(&NEW, row, aad)?)? {
+            let e = receive::parse_entry(value)?;
+            let k = &e.operation.key;
+            assert!(names.name(family(k), &k.id) == *id);
+            if deleted {
+                assert!((g, v) == ([4; 16], [5; 16]));
+                assert_eq!(*rev, Some(if k.id == "kept" { 4 } else { 5 }));
+            } else {
+                assert!((g, v) == ([1; 16], [2; 16]));
+            }
+            actual.entry(k.clone()).or_default().push(e);
+        }
+    }
+    assert!(actual == expected);
+    Ok(())
+}
+
+#[test]
+fn rotation_preserves_frontiers_and_rejects_incomplete_uploads() -> Result<()> {
+    let image = sample(300)?;
+    let mut base = image.base(&OLD, &NEW, &LEASE, crypto::random)?;
+    check(&image, &base)?;
+    assert!(base.chunks.len() >= 5);
+    assert!(
+        base.check(&RotationLease {
+            reserved_bytes: 1,
+            ..LEASE
+        })
+        .is_err()
+    );
+    base.chunks.swap(0, 1);
+    assert!(base.check(&LEASE).is_err());
+    base.chunks.swap(0, 1);
+    base.chunks[1][0] ^= 1;
+    assert!(base.check(&LEASE).is_err());
+    base.chunks.remove(1);
+    assert!(base.check(&LEASE).is_err());
+    bounded(100000, 900, 49, 49)?;
+    assert!(bounded(100001, 900, 49, 49).is_err());
+    assert!(bounded(1, 901, 49, 49).is_err());
+    assert!(bounded(1, 900, 50, 48).is_err());
+    assert!(bounded(1, 900, 48, 50).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn measure_base() -> Result<()> {
+    let tabs = std::env::var("TABS").unwrap().parse().unwrap();
+    let image = sample(tabs)?;
+    let start = std::time::Instant::now();
+    let base = image.base(&OLD, &NEW, &LEASE, crypto::random)?;
+    let elapsed = start.elapsed();
+    check(&image, &base)?;
+    eprintln!(
+        "tabs={tabs} items={} chunks={} bytes={} elapsed={elapsed:?}",
+        base.directory.entries.len(),
+        base.chunks.len(),
+        base.chunks.iter().map(Vec::len).sum::<usize>()
+    );
+    Ok(())
+}
