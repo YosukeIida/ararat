@@ -4,6 +4,7 @@ title: 配備の前に，staging で新しい同期を本番と同じ入口で�
 status: To Do
 assignee: []
 created_date: '2026-12-22T13:23:03Z'
+updated_date: '2026-12-22T15:36:07Z'
 labels: []
 dependencies: []
 priority: high
@@ -25,3 +26,9 @@ ordinal: 133000
 - [ ] #5 2 台が 15 秒ごとに変更を確定する形で 30 分流せる．slot の HTTP 500 が出たら，時刻，要求の種類，cf-ray，本文を残して続け，再送で回復するかまで見る
 - [ ] #6 design が staging で実行し，結果を記録する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23: 手元の道具ができ，審査で差し戻し 1 件（slot 以外の失敗で試験が終わり，記録が残らない）．本番と staging の構成は変更の前と同じ．直しと，交代 → 回収 → 新しい Mac の参加の追加を，07 の版の上で行う（syncbusy-review-2-13.md）．
+<!-- SECTION:NOTES:END -->
