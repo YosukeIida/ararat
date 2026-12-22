@@ -4,6 +4,8 @@ import { RelayStorage } from "../src/storage";
 import type { Env } from "../src/routes";
 import worker, { Relay as BaseRelay } from "../src/worker";
 
+const realNow = Date.now;
+
 function setClock(request: Request) {
   const seconds = Number(request.headers.get("Ararat-Auth-Time") ?? 1796000000);
   const millis = Number(request.headers.get("X-Test-Clock") ?? seconds * 1000);
@@ -35,13 +37,16 @@ export class Relay extends BaseRelay {
     const path = new URL(request.url).pathname;
     if (path === "/rotate-state") {
       const db = this.ctx.storage.sql;
-      const [head, base, read] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 3);
+      const [head, base, read, count] = tuple(decode(new Uint8Array(await request.arrayBuffer())), 4);
       const [scope] = tuple(tuple(head, 2)[0], 7);
       const [, , , epoch, roster, hash] = tuple(scope, 6);
       db.exec("UPDATE sync_group SET epoch=?, revision=?, roster_hash=?, base_hash=?, read_key=?",
         Number(epoch), Number(roster), binary(hash), binary(base), binary(read));
       db.exec("UPDATE meta SET b=? WHERE n=1", encode(head));
-      db.exec("UPDATE meta SET b=? WHERE n=2", encode([1n, base, 0n]));
+      db.exec("UPDATE meta SET b=? WHERE n=2", encode([1n, base, count]));
+      db.exec("UPDATE meta SET b=? WHERE n=3", encode(new Uint8Array(Math.ceil(Number(count) / 8))));
+      db.exec("UPDATE meta SET overlay=0, added=0 WHERE n IN (1,5)");
+      db.exec("INSERT INTO proof VALUES (?, ?)", Number(tuple(tuple(head, 2)[0], 7)[1]), encode([["rotation", hash], head]));
       return new Response();
     }
     if (path === "/admit-state" || path === "/replace-state") {
@@ -85,7 +90,10 @@ export class Relay extends BaseRelay {
     if (request.headers.has("X-Test-Forget")) {
       this.ctx.storage.sql.exec("DELETE FROM blob WHERE name = (SELECT name FROM log ORDER BY seq DESC LIMIT 1)");
     }
-    return super.fetch(request);
+    const response = await super.fetch(request);
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm !== null && alarm <= Date.now() + 1000) await this.ctx.storage.setAlarm(realNow());
+    return response;
   }
 }
 

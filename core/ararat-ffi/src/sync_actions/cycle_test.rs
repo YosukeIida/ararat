@@ -2843,6 +2843,94 @@ fn joined_mac_acks_and_sponsors_after_collection() {
 
 #[test]
 #[ignore]
+fn joined_mac_sponsors_with_a_floor_before_its_chain() {
+    let (a, mac, dir, group) = creator();
+    let sync = |w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction| {
+        advance(61_000);
+        assert_eq!(
+            w.run_replica_sync(g.credential_bytes().unwrap(), m.clone(), false)
+                .unwrap()
+                .pending,
+            0
+        );
+    };
+    let delete = |url: &str| {
+        let id = archived(&a, url);
+        sync(&a, &mac, &group);
+        let item = crate::ClearArchiveItem { id: id.clone(), label: String::new() };
+        a.confirm_replica_clear_archive("w".into(), vec![item]).unwrap();
+        sync(&a, &mac, &group);
+        id
+    };
+    let mut gone = vec![delete("https://review.test/before")];
+    assert!(poll(&a, &mac, &group));
+    gone.push(delete("https://review.test/after"));
+    a.create_tab("w".into(), "https://review.test/kept".into()).unwrap();
+    sync(&a, &mac, &group);
+
+    let (b, other) = second(&dir, "b");
+    let joiner = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    let pinned = |w: &WorkspaceStore, m: &Arc<Mac>, g: &Arc<SyncGroupAction>| {
+        let platform = Platform(m.clone());
+        let g = restore_replica_group(g.credential_bytes().unwrap(), m.clone()).unwrap();
+        let client = g.client(&platform).unwrap();
+        w.store
+            .with_replica(|r| r.pairing_pin(&client, &g.epoch, &g.secrets.content))
+            .unwrap()
+            .0
+    };
+    install(&joiner, &other).unwrap();
+    let paired = joiner.1.clone();
+    let start = pinned(&b, &other, &paired).revision;
+    assert!(poll(&b, &other, &paired));
+    let mut floor = 0;
+    for _ in 0..20 {
+        advance(61_000);
+        assert!(matches!(
+            b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), true)
+                .unwrap()
+                .progress,
+            SyncReplicaProgress::Current
+        ));
+        let now = collection_floor(&other, &paired);
+        if now > 1 && now == floor {
+            break;
+        }
+        floor = now;
+    }
+    assert!(floor > 1 && floor + 2 < start, "floor {floor}, start {start}");
+    assert_eq!(pinned(&b, &other, &paired).floor, floor);
+
+    let (c, third) = second(&dir, "c");
+    let joiner = admit(&b, &other, &paired, &c, &third, dir.join("before-c").display().to_string());
+    install(&joiner, &third).unwrap();
+    let last = joiner.1.clone();
+    a.create_tab("w".into(), "https://review.test/later".into()).unwrap();
+    for _ in 0..3 {
+        for (w, m, g) in [(&a, &mac, &group), (&b, &other, &paired), (&c, &third, &last)] {
+            sync(w, m, g);
+        }
+    }
+    let all = [&a, &b, &c].map(|w| {
+        let mut ids = tabs(w);
+        ids.sort();
+        ids
+    });
+    assert_eq!(all[0], all[1]);
+    assert_eq!(all[1], all[2]);
+    assert!(gone.iter().all(|id| !all[2].contains(id)));
+    for _ in 0..4 {
+        advance(61_000);
+        let group = restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
+        poll(&a, &mac, &group);
+        poll(&b, &other, &paired);
+        poll(&c, &third, &last);
+    }
+    assert!(collection_floor(&third, &last) > start);
+}
+
+#[test]
+#[ignore]
 fn relay_hides_a_deletion_behind_a_false_boundary() {
     let (a, mac, dir, group) = creator();
     let gone = archived(&a, "https://review.test/hidden");

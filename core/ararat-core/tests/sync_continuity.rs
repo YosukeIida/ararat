@@ -546,7 +546,7 @@ fn roster_changes_require_an_authorized_link_and_a_matching_base() {
 }
 
 #[test]
-fn shared_vector_reconstructs_masked_base_and_checks_collected_tombstone() {
+fn shared_vector_reads_a_base_tombstone_before_and_after_collection() {
     let vectors: BTreeMap<String, String> =
         serde_json::from_str(include_str!("fixtures/sync-v2/vectors.json")).unwrap();
     let raw = |name: &str| {
@@ -613,7 +613,7 @@ fn shared_vector_reconstructs_masked_base_and_checks_collected_tombstone() {
             &[raw("proof")],
             target,
         );
-        assert_eq!(result.is_ok(), deletion > 1);
+        assert!(result.is_ok(), "{deletion}: {:?}", result.err());
         let pin = StatePin::from_trusted(
             &raw("retiredParent"),
             vec![(public_key(&[7; 32]), [6; 16])],
@@ -633,7 +633,7 @@ fn shared_vector_reconstructs_masked_base_and_checks_collected_tombstone() {
             &[proof.clone()],
             cut(6, &proof),
         );
-        assert_eq!(result.is_ok(), deletion > 1);
+        assert!(result.is_ok(), "{deletion}: {:?}", result.err());
     }
 }
 
@@ -1465,4 +1465,107 @@ fn cached_state_survives_rejection_after_a_write_and_failed_install() {
     assert_eq!(StatePin::check(&db, &storage).unwrap().hash(), pin.hash());
     assert_eq!(current.map(), &map);
     assert_eq!(retry(good).unwrap().map(), &latest(2));
+}
+
+#[test]
+fn collected_base_deletion_is_only_a_coordinate_for_a_recreation() {
+    let tomb = descriptor([9; 16], [1; 16], [1; 32], true);
+    let other = [7; 32];
+    let empty = Tree::default().root();
+    let coordinate = base_read(&tomb);
+    let read = |old: &Value, ordinal: &Value| array([bytes(ID), old.clone(), ordinal.clone()]);
+    let run = |deletion: u64, listed: bool, reads: Vec<Value>, id: Digest, next: Value| {
+        let directory = Directory {
+            base: BASE,
+            entries: if listed {
+                vec![(ID, tomb.clone(), Some(deletion))]
+            } else {
+                vec![]
+            },
+        };
+        let bitmap = vec![0; usize::from(listed)];
+        let mut trusted = Manifest::from_signed(&public_key(&OTHER), &anchor()).unwrap();
+        trusted.root = state_root(empty, BASE, &bitmap);
+        let signed = encode(&trusted.sign(&OTHER).unwrap());
+        let pin = StatePin::from_trusted(&signed, members(), &directory, author(SEED)).unwrap();
+        let mut tree = Tree::default();
+        let live = !next.as_array().unwrap()[3].as_bool().unwrap();
+        tree.set(id, live.then_some(&next)).unwrap();
+        let marked = if listed && id == ID { vec![128] } else { bitmap.clone() };
+        let proof = change(pin.hash(), 1, 2, |batch, manifest| {
+            batch.reads = array(reads);
+            batch.writes = array([array([bytes(id), next])]);
+            manifest.root = state_root(tree.root(), BASE, &marked);
+        });
+        let map = Map {
+            items: BTreeMap::new(),
+            bitmap,
+        };
+        let result = verify(
+            &pin,
+            &directory,
+            Source::Pinned(map),
+            &[proof.clone()],
+            HeadCut {
+                revision: 3,
+                hash: head(&proof),
+                floor: 1,
+            },
+        );
+        (result, directory, proof)
+    };
+    let (result, directory, proof) =
+        run(1, true, vec![read(&tomb, &coordinate)], ID, desc(2));
+    let candidate = result.unwrap();
+    assert_eq!(candidate.map().items, BTreeMap::from([(ID, desc(2))]));
+    assert_eq!(candidate.map().bitmap, [128]);
+
+    let again = change(head(&proof), 2, 3, |batch, manifest| {
+        batch.reads = array([read(&tomb, &coordinate)]);
+        batch.writes = array([array([bytes(ID), desc(3)])]);
+        manifest.root = root(&desc(3));
+    });
+    let masked = verify(
+        &candidate.pin,
+        &directory,
+        Source::Cached(&candidate.cache),
+        &[again.clone()],
+        HeadCut {
+            revision: 4,
+            hash: head(&again),
+            floor: 1,
+        },
+    );
+    assert!(masked.is_err());
+
+    let null = Value::Null;
+    let deleted_again = descriptor([9; 16], [2; 16], [2; 32], true);
+    for (case, deletion, listed, reads, id, next) in [
+        ("deletion", 1, true, vec![read(&tomb, &coordinate)], ID, deleted_again),
+        (
+            "unwritten",
+            1,
+            true,
+            vec![read(&tomb, &coordinate), array([bytes(other), null.clone(), null.clone()])],
+            other,
+            desc(2),
+        ),
+        ("absent", 1, true, vec![read(&null, &null)], ID, desc(2)),
+        ("uncollected", 2, true, vec![read(&null, &null)], ID, desc(2)),
+        ("unlisted", 1, false, vec![read(&tomb, &coordinate)], ID, desc(2)),
+        ("unlisted row", 1, false, vec![read(&tomb, &null)], ID, desc(2)),
+    ] {
+        assert!(run(deletion, listed, reads, id, next).0.is_err(), "{case}");
+    }
+
+    let batch = Batch::from_signed(
+        &public_key(&SEED),
+        &encode(&decode(&proof, LOG_LIMIT).unwrap().as_array().unwrap()[0]),
+    )
+    .unwrap();
+    let same = Batch {
+        writes: array([array([bytes(ID), descriptor([9; 16], [2; 16], [2; 32], false)])]),
+        ..batch
+    };
+    assert!(same.sign(&SEED).is_err());
 }

@@ -110,6 +110,13 @@ fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
         let c = w
             .run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true)
             .unwrap();
+        use ararat_core::sync::replica::Limit;
+        assert!(
+            !w.store
+                .with_replica(|r| Ok(r.send_status()?.limit == Some(Limit::Validation)))
+                .unwrap(),
+            "validation hold"
+        );
         match c.progress {
             SyncReplicaProgress::Current => return c.pending as u64,
             SyncReplicaProgress::Wait {
@@ -492,16 +499,7 @@ fn finishes(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction
 }
 
 fn hold(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction>) {
-    let pinned = a
-        .store
-        .replica_local()
-        .unwrap()
-        .spaces
-        .iter()
-        .find(|s| s.id == "default")
-        .unwrap()
-        .pinned
-        .clone();
+    let pinned = default_pinned(&a);
     move_folder(a, &pinned);
     assert_eq!(drain(a, mac, group), 1);
 }
@@ -599,16 +597,7 @@ fn review_reimport_into_the_held_folder() {
 fn reduce_held(action: &str) {
     let (a, mac, dir, group, peer, other) = pair();
     import(&a, 440, "pin-named");
-    let pinned = a
-        .store
-        .replica_local()
-        .unwrap()
-        .spaces
-        .iter()
-        .find(|s| s.id == "default")
-        .unwrap()
-        .pinned
-        .clone();
+    let pinned = default_pinned(&a);
     a.create_folder(
         "w".into(),
         "destination".into(),
@@ -681,10 +670,16 @@ fn reduce_by_deleting() {
 }
 
 fn same_workspace(a: &WorkspaceStore, b: &WorkspaceStore) {
-    let projection = |w: &WorkspaceStore| {
+    let confirmed = |w: &WorkspaceStore| w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
+    let (left, right) = (confirmed(a), confirmed(b));
+    for key in left.keys().chain(right.keys()) {
+        assert_eq!(left.get(key), right.get(key), "{key:?}");
+    }
+    let projected_without_windows_selection_collapsed_state_and_move_clocks = |w: &WorkspaceStore| {
         let mut view = w.store.replica_local().unwrap();
         view.check_tree().unwrap();
         let shared = w.store.with_replica(|r| r.workspace(&view)).unwrap();
+        view.collapse_splits();
         for item in view.items.values_mut() {
             if let Some(record) = shared.items.get(&item.id) {
                 item.membership.hlc = record.membership.hlc.clone();
@@ -695,13 +690,20 @@ fn same_workspace(a: &WorkspaceStore, b: &WorkspaceStore) {
             ararat_core::sync::records::project(&shared).unwrap(),
         )
     };
-    let (left, right) = (projection(a), projection(b));
-    for (a, b) in [(&left.0, &right.0), (&left.1, &right.1)] {
+    let (left, right) = (
+        projected_without_windows_selection_collapsed_state_and_move_clocks(a),
+        projected_without_windows_selection_collapsed_state_and_move_clocks(b),
+    );
+    for (pair, a, b) in [
+        ("A local and shared", &left.0, &left.1),
+        ("B local and shared", &right.0, &right.1),
+        ("A shared and B shared", &left.1, &right.1),
+    ] {
         for key in a.keys().chain(b.keys()) {
             assert_eq!(
                 a.get(key).map(|v| String::from_utf8_lossy(v)),
                 b.get(key).map(|v| String::from_utf8_lossy(v)),
-                "{key:?}"
+                "{pair}: {key:?}"
             );
         }
     }
@@ -747,16 +749,7 @@ fn mixed_edits(seed: u64, rounds: usize) {
     import_data(&a, little());
     let added = tie(440, &a, &mac, &group, &peer, &other);
     hold(&a, &mac, &group);
-    let pinned = a
-        .store
-        .replica_local()
-        .unwrap()
-        .spaces
-        .iter()
-        .find(|s| s.id == "default")
-        .unwrap()
-        .pinned
-        .clone();
+    let pinned = default_pinned(&a);
     for round in 0..rounds {
         let mut cleared = None;
         let mut actions = [0, 1, 2, 3, 4, 5, 6];
@@ -794,8 +787,7 @@ fn mixed_edits(seed: u64, rounds: usize) {
                     cleared = Some(gone);
                 }
                 4 => {
-                    drop(a);
-                    a = open(&dir.join("a.sqlite"), mac.clone());
+                    a = restart(a, &dir, &mac);
                 }
                 5 if round == 0 => import_data(&a, named(445, "pin-default", &added)),
                 5 => {
@@ -865,16 +857,7 @@ fn departures(concurrent: &str) {
     drain(b, &other, &peer.1);
     let old = b.store.replica_local().unwrap().items["folder"].profile_id;
     hold(&a, &mac, &group);
-    let pinned = a
-        .store
-        .replica_local()
-        .unwrap()
-        .spaces
-        .iter()
-        .find(|s| s.id == "default")
-        .unwrap()
-        .pinned
-        .clone();
+    let pinned = default_pinned(&a);
     for i in 0..61 {
         a.move_item("w".into(), format!("tab-{i:05}"), pinned.clone(), 0, false)
             .unwrap();
@@ -950,4 +933,834 @@ fn departure_before_folder_survives_restart_and_renames() {
 #[ignore]
 fn departure_during_folder_deletion() {
     departures("delete")
+}
+
+fn restart(a: Arc<WorkspaceStore>, dir: &std::path::Path, mac: &Arc<Mac>) -> Arc<WorkspaceStore> {
+    drop(a);
+    open(&dir.join("a.sqlite"), mac.clone())
+}
+
+fn default_pinned(a: &WorkspaceStore) -> String {
+    a.store
+        .replica_local()
+        .unwrap()
+        .spaces
+        .iter()
+        .find(|s| s.id == "default")
+        .unwrap()
+        .pinned
+        .clone()
+}
+
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+    fn gen_range(&mut self, r: std::ops::Range<u64>) -> u64 {
+        r.start + self.next() % (r.end - r.start)
+    }
+    fn gen_bool(&mut self, p: f64) -> bool {
+        (self.next() % 1000) as f64 / 1000.0 < p
+    }
+}
+
+fn converge(
+    a: &WorkspaceStore,
+    mac: &Arc<Mac>,
+    group: &SyncGroupAction,
+    peer: &AdmittedPeer,
+    other: &Arc<Mac>,
+) {
+    for _ in 0..3 {
+        assert_eq!(drain(a, mac, group), 0);
+        assert_eq!(drain(&peer.0, other, &peer.1), 0);
+    }
+    same_workspace(a, &peer.0);
+}
+
+fn collect_deleted(
+    a: &WorkspaceStore,
+    mac: &Arc<Mac>,
+    group: &Arc<SyncGroupAction>,
+    peer: &AdmittedPeer,
+    other: &Arc<Mac>,
+    id: &str,
+) {
+    let floor = collection_floor(mac, group);
+    a.archive_item("w".into(), "small".into()).unwrap();
+    a.delete_archive_item("w".into(), "small".into()).unwrap();
+    if id == "little" {
+        a.delete_folder("w".into(), id.into()).unwrap();
+    }
+    converge(a, mac, group, peer, other);
+    assert!(collection_floor(mac, group) > floor);
+    assert!(
+        !peer
+            .0
+            .store
+            .replica_local()
+            .unwrap()
+            .items
+            .contains_key("small")
+    );
+}
+
+#[test]
+#[ignore]
+fn reimport_after_collection() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let mut data = little();
+    data["sidebar"]["containers"][1]["spaces"][3]["profile"] = serde_json::json!({"default":true});
+    import_data(&a, data.clone());
+    converge(&a, &mac, &group, &peer, &other);
+    for id in ["small", "small", "little"] {
+        collect_deleted(&a, &mac, &group, &peer, &other, id);
+        import_data(&a, data.clone());
+        if id == "little" {
+            import_data(&peer.0, data.clone());
+        }
+        converge(&a, &mac, &group, &peer, &other);
+        let view = peer.0.store.replica_local().unwrap();
+        assert_eq!(view.children("little").len(), 1);
+        assert_eq!(view.children("little")[0].id, "small");
+    }
+}
+
+#[test]
+#[ignore]
+fn select_deleted_tab_then_collect() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    import_data(&a, little());
+    converge(&a, &mac, &group, &peer, &other);
+    let floor = collection_floor(&mac, &group);
+    a.archive_item("w".into(), "small".into()).unwrap();
+    a.delete_archive_item("w".into(), "small".into()).unwrap();
+    assert_eq!(drain(&a, &mac, &group), 0);
+    advance(6 * 60_000);
+    peer.0.select_item("w".into(), "small".into()).unwrap();
+    assert!(
+        peer.0
+            .store
+            .replica_local()
+            .unwrap()
+            .last_selected
+            .contains_key("small")
+    );
+    converge(&a, &mac, &group, &peer, &other);
+    assert!(collection_floor(&mac, &group) > floor);
+    assert!(
+        !peer
+            .0
+            .store
+            .replica_local()
+            .unwrap()
+            .last_selected
+            .contains_key("small")
+    );
+    peer.0
+        .create_tab("w".into(), "https://later.test".into())
+        .unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+}
+
+#[test]
+#[ignore]
+fn delete_against_restore() {
+    use ararat_core::sync::replica::Notice;
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let id = archived(&a, "https://restore.test");
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    b.restore_item("w".into(), id.clone(), None).unwrap();
+    a.delete_archive_item("w".into(), id.clone()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    assert!(!tabs(b).contains(&id));
+    assert!(
+        b.store
+            .with_replica(|r| Ok(r
+                .notices()
+                .iter()
+                .any(|n| matches!(n, Notice::RestoreDiscarded {key, ..} if key.id == id))))
+            .unwrap()
+    );
+}
+
+fn inside_moving_folder(split: bool) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    import(&a, 10, "pin-named");
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    if split {
+        b.make_split(
+            "w".into(),
+            "tab-00003".into(),
+            "tab-00001".into(),
+            crate::SplitSide::Right,
+        )
+        .unwrap();
+    } else {
+        b.create_folder(
+            "w".into(),
+            "wrapped".into(),
+            "Wrap".into(),
+            "folder".into(),
+            0,
+            vec!["tab-00003".into()],
+        )
+        .unwrap();
+    }
+    drain(b, &other, &peer.1);
+    let pinned = default_pinned(&a);
+    move_folder(&a, &pinned);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(
+        b.store.replica_local().unwrap().items["folder"]
+            .membership
+            .parent
+            .as_ref(),
+        Some(&pinned)
+    );
+}
+
+#[test]
+#[ignore]
+fn split_inside_moving_folder() {
+    inside_moving_folder(true);
+}
+
+#[test]
+#[ignore]
+fn wrap_inside_moving_folder() {
+    inside_moving_folder(false);
+}
+
+#[test]
+#[ignore]
+fn random_edits() {
+    let seed: u64 = std::env::var("ARARAT_RANDOM_SEED")
+        .unwrap_or_else(|_| "501".into())
+        .parse()
+        .unwrap();
+    let mut rng = Dice(seed.wrapping_mul(7919).wrapping_add(1));
+    NOW.fetch_add(seed % 1000, SeqCst);
+    let (mut a, mac, dir, group, mut peer, other) = pair();
+    let acts = if seed < 10_000 { 14 } else { 17 };
+    import_data(&a, little());
+    import(&a, 100, "pin-named");
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    advance(61_000);
+    let floor = collection_floor(&mac, &group);
+    let mut initial = tabs(&a);
+    initial.sort();
+    let mut trail = vec![format!("initial tabs {initial:?}")];
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        trail.push("A delete small, sync both, collect, reimport".into());
+        collect_deleted(&a, &mac, &group, &peer, &other, "small");
+        import_data(&a, little());
+        if seed % 2 == 0 {
+            let pinned = default_pinned(&a);
+            trail.push(format!("A move folder to Default {pinned}"));
+            move_folder(&a, &pinned);
+        }
+        for step in 0..30 {
+            for _ in 0..rng.gen_range(1..6) {
+                let (who, w) = if rng.gen_bool(0.3) {
+                    ("B", &peer.0)
+                } else {
+                    ("A", &a)
+                };
+                advance(1500);
+                let view = w.store.replica_local().unwrap();
+                let mut live: Vec<_> = view
+                    .items
+                    .keys()
+                    .filter(|k| !view.is_archived(k))
+                    .cloned()
+                    .collect();
+                let mut arch: Vec<_> = view
+                    .items
+                    .keys()
+                    .filter(|k| view.is_archived(k))
+                    .cloned()
+                    .collect();
+                let mut folders: Vec<String> = view
+                    .items
+                    .values()
+                    .filter(|i| {
+                        matches!(i.kind, ararat_core::model::ItemKind::Folder)
+                            && !view.is_archived(&i.id)
+                    })
+                    .map(|i| i.id.clone())
+                    .collect();
+                live.sort();
+                arch.sort();
+                folders.sort();
+                folders.extend(
+                    view.spaces
+                        .iter()
+                        .flat_map(|s| [s.today.clone(), s.pinned.clone()]),
+                );
+                let pick = |v: &Vec<String>, rng: &mut Dice| {
+                    if v.is_empty() {
+                        String::new()
+                    } else {
+                        v[rng.gen_range(0..v.len() as u64) as usize].clone()
+                    }
+                };
+                let name = format!("n{seed}-{step}-{}", rng.gen_range(0..1_000_000));
+                let act = rng.gen_range(0..acts);
+                let item = if rng.gen_bool(0.5) {
+                    pick(&live, &mut rng)
+                } else {
+                    pick(
+                        &live
+                            .iter()
+                            .filter(|k| !k.starts_with("tab-0"))
+                            .cloned()
+                            .collect(),
+                        &mut rng,
+                    )
+                };
+                let into = pick(&folders, &mut rng);
+                trail.push(format!(
+                    "{} step {step} {who} action {act} {name} item {item} into {into} dice {}",
+                    NOW.load(SeqCst),
+                    rng.0
+                ));
+                let r = match act {
+                    0 => w
+                        .create_tab("w".into(), format!("https://{name}.test"))
+                        .map(|_| ()),
+                    1 => w
+                        .create_folder("w".into(), name, "New".into(), into, 0, vec![])
+                        .map(|_| ()),
+                    2 => w
+                        .create_folder("w".into(), name, "Wrap".into(), into, 0, vec![item])
+                        .map(|_| ()),
+                    3 | 4 => {
+                        let index = rng.gen_range(0..5) as u32;
+                        trail.push(format!("index {index}"));
+                        w.move_item("w".into(), item, into, index, false)
+                            .map(|_| ())
+                    }
+                    5 => w.archive_item("w".into(), item).map(|_| ()),
+                    6 | 7 => {
+                        let id = pick(&arch, &mut rng);
+                        trail.push(format!("archive {id}"));
+                        if act == 6 {
+                            w.restore_item("w".into(), id, None)
+                        } else {
+                            w.delete_archive_item("w".into(), id)
+                        }
+                        .map(|_| ())
+                    }
+                    8 => {
+                        let items = w.replica_clear_archive_preview("w".into()).unwrap();
+                        if items.is_empty() {
+                            continue;
+                        }
+                        trail.push(format!(
+                            "clear {:?}",
+                            items.iter().map(|i| &i.id).collect::<Vec<_>>()
+                        ));
+                        w.confirm_replica_clear_archive("w".into(), items)
+                            .map(|_| ())
+                    }
+                    9 => w
+                        .rename_space("w".into(), "space-b".into(), name)
+                        .map(|_| ()),
+                    10 => w.create_space("w".into(), "S".into(), name).map(|_| ()),
+                    11 => w.rename_tab("w".into(), item, name).map(|_| ()),
+                    12 => {
+                        let (x, y) = (item, pick(&live, &mut rng));
+                        trail.push(format!("target {y}"));
+                        w.make_split("w".into(), x, y, crate::SplitSide::Right)
+                            .map(|_| ())
+                    }
+                    14 => {
+                        let report = w
+                            .import_arc_sidebar(
+                                "w".into(),
+                                little().to_string(),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                            )
+                            .unwrap();
+                        trail.push(format!("import refused {:?}", report.workspace_refusal));
+                        Ok(())
+                    }
+                    15 => w.select_item("w".into(), item).map(|_| ()),
+                    16 => {
+                        let into = if rng.gen_bool(0.5) {
+                            default_pinned(w)
+                        } else {
+                            "pin-named".into()
+                        };
+                        trail.push(format!("move folder to {into}"));
+                        w.move_item("w".into(), "folder".into(), into, 0, false)
+                            .map(|_| ())
+                    }
+                    _ => {
+                        let s = view.spaces[rng.gen_range(0..view.spaces.len() as u64) as usize]
+                            .id
+                            .clone();
+                        trail.push(format!("space {s}"));
+                        w.show_space("w".into(), s).map(|_| ())
+                    }
+                };
+
+                let now = w.store.replica_local().unwrap();
+                trail.push(format!(
+                    "result {r:?} created {:?}",
+                    now.items
+                        .keys()
+                        .filter(|k| !view.items.contains_key(*k))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            if step == seed % 30 {
+                let mut ids = tabs(&a);
+                ids.sort();
+                if let Some(id) = ids.first() {
+                    trail.push(format!("A select {id}"));
+                    let selected = a.select_item("w".into(), id.clone()).map(|_| ());
+                    trail.push(format!("selection {selected:?}"));
+                }
+            }
+            advance(61_000);
+            if rng.gen_bool(0.4) {
+                trail.push(format!("{step} A sync"));
+                drain(&a, &mac, &group);
+            }
+            if rng.gen_bool(0.3) {
+                trail.push(format!("{step} B sync"));
+                drain(&peer.0, &other, &peer.1);
+            }
+            if rng.gen_bool(0.2) {
+                trail.push(format!("{step} restart A"));
+                a = restart(a, &dir, &mac);
+            }
+            if acts > 14 && rng.gen_bool(0.1) {
+                trail.push(format!("{step} restart B"));
+                peer.0.store.flush().unwrap();
+                peer.0 = open(&dir.join("b.sqlite"), other.clone());
+            }
+        }
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        advance(61_000);
+        assert!(collection_floor(&mac, &group) > floor);
+    }));
+    if let Err(error) = result {
+        eprintln!(
+            "ARARAT_RANDOM_SEED={seed} ARARAT_RANDOM_COUNT=1\n{}",
+            trail.join("\n")
+        );
+        std::panic::resume_unwind(error);
+    }
+}
+#[test]
+#[ignore]
+fn clear_of_a_peer_restored_tab_shows_it_again() {
+    let (a, mac, dir, group, peer, other) = pair();
+    for i in 0..2 {
+        a.create_tab("w".into(), format!("https://clear-{i}.test"))
+            .unwrap();
+    }
+    let ids = tabs(&a);
+    let (kept, cleared) = (ids[0].clone(), ids[1].clone());
+    a.archive_item("w".into(), kept.clone()).unwrap();
+    a.archive_item("w".into(), cleared.clone()).unwrap();
+    advance(61_000);
+    drain(&a, &mac, &group);
+    drain(&peer.0, &other, &peer.1);
+    a.restore_item("w".into(), kept.clone(), None).unwrap();
+    advance(61_000);
+    drain(&a, &mac, &group);
+    let items = peer.0.replica_clear_archive_preview("w".into()).unwrap();
+    assert!([&kept, &cleared]
+        .iter()
+        .all(|id| items.iter().any(|item| item.id == **id)));
+    peer.0
+        .confirm_replica_clear_archive("w".into(), items)
+        .unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let view = peer.0.store.replica_local().unwrap();
+    assert!(view.items.contains_key(&kept) && !view.is_archived(&kept));
+    assert!(!view.items.contains_key(&cleared));
+    drop(dir);
+}
+
+#[test]
+#[ignore]
+fn tabs_return_to_a_folder_wrapped_during_its_profile_move() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import_data(&a, little());
+    import(&a, 20, "pin-named");
+    drain(&a, &mac, &group);
+    drain(&peer.0, &other, &peer.1);
+    peer.0
+        .create_folder(
+            "w".into(),
+            "outer".into(),
+            "Outer".into(),
+            "pin-named".into(),
+            0,
+            vec!["folder".into()],
+        )
+        .unwrap();
+    advance(61_000);
+    move_folder(&a, &default_pinned(&a));
+    drain(&a, &mac, &group);
+    converge(&a, &mac, &group, &peer, &other);
+    let view = peer.0.store.replica_local().unwrap();
+    for i in 0..20 {
+        assert_eq!(
+            view.items[&format!("tab-{i:05}")].membership.parent.as_deref(),
+            Some("folder")
+        );
+    }
+    drop(dir);
+}
+
+fn stale_edit(days: u64) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let previous = Arc::new(Mutex::new(None));
+    let captured = previous.clone();
+    mac.hook
+        .lock()
+        .unwrap()
+        .replace(Box::new(move |_, url, body, status| {
+            if url.ends_with("/commit") && status == 200 {
+                captured.lock().unwrap().replace(body.to_vec());
+            }
+        }));
+    import_data(&a, little());
+    converge(&a, &mac, &group, &peer, &other);
+    mac.hook.lock().unwrap().take();
+    let signed = previous.lock().unwrap().take().unwrap();
+    let b = &peer.0;
+    if days == 29 {
+        advance(2 * 86_400_000);
+        a.create_tab("w".into(), "https://marker.test".into())
+            .unwrap();
+        drain(&a, &mac, &group);
+        b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), false)
+            .unwrap();
+    }
+    b.rename_tab("w".into(), "small".into(), "Old edit".into())
+        .unwrap();
+    b.store.flush().unwrap();
+    assert!(b.replica_pending().unwrap() > 0);
+    other.log.lock().unwrap().clear();
+    let floor = collection_floor(&mac, &group);
+    a.archive_item("w".into(), "small".into()).unwrap();
+    a.delete_archive_item("w".into(), "small".into()).unwrap();
+    drain(&a, &mac, &group);
+    for delta in [15, days - 15] {
+        advance(delta * 86_400_000);
+        drain(&a, &mac, &group);
+    }
+    assert!(collection_floor(&mac, &group) > floor);
+    import_data(&a, little());
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let platform = Platform(mac.clone());
+    let client = group.client(&platform).unwrap();
+    let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let replay = client
+        .state_request(1, &read, client.time().unwrap(), "commit", signed)
+        .unwrap();
+    assert_eq!(replay.status, 409);
+    let outcome = b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true);
+    let stopped = b.store.with_replica(|r| Ok(r.review().is_some())).unwrap();
+    assert!(outcome.is_err() && stopped);
+    assert!(b.replica_pending().unwrap() > 0);
+    assert_eq!(b.store.replica_local().unwrap().items["small"].title.as_deref(), Some("Old edit"));
+    b.store
+        .with_replica(|r| {
+            let review = r.review().unwrap();
+            r.decide(review, true)
+        })
+        .unwrap();
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    same_workspace(b, &a);
+    assert_ne!(title(b, "small").as_deref(), Some("Old edit"));
+    assert!(
+        !other
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, _, url, _)| url.ends_with("/commit"))
+    );
+}
+
+#[test]
+#[ignore]
+fn short_absence_before_recreation() {
+    stale_edit(29);
+}
+
+#[test]
+#[ignore]
+fn long_absence_before_recreation() {
+    stale_edit(31);
+}
+
+fn title(w: &WorkspaceStore, id: &str) -> Option<String> {
+    w.store.replica_local().unwrap().items[id].title.clone()
+}
+
+fn clear_against_rename(sent: bool) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    import_data(&a, little());
+    converge(&a, &mac, &group, &peer, &other);
+    a.archive_item("w".into(), "small".into()).unwrap();
+    a.store.flush().unwrap();
+    advance(1500);
+    a.show_space("w".into(), "named".into()).unwrap();
+    let mut confirmed = a.replica_clear_archive_preview("w".into()).unwrap();
+    confirmed.retain(|i| i.id == "small");
+    assert_eq!(confirmed.len(), 1);
+    a.confirm_replica_clear_archive("w".into(), confirmed)
+        .unwrap();
+    a.store.flush().unwrap();
+    let rename = || {
+        b.rename_tab("w".into(), "small".into(), "Other".into())
+            .unwrap();
+        b.store.flush().unwrap();
+        drain(b, &other, &peer.1);
+    };
+    if sent {
+        let (committed, ready) = std::sync::mpsc::channel();
+        let (resume, renamed) = std::sync::mpsc::channel();
+        let mut resumed = Some(renamed);
+        mac.hook
+            .lock()
+            .unwrap()
+            .replace(Box::new(move |_, url, _, status| {
+                if url.ends_with("/commit") && status == 200 {
+                    if let Some(renamed) = resumed.take() {
+                        committed.send(()).unwrap();
+                        renamed.recv().unwrap();
+                    }
+                }
+            }));
+        std::thread::scope(|s| {
+            let sync = s.spawn(|| drain(&a, &mac, &group));
+            ready.recv().unwrap();
+            drain(b, &other, &peer.1);
+            assert!(b.store.replica_local().unwrap().is_archived("small"));
+            advance(1500);
+            rename();
+            resume.send(()).unwrap();
+            sync.join().unwrap();
+        });
+        mac.hook.lock().unwrap().take();
+    } else {
+        rename();
+    }
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(title(&a, "small").as_deref(), Some("Other"));
+    assert_eq!(title(b, "small").as_deref(), Some("Other"));
+}
+
+#[test]
+#[ignore]
+fn clear_keeps_a_tab_renamed_before_the_archive_is_sent() {
+    clear_against_rename(false);
+}
+
+#[test]
+#[ignore]
+fn clear_keeps_a_tab_renamed_after_the_archive_is_sent() {
+    clear_against_rename(true);
+}
+
+fn change_profiles(a: &WorkspaceStore, folder: &str) {
+    let pinned = default_pinned(a);
+    let mut live = a.workspace.lock().unwrap();
+    let profile = live.logical_profile_id("Default");
+    let mut ops = vec![];
+    for item in live.items.values() {
+        if item.id == folder || item.membership.parent.as_deref() == Some(folder) {
+            let mut item = item.clone();
+            item.profile_id = profile;
+            if item.id == folder {
+                item.membership.parent = Some(pinned.clone());
+            }
+            ops.push(Op::Put(Record::Item(item)));
+        }
+    }
+    for op in &ops {
+        live.apply(op);
+    }
+    a.store.write_confirmed(ops).unwrap();
+}
+
+fn departure_into_held_folder(nested: bool) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let mut data = named(100, "pin-named", &[]);
+    let second: serde_json::Value = serde_json::from_str(
+        &named(500, "pin-named", &[])
+            .to_string()
+            .replace("\"folder\"", "\"second\"")
+            .replace("tab-0", "other-0"),
+    )
+    .unwrap();
+    let from = second["sidebar"]["containers"][1]["items"]
+        .as_array()
+        .unwrap();
+    let start = from.iter().position(|v| v == "second").unwrap();
+    let items = data["sidebar"]["containers"][1]["items"]
+        .as_array_mut()
+        .unwrap();
+    items.extend(from[start..].iter().cloned());
+    let parent = items.iter().position(|v| v == "pin-named").unwrap() + 1;
+    items[parent]["childrenIds"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("second"));
+    import_data(&a, data);
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    let old = b.store.replica_local().unwrap().items["folder"].profile_id;
+    change_profiles(&a, "second");
+    assert_eq!(drain(&a, &mac, &group), 1);
+    change_profiles(&a, "folder");
+    let target = if nested {
+        a.create_folder(
+            "w".into(),
+            "nested".into(),
+            "Nested".into(),
+            "second".into(),
+            0,
+            vec![],
+        )
+        .unwrap();
+        "nested"
+    } else {
+        "second"
+    };
+    a.move_item("w".into(), "tab-00003".into(), target.into(), 0, false)
+        .unwrap();
+    a.rename_space("w".into(), "space-b".into(), "Ready".into())
+        .unwrap();
+    assert!(drain(&a, &mac, &group) > 0);
+    drain(b, &other, &peer.1);
+    let view = b.store.replica_local().unwrap();
+    assert!(view.spaces.iter().any(|s| s.title == "Ready"));
+    assert_eq!(view.items["folder"].profile_id, old);
+    assert_eq!(
+        view.items["tab-00003"].membership.parent.as_deref(),
+        Some("folder")
+    );
+    let pinned = default_pinned(&a);
+    for i in 10..160 {
+        a.move_item(
+            "w".into(),
+            format!("other-{i:05}"),
+            pinned.clone(),
+            0,
+            false,
+        )
+        .unwrap();
+    }
+    converge(&a, &mac, &group, &peer, &other);
+    let view = b.store.replica_local().unwrap();
+    assert_ne!(view.items["folder"].profile_id, old);
+    assert_eq!(
+        view.items["tab-00003"].membership.parent.as_deref(),
+        Some(target)
+    );
+}
+
+#[test]
+#[ignore]
+fn departure_into_a_held_folder_keeps_the_source_waiting() {
+    departure_into_held_folder(false);
+}
+
+#[test]
+#[ignore]
+fn departure_into_a_new_folder_inside_a_held_folder_keeps_the_source_waiting() {
+    departure_into_held_folder(true);
+}
+
+#[test]
+#[ignore]
+fn reimport_while_held_shows_a_concurrent_rename_on_both_macs() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    import_data(&a, little());
+    import(&a, 500, "pin-named");
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    hold(&a, &mac, &group);
+    a.archive_item("w".into(), "small".into()).unwrap();
+    a.delete_archive_item("w".into(), "small".into()).unwrap();
+    import_data(&a, little());
+    b.rename_tab("w".into(), "small".into(), "Other".into())
+        .unwrap();
+    b.store.flush().unwrap();
+    drain(b, &other, &peer.1);
+    for _ in 0..2 {
+        assert_eq!(drain(&a, &mac, &group), 1);
+        drain(b, &other, &peer.1);
+    }
+    assert_eq!(title(b, "small").as_deref(), Some("Other"));
+    assert_eq!(title(&a, "small").as_deref(), Some("Other"));
+}
+
+#[test]
+#[ignore]
+fn import_accepts_a_profile_change_beside_a_large_reorder() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let put = |data: &mut serde_json::Value, parent: &str| {
+        let items = data["sidebar"]["containers"][1]["items"]
+            .as_array_mut()
+            .unwrap();
+        let at = items.iter().position(|v| v == parent).unwrap() + 1;
+        items[at]["childrenIds"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("moving"));
+        items.extend([
+            serde_json::json!("moving"),
+            serde_json::json!({"id":"moving","parentID":parent,"childrenIds":[],
+                "data":{"tab":{"savedURL":"https://moving.test","savedTitle":"Moving"}}}),
+        ]);
+    };
+    let mut data = named(498, "pin-named", &[]);
+    put(&mut data, "pin-default");
+    import_data(&a, data);
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    let added = [insert_tab(&a, 7), insert_tab(b, 7)];
+    for _ in 0..2 {
+        drain(&a, &mac, &group);
+        drain(b, &other, &peer.1);
+    }
+    let mut data = named(599, "pin-named", &added);
+    put(&mut data, "folder");
+    import_data(&a, data);
+    converge(&a, &mac, &group, &peer, &other);
+    let view = b.store.replica_local().unwrap();
+    assert_eq!(view.items["moving"].membership.parent.as_deref(), Some("folder"));
+    assert_eq!(view.children("folder").len(), 602);
 }

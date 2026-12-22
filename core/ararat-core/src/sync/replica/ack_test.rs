@@ -1,6 +1,7 @@
 use crate::sync::http_origin::loopback;
 use super::*;
 use crate::sync::transport::{Request, Response, Transport};
+use crate::sync::catchup::continuity;
 use crypto::public_key;
 use std::{
     io::Write,
@@ -395,7 +396,7 @@ fn boundary_cannot_pass_head() -> Result<()> {
     Ok(())
 }
 #[test]
-fn older_than_install_never_collects() -> Result<()> {
+fn older_than_install_keeps_own_rows() -> Result<()> {
     let (_, head) = successor()?;
     let (mut m, dir, _) = initial();
     m.parent = Some(hash_value("manifest", &head));
@@ -408,8 +409,149 @@ fn older_than_install_never_collects() -> Result<()> {
     )?;
     pin.own.insert(([1; 16], 1), (1, [3; 32]));
     pin.collect(&array([uint(1), initial().0.sign(&A)?]))?;
-    assert_eq!(pin.floor, 0);
+    assert_eq!(pin.floor, 1);
     assert_eq!(pin.own.len(), 1);
+    Ok(())
+}
+
+fn joined(deleted: continuity::Deletions) -> Result<(StatePin, Directory)> {
+    let (mut m, dir, _) = initial();
+    m.revision = 4;
+    m.parent = Some([9; 32]);
+    m.root = state_root(Tree::default().root(), dir.base, &[]);
+    let mut pin = StatePin::from_trusted(
+        &encode(&m.sign(&A)?),
+        vec![(public_key(&A), [1; 16])],
+        &dir,
+        m.signer,
+    )?;
+    pin.stored.deletion_hash = continuity::deletion_digest(&deleted);
+    Ok((pin.with_deletions(deleted)?, dir))
+}
+
+fn before_the_chain(revision: u64, edit: impl FnOnce(&mut Vec<Value>)) -> Result<Value> {
+    let mut m = initial().0;
+    m.revision = revision;
+    m.parent = (revision > 1).then_some([8; 32]);
+    let mut scope = list(&m.scope)?.to_vec();
+    edit(&mut scope);
+    m.scope = array(scope);
+    m.sign(&A)
+}
+
+#[test]
+fn boundary_before_the_chain_names_its_floor_and_group() -> Result<()> {
+    let (mut pin, _) = joined(Default::default())?;
+    for (case, boundary) in [
+        ("revision", before_the_chain(1, |_| {})?),
+        ("generation", before_the_chain(2, |s| s[1] = bytes([99; 16]))?),
+        ("group", before_the_chain(2, |s| s[2] = bytes([99; 16]))?),
+        ("revision number", Value::Null),
+    ] {
+        assert!(pin.collect(&array([uint(2), boundary])).is_err(), "{case}");
+        assert_eq!(pin.floor, 0, "{case}");
+    }
+    pin.collect(&array([
+        uint(2),
+        before_the_chain(2, |s| {
+            s[3] = uint(7);
+            s[4] = uint(7);
+        })?,
+    ]))?;
+    assert_eq!(pin.floor, 2);
+    assert!(
+        pin.collect(&array([uint(1), before_the_chain(1, |_| {})?]))
+            .is_err()
+    );
+    let start = array([uint(3), before_the_chain(3, |_| {})?]);
+    assert_eq!(
+        pin.collect(&start).unwrap_err().0,
+        "Collection boundary conflicts with pin"
+    );
+    assert_eq!(pin.floor, 2);
+    Ok(())
+}
+
+#[test]
+fn deletions_after_a_floor_before_the_chain_are_still_checked() -> Result<()> {
+    let desc = |v: u8, deleted| crypto::item::descriptor([v; 16], [v; 16], [v; 32], deleted);
+    let (gone, kept) = ([5; 32], [6; 32]);
+    let marks = BTreeMap::from([(gone, (desc(1, true), 2)), (kept, (desc(1, true), 3))]);
+    let (pin, dir) = joined(marks.clone())?;
+    let base = dir.base;
+    let map = || Map {
+        items: BTreeMap::new(),
+        bitmap: vec![],
+    };
+    let (db, pins) = (Connection::open_in_memory()?, Pins::default());
+    Replica::install(&db, &pins, pin, dir, map(), State::default())?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.image
+        .pin
+        .collect(&array([uint(2), before_the_chain(2, |_| {})?]))?;
+    let pin = &mac.image.pin;
+    assert_eq!((pin.floor, pin.deletions()), (2, &marks));
+    let read = |id: Digest, old: Value| array([bytes(id), old, Value::Null]);
+    let reads = array([read(gone, Value::Null), read(kept, desc(1, true))]);
+    assert_eq!(mac.image.read_set([gone, kept].into_iter())?, reads);
+
+    let signer = pin.stored.local;
+    let check = |reads: Value| -> Result<bool> {
+        let slot = Slot {
+            scope: pin.manifest()?.scope,
+            author: signer,
+            incarnation: [1; 16],
+            sequence: 1,
+            operation: [4; 16],
+            expires: 102,
+        };
+        let batch = Batch {
+            ticket: slot.ticket(&slot.sign(&A)?, [2; 16], 100, pin.hash(), 5)?,
+            clock: Clock {
+                millis: 100000,
+                counter: 1,
+                device: signer,
+            },
+            floor: 2,
+            dependencies: array([]),
+            reads,
+            writes: array([gone, kept].map(|id| array([bytes(id), desc(2, false)]))),
+        };
+        let signed = batch.sign(&A)?;
+        let mut tree = Tree::default();
+        for id in [gone, kept] {
+            tree.set(id, Some(&desc(2, false)))?;
+        }
+        let transition = hash_value("batch", &signed);
+        let next = Manifest {
+            scope: slot.scope.clone(),
+            revision: 5,
+            positions: array([array([
+                bytes(signer),
+                bytes([1; 16]),
+                uint(1),
+                bytes(transition),
+            ])]),
+            root: state_root(tree.root(), base, &[]),
+            transition,
+            parent: Some(pin.hash()),
+            signer,
+        };
+        let proof = next.proof(&A, &batch, signed)?;
+        let target = continuity::HeadCut {
+            revision: 5,
+            hash: hash_value("manifest", &tuple::<2>(&proof)?[1]),
+            floor: 2,
+        };
+        let source = continuity::Source::Pinned(map());
+        let directory = &mac.image.directory;
+        Ok(continuity::verify(pin, directory, source, &[encode(&proof)], target).is_ok())
+    };
+    assert!(check(reads)?);
+    assert!(!check(array([
+        read(gone, Value::Null),
+        read(kept, Value::Null)
+    ]))?);
     Ok(())
 }
 
