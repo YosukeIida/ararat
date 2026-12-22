@@ -137,13 +137,19 @@ impl Replica<'_> {
         now: u64,
         paced: bool,
     ) -> Result<Option<(usize, Intent, Option<Prepared>)>> {
-        if matches!(self.image.queue[0].plan, Plan::Oversized)
+        if self
+            .image
+            .queue
+            .front()
+            .is_some_and(|i| i.plan.held().is_some())
             && !self.resume_held(s, local, now)?
         {
             return Ok(None);
         }
         let q = &self.image.queue;
-        let first = &q[0];
+        let Some(first) = q.front() else {
+            return Ok(None);
+        };
         if paced && !first.clear && first.expires == 0 && matches!(first.plan, Plan::Open) {
             let mut upper = q.len();
             let mut lower = 1;
@@ -162,13 +168,13 @@ impl Replica<'_> {
                     break;
                 }
                 batch.id = crypto::random()?;
-                if let Ok(Some(p)) = self.build(s, &batch, local, now)
-                    && p.fits(&self.image.pin, 0)?
-                {
-                    lower = n;
-                    best = Some((n, batch, Some(p)));
-                } else {
-                    upper = n - 1;
+                match self.build(s, &batch, local, now) {
+                    Ok(Some(p)) if p.fits(&self.image.pin, 0)? => {
+                        lower = n;
+                        best = Some((n, batch, Some(p)));
+                    }
+                    Err(BuildError::Failure(e)) => return Err(e),
+                    _ => upper = n - 1,
                 }
                 n = (upper + lower).div_ceil(2);
             }
@@ -176,7 +182,22 @@ impl Replica<'_> {
                 return Ok(best);
             }
         }
-        Ok(Some((1, first.clone(), self.build(s, first, local, now)?)))
+        match self.build(s, first, local, now) {
+            Ok(p) => Ok(Some((1, first.clone(), p))),
+            Err(BuildError::Failure(e)) => Err(e),
+            Err(BuildError::Validation(_)) => {
+                let first = &mut self.image.queue[0];
+                first.plan = Plan::Validation;
+                first.id = crypto::random()?;
+                if !self.resume_held(s, local, now)? {
+                    return Ok(None);
+                }
+                let Some(first) = self.image.queue.front() else {
+                    return Ok(None);
+                };
+                Ok(Some((1, first.clone(), self.build(s, first, local, now)?)))
+            }
+        }
     }
 }
 
@@ -295,12 +316,24 @@ impl Image {
             all.ops.push(op);
             all.before.push(current);
         }
+        let unknown = view
+            .items
+            .values()
+            .filter_map(|item| {
+                let parent = item.membership.parent.as_ref()?;
+                (!view.items.contains_key(parent)
+                    && !self.state.winning().contains_key(&Key::v1("item", parent))
+                    && !local.items.contains_key(parent))
+                .then_some(item.id.clone())
+            })
+            .collect::<BTreeSet<_>>();
         view.repair_tree();
         let repaired = records::project(&view)?;
         for i in (0..all.ops.len()).rev() {
             let op = &mut all.ops[i];
             if op.key.kind == "item"
                 && op.body.is_some()
+                && !unknown.contains(&op.key.id)
                 && let Some(raw) = repaired.get(&op.key)
             {
                 op.body = Some(raw.clone());
@@ -320,10 +353,13 @@ impl Image {
                 .iter()
                 .flat_map(|&j| &sources[j])
                 .collect::<BTreeMap<_, _>>();
+            let validation = origins
+                .values()
+                .any(|source| source.plan == Plan::Validation);
             let held = origins.values().any(|source| {
                 matches!(source.plan, Plan::Oversized) && source.ops.len() <= unit.len()
             }) || unit.iter().any(|&j| parents.contains(&all.ops[j].key.id));
-            if !held && origins.values().all(|source| source.references.is_empty()) {
+            if !held && !validation && origins.values().all(|source| source.references.is_empty()) {
                 free.extend(unit);
                 continue;
             }
@@ -334,6 +370,8 @@ impl Image {
             let mut part = all.part(&unit)?;
             if held {
                 part.plan = Plan::Oversized;
+            } else if validation {
+                part.plan = Plan::Validation;
             }
             for source in origins.values() {
                 part.references.extend_from_slice(&source.references);
@@ -387,7 +425,7 @@ impl Replica<'_> {
                 return Ok(false);
             }
         }
-        let (removed, departures) = self.image.rebase_held(local)?;
+        let (mut removed, departures) = self.image.rebase_held(local)?;
         let mut blocked = BTreeSet::new();
         let mut index = 0;
         while let Some(intent) = self.image.queue.get(index) {
@@ -414,28 +452,48 @@ impl Replica<'_> {
                 self.image.queue.insert(index, next);
                 continue;
             }
-            if let Some(p) = self.build(s, intent, local, now)?
-                && !p.fits(&self.image.pin, 0)?
-            {
-                let parts = self.parts(intent, &s.keys, &p, local)?;
+            let retry = match self.build(s, intent, local, now) {
+                Err(BuildError::Failure(e)) => return Err(e),
+                Ok(None) => {
+                    removed.extend(intent.ops.iter().map(|o| o.key.clone()));
+                    self.image.queue.remove(index);
+                    continue;
+                }
+                Err(BuildError::Validation(e)) => {
+                    let units = intent.grouping(local, false)?.units;
+                    let parts = units
+                        .iter()
+                        .map(|unit| intent.part(unit))
+                        .collect::<Result<Vec<_>>>()?;
+                    if parts.len() == 1 {
+                        eprintln!("Sync validation failed: {}", e.0);
+                    }
+                    Some((Plan::Validation, parts))
+                }
+                Ok(Some(p)) if !p.fits(&self.image.pin, 0)? => {
+                    Some((Plan::Oversized, self.parts(intent, &s.keys, &p, local)?))
+                }
+                _ => None,
+            };
+            if let Some((reason, parts)) = retry {
                 if parts.len() > 1 {
                     self.image.queue.remove(index);
                     for part in parts.into_iter().rev() {
                         self.image.queue.insert(index, part);
                     }
-                } else {
-                    intent.block(&mut blocked, &departures)?;
-                    if !matches!(intent.plan, Plan::Oversized) {
-                        let held = &mut self.image.queue[index];
-                        held.plan = Plan::Oversized;
-                        held.id = crypto::random()?;
-                    }
-                    index += 1;
+                    continue;
                 }
+                intent.block(&mut blocked, &departures)?;
+                if intent.plan != reason {
+                    let held = &mut self.image.queue[index];
+                    held.plan = reason;
+                    held.id = crypto::random()?;
+                }
+                index += 1;
                 continue;
             }
             let mut next = self.image.queue.remove(index).unwrap();
-            if matches!(next.plan, Plan::Oversized) {
+            if next.plan.held().is_some() {
                 next.id = crypto::random()?;
                 next.plan = Plan::Packed;
             }
@@ -604,7 +662,7 @@ pub(in crate::sync) fn import_conflict(
     image.import_pending(db)?;
     for pending in &image.queue {
         let (clock, ops) =
-            image.operations(pending, millis / 1000, pending.clear.then_some(before))?;
+            image.operations(&keys, pending, millis / 1000, pending.clear.then_some(before))?;
         if ops.is_empty() {
             continue;
         }
@@ -636,9 +694,19 @@ pub(in crate::sync) fn import_conflict(
             continue;
         };
         let part = intent.part(&unit)?;
-        if let Some(p) = image.build(&keys, None, &manifest, &part, millis / 1000, None)?
-            && !p.fits(&image.pin, 64 * 1024)?
-        {
+        let fits = |part: &Intent| -> Result<bool> {
+            let built = image.build(&keys, None, &manifest, part, millis / 1000, None)?;
+            built.map_or(Ok(true), |p| p.fits(&image.pin, 64 * 1024))
+        };
+        if fits(&part)? {
+            continue;
+        }
+        let runs = part.grouping(before, true)?.units;
+        let mut sendable = runs.len() > 1;
+        for run in runs {
+            sendable = sendable && fits(&part.part(&run)?)?;
+        }
+        if !sendable {
             large.push(root.id.clone());
         }
     }

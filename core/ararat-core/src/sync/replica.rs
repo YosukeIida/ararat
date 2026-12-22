@@ -33,7 +33,7 @@ mod send;
 pub(super) use send::import_conflict;
 pub use pace::{Limit, SendStatus};
 use reset::{Contact, Contacts, Recovery};
-pub use reset::{Notice, Review, StopReason};
+pub use reset::{Notice, RestoreLoss, Review, StopReason};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AckError {
@@ -69,6 +69,17 @@ enum Plan {
     Open,
     Packed,
     Oversized,
+    Validation,
+}
+
+impl Plan {
+    fn held(&self) -> Option<Limit> {
+        match self {
+            Self::Oversized => Some(Limit::Oversized),
+            Self::Validation => Some(Limit::Validation),
+            Self::Packed | Self::Open => None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -116,6 +127,7 @@ struct Image {
     ack_limit: u64,
     contact: Contacts,
     recovery: Recovery,
+    #[serde(deserialize_with = "reset::load_notices")]
     notices: Vec<Notice>,
     discard: BTreeSet<Key>,
     #[serde(skip)]
@@ -447,19 +459,20 @@ impl<'a> Replica<'a> {
         self.persist_checked(change, |_| Ok(()))
     }
 
-    fn persist_checked(&mut self, change: Change, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
-        let discarded = matches!(change, Change::Discard(_));
-        let empty = self.image.queue.is_empty();
-        if empty
-            || (discarded || self.image.contact.blocked_since.is_some())
-                && self.blocked_restores().is_empty()
-        {
-            if empty || discarded {
-                self.image.ack_limit = self.image.revision()?;
-            }
+    fn persist_checked(&mut self, mut change: Change, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
+        let old = self.anchor.take();
+        let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
+        if let Change::Receive { state, released, .. } = &mut change {
+            self.image.import_pending(&tx)?;
+            self.image.notify_deleted_restores(state)?;
+            released.extend(self.image.discard_ops(&BTreeSet::new())?);
+        }
+        if self.image.queue.is_empty() && self.image.attempt.is_none() {
+            self.image.ack_limit = self.image.revision()?;
+        }
+        if self.image.contact.blocked_since.is_some() && self.blocked_restores().is_empty() {
             self.image.contact.blocked_since = None;
         }
-        let old = self.anchor.take();
         if self.image.pin.generation() > 0 && old.is_none() {
             return Err(invalid("Reopen interrupted sync writer"));
         }
@@ -469,7 +482,6 @@ impl<'a> Replica<'a> {
             .generation()
             .checked_add(1)
             .ok_or_else(|| invalid("Writer generation exhausted"))?;
-        let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
         check(&tx)?;
         let prior: Option<Vec<u8>> = tx
             .query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| {

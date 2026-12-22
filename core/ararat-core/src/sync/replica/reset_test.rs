@@ -249,6 +249,48 @@ fn lost_response_http() -> Result<()> {
 }
 
 #[test]
+fn deadline_notice_keeps_the_local_tab_after_discard() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings
+        .insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://recover.test").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    ws.items.get_mut(&tab).unwrap().title = Some("Recovery".into());
+    let key = Key::v1("item", &tab);
+    let restore = Operation {
+        body: Some(records::project(&ws)?[&key].clone()),
+        key: key.clone(),
+        verb: Verb::Restore,
+    };
+    mac.queue(vec![restore], vec![])?;
+    ws.items.get_mut(&tab).unwrap().title = Some("Renamed".into());
+    mac.queue(
+        vec![Operation {
+            body: Some(records::project(&ws)?[&key].clone()),
+            key: key.clone(),
+            verb: Verb::Put,
+        }],
+        vec![],
+    )?;
+    mac.discard_due(BTreeSet::from([key.clone()]))?;
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.pending(), 0);
+    assert_eq!(
+        mac.notices(),
+        &[Notice::RestoreDiscarded {
+            key,
+            title: "Renamed".into(),
+            url: Some("https://recover.test".into()),
+            reason: RestoreLoss::RetryDeadline,
+        }]
+    );
+    Ok(())
+}
+
+#[test]
 fn daily_reports_do_not_extend_restore_deadline_across_rotation() -> Result<()> {
     let (db, pins) = setup()?;
     let mut mac = Replica::open(&db, &pins)?;
@@ -292,14 +334,25 @@ fn daily_reports_do_not_extend_restore_deadline_across_rotation() -> Result<()> 
     assert_eq!(
         mac.notices(),
         &[
-            Notice::RestoreDiscarded(Key::v1("future", "later")),
-            Notice::RestoreDiscarded(Key::v1("future", "recover"))
+            Notice::RestoreDiscarded {
+                key: Key::v1("future", "later"),
+                title: "later".into(),
+                url: None,
+                reason: RestoreLoss::RetryDeadline,
+            },
+            Notice::RestoreDiscarded {
+                key: Key::v1("future", "recover"),
+                title: "recover".into(),
+                url: None,
+                reason: RestoreLoss::RetryDeadline,
+            }
         ]
     );
     assert_ne!(mac.image.queue[0].id, original);
     assert_eq!(mac.image.queue[0].ops, vec![edit("keep")]);
     Ok(())
 }
+
 #[test]
 fn conflicting_signed_head_stops_even_after_restart() -> Result<()> {
     let (db, pins) = setup()?;
@@ -441,7 +494,15 @@ fn explicit_discard_preserves_other_restores_and_edits() -> Result<()> {
     assert!(matches!(poll(&mut mac, &relay, 1)?, Progress::Wait(_)));
     let mac = Replica::open(&db, &pins)?;
     assert_eq!(mac.image.queue[0].ops, vec![b, edit("keep")]);
-    assert_eq!(mac.notices(), &[Notice::RestoreDiscarded(a.key)]);
+    assert_eq!(
+        mac.notices(),
+        &[Notice::RestoreDiscarded {
+            key: a.key,
+            title: "one".into(),
+            url: None,
+            reason: RestoreLoss::UserDiscard,
+        }]
+    );
     Ok(())
 }
 
@@ -1571,7 +1632,10 @@ fn pending_count_includes_captured_clear_once_across_import() -> Result<()> {
         [],
     )?;
     let mut mac = Replica::open(&db, &pins)?;
-    let ids = (0..65).chain([0]).map(|n| n.to_string()).collect::<Vec<_>>();
+    let ids = (0..65)
+        .chain([0])
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
     mac.image.queue_clear(&ids)?;
     assert_eq!(mac.image.queue.len(), 2);
     assert_eq!(mac.image.queue[1].ops.len(), 1);
@@ -1835,7 +1899,12 @@ fn rotation_reset_roster_http() -> Result<()> {
     let read = crypto::epoch_key(&new_content, next.group(), next.epoch(), "relay");
     fixture(
         "rotate-state",
-        array([signed.clone(), bytes(next.base()), bytes(public_key(&read))]),
+        array([
+            signed.clone(),
+            bytes(next.base()),
+            bytes(public_key(&read)),
+            uint(0),
+        ]),
     )?;
     let relay = BoundaryHttp(Cell::new(false));
     let client = Client::new(
@@ -2378,7 +2447,12 @@ fn oversized_edit_allows_collection_unless_a_restore_depends_on_it() -> Result<(
             assert_eq!(saved.pending(), 1);
             assert_eq!(
                 saved.notices(),
-                &[Notice::RestoreDiscarded(Key::v1("future", "restore"))]
+                &[Notice::RestoreDiscarded {
+                    key: Key::v1("future", "restore"),
+                    title: "restore".into(),
+                    url: None,
+                    reason: RestoreLoss::RetryDeadline
+                }]
             );
         }
     }
@@ -2531,5 +2605,689 @@ fn held_rebase_waits_for_reservation_and_commits_queue_with_ack() -> Result<()> 
         let mac = Replica::open(&db, &pins)?;
         assert_eq!((mac.pending(), mac.image.ack_limit), (1, 2));
     }
+    Ok(())
+}
+
+#[test]
+fn joined_state_reads_rows_of_a_replaced_device() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (next, head, _, rows) = replacement_after_commit(&a)?;
+    check_join(&a, next, head, rows, false)
+}
+
+#[test]
+fn joined_state_reads_deletions_of_a_replaced_device() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let writer = digest(&public_key(&a.peers[0].signing));
+    let incarnation = a.epoch.roster().admission_hash(&writer).unwrap()[..16]
+        .try_into()
+        .unwrap();
+    let (written, rows) = write_remote(&a, &a.heads[1], &a.peers[0], incarnation, true)?;
+    let (_, next, c) = replace_peer(&a, &a.history, &a.epoch, &a.peers[0])?;
+    let head = signed_replacement(&written, &a.peers[0], &next, &c)?;
+    check_join(&a, next, head, rows, true)
+}
+
+fn check_join(a: &Admissions, next: Epoch, head: Value, rows: Value, deleted: bool) -> Result<()> {
+    let directory = Directory {
+        base: next.base(),
+        entries: vec![],
+    };
+    let members = next
+        .roster()
+        .tip()
+        .members
+        .iter()
+        .map(|(id, m)| {
+            (
+                m.sign,
+                next.roster().admission_hash(id).unwrap()[..16]
+                    .try_into()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let mut pin = StatePin::from_trusted(
+        &encode(&head),
+        members,
+        &directory,
+        digest(&public_key(&a.genesis.keys.signing)),
+    )?;
+    let [row] = tuple(&rows)?;
+    let [rev, id, raw] = tuple(row)?;
+    let mut pages = receive::Pages::default();
+    pages
+        .rows
+        .insert(fixed(id)?, (natural(rev)?, binary(raw)?.to_vec()));
+    let mut map = Map::default();
+    let desc = tuple::<2>(&decode(binary(raw)?, LOG_LIMIT)?)?[0].clone();
+    if deleted {
+        pin.deletions.insert(fixed(id)?, (desc, natural(rev)?));
+        pin.stored.deletion_hash =
+            crate::sync::catchup::continuity::deletion_digest(&pin.deletions);
+    } else {
+        map.items.insert(fixed(id)?, desc);
+    }
+    let candidate = verify(
+        &pin,
+        &directory,
+        Source::Pinned(map),
+        &[],
+        HeadCut {
+            revision: pin.manifest()?.revision,
+            hash: pin.hash(),
+            floor: 1,
+        },
+    )
+    .unwrap();
+    let keys = ItemKeys::new(&a.genesis.secrets.content, next.group(), next.epoch());
+    let state = join::joined_state(&candidate, next.roster(), &keys, pages, 1)?;
+    let entry = &state.winning()[&edit("remote").key];
+    assert_eq!(entry.operation.verb == Verb::Delete, deleted);
+    if deleted {
+        let writer = digest(&public_key(&a.peers[0].signing));
+        assert_eq!(
+            entry.dot.incarnation,
+            a.epoch.roster().admission_hash(&writer).unwrap()[..16]
+        );
+    }
+    Ok(())
+}
+
+fn replace_peer(
+    a: &Admissions,
+    history: &[Vec<u8>],
+    epoch: &Epoch,
+    old: &DeviceKeys,
+) -> Result<(Vec<Vec<u8>>, Epoch, DeviceKeys)> {
+    let newer = DeviceKeys::generate()?;
+    let mut history = history.to_vec();
+    history.push(Proposal::replace(epoch, &a.genesis.secrets, old, &newer, None)?.roster);
+    let next = Epoch::verify_roster(
+        &history,
+        epoch.group(),
+        epoch.generation(),
+        public_key(&a.genesis.keys.signing),
+        &a.genesis.secrets.content,
+    )?;
+    Ok((history, next, newer))
+}
+
+struct NextSlot(Attempt, u64);
+impl Transport for NextSlot {
+    fn execute(&self, r: Request) -> Result<Response> {
+        let slot = r.url.ends_with("/slot");
+        let mut reply = self.0.execute(r)?;
+        if slot {
+            let mut value = tuple::<3>(&decode(&reply.body, LOG_LIMIT)?)?.clone();
+            let mut ticket = tuple::<6>(&value[0])?.clone();
+            ticket[5] = uint(self.1);
+            value[0] = array(ticket);
+            reply.body = encode(&array(value));
+        }
+        Ok(reply)
+    }
+}
+
+fn write_remote(
+    a: &Admissions,
+    head: &Value,
+    writer: &DeviceKeys,
+    incarnation: [u8; 16],
+    delete: bool,
+) -> Result<(Value, Value)> {
+    let local = digest(&public_key(&writer.signing));
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let dir = Directory {
+        base: a.epoch.base(),
+        entries: vec![],
+    };
+    let pin = StatePin::from_trusted(
+        &encode(head),
+        vec![
+            (public_key(&a.genesis.keys.signing), [1; 16]),
+            (public_key(&writer.signing), incarnation),
+        ],
+        &dir,
+        local,
+    )?;
+    Replica::install(&db, &pins, pin, dir, Map::default(), State::default())?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let keys = ItemKeys::new(&a.genesis.secrets.content, a.epoch.group(), a.epoch.epoch());
+    let mut parent = head.clone();
+    let mut removal = edit("remote");
+    (removal.verb, removal.body) = (Verb::Delete, None);
+    let mut rows = array([]);
+    for op in std::iter::once(edit("remote")).chain(delete.then_some(removal)) {
+        mac.queue(vec![op], vec![])?;
+        let rev = natural(&tuple::<7>(&tuple::<2>(&parent)?[0])?[1])? + 1;
+        let mut initial = pages(1, parent.clone());
+        initial.base = a.epoch.base();
+        let relay = NextSlot(
+            Attempt {
+                pages: initial,
+                released: Cell::new(false),
+                times: Cell::new(0),
+            },
+            rev,
+        );
+        let client = Client::new(
+            &relay,
+            loopback(),
+            a.epoch.group(),
+            a.epoch.generation(),
+            Zeroizing::new(*writer.signing),
+        )?;
+        let sent = mac
+            .sync(
+                &client,
+                &a.genesis.secrets.content,
+                &READ,
+                NOW,
+                128,
+                &Workspace::default(),
+            )
+            .map_err(|e| e.0);
+        assert!(mac.image.attempt.is_some(), "{sent:?}");
+        let commit = decode(mac.image.attempt.as_ref().unwrap(), LOG_LIMIT)?;
+        let [proof, bodies] = tuple(&commit)?;
+        let [batch, next] = tuple(proof)?;
+        let write = &list(&tuple::<6>(&tuple::<2>(batch)?[0])?[5])?[0];
+        let [id, desc] = tuple(write)?;
+        let row = array([desc.clone(), list(bodies)?[0].clone()]);
+        rows = array([array([uint(rev), id.clone(), bytes(encode(&row))])]);
+        parent = next.clone();
+        mac.image.receipt = Some((rev, hash_value("manifest", next)));
+        mac.apply_receipt(&keys, &commit)?;
+    }
+    Ok((parent, rows))
+}
+
+fn run_replacement_reset(a: &Admissions, next: &Epoch, head: Value, rows: Value) -> Result<Verb> {
+    let relay = ResetPages {
+        head,
+        rows,
+        missing: 2,
+        boundary: a.heads[0].clone(),
+        base: a.epoch.base(),
+        partial: false,
+    };
+    let (db, pins) = install_peer(a, &a.genesis.keys.signing)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("keep")], vec![])?;
+    assert!(a.run(&mut mac, &relay, 31).is_err());
+    mac.decide(mac.review().unwrap(), true)?;
+    mac.set_reset_roster(next.roster())?;
+    assert_eq!(a.run(&mut mac, &relay, 31)?, Progress::Current);
+    let mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.pending(), 0);
+    Ok(mac.state().winning()[&edit("remote").key].operation.verb)
+}
+
+fn signed_replacement(
+    parent: &Value,
+    signer: &DeviceKeys,
+    next: &Epoch,
+    by: &DeviceKeys,
+) -> Result<Value> {
+    replacement_head(
+        Manifest::from_signed(&public_key(&signer.signing), &encode(parent))?,
+        hash_value("manifest", parent),
+        next,
+        &by.signing,
+    )
+}
+
+#[test]
+fn reset_reads_rows_of_a_device_replaced_while_away() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (history, one, b) = replace_peer(&a, &a.history, &a.epoch, &a.peers[0])?;
+    let first = signed_replacement(&a.heads[1], &a.peers[0], &one, &b)?;
+    let (written, rows) = write_remote(
+        &a,
+        &first,
+        &b,
+        one.roster_tip()[..16].try_into().unwrap(),
+        false,
+    )?;
+    let (_, two, c) = replace_peer(&a, &history, &one, &b)?;
+    let head = signed_replacement(&written, &b, &two, &c)?;
+    assert_eq!(run_replacement_reset(&a, &two, head, rows)?, Verb::Put);
+    Ok(())
+}
+
+#[test]
+fn reset_reads_deletions_of_the_replaced_device() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (written, rows) = write_remote(&a, &a.heads[1], &a.peers[0], [2; 16], true)?;
+    let (_, next, c) = replace_peer(&a, &a.history, &a.epoch, &a.peers[0])?;
+    let head = signed_replacement(&written, &a.peers[0], &next, &c)?;
+    assert_eq!(run_replacement_reset(&a, &next, head, rows)?, Verb::Delete);
+    Ok(())
+}
+
+#[test]
+fn reset_reads_rows_of_the_new_device() -> Result<()> {
+    let a = Admissions::new(1)?;
+    let (_, next, c) = replace_peer(&a, &a.history, &a.epoch, &a.peers[0])?;
+    let link = signed_replacement(&a.heads[1], &a.peers[0], &next, &c)?;
+    let (head, rows) = write_remote(
+        &a,
+        &link,
+        &c,
+        next.roster_tip()[..16].try_into().unwrap(),
+        false,
+    )?;
+    assert_eq!(run_replacement_reset(&a, &next, head, rows)?, Verb::Put);
+    Ok(())
+}
+
+#[test]
+fn discard_consumes_only_the_requested_keys_and_keeps_the_ack() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut a = edit("a");
+    let mut b = edit("b");
+    a.verb = Verb::Restore;
+    b.verb = Verb::Restore;
+    mac.queue(vec![a.clone(), b.clone(), edit("waiting")], vec![])?;
+    behind(&mut mac)?;
+    mac.discard_restore(a.key.clone())?;
+    mac.discard_restore(b.key.clone())?;
+    mac.discard_due(BTreeSet::from([a.key]))?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.image.discard, BTreeSet::from([b.key.clone()]));
+    mac.discard_due(BTreeSet::from([b.key]))?;
+    let mac = Replica::open(&db, &pins)?;
+    assert!(mac.image.discard.is_empty());
+    assert_eq!(mac.image.ack_limit, 1);
+    Ok(())
+}
+
+#[test]
+fn held_rebase_can_remove_the_last_operation() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut op = edit("missing");
+    op.verb = Verb::Delete;
+    op.body = None;
+    mac.queue(vec![op], vec![])?;
+    mac.image.queue[0].plan = Plan::Oversized;
+    mac.image.queue[0].id = crypto::random()?;
+    mac.save()?;
+    assert_eq!(
+        poll(&mut mac, &pages(1, initial().0.sign(&A)?), 1)?,
+        Progress::Current
+    );
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 0);
+    Ok(())
+}
+
+#[test]
+fn key_only_notice_is_migrated_on_save() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let key = Key::v1("item", "lost");
+    let old = pack(&[BTreeMap::from([("RestoreDiscarded", &key)])])?;
+    #[derive(Deserialize)]
+    struct Saved(#[serde(deserialize_with = "reset::load_notices")] Vec<Notice>);
+    mac.image.notices = unpack::<Saved>(&old)?.0;
+    mac.save()?;
+    assert_eq!(
+        Replica::open(&db, &pins)?.notices(),
+        &[Notice::RestoreDiscarded {
+            key,
+            title: "lost".into(),
+            url: None,
+            reason: RestoreLoss::Unknown
+        }]
+    );
+    Ok(())
+}
+
+struct RotatedGroup {
+    a: Admissions,
+    relay: TimedHttp,
+    epoch: Epoch,
+    history: Vec<Vec<u8>>,
+    content: Zeroizing<Digest>,
+    read: Digest,
+}
+
+fn item(id: &str, verb: Verb) -> Operation {
+    Operation {
+        body: (verb != Verb::Delete).then(|| b"true".to_vec()),
+        verb,
+        ..edit(id)
+    }
+}
+
+impl RotatedGroup {
+    fn new() -> Result<(Self, [(Connection, Pins); 2])> {
+        let a = Admissions::new(1)?;
+        a.seed(1)?;
+        let macs = [
+            install_peer(&a, &a.genesis.keys.signing)?,
+            install_peer(&a, &a.peers[0].signing)?,
+        ];
+        let epoch = Epoch::verify_roster(
+            &a.history,
+            a.epoch.group(),
+            a.epoch.generation(),
+            public_key(&a.genesis.keys.signing),
+            &a.genesis.secrets.content,
+        )?;
+        Ok((
+            Self {
+                history: a.history.clone(),
+                content: Zeroizing::new(*a.genesis.secrets.content),
+                epoch,
+                relay: TimedHttp(Cell::new(NOW)),
+                read: READ,
+                a,
+            },
+            macs,
+        ))
+    }
+    fn client(&self, n: usize) -> Result<Client<'_>> {
+        let keys = [&self.a.genesis.keys, &self.a.peers[0]];
+        Client::new(
+            &self.relay,
+            loopback(),
+            self.epoch.group(),
+            self.epoch.generation(),
+            Zeroizing::new(*keys[n].signing),
+        )
+    }
+    fn sync(&self, mac: &mut Replica<'_>, n: usize, ack: bool) -> Result<Progress> {
+        self.relay.0.set(self.relay.0.get() + 61);
+        let now = self.relay.0.get();
+        let client = self.client(n)?;
+        let view = Workspace::default();
+        if !ack {
+            return mac.sync(&client, &self.content, &self.read, now, 128, &view);
+        }
+        let result = mac.periodic_sync(&client, &self.content, &self.read, now, 128, &view);
+        assert!(!matches!(result.ack, Some(Err(_))), "{:?}", result.ack);
+        result.sync
+    }
+    fn settle(&self, macs: &mut [Replica<'_>; 2]) -> Result<()> {
+        for _ in 0..3 {
+            for (n, mac) in macs.iter_mut().enumerate() {
+                assert_eq!(self.sync(mac, n, true)?, Progress::Current);
+            }
+        }
+        let [a, b] = macs;
+        assert_eq!((a.pending(), b.pending()), (0, 0));
+        assert_eq!(a.image.map, b.image.map);
+        assert_eq!(live_keys(a), live_keys(b));
+        Ok(())
+    }
+    fn collect(&self, macs: &mut [Replica<'_>; 2]) -> Result<()> {
+        for _ in 0..40 {
+            self.settle(macs)?;
+            if macs
+                .iter()
+                .all(|m| m.image.pin.floor == m.image.revision().unwrap())
+            {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("not collected")
+    }
+    fn edit(&self, macs: &mut [Replica<'_>; 2], op: Operation) -> Result<()> {
+        macs[0].queue(vec![op], vec![])?;
+        assert_eq!(self.sync(&mut macs[0], 0, false)?, Progress::Current);
+        assert_eq!(self.sync(&mut macs[1], 1, false)?, Progress::Current);
+        assert_eq!(macs[0].pending(), 0);
+        Ok(())
+    }
+    fn rotate(&mut self, macs: &mut [Replica<'_>; 2], names: &[&str]) -> Result<Vec<String>> {
+        use crate::sync::{
+            membership::{DeviceRotation, RecoverySelection},
+            merge::LogState,
+        };
+        let seed = *self.a.genesis.keys.signing;
+        let proposal = Proposal::rotate(DeviceRotation {
+            epoch: &self.epoch,
+            author: &self.a.genesis.keys,
+            selection: RecoverySelection {
+                lost: &[],
+                keep: &[digest(&public_key(&self.a.peers[0].signing))],
+            },
+            lease: [5; 16],
+            snapshot_id: [6; 16],
+            cut: &LogState::default(),
+        })?;
+        self.history.push(proposal.roster);
+        let content = proposal.rotation.unwrap().secrets.content;
+        let next = Epoch::verify_roster(
+            &self.history,
+            self.epoch.group(),
+            self.epoch.generation(),
+            public_key(&seed),
+            &content,
+        )?;
+        let keys = |epoch: &Epoch, content| ItemKeys::new(content, epoch.group(), epoch.epoch());
+        let (old, new) = (keys(&self.epoch, &self.content), keys(&next, &content));
+        let image = &macs[0].image;
+        let mut entries = vec![];
+        let mut carried = vec![];
+        let mut tree = Tree::default();
+        for name in names {
+            let key = edit(name).key;
+            let family = family(&key);
+            let id = old.name(family, name);
+            let saved = image.map.items.get(&id).map(|d| (d.clone(), None));
+            let deleted = image
+                .pin
+                .deletions()
+                .get(&id)
+                .filter(|(_, rev)| *rev > image.pin.floor)
+                .map(|(d, rev)| (d.clone(), Some(*rev)));
+            let Some((desc, rev)) = saved.or(deleted) else {
+                continue;
+            };
+            let id = new.name(family, name);
+            if rev.is_none() {
+                tree.set(id, Some(&desc))?;
+            }
+            carried.push(format!("{name}{}", if rev.is_some() { " deleted" } else { "" }));
+            entries.push((id, desc, rev));
+        }
+        let count = entries.len();
+        let dir = Directory {
+            base: next.base(),
+            entries,
+        };
+        let mut head = image.pin.manifest()?;
+        let prior = head.root;
+        let parent = image.pin.hash();
+        let mut scope = tuple::<6>(&head.scope)?.clone();
+        scope[3] = uint(next.epoch());
+        scope[4] = uint(next.revision());
+        scope[5] = bytes(next.roster_tip());
+        head.scope = array(scope);
+        head.parent = Some(parent);
+        head.revision += 1;
+        head.root = state_root(tree.root(), next.base(), &vec![0; count.div_ceil(8)]);
+        head.transition = next.roster_tip();
+        head.signer = digest(&public_key(&seed));
+        let signed = head.sign(&seed)?;
+        let link = crypto::item::statement(
+            "rotation",
+            &array([
+                bytes(parent),
+                bytes(hash_value("manifest", &signed)),
+                bytes(prior),
+                bytes(head.root),
+                bytes(next.roster_tip()),
+                bytes(next.base()),
+                bytes(dir.digest()?),
+            ]),
+        );
+        let read = *crypto::epoch_key(&content, next.group(), next.epoch(), "relay");
+        fixture(
+            "rotate-state",
+            array([
+                signed.clone(),
+                bytes(next.base()),
+                bytes(public_key(&read)),
+                uint(count as u64),
+            ]),
+        )?;
+        for (n, mac) in macs.iter_mut().enumerate() {
+            let dir = Directory {
+                base: dir.base,
+                entries: dir.entries.clone(),
+            };
+            mac.change_roster(
+                next.roster(),
+                &encode(&signed),
+                Some((dir, crypto::sign(&seed, &link))),
+                &self.client(n)?,
+                &self.content,
+                &read,
+                self.relay.0.get(),
+            )?;
+        }
+        self.epoch = next;
+        self.content = content;
+        self.read = read;
+        Ok(carried)
+    }
+}
+
+fn live_keys(mac: &Replica<'_>) -> Vec<String> {
+    mac.state()
+        .winning()
+        .iter()
+        .filter(|(_, e)| e.operation.body.is_some())
+        .map(|(k, _)| k.id.clone())
+        .collect()
+}
+
+#[test]
+#[ignore]
+fn recreation_after_rotation_http() -> Result<()> {
+    let (mut group, [a, b]) = RotatedGroup::new()?;
+    let mut macs = [Replica::open(&a.0, &a.1)?, Replica::open(&b.0, &b.1)?];
+    let names = ["keep", "one", "two", "three", "four"];
+    for name in names {
+        group.edit(&mut macs, item(name, Verb::Create))?;
+    }
+    for name in &names[1..] {
+        group.edit(&mut macs, item(name, Verb::Delete))?;
+    }
+    let carried = group.rotate(&mut macs, &names)?;
+    assert_eq!(
+        carried,
+        ["keep", "one deleted", "two deleted", "three deleted", "four deleted"]
+    );
+    group.collect(&mut macs)?;
+
+    let mut restore = item("two", Verb::Restore);
+    restore.body = Some(b"false".to_vec());
+    macs[0].queue(vec![restore, item("four", Verb::Create)], vec![])?;
+    for before in &mut macs[0].image.queue[0].before {
+        *before = Some(b"true".to_vec());
+    }
+    let revision = macs[0].image.revision()?;
+    group.settle(&mut macs)?;
+    assert_eq!(macs[0].image.revision()?, revision);
+    assert!(matches!(
+        macs[0].notices(),
+        [Notice::RestoreDiscarded { key, reason: RestoreLoss::RemoteDeletion, .. }] if key.id == "two"
+    ));
+
+    group.edit(&mut macs, item("one", Verb::Create))?;
+    group.settle(&mut macs)?;
+    assert_eq!(live_keys(&macs[0]), ["keep", "one"]);
+
+    group.edit(&mut macs, item("one", Verb::Delete))?;
+    group.collect(&mut macs)?;
+    group.edit(&mut macs, item("one", Verb::Create))?;
+    group.settle(&mut macs)?;
+    assert_eq!(live_keys(&macs[0]), ["keep", "one"]);
+
+    for mac in &mut macs {
+        mac.queue(vec![item("three", Verb::Create)], vec![])?;
+    }
+    group.settle(&mut macs)?;
+    assert_eq!(live_keys(&macs[0]), ["keep", "one", "three"]);
+
+    group.collect(&mut macs)?;
+    assert_eq!(group.rotate(&mut macs, &names)?, ["keep", "one", "three"]);
+    group.collect(&mut macs)?;
+    group.edit(&mut macs, item("two", Verb::Create))?;
+    group.settle(&mut macs)?;
+    assert_eq!(live_keys(&macs[0]), ["keep", "one", "three", "two"]);
+    assert_eq!(macs[0].image.map.items.len(), 4);
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn recreation_by_a_mac_that_joined_after_collection_http() -> Result<()> {
+    recreation_by_a_joined_mac(false)
+}
+
+#[test]
+#[ignore]
+fn recreation_by_a_mac_that_joined_before_collection_http() -> Result<()> {
+    recreation_by_a_joined_mac(true)
+}
+
+fn recreation_by_a_joined_mac(early: bool) -> Result<()> {
+    let (mut group, [a, b]) = RotatedGroup::new()?;
+    let mut macs = [Replica::open(&a.0, &a.1)?, Replica::open(&b.0, &b.1)?];
+    let names = ["keep", "one", "two"];
+    for name in names {
+        group.edit(&mut macs, item(name, Verb::Create))?;
+    }
+    for name in &names[1..] {
+        group.edit(&mut macs, item(name, Verb::Delete))?;
+    }
+    group.rotate(&mut macs, &names)?;
+    group.collect(&mut macs)?;
+    group.edit(&mut macs, item("later", Verb::Create))?;
+    group.edit(&mut macs, item("latest", Verb::Create))?;
+    assert_eq!(group.sync(&mut macs[1], 1, true)?, Progress::Current);
+
+    let [first, second] = macs;
+    let image = &second.image;
+    let mut pin = StatePin::from_trusted(
+        &image.pin.stored.signed,
+        image.pin.stored.members.clone(),
+        &image.directory,
+        image.pin.stored.local,
+    )?;
+    pin.floor = if early { 1 } else { image.pin.floor };
+    let mut state = State::default();
+    state.rotate_verified(&image.pin.manifest()?)?;
+    state.high_water = second.state().high_water();
+    for name in ["keep", "later", "latest"] {
+        let key = edit(name).key;
+        state.replace_verified(second.state().entries[&key].clone(), &key.kind, &key.id)?;
+    }
+    state.finish_verified(&State::default(), &Default::default())?;
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let dir = Directory {
+        base: image.directory.base,
+        entries: image.directory.entries.clone(),
+    };
+    Replica::install(&db, &pins, pin, dir, image.map.clone(), state)?;
+    drop(second);
+    let mut macs = [first, Replica::open(&db, &pins)?];
+    assert!(!macs[1].state().winning().contains_key(&edit("one").key));
+
+    group.edit(&mut macs, item("one", Verb::Create))?;
+    macs[1].queue(vec![item("two", Verb::Create)], vec![])?;
+    assert_eq!(group.sync(&mut macs[1], 1, false)?, Progress::Current);
+    group.settle(&mut macs)?;
+    assert_eq!(live_keys(&macs[1]), ["keep", "later", "latest", "one", "two"]);
     Ok(())
 }

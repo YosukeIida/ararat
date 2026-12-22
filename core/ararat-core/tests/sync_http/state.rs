@@ -3024,3 +3024,891 @@ fn creator_keeps_excluded_space_and_tab_through_edits_and_receive() {
         })
         .unwrap();
 }
+
+#[test]
+fn offline_restore_loses_to_archive_expiry() {
+    received_deletion(true, false, false);
+}
+
+#[test]
+fn offline_restore_loses_to_clear_archive() {
+    received_deletion(true, true, false);
+}
+
+#[test]
+fn offline_rename_loses_without_notice() {
+    received_deletion(false, true, false);
+}
+
+#[test]
+fn committed_restore_followed_by_deletion_has_no_notice() {
+    received_deletion(true, false, true);
+}
+
+fn received_deletion(restore: bool, clear: bool, committed: bool) {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, _) = archive_fixture();
+    ws.create_tab("w", "https://due.test").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    ws.items.get_mut(&tab).unwrap().title = Some("Notes".into());
+    let (a, b) = (
+        Connection::open_in_memory().unwrap(),
+        Connection::open_in_memory().unwrap(),
+    );
+    let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+    start(&a, &pa, A);
+    start(&b, &pb, B);
+    let client =
+        |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+    let (ca, cb) = (client(A), client(B));
+    let mut ma = Replica::open(&a, &pa).unwrap();
+    let mut mb = Replica::open(&b, &pb).unwrap();
+    ma.queue_workspace(&Workspace::default(), &ws).unwrap();
+    let live = ws.clone();
+    ws.archive_item(&tab).unwrap();
+    ma.queue_workspace(&live, &ws).unwrap();
+    ma.sync(&ca, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    let due = NOW + 365 * 86400;
+    mb.sync(&cb, &CONTENT, &CONTENT, due - 100, 128, &ws)
+        .unwrap();
+    let mut local = ws.clone();
+    if restore {
+        local.restore_item("w", &tab).unwrap();
+    } else {
+        local.items.get_mut(&tab).unwrap().title = Some("Changed".into());
+    }
+    ma.queue_workspace(&ws, &local).unwrap();
+    if committed {
+        ma.sync(&ca, &CONTENT, &CONTENT, due - 80, 128, &local)
+            .unwrap();
+        assert_eq!(ma.pending(), 0);
+        mb.sync(&cb, &CONTENT, &CONTENT, due - 70, 128, &local)
+            .unwrap();
+    }
+    if clear {
+        mb.clear_archive(std::slice::from_ref(&tab)).unwrap();
+    } else {
+        mb.queue(
+            vec![Operation {
+                key: Key::v1("item", &tab),
+                verb: Verb::Delete,
+                body: None,
+            }],
+            vec![],
+        )
+        .unwrap();
+    }
+    mb.sync(&cb, &CONTENT, &CONTENT, due, 128, &ws).unwrap();
+    ma.sync(&ca, &CONTENT, &CONTENT, due + 60, 128, &local)
+        .unwrap();
+    assert!(mb.notices().is_empty());
+    let mut reopened = Replica::open(&a, &pa).unwrap();
+    assert!(!reopened.workspace(&local).unwrap().items.contains_key(&tab));
+    assert_eq!(reopened.pending(), 0);
+    if restore && !committed {
+        assert_eq!(
+            reopened.notices(),
+            &[Notice::RestoreDiscarded {
+                key: Key::v1("item", &tab),
+                title: "Notes".into(),
+                url: Some("https://due.test".into()),
+                reason: RestoreLoss::RemoteDeletion,
+            }]
+        );
+    } else {
+        assert!(reopened.notices().is_empty());
+    }
+    reopened.dismiss_notice().unwrap();
+    assert!(Replica::open(&a, &pa).unwrap().notices().is_empty());
+}
+
+mod restore_notices {
+    use super::*;
+    use ararat_core::model::SplitSide;
+
+    struct Pair {
+        a: Connection,
+        b: Connection,
+        pa: MemoryPins,
+        pb: MemoryPins,
+        relay: LocalState,
+    }
+    impl Pair {
+        fn new(shared: &Workspace) -> Self {
+            let relay = LocalState::default();
+            relay.restarts.set(1);
+            let p = Pair {
+                a: Connection::open_in_memory().unwrap(),
+                b: Connection::open_in_memory().unwrap(),
+                pa: MemoryPins::default(),
+                pb: MemoryPins::default(),
+                relay,
+            };
+            start(&p.a, &p.pa, A);
+            start(&p.b, &p.pb, B);
+            Replica::open(&p.a, &p.pa)
+                .unwrap()
+                .queue_workspace(&Workspace::default(), shared)
+                .unwrap();
+            p.sync(true, NOW, shared);
+            p.sync(false, NOW + 1, shared);
+            p
+        }
+        fn sync(&self, first: bool, at: u64, ws: &Workspace) {
+            let (db, pins, key) = if first {
+                (&self.a, &self.pa, A)
+            } else {
+                (&self.b, &self.pb, B)
+            };
+            let client = SyncClient::new(
+                &self.relay,
+                loopback(),
+                GROUP,
+                GENERATION,
+                Zeroizing::new(key),
+            )
+            .unwrap();
+            assert_eq!(
+                Replica::open(db, pins)
+                    .unwrap()
+                    .sync(&client, &CONTENT, &CONTENT, at, 128, ws)
+                    .unwrap(),
+                Progress::Current
+            );
+        }
+        fn delete(&self, ids: &[String], ws: &Workspace) {
+            Replica::open(&self.b, &self.pb)
+                .unwrap()
+                .queue(
+                    ids.iter()
+                        .map(|id| Operation {
+                            key: Key::v1("item", id),
+                            verb: Verb::Delete,
+                            body: None,
+                        })
+                        .collect(),
+                    vec![],
+                )
+                .unwrap();
+            self.sync(false, NOW + 2, ws);
+        }
+        fn edits(&self, steps: &[Workspace]) {
+            for pair in steps.windows(2) {
+                Replica::open(&self.a, &self.pa)
+                    .unwrap()
+                    .queue_workspace(&pair[0], &pair[1])
+                    .unwrap();
+            }
+        }
+        fn result(&self, at: u64, ws: &Workspace) -> Vec<(String, Option<String>)> {
+            self.sync(true, at, ws);
+            Replica::open(&self.a, &self.pa)
+                .unwrap()
+                .notices()
+                .iter()
+                .map(|n| match n {
+                    Notice::RestoreDiscarded { title, url, .. } => (title.clone(), url.clone()),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        }
+    }
+    fn calm(ws: &mut Workspace) {
+        ws.last_selected.clear();
+    }
+    fn tab(ws: &mut Workspace, url: &str, title: &str) -> String {
+        ws.create_tab("w", url).unwrap();
+        let id = ws.selected("w").unwrap().to_owned();
+        ws.items.get_mut(&id).unwrap().title = Some(title.into());
+        id
+    }
+    struct Conflict<'a>(&'a LocalState, RefCell<Option<Vec<u8>>>);
+    impl Transport for Conflict<'_> {
+        fn execute(&self, r: Request) -> Result<Response, StoreError> {
+            if r.url.ends_with("/commit") {
+                let mut first = self.1.borrow_mut();
+                if first.is_none() {
+                    *first = Some(r.body);
+                    return Err(StoreError::new("request lost".into()));
+                }
+                if first.as_ref() == Some(&r.body) {
+                    return Ok(retry(409, Value::Null));
+                }
+            }
+            self.0.execute(r)
+        }
+    }
+
+    #[test]
+    fn conflict_empties_the_queue_after_a_lost_rename_or_restore() {
+        for restore in [false, true] {
+            let (ws, id) = archive_fixture();
+            let p = Pair::new(&ws);
+            let mut next = ws.clone();
+            if restore {
+                next.restore_item("w", &id).unwrap();
+                next.last_selected = ws.last_selected.clone();
+            } else {
+                next.items.get_mut(&id).unwrap().title = Some("Renamed".into());
+            }
+            p.edits(&[ws.clone(), next.clone()]);
+            let relay = Conflict(&p.relay, RefCell::default());
+            let c =
+                SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+            let run = |at| {
+                Replica::open(&p.a, &p.pa).unwrap().sync(
+                    &c,
+                    &CONTENT,
+                    &CONTENT,
+                    NOW + at,
+                    128,
+                    &next,
+                )
+            };
+            assert!(run(2).is_err());
+            p.delete(&[id], &ws);
+            for at in [60, 120] {
+                assert_eq!(run(at).unwrap(), Progress::Current);
+                let mac = Replica::open(&p.a, &p.pa).unwrap();
+                assert_eq!(mac.pending(), 0);
+                assert_eq!(mac.notices().len(), usize::from(restore));
+            }
+        }
+    }
+
+    #[test]
+    fn deletion_of_a_held_restore_notifies_once() {
+        let (ws, id) = archive_fixture();
+        let p = Pair::new(&ws);
+        let mut next = ws.clone();
+        next.restore_item("w", &id).unwrap();
+        next.items.get_mut(&id).unwrap().membership.parent = Some("unknown".into());
+        next.items.get_mut(&id).unwrap().title = Some("Recovered".into());
+        next.last_selected = ws.last_selected.clone();
+        p.edits(&[ws.clone(), next.clone()]);
+        p.sync(true, NOW + 1, &next);
+        assert_eq!(Replica::open(&p.a, &p.pa).unwrap().pending(), 1);
+        p.delete(&[id], &ws);
+        for at in [3, 4] {
+            assert_eq!(
+                p.result(NOW + at, &next),
+                vec![("Recovered".into(), Some("https://archive.test".into()))]
+            );
+            assert_eq!(Replica::open(&p.a, &p.pa).unwrap().pending(), 0);
+        }
+    }
+
+    #[test]
+    fn queued_move_and_nested_creation_survive_deleted_destination() {
+        for nested in [false, true] {
+            let (mut ws, _) = archive_fixture();
+            let id = tab(&mut ws, "https://free.test", "Free");
+            ws.create_folder("target", "Target", &ws.spaces[0].pinned.clone(), 0, &[])
+                .unwrap();
+            let p = Pair::new(&ws);
+            let mut one = ws.clone();
+            if nested {
+                one.create_folder("inner", "Inner", "target", 0, &[])
+                    .unwrap();
+            }
+            let mut two = one.clone();
+            two.move_item(&id, if nested { "inner" } else { "target" }, 0, true)
+                .unwrap();
+            p.edits(&[ws.clone(), one, two.clone()]);
+            p.delete(&["target".into()], &ws);
+            p.sync(true, NOW + 3, &two);
+            p.sync(false, NOW + 4, &ws);
+            let a = Replica::open(&p.a, &p.pa).unwrap();
+            let b = Replica::open(&p.b, &p.pb).unwrap();
+            assert_eq!(a.pending(), 0);
+            assert_eq!(a.state().winners(), b.state().winners());
+            let view = b.workspace(&ws).unwrap();
+            let root = if nested { "inner" } else { &id };
+            assert_eq!(
+                view.items[root].membership.parent.as_ref(),
+                Some(&ws.spaces[0].today)
+            );
+            if nested {
+                assert_eq!(view.items[&id].membership.parent.as_deref(), Some("inner"));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_clear_refreshes_the_item_restored_on_the_peer() {
+        let (ws, id) = archive_fixture();
+        let p = Pair::new(&ws);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica");
+        let pins = Arc::new(Names::default());
+        let (store, local) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+        start(&Connection::open(&path).unwrap(), &pins.0.pins, B);
+        drop(store);
+        let (store, _) = Store::open_pinned(&path, None, pins).unwrap();
+        let client =
+            SyncClient::new(&p.relay, loopback(), GROUP, GENERATION, Zeroizing::new(B)).unwrap();
+        let run = |at| {
+            store
+                .with_replica(|r| r.sync(&client, &CONTENT, &CONTENT, at, 128, &local))
+                .unwrap()
+        };
+        assert_eq!(run(NOW + 1), Progress::Current);
+        store
+            .with_replica(|r| r.clear_archive(std::slice::from_ref(&id)))
+            .unwrap();
+        let mut restored = ws.clone();
+        restored.restore_item("w", &id).unwrap();
+        p.edits(&[ws, restored.clone()]);
+        p.sync(true, NOW + 2, &restored);
+        assert_eq!(run(NOW + 3), Progress::Current);
+        let local = store.with_replica(|r| r.local_workspace()).unwrap();
+        assert!(local.items.contains_key(&id) && !local.is_archived(&id));
+    }
+
+    #[test]
+    fn clear_after_a_hold_excludes_its_own_expired_tab_from_pending() {
+        let (mut ws, archived) = archive_fixture();
+        let id = tab(&mut ws, "https://expired.test", "Expired");
+        let other = tab(&mut ws, "https://other.test", "Current");
+        ws.last_selected.insert(id.clone(), 1);
+        ws.last_selected.insert(other, NOW * 1000);
+        let p = Pair::new(&ws);
+        let mut bad = ws.clone();
+        bad.items.get_mut(&archived).unwrap().membership.parent = Some("unknown".into());
+        p.edits(&[ws.clone(), bad]);
+        let mut writer = Replica::open(&p.a, &p.pa).unwrap();
+        writer.clear_archive(std::slice::from_ref(&id)).unwrap();
+        writer
+            .queue(vec![edit("dependent")], vec![Key::v1("item", &archived)])
+            .unwrap();
+        p.sync(true, NOW + 2, &ws);
+        let writer = Replica::open(&p.a, &p.pa).unwrap();
+        assert_eq!(writer.pending(), 2);
+        assert_eq!(writer.send_status().unwrap().limit, Some(Limit::Validation));
+        assert!(!writer.workspace(&ws).unwrap().items.contains_key(&id));
+        assert!(
+            !writer
+                .state()
+                .winners()
+                .contains_key(&edit("dependent").key)
+        );
+    }
+
+    #[test]
+    fn a_hold_does_not_start_the_send_window_for_later_edits() {
+        let (ws, id) = archive_fixture();
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        start(&db, &pins, A);
+        let relay = PacedRelay::default();
+        relay.inner.restarts.set(1);
+        let c = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        let run = |now| {
+            Replica::open(&db, &pins)
+                .unwrap()
+                .sync(&c, &CONTENT, &CONTENT, now, 128, &ws)
+                .unwrap()
+        };
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+        assert_eq!(run(NOW), Progress::Current);
+        let mut bad = ws.clone();
+        bad.items.get_mut(&id).unwrap().membership.parent = Some("unknown".into());
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        mac.queue_workspace(&ws, &bad).unwrap();
+        mac.schedule(NOW + 1, false).unwrap();
+        assert_eq!(run(NOW + 20), Progress::Current);
+        let before = relay.commits.get();
+        for n in 0..10 {
+            let mut mac = Replica::open(&db, &pins).unwrap();
+            mac.queue(vec![edit(&format!("typed{n}"))], vec![]).unwrap();
+            mac.schedule(NOW + 100 + n, false).unwrap();
+            assert!(matches!(run(NOW + 100 + n), Progress::Wait(_)));
+        }
+        assert_eq!(run(NOW + 130), Progress::Current);
+        assert_eq!(relay.commits.get() - before, 1);
+        assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 1);
+    }
+
+    #[test]
+    fn latest_restore_and_title_win() {
+        use ararat_core::model::ItemKind;
+        enum Step {
+            Restore,
+            Rename,
+            RestoreAgain,
+            Archive,
+            Close,
+            Delete,
+            Purge,
+        }
+        use Step::*;
+        for (steps, title, saved, expected) in [
+            (
+                vec![Restore, Rename],
+                Some("Notes"),
+                Some("Saved"),
+                Some("Renamed"),
+            ),
+            (
+                vec![Restore, Archive, RestoreAgain],
+                Some("Notes"),
+                None,
+                Some("Second"),
+            ),
+            (vec![Restore, Archive], None, None, None),
+            (vec![Restore, Close], None, None, None),
+            (vec![Restore, Archive, Purge], None, None, None),
+            (vec![Restore, Delete], None, None, None),
+            (vec![Restore], Some("Notes"), Some("Saved"), Some("Notes")),
+            (vec![Restore], None, Some("Saved"), Some("Saved")),
+            (vec![Restore], None, None, Some("https://due.test")),
+        ] {
+            let (mut ws, _) = archive_fixture();
+            let id = tab(&mut ws, "https://due.test", "Notes");
+            let item = ws.items.get_mut(&id).unwrap();
+            if let ItemKind::Tab { saved_title, .. } = &mut item.kind {
+                *saved_title = saved.map(String::from);
+            }
+            item.title = title.map(String::from);
+            ws.archive_item(&id).unwrap();
+            let p = Pair::new(&ws);
+            let mut local = ws.clone();
+            for step in steps {
+                let before = local.clone();
+                match step {
+                    Archive => {
+                        local.archive_item(&id).unwrap();
+                    }
+                    Close => {
+                        local.close_item(&id).unwrap();
+                    }
+                    Purge => {
+                        local.delete_archive_item(&id).unwrap();
+                    }
+                    Delete => {
+                        local.items.remove(&id);
+                    }
+                    Rename => local.items.get_mut(&id).unwrap().title = Some("Renamed".into()),
+                    Restore | RestoreAgain => {
+                        local.restore_item("w", &id).unwrap();
+                        if matches!(step, RestoreAgain) {
+                            local.items.get_mut(&id).unwrap().title = Some("Second".into());
+                        }
+                    }
+                }
+                Replica::open(&p.a, &p.pa)
+                    .unwrap()
+                    .queue_workspace(&before, &local)
+                    .unwrap();
+            }
+            p.delete(std::slice::from_ref(&id), &ws);
+            let got = p.result(NOW + 3, &local);
+            assert_eq!(
+                got,
+                expected
+                    .into_iter()
+                    .map(|title| (title.to_owned(), Some("https://due.test".into())))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn row_without_the_senders_clock_stays_pending() {
+        let (ws, _) = archive_fixture();
+        let p = Pair::new(&ws);
+        let id = &ws.spaces[0].id;
+        let mut mac = Replica::open(&p.a, &p.pa).unwrap();
+        mac.queue(
+            vec![Operation {
+                key: Key::v1("space", id),
+                verb: Verb::Delete,
+                body: None,
+            }],
+            vec![],
+        )
+        .unwrap();
+        p.sync(true, NOW + 2, &ws);
+        assert_eq!(p.relay.commits.borrow().len(), 2);
+        let mut stale = edit(id);
+        stale.key = Key::v1("ext_space_test", id);
+        let mut mac = Replica::open(&p.a, &p.pa).unwrap();
+        mac.queue(vec![stale], vec![]).unwrap();
+        mac.queue(vec![edit("independent")], vec![]).unwrap();
+        p.sync(true, NOW + 3, &ws);
+        p.sync(false, NOW + 4, &ws);
+        assert_eq!(Replica::open(&p.a, &p.pa).unwrap().pending(), 1);
+        assert!(
+            Replica::open(&p.b, &p.pb)
+                .unwrap()
+                .state()
+                .winners()
+                .contains_key(&edit("independent").key)
+        );
+    }
+
+    #[test]
+    fn orphaned_values_are_dropped_and_invalid_edits_do_not_block_sync() {
+        let (ws, id) = archive_fixture();
+        let p = Pair::new(&ws);
+        let mut mac = Replica::open(&p.a, &p.pa).unwrap();
+        let mut orphan = edit("missing");
+        orphan.key = Key::v1("ext_item_example", "missing");
+        mac.queue(vec![orphan, edit("kept")], vec![]).unwrap();
+        let mut bad = ws.clone();
+        bad.items.get_mut(&id).unwrap().membership.parent = Some("missing".into());
+        mac.queue_workspace(&ws, &bad).unwrap();
+        mac.queue(vec![edit("later")], vec![]).unwrap();
+        p.sync(true, NOW + 1, &ws);
+        p.sync(false, NOW + 2, &ws);
+        let mut peer = Replica::open(&p.b, &p.pb).unwrap();
+        for key in ["kept", "later"] {
+            assert!(peer.state().winners().contains_key(&edit(key).key));
+        }
+        peer.queue(vec![edit("return")], vec![]).unwrap();
+        p.sync(false, NOW + 3, &ws);
+        p.sync(true, NOW + 4, &ws);
+        let mac = Replica::open(&p.a, &p.pa).unwrap();
+        assert_eq!(mac.pending(), 1);
+        assert!(mac.state().winners().contains_key(&edit("return").key));
+    }
+
+    #[test]
+    fn restored_container_notifies_only_its_tabs() {
+        for (folder, clear) in [(false, false), (false, true), (true, false)] {
+            let (mut ws, archived) = archive_fixture();
+            let one = tab(&mut ws, "https://one.test", "One");
+            let two = tab(&mut ws, "https://two.test", "Two");
+            let root = if folder {
+                ws.create_folder(
+                    "folder",
+                    "Group",
+                    &ws.spaces[0].pinned.clone(),
+                    0,
+                    &[one.clone(), two.clone()],
+                )
+                .unwrap();
+                let archive = ws.items[&archived].archive.clone();
+                let item = ws.items.get_mut("folder").unwrap();
+                item.lifecycle = ararat_core::model::Lifecycle::Archived;
+                item.archive = archive;
+                "folder".to_owned()
+            } else {
+                ws.make_split(&two, &one, SplitSide::Right).unwrap();
+                let split = ws.outermost_split(&one).unwrap();
+                ws.archive_item(&split).unwrap();
+                split
+            };
+            calm(&mut ws);
+            let p = Pair::new(&ws);
+            let mut restored = ws.clone();
+            if folder {
+                let item = restored.items.get_mut(&root).unwrap();
+                item.lifecycle = ararat_core::model::Lifecycle::Open;
+                item.archive = None;
+            } else {
+                restored.restore_item("w", &root).unwrap();
+            }
+            calm(&mut restored);
+            p.edits(&[ws.clone(), restored.clone()]);
+            let ids = [root, one, two];
+            if clear {
+                Replica::open(&p.b, &p.pb)
+                    .unwrap()
+                    .clear_archive(&ids)
+                    .unwrap();
+                p.sync(false, NOW + 2, &ws);
+            } else {
+                p.delete(&ids, &ws);
+            }
+            let mut got = p.result(NOW + 3, &restored);
+            got.sort();
+            assert_eq!(
+                got,
+                [
+                    ("One".into(), Some("https://one.test".into())),
+                    ("Two".into(), Some("https://two.test".into()))
+                ]
+            );
+        }
+    }
+
+    struct Hook<'a>(&'a LocalState, RefCell<Option<Box<dyn FnOnce() + 'a>>>);
+    impl Transport for Hook<'_> {
+        fn execute(&self, r: Request) -> Result<Response, StoreError> {
+            let page = r.url.ends_with("/page");
+            let reply = self.0.execute(r);
+            if page && let Some(f) = self.1.borrow_mut().take() {
+                f()
+            }
+            reply
+        }
+    }
+
+    #[derive(Default)]
+    struct Names(Crash);
+    impl PinStorage for Names {
+        fn allocate_profiles(
+            &self,
+            n: u64,
+            _: Vec<String>,
+            _: Vec<String>,
+        ) -> Result<Vec<String>, StoreError> {
+            Ok((0..n).map(|i| format!("Sync-{i}")).collect())
+        }
+        fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            self.0.read()
+        }
+        fn compare_and_set(&self, old: Option<&[u8]>, new: &[u8]) -> Result<(), StoreError> {
+            self.0.compare_and_set(old, new)
+        }
+    }
+    fn store_case(during: bool, crash: Option<bool>) -> (Vec<Notice>, bool, bool) {
+        let (mut ws, _) = archive_fixture();
+        let id = tab(&mut ws, "https://due.test", "Notes");
+        ws.archive_item(&id).unwrap();
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        let client =
+            |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+        let source = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        start(&source, &pins, A);
+        let mut peer = Replica::open(&source, &pins).unwrap();
+        peer.queue_workspace(&Workspace::default(), &ws).unwrap();
+        peer.sync(&client(A), &CONTENT, &CONTENT, NOW, 128, &ws)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica");
+        let own = Arc::new(Names::default());
+        let (store, local) = Store::open_pinned(&path, None, own.clone()).unwrap();
+        start(&Connection::open(&path).unwrap(), &own.0.pins, B);
+        drop(store);
+        let (store, _) = Store::open_pinned(&path, None, own.clone()).unwrap();
+        store
+            .with_replica(|r| r.sync(&client(B), &CONTENT, &CONTENT, NOW, 128, &local))
+            .unwrap();
+        drop(store);
+        let (store, mut local) = Store::open_pinned(&path, None, own.clone()).unwrap();
+        assert!(local.is_archived(&id));
+        let ops = local.restore_item("w", &id).unwrap();
+        if !during {
+            store.write_confirmed(ops.clone()).unwrap();
+        }
+        peer.queue(
+            vec![Operation {
+                key: Key::v1("item", &id),
+                verb: Verb::Delete,
+                body: None,
+            }],
+            vec![],
+        )
+        .unwrap();
+        peer.sync(&client(A), &CONTENT, &CONTENT, NOW + 1, 128, &ws)
+            .unwrap();
+        let write = || {
+            if during {
+                store.write_confirmed(ops).unwrap()
+            }
+        };
+        let hook = Hook(&relay, RefCell::new(Some(Box::new(write))));
+        let c = SyncClient::new(&hook, loopback(), GROUP, GENERATION, Zeroizing::new(B)).unwrap();
+        match crash {
+            Some(true) => own.0.pins.fail_after_write.store(true, Ordering::SeqCst),
+            Some(false) => own.0.before.store(true, Ordering::SeqCst),
+            None => {}
+        }
+        let result = store.with_replica(|r| r.sync(&c, &CONTENT, &CONTENT, NOW + 2, 128, &local));
+        assert_eq!(result.is_err(), crash.is_some());
+        store
+            .with_replica(|r| {
+                assert_eq!(r.notices().len(), 1);
+                assert!(!r.local_workspace()?.items.contains_key(&id));
+                Ok(())
+            })
+            .unwrap();
+        store
+            .with_replica(|r| r.sync(&client(B), &CONTENT, &CONTENT, NOW + 3, 128, &local))
+            .unwrap();
+        let (notices, shared) = store
+            .with_replica(|r| {
+                Ok((
+                    r.notices().to_vec(),
+                    r.workspace(&local)?.items.contains_key(&id),
+                ))
+            })
+            .unwrap();
+        drop(hook);
+        drop(store);
+        let (_, ws) = Store::open_pinned(&path, None, own).unwrap();
+        (notices, shared, ws.items.contains_key(&id))
+    }
+    #[test]
+    fn store_removes_the_tab() {
+        let (n, shared, local) = store_case(false, None);
+        assert_eq!(n.len(), 1);
+        assert!(!shared && !local);
+    }
+    #[test]
+    fn store_restore_during_receive() {
+        let (n, shared, local) = store_case(true, None);
+        assert_eq!(n.len(), 1);
+        assert!(!shared && !local);
+    }
+
+    #[test]
+    fn failed_import_does_not_damage_the_replica() {
+        let (mut ws, _) = archive_fixture();
+        let id = tab(&mut ws, "https://due.test", "Notes");
+        ws.archive_item(&id).unwrap();
+        let p = Pair::new(&ws);
+        p.a.execute_batch(
+            "CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY, intent BLOB, status TEXT)",
+        )
+        .unwrap();
+        p.delete(std::slice::from_ref(&id), &ws);
+        let mut mac = Replica::open(&p.a, &p.pa).unwrap();
+        let bad = || {
+            p.a.execute(
+                "INSERT INTO sync_outbox(intent,status) VALUES(x'00','state')",
+                [],
+            )
+            .unwrap();
+        };
+        let hook = Hook(&p.relay, RefCell::new(Some(Box::new(bad))));
+        let c = SyncClient::new(&hook, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        let failed = mac.sync(&c, &CONTENT, &CONTENT, NOW + 3, 128, &ws);
+        assert!(failed.is_err());
+        p.a.execute("DELETE FROM sync_outbox", []).unwrap();
+        assert!(mac.save_pending().is_err());
+        drop(mac);
+        let again = Replica::open(&p.a, &p.pa).map(|_| ());
+        assert!(again.is_ok());
+    }
+
+    #[test]
+    fn renewed_timer_only_tab() {
+        let (mut ws, _) = archive_fixture();
+        let id = tab(&mut ws, "https://due.test", "Notes");
+        let other = tab(&mut ws, "https://other.test", "Other");
+        calm(&mut ws);
+        ws.last_selected.insert(id.clone(), 1);
+        ws.last_selected.insert(other, NOW * 1000);
+        let p = Pair::new(&ws);
+        let mut renewed = ws.clone();
+        renewed.renew_expired(&id, NOW * 1000);
+        p.edits(&[ws.clone(), renewed.clone()]);
+        Replica::open(&p.b, &p.pb)
+            .unwrap()
+            .clear_archive(std::slice::from_ref(&id))
+            .unwrap();
+        p.sync(false, NOW + 2, &ws);
+        p.result(NOW + 3, &renewed);
+        let left = Replica::open(&p.a, &p.pa)
+            .unwrap()
+            .workspace(&renewed)
+            .unwrap()
+            .items
+            .contains_key(&id);
+        assert!(!left);
+        p.sync(false, NOW + 4, &ws);
+        assert_eq!(p.relay.commits.borrow().len(), 2);
+    }
+
+    #[test]
+    fn confirmed_first_edit_then_pending_rename() {
+        for rename in [false, true] {
+            let (mut ws, _) = archive_fixture();
+            let id = tab(&mut ws, "https://due.test", "Notes");
+            ws.archive_item(&id).unwrap();
+            let p = Pair::new(&ws);
+            let mut restored = ws.clone();
+            restored.restore_item("w", &id).unwrap();
+            p.edits(&[ws.clone(), restored.clone()]);
+            struct Lost<'a>(
+                &'a LocalState,
+                Cell<bool>,
+                RefCell<Option<(Vec<u8>, Response)>>,
+            );
+            impl Transport for Lost<'_> {
+                fn execute(&self, r: Request) -> Result<Response, StoreError> {
+                    let commit = r.url.ends_with("/commit");
+                    if commit
+                        && let Some((body, saved)) = &*self.2.borrow()
+                        && *body == r.body
+                    {
+                        return Ok(Response {
+                            status: saved.status,
+                            body: saved.body.clone(),
+                        });
+                    }
+                    let body = r.body.clone();
+                    let reply = self.0.execute(r);
+                    if commit && self.1.replace(false) {
+                        *self.2.borrow_mut() = Some((body, reply?));
+                        return Err(StoreError::new("lost".into()));
+                    }
+                    reply
+                }
+            }
+            let lost = Lost(&p.relay, Cell::new(true), RefCell::default());
+            let c =
+                SyncClient::new(&lost, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+            assert!(
+                Replica::open(&p.a, &p.pa)
+                    .unwrap()
+                    .sync(&c, &CONTENT, &CONTENT, NOW + 1, 128, &restored)
+                    .is_err()
+            );
+            if rename {
+                let mut next = restored.clone();
+                next.items.get_mut(&id).unwrap().title = Some("Renamed".into());
+                p.edits(&[restored.clone(), next]);
+            }
+            p.sync(false, NOW + 2, &ws);
+            p.delete(std::slice::from_ref(&id), &ws);
+            let out = Replica::open(&p.a, &p.pa).unwrap().sync(
+                &c,
+                &CONTENT,
+                &CONTENT,
+                NOW + 3,
+                128,
+                &restored,
+            );
+            assert!(out.is_ok() && Replica::open(&p.a, &p.pa).unwrap().notices().is_empty());
+        }
+    }
+
+    #[test]
+    fn restore_an_hour_after_the_last_visit() {
+        let (mut ws, _) = archive_fixture();
+        let id = tab(&mut ws, "https://due.test", "Notes");
+        ws.archive_item(&id).unwrap();
+        for at in ws.last_selected.values_mut() {
+            *at = (NOW - 7200) * 1000;
+        }
+        let p = Pair::new(&ws);
+        let mut restored = ws.clone();
+        restored.restore_item("w", &id).unwrap();
+        for at in restored.last_selected.values_mut() {
+            *at = (*at).min((NOW - 60) * 1000);
+        }
+        p.edits(&[ws.clone(), restored.clone()]);
+        p.delete(std::slice::from_ref(&id), &ws);
+        assert_eq!(p.result(NOW + 3, &restored).len(), 1);
+        p.sync(true, NOW + 70, &restored);
+        p.sync(false, NOW + 71, &ws);
+        assert_eq!(p.relay.commits.borrow().len(), 2);
+    }
+
+    #[test]
+    fn crash_around_the_pin_write() {
+        for after in [false, true] {
+            let (n, shared, local) = store_case(false, Some(after));
+            assert_eq!(n.len(), 1);
+            assert!(!shared && !local);
+        }
+    }
+}

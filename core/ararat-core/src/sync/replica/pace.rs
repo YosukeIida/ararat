@@ -8,6 +8,7 @@ pub enum Limit {
     Capacity(u64),
     Pages(u64),
     Oversized,
+    Validation,
 }
 
 #[derive(Debug)]
@@ -106,9 +107,9 @@ impl Replica<'_> {
                 },
             )
             .optional()?;
-        let limit = daily.or(Pace::load(self.db)?.and_then(|p| p.limit)).or_else(|| {
-            self.image.queue.iter().any(|i| matches!(i.plan, Plan::Oversized)).then_some(Limit::Oversized)
-        });
+        let limit = daily
+            .or(Pace::load(self.db)?.and_then(|p| p.limit))
+            .or_else(|| self.image.queue.iter().find_map(|i| i.plan.held()));
         Ok(SendStatus {
             pending: self.pending(),
             limit,
@@ -140,8 +141,8 @@ impl Pace {
         Ok(())
     }
 
-    fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
-        let Some(tail) = image.queue.back() else {
+    pub(super) fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
+        let Some(tail) = image.queue.iter().rfind(|i| i.plan.held().is_none()) else {
             self.window = None;
             self.limit = None;
             return None;
@@ -220,6 +221,7 @@ impl Pace {
         self.save(db)?;
         let mut at = due.unwrap_or(now).max(self.jitter_until);
         match self.limit {
+            Some(Limit::Validation) => return Err(invalid("Unexpected validation limit")),
             Some(Limit::Oversized) => return Err(invalid("Sync unit exceeds daily budget")),
             Some(
                 Limit::Ordinary(t) | Limit::Interval(t) | Limit::Pages(t) | Limit::Capacity(t),

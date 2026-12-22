@@ -139,6 +139,27 @@ impl Pages {
         Ok(done)
     }
 }
+pub(super) fn check_item_clock(
+    entries: &[merge::Entry],
+    dot: merge::Dot,
+    history: &BTreeMap<merge::Dot, (Clock, Vec<merge::Dot>)>,
+) -> Result<()> {
+    if !entries.iter().any(|e| e.dot == dot)
+        || entries.iter().any(|e| {
+            e.dot.epoch == dot.epoch
+                && e.dot.device == dot.device
+                && e.dot.incarnation == dot.incarnation
+                && e.dot.seq > dot.seq
+        })
+        || entries
+            .iter()
+            .any(|e| history.get(&e.dot).is_some_and(|(c, _)| e.clock != *c))
+    {
+        return Err(invalid("Invalid item clock"));
+    }
+    Ok(())
+}
+
 pub(super) fn parse_entry(value: &Value) -> Result<merge::Entry> {
     let [dot, clock, deps, op] = tuple(value)?;
     let [epoch, id, inc, seq] = tuple(dot)?;
@@ -542,19 +563,7 @@ impl Replica<'_> {
                     entries.push(parse_entry(v)?);
                 }
             }
-            if !entries.iter().any(|e| e.dot == dot)
-                || entries.iter().any(|e| {
-                    e.dot.epoch == dot.epoch
-                        && e.dot.device == dot.device
-                        && e.dot.incarnation == dot.incarnation
-                        && e.dot.seq > dot.seq
-                })
-                || entries
-                    .iter()
-                    .any(|e| history.get(&e.dot).is_some_and(|(c, _)| e.clock != *c))
-            {
-                return Err(invalid("Invalid item clock"));
-            }
+            check_item_clock(&entries, dot, &history)?;
             changed.insert(name.to_owned());
             state.replace_verified(entries, kind, name)?;
         }
@@ -568,10 +577,12 @@ impl Replica<'_> {
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
         self.image.contact.installed = pages.contact;
+        let mut released = BTreeSet::new();
         if self.image.receipt.take().is_some() {
             self.image.attempt = None;
             if let Some(sent) = self.image.queue.pop_front() {
                 self.image.update_clear_preconditions(&sent)?;
+                released.extend(sent.ops.into_iter().map(|op| op.key));
             }
         }
         if !authorities.is_empty() {
@@ -583,6 +594,7 @@ impl Replica<'_> {
         self.persist(Change::Receive {
             state: &old_state,
             map: &old_map,
+            released,
         })
     }
 }

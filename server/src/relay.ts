@@ -146,14 +146,21 @@ export class Relay extends DurableObject<Env> {
     const revision = uint(previous) + 1n;
     const parent = digest("manifest", head);
     const [, base, count] = tuple(db.meta(metaSlot.base), 3);
+    const reclaimed = new Set<string>();
     const state: Admission = {
       key, incarnation, sequence, revision, parent, positions, now: time, ticket: live ?? null,
       scope,
       base: binary(base, 32), count: Number(uint(count)), bitmap: binary(db.meta(metaSlot.bitmap)),
       floor: uint(tuple(db.meta(metaSlot.boundary), 2)[0]),
       override(id) {
-        const row = db.get<{ b: ArrayBuffer }>("SELECT b FROM item WHERE e = ? AND k = ?", group.epoch, bind(id));
-        return row ? tuple(decode(bytes(row.b)), 2)[0] : null;
+        const row = db.get<{ v: number; b: ArrayBuffer }>("SELECT v,b FROM item WHERE e = ? AND k = ?", group.epoch, bind(id));
+        if (!row) return null;
+        const desc = tuple(decode(bytes(row.b)), 2)[0];
+        if (BigInt(row.v) <= state.floor && tuple(desc, 4)[3] === true) {
+          reclaimed.add(base64url(id));
+          return null;
+        }
+        return desc;
       },
       committed: db.committed.bind(db),
     };
@@ -176,8 +183,8 @@ export class Relay extends DurableObject<Env> {
       `SELECT sum(overlay) AS overlay, sum(added) AS added, sum(proof_bytes) AS proofs
        FROM meta WHERE n IN (1,5)`)!;
     requireThat(revision <= BigInt(Number.MAX_SAFE_INTEGER) && fitsState(db, usage.proofs, body.length + 4096), 507);
-    const inserted = change.items.filter(item => item.insert).length;
-    const added = change.items.filter(item => item.added).length;
+    const inserted = change.items.filter(item => item.insert && !reclaimed.has(base64url(item.id))).length;
+    const added = change.items.filter(item => item.added && !reclaimed.has(base64url(item.id))).length;
     requireThat(usage.overlay + inserted <= 100000 && state.count + usage.added + added <= 100000, 507);
     const writes = change.items.reduce((n, item) => n + (item.insert ? 3 : 2), 6);
     db.charge(writes, "commit");

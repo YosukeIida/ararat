@@ -12,6 +12,7 @@ const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
 const tests = cycle ? [
   "cancel_interrupted_install_then_pair_again",
   "joined_mac_acks_and_sponsors_after_collection",
+  "joined_mac_sponsors_with_a_floor_before_its_chain",
   "relay_hides_a_deletion_behind_a_false_boundary",
   "replica_creator_resumes_initial_publication",
   "periodic_replica_ack_advances_collection",
@@ -40,6 +41,21 @@ const tests = cycle ? [
   "split_test::departure_before_folder_survives_restart_and_renames",
   "split_test::departure_during_folder_deletion",
   "split_test::mixed_held_edits",
+  "split_test::delete_against_restore",
+  "split_test::select_deleted_tab_then_collect",
+  "split_test::reimport_after_collection",
+  "split_test::short_absence_before_recreation",
+  "split_test::long_absence_before_recreation",
+  "split_test::split_inside_moving_folder",
+  "split_test::wrap_inside_moving_folder",
+  "split_test::clear_keeps_a_tab_renamed_before_the_archive_is_sent",
+  "split_test::clear_keeps_a_tab_renamed_after_the_archive_is_sent",
+  "split_test::departure_into_a_held_folder_keeps_the_source_waiting",
+  "split_test::departure_into_a_new_folder_inside_a_held_folder_keeps_the_source_waiting",
+  "split_test::reimport_while_held_shows_a_concurrent_rename_on_both_macs",
+  "split_test::import_accepts_a_profile_change_beside_a_large_reorder",
+  "split_test::clear_of_a_peer_restored_tab_shows_it_again",
+  "split_test::tabs_return_to_a_folder_wrapped_during_its_profile_move",
   ...(process.env.ARARAT_SPLIT_SEED ? ["split_test::long_mixed_held_edits"] : []),
   "split_test::large_reorder",
   "split_test::concurrent_reorder",
@@ -62,6 +78,9 @@ const tests = cycle ? [
   ...(argument === "--checkpoint" ? [
     "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
     "sync::replica::ack_test::reset_test::replacement_reset_roster_http",
+    "sync::replica::ack_test::reset_test::recreation_after_rotation_http",
+    "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_after_collection_http",
+    "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_before_collection_http",
     "sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "sync::replica::ack_test::reset_test::collected_admission_http", "sync::replica::ack_test::reset_test::collected_reset_http", "sync::replica::ack_test::reset_test::long_absence_without_hint_http", "sync::replica::ack_test::reset_test::lost_response_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
   checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
     : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
@@ -75,7 +94,25 @@ if (!staging) {
   await new Promise(resolve => listener.close(resolve));
 }
 
-for (const test of tests) {
+const pastFailures = [
+  501, 504, 505, 506, 507, 508, 509, 512, 514, 516, 518, 528, 529, 533, 534, 538, 540, 547, 550, 551, 552, 554, 556, 557, 558, 560, 561, 562, 565, 568, 569, 570, 572, 573, 577, 579, 580, 634, 40168, 40182, 40198, 40352, 40446, 40462,
+];
+const { ARARAT_RANDOM_SEED: first, ARARAT_RANDOM_COUNT: count } = process.env;
+const custom = cycle && (first !== undefined || count !== undefined);
+const runs = custom ? [] : tests.map(test => ({ test }));
+if (cycle) {
+  const past = first === "past";
+  const start = BigInt(past ? "0" : first ?? "501");
+  const length = past ? pastFailures.length : custom ? Number(count ?? 1) : 2;
+  if (!Number.isSafeInteger(length) || length < 1 || start < 0n || start + BigInt(length) > 2n ** 64n)
+    throw new Error("Invalid random seed range");
+  for (let i = 0; i < length; i++) {
+    const seed = past ? pastFailures[i] : custom ? start + BigInt(i) : [501, 634][i];
+    runs.push({ test: "sync_actions::cycle_test::split_test::random_edits", seed: String(seed) });
+  }
+}
+for (const { test, seed } of runs) {
+  if (seed) console.error(`ARARAT_RANDOM_SEED=${seed} ARARAT_RANDOM_COUNT=1`);
   const server = await createServer(staging ? { mode: "staging-probe" } : {
     mode: checkpoint ? "checkpoint-test" : "http-test", server: { port: Number(process.env.ARARAT_SYNC_HTTP_PORT) },
   });
@@ -86,11 +123,16 @@ for (const test of tests) {
       "-p", ...(cycle ? ["ararat-ffi", "--lib"] : ["ararat-core", ...(test.startsWith("sync::") ? ["--lib"] : ["--test", "sync_http"])]),
       test, "--", "--ignored", "--nocapture", "--exact",
     ], {
-      stdio: "inherit",
-      env: { ...process.env, ARARAT_SYNC_SCENARIO: scenario },
+      stdio: seed ? ["inherit", "inherit", "pipe"] : "inherit",
+      env: { ...process.env, ARARAT_SYNC_SCENARIO: scenario, ARARAT_RANDOM_SEED: seed },
     });
-    const [code] = await once(result, "exit");
-    if (code !== 0) process.exitCode = code ?? 1;
+    let diagnostics = "";
+    result.stderr?.setEncoding("utf8").on("data", chunk => {
+      diagnostics += chunk;
+      process.stderr.write(chunk);
+    });
+    const [code] = await once(result, "close");
+    if (code !== 0 || diagnostics.includes("Sync validation failed:")) process.exitCode = 1;
   } finally {
     await server.close();
   }

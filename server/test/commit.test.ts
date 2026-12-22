@@ -71,6 +71,42 @@ async function attempt(ticket: Value[], fields = batch, bodies = tuple(tuple(rea
 const snapshot = () => sql(db => ["item", "meta", "proof", "nonce", "day_budget"].map(table =>
   db.exec("SELECT * FROM " + table).toArray()));
 
+test("a collected row awaiting cleanup can be recreated without counting it twice", async () => {
+  const id = binary(reads.find(r => r[1] === null)![0]);
+  const deleted = tuple(previous[1], 4).with(3, true);
+  await sql(db => {
+    db.exec("INSERT INTO item VALUES (3, ?, 1, ?)", id, encode([deleted, null]));
+    db.exec("UPDATE meta SET overlay=1, added=1 WHERE n=1");
+  });
+  await result(await post("commit", await attempt(await reserve())));
+  const [items, meta] = await snapshot();
+  expect(items).toHaveLength(4);
+  expect(items.every(row => row.v === 5)).toBe(true);
+  expect(meta.find(row => row.n === 1)).toMatchObject({ overlay: 3, added: 1 });
+});
+
+const recreated = binary(reads.find(r => r[1] === null)![0]);
+const tombstone = (v: number) => sql(db => db.exec("INSERT INTO item VALUES (3, ?, ?, ?)",
+  recreated, v, encode([tuple(previous[1], 4).with(3, true), null])));
+
+test.each([["overlay", 99998], ["added", 99998]])("a collected row leaves room at the %s limit", async (column, used) => {
+  await sql(db => db.exec(`UPDATE meta SET ${column}=? WHERE n=1`, used));
+  await result(await post("commit", await attempt(await reserve())), 507);
+  await tombstone(1);
+  seconds += 5;
+  await result(await post("commit", await attempt(await reserve())));
+  expect((await snapshot())[0].find(row => equal(new Uint8Array(row.k as ArrayBuffer), recreated))!.v).toBe(5);
+});
+
+test("a deletion after the collection floor still conflicts with a recreation", async () => {
+  await tombstone(2);
+  const before = await snapshot();
+  await result(await post("commit", await attempt(await reserve())), 400);
+  const after = await snapshot();
+  expect(after[0]).toEqual(before[0]);
+  expect(after[1]).toEqual(before[1]);
+});
+
 test("v1 keeps its own tables and cannot authenticate a v2 slot", async () => {
   const tables = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('base','item','proof','meta','writer')";
   expect(await legacySql(db => db.exec(tables).toArray())).toEqual([]);

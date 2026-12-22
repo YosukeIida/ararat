@@ -1,5 +1,26 @@
 use super::*;
-use crate::sync::crypto::public_key;
+use crate::sync::{Error, crypto::public_key};
+
+enum BuildError {
+    Validation(Error),
+    Failure(Error),
+}
+
+impl From<Error> for BuildError {
+    fn from(error: Error) -> Self {
+        Self::Failure(error)
+    }
+}
+
+impl From<BuildError> for Error {
+    fn from(error: BuildError) -> Self {
+        match error {
+            BuildError::Validation(e) | BuildError::Failure(e) => e,
+        }
+    }
+}
+
+type BuildResult<T> = std::result::Result<T, BuildError>;
 
 struct Prepared {
     cost: u64,
@@ -11,12 +32,20 @@ struct Prepared {
     rows: Value,
 }
 impl Image {
+    fn deletion_revision(&self, id: &Digest) -> Option<u64> {
+        self.pin.deletions().get(id).map(|(_, rev)| *rev).or_else(|| {
+            self.directory.entries.iter().enumerate().find_map(|(i, (key, _, rev))| {
+                (*key == *id && self.map.bitmap[i / 8] & (128 >> (i % 8)) == 0).then_some(*rev).flatten()
+            })
+        })
+    }
     fn operations(
         &self,
+        keys: &ItemKeys,
         intent: &Intent,
         now: u64,
         view: Option<&Workspace>,
-    ) -> Result<(Clock, Vec<Operation>)> {
+    ) -> BuildResult<(Clock, Vec<Operation>)> {
         let mut ops = vec![];
         let clock = self.state.high_water().advance(
             None,
@@ -37,14 +66,15 @@ impl Image {
             if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {
                 continue;
             }
-            let verb = if op.verb == Verb::Create && current.is_some() && raw.is_none() {
+            let verb = if op.verb == Verb::Create && current.is_some() && raw.is_none()
+                && self.deletion_revision(&keys.name(family(&op.key), &op.key.id)).is_some_and(|rev| rev > self.pin.floor) {
                 Verb::Restore
             } else {
                 op.verb
             };
             let edit = records::Edit::between(op.key.clone(), before.clone(), op.body.clone())?;
             let updated = edit.operation(verb, clock, raw)?;
-            ops.extend(records::expand(&updated, raw)?);
+            ops.extend(records::expand(&updated, raw).map_err(BuildError::Validation)?);
         }
         Ok((clock, ops))
     }
@@ -56,8 +86,8 @@ impl Image {
         intent: &Intent,
         now: u64,
         view: Option<&Workspace>,
-    ) -> Result<Option<Prepared>> {
-        let (clock, ops) = self.operations(intent, now, view)?;
+    ) -> BuildResult<Option<Prepared>> {
+        let (clock, ops) = self.operations(keys, intent, now, view)?;
         if ops.is_empty() {
             return Ok(None);
         }
@@ -65,14 +95,14 @@ impl Image {
             .map(Some)
     }
 
-    fn read_set(&self, ids: impl Iterator<Item = Digest>) -> Result<Value> {
+    pub(super) fn read_set(&self, ids: impl Iterator<Item = Digest>) -> Result<Value> {
         let mut reads = BTreeMap::new();
         for id in ids {
             let prior = self
                 .map
                 .items
                 .get(&id)
-                .or_else(|| self.pin.deletions().get(&id).map(|p| &p.0))
+                .or_else(|| self.pin.deletions().get(&id).filter(|(_, rev)| *rev > self.pin.floor).map(|p| &p.0))
                 .cloned()
                 .unwrap_or(Value::Null);
             reads.insert(id, array([bytes(id), prior, Value::Null]));
@@ -124,7 +154,7 @@ impl Image {
         intent: &Intent,
         ops: Vec<Operation>,
         clock: Clock,
-    ) -> Result<Prepared> {
+    ) -> BuildResult<Prepared> {
         let (dot, deps) = self.next_position(parent)?;
         let author = dot.device;
         let slot = Slot {
@@ -142,7 +172,12 @@ impl Image {
             targets.insert(name, (f.to_owned(), op.key.id.clone()));
         }
         let next = self.state.merged_verified(dot, &deps, clock, ops)?;
-        let required = next.check_changes(&self.state, clock)?;
+        let required = next
+            .check_changes(&self.state, clock)
+            .map_err(BuildError::Validation)?;
+        next.check_received(&self.state, &BTreeSet::from([clock]))
+            .map_err(BuildError::Validation)?;
+        let history = BTreeMap::from([(dot, (clock, deps))]);
         let target_ids = targets
             .values()
             .map(|(_, id)| id.as_str())
@@ -196,11 +231,15 @@ impl Image {
                 2
             };
             let entries = groups
-                .get(&name)
+                .get_mut(&name)
                 .ok_or_else(|| invalid("Missing resulting item"))?;
             let deleted = entries
                 .iter()
                 .any(|e| e.operation.key.kind == *kind && e.operation.verb == Verb::Delete);
+            if deleted {
+                entries.retain(|e| e.operation.verb == Verb::Delete);
+            }
+            receive::check_item_clock(entries, dot, &history).map_err(BuildError::Validation)?;
             let generation = if old.is_null() || fields(old)?.3 && !deleted {
                 crypto::random()?
             } else {
@@ -217,7 +256,6 @@ impl Image {
             let payload = if deleted {
                 let frontier: BTreeSet<_> = entries
                     .iter()
-                    .filter(|e| e.operation.verb == Verb::Delete)
                     .map(|e| (e.dot.epoch, e.dot.device, e.dot.seq))
                     .collect();
                 array([
@@ -435,13 +473,13 @@ impl Replica<'_> {
         intent: &Intent,
         local: &Workspace,
         now: u64,
-    ) -> Result<Option<Prepared>> {
+    ) -> BuildResult<Option<Prepared>> {
         let view = if intent.clear {
             let pending = self
                 .image
                 .queue
                 .iter()
-                .skip(1)
+                .filter(|i| i.id != intent.id)
                 .flat_map(|i| &i.ops)
                 .filter(|op| family(&op.key) == "item")
                 .map(|op| op.key.id.clone())
@@ -517,7 +555,9 @@ impl Replica<'_> {
                 }
                 match s.post_with_refusal(self.db, "commit", raw.clone(), |pace| {
                     self.image.attempt = None;
-                    self.image.queue[0].expires = 0;
+                    if let Some(first) = self.image.queue.front_mut() {
+                        first.expires = 0;
+                    }
                     self.persist_checked(Change::Control, |tx| pace.save(tx))
                 })? {
                     Reply::Wait(t) => return Ok(Progress::Wait(t)),
@@ -533,12 +573,21 @@ impl Replica<'_> {
                 return Ok(progress);
             }
             if self.image.attempt.take().is_some() {
-                self.image.queue[0].expires = 0;
+                if let Some(first) = self.image.queue.front_mut() {
+                    first.expires = 0;
+                }
                 self.save()?;
             }
             self.import_pending()?;
             let install =
                 ack.is_some() || self.pins.clock().is_some() || self.accepted_contact().is_some();
+            let collected = self.image.queue.iter().flat_map(|i| i.ops.iter().zip(&i.before))
+                .filter(|(op,before)| (op.verb == Verb::Restore || op.verb == Verb::Create && before.is_some())
+                    && self.image.deletion_revision(&s.keys.name(family(&op.key), &op.key.id)).is_some_and(|rev| rev <= self.image.pin.floor))
+                .map(|(op,_)| op.key.clone()).collect::<BTreeSet<_>>();
+            if !collected.is_empty() {
+                self.discard_restores(collected, RestoreLoss::RemoteDeletion)?;
+            }
             let due = self.due(&s, &mut sample, install)?;
             self.discard_due(due)?;
             if let Some(outcome) = ack.take() {
@@ -557,13 +606,31 @@ impl Replica<'_> {
                 }
                 return Ok(Progress::Current);
             };
+            if let Some(schedule) = &mut pace
+                && self
+                    .image
+                    .queue
+                    .front()
+                    .is_some_and(|i| i.plan.held().is_some())
+                && let Some(at) = schedule.observe(&self.image, now)
+                && at > now
+            {
+                schedule.save(self.db)?;
+                return Ok(Progress::Wait(at));
+            }
             let Some((count, mut batch, prepared)) = self.pack(&s, local, now, pace.is_some())?
             else {
+                if let Some(schedule) = &mut pace {
+                    schedule.observe(&self.image, now);
+                    schedule.save(self.db)?;
+                }
                 return Ok(Progress::Current);
             };
             let Some(mut p) = prepared else {
                 self.image.queue.pop_front();
-                self.save()?;
+                self.persist(Change::Rebase(
+                    batch.ops.into_iter().map(|op| op.key).collect(),
+                ))?;
                 continue;
             };
             if !p.fits(&self.image.pin, 0)? {
@@ -607,7 +674,11 @@ impl Replica<'_> {
                     .map(|v| fixed(&tuple::<3>(v)?[0]))
                     .collect::<Result<Vec<_>>>()?;
                 if self.image.read_set(ids.into_iter())? != p.reads
-                    || self.image.queue[0].clear
+                    || self
+                        .image
+                        .queue
+                        .front()
+                        .is_none_or(|i| i.id != p.slot.operation || i.clear)
                     || hash_value("manifest", parent) != self.image.pin.hash()
                 {
                     if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
@@ -616,10 +687,31 @@ impl Replica<'_> {
                     continue;
                 }
             }
+            let floor = number(floor)?;
+            if floor > self.image.pin.floor && list(&p.reads)?.iter().any(|read| {
+                let Ok([id, old, _]) = tuple(read) else { return false };
+                !old.is_null() && fixed(id).ok().and_then(|id| self.image.deletion_revision(&id))
+                    .is_some_and(|rev| rev > self.image.pin.floor && rev <= floor)
+            }) {
+                if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
+                    return Ok(Progress::Wait(t));
+                }
+                let reply = match s.post(self.db, "ack", encode(&Value::Null))? {
+                    Reply::Data(v) => v,
+                    Reply::Wait(t) => return Ok(Progress::Wait(t)),
+                    Reply::Conflict => return Err(invalid("Collection boundary unavailable")),
+                };
+                self.image.pin.collect(&tuple::<2>(&reply)?[1])?;
+                if self.image.pin.floor < floor {
+                    return Err(invalid("Unverified collection floor"));
+                }
+                self.persist(Change::Evidence)?;
+                continue;
+            }
             if natural(&tuple::<6>(ticket)?[3])? <= client.request_time(seconds)? {
                 continue;
             }
-            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), number(floor)?)?);
+            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), floor)?);
             if let Some(schedule) = &mut pace {
                 schedule.sent(self.db, now, cost)?;
             }

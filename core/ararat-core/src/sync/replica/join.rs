@@ -395,7 +395,7 @@ impl Creator {
         )
         .map_err(|_| invalid("Invalid pairing suffix"))?;
         let keys = ItemKeys::new(content, target.group, target.epoch);
-        let state = joined_state(&candidate, &keys, pages, anchor.floor)?;
+        let state = joined_state(&candidate, roster, &keys, pages, anchor.floor)?;
         Ok(Self {
             map: candidate.map().clone(),
             pin: candidate.pin,
@@ -407,9 +407,17 @@ impl Creator {
     }
 }
 
-fn joined_state(candidate: &Candidate, keys: &ItemKeys, pages: Pages, floor: u64) -> Result<State> {
+pub(super) fn joined_state(
+    candidate: &Candidate,
+    roster: &Roster,
+    keys: &ItemKeys,
+    pages: Pages,
+    floor: u64,
+) -> Result<State> {
     let pin = &candidate.pin;
     let manifest = pin.manifest()?;
+    let epoch = natural(&tuple::<6>(&manifest.scope)?[3])?;
+    let row_member = |id| pin.member(id).or_else(|_| roster.row_member(epoch, id));
     let mut state = State::default();
     state.rotate_verified(&manifest)?;
     let mut clocks = BTreeSet::new();
@@ -441,7 +449,7 @@ fn joined_state(candidate: &Candidate, keys: &ItemKeys, pages: Pages, floor: u64
         {
             return Err(invalid("Invalid admitted row"));
         }
-        let plain = keys.open(&pin.member(author)?.0, &header, row)?;
+        let plain = keys.open(&row_member(author)?.0, &header, row)?;
         let [kind, name, body] = tuple(&plain)?;
         let (kind, name) = (string(kind)?, string(name)?);
         let mut entries = vec![];
@@ -453,7 +461,7 @@ fn joined_state(candidate: &Candidate, keys: &ItemKeys, pages: Pages, floor: u64
                     dot: merge::Dot {
                         epoch: natural(epoch)?,
                         device,
-                        incarnation: pin.member(device)?.1,
+                        incarnation: row_member(device)?.1,
                         seq: natural(seq)?,
                     },
                     clock: Clock {
