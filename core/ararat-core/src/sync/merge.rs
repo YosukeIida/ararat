@@ -374,6 +374,7 @@ impl State {
             if pending.contains(key)
                 || key.schema != 1
                 || changed.is_some_and(|keys| !keys.contains(key))
+                    && !displaced(key, entry.operation.body.as_deref(), local)?
             {
                 continue;
             }
@@ -400,6 +401,22 @@ impl State {
         }
         Ok(ops)
     }
+}
+
+fn displaced(key: &Key, raw: Option<&[u8]>, local: &Workspace) -> Result<bool> {
+    let (Some(raw), Some(item)) = (raw, local.items.get(&key.id)) else {
+        return Ok(false);
+    };
+    if key.kind != "item" {
+        return Ok(false);
+    }
+    Ok(match records::parse(key, raw)? {
+        Some(records::Body::Item(shared)) => {
+            shared.membership.parent != item.membership.parent
+                || shared.membership.previous_parent != item.membership.previous_parent
+        }
+        _ => false,
+    })
 }
 
 fn validate_field(op: &Operation) -> Result<()> {

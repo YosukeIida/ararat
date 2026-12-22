@@ -2,12 +2,11 @@ use super::*;
 
 pub(super) enum Change<'a> {
     Control,
-    Discard(BTreeSet<Key>),
     Rebase(BTreeSet<Key>),
     Evidence,
     Install,
     Reset,
-    Receive { state: &'a State, map: &'a Map },
+    Receive { state: &'a State, map: &'a Map, released: BTreeSet<Key> },
     Rotate,
 }
 #[derive(Serialize, Deserialize)]
@@ -21,16 +20,17 @@ impl Change<'_> {
     pub(super) fn refresh(&self, current: &State) -> Refresh {
         match self {
             Self::Rebase(keys) if keys.is_empty() => Refresh::None,
-            Self::Discard(keys) | Self::Rebase(keys) => Refresh::Keys(keys.clone()),
+            Self::Rebase(keys) => Refresh::Keys(keys.clone()),
             Self::Reset => Refresh::Reset,
             Self::Install => Refresh::All,
-            Self::Receive { state, .. } => {
+            Self::Receive { state, released, .. } => {
                 let old = state.winning();
                 let changed = current
                     .winning()
                     .iter()
                     .filter(|(k, e)| old.get(k) != Some(*e))
                     .map(|(k, _)| k.clone())
+                    .chain(released.iter().cloned())
                     .collect::<BTreeSet<_>>();
                 if changed.iter().any(|k| k.kind == "profile_deletion") {
                     Refresh::All
@@ -195,7 +195,7 @@ impl Rows {
         }
         if !matches!(
             change,
-            Change::Control | Change::Discard(_) | Change::Rebase(_) | Change::Evidence
+            Change::Control | Change::Rebase(_) | Change::Evidence
         ) {
             let old = match change {
                 Change::Receive { map, .. } => Some(map),
@@ -213,7 +213,7 @@ impl Rows {
                 self.put(db, Row::Deleted(id), value)?;
             }
         }
-        if !matches!(change, Change::Control | Change::Discard(_) | Change::Rebase(_)) {
+        if !matches!(change, Change::Control | Change::Rebase(_)) {
             for (&n, value) in &image.pin.ancestors {
                 if !self.hashes.contains_key(&Row::Ancestor(n)) {
                     self.put(db, Row::Ancestor(n), value)?;

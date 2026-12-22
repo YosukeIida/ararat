@@ -681,6 +681,15 @@ impl Roster {
         Ok(())
     }
 
+    pub(super) fn row_member(&self, epoch: u64, id: Device) -> Result<(Device, Group)> {
+        let member = self.revisions.iter()
+            .filter(|r| r.epoch == epoch)
+            .find_map(|r| r.members.get(&id))
+            .ok_or_else(|| invalid("Unauthorized state writer"))?;
+        let hash = self.admission_hash(&id).ok_or_else(|| invalid("Unknown state writer"))?;
+        Ok((member.sign, hash[..16].try_into().unwrap()))
+    }
+
     pub(super) fn author_in_epoch(&self, epoch: u64, device: &Device) -> bool {
         self.revisions
             .iter()

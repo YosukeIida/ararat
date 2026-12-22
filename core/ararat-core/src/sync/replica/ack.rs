@@ -25,6 +25,13 @@ impl StatePin {
             return Err(invalid("Collection boundary outside verified range"));
         }
         if floor < first {
+            let fields = tuple::<7>(&tuple::<2>(signed)?[0])?;
+            if natural(&fields[1])? != floor
+                || tuple::<6>(&fields[0])?[..3] != tuple::<6>(&head.scope)?[..3]
+            {
+                return Err(invalid("Wrong collection boundary"));
+            }
+            self.floor = floor;
             return Ok(());
         }
         if hash_value("manifest", signed) != self.manifest_hash(floor)? {

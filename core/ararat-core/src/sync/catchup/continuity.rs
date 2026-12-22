@@ -234,6 +234,16 @@ fn reads(batch: &Batch) -> Result<BTreeMap<Digest, (&Value, &Value)>> {
         .collect()
 }
 
+fn recreates(batch: &Batch, id: &Digest) -> Result<bool> {
+    for write in list(&batch.writes)? {
+        let [key, new] = tuple(write)?;
+        if fixed::<32>(key)? == *id {
+            return Ok(live(new)?.is_some());
+        }
+    }
+    Ok(false)
+}
+
 fn live(value: &Value) -> Result<Option<&Value>> {
     Ok(if value.is_null() || fields(value)?.3 {
         None
@@ -332,16 +342,18 @@ pub fn verify(
     for (i, step) in steps.iter().enumerate() {
         let batch = &step.batch;
         for (id, (old, ordinal)) in reads(batch)? {
-            let prior = map
-                .items
-                .get(&id)
-                .or_else(|| deleted.get(&id).map(|(desc, _)| desc));
-            if prior.unwrap_or(&Value::Null) != old
-                || deleted
-                    .get(&id)
-                    .is_some_and(|(_, revision)| *revision <= batch.floor)
-            {
+            let tombstone = deleted.get(&id);
+            let collected = tombstone.is_some_and(|(_, revision)| *revision <= batch.floor);
+            let prior = map.items.get(&id).or_else(|| {
+                tombstone
+                    .filter(|_| !collected || base.contains_key(&id))
+                    .map(|(desc, _)| desc)
+            });
+            if prior.unwrap_or(&Value::Null) != old {
                 return Err(invalid("Read precondition mismatch").into());
+            }
+            if collected && base.contains_key(&id) && !recreates(batch, &id)? {
+                return Err(invalid("Collected base deletion without a recreation").into());
             }
             match base.get(&id) {
                 Some(index) => {

@@ -63,8 +63,201 @@ pub(super) enum Recovery {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
-    Matched { discarded: usize },
-    RestoreDiscarded(Key),
+    Matched {
+        discarded: usize,
+    },
+    RestoreDiscarded {
+        key: Key,
+        title: String,
+        url: Option<String>,
+        reason: RestoreLoss,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RestoreLoss {
+    RemoteDeletion,
+    RetryDeadline,
+    UserDiscard,
+    Unknown,
+}
+
+pub(super) fn load_notices<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> std::result::Result<Vec<Notice>, D::Error> {
+    #[derive(Deserialize)]
+    enum Old {
+        RestoreDiscarded(Key),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Current(Notice),
+        Previous(Old),
+    }
+
+    Ok(Vec::<Saved>::deserialize(reader)?
+        .into_iter()
+        .map(|saved| match saved {
+            Saved::Current(notice) => notice,
+            Saved::Previous(Old::RestoreDiscarded(key)) => {
+                Notice::restore(key, None, RestoreLoss::Unknown)
+            }
+        })
+        .collect())
+}
+
+fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
+    if key.kind == "item"
+        && let Some(raw) = raw
+        && let Some(records::Body::Item(item)) = records::parse(key, raw)?
+    {
+        return Ok(Some(item));
+    }
+    Ok(None)
+}
+
+impl Notice {
+    fn restore(key: Key, item: Option<records::ItemBody>, reason: RestoreLoss) -> Self {
+        let (title, url) = match item {
+            Some(records::ItemBody {
+                title,
+                kind: records::ItemBodyKind::Tab { url, saved_title },
+                ..
+            }) => (
+                title.or(saved_title).unwrap_or_else(|| url.clone()),
+                Some(url),
+            ),
+            other => (
+                other
+                    .and_then(|item| item.title)
+                    .unwrap_or_else(|| key.id.clone()),
+                None,
+            ),
+        };
+        Self::RestoreDiscarded {
+            key,
+            title,
+            url,
+            reason,
+        }
+    }
+}
+
+impl Image {
+    pub(super) fn notify_deleted_restores(&mut self, old: &State) -> Result<()> {
+        let mut restored = BTreeSet::new();
+        let mut latest = BTreeMap::new();
+        for intent in &self.queue {
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.key.kind != "item" {
+                    continue;
+                }
+                let id = op.key.id.as_str();
+                let item = item_body(&op.key, op.body.as_deref())?;
+                if op.verb == Verb::Put
+                    && item
+                        .as_ref()
+                        .is_some_and(|i| i.state == records::ItemState::Live)
+                    && (restored.contains(id)
+                        || item_body(&op.key, before.as_deref())?
+                            .is_some_and(|i| i.state == records::ItemState::Archived))
+                {
+                    restored.insert(id);
+                } else {
+                    restored.remove(id);
+                }
+                latest.insert(id, item);
+            }
+        }
+        if restored.is_empty() {
+            return Ok(());
+        }
+        for (key, entry) in old.winning() {
+            if key.kind != "item"
+                || entry.operation.body.is_none()
+                || !self
+                    .state
+                    .winning()
+                    .get(key)
+                    .is_some_and(|e| e.operation.verb == Verb::Delete)
+            {
+                continue;
+            }
+            let mut current = key.clone();
+            let mut seen = BTreeSet::new();
+            let mut tab = None;
+            while seen.insert(current.id.clone()) {
+                let item = match latest.get(current.id.as_str()) {
+                    Some(item) => item.clone(),
+                    None => item_body(
+                        &current,
+                        old.winning()
+                            .get(&current)
+                            .and_then(|e| e.operation.body.as_deref()),
+                    )?,
+                };
+                let Some(item) = item else { break };
+                if item.state != records::ItemState::Live {
+                    break;
+                }
+                let parent = item.membership.parent.clone();
+                if current == *key {
+                    if !matches!(item.kind, records::ItemBodyKind::Tab { .. }) {
+                        break;
+                    }
+                    tab = Some(item);
+                }
+                if restored.contains(current.id.as_str()) {
+                    self.notices.push(Notice::restore(
+                        key.clone(),
+                        tab,
+                        RestoreLoss::RemoteDeletion,
+                    ));
+                    break;
+                }
+                let Some(id) = parent else { break };
+                current = Key::v1("item", &id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn discard_ops(&mut self, due: &BTreeSet<Key>) -> Result<BTreeSet<Key>> {
+        let mut removed = BTreeSet::new();
+        let mut created = BTreeSet::new();
+        for intent in &mut self.queue {
+            for op in &intent.ops {
+                if op.key.kind == "item" && matches!(op.verb, Verb::Create | Verb::Restore) {
+                    created.insert(op.key.id.clone());
+                }
+            }
+            let mut changed = false;
+            for i in (0..intent.ops.len()).rev() {
+                let op = &intent.ops[i];
+                let owner = Key::v1(family(&op.key), &op.key.id);
+                let orphan = owner.kind == "item"
+                    && !created.contains(&owner.id)
+                    && self
+                        .state
+                        .winning()
+                        .get(&owner)
+                        .is_none_or(|e| e.operation.body.is_none());
+                if orphan || due.contains(&op.key) || due.contains(&owner) {
+                    removed.insert(op.key.clone());
+                    intent.remove_op(i);
+                    changed = true;
+                }
+            }
+            if changed {
+                intent.id = crypto::random()?;
+                intent.expires = 0;
+            }
+        }
+        self.queue.retain(|i| !i.ops.is_empty());
+        Ok(removed)
+    }
 }
 
 impl Replica<'_> {
@@ -229,33 +422,32 @@ impl Replica<'_> {
         Ok(None)
     }
     pub(super) fn discard_due(&mut self, due: BTreeSet<Key>) -> Result<()> {
-        if due.is_empty() {
+        self.discard_restores(due, RestoreLoss::RetryDeadline)
+    }
+    pub(super) fn discard_restores(&mut self, due: BTreeSet<Key>, reason: RestoreLoss) -> Result<()> {
+        let mut removed = BTreeMap::new();
+        for op in self.image.queue.iter().flat_map(|intent| &intent.ops) {
+            if due.contains(&op.key)
+                && op.body.is_some()
+                && (op.verb == Verb::Restore || removed.contains_key(&op.key))
+            {
+                removed.insert(op.key.clone(), item_body(&op.key, op.body.as_deref())?);
+            }
+        }
+        let dropped = self.image.discard_ops(&due)?;
+        if dropped.is_empty() {
             return Ok(());
         }
-        let mut removed = BTreeSet::new();
-        for intent in &mut self.image.queue {
-            let mut changed = false;
-            for i in (0..intent.ops.len()).rev() {
-                let op = &intent.ops[i];
-                if matches!(op.verb, Verb::Restore | Verb::Create) && due.contains(&op.key) {
-                    removed.insert(op.key.clone());
-                    intent.remove_op(i);
-                    changed = true;
-                }
-            }
-            if changed {
-                intent.id = crypto::random()?;
-                intent.expires = 0;
-            }
+        for (key, item) in removed {
+            let reason = if self.image.discard.contains(&key) {
+                RestoreLoss::UserDiscard
+            } else {
+                reason
+            };
+            self.image.notices.push(Notice::restore(key, item, reason));
         }
-        self.image.queue.retain(|i| !i.ops.is_empty());
-        for key in &removed {
-            self.image
-                .notices
-                .push(Notice::RestoreDiscarded(key.clone()));
-        }
-        self.image.discard.clear();
-        self.persist(Change::Discard(removed))
+        self.image.discard.retain(|key| !due.contains(key));
+        self.persist(Change::Rebase(dropped))
     }
 }
 
@@ -603,7 +795,11 @@ impl Replica<'_> {
         let mut updates = vec![];
         let mut clocks = BTreeSet::new();
         let epoch = natural(&tuple::<6>(&manifest.scope)?[3])?;
-        let row_member = |pin: &StatePin, id| pin.member(id).or_else(|_| self.image.pin.member(id));
+        let row_member = |pin: &StatePin, id| {
+            pin.member(id)
+                .or_else(|_| self.image.pin.member(id))
+                .or_else(|err| self.reset_roster.as_ref().ok_or(err)?.row_member(epoch, id))
+        };
         for (id, (revision, raw)) in rows {
             let value = decode(&raw, LOG_LIMIT)?;
             let [desc, row] = tuple(&value)?;
