@@ -455,6 +455,7 @@ impl Replica<'_> {
                 .next()
                 .map_or(&candidate.pin, |(_, pin)| pin)
         };
+        let mut removed = 0;
         let mut latest = BTreeMap::new();
         let mut state = self.state().clone();
         let mut history = BTreeMap::new();
@@ -465,6 +466,9 @@ impl Replica<'_> {
             let rev = natural(&values[1])?;
             let key = authority(rev).member(fixed(&values[6])?)?.0;
             let batch = Batch::from_signed(&key, &encode(signed))?;
+            if batch.archive_start.is_some() {
+                removed += list(&batch.writes)?.len();
+            }
             let slot = batch.slot(&key)?;
             if slot.author == pin.stored.local && self.image.receipt.is_none_or(|r| r.0 != rev) {
                 return Err(invalid("Unrecognized local commit"));
@@ -589,6 +593,7 @@ impl Replica<'_> {
             }
         }
         self.persist(Change::Receive {
+            removed,
             state: &old_state,
             map: &old_map,
             released,
@@ -597,8 +602,18 @@ impl Replica<'_> {
 }
 
 impl Image {
+    pub(super) fn same_clear_item(key: &Key, raw: &[u8], current: &[u8]) -> Result<bool> {
+        let (Some(records::Body::Item(mut expected)), Some(records::Body::Item(actual))) =
+            (records::parse(key, raw)?, records::parse(key, current)?)
+        else {
+            return Ok(false);
+        };
+        expected.membership.hlc = actual.membership.hlc.clone();
+        Ok(expected == actual)
+    }
+
     fn update_clear_preconditions(&mut self, sent: &Intent) -> Result<()> {
-        if !self.queue.iter().any(|i| i.clear) {
+        if !self.queue.iter().any(|i| matches!(i.action, Action::Clear)) {
             return Ok(());
         }
         let sent = sent
@@ -606,7 +621,7 @@ impl Image {
             .iter()
             .map(|op| (&op.key, &op.body))
             .collect::<BTreeMap<_, _>>();
-        for clear in self.queue.iter_mut().filter(|i| i.clear) {
+        for clear in self.queue.iter_mut().filter(|i| matches!(i.action, Action::Clear)) {
             let mut changed = false;
             for (op, before) in clear.ops.iter().zip(&mut clear.before) {
                 let key = &op.key;
@@ -625,16 +640,9 @@ impl Image {
                 if entry.dot.device != self.pin.stored.local || raw == current {
                     continue;
                 }
-                if let (
-                    Some(records::Body::Item(mut expected)),
-                    Some(records::Body::Item(actual)),
-                ) = (records::parse(key, raw)?, records::parse(key, current)?)
-                {
-                    expected.membership.hlc = actual.membership.hlc.clone();
-                    if expected == actual {
-                        *before = Some(current.to_vec());
-                        changed = true;
-                    }
+                if Self::same_clear_item(key, raw, current)? {
+                    *before = Some(current.to_vec());
+                    changed = true;
                 }
             }
             if changed {

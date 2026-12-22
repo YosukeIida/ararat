@@ -159,11 +159,14 @@ export function parseCommit(raw: Bytes) {
 
 export function checkCommit(state: Admission, commit: ReturnType<typeof parseCommit>) {
   const { proof, rows, batch, manifest } = commit;
-  const [ticket, clock, floor, dependencies, reads, writes] = tuple(signed("batch", state.key, batch), 6);
+  const [ticket, clock, header, dependencies, reads, writes] = tuple(signed("batch", state.key, batch), 6);
   const { group, epoch, author, operation, issued } = checkTicket(state, ticket);
   const [millis, counter, node] = tuple(clock, 3);
   same(node, author);
   requireThat(uint(millis) <= (issued + 300n) * 1000n && uint(counter) <= 0xffffffffn);
+  const [floor, start] = Array.isArray(header) ? tuple(header, 2) : [header];
+  const expiry = start !== undefined;
+  if (expiry) requireThat(uint(start) + 365n * 86400000n <= state.now * 1000n, 409);
   requireThat(uint(floor) >= state.floor, 409);
   requireThat(uint(floor) < state.revision);
   checkDependencies(state, dependencies);
@@ -171,6 +174,7 @@ export function checkCommit(state: Admission, commit: ReturnType<typeof parseCom
   const items = [];
   let bitmap;
   requireThat(Array.isArray(writes) && writes.length > 0);
+  if (expiry) requireThat(writes.length <= 128);
   const bodies = tuple(rows, writes.length);
   let previous;
   for (const [i, write] of writes.entries()) {
@@ -187,6 +191,7 @@ export function checkCommit(state: Admission, commit: ReturnType<typeof parseCom
     }
     const { generation, version, content, deleted } = descriptor(next);
     requireThat(old !== undefined);
+    if (expiry) requireThat(deleted && old && !old.deleted);
     if (old === null) requireThat(!deleted);
     else requireThat(!equal(version, old.version) &&
       equal(generation, old.generation) === !(old.deleted && !deleted));
@@ -230,5 +235,5 @@ export function checkCommit(state: Admission, commit: ReturnType<typeof parseCom
     }
   }
   requireThat(found);
-  return { transition, items, bitmap, proof, manifest, operation };
+  return { expiry, transition, items, bitmap, proof, manifest, operation };
 }

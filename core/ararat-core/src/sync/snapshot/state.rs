@@ -380,6 +380,7 @@ pub struct Batch {
     pub ticket: Value,
     pub clock: Clock,
     pub floor: u64,
+    pub archive_start: Option<u64>,
     pub dependencies: Value,
     pub reads: Value,
     pub writes: Value,
@@ -390,7 +391,14 @@ impl Batch {
         let envelope = decode(raw, LOG_LIMIT)?;
         let [value, _] = tuple(&envelope)?;
         let [ticket, clock, floor, dependencies, reads, writes] = tuple(value)?;
+        let (floor, archive_start) = if floor.is_array() {
+            let [floor, start] = tuple(floor)?;
+            (floor, Some(number(start)?))
+        } else {
+            (floor, None)
+        };
         let batch = Self {
+            archive_start,
             ticket: ticket.clone(),
             clock: Clock::parse(clock)?,
             floor: number(floor)?,
@@ -462,6 +470,9 @@ impl Batch {
             }
             reads.insert(id, previous);
         }
+        if self.archive_start.is_some() && list(&self.writes)?.len() > 128 {
+            return Err(invalid("Too many expired tabs"));
+        }
         let mut last = None;
         for entry in list(&self.writes)? {
             let [id, new] = tuple(entry)?;
@@ -469,9 +480,10 @@ impl Batch {
             let (generation, version, _, deleted) = fields(new)?;
             let valid = match reads.get(&id) {
                 None => false,
-                Some(None) => !deleted,
+                Some(None) => !deleted && self.archive_start.is_none(),
                 Some(Some((g, v, _, was_deleted))) => {
-                    version != *v
+                    (self.archive_start.is_none() || deleted && !was_deleted)
+                        && version != *v
                         && if *was_deleted && !deleted {
                             generation != *g
                         } else {
@@ -490,7 +502,10 @@ impl Batch {
         Ok(array([
             self.ticket.clone(),
             self.clock.value(),
-            uint(self.floor),
+            match self.archive_start {
+                Some(start) => array([uint(self.floor), uint(start)]),
+                None => uint(self.floor),
+            },
             self.dependencies.clone(),
             self.reads.clone(),
             self.writes.clone(),

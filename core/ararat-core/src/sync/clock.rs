@@ -31,17 +31,20 @@ impl Sample {
     }
 
     pub fn captured_minute(&self, reading: Option<&Reading>) -> u64 {
+        self.captured_millis(reading) / 60_000
+    }
+
+    pub(super) fn captured_millis(&self, reading: Option<&Reading>) -> u64 {
         let Some(reading) = reading.filter(|r| r.boot == self.reading.boot) else {
-            return self.relay_millis / 60_000;
+            return self.relay_millis;
         };
-        let millis = if reading.monotonic_millis < self.reading.monotonic_millis {
+        if reading.monotonic_millis < self.reading.monotonic_millis {
             self.relay_millis
                 .saturating_sub(self.reading.monotonic_millis - reading.monotonic_millis)
         } else {
             self.relay_millis
                 .saturating_add(reading.monotonic_millis - self.reading.monotonic_millis)
-        };
-        millis / 60_000
+        }
     }
 }
 

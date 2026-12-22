@@ -29,11 +29,13 @@ mod ack;
 mod pace;
 mod receive;
 mod reset;
+mod retention;
 mod send;
 pub(super) use send::import_conflict;
 pub use pace::{Limit, SendStatus};
 use reset::{Contacts, Recovery};
 pub use reset::{Contact, Notice, RestoreLoss, Review, StopReason};
+pub use retention::ArchiveRetention;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AckError {
@@ -87,7 +89,19 @@ impl Plan {
     }
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+enum Action {
+    Capture {
+        reading: Option<super::clock::Reading>,
+        archived: BTreeSet<String>,
+    },
+    Edit,
+    Clear,
+    Expire(u64),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "test-counts"), derive(PartialEq))]
 struct Intent {
     edits: BTreeMap<Group, BTreeSet<usize>>,
     history: BTreeMap<Key, Vec<(Vec<u8>, Vec<Group>)>>,
@@ -96,14 +110,24 @@ struct Intent {
     ops: Vec<Operation>,
     before: Vec<Option<Vec<u8>>>,
     references: Vec<Key>,
-    clear: bool,
+    local: BTreeMap<Key, Option<Vec<u8>>>,
+    action: Action,
     #[serde(skip)]
     expires: u64,
 }
 
 impl Intent {
+    fn copy_local(&mut self, source: &Intent, key: &Key) {
+        if let Some(body) = source.local.get(key) {
+            self.local.insert(key.clone(), body.clone());
+        } else {
+            self.local.remove(key);
+        }
+    }
+
     fn inherit_edits(&mut self, source: &Self, old: usize, new: usize) {
         let key = &source.ops[old].key;
+        self.copy_local(source, key);
         if let Some(history) = source.history.get(key) {
             self.history.insert(key.clone(), history.clone());
         }
@@ -115,7 +139,9 @@ impl Intent {
     }
 
     fn remove_op(&mut self, i: usize) {
-        self.history.remove(&self.ops.remove(i).key);
+        let key = self.ops.remove(i).key;
+        self.history.remove(&key);
+        self.local.remove(&key);
         self.before.remove(i);
         self.edits.retain(|_, indices| {
             indices.remove(&i);
@@ -145,6 +171,7 @@ struct Image {
     attempt: Option<Vec<u8>>,
     receipt: Option<(u64, Digest)>,
     imported: i64,
+    expiry_retry: u64,
 }
 pub struct Replica<'a> {
     db: &'a Connection,
@@ -184,6 +211,7 @@ fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS sync_replica(
  slot INTEGER PRIMARY KEY, image BLOB NOT NULL, anchor BLOB NOT NULL, prior BLOB);
  CREATE TABLE IF NOT EXISTS sync_rows(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS sync_removals(slot INTEGER PRIMARY KEY, count INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_pages(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
@@ -215,6 +243,7 @@ fn activate(
                 .queue
                 .iter()
                 .chain(incoming.iter().map(|(_, i)| i))
+                .filter(|i| !matches!(i.action, Action::Clear | Action::Expire(_)))
                 .flat_map(|i| &i.ops)
                 .map(|op| op.key.clone())
                 .collect();
@@ -282,7 +311,7 @@ impl Image {
         Ok(())
     }
     fn waiting_clear(&self) -> HashSet<String> {
-        self.queue.iter().filter(|intent| intent.clear)
+        self.queue.iter().filter(|intent| matches!(intent.action, Action::Clear))
             .flat_map(|intent| intent.ops.iter().map(|op| op.key.id.clone())).collect()
     }
 
@@ -321,7 +350,8 @@ impl Image {
                     .collect(),
                 ops: chunk.to_vec(),
                 references: vec![],
-                clear: true,
+                action: Action::Clear,
+                local: BTreeMap::new(),
                 expires: 0,
             });
         }
@@ -408,6 +438,7 @@ impl<'a> Replica<'a> {
             attempt: None,
             receipt: None,
             imported: 0,
+            expiry_retry: 0,
         };
         let cache = image.cache()?;
         Ok(Self {
@@ -526,6 +557,14 @@ impl<'a> Replica<'a> {
             "INSERT INTO sync_replica VALUES(1,?1,?2,?3)",
             params![raw, anchor, prior],
         )?;
+        #[cfg(any(test, feature = "test-counts"))]
+        {
+            let saved: Vec<u8> = tx.query_row(
+                "SELECT image FROM sync_replica WHERE slot=1", [], |r| r.get(0),
+            )?;
+            let (loaded, _, _) = Rows::load(&tx, &saved)?;
+            assert!(loaded.queue == self.image.queue, "Saved sync queue differs from memory");
+        }
         tx.commit()?;
         activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
         self.anchor = Some(anchor);
@@ -558,7 +597,7 @@ impl<'a> Replica<'a> {
         self.state().workspace(local)
     }
     pub fn queue_workspace(&mut self, before: &Workspace, after: &Workspace) -> Result<()> {
-        if let Some(intent) = changes(before, after, &BTreeSet::new())? {
+        if let Some(intent) = changes(before, after, &BTreeSet::new(), self.pins.clock())? {
             self.image.queue.push_back(intent);
             self.save()?;
         }
@@ -593,7 +632,8 @@ impl<'a> Replica<'a> {
             id: crypto::random()?,
             ops,
             references,
-            clear: false,
+            action: Action::Edit,
+            local: BTreeMap::new(),
             expires: 0,
         });
         self.save()
@@ -746,14 +786,14 @@ fn jitter(byte: u8) -> u64 {
 }
 impl Session<'_> {
     fn post(&self, db: &Connection, action: &str, body: Vec<u8>) -> Result<Reply> {
-        self.post_with_refusal(db, action, body, |pace| pace.save(db))
+        self.post_with_sender(db, action, body, None)
     }
-    fn post_with_refusal(
+    fn post_with_sender(
         &self,
         db: &Connection,
         action: &str,
         body: Vec<u8>,
-        refused: impl FnOnce(&pace::Pace) -> Result<()>,
+        mut sender: Option<&mut Replica<'_>>,
     ) -> Result<Reply> {
         let now = self.client.request_time(self.seconds)?;
         let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
@@ -802,18 +842,34 @@ impl Session<'_> {
         let until = now
             .checked_add(wait)
             .ok_or_else(|| invalid("Invalid retry time"))?;
-        if status == 507
-            && action == "commit"
-            && let Some(mut pace) = pace::Pace::load(db)?
-        {
+        if status == 507 && action == "commit" {
             let until = pace::midnight(now);
-            pace.refused(if delay.is_null() {
-                Limit::Capacity(until)
-            } else {
-                Limit::Ordinary(until)
-            });
-            refused(&pace)?;
-            return Ok(Reply::Wait(until));
+            if let Some(mac) = sender.as_deref_mut()
+                && mac.image.queue.front().is_some_and(|i| matches!(i.action, Action::Expire(_)))
+            {
+                mac.image.attempt = None;
+                mac.image.queue.pop_front();
+                mac.image.expiry_retry = until;
+                mac.save()?;
+                return Ok(Reply::Conflict);
+            }
+            if let Some(mut pace) = pace::Pace::load(db)? {
+                pace.refused(if delay.is_null() {
+                    Limit::Capacity(until)
+                } else {
+                    Limit::Ordinary(until)
+                });
+                if let Some(mac) = sender {
+                    mac.image.attempt = None;
+                    if let Some(first) = mac.image.queue.front_mut() {
+                        first.expires = 0;
+                    }
+                    mac.persist_checked(Change::Control, |tx| pace.save(tx))?;
+                } else {
+                    pace.save(db)?;
+                }
+                return Ok(Reply::Wait(until));
+            }
         }
         db.execute(
             if action == "ack" {
@@ -877,15 +933,29 @@ fn entry_value(entry: &merge::Entry) -> Value {
     ])
 }
 
-fn changes(before: &Workspace, after: &Workspace, excluded: &BTreeSet<Key>) -> Result<Option<Intent>> {
+fn changes(
+    before: &Workspace,
+    after: &Workspace,
+    excluded: &BTreeSet<Key>,
+    reading: Option<super::clock::Reading>,
+) -> Result<Option<Intent>> {
     let old = records::project(before)?;
     let new = records::project(after)?;
+    let mut archived = BTreeSet::new();
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let mut ops = vec![];
     let mut prior = vec![];
     for key in keys {
         if excluded.contains(key) || old.get(key) == new.get(key) {
             continue;
+        }
+        if key.kind == "item"
+            && let Some(archive) = after.items.get(&key.id).and_then(|i| i.archive.as_ref())
+            && archive.source_today.is_some()
+            && !before.is_archived(&key.id)
+            && (old.contains_key(key) || archive.source == "littleArc" && !before.spaces.is_empty())
+        {
+            archived.insert(key.id.clone());
         }
         let verb = if !new.contains_key(key) {
             Verb::Delete
@@ -912,7 +982,15 @@ fn changes(before: &Workspace, after: &Workspace, excluded: &BTreeSet<Key>) -> R
         before: prior,
         ops,
         references: vec![],
-        clear: false,
+        action: if archived.is_empty() {
+            Action::Edit
+        } else {
+            Action::Capture {
+                reading,
+                archived,
+            }
+        },
+        local: BTreeMap::new(),
         expires: 0,
     }))
 }
@@ -925,8 +1003,13 @@ fn enqueue_captured(db: &Connection, intent: &Intent) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn capture(db: &Connection, before: &Workspace, after: &Workspace) -> Result<()> {
-    if let Some(intent) = changes(before, after, &super::store::local_keys(db)?)? {
+pub(super) fn capture(
+    db: &Connection,
+    before: &Workspace,
+    after: &Workspace,
+    reading: Option<super::clock::Reading>,
+) -> Result<()> {
+    if let Some(intent) = changes(before, after, &super::store::local_keys(db)?, reading)? {
         enqueue_captured(db, &intent)?;
     }
     Ok(())
@@ -967,7 +1050,7 @@ pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
     let (mut image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
     for id in ids {
         let intent = journal::load_intent(db, id)?;
-        if intent.clear { image.queue.push_back(intent); }
+        if matches!(intent.action, Action::Clear) { image.queue.push_back(intent); }
     }
     image.import_pending(db)?;
     Ok(image.waiting_clear())
