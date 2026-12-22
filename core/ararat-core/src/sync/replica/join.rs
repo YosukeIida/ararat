@@ -95,6 +95,7 @@ impl Replica<'_> {
         operator: &Device,
         proposal: &Proposal,
         floors: std::ops::RangeInclusive<u64>,
+        may_have_joined: &mut bool,
     ) -> Result<()> {
         let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
         let signer = digest(&crypto::public_key(&client.signing));
@@ -146,6 +147,7 @@ impl Replica<'_> {
                 return Err(invalid("Sync changed while pairing. Create a new invitation and try again."));
             }
             let result = client.submit_admission(proposal, signed, client.time()?);
+            *may_have_joined = !matches!(&result, Err(error) if error.1 == crate::storage::StoreFailure::HttpRefusal);
             let bootstrap = client.replica_bootstrap(client.time()?, operator)?;
             if bootstrap.revisions.get(epoch.revision() as usize) != Some(&proposal.roster) {
                 if attempt == 0
@@ -162,6 +164,7 @@ impl Replica<'_> {
                 result?;
                 return Err(invalid("Admission differs from the verified roster"));
             }
+            *may_have_joined = true;
             let roster = Roster::verify(
                 &bootstrap.revisions,
                 epoch.group(),
