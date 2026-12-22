@@ -107,6 +107,10 @@ const tests = cycle ? [
 ].map(name => "sync_actions::cycle_test::" + name) : [
   ...(argument === "--checkpoint" ? [
     "state::rotation_requests",
+    "state::rotation_switch::remove_before_first_ack",
+    "state::rotation_switch::change_phrase",
+    "state::rotation_switch::lost_switch_followed_by_admission_and_rotation",
+    "state::rotation_switch::remove_and_change_phrase",
     "sync::replica::ack_test::reset_test::collected_rotation_stops_after_admission_http",
     "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
     "sync::replica::ack_test::reset_test::replacement_reset_roster_http",
