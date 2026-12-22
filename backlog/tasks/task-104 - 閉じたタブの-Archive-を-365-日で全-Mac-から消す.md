@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-22T08:53:57Z'
+updated_date: '2026-12-22T08:59:25Z'
 labels: []
 dependencies:
   - TASK-101
@@ -20,10 +20,10 @@ ordinal: 110000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 設計書に保存期間の節（対象，期限の起点，削除の手順と 1 日の上限，表示）が日英で入っている
-- [ ] #2 これから Archive に入るタブだけが 365 日で全 Mac から消え，今ある Archive と期限前の Archive は消えないことを試験で確かめている
+- [x] #2 これから Archive に入るタブだけが 365 日で全 Mac から消え，今ある Archive と期限前の Archive は消えないことを試験で確かめている
 - [ ] #3 Settings に期間が示され，消す前に design の文言で知らせる
-- [ ] #4 削除が回収の規則（同意済みの範囲，1 日の上限）に従い，日をまたいで再開できる
-- [ ] #5 期限切れの削除の送信が，次の編集の送信間隔を延ばさない．削除を送ると通常枠の残りが 5,000 行を下回るときは，表示を出さずに翌日の UTC 0 時まで見送る
+- [x] #4 削除が回収の規則（同意済みの範囲，1 日の上限）に従い，日をまたいで再開できる
+- [x] #5 期限切れの削除の送信が，次の編集の送信間隔を延ばさない．削除を送ると通常枠の残りが 5,000 行を下回るときは，表示を出さずに翌日の UTC 0 時まで見送る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -98,4 +98,6 @@ ordinal: 110000
 2026-12-22: 乱数の試験 500 本（63000〜63499．うち 250 本は期限切れの削除が起きる条件）は失敗 0．統合は TASK-117 の画面の次．
 
 2026-12-22: develop aa6ccd43 の上に載せ替えて feat/sync-archive-retention を push し，統合を依頼した（orch-to-design-archive-167.md）．
+
+2026-12-22: develop に統合（adc1c610）．macOS 1,402 件と XCTest 8 件が成功．残るのは #3 の Settings の表示．
 <!-- SECTION:NOTES:END -->
