@@ -5,7 +5,7 @@ Run these commands from the repository root. Only the first command rewrites `ve
 ```sh
 (cd core && UPDATE_SYNC_V2=1 cargo test --release -p ararat-core --lib shared_vectors)
 (cd core && cargo test --release -p ararat-core --lib shared_vectors)
-(cd server && node_modules/.bin/vitest run test/state.test.ts)
+(cd server && node_modules/.bin/vitest run test/state.test.ts test/state-rotation.test.ts)
 ```
 
 Each JSON value is lowercase hex of one canonical CBOR value. The Rust test in `vectors.rs` fixes the synthetic signing seeds (32 bytes of 07 for the writer and 1f for the parent), epoch secret (32 bytes of 08), nonces (24 repetitions of 0e, 0f, 10 or 11) and Unix time (1800000000 seconds). Never use these inputs outside tests. Normal sealing draws a fresh nonce.
@@ -13,6 +13,8 @@ Each JSON value is lowercase hex of one canonical CBOR value. The Rust test in `
 The synthetic parent at revision 4 carries the previous writer’s second commit and contains live tabs b and c. Revision 5 creates tab-a, deletes tab-b at base ordinal 0, updates the override for tab-c and restores tab-d from a tombstone carried into base ordinal 1 during rotation. The bitmap changes from 00 to c0. Only the restore changes an existing generation. All four writes have fresh versions. Deleting an existing tombstone preserves its generation and assigns a fresh version.
 
 The separate two-leaf tree for tabs a and b exercises a nonempty sibling in `path`. The `absence` path for `absentId` (tab-b) verifies against the final tree root in `rootInput`.
+
+The rotation vector uses the relay test signer (32 bytes of 2d) and stage ID (16 bytes of 11). The two roster hashes in `rotation_vectors` come from `started()` and `proposal(id)` in the relay tests. Compute `directoryDigest = digest("directory", rotationEntries)` from the new directory in ordinal order, excluding the base. Include this digest in `rotationIndex`, then compute `rotationBase = digest("index", rotationIndex)`. The signed manifest’s state root binds this base. The relay verifies the Rust signature at switch and stores `rotationLink` with the new manifest. The payload and old map chunks are synthetic bytes.
 
 ## Encoding
 

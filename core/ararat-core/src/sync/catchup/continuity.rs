@@ -48,10 +48,7 @@ impl Directory {
                 deletion.map_or(Value::Null, uint),
             ]));
         }
-        Ok(hash_value(
-            "directory",
-            &array([bytes(self.base), array(entries)]),
-        ))
+        Ok(hash_value("directory", &array(entries)))
     }
 }
 

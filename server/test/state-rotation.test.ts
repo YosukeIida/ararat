@@ -1,7 +1,8 @@
 import { evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { RelayStorage } from "../src/storage";
+import vectors from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json";
+import { bind, RelayStorage } from "../src/storage";
 import { dailyProofLimit } from "../src/collection";
 import { checkDependencies, digest } from "../src/state";
 import { base64url, binary, decode, encode, hash, now, tuple, type Value } from "../src/wire";
@@ -15,7 +16,12 @@ const domain = "ararat-sync/v2/request";
 const signed = (name: string, value: Value) => [value, sign(seed, ["ararat-sync/v2/" + name, value])];
 const root = fill(32, 37);
 const read = fill(32, 73);
-const chunks = [fill(42, 8), fill(12, 7), fill(11, 6)];
+const vector = (name: keyof typeof vectors) =>
+  decode(Uint8Array.from(vectors[name].match(/../g)!, pair => parseInt(pair, 16)));
+const entries = vector("rotationEntries");
+const directoryDigest = digest("directory", entries);
+const chunks = [fill(42, 8), fill(12, 7), encode(entries)];
+const size = chunks.reduce((n, chunk) => n + chunk.length, 0);
 let a: Awaited<ReturnType<typeof started>>;
 let head: Value[];
 let seconds = 0;
@@ -34,14 +40,14 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function freeze(size = 65) {
-  const response = await post("freeze", [a.tip, digest("manifest", head), BigInt(size)]);
+async function freeze(reserved = size) {
+  const response = await post("freeze", [a.tip, digest("manifest", head), BigInt(reserved)]);
   return binary(tuple(await result(response), 3)[0]);
 }
 
 async function proposal(id: Value, positions: Value = [], dependencies: Value = [], parts = chunks) {
   const large = parts.length === 998;
-  const index = [id, large ? 100000n : 1n, fill(32, 9), large ? 900n : 1n, large ? 49n : 1n, dependencies,
+  const index = [id, large ? 100000n : 1n, directoryDigest, large ? 900n : 1n, large ? 49n : 1n, dependencies,
     parts.map((b, i) => [BigInt(i), BigInt(b.length), digest("chunk", b)])];
   const base = digest("index", index);
   const capsule = encode([fill(24, 23), fill(1040, 22)]);
@@ -54,12 +60,35 @@ async function proposal(id: Value, positions: Value = [], dependencies: Value = 
   const entry = encode([statement, signer, sign(seed, ["ararat-sync/v1/roster", statement, signer])]);
   const tip = await hash(entry);
   const parent = digest("manifest", head);
-  const manifest = signed("manifest", [[2n, generation, group, 2n, 2n, tip], 2n, positions, root, tip, parent, a.author.id]);
-  const link = [parent, digest("manifest", manifest), root, root, tip, base, index[2]];
+  const nextRoot = tuple(vector("rotationLink"), 7)[3];
+  const manifest = signed("manifest", [[2n, generation, group, 2n, 2n, tip], 2n, positions, nextRoot, tip, parent, a.author.id]);
+  const link = [parent, digest("manifest", manifest), root, nextRoot, tip, base, index[2]];
   return [entry, [[a.author.id, box]], id, index, capsule, manifest, sign(seed, ["ararat-sync/v2/rotation", link])];
 }
 
 const upload = (id: Value, i: number, b = chunks[i]) => post("upload", [id, BigInt(i), b]);
+
+test("shared rotation vector verifies the Rust signature and stores the same link", async () => {
+  const index = tuple(vector("rotationIndex"), 7);
+  const id = binary(index[0]);
+  const issued = await freeze();
+  await inspect(db => {
+    db.query("UPDATE lease SET id=? WHERE id=?", bind(id), bind(issued));
+    db.query("UPDATE rotation SET id=? WHERE id=?", bind(id), bind(issued));
+  });
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  const body = await proposal(id);
+  expect(body[3]).toEqual(index);
+  expect(digest("index", index)).toEqual(vector("rotationBase"));
+  expect(body[5]).toEqual(vector("rotationManifest"));
+  expect(body[6]).toEqual(vector("rotationSignature"));
+  await result(await post("switch", body.with(6, vector("rotationSignature"))));
+  const proof = await inspect(db => db.get<{ b: ArrayBuffer }>("SELECT b FROM proof WHERE v=2")!.b);
+  expect(decode(new Uint8Array(proof))).toEqual([
+    ["rotation", vector("rotationLink"), vector("rotationSignature"), index, new Uint8Array()],
+    vector("rotationManifest"),
+  ]);
+});
 
 test("a frozen upload resumes after eviction and a lost switch response is replayable", async () => {
   expect(await inspect(db => db.meta(4))).toEqual([1n, head]);
@@ -320,7 +349,7 @@ test("recovery installs the admitted signer, revokes old credentials and invalid
   const request = (action: string, body: Value) => send("POST", path + "/" + action, newcomer,
     encode(body), { domain, recovery: admitSeed });
   const parent = digest("manifest", head);
-  const [id] = tuple(await result(await request("freeze", [a.tip, parent, 65n])), 3);
+  const [id] = tuple(await result(await request("freeze", [a.tip, parent, BigInt(size)])), 3);
   for (const [i, b] of chunks.entries()) await result(await request("upload", [id, BigInt(i), b]));
   const [, , , index, capsule] = await proposal(id);
   const box = encode([fill(32, 18), fill(119, 20)]);

@@ -5,7 +5,7 @@
 ```sh
 (cd core && UPDATE_SYNC_V2=1 cargo test --release -p ararat-core --lib shared_vectors)
 (cd core && cargo test --release -p ararat-core --lib shared_vectors)
-(cd server && node_modules/.bin/vitest run test/state.test.ts)
+(cd server && node_modules/.bin/vitest run test/state.test.ts test/state-rotation.test.ts)
 ```
 
 JSONの各値は，正準CBORのバイト列を小文字の16進数で表したもの．`vectors.rs`で署名鍵のシード（書き手は07，親の署名者は1fを各32バイト），エポック秘密鍵（08を32バイト），nonce（0e，0f，10，11の各値を24バイトずつ），Unix時刻（1800000000秒）を固定する．これらの合成値は試験だけに使う．通常の暗号化では毎回新しいnonceを生成する．
@@ -13,6 +13,8 @@ JSONの各値は，正準CBORのバイト列を小文字の16進数で表した�
 親のリビジョン4は別の書き手が連番2で署名した．生きている葉はtab-bとtab-cである．リビジョン5ではtab-aを作成し，baseのordinalが0のtab-bを削除し，変更表にあるtab-cを更新する．さらに，鍵交代時にbaseのordinalが1の位置に持ち越した削除の印からtab-dを復元する．ビットマップは00からc0に変わる．既存の世代を変えるのは復元だけで，バージョンは4件とも新しくする．削除の印を再度削除するときは，世代を保ち，バージョンを新しくする．
 
 空でない兄弟を含む経路`path`の検査には，tab-aとtab-bの2枚の葉を持つ別の木を使う．`absence`は削除後のtab-b（`absentId`）の非所属証明で，`rootInput`にある変更後の木のrootと照合する．
+
+交代の試験では中継の試験と同じ署名鍵のシード（2dを32バイト）と仮置きID（11を16バイト）を使う．`rotation_vectors`の新旧の名簿ハッシュは中継の試験の`proposal(id)`と`started()`から得た．序数順の新一覧`rotationEntries`だけから`directoryDigest = digest("directory", rotationEntries)`を計算する．この値を含む`rotationIndex`から`rotationBase = digest("index", rotationIndex)`を求める．署名済みマニフェストのrootはこのbaseを含めて計算する．中継は切り替え時にRustの署名を検証し，`rotationLink`と新しいマニフェストを保存する．本文と旧一覧のチャンクには試験用のバイト列を使う．
 
 ## 符号化
 
