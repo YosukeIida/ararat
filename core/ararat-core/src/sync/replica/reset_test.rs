@@ -2781,7 +2781,7 @@ fn check_join(a: &Admissions, next: Epoch, head: Value, rows: Value, deleted: bo
     )
     .unwrap();
     let keys = ItemKeys::new(&a.genesis.secrets.content, next.group(), next.epoch());
-    let state = join::joined_state(&candidate, next.roster(), &keys, pages, 1)?;
+    let state = join::joined_state(&candidate, next.roster(), &keys, &pages, 1, &Directory::default(),State::default())?;
     let entry = &state.winning()[&edit("remote").key];
     assert_eq!(entry.operation.verb == Verb::Delete, deleted);
     if deleted {
@@ -3465,6 +3465,7 @@ fn creator_persists_fresh_contact_at_installation() -> Result<()> {
     assert_eq!(client.time()?, NOW);
     relay.1.time.set(NOW + 10);
     let creator = Creator {
+        pairing: None,
         pin, directory, map: Map { items: Default::default(), bitmap: vec![] },
         state: State::default(), group: [42; 16], client: &client,
     };

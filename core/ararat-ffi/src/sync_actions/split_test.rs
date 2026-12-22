@@ -2298,7 +2298,30 @@ fn late_join(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, dir: &std::path::Path, gro
         advance(61_000);
         assert_eq!(drain(a, mac, group), 0);
     }
+    let ranges = Arc::new(Mutex::new(vec![]));
+    let reads = ranges.clone();
+    *third.hook.lock().unwrap() = Some(Box::new(move |_, url, body, _| {
+        if url.ends_with("/page")
+            && let Some([after, size, _]) = decode(body, LOG_LIMIT).unwrap().as_array().map(Vec::as_slice)
+            && after.is_integer()
+            && *size != uint(1)
+        {
+            reads.lock().unwrap().push(encode(after));
+        }
+    }));
+    let preview = |choices| joined.1.join_replica_preview(c.clone(), joined.2.clone(), choices, third.clone()).unwrap();
+    let first = preview("{}".into());
+    assert_eq!(ranges.lock().unwrap().len(), usize::from(recreate));
+    let requests = third.log.lock().unwrap().len();
+    if !first.readiness {
+        assert!(preview(map_profile(&first)).readiness);
+    }
+    preview("{}".into());
+    assert_eq!(third.log.lock().unwrap().len(), requests);
     install(&joined, &third).unwrap();
+    let ranges = ranges.lock().unwrap().clone();
+    assert_eq!(ranges.len(), ranges.iter().collect::<std::collections::BTreeSet<_>>().len());
+    third.hook.lock().unwrap().take();
     assert_eq!(drain(&c, &third, &joined.1), 0);
     assert_eq!(drain(a, mac, group), 0);
     same_contents(a, &c);

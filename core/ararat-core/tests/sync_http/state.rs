@@ -6,7 +6,6 @@ use ararat_core::sync::{
     pins::{PinStorage, StatePin},
     replica::*,
     snapshot::state::*,
-    transport::RotationError,
 };
 use rusqlite::Connection;
 use std::{
@@ -249,9 +248,9 @@ fn rotation_preserves_http_status_and_network_errors() {
         rotation_client(&RotationReply(status, Value::Null)).abort_rotation([1; 16], None, 100)
     };
     for status in [401, 403, 409, 429, 507] {
-        assert_eq!(abort(status), Err(RotationError::Http(status)));
+        assert_eq!(abort(status), Err(StoreError::http(status)));
     }
-    assert_eq!(abort(0), Err(RotationError::Failed(StoreError::network())));
+    assert_eq!(abort(0), Err(StoreError::network()));
 }
 
 #[test]
@@ -352,8 +351,6 @@ fn rotation_rejects_changed_head_and_invalid_stage_receipts() {
 #[test]
 #[ignore]
 fn rotation_requests() {
-    use RotationError::Http;
-
     let seed = array([
         bytes(initial()),
         bytes(public_key(&CONTENT)),
@@ -372,9 +369,9 @@ fn rotation_requests() {
     let lease = freeze(5, t + 1).unwrap();
     assert_eq!(lease.expires, t + 1800);
     assert_eq!(freeze(5, t + 2).unwrap(), lease);
-    assert_eq!(freeze(6, t + 3), Err(Http(409)));
+    assert_eq!(freeze(6, t + 3), Err(StoreError::http(409)));
     let upload = |n, chunk: &[u8], at| client.upload_rotation(lease.id, n, chunk, None, at);
-    assert_eq!(upload(1, b"abc", t + 4), Err(Http(409)));
+    assert_eq!(upload(1, b"abc", t + 4), Err(StoreError::http(409)));
     relay.fault.set("upload");
     assert!(upload(0, b"abc", t + 5).is_err());
     assert_eq!(
@@ -385,8 +382,8 @@ fn rotation_requests() {
         1
     );
     upload(0, b"abc", t + 6).unwrap();
-    assert_eq!(upload(0, b"xyz", t + 7), Err(Http(409)));
-    assert_eq!(upload(1, b"def", t + 8), Err(Http(507)));
+    assert_eq!(upload(0, b"xyz", t + 7), Err(StoreError::http(409)));
+    assert_eq!(upload(1, b"def", t + 8), Err(StoreError::http(507)));
     let (expiry, next) = client
         .renew_rotation_stage(lease.id, None, midnight)
         .unwrap();
@@ -394,16 +391,16 @@ fn rotation_requests() {
     upload(next, b"de", lease.expires).unwrap();
     assert_eq!(
         client.renew_rotation_stage(lease.id, None, expiry),
-        Err(Http(409))
+        Err(StoreError::http(409))
     );
-    assert_eq!(upload(1, b"de", expiry), Err(Http(409)));
+    assert_eq!(upload(1, b"de", expiry), Err(StoreError::http(409)));
 
     let fresh = freeze(5, expiry).unwrap();
     assert_ne!(fresh.id, lease.id);
     client.abort_rotation(fresh.id, None, expiry).unwrap();
     assert_eq!(
         client.renew_rotation_stage(fresh.id, None, expiry),
-        Err(Http(409))
+        Err(StoreError::http(409))
     );
     let restarted = freeze(5, expiry).unwrap();
     assert_ne!(fresh.id, restarted.id);

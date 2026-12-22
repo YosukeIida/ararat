@@ -1742,7 +1742,33 @@ func previewUsesTheRelayDelay() async throws {
         platform.millis += 5000
         sync.tick(now: start + .seconds(Double(delay) + 4))
         #expect(requests == 2)
+        sync.tick(now: start + .seconds(310 + Double(delay)))
+        #expect(requests == 3)
     }
+}
+
+@Test @MainActor
+func joinWaitEndsOnCancellation() async throws {
+    let (fixture, _, _, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: fixture) }
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    var requests = 0
+    platform.onRequest = { requests += 1 }
+    platform.retryAfter = 60
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    try sync.refreshPreview(choices: "{}", answers: nil)
+    #expect(requests == 1)
+    try sync.cancelPairing()
+    platform.millis += 70000
+    sync.tick(now: .now + .seconds(70))
+    #expect(requests == 1)
+    #expect(!slot.contains(.group) && !slot.contains(.pairing))
+    #expect(!store.replicaActive())
 }
 
 @Test @MainActor
@@ -1766,4 +1792,101 @@ func dailyPagesClearAtMidnight() async throws {
     sync.tick(now: start + .seconds(60))
     try await waitUntil { model.status.membershipAvailable }
     #expect(model.status.dailyLimitMessage == nil && model.status.error == nil)
+}
+
+private final class ChangingJoin: SyncGroupAction, @unchecked Sendable {
+    var requests: [String] = []
+    var change: (@Sendable () throws -> Void)?
+    var removeAnswers = false
+    var changedDuringDownload = false
+    override func joinReplicaPreview(workspace: WorkspaceStore, backup: String, choices: String,
+                                     platform: SyncPlatform) throws -> SyncInitialPreview {
+        requests.append(choices)
+        if changedDuringDownload && requests.count == 1 {
+            throw CoreError.Sync(message: "The group changed", kind: .joinChanged)
+        }
+        let current = removeAnswers ? try SyncSettingsChoices().json() : choices
+        return SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{\"choices\":" + current + "}")
+    }
+    override func installReplica(workspace: WorkspaceStore, backup: String, approval: Data,
+                                 choices: String, platform: SyncPlatform) throws {
+        if let change {
+            try change()
+            throw CoreError.Sync(message: "The local or remote inputs need a new preview approval", kind: .joinChanged)
+        }
+    }
+}
+
+@Test(arguments: ["local", "remote", "removed", "unchanged", "download"]) @MainActor
+func changedJoinReview(scenario: String) async throws {
+    let slot = StatusSlot([:])
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let backup = root.appendingPathComponent("before.sqlite").path
+    try store.initialSyncBackup(path: backup)
+    let saved = WorkspaceSync.SavedGroup(credentials: Data(), backup: backup, creator: false, replica: true)
+    try slot.save(JSONEncoder().encode(saved), as: .group)
+    let group = ChangingJoin(noHandle: .init())
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
+                             restoreGroup: { _, _ in group }, installed: {})
+    sync.tick()
+    let model = SyncSettingsModel(sync: sync)
+    var announcements = [String]()
+    model.announceReview = { announcements.append($0) }
+    model.attach()
+    defer { model.detach() }
+    var choices = SyncSettingsChoices()
+    let key = SyncRecordKey(kind: "profile_name", schema: 1, id: "profile")
+    choices.profiles["profile"] = "remote"
+    choices.resolve(key: key, field: "name", choice: "Remote")
+    choices.answers = [.init(key: key, field: "name", text: "Profile name: Work")]
+    group.changedDuringDownload = scenario == "download"
+    model.refreshPreview(choices)
+    if scenario == "download" {
+        try await waitUntil { !model.busy }
+        #expect(model.error == nil && model.preview == nil)
+        sync.tick(now: .now + .seconds(6))
+        try await waitUntil { model.preview != nil }
+        #expect(group.requests.count == 2 && group.requests.first == group.requests.last)
+        #expect(model.reviewNotice == nil && announcements.isEmpty)
+        return
+    }
+    try await waitUntil { model.preview != nil && !model.busy }
+    #expect(model.reviewNotice == nil)
+    if scenario != "unchanged" {
+        group.change = {
+            if scenario == "local" { _ = try store.createSpace(windowId: "w", name: "New", spaceId: "new") }
+            group.removeAnswers = scenario == "removed"
+        }
+    }
+    model.approvePreview()
+    try await waitUntil { !model.busy && model.preview == nil }
+    group.change = nil
+    sync.tick(now: .now + .seconds(6))
+    if scenario == "unchanged" {
+        #expect(group.requests.count == 1)
+        #expect(announcements.isEmpty)
+        return
+    }
+    try await waitUntil { model.preview != nil }
+    let last = try #require(group.requests.last)
+    let sent = try JSONDecoder().decode(SyncSettingsChoices.self, from: Data(last.utf8))
+    #expect(sent.profiles == choices.profiles && sent.values.first?.choice == "Remote")
+    let current = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.group)))
+    #expect((current.backup != backup) == (scenario == "local"))
+    let draft = try #require(SyncReviewDraft.read(backup: current.backup))
+    let kept = scenario != "removed"
+    let restored = try JSONDecoder().decode(SyncSettingsChoices.self, from: Data(draft.choices.utf8))
+    #expect(restored.values.count == (kept ? 1 : 0))
+    #expect(model.choices.answers.first?.text == (kept ? "Profile name: Work" : nil))
+    let notice = "This Mac or the sync group changed during your review. Check the updated merge before you approve it."
+        + (kept ? " Answers that still apply were kept." : "")
+    #expect(model.reviewNotice == notice)
+    #expect(announcements == [notice])
+    if scenario == "local" { model.approvePreview() } else { model.reviewLater() }
+    try await waitUntil { !model.busy && model.preview == nil }
+    #expect(model.reviewNotice == nil)
 }
