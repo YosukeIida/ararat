@@ -102,8 +102,13 @@ impl Replica<'_> {
     }
 
     pub fn send_status(&self) -> Result<SendStatus> {
-        let daily = self
-            .db
+        self.image.send_status(self.db)
+    }
+}
+
+impl Image {
+    pub(super) fn send_status(&self, db: &Connection) -> Result<SendStatus> {
+        let daily = db
             .query_row(
                 "SELECT daily,retry FROM sync_pace WHERE daily IS NOT NULL AND retry>0",
                 [],
@@ -118,10 +123,10 @@ impl Replica<'_> {
             )
             .optional()?;
         let limit = daily
-            .or(Pace::load(self.db)?.and_then(|p| p.limit))
-            .or_else(|| self.image.queue.iter().find_map(|i| i.plan.held()));
+            .or(Pace::load(db)?.and_then(|p| p.limit))
+            .or_else(|| self.queue.iter().find_map(|i| i.plan.held()));
         Ok(SendStatus {
-            pending: self.image.pending_counts(),
+            pending: self.pending_counts(),
             limit,
         })
     }
@@ -277,4 +282,54 @@ impl Pace {
         }
         self.save(db)
     }
+}
+
+pub(super) fn idle(db: &Connection, now: u64) -> Result<bool> {
+    let (reservation, times, blocked): (Option<Vec<u8>>, Vec<u8>, bool) = db.query_row(
+        "SELECT reservation,times,stale OR daily IS NOT NULL OR retry>0 FROM sync_pace WHERE slot=1",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?.unwrap_or((None, vec![0x80], false));
+    if blocked || unpack::<Vec<u64>>(&times)?.last().is_none_or(|at| midnight(*at) != midnight(now)) {
+        return Ok(false);
+    }
+    if let Some(raw) = reservation {
+        let signed = decode(&raw, LOG_LIMIT)?;
+        if natural(&tuple::<6>(&tuple::<2>(&signed)?[0])?[5])? > now {
+            return Ok(false);
+        }
+    }
+    Ok(Pace::load(db)?.is_none_or(|p| {
+        p.window.is_none() && p.limit.is_none() && p.jitter_until <= now
+            && p.budget.is_some_and(|(at, _)| midnight(at) == midnight(now))
+    }))
+}
+
+#[test]
+fn quiet_receives_wait_for_scheduling_work() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    schema(&db)?;
+    let now = 100_000;
+    db.execute("INSERT INTO sync_pace(slot,retry,times) VALUES(1,0,?1)", [pack(&[now])?])?;
+    let mut pace = Pace { budget: Some((now, 100)), ..Pace::default() };
+    pace.save(&db)?;
+    assert!(idle(&db, now)?);
+    pace.window = Some(([3; 16], now, now));
+    pace.save(&db)?;
+    assert!(!idle(&db, now)?);
+    pace.window = None;
+    pace.limit = Some(Limit::Interval(now + 1));
+    pace.save(&db)?;
+    assert!(!idle(&db, now)?);
+    pace.limit = None;
+    pace.jitter_until = now + 1;
+    pace.save(&db)?;
+    assert!(!idle(&db, now)?);
+    assert!(idle(&db, now + 1)?);
+    pace.budget = Some((now - 86400, 100));
+    pace.save(&db)?;
+    assert!(!idle(&db, now + 1)?);
+    pace.budget = None;
+    pace.save(&db)?;
+    assert!(!idle(&db, now + 1)?);
+    Ok(())
 }

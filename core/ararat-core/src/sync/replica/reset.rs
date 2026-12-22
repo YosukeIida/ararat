@@ -122,50 +122,40 @@ impl Notice {
 
 impl Image {
     pub(super) fn notify_deleted_restores(&mut self, old: &State) -> Result<()> {
-        let mut restored = BTreeSet::new();
-        let mut latest = BTreeMap::new();
-        for intent in &self.queue {
-            for (op, before) in intent.ops.iter().zip(&intent.before) {
-                if op.key.kind != "item" {
-                    continue;
-                }
-                let id = op.key.id.as_str();
-                let item = item_body(&op.key, op.body.as_deref())?;
-                if op.verb == Verb::Put
-                    && item
-                        .as_ref()
-                        .is_some_and(|i| i.state == records::ItemState::Live)
-                    && (restored.contains(id)
-                        || item_body(&op.key, before.as_deref())?
-                            .is_some_and(|i| i.state == records::ItemState::Archived))
-                {
-                    restored.insert(id);
-                } else {
-                    restored.remove(id);
-                }
-                latest.insert(id, item);
-            }
-        }
-        if restored.is_empty() {
+        let mut deleted = old.winning().iter().filter(|(key, entry)| {
+            key.kind == "item"
+                && entry.operation.body.is_some()
+                && self.state.winning().get(*key).is_some_and(|e| e.operation.verb == Verb::Delete)
+        }).peekable();
+        if self.queue.is_empty() || deleted.peek().is_none() {
             return Ok(());
         }
-        for (key, entry) in old.winning() {
-            if key.kind != "item"
-                || entry.operation.body.is_none()
-                || !self
-                    .state
-                    .winning()
-                    .get(key)
-                    .is_some_and(|e| e.operation.verb == Verb::Delete)
-            {
-                continue;
+        let mut edits = BTreeMap::new();
+        for intent in &self.queue {
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.key.kind == "item" {
+                    edits.entry(op.key.id.as_str()).or_insert_with(Vec::new).push((op, before));
+                }
             }
+        }
+        for (key, _) in deleted {
             let mut current = key.clone();
             let mut seen = BTreeSet::new();
             let mut tab = None;
             while seen.insert(current.id.clone()) {
-                let item = match latest.get(current.id.as_str()) {
-                    Some(item) => item.clone(),
+                let mut restored = false;
+                let item = match edits.get(current.id.as_str()) {
+                    Some(ops) => {
+                        let mut latest = None;
+                        for (op, before) in ops {
+                            latest = item_body(&op.key, op.body.as_deref())?;
+                            restored = op.verb == Verb::Put
+                                && latest.as_ref().is_some_and(|i| i.state == records::ItemState::Live)
+                                && (restored || item_body(&op.key, before.as_deref())?
+                                    .is_some_and(|i| i.state == records::ItemState::Archived));
+                        }
+                        latest
+                    }
                     None => item_body(
                         &current,
                         old.winning()
@@ -184,7 +174,7 @@ impl Image {
                     }
                     tab = Some(item);
                 }
-                if restored.contains(current.id.as_str()) {
+                if restored {
                     self.notices.push(Notice::restore(
                         key.clone(),
                         tab,

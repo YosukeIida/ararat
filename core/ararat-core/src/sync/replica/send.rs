@@ -32,6 +32,34 @@ struct Prepared {
     rows: Value,
 }
 impl Image {
+    pub(super) fn session<'s>(
+        &self,
+        client: &'s Client<'s>,
+        content: &Digest,
+        read: &'s Digest,
+        seconds: u64,
+        size: u64,
+    ) -> Result<Session<'s>> {
+        let manifest = self.pin.manifest()?;
+        let [_, generation, group, epoch, _, _] = tuple(&manifest.scope)?;
+        let group = fixed(group)?;
+        let epoch = natural(epoch)?;
+        if !client.matches_state(group, fixed(generation)?)
+            || digest(&public_key(&client.signing)) != self.pin.stored.local
+            || !(1..=128).contains(&size)
+        {
+            return Err(invalid("Invalid replica session"));
+        }
+        Ok(Session {
+            client,
+            epoch,
+            keys: ItemKeys::new(content, group, epoch),
+            read,
+            seconds,
+            size,
+        })
+    }
+
     fn deletion_revision(&self, id: &Digest) -> Option<u64> {
         self.pin.deletions().get(id).map(|(_, rev)| *rev).or_else(|| {
             self.directory.entries.iter().enumerate().find_map(|(i, (key, _, rev))| {
@@ -424,7 +452,7 @@ impl Replica<'_> {
         local: &Workspace,
     ) -> Result<Progress> {
         self.run_sync(
-            self.session(client, content, read, seconds, size)?,
+            self.image.session(client, content, read, seconds, size)?,
             local,
             None,
             &mut None,
@@ -441,7 +469,7 @@ impl Replica<'_> {
         local: &Workspace,
     ) -> Poll {
         let mut ack = None;
-        let sync = self
+        let sync = self.image
             .session(client, content, read, seconds, size)
             .and_then(|s| self.run_sync(s, local, Some(&mut ack), &mut None, false));
         Poll { sync, ack }
@@ -458,7 +486,7 @@ impl Replica<'_> {
     ) -> Poll {
         let mut ack = None;
         let sync = (|| {
-            let seconds = match client.cached_time() {
+            let seconds = match self.first_page.as_ref().map(|p| p.0).or_else(|| client.cached_time()) {
                 Some(now) => now,
                 None => {
                     let now = client.fresh_time()?;
@@ -466,37 +494,10 @@ impl Replica<'_> {
                     now
                 }
             };
-            let session = self.session(client, content, read, seconds, 128)?;
+            let session = self.image.session(client, content, read, seconds, 128)?;
             self.run_sync(session, local, periodic.then_some(&mut ack), sample, flush)
         })();
         Poll { sync, ack }
-    }
-    fn session<'s>(
-        &self,
-        client: &'s Client<'s>,
-        content: &Digest,
-        read: &'s Digest,
-        seconds: u64,
-        size: u64,
-    ) -> Result<Session<'s>> {
-        let manifest = self.image.pin.manifest()?;
-        let [_, generation, group, epoch, _, _] = tuple(&manifest.scope)?;
-        let group = fixed(group)?;
-        let epoch = natural(epoch)?;
-        if !client.matches_state(group, fixed(generation)?)
-            || digest(&public_key(&client.signing)) != self.image.pin.stored.local
-            || !(1..=128).contains(&size)
-        {
-            return Err(invalid("Invalid replica session"));
-        }
-        Ok(Session {
-            client,
-            epoch,
-            keys: ItemKeys::new(content, group, epoch),
-            read,
-            seconds,
-            size,
-        })
     }
     fn build(
         &self,

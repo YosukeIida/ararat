@@ -6,7 +6,7 @@ use super::*;
 use ararat_core::{
     storage::{StoreError, StoreFailure},
     sync::{
-        replica::{AckError, Limit, Notice, Progress, Replica, RestoreLoss, Review, StopReason},
+        replica::{AckError, Limit, Notice, Progress, Receive, Replica, RestoreLoss, Review, StopReason},
         transport::{Request, Response, Transport},
         wire::Group,
     },
@@ -159,7 +159,8 @@ impl Credentials {
     fn sync_replica(
         &self,
         replica: &mut Replica<'_>,
-        transport: &ReplicaTransport,
+        client: &Client<'_>,
+        mut read: Zeroizing<[u8; 32]>,
         mut periodic: bool,
         flush: bool,
     ) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
@@ -167,16 +168,12 @@ impl Credentials {
             return Err(StoreError::new("Sync stopped pending review".into()));
         }
         replica.devices(self.epoch)?;
-        let client = Client::new(
-            transport, &self.origin, self.group, self.generation, Zeroizing::new(self.signing),
-        )?;
         let now = || client.time();
-        let mut read = epoch_key(&self.content, self.group, self.epoch, "relay");
         let mut verified = None;
         let mut sample = None;
         let progress = loop {
             let local = replica.local_workspace()?;
-            let poll = replica.sync_with_clock(&client, &self.content, &read, periodic, flush, &local, &mut sample);
+            let poll = replica.sync_with_clock(client, &self.content, &read, periodic, flush, &local, &mut sample);
             if let Some(Err(error)) = &poll.ack {
                 match error {
                     AckError::Conflict => eprintln!("Sync ACK failed: conflict"),
@@ -218,7 +215,7 @@ impl Credentials {
                 Progress::NewBase => {
                     let Some(epoch) = &verified else { unreachable!() };
                     if !replica.admission_pending() { break SyncReplicaProgress::NewBase }
-                    match replica.follow_admission(&client, epoch.roster(), &self.content, &read, now()?) {
+                    match replica.follow_admission(client, epoch.roster(), &self.content, &read, now()?) {
                         Ok(true) => verified = None,
                         Ok(false) => break SyncReplicaProgress::NewBase,
                         Err(e) if e.0 == "Invalid roster transition" => break SyncReplicaProgress::DeviceChange,
@@ -269,8 +266,39 @@ impl WorkspaceStore {
             message: error.to_string(), kind: SyncFailureKind::Other,
         })?;
         let transport = ReplicaTransport(Platform(platform));
-        self.store.with_replica(|replica| {
-            let result = credentials.sync_replica(replica, &transport, periodic, flush);
+        let client = Client::new(&transport, &credentials.origin, credentials.group,
+            credentials.generation, Zeroizing::new(credentials.signing))?;
+        let read = epoch_key(&credentials.content, credentials.group, credentials.epoch, "relay");
+        let send_limit = |reason| match reason {
+            Limit::Interval(reset) => SyncSendLimit::Interval { reset },
+            Limit::Ordinary(reset) => SyncSendLimit::Ordinary { reset },
+            Limit::Capacity(reset) => SyncSendLimit::Capacity { reset },
+            Limit::Pages(reset) => SyncSendLimit::Pages { reset },
+            Limit::Oversized => SyncSendLimit::Oversized,
+            Limit::Validation => SyncSendLimit::Validation,
+        };
+        let matched = |notices: &[Notice]| notices.iter().find_map(|notice| match notice {
+            Notice::Matched { discarded } => Some(*discarded as u64),
+            Notice::RestoreDiscarded { .. } => None,
+        });
+        self.store.poll_replica(&client, &credentials.content, &read, credentials.epoch, periodic, |receive| {
+            let replica = match receive {
+                Receive::Quiet(devices, notices, wait) => return Ok(SyncReplicaCycle {
+                    group: credentials.group.to_vec(),
+                    devices: devices.into_iter().map(|id| id.to_vec()).collect(),
+                    pending: 0, pending_items: 0, sealed: 0,
+                    limit: wait.and_then(|(_, limit)| limit).map(send_limit),
+                    installed: false, matched: matched(&notices),
+                    progress: match wait {
+                        Some((retry_at_seconds, _)) => SyncReplicaProgress::Wait {
+                            retry_at_seconds, relay_now_seconds: client.time()?,
+                        },
+                        None => SyncReplicaProgress::Current,
+                    },
+                }),
+                Receive::Full(replica) => replica,
+            };
+            let result = credentials.sync_replica(replica, &client, read.clone(), periodic, flush);
             let mut workspace = self.workspace.lock().unwrap();
             self.store.flush()?;
             let current = replica.local_workspace()?;
@@ -293,19 +321,9 @@ impl WorkspaceStore {
                 pending: send.pending.edits,
                 pending_items: send.pending.items,
                 sealed: send.pending.sealed,
-                limit: send.limit.map(|reason| match reason {
-                    Limit::Interval(reset) => SyncSendLimit::Interval { reset },
-                    Limit::Ordinary(reset) => SyncSendLimit::Ordinary { reset },
-                    Limit::Capacity(reset) => SyncSendLimit::Capacity { reset },
-                    Limit::Pages(reset) => SyncSendLimit::Pages { reset },
-                    Limit::Oversized => SyncSendLimit::Oversized,
-                    Limit::Validation => SyncSendLimit::Validation,
-                }),
+                limit: send.limit.map(send_limit),
                 installed,
-                matched: replica.notices().iter().find_map(|notice| match notice {
-                    Notice::Matched { discarded } => Some(*discarded as u64),
-                    Notice::RestoreDiscarded { .. } => None,
-                }),
+                matched: matched(replica.notices()),
                 progress,
             })
         }).map_err(|error| CoreError::Sync {

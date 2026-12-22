@@ -9,7 +9,7 @@ pub(super) struct Pages {
     pub(super) moved: u32,
     pub(super) frozen: bool,
 }
-fn position(cursor: &Value) -> Result<(Digest, u64, u64, Digest)> {
+pub(super) fn position(cursor: &Value) -> Result<(Digest, u64, u64, Digest)> {
     let [base, after, rev, key] = tuple(cursor)?;
     Ok((fixed(base)?, number(after)?, number(rev)?, fixed(key)?))
 }
@@ -210,7 +210,10 @@ impl Replica<'_> {
                 uint(s.size),
                 Value::Bool(freeze),
             ]);
-            let reply = match s.post(self.db, "page", encode(&request))? {
+            let reply = match self.first_page.take().map_or_else(
+                || s.post(self.db, "page", encode(&request)),
+                |(_, reply)| reply,
+            )? {
                 Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
                 Reply::Conflict => {
                     self.db.execute("DELETE FROM sync_pages WHERE slot>0", [])?;
