@@ -207,6 +207,8 @@ export const maxLog = 224 * 1024 * 1024;
 const physicalLimit = 1_000_000_000 - 65536;
 const ordinaryLimit = physicalLimit - maxSlot - 15 * 1024 * 1024 - rotationMetadata;
 export const rotationWrites = 16000;
+export const untilMidnight = () => 86400n - now() % 86400n;
+type Mutation = "ordinary" | "protection" | "reserve" | { reserve: number };
 export const protectionLimit = 30000;
 export const cleanupLimit = protectionLimit - rotationWrites;
 
@@ -342,9 +344,13 @@ export class RelayStorage {
     return this.storage.sql.databaseSize + growth <= (protection ? physicalLimit : ordinaryLimit);
   }
 
-  capacity(group: GroupRow | undefined, metadata: number, payload = 0, protection = false) {
+  fitsMetadata(group: GroupRow | undefined, metadata: number, protection: boolean) {
     const reserve = protection ? 0 : rotationMetadata;
-    requireThat((group?.metadata ?? 0) + metadata <= maxMetadata - reserve - transientReserve, 507);
+    return (group?.metadata ?? 0) + metadata <= maxMetadata - reserve - transientReserve;
+  }
+
+  capacity(group: GroupRow | undefined, metadata: number, payload = 0, protection = false) {
+    requireThat(this.fitsMetadata(group, metadata, protection), 507);
     requireThat(this.fits(metadata + payload, protection), 507);
   }
 
@@ -385,20 +391,23 @@ export class RelayStorage {
     return budget?.day === day ? budget : { day, ordinary: 0, protection: 0, remaining: 0, replacements: 0 };
   }
 
-  charge(writes: number, mode: "commit" | "ordinary" | "protection" | "reserve" | "cleanup", replace = false, release = false) {
+  charge(writes: number, mode: "commit" | Mutation | "cleanup", replace = false, release = false) {
     const budget = this.budget();
     if (mode === "ordinary" || mode === "commit") {
       if (budget.ordinary + writes > 50000) {
-        throw new HttpError(507, mode === "commit" ? 86400n - now() % 86400n : null);
+        throw new HttpError(507, mode === "commit" ? untilMidnight() : null);
       }
       budget.ordinary += writes;
     } else if (mode === "cleanup") {
       requireThat(budget.protection + writes <= cleanupLimit, 507);
       budget.protection += writes;
     } else {
-      if (mode === "reserve") {
-        requireThat(budget.protection + rotationWrites <= protectionLimit, 507);
-        budget.remaining = rotationWrites;
+      if (mode !== "protection") {
+        const reserve = mode === "reserve" ? rotationWrites : mode.reserve;
+        if (budget.protection + reserve > protectionLimit) {
+          throw new HttpError(507, mode === "reserve" ? null : untilMidnight());
+        }
+        budget.remaining = reserve;
       }
       requireThat(budget.remaining >= writes + (release ? 0 : 8) && budget.protection + writes <= protectionLimit, 507);
       budget.protection += writes;
@@ -416,7 +425,7 @@ export class RelayStorage {
   }
 
   mutation(
-    target: Route, auth: Proof, writes: number, mode: "ordinary" | "protection" | "reserve" = "ordinary",
+    target: Route, auth: Proof, writes: number, mode: Mutation = "ordinary",
     replace = false, release = false,
   ) {
     fresh(auth.timestamp);
@@ -425,8 +434,9 @@ export class RelayStorage {
     requireThat(!this.get("SELECT 1 FROM nonce WHERE principal = ? AND value = ?", key, nonce), 401);
     const expired = this.get<{ principal: ArrayBuffer; value: ArrayBuffer }>(
       "SELECT principal, value FROM nonce WHERE expires < ? ORDER BY expires LIMIT 1", Number(now()));
-    this.charge(target.target.startsWith("/v2/") && mode !== "ordinary" ? writes :
-      writes + 3 + (expired ? 2 : 0), mode, replace, release);
+    const state = target.target.startsWith("/v2/");
+    this.charge(state && mode !== "ordinary" ? writes : writes + 3 + (expired ? 2 : 0),
+      state && (target.kind === "prepare" || target.kind === "recover") ? "commit" : mode, replace, release);
     if (expired) this.query("DELETE FROM nonce WHERE principal = ? AND value = ?", expired.principal, expired.value);
     this.query("INSERT INTO nonce VALUES (?, ?, ?)", key, nonce, Number(auth.timestamp + 120n));
   }
