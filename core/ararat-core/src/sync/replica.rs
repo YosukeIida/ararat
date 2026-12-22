@@ -15,7 +15,7 @@ use super::{
     wire::*,
 };
 use crate::model::Workspace;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -172,7 +172,7 @@ fn activate(
     prior: Option<Vec<u8>>,
     refresh: journal::Refresh,
 ) -> Result<()> {
-    let tx = db.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let staged: Vec<u8> =
         tx.query_row("SELECT anchor FROM sync_replica WHERE slot=1", [], |r| {
             r.get(0)
@@ -469,7 +469,7 @@ impl<'a> Replica<'a> {
             .generation()
             .checked_add(1)
             .ok_or_else(|| invalid("Writer generation exhausted"))?;
-        let tx = self.db.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
         check(&tx)?;
         let prior: Option<Vec<u8>> = tx
             .query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| {
@@ -727,7 +727,7 @@ impl Session<'_> {
         refused: impl FnOnce(&pace::Pace) -> Result<()>,
     ) -> Result<Reply> {
         let now = self.client.request_time(self.seconds)?;
-        let tx = db.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
         let (retry, raw): (i64, Vec<u8>) = tx
             .query_row(
                 "SELECT CASE WHEN ?1 THEN max(retry,ack_retry) ELSE retry END,times FROM sync_pace",

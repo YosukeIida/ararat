@@ -1052,3 +1052,78 @@ fn reassigning_equal_space_keys_keeps_the_insert_in_the_same_unit() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn pinned_store_waits_200_ms_for_other_writers_on_both_connections() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, _) = crate::storage::Store::open_pinned(file.path(), None, pins).unwrap();
+    let timeout = |db: &Connection| {
+        db.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+    };
+    let writer = store.sync_transaction(move |tx| Ok(timeout(tx)?)).unwrap();
+    let replica = store.replica_db.lock().unwrap();
+    assert_eq!(writer, 200);
+    assert_eq!(timeout(replica.as_ref().unwrap()).unwrap(), 200);
+}
+
+fn hold_write_lock(db: &mut Connection, file: &tempfile::NamedTempFile) -> Result<()> {
+    let other = Connection::open(file.path())?;
+    other.execute_batch("BEGIN IMMEDIATE")?;
+    db.busy_handler(Some(move |_| other.execute_batch("COMMIT").is_ok()))?;
+    Ok(())
+}
+
+#[test]
+fn saving_pending_edits_waits_for_another_writer() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut db = Connection::open(file.path())?;
+    db.execute_batch("PRAGMA journal_mode=WAL")?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    hold_write_lock(&mut db, &file)?;
+    Replica::open(&db, &pins)?.queue(vec![edit("pending")], vec![])?;
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn reopening_an_interrupted_save_waits_for_another_writer() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut db = Connection::open(file.path())?;
+    db.execute_batch("PRAGMA journal_mode=WAL")?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    db.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+    )?;
+    assert!(Replica::open(&db, &pins)?
+        .queue(vec![edit("pending")], vec![])
+        .is_err());
+    db.execute_batch("DROP TRIGGER interrupt")?;
+    hold_write_lock(&mut db, &file)?;
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn recording_a_request_waits_for_another_writer() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut db = Connection::open(file.path())?;
+    db.execute_batch("PRAGMA journal_mode=WAL")?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    hold_write_lock(&mut db, &file)?;
+    let client = Client::new(&PageLimit, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let session = Session {
+        client: &client,
+        epoch: 1,
+        keys: ItemKeys::new(&READ, [42; 16], 1),
+        read: &READ,
+        seconds: NOW,
+        size: 128,
+    };
+    assert!(matches!(session.post(&db, "page", vec![])?, Reply::Wait(_)));
+    Ok(())
+}
