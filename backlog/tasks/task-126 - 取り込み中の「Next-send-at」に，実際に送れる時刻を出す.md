@@ -1,10 +1,10 @@
 ---
 id: TASK-126
 title: 取り込み中の「Next send at」に，実際に送れる時刻を出す
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-22T09:52:57Z'
-updated_date: '2026-12-22T14:13:33Z'
+updated_date: '2026-12-22T14:20:16Z'
 labels: []
 dependencies: []
 ordinal: 132000
@@ -18,8 +18,8 @@ VM の確認（syncfull-vm.md の指摘 1，3）で見つかった．取り込�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 原因を実測で確かめ，1 分あたりの上限で待つ間は，実際に送れる時刻を出す．時刻が来るまで表示が延びない
-- [ ] #2 「Dismiss All」のヒントが，全部の通知を閉じることを述べる
+- [x] #1 原因を実測で確かめ，1 分あたりの上限で待つ間は，実際に送れる時刻を出す．時刻が来るまで表示が延びない
+- [x] #2 「Dismiss All」のヒントが，全部の通知を閉じることを述べる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -28,4 +28,6 @@ VM の確認（syncfull-vm.md の指摘 1，3）で見つかった．取り込�
 2026-12-22: 直した版（refs/orch/syncwait-2）を再審査中．参加側で待ちが切れてから数秒 Retry の文が出る点も含む．
 
 2026-12-22: 審査 2-7 で受理，統合を依頼（847e24e5）．残る条件: 1 分の枠が残り少ない送信に，5 分ごとの ACK が重なると，表示が一度延びる（固定時計の例で 9 秒後から 57 秒後）．送信の時刻は変わらない．順序を変えると ACK の側の確認がもう一度要るので，直さない（design の決定 198）．
+
+2026-12-22: 9326f0fc で統合．Rust 1,423，npm 154 と 144，乱数 500 seed が失敗 0．
 <!-- SECTION:NOTES:END -->
