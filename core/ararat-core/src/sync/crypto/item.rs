@@ -45,6 +45,17 @@ impl ItemHeader {
         )
     }
 
+    pub(in crate::sync) fn sized_row(&self, keys: &ItemKeys, padded: usize) -> Value {
+        array([
+            array([
+                self.aad(keys),
+                bytes([0; 24]),
+                Value::Bytes(vec![0; padded + 16]),
+            ]),
+            bytes([0; 64]),
+        ])
+    }
+
     fn aad(&self, keys: &ItemKeys) -> Value {
         array([
             uint(2),

@@ -106,7 +106,9 @@ impl Replica<'_> {
                 },
             )
             .optional()?;
-        let limit = daily.or(Pace::load(self.db)?.and_then(|p| p.limit));
+        let limit = daily.or(Pace::load(self.db)?.and_then(|p| p.limit)).or_else(|| {
+            self.image.queue.iter().any(|i| matches!(i.plan, Plan::Oversized)).then_some(Limit::Oversized)
+        });
         Ok(SendStatus {
             pending: self.pending(),
             limit,
@@ -225,12 +227,6 @@ impl Pace {
             None => {}
         }
         Ok((at > now).then_some(Progress::Wait(at)))
-    }
-
-    pub(super) fn oversized(&mut self, db: &Connection) -> Result<Progress> {
-        self.limit = Some(Limit::Oversized);
-        self.save(db)?;
-        Err(invalid("Sync unit exceeds size limit"))
     }
 
     pub(super) fn refused(&mut self, limit: Limit) {

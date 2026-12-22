@@ -292,7 +292,7 @@ fn clear_archive_keeps_only_confirmed_ids_across_both_crashes() {
             .clear_archive(&ids)
             .is_err()
     );
-    assert_eq!(Replica::open(&open(), &pins).unwrap().pending(), 2);
+    assert_eq!(Replica::open(&open(), &pins).unwrap().pending(), 1);
     pins.pins.fail_after_write.store(true, Ordering::SeqCst);
     assert!(
         Replica::open(&open(), &pins)
@@ -300,7 +300,7 @@ fn clear_archive_keeps_only_confirmed_ids_across_both_crashes() {
             .queue(vec![edit("later")], vec![])
             .is_err()
     );
-    assert_eq!(Replica::open(&open(), &pins).unwrap().pending(), 3);
+    assert_eq!(Replica::open(&open(), &pins).unwrap().pending(), 2);
 }
 struct Script(
     RefCell<std::collections::VecDeque<Response>>,
@@ -2883,11 +2883,7 @@ fn publish_tabs(n: usize, measure: bool) {
     creator
         .install(&store, &backup, &choices, preview.approved_content)
         .unwrap();
-    let count = store.replica_pending().unwrap();
-    assert!(count > 1, "{count}");
-    if !measure {
-        return;
-    }
+    assert_eq!(store.replica_pending().unwrap(), 1);
     let read =
         ararat_core::sync::crypto::epoch_key(&genesis.secrets.content, epoch.group(), 1, "relay");
     relay
@@ -2905,7 +2901,11 @@ fn publish_tabs(n: usize, measure: bool) {
         }
     }
     assert_eq!(replica.pending(), 0);
-    assert_eq!(relay.inner.commits.borrow().len() as u64, count);
+    let count = relay.inner.commits.borrow().len();
+    assert!(count > 1, "{count}");
+    if !measure {
+        return;
+    }
     println!(
         "commit={count} wal={}",
         std::fs::metadata(&relay.path).unwrap().len()

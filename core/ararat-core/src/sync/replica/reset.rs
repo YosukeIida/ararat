@@ -239,22 +239,11 @@ impl Replica<'_> {
                 let op = &intent.ops[i];
                 if matches!(op.verb, Verb::Restore | Verb::Create) && due.contains(&op.key) {
                     removed.insert(op.key.clone());
-                    intent.ops.remove(i);
-                    intent.before.remove(i);
-                    for edit in &mut intent.edits {
-                        edit.retain_mut(|index| {
-                            let keep = *index != i;
-                            if *index > i {
-                                *index -= 1;
-                            }
-                            keep
-                        });
-                    }
+                    intent.remove_op(i);
                     changed = true;
                 }
             }
             if changed {
-                intent.edits.retain(|edit| !edit.is_empty());
                 intent.id = crypto::random()?;
                 intent.expires = 0;
             }

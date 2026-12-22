@@ -570,7 +570,9 @@ impl Replica<'_> {
         self.image.contact.installed = pages.contact;
         if self.image.receipt.take().is_some() {
             self.image.attempt = None;
-            self.image.queue.pop_front();
+            if let Some(sent) = self.image.queue.pop_front() {
+                self.image.update_clear_preconditions(&sent)?;
+            }
         }
         if !authorities.is_empty() {
             self.image.attempt = None;
@@ -582,5 +584,54 @@ impl Replica<'_> {
             state: &old_state,
             map: &old_map,
         })
+    }
+}
+
+impl Image {
+    fn update_clear_preconditions(&mut self, sent: &Intent) -> Result<()> {
+        if !self.queue.iter().any(|i| i.clear) {
+            return Ok(());
+        }
+        let sent = sent
+            .ops
+            .iter()
+            .map(|op| (&op.key, &op.body))
+            .collect::<BTreeMap<_, _>>();
+        for clear in self.queue.iter_mut().filter(|i| i.clear) {
+            let mut changed = false;
+            for (op, before) in clear.ops.iter().zip(&mut clear.before) {
+                let key = &op.key;
+                let Some(raw) = before.as_deref() else {
+                    continue;
+                };
+                if sent.get(key).copied() != Some(&*before) {
+                    continue;
+                }
+                let Some(entry) = self.state.winning().get(key) else {
+                    continue;
+                };
+                let Some(current) = entry.operation.body.as_deref() else {
+                    continue;
+                };
+                if entry.dot.device != self.pin.stored.local || raw == current {
+                    continue;
+                }
+                if let (
+                    Some(records::Body::Item(mut expected)),
+                    Some(records::Body::Item(actual)),
+                ) = (records::parse(key, raw)?, records::parse(key, current)?)
+                {
+                    expected.membership.hlc = actual.membership.hlc.clone();
+                    if expected == actual {
+                        *before = Some(current.to_vec());
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                clear.id = crypto::random()?;
+            }
+        }
+        Ok(())
     }
 }

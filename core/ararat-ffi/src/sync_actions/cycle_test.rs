@@ -127,7 +127,7 @@ impl SyncPlatform for Mac {
         _: Vec<String>,
         _: Vec<String>,
     ) -> Result<Vec<String>, CoreError> {
-        Ok((0..n).map(|i| format!("Profile {}", i + 1)).collect())
+        Ok((0..n).map(|i| format!("Sync-{}", i + 1)).collect())
     }
     fn remove_legacy_sync(&self, _: Option<String>) -> bool {
         true
@@ -193,8 +193,7 @@ impl SyncPlatform for Mac {
                 body: vec![],
             });
         }
-        if q.method == "PUT"
-            && q.url.contains("/blobs/")
+        if (q.method == "PUT" && q.url.contains("/blobs/") || q.url.ends_with("/commit"))
             && let Some(delay) = self.refusal.lock().unwrap().take()
         {
             return Ok(SyncHttpResponse {
@@ -2868,3 +2867,366 @@ fn relay_hides_a_deletion_behind_a_false_boundary() {
     assert_eq!(other.hide_deletions.load(SeqCst), 0);
     paired.join_replica_preview(b, backup, "{}".into(), other).unwrap();
 }
+
+#[test]
+#[ignore]
+fn large_arc_import() {
+    let n = std::env::var("ARARAT_IMPORT_TABS").map_or(700, |s| s.parse::<usize>().unwrap());
+    let parent = n == 500 && std::env::var_os("ARARAT_PARENT").is_some();
+    large_import(n, parent);
+}
+
+#[test]
+#[ignore]
+fn held_parent_deleted() {
+    large_import(500, true);
+}
+
+fn large_import(n: usize, parent: bool) {
+    use serde_json::json;
+    let drain = |w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction| {
+        for _ in 0..50 {
+            let cycle = w
+                .run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true)
+                .unwrap();
+            match cycle.progress {
+                SyncReplicaProgress::Current => return,
+                SyncReplicaProgress::Wait {
+                    retry_at_seconds, ..
+                } => NOW.store((retry_at_seconds + 1) * 1000, SeqCst),
+                _ => panic!("unexpected base change"),
+            }
+        }
+        panic!("queue did not drain");
+    };
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/matrix-seed.json")).unwrap();
+    let items = data["sidebar"]["containers"][1]["items"]
+        .as_array_mut()
+        .unwrap();
+    items[5]["childrenIds"] = json!(["folder", "split"]);
+    let extra = "x".repeat(std::env::var("ARARAT_EXTRA").map_or(0, |s| s.parse().unwrap()));
+    let ids = (0..n).map(|i| format!("tab-{i:05}")).collect::<Vec<_>>();
+    items.extend([json!("folder"),json!({"id":"folder","parentID":"pin-named","childrenIds":ids[2..],"title":"Docs","data":{"list":{}}}),
+                  json!("split"),json!({"id":"split","parentID":"pin-named","childrenIds":ids[..2],"data":{"splitView":{"layoutOrientation":"horizontal","itemWidthFactors":[ids[0],0.3,ids[1],0.7]}}})]);
+    for (i, id) in ids.iter().enumerate() {
+        items.extend([json!(id), json!({"id":id,"parentID":if i<2 {"split"} else {"folder"},"childrenIds":[],
+            "data":{"tab":{"savedURL":format!("https://example.com/articles/{id}{extra}"),"savedTitle":format!("Article number {id}{extra}")}}})]);
+    }
+    if parent {
+        items[9]["childrenIds"][118] = json!("nested");
+        items[13 + 2 * 120]["parentID"] = json!("nested");
+        items.extend([json!("nested"),json!({"id":"nested","parentID":"folder","childrenIds":[ids[120]],"title":"Nested","data":{"list":{}}})]);
+    }
+    let joining = std::env::var_os("ARARAT_JOIN").is_some();
+    if joining {
+        let mut single = data.clone();
+        single["sidebar"]["containers"][1]["spaces"][3]["profile"] = json!({"default":true});
+        b.import_arc_sidebar("w".into(), single.to_string(), None, None, None, None, None)
+            .unwrap();
+    }
+    let peer = admit(
+        &a,
+        &mac,
+        &group,
+        &b,
+        &other,
+        dir.join("before-b").display().to_string(),
+    );
+    install(&peer, &other).unwrap();
+    if joining {
+        assert_eq!(b.store.with_replica(|r| Ok(r.pending())).unwrap(), 1);
+    }
+    drain(&b, &other, &peer.1);
+    drain(&a, &mac, &group);
+    if joining {
+        let received = a.store.replica_local().unwrap();
+        assert_eq!(received.children("folder").len(), n - 2);
+        assert_eq!(received.children("split").len(), 2);
+        received.check_tree().unwrap();
+        return;
+    }
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let log = sizes.clone();
+    let sender = Arc::downgrade(&mac);
+    mac.hook
+        .lock()
+        .unwrap()
+        .replace(Box::new(move |_, url, body, status| {
+            if url.ends_with("/commit") && status == 200 {
+                if n == 500 && log.lock().unwrap().is_empty() {
+                    sender
+                        .upgrade()
+                        .unwrap()
+                        .refusal
+                        .lock()
+                        .unwrap()
+                        .replace(uint(60));
+                }
+                let request = decode(body, LOG_LIMIT).unwrap();
+                log.lock().unwrap().push((
+                    body.len(),
+                    request.as_array().unwrap()[1].as_array().unwrap().len(),
+                ));
+            }
+        }));
+    a.import_arc_sidebar("w".into(), data.to_string(), None, None, None, None, None)
+        .unwrap();
+    a.store.flush().unwrap();
+    let source = a.store.replica_local().unwrap();
+    assert!(ids.iter().all(|id| source.items.contains_key(id)));
+    advance(61_000);
+    let a = if n == 700 {
+        mac.lose_reply.lock().unwrap().replace("/commit".into());
+        assert!(
+            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false)
+                .is_err()
+        );
+        assert!(mac.lose_reply.lock().unwrap().is_none());
+        drop(a);
+        drain(&b, &other, &peer.1);
+        let partial = b.store.replica_local().unwrap();
+        partial.check_tree().unwrap();
+        assert!(partial.children("folder").len() < n - 2);
+        assert_eq!(
+            partial.children("split").len(),
+            if partial.items.contains_key("split") {
+                2
+            } else {
+                0
+            }
+        );
+        b.rename_space("w".into(), "space-b".into(), "Concurrent".into())
+            .unwrap();
+        drain(&b, &other, &peer.1);
+        let a = open(&dir.join("a.sqlite"), mac.clone());
+        assert_eq!(a.store.with_replica(|r| Ok(r.pending())).unwrap(), 1);
+        a
+    } else if n == 500 {
+        let result = a
+            .run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false)
+            .unwrap();
+        let SyncReplicaProgress::Wait {
+            retry_at_seconds, ..
+        } = result.progress
+        else {
+            panic!("expected 507")
+        };
+        assert_eq!(result.pending, 1);
+        assert!(mac.refusal.lock().unwrap().is_none());
+        drop(a);
+        NOW.store((retry_at_seconds + 1) * 1000, SeqCst);
+        open(&dir.join("a.sqlite"), mac.clone())
+    } else {
+        a
+    };
+    drain(&a, &mac, &group);
+    eprintln!("tabs={n} commits={:?}", sizes.lock().unwrap());
+    drain(&b, &other, &peer.1);
+    let left = a.store.replica_local().unwrap();
+    let right = b.store.replica_local().unwrap();
+    for parent in ["pin-named", "folder", "split"] {
+        let children = |w: &ararat_core::model::Workspace| {
+            w.children(parent)
+                .iter()
+                .map(|v| v.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(children(&left), children(&right));
+    }
+    assert_eq!(right.children("folder").len(), n - 2);
+    assert_eq!(right.children("split").len(), 2);
+    assert_eq!(
+        right
+            .spaces
+            .iter()
+            .find(|s| s.id == "named")
+            .unwrap()
+            .pinned,
+        "pin-named"
+    );
+    if n == 500 {
+        assert_eq!(sizes.lock().unwrap().len(), 2);
+    }
+    if n == 700 {
+        assert!(left.spaces.iter().any(|s| s.title == "Concurrent"));
+        assert_eq!(sizes.lock().unwrap().len(), 2);
+    }
+    if std::env::var_os("ARARAT_MOVE_FOLDER").is_some() || n > 700 {
+        let items = data["sidebar"]["containers"][1]["items"]
+            .as_array_mut()
+            .unwrap();
+        items[1]["childrenIds"] = json!(["folder"]);
+        items[5]["childrenIds"] = json!(["split"]);
+        items[9]["parentID"] = json!("pin-default");
+        let result = a
+            .import_arc_sidebar("w".into(), data.to_string(), None, None, None, None, None)
+            .unwrap();
+        eprintln!("folder {n} {:?}", result.workspace_refusal);
+        if let Some(reason) = result.workspace_refusal {
+            assert!(reason.contains("too large"));
+            assert!(n >= 393 || !extra.is_empty());
+        } else {
+            sizes.lock().unwrap().clear();
+            advance(61_000);
+            drain(&a, &mac, &group);
+            assert_eq!(a.store.with_replica(|r| Ok(r.pending())).unwrap(), 0);
+            drain(&b, &other, &peer.1);
+            assert_eq!(
+                b.store.replica_local().unwrap().items["folder"]
+                    .membership
+                    .parent
+                    .as_deref(),
+                Some("pin-default")
+            );
+            eprintln!("folder commits={:?}", sizes.lock().unwrap());
+        }
+        return;
+    }
+    let mut moved = left.clone();
+    moved
+        .spaces
+        .iter_mut()
+        .find(|s| s.id == "named")
+        .unwrap()
+        .profile = ararat_core::model::Profile::Default;
+    for id in ids.iter().map(String::as_str).chain(["folder", "split"]) {
+        moved.items.get_mut(id).unwrap().profile_id = left.logical_profile_id("Default");
+    }
+    if parent {
+        moved.items.get_mut("nested").unwrap().profile_id = left.logical_profile_id("Default");
+    }
+    a.store
+        .with_replica(|r| r.queue_workspace(&left, &moved))
+        .unwrap();
+    sizes.lock().unwrap().clear();
+    advance(61_000);
+    drain(&a, &mac, &group);
+    eprintln!("move tabs={n} commits={:?}", sizes.lock().unwrap());
+    if n >= 500 {
+        use ararat_core::sync::replica::Limit;
+        let status = || a.store.with_replica(|r| r.send_status()).unwrap();
+        assert_eq!(status().limit, Some(Limit::Oversized));
+        assert!(sizes.lock().unwrap().is_empty());
+        a.rename_folder("w".into(), "folder".into(), "Waiting".into())
+            .unwrap();
+        a.rename_space("w".into(), "default".into(), "Ready".into())
+            .unwrap();
+        b.rename_space("w".into(), "space-b".into(), "Remote".into())
+            .unwrap();
+        drain(&b, &other, &peer.1);
+        drain(&a, &mac, &group);
+        drain(&b, &other, &peer.1);
+        assert_eq!(status().limit, Some(Limit::Oversized));
+        let remote = b.store.replica_local().unwrap();
+        assert_eq!(remote.items["folder"].title, left.items["folder"].title);
+        assert!(remote.spaces.iter().any(|s| s.title == "Ready"));
+        assert!(
+            a.store
+                .replica_local()
+                .unwrap()
+                .spaces
+                .iter()
+                .any(|s| s.title == "Remote")
+        );
+        if n == 500 {
+            let revision = Arc::new(AtomicU64::new(0));
+            let seen = revision.clone();
+            other
+                .hook
+                .lock()
+                .unwrap()
+                .replace(Box::new(move |_, url, body, status| {
+                    if url.ends_with("/commit") && status == 200 {
+                        let request = decode(body, LOG_LIMIT).unwrap();
+                        let mut ticket = &request;
+                        for _ in 0..4 {
+                            ticket = &ticket.as_array().unwrap()[0];
+                        }
+                        seen.store(
+                            u64::try_from(ticket.as_array().unwrap()[5].as_integer().unwrap())
+                                .unwrap(),
+                            SeqCst,
+                        );
+                    }
+                }));
+            let mut reduced = remote.clone();
+            reduced.items.remove(&ids[2]);
+            if parent {
+                reduced.items.remove("nested");
+            }
+            b.store
+                .with_replica(|r| r.queue_workspace(&remote, &reduced))
+                .unwrap();
+            advance(61_000);
+            drain(&b, &other, &peer.1);
+            let deletion = revision.load(SeqCst);
+            assert!(deletion > 0);
+            drop(a);
+            let a = open(&dir.join("a.sqlite"), mac.clone());
+            drain(&a, &mac, &group);
+            assert_eq!(
+                a.store.with_replica(|r| r.send_status()).unwrap().limit,
+                Some(Limit::Oversized)
+            );
+            drop(a);
+            let a = open(&dir.join("a.sqlite"), mac.clone());
+            advance(61_000);
+            drain(&a, &mac, &group);
+            drain(&b, &other, &peer.1);
+            for _ in 0..40 {
+                advance(5000);
+                if collection_floor(&mac, &group) >= deletion {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            assert!(collection_floor(&mac, &group) >= deletion);
+            let mut smaller = moved.clone();
+            for id in &ids[2..120] {
+                smaller.items.remove(id);
+            }
+            a.store
+                .with_replica(|r| r.queue_workspace(&moved, &smaller))
+                .unwrap();
+            advance(61_000);
+            drain(&a, &mac, &group);
+            drain(&b, &other, &peer.1);
+            assert_eq!(a.store.with_replica(|r| Ok(r.pending())).unwrap(), 0);
+            for w in [a, b] {
+                let view = w.store.replica_local().unwrap();
+                assert!(!view.items.contains_key(&ids[2]));
+                if parent {
+                    assert!(!view.items.contains_key("nested"));
+                    assert!(view.items.contains_key(&ids[120]));
+                    assert_ne!(
+                        view.items[&ids[120]].membership.parent.as_deref(),
+                        Some("nested")
+                    );
+                } else {
+                    assert_eq!(view.children("folder").len(), n - 120);
+                }
+                assert_eq!(view.items["folder"].title.as_deref(), Some("Waiting"));
+            }
+            return;
+        }
+        a.store
+            .with_replica(|r| r.queue_workspace(&moved, &left))
+            .unwrap();
+        drain(&a, &mac, &group);
+        assert_eq!(status().pending, 0);
+        assert_eq!(status().limit, None);
+        drain(&b, &other, &peer.1);
+        assert_eq!(
+            b.store.replica_local().unwrap().items["folder"]
+                .title
+                .as_deref(),
+            Some("Waiting")
+        );
+    }
+}
+
+#[path = "split_test.rs"]
+mod split_test;

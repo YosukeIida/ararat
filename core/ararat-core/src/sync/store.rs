@@ -372,6 +372,9 @@ pub(crate) fn import_conflict(
     for op in ops {
         after.apply(op);
     }
+    if super::replica::installed(tx)? {
+        return super::replica::import_conflict(tx, &before, &after, now);
+    }
     let state = load_state(tx)?;
     let (edits, _, _) = capture_edits(tx, ops, platform, &before, &mut after, &state)?;
     let moved = |key: &Key| {

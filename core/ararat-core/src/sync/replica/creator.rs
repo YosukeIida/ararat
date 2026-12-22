@@ -145,10 +145,13 @@ impl Creator {
         let mut replica =
             Replica::new_install(db, pins, self.pin, self.directory, self.map, self.state)?;
         let mut pending = preview.local_only.clone();
+        let edit = crypto::random()?;
         for ops in std::mem::take(&mut preview.batches) {
             pending.extend(ops.iter().map(|op| op.key.clone()));
             replica.image.queue.push_back(Intent {
-                edits: vec![(0..ops.len()).collect()],
+                history: BTreeMap::new(),
+                edits: BTreeMap::from([(edit, (0..ops.len()).collect())]),
+                plan: Plan::Open,
                 id: crypto::random()?,
                 before: ops
                     .iter()

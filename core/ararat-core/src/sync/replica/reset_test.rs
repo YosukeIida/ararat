@@ -1571,10 +1571,13 @@ fn pending_count_includes_captured_clear_once_across_import() -> Result<()> {
         [],
     )?;
     let mut mac = Replica::open(&db, &pins)?;
-    mac.image.queue_clear(&["a".into(), "b".into(), "a".into()])?;
-    let clear = mac.image.queue.pop_back().unwrap();
-    assert_eq!(clear.edits, vec![vec![0, 1]]);
-    enqueue_captured(&db, &clear)?;
+    let ids = (0..65).chain([0]).map(|n| n.to_string()).collect::<Vec<_>>();
+    mac.image.queue_clear(&ids)?;
+    assert_eq!(mac.image.queue.len(), 2);
+    assert_eq!(mac.image.queue[1].ops.len(), 1);
+    for clear in mac.image.queue.drain(..) {
+        enqueue_captured(&db, &clear)?;
+    }
     assert_eq!(pending_count(&db.unchecked_transaction()?)?, 1);
     mac.save_pending()?;
     assert_eq!(mac.pending(), 1);
@@ -2170,7 +2173,7 @@ fn second_discard_uses_the_shifted_operations() -> Result<()> {
         mac = Replica::open(&db, &pins)?;
         assert_eq!(mac.pending(), left);
     }
-    assert_eq!(mac.image.queue[0].edits, vec![vec![0]]);
+    assert_eq!(mac.image.queue[0].ops, vec![edit("keep")]);
     Ok(())
 }
 #[test]
@@ -2336,5 +2339,197 @@ fn replacement_at_the_pin_reaches_the_page() -> Result<()> {
     )?;
     assert_eq!((mac.image.revision()?, mac.pending()), (4, 1));
     assert!(mac.state().winning().contains_key(&edit("remote").key));
+    Ok(())
+}
+
+#[test]
+fn oversized_edit_allows_collection_unless_a_restore_depends_on_it() -> Result<()> {
+    for restore in [false, true] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        confirmed(&mut mac)?;
+        mac.queue(
+            vec![edit("held")],
+            (0..2048)
+                .map(|i| Key::v1("future", &i.to_string()))
+                .collect(),
+        )?;
+        if restore {
+            let mut later = edit("restore");
+            later.verb = Verb::Restore;
+            mac.queue(vec![later], vec![Key::v1("future", "held")])?;
+        }
+        let head = successor()?.1;
+        mac.image.pin.ancestors.insert(1, initial().2.hash());
+        mac.image.pin.stored.signed = encode(&head);
+        mac.persist(Change::Evidence)?;
+        let relay = pages(1, head);
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!(mac.image.ack_limit, 1);
+        assert_eq!(poll(&mut mac, &relay, 1)?, Progress::Current);
+        let mut saved = Replica::open(&db, &pins)?;
+        assert_eq!(saved.send_status()?.limit, Some(Limit::Oversized));
+        assert_eq!(saved.image.ack_limit, if restore { 1 } else { 2 });
+        if restore {
+            assert_eq!(saved.restore_deadline(), Some(NOW + 24 * DAY));
+            assert_eq!(poll(&mut saved, &relay, 24)?, Progress::Current);
+            let saved = Replica::open(&db, &pins)?;
+            assert_eq!(saved.image.ack_limit, 2);
+            assert_eq!(saved.pending(), 1);
+            assert_eq!(
+                saved.notices(),
+                &[Notice::RestoreDiscarded(Key::v1("future", "restore"))]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_slot_keeps_the_same_parts_and_one_pending_edit() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let ops = (0..800)
+        .map(|n| edit(&format!("row{n}")))
+        .collect::<Vec<_>>();
+    mac.queue(ops.clone(), vec![])?;
+    let relay = pages(1, initial().0.sign(&A)?);
+    let mut ids = Vec::new();
+    for day in 1..=2 {
+        let mut mac = Replica::open(&db, &pins)?;
+        assert!(matches!(poll(&mut mac, &relay, day)?, Progress::Wait(_)));
+        let saved = Replica::open(&db, &pins)?;
+        assert_eq!(saved.pending(), 1);
+        assert_eq!(saved.image.queue.len(), 2);
+        assert_eq!(
+            saved
+                .image
+                .queue
+                .iter()
+                .flat_map(|i| &i.ops)
+                .collect::<Vec<_>>(),
+            ops.iter().collect::<Vec<_>>()
+        );
+        let current = saved.image.queue.iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_ne!(current[0], current[1]);
+        if day == 1 {
+            ids = current;
+        } else {
+            assert_eq!(ids, current);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_count_after_combining_splitting_and_discarding() -> Result<()> {
+    use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
+
+    let (db, pins) = setup()?;
+    let relay = pages(1, initial().0.sign(&A)?);
+    db.execute_batch(
+        "CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY,intent BLOB,status TEXT)",
+    )?;
+    let reopen = |expected: usize| -> Result<_> {
+        let count = pending_count(&db.unchecked_transaction()?)?;
+        let mac = Replica::open(&db, &pins)?;
+        assert_eq!(mac.pending(), expected);
+        assert_eq!(count, mac.pending() as u64);
+        Ok(mac)
+    };
+    let mut mac = reopen(0)?;
+    let mut rng = StdRng::seed_from_u64(122);
+    let mut ops = (0..800)
+        .map(|i| {
+            let mut op = edit(&format!("row{i}"));
+            op.verb = Verb::Restore;
+            op
+        })
+        .collect::<Vec<_>>();
+    for op in &ops[..3] {
+        mac.queue(vec![op.clone()], vec![])?;
+    }
+    mac.schedule(NOW, false)?;
+    poll(&mut mac, &relay, 1)?;
+    mac = reopen(3)?;
+    assert_eq!(mac.image.queue.len(), 1);
+    mac.discard_due(ops[..3].iter().map(|op| op.key.clone()).collect())?;
+    mac = reopen(0)?;
+    mac.queue(ops.clone(), vec![])?;
+    poll(&mut mac, &relay, 2)?;
+    mac = reopen(1)?;
+    assert!(mac.image.queue.len() > 1);
+    ops.shuffle(&mut rng);
+    while !ops.is_empty() {
+        mac.discard_due(ops.drain(..100).map(|op| op.key).collect())?;
+        let expected = usize::from(!ops.is_empty());
+        assert_eq!(mac.pending(), expected);
+        mac = reopen(expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn held_rebase_waits_for_reservation_and_commits_queue_with_ack() -> Result<()> {
+    for (trigger, committed) in [("INSERT", false), ("UPDATE OF slot", true)] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        confirmed(&mut mac)?;
+        mac.queue(
+            vec![edit("held")],
+            (0..2048)
+                .map(|i| Key::v1("future", &i.to_string()))
+                .collect(),
+        )?;
+        mac.image.queue[0].plan = Plan::Oversized;
+        mac.image.queue[0].id = crypto::random()?;
+        let mut gone = edit("gone");
+        gone.verb = Verb::Delete;
+        gone.body = None;
+        mac.queue(vec![gone], vec![])?;
+        let head = successor()?.1;
+        mac.image.pin.ancestors.insert(1, initial().2.hash());
+        mac.image.pin.stored.signed = encode(&head);
+        mac.persist(Change::Evidence)?;
+        let relay = pages(1, head);
+        let slot = Slot {
+            scope: initial().0.scope,
+            author: initial().0.signer,
+            incarnation: [1; 16],
+            sequence: 1,
+            operation: mac.image.queue[0].id,
+            expires: NOW + DAY + 25,
+        }
+        .sign(&A)?;
+        db.execute("UPDATE sync_pace SET reservation=?1", [encode(&slot)])?;
+        assert_eq!(poll(&mut mac, &relay, 1)?, Progress::Current);
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!((mac.pending(), mac.image.ack_limit), (2, 1));
+        db.execute("UPDATE sync_pace SET reservation=NULL", [])?;
+        db.execute_batch(&format!("CREATE TEMP TRIGGER interrupt BEFORE {trigger} ON sync_replica BEGIN SELECT RAISE(ABORT,'stop'); END;"))?;
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+        let session = Session {
+            client: &client,
+            epoch: 1,
+            keys: ItemKeys::new(&READ, [42; 16], 1),
+            read: &READ,
+            seconds: NOW + DAY,
+            size: 128,
+        };
+        assert!(
+            mac.resume_held(&session, &Workspace::default(), NOW + DAY + 30)
+                .is_err()
+        );
+        drop(mac);
+        db.execute_batch("DROP TRIGGER interrupt")?;
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!(
+            (mac.pending(), mac.image.ack_limit),
+            if committed { (1, 2) } else { (2, 1) }
+        );
+        assert_eq!(poll(&mut mac, &relay, 2)?, Progress::Current);
+        let mac = Replica::open(&db, &pins)?;
+        assert_eq!((mac.pending(), mac.image.ack_limit), (1, 2));
+    }
     Ok(())
 }
