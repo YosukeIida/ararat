@@ -1,10 +1,10 @@
 ---
 id: TASK-122
 title: 同期を始めた後の大きな取り込みを分けて送る
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-21T22:45:47Z'
-updated_date: '2026-12-22T02:34:59Z'
+updated_date: '2026-12-22T02:35:59Z'
 labels: []
 dependencies: []
 priority: high
@@ -66,4 +66,6 @@ ordinal: 128000
 2026-12-22: 審査 2 は差し戻し（syncsplit-review-2.md）．must-fix 2 件は syncsplit-3 で直したとの報告．無限ループは普通の操作でも起きる．検査が届けられる取り込みを拒否する件は審査 3 で確認する．審査 3 を t1vd が開始．
 
 2026-12-22: 審査 3 で受理（syncsplit-review-3.md．must-fix 無し）．fix/sync-split-edits 9a0ba64d を push．develop への統合待ち．私の試験は Rust 1,284 件，npm（Vitest 134 件，HTTP 65 件）が成功．should-fix の試験と，検査が届けられる取り込みを拒否する件は syncnotice で扱う．保存する送信待ちの形が変わり，移行は無い．
+
+2026-12-22: develop に統合（99387777）．
 <!-- SECTION:NOTES:END -->

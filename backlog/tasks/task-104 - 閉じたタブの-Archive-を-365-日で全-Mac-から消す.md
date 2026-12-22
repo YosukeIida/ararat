@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-22T02:05:55Z'
+updated_date: '2026-12-22T03:35:14Z'
 labels: []
 dependencies:
   - TASK-101
@@ -78,4 +78,8 @@ ordinal: 110000
 2026-12-22: 統合の前に，2 台の乱数の試験を新しい種で 500 本流し，失敗 0 を確認する（design-to-orch-random-139.md）．
 
 2026-12-22: 直し 5 ができた（syncarchive-5.md，refs/orch/syncarchive-5，親 syncsplit-3）．t1vf の試験は Rust 1,338 件，npm（HTTP 65 件）が成功．最初の実行で失敗した sync_tree の 1 件は，負荷で 200 ms の待ちを超えたときの試験側の問題と確認し，synclock で直す．審査 4 は review-2（syncresetui の審査の後）．
+
+2026-12-22: 審査 4 は差し戻し（syncarchive-review-4.md）．保留に依存する編集か Clear が残ると，その Mac は期限切れの削除を送らない．データの喪失と誤削除は無い．t1vf が直す（syncarchive-implementation-2-6.md）．
+
+2026-12-22: 審査 4 の 3 件を直した（syncarchive-6.md，refs/orch/syncarchive-6）．t1vf の試験は Rust 1,347 件，npm（HTTP 65 件）が成功．審査 5 待ち（syncarchive-review-2-5.md）．
 <!-- SECTION:NOTES:END -->
