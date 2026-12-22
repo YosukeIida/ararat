@@ -62,6 +62,7 @@ const tests = cycle ? [
   "split_test::delete_against_restore",
   "split_test::select_deleted_tab_then_collect",
   "split_test::reimport_after_collection",
+  "split_test::reimport_after_expiry_and_collection",
   "split_test::short_absence_before_recreation",
   "split_test::long_absence_before_recreation",
   "split_test::split_inside_moving_folder",
@@ -100,6 +101,8 @@ const tests = cycle ? [
     "sync::replica::ack_test::reset_test::recreation_after_rotation_http",
     "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_after_collection_http",
     "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_before_collection_http",
+    "sync::replica::ack_test::reset_test::archive_expiry_waits_for_recovery_http",
+    "sync::replica::ack_test::reset_test::collection_before_the_slot_allows_recreation_but_discards_restore_http",
     "sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "sync::replica::ack_test::reset_test::collected_admission_http", "sync::replica::ack_test::reset_test::collected_reset_http", "sync::replica::ack_test::reset_test::long_absence_without_hint_http", "sync::replica::ack_test::reset_test::lost_response_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
   checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
     : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",

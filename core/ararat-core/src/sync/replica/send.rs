@@ -326,6 +326,10 @@ impl Replica<'_> {
             }
         }
         let batch = Batch {
+            archive_start: match self.image.queue[0].action {
+                Action::Expire(start) => Some(start),
+                _ => None,
+            },
             ticket,
             clock: p.clock,
             floor,
@@ -501,7 +505,7 @@ impl Replica<'_> {
         local: &Workspace,
         now: u64,
     ) -> BuildResult<Option<Prepared>> {
-        let view = if intent.clear {
+        let view = if matches!(intent.action, Action::Clear) {
             let pending = self
                 .image
                 .queue
@@ -581,13 +585,7 @@ impl Replica<'_> {
                 {
                     return Ok(progress);
                 }
-                match s.post_with_refusal(self.db, "commit", raw.clone(), |pace| {
-                    self.image.attempt = None;
-                    if let Some(first) = self.image.queue.front_mut() {
-                        first.expires = 0;
-                    }
-                    self.persist_checked(Change::Control, |tx| pace.save(tx))
-                })? {
+                match s.post_with_sender(self.db, "commit", raw.clone(), Some(self))? {
                     Reply::Wait(t) => return Ok(Progress::Wait(t)),
                     Reply::Conflict => {}
                     Reply::Data(value) => self.record_receipt(&value)?,
@@ -622,9 +620,18 @@ impl Replica<'_> {
                     return Err(invalid("Stale writer"));
                 }
             }
+            if self
+                .image
+                .queue
+                .front()
+                .is_some_and(|i| matches!(i.action, Action::Expire(_)))
+            {
+                self.image.queue.pop_front();
+                self.save()?;
+            }
             let now = client.request_time(seconds)?;
             let mut pace = pace::Pace::load(self.db)?;
-            if self.image.queue.is_empty() {
+            if self.image.queue.is_empty() && !self.queue_expired(local, client, now)? {
                 if let Some(schedule) = &mut pace
                     && let Some(progress) = schedule.check(self, &s, now, None, flush)?
                 {
@@ -632,6 +639,7 @@ impl Replica<'_> {
                 }
                 return Ok(Progress::Current);
             };
+            self.settle_captures(now)?;
             if let Some(schedule) = &mut pace
                 && self
                     .image
@@ -659,12 +667,31 @@ impl Replica<'_> {
                 ))?;
                 continue;
             };
+            let expiry = matches!(batch.action, Action::Expire(_));
             if !p.fits(&self.image.pin, 0)? {
+                if expiry {
+                    self.image.queue.pop_front();
+                    return Ok(Progress::Current);
+                }
                 self.partition(&s.keys, &p, local)?;
                 continue;
             }
             let cost = p.cost;
-            if let Some(schedule) = &mut pace
+            if expiry {
+                let mut temporary = pace::Pace::default();
+                let schedule = pace.as_mut().unwrap_or(&mut temporary);
+                if let Some(progress) = schedule.check(self, &s, now, Some(cost), flush)? {
+                    self.image.queue.pop_front();
+                    if let Progress::Wait(at) = progress {
+                        self.image.expiry_retry = at;
+                        self.persist_checked(Change::Control, |tx| {
+                            pace.as_ref().map_or(Ok(()), |schedule| schedule.save(tx))
+                        })?;
+                        continue;
+                    }
+                    return Ok(progress);
+                }
+            } else if let Some(schedule) = &mut pace
                 && let Some(progress) = schedule.check(self, &s, now, Some(cost), flush)?
             {
                 return Ok(progress);
@@ -714,7 +741,7 @@ impl Replica<'_> {
                         .image
                         .queue
                         .front()
-                        .is_none_or(|i| i.id != p.slot.operation || i.clear)
+                        .is_none_or(|i| i.id != p.slot.operation || !matches!(i.action, Action::Edit))
                     || hash_value("manifest", parent) != self.image.pin.hash()
                 {
                     if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
@@ -744,12 +771,22 @@ impl Replica<'_> {
                 self.persist(Change::Evidence)?;
                 continue;
             }
+            if matches!(self.image.queue[0].action, Action::Expire(_)) {
+                let queued = self.image.queue.len();
+                self.import_pending()?;
+                if self.image.queue.len() != queued {
+                    if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
+                        return Ok(Progress::Wait(t));
+                    }
+                    continue;
+                }
+            }
             if natural(&tuple::<6>(ticket)?[3])? <= client.request_time(seconds)? {
                 continue;
             }
             self.image.attempt = Some(self.sign(&s, p, ticket.clone(), floor)?);
             if let Some(schedule) = &mut pace {
-                schedule.sent(self.db, now, cost)?;
+                schedule.sent(self.db, now, cost, expiry)?;
             }
             self.save()?;
         }
@@ -778,7 +815,7 @@ impl Prepared {
 impl Intent {
     fn combine(&mut self, next: &Intent) -> bool {
         if !matches!(next.plan, Plan::Open)
-            || next.clear
+            || !matches!(next.action, Action::Edit)
             || next.expires != 0
             || self.ops.len() + next.ops.len() > 2048
         {
@@ -814,7 +851,8 @@ fn combine_requires_the_previous_value_as_the_next_precondition() {
         history: BTreeMap::new(),
         edits: BTreeMap::from([([1; 16], BTreeSet::from([0]))]),
         plan: Plan::Open,
-        clear: false,
+        action: Action::Edit,
+        local: BTreeMap::new(),
         expires: 0,
         references: vec![],
         ops: vec![Operation {

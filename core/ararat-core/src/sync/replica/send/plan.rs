@@ -20,7 +20,8 @@ impl Intent {
             history: BTreeMap::new(),
             edits: BTreeMap::new(),
             references: self.references.clone(),
-            clear: self.clear,
+            action: self.action.clone(),
+            local: BTreeMap::new(),
             expires: 0,
             ops: indices.iter().map(|&i| self.ops[i].clone()).collect(),
             before: indices.iter().map(|&i| self.before[i].clone()).collect(),
@@ -153,7 +154,11 @@ impl Replica<'_> {
         let Some(first) = q.front() else {
             return Ok(None);
         };
-        if paced && !first.clear && first.expires == 0 && matches!(first.plan, Plan::Open) {
+        if paced
+            && matches!(first.action, Action::Edit)
+            && first.expires == 0
+            && matches!(first.plan, Plan::Open)
+        {
             let mut upper = q.len();
             let mut lower = 1;
             let mut best = None;
@@ -247,14 +252,14 @@ impl Image {
         };
         let mut all = head.part(&[])?;
         all.references.clear();
-        all.clear = false;
+        all.action = Action::Edit;
         let mut keys = Vec::new();
         let mut changes = BTreeMap::new();
         for (i, intent) in self
             .queue
             .iter()
             .enumerate()
-            .filter(|(_, intent)| !intent.clear)
+            .filter(|(_, intent)| matches!(intent.action, Action::Edit))
         {
             for (j, (op, before)) in intent.ops.iter().zip(&intent.before).enumerate() {
                 changes
@@ -335,11 +340,14 @@ impl Image {
         for i in (0..all.ops.len()).rev() {
             let op = &mut all.ops[i];
             if op.key.kind == "item"
-                && op.body.is_some()
+                && let Some(body) = &op.body
                 && !unknown.contains(&op.key.id)
                 && let Some(raw) = repaired.get(&op.key)
             {
-                op.body = Some(raw.clone());
+                let current: records::ItemBody = serde_json::from_slice(body)?;
+                let mut item: records::ItemBody = serde_json::from_slice(raw)?;
+                item.retention = current.retention;
+                op.body = Some(serde_json::to_vec(&item)?);
             }
             if op.body == all.before[i] {
                 removed.insert(op.key.clone());
@@ -384,19 +392,38 @@ impl Image {
         if !free.is_empty() {
             ordered.push_back(all.part(&free)?);
         }
-        ordered.extend(
-            self.queue
-                .iter()
-                .filter(|i| i.clear && !i.ops.is_empty())
-                .cloned(),
-        );
+        for clear in self
+            .queue
+            .iter()
+            .filter(|i| matches!(i.action, Action::Clear) && !i.ops.is_empty())
+        {
+            let mut clear = clear.clone();
+            let mut changed = false;
+            for (op, before) in clear.ops.iter().zip(&mut clear.before) {
+                if let Some((_, _, _, last, _)) = changes.get(&op.key).and_then(|v| v.last())
+                    && last.body == *before
+                    && let Some(new) = all.ops.iter().find(|o| o.key == op.key)
+                    && let (Some(old), Some(body)) = (before.as_deref(), new.body.as_deref())
+                    && old != body
+                    && Self::same_clear_item(&op.key, old, body)?
+                {
+                    *before = new.body.clone();
+                    changed = true;
+                }
+            }
+            if changed {
+                clear.id = crypto::random()?;
+            }
+            ordered.push_back(clear);
+        }
         for (old, new) in self.queue.iter().zip(&mut ordered) {
             if old.ops == new.ops
+                && old.local == new.local
                 && old.before == new.before
                 && old.edits == new.edits
                 && old.references == new.references
                 && old.history == new.history
-                && old.clear == new.clear
+                && old.action == new.action
                 && (old.plan == new.plan || matches!(old.plan, Plan::Dependent))
             {
                 new.plan = old.plan.clone();
@@ -523,7 +550,7 @@ impl Replica<'_> {
             self.image.ack_limit = self.image.revision()?;
         }
         self.persist(Change::Rebase(removed))?;
-        Ok(false)
+        self.queue_expired(local, s.client, now)
     }
 }
 
@@ -553,6 +580,7 @@ impl Intent {
                             }
                         }
                     }
+                    self.copy_local(source, &source.ops[old].key);
                     return Ok(());
                 }
             }
@@ -661,7 +689,7 @@ pub(in crate::sync) fn import_conflict(
     if !before.items.keys().any(|id| moved(id)) {
         return Ok(None);
     }
-    let Some(intent) = changes(before, after, &BTreeSet::new())? else {
+    let Some(intent) = changes(before, after, &BTreeSet::new(), None)? else {
         return Ok(None);
     };
     let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
@@ -676,8 +704,12 @@ pub(in crate::sync) fn import_conflict(
     let keys = ItemKeys::new(&[0; 32], fixed(group)?, epoch);
     image.import_pending(db)?;
     for pending in &image.queue {
-        let (clock, ops) =
-            image.operations(&keys, pending, millis / 1000, pending.clear.then_some(before))?;
+        let (clock, ops) = image.operations(
+            &keys,
+            pending,
+            millis / 1000,
+            matches!(pending.action, Action::Clear).then_some(before),
+        )?;
         if ops.is_empty() {
             continue;
         }

@@ -1328,6 +1328,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
                     },
                     state: records::ItemState::Archived,
                     source_today: Some(root.clone()),
+                    retention: None,
                     archived_at: Some(number / 2),
                 };
                 Operation {
@@ -1414,6 +1415,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         },
         state: records::ItemState::Archived,
         source_today: Some(root),
+        retention: None,
         archived_at: Some(0),
     };
     remaining.push(Operation {

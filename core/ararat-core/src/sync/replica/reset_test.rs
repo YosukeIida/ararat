@@ -731,9 +731,12 @@ fn reset_replaces_shared_records_and_keeps_device_preferences() -> Result<()> {
     local.download_device.directory = "/local".into();
     let tx = db.unchecked_transaction()?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
-    capture(&tx, &Workspace::default(), &local)?;
+    capture(&tx, &Workspace::default(), &local, None)?;
+    tx.execute("INSERT INTO sync_removals VALUES(1,3)", [])?;
     tx.commit()?;
     let mut mac = Replica::open(&db, &pins)?;
+    mac.image.expiry_retry = NOW + DAY;
+    mac.save()?;
     let relay = pages(2, successor()?.1);
     assert!(poll(&mut mac, &relay, 1).is_err());
     let review = mac.review().unwrap();
@@ -745,7 +748,10 @@ fn reset_replaces_shared_records_and_keeps_device_preferences() -> Result<()> {
     let saved = crate::storage::load(&db)?;
     assert_eq!(saved.settings, Workspace::default().settings);
     assert_eq!(saved.download_device, local.download_device);
-    assert_eq!(Replica::open(&db, &pins)?.pending(), 0);
+    let reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.pending(), 0);
+    assert_eq!(reopened.archive_removals()?, 3);
+    assert_eq!(reopened.image.expiry_retry, NOW + DAY);
     Ok(())
 }
 
@@ -1642,12 +1648,13 @@ fn discard_counts_only_edits_with_surviving_operations() -> Result<()> {
     let mut restore = edit("restore");
     restore.verb = Verb::Restore;
     mac.queue(vec![restore.clone()], vec![])?;
-    mac.queue(vec![edit("restore")], vec![])?;
-    mac.queue(vec![edit("restore"), edit("keep")], vec![])?;
-    mac.queue(vec![edit("keep")], vec![])?;
-    mac.image.queue[1].before[0] = restore.body.clone();
-    mac.image.queue[2].before[0] = restore.body.clone();
-    mac.image.queue[3].before[0] = edit("keep").body;
+    mac.enqueue(vec![edit("restore")], vec![restore.body.clone()], vec![])?;
+    mac.enqueue(
+        vec![edit("restore"), edit("keep")],
+        vec![restore.body.clone(), None],
+        vec![],
+    )?;
+    mac.enqueue(vec![edit("keep")], vec![edit("keep").body], vec![])?;
     mac.schedule(NOW, false)?;
     poll(&mut mac, &pages(1, initial().0.sign(&A)?), 1)?;
     assert_eq!(mac.image.queue.len(), 1);
@@ -3733,5 +3740,121 @@ fn reconfirm_after_late_edit_and_new_head() -> Result<()> {
         (0, &[Notice::Matched { discarded: 2 }][..])
     );
     assert!(mac.state().winning().contains_key(&edit("remote").key));
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn collection_before_the_slot_allows_recreation_but_discards_restore_http() -> Result<()> {
+    let (group, [a, b]) = RotatedGroup::new()?;
+    let mut macs = [Replica::open(&a.0, &a.1)?, Replica::open(&b.0, &b.1)?];
+    for name in ["keep", "one", "two"] {
+        group.edit(&mut macs, item(name, Verb::Create))?;
+    }
+    group.collect(&mut macs)?;
+    for (name, verb) in [("one", Verb::Create), ("two", Verb::Restore)] {
+        group.edit(&mut macs, item(name, Verb::Delete))?;
+        let deleted = macs[0].image.revision()?;
+        assert_eq!(group.sync(&mut macs[0], 0, true)?, Progress::Current);
+        for _ in 0..40 {
+            assert_eq!(group.sync(&mut macs[1], 1, true)?, Progress::Current);
+            if macs[1].image.pin.floor >= deleted {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(macs[0].image.pin.floor < deleted);
+        assert!(macs[1].image.pin.floor >= deleted);
+
+        macs[0].queue(vec![item(name, verb)], vec![])?;
+        assert_eq!(group.sync(&mut macs[0], 0, false)?, Progress::Current);
+        assert_eq!(macs[0].pending(), 0);
+        assert!(macs[0].image.pin.floor >= deleted);
+        group.settle(&mut macs)?;
+        assert_eq!(live_keys(&macs[1]).contains(&name.to_owned()), verb == Verb::Create);
+        assert_eq!(macs[0].notices().len(), usize::from(verb == Verb::Restore));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn archive_expiry_waits_for_recovery_http() -> Result<()> {
+    use crate::model::{ProfileId, ProfileName};
+
+    struct Relay {
+        clock: TimedHttp,
+        changing: Cell<bool>,
+        slots: Cell<usize>,
+    }
+    impl Transport for Relay {
+        fn execute(&self, request: Request) -> Result<Response> {
+            if self.changing.get() && (request.url.ends_with("/page") || request.url.ends_with("/ack")) {
+                return Ok(Response { status: 409, body: encode(&array([uint(409), Value::Null])) });
+            }
+            if request.url.ends_with("/slot") {
+                self.slots.set(self.slots.get() + 1);
+            }
+            self.clock.execute(request)
+        }
+    }
+
+    let admission = Admissions::new(1)?;
+    admission.seed(0)?;
+    let (db, pins) = admission.setup()?;
+    let content = &admission.genesis.secrets.content;
+    let relay = Relay {
+        clock: TimedHttp(Cell::new(NOW)),
+        changing: Cell::new(false),
+        slots: Cell::new(0),
+    };
+    let client = Client::new(
+        &relay,
+        loopback(),
+        admission.epoch.group(),
+        admission.epoch.generation(),
+        Zeroizing::new(*admission.genesis.keys.signing),
+    )?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    ws.profile_names.insert("Default".into(), ProfileName { name: "Home".into(), user_renamed: true });
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://expires.test").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue_workspace(&Workspace::default(), &ws)?;
+    let live = ws.clone();
+    ws.archive_item(&tab).unwrap();
+    mac.queue_workspace(&live, &ws)?;
+    let run = |mac: &mut Replica<'_>| mac.sync(&client, content, &READ, relay.clock.0.get(), 128, &ws);
+    assert_eq!(run(&mut mac)?, Progress::Current);
+    let due = NOW + 365 * DAY;
+    relay.clock.0.set(due);
+    relay.slots.set(0);
+    for recovery in [
+        Recovery::Stopped(StopReason::ClockConflict, 1),
+        Recovery::Fork(vec![]),
+    ] {
+        let mut stopped = Replica::open(&db, &pins)?;
+        stopped.image.recovery = recovery;
+        assert!(run(&mut stopped).is_err());
+    }
+    relay.changing.set(true);
+    assert_eq!(run(&mut mac)?, Progress::NewBase);
+    mac.admission = Some(encode(&admission.heads[1]));
+    let paused = mac.follow_admission(&client, admission.epoch.roster(), content, &READ, due);
+    assert_eq!(paused.unwrap_err().0, "Invalid roster transition");
+    relay.changing.set(false);
+    assert_eq!(relay.slots.get(), 0);
+    assert_eq!(mac.archive_removals()?, 0);
+    assert!(mac.queue_expired(&ws, &client, due)?);
+    assert!(!mac.has_sendable_edits());
+    assert_eq!(mac.send_status()?.pending, 0);
+    assert_eq!(mac.schedule(due, false)?, None);
+    for _ in 0..2 {
+        assert_eq!(run(&mut mac)?, Progress::Current);
+        assert_eq!(mac.archive_removals()?, 1);
+        assert_eq!(relay.slots.get(), 1);
+    }
     Ok(())
 }

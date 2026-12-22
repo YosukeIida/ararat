@@ -1,7 +1,7 @@
 import { binary, decode, encode, equal, fromKey, HttpError, now, requireThat, tuple, u64key, uint, type Bytes, type Value } from "./wire";
 import { fresh, principal, type Proof, type Route } from "./routes";
 
-export const metaSlot = { retired: -2, switched: -1, head: 1, base: 2, bitmap: 3, boundary: 4, collected: 5 };
+export const metaSlot = { expired: -3, retired: -2, switched: -1, head: 1, base: 2, bitmap: 3, boundary: 4, collected: 5 };
 
 export const stateSchema = `
 CREATE TABLE IF NOT EXISTS page_budget (

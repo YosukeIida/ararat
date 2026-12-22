@@ -1899,7 +1899,7 @@ impl Workspace {
         self.commit_edit(vec![op])
     }
 
-    fn archive_selection_protection(&self) -> HashSet<Id> {
+    pub(crate) fn archive_selection_protection(&self) -> HashSet<Id> {
         let mut protected = HashSet::new();
         for id in self.windows.values().filter_map(|w| w.selected.as_ref()) {
             protected.insert(id.clone());

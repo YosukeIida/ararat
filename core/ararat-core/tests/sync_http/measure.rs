@@ -146,6 +146,7 @@ impl State {
             .unwrap()
             .clone();
         let mut batch = Batch {
+            archive_start: None,
             ticket: ticket.clone(),
             clock: Clock {
                 millis: now() * 1000,

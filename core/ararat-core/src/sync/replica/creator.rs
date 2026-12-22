@@ -167,7 +167,8 @@ impl<'a> Creator<'a> {
                     .collect(),
                 ops,
                 references: vec![],
-                clear: false,
+                action: Action::Edit,
+                local: BTreeMap::new(),
                 expires: 0,
             });
         }

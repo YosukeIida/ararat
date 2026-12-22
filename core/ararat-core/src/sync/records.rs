@@ -68,6 +68,8 @@ pub struct ItemBody {
     pub state: ItemState,
     pub source_today: Option<String>,
     pub archived_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retention: Option<u64>,
 }
 
 impl ItemBody {
@@ -370,6 +372,7 @@ fn project_item(item: Item, workspace: &Workspace) -> Option<ItemBody> {
         title: item.title,
         kind,
         membership,
+        retention: None,
         archived_at: (state == ItemState::Archived).then_some(item.lifecycle_changed_at),
         state,
         source_today,
@@ -719,6 +722,9 @@ impl Edit {
         let shared: serde_json::Value = serde_json::from_slice(current)?;
         let mut result = shared.clone();
         overlay(&previous, &desired, &mut result);
+        if self.key.kind == "item" && previous["state"] != desired["state"] && desired.get("retention").is_none() {
+            result.as_object_mut().ok_or_else(|| invalid("Invalid placement"))?.remove("retention");
+        }
         if self.key.kind == "item"
             && result["state"] == "live"
             && (result["membership"]["parent"].is_null()

@@ -230,6 +230,7 @@ fn shared_vectors() {
     assert!(slot.check(&key, &expired, &expired, NOW, prev, 5).is_err());
     let reads = array(reads);
     let batch = Batch {
+        archive_start: None,
         ticket: ticket.clone(),
         clock: Clock {
             millis: NOW * 1000,

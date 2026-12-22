@@ -46,6 +46,7 @@ fn item(seed: &[u8; 32], time: u64, parent: &str, kind: ItemBodyKind) -> ItemBod
         },
         state: ItemState::Live,
         source_today: None,
+        retention: None,
         archived_at: None,
     }
 }

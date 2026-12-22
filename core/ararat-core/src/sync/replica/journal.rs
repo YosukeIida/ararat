@@ -6,7 +6,12 @@ pub(super) enum Change<'a> {
     Evidence,
     Install,
     Reset,
-    Receive { state: &'a State, map: &'a Map, released: BTreeSet<Key> },
+    Receive {
+        state: &'a State,
+        map: &'a Map,
+        released: BTreeSet<Key>,
+        removed: usize,
+    },
     Rotate,
 }
 #[derive(Serialize, Deserialize)]
@@ -171,6 +176,11 @@ impl Rows {
         change: Change,
         refresh: &Refresh,
     ) -> Result<Vec<u8>> {
+        if let Change::Receive { removed, .. } = change
+            && removed > 0
+        {
+            db.execute("INSERT INTO sync_removals VALUES(1,?1) ON CONFLICT(slot) DO UPDATE SET count=count+excluded.count", [removed as i64])?;
+        }
         if matches!(change, Change::Install | Change::Reset | Change::Rotate) {
             self.put(db, Row::Directory, &image.directory)?;
         }

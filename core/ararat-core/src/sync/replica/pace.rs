@@ -78,9 +78,15 @@ pub(super) fn plan(
     Ok(None)
 }
 
+impl Intent {
+    fn sendable_edit(&self) -> bool {
+        self.plan.sendable() && !self.edits.is_empty()
+    }
+}
+
 impl Replica<'_> {
     pub fn has_sendable_edits(&self) -> bool {
-        self.image.queue.iter().any(|intent| intent.plan.sendable())
+        self.image.queue.iter().any(Intent::sendable_edit)
     }
 
     pub fn schedule(&mut self, now: u64, resumed: bool) -> Result<Option<u64>> {
@@ -146,7 +152,7 @@ impl Pace {
     }
 
     pub(super) fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
-        let Some(tail) = image.queue.iter().rfind(|i| i.plan.sendable()) else {
+        let Some(tail) = image.queue.iter().rfind(|i| i.sendable_edit()) else {
             self.window = None;
             self.limit = None;
             return None;
@@ -172,9 +178,16 @@ impl Pace {
     ) -> Result<Option<Progress>> {
         let db = replica.db;
         let pin = &replica.image.pin;
-        let due = self.observe(&replica.image, now).map(|at| {
-            if flush { self.jitter_until } else { at }
-        });
+        let expiry = replica
+            .image
+            .queue
+            .front()
+            .is_some_and(|i| matches!(i.action, Action::Expire(_)));
+        let due = if expiry {
+            Some(now)
+        } else {
+            self.observe(&replica.image, now).map(|at| if flush { self.jitter_until } else { at })
+        };
         let reset = midnight(now);
         if let Some(Limit::Capacity(at)) = self.limit
             && now < at
@@ -198,12 +211,17 @@ impl Pace {
                 sending && (now.saturating_sub(at) >= 600 || estimate(rows) < 5000)
             })
         {
-            let value = match s.post(db, "limits", vec![])? {
-                Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
-                Reply::Conflict => return Ok(Some(Progress::NewBase)),
-                Reply::Data(value) => value,
+            let limits = match s.post(db, "limits", vec![]) {
+                Ok(Reply::Data(value)) => Limits::parse(&value, now),
+                _ if expiry && cost.is_some() => return Ok(Some(Progress::Current)),
+                Ok(Reply::Wait(t)) => return Ok(Some(Progress::Wait(t))),
+                Ok(Reply::Conflict) => return Ok(Some(Progress::NewBase)),
+                Err(e) => return Err(e),
             };
-            let limits = Limits::parse(&value, now)?;
+            let limits = match limits {
+                Err(_) if expiry && cost.is_some() => return Ok(Some(Progress::Current)),
+                result => result?,
+            };
             self.budget = Some((now, 50000 - limits.used));
             if rollover
                 || matches!(self.limit,Some(Limit::Ordinary(at) | Limit::Capacity(at)) if at<=now)
@@ -218,16 +236,23 @@ impl Pace {
         };
         let (_, balance) = self.budget.ok_or_else(|| invalid("Missing send budget"))?;
         let rows = estimate(balance);
+        if expiry {
+            if rows.saturating_sub(cost) < 5000 {
+                return Ok(Some(Progress::Wait(reset)));
+            }
+            return Ok((self.jitter_until > now).then_some(Progress::Wait(self.jitter_until)));
+        }
         let next = plan(pin, rows, cost, now, self.last)?;
-        self.limit = match (self.limit, next) {
+        let limit = match (self.limit, next) {
             (Some(Limit::Interval(t)), Some(Limit::Interval(other))) if t > other && t > now => {
                 Some(Limit::Interval(t))
             }
             _ => next,
         };
+        self.limit = limit;
         self.save(db)?;
         let mut at = due.unwrap_or(now).max(self.jitter_until);
-        match self.limit {
+        match limit {
             Some(Limit::Validation) => return Err(invalid("Unexpected validation limit")),
             Some(Limit::Oversized) => return Err(invalid("Sync unit exceeds daily budget")),
             Some(
@@ -243,8 +268,10 @@ impl Pace {
         self.budget = None;
     }
 
-    pub(super) fn sent(&mut self, db: &Connection, now: u64, cost: u64) -> Result<()> {
-        self.last = now;
+    pub(super) fn sent(&mut self, db: &Connection, now: u64, cost: u64, expiry: bool) -> Result<()> {
+        if !expiry {
+            self.last = now;
+        }
         if let Some((_, rows)) = &mut self.budget {
             *rows = rows.saturating_sub(cost);
         }

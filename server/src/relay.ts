@@ -187,6 +187,14 @@ export class Relay extends DurableObject<Env> {
     const added = change.items.filter(item => item.added && !reclaimed.has(base64url(item.id))).length;
     requireThat(usage.overlay + inserted <= 100000 && state.count + usage.added + added <= 100000, 507);
     const writes = change.items.reduce((n, item) => n + (item.insert ? 3 : 2), 6);
+    if (change.expiry) {
+      const day = time / 86400n;
+      const saved = db.meta(metaSlot.expired);
+      const [date, used] = saved === null ? [day, 0n] : tuple(saved, 2);
+      const total = (date === day ? uint(used) : 0n) + BigInt(change.items.length);
+      requireThat(total <= 1024n, 507);
+      db.setMeta(metaSlot.expired, [day, total]);
+    }
     db.charge(writes, "commit");
     for (const item of change.items) {
       db.query(`INSERT INTO item VALUES (?, ?, ?, ?)

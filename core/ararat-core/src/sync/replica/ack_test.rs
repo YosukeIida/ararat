@@ -506,6 +506,7 @@ fn deletions_after_a_floor_before_the_chain_are_still_checked() -> Result<()> {
             expires: 102,
         };
         let batch = Batch {
+            archive_start: None,
             ticket: slot.ticket(&slot.sign(&A)?, [2; 16], 100, pin.hash(), 5)?,
             clock: Clock {
                 millis: 100000,

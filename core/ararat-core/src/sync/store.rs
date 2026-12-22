@@ -442,7 +442,7 @@ pub(crate) fn write(
         }
         let before = storage::load(tx)?;
         storage::write_ops(tx, ops, true)?;
-        return super::replica::capture(tx, &before, &storage::load(tx)?);
+        return super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()));
     }
     write_edits(tx, ops, storage)?;
     if ops.iter().all(local_only) { return Ok(()); }

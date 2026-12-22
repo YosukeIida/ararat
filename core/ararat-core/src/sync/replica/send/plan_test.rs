@@ -18,7 +18,7 @@ fn held_ancestor_blocks_an_edit_under_an_unchanged_parent() -> Result<()> {
     local
         .create_folder("leaf", "Leaf", "inner", 0, &[])
         .unwrap();
-    let intent = changes(&before, &local, &BTreeSet::new())?.unwrap();
+    let intent = changes(&before, &local, &BTreeSet::new(), None)?.unwrap();
     assert!(intent.depends_on(&BTreeSet::from(["outer".into()]), &local)?);
     assert!(!intent.depends_on(&BTreeSet::from(["unrelated".into()]), &local)?);
     Ok(())
@@ -232,5 +232,24 @@ fn review_counts_match_a_model_of_the_operations() -> Result<()> {
         }
     }
     assert!(seen.into_iter().all(|n| n > 0));
+    Ok(())
+}
+
+#[test]
+fn reverting_an_edit_inherits_the_latest_local_body() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let op = edit("tab");
+    mac.queue(vec![op.clone()], vec![])?;
+    let mut source = mac.image.queue.pop_front().unwrap();
+    source.local.insert(op.key.clone(), Some(b"false".to_vec()));
+    let mut merged = source.part(&[])?;
+    merged
+        .history
+        .insert(op.key.clone(), vec![(b"true".to_vec(), vec![])]);
+    merged.track_edit(&source, 0, &op, Some(b"true"), &Workspace::default())?;
+    assert_eq!(merged.local, source.local);
     Ok(())
 }
