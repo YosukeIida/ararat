@@ -10,7 +10,7 @@ import { binary, cbor, decode, encode, equal, now, requireThat, tuple, uint, typ
 const payload = 262140;
 const stride = 1000;
 const overhead = 15 * 1024 * 1024 + 256 * 1024;
-const maximum = 998 * 262144 + overhead;
+const maximum = 998 * payload + overhead + 4096;
 
 type Stage = {
   slot: number; size: number; controls: number; retries: number; attempts: number; count: number; total: number;
@@ -192,8 +192,8 @@ export function retire(db: RelayStorage, floor: bigint, wake?: bigint) {
   if (lease?.purpose === "rotation") wake = sooner(BigInt(lease.expires));
   const old = db.query<{ rowid: number }>("SELECT rowid FROM item WHERE e<? LIMIT 32", group.epoch);
   const current = Number(tuple(db.meta(metaSlot.base), 3)[0]);
-  const stage = db.get<{ slot: number; parts: number; cut: number | null }>(
-    `SELECT slot,parts,cut FROM rotation WHERE (cut IS NULL AND id IS NOT ?)
+  const stage = db.get<{ slot: number; parts: number; cut: number | null; idx: ArrayBuffer }>(
+    `SELECT slot,parts,cut,idx FROM rotation WHERE (cut IS NULL AND id IS NOT ?)
      OR (cut IS NOT NULL AND (slot<>? AND parts>0 OR cut<=? AND (slot<>? OR maps=1)))
      ORDER BY slot LIMIT 1`, lease?.id ?? null, current, Number(floor), current);
   if (!old.length && !stage) return wake;
@@ -206,8 +206,9 @@ export function retire(db: RelayStorage, floor: bigint, wake?: bigint) {
     const active = stage.slot === current;
     const maps = !stage.cut || BigInt(stage.cut) <= floor;
     const start = stride * stage.slot;
+    const end = active ? stage.parts + Number(uint(tuple(decode(bytes(stage.idx)), 7)[4])) : maps ? stride : stage.parts;
     const rows = db.query<{ n: number }>("SELECT n FROM base WHERE n>=? AND n<? LIMIT 32",
-      start + (active ? stage.parts : 0), start + (maps ? stride : stage.parts));
+      start + (active ? stage.parts : 0), start + end);
     for (const row of rows) db.query("DELETE FROM base WHERE n=?", row.n);
     if (rows.length < 32) {
       if (active) db.query("UPDATE rotation SET maps=0 WHERE slot=?", stage.slot);
