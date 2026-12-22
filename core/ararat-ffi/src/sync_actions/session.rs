@@ -150,8 +150,23 @@ struct ReplicaTransport(Platform);
 impl Transport for ReplicaTransport {
     fn relay_clock(&self) -> Option<(Arc<ararat_core::sync::transport::RelayClock>, Option<ararat_core::sync::clock::Reading>)> { self.0.relay_clock() }
     fn execute(&self, request: Request) -> SyncResult<Response> {
+        let action = request.url.rsplit('/').next().unwrap_or_default();
+        let state = matches!(action, "page" | "commit" | "slot" | "release" | "limits");
         let reply = self.0.request_raw(request)?;
-        Ok(Response { status: reply.status, body: reply.body })
+        let mut response = Response { status: reply.status, body: reply.body };
+        if response.status == 429 {
+            let delay = response.busy_delay();
+            if state && response.body == wire::encode(&wire::array([wire::uint(429), wire::Value::Null])) {
+                return Ok(response);
+            }
+            if state && let Some(seconds) = delay {
+                let wait = reply.retry_after.unwrap_or(seconds);
+                response.body = wire::encode(&wire::array([wire::uint(429), wire::uint(wait)]));
+            } else {
+                return Err(StoreError::http_retry(429, reply.retry_after.or(delay)));
+            }
+        }
+        Ok(response)
     }
 }
 
@@ -332,6 +347,7 @@ impl WorkspaceStore {
                 StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
                 StoreFailure::DatabaseBusy | StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
                 StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
+                StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
                 _ => SyncFailureKind::Other,
             },
         })
@@ -688,7 +704,7 @@ impl Credentials {
 #[uniffi::export]
 pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
     let credentials = Credentials::read(bytes)?;
-    let adapter = Platform(platform);
+    let adapter = ReplicaTransport(Platform(platform));
     let client = Client::new(&adapter, &credentials.origin, credentials.group,
         credentials.generation, Zeroizing::new(credentials.signing))?;
     let bootstrap = client.replica_bootstrap(client.time()?, &credentials.operator)?;

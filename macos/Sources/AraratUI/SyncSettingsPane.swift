@@ -205,6 +205,12 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
+    func approvePairing() {
+        run({ try $0.approvePairing() }) {
+            if self.status.approvalNotice == nil { self.pairApproval = nil }
+        }
+    }
+
     func closePairing() {
         pairing = false
         invite = nil
@@ -268,9 +274,13 @@ struct SyncConnectionStatus: View {
         if let error = status.error, !status.checkingHistory {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
-            let reason = status.retriesAutomatically && error == "Relay request failed"
-                ? "Can’t reach the sync server. Ararat will retry automatically."
-                : SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing)
+            let reason = switch status.failureKind {
+            case .relayBusy where status.retriesAutomatically || (status.resumingPairing && status.setupAvailable && status.retryAt != nil):
+                "The sync server is busy. Ararat will retry automatically."
+            case _ where status.retriesAutomatically && error == "Relay request failed":
+                "Can’t reach the sync server. Ararat will retry automatically."
+            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing)
+            }
             Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
                 .background { SettingsMarker(id: "sync-error", text: reason) }
         }
@@ -643,9 +653,9 @@ struct SyncSettingsPane: View {
             if let identity = model.pairApproval {
                 Text("Verify that both Macs show this device ID before approving.")
                 Text(identity).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                Button("Approve Pairing") {
-                    model.run({ try $0.approvePairing() }) { model.pairApproval = nil }
-                }.disabled(model.status.receiving).accessibilityIdentifier("sync-approve-pairing")
+                if !model.busy, let notice = model.status.approvalNotice { Text(notice) }
+                Button("Approve Pairing", action: model.approvePairing)
+                    .disabled(model.status.receiving).accessibilityIdentifier("sync-approve-pairing")
             } else if !model.status.setupAvailable {
                 Text("Waiting for the other Mac.")
             }

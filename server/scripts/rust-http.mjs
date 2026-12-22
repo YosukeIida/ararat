@@ -19,6 +19,12 @@ const tests = cycle ? [
   "rotated_roster_after_unauthorized_page",
   "second_admission_after_the_roster_is_fetched",
   "reset_after_absent_admission",
+  "busy_relay_resumes_each_request",
+  "page_limit_stays_in_the_group",
+  "page_busy_still_blocks_the_origin",
+  "page_limit_with_clock_error",
+  "page_busy_near_midnight_expires_within_minutes",
+  "release_retries_after_busy",
   "foreground_clock_requests",
   "scheduled_replica_receives_during_capacity_wait",
   "invitation_crosses_a_relay_second",
@@ -35,6 +41,7 @@ const tests = cycle ? [
   "sponsor_recovers_after_membership_disconnect",
   "sponsor_recovers_after_membership_lock",
   "sponsor_recovers_after_membership_wait",
+  "sponsor_recovers_after_membership_timeout",
   "replica_pairing_after_collection",
   "replica_pairing_collects_deletion_during_offer",
   "replica_pairing_collects_without_deletion_during_offer",
@@ -179,8 +186,8 @@ for (const { test, seed } of runs) {
     });
     const [code] = await once(result, "close");
     if (code !== 0 || diagnostics.includes("Sync validation failed:")) process.exitCode = 1;
-    if (checkAck && diagnostics.match(/^Sync ACK failed: wait$/gm)?.length !== 2) {
-      throw new Error("Expected one ACK wait log per rejected report");
+    if (checkAck && diagnostics.match(/^Sync ACK failed: wait$/gm)?.length !== 1) {
+      throw new Error("Expected one ACK wait log for 507");
     }
   } finally {
     await server.close();

@@ -30,6 +30,7 @@ pub fn command_bar_pasted_text(text: String) -> String {
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum SyncFailureKind {
     TemporaryNetwork,
+    RelayBusy { retry_after: Option<u64> },
     TemporaryDatabase,
     InterruptedReset,
     InterruptedAdmission,
@@ -77,9 +78,10 @@ impl From<StoreError> for CoreError {
         let kind = match error.1 {
             StoreFailure::HistoryLimit(reset) => SyncFailureKind::HistoryLimit { reset },
             StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
+            StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
-            StoreFailure::DatabaseBusy | StoreFailure::HttpRefusal | StoreFailure::Other => return Self::Store { message: error.0 },
+            StoreFailure::DatabaseBusy | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
         };
         Self::Sync { message: error.0, kind }
     }
@@ -208,7 +210,27 @@ pub struct ClearArchiveItem {
 }
 
 #[derive(Default, uniffi::Object)]
-pub struct SyncRelayClock(Arc<ararat_core::sync::transport::RelayClock>);
+pub struct SyncRelayClock {
+    samples: Arc<ararat_core::sync::transport::RelayClock>,
+    waits: Mutex<HashMap<String, RelayWait>>,
+}
+
+struct RelayWait {
+    start: Option<SyncClockReading>,
+    instant: std::time::Instant,
+    seconds: u64,
+}
+
+impl RelayWait {
+    fn remaining(&self, now: Option<SyncClockReading>) -> u64 {
+        let elapsed = match (&self.start, now) {
+            (Some(start), Some(now)) if start.boot == now.boot =>
+                now.monotonic_millis.saturating_sub(start.monotonic_millis) / 1000,
+            _ => self.instant.elapsed().as_secs(),
+        };
+        self.seconds.saturating_sub(elapsed)
+    }
+}
 
 #[uniffi::export]
 impl SyncRelayClock {
@@ -259,16 +281,61 @@ impl Platform {
     }
 
     fn request_raw(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<SyncHttpResponse> {
-        self.0.request(SyncHttpRequest {
+        let range = request.is_history_range();
+        let page = if request.url.ends_with("/page") {
+            request.headers.iter().find(|(key, _)| key == "Ararat-Auth-Time")
+                .and_then(|(_, value)| value.parse::<u64>().ok())
+                .map(|at| (at, self.0.clock(), std::time::Instant::now()))
+        } else { None };
+        let origin = request.url.split('/').take(3).collect::<Vec<_>>().join("/");
+        let clock = self.0.relay_clock();
+        let mut waits = clock.waits.lock().unwrap();
+        if let Some(wait) = waits.get(&origin) {
+            let remaining = wait.remaining(self.0.clock());
+            if remaining > 0 {
+                return Ok(SyncHttpResponse { status: 429, retry_after: Some(remaining), body: Vec::new() });
+            }
+            waits.remove(&origin);
+        }
+        drop(waits);
+        let mut reply = self.0.request(SyncHttpRequest {
             method: request.method.as_str().into(), url: request.url,
             headers: request.headers.into_iter().collect(), body: request.body, response_limit: request.response_limit as u64,
-        }).map_err(|_| StoreError::network())
+        }).map_err(|_| StoreError::network())?;
+        if reply.status == 429 {
+            use ararat_core::sync::wire::{array, encode, text, uint};
+            if range && reply.body == encode(&array([uint(429), text("range")])) { return Ok(reply) }
+            reply.retry_after = reply.retry_after.filter(|delay| (1..=86400).contains(delay));
+            if let Some(seconds) = reply.retry_after {
+                let now = self.0.clock();
+                if seconds > 60 && let Some((at, start, instant)) = page
+                    && reply.body == encode(&array([uint(429), uint(seconds)]))
+                {
+                    let elapsed = match (start, &now) {
+                        (Some(start), Some(end)) if start.boot == end.boot =>
+                            end.monotonic_millis.saturating_sub(start.monotonic_millis) / 1000,
+                        _ => instant.elapsed().as_secs(),
+                    };
+                    let midnight = 86400 - at % 86400;
+                    if midnight.abs_diff(seconds) <= 120 + elapsed {
+                        reply.retry_after = Some(midnight);
+                        return Ok(reply);
+                    }
+                }
+                let wait = RelayWait { start: now, instant: std::time::Instant::now(), seconds };
+                let mut waits = clock.waits.lock().unwrap();
+                if waits.get(&origin).is_none_or(|old| old.remaining(self.0.clock()) <= seconds) {
+                    waits.insert(origin, wait);
+                }
+            }
+        }
+        Ok(reply)
     }
 }
 
 impl ararat_core::sync::transport::Transport for Platform {
     fn relay_clock(&self) -> Option<(Arc<ararat_core::sync::transport::RelayClock>, Option<ararat_core::sync::clock::Reading>)> {
-        Some((self.0.relay_clock().0.clone(), ararat_core::sync::pins::PinStorage::clock(self)))
+        Some((self.0.relay_clock().samples.clone(), ararat_core::sync::pins::PinStorage::clock(self)))
     }
     fn execute(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<ararat_core::sync::transport::Response> {
         let range = request.is_history_range();
@@ -278,7 +345,11 @@ impl ararat_core::sync::transport::Transport for Platform {
             return Ok(response);
         }
         if result.status >= 400 && !matches!(result.status, 401 | 409) && let Some(delay) = result.retry_after {
-            return Err(StoreError::new(format!("Sync is busy. Retry in {delay} seconds.")));
+            let message = format!("Sync is busy. Retry in {delay} seconds.");
+            if result.status == 429 {
+                return Err(StoreError(message, ararat_core::storage::StoreFailure::Http(429, Some(delay))));
+            }
+            return Err(StoreError::new(message));
         }
         Ok(response)
     }

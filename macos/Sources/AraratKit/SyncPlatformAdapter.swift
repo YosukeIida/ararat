@@ -156,8 +156,8 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         }
     }
 
-    private let samples = SyncRelayClock()
-    func relayClock() -> SyncRelayClock { samples }
+    private static let samples = SyncRelayClock()
+    func relayClock() -> SyncRelayClock { Self.samples }
     func clock() -> SyncClockReading? {
         guard let boot, !boot.isEmpty else { return nil }
         var info = mach_timebase_info_data_t()
@@ -187,6 +187,12 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         return try transfer.finish()
     }
 
+    static func retryDelay(_ header: String?) -> UInt64? {
+        guard let header, header.utf8.allSatisfy({ (48...57).contains($0) }),
+              let delay = UInt64(header), delay <= 86400 else { return nil }
+        return delay
+    }
+
     private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private let limit: Int
         private let done = DispatchSemaphore(value: 0)
@@ -206,8 +212,7 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                         didReceive response: URLResponse,
                         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-            if let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"),
-               let delay = UInt64(header), delay <= 86400 { retryAfter = delay }
+            retryAfter = SyncPlatformAdapter.retryDelay((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"))
             status = (response as? HTTPURLResponse).flatMap { UInt16(exactly: $0.statusCode) }
             completionHandler(status != nil && response.expectedContentLength <= Int64(limit) ? .allow : .cancel)
         }
@@ -224,10 +229,10 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
 
         func finish() throws -> SyncHttpResponse {
             guard done.wait(timeout: .now() + 20) == .success,
-                  failure == nil, let status else {
+                  let status, failure == nil || status == 429 else {
                 throw CoreError.Store(message: "Could not read a bounded relay response.")
             }
-            return SyncHttpResponse(retryAfter: retryAfter, status: status, body: body)
+            return SyncHttpResponse(retryAfter: retryAfter, status: status, body: failure == nil ? body : Data())
         }
     }
 }

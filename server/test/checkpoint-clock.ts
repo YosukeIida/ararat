@@ -99,6 +99,9 @@ export class Relay extends BaseRelay {
         binary(head), encode([0n, base, 0n]), encode(fill(0, 0)), encode([revision, manifest]));
       return new Response();
     }
+    if (request.headers.has("X-Test-Pages")) {
+      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO page_budget VALUES (1, ?, 0, 8000, 0)", Math.floor(Date.now() / 86400000));
+    }
     if (request.headers.has("X-Test-Quota")) {
       this.ctx.storage.sql.exec("UPDATE day_budget SET ordinary = 50000, day = ?", Math.floor(Date.now() / 86400000));
     }

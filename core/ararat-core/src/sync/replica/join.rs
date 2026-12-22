@@ -147,7 +147,9 @@ impl Replica<'_> {
                 return Err(invalid("Sync changed while pairing. Create a new invitation and try again."));
             }
             let result = client.submit_admission(proposal, signed, client.time()?);
-            *may_have_joined = !matches!(&result, Err(error) if error.1 == crate::storage::StoreFailure::HttpRefusal);
+            *may_have_joined = !matches!(&result,
+                Err(error) if matches!(error.1, crate::storage::StoreFailure::Http(400..=499 | 507, _))
+            );
             let bootstrap = client.replica_bootstrap(client.time()?, operator)?;
             if bootstrap.revisions.get(epoch.revision() as usize) != Some(&proposal.roster) {
                 if attempt == 0

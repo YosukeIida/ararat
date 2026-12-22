@@ -888,7 +888,8 @@ impl Transport for PageLimit {
 }
 #[test]
 fn page_limit_survives_reopen() -> Result<()> {
-    let db = Connection::open_in_memory()?;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Connection::open(file.path())?;
     let pins = Pins::default();
     install(&db, &pins)?;
     let client = Client::new(&PageLimit, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
@@ -899,9 +900,16 @@ fn page_limit_survives_reopen() -> Result<()> {
         mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default())?,
         Progress::Wait(reset)
     );
-    let status = Replica::open(&db, &pins)?.send_status()?;
-    assert_eq!(status.pending.edits, 1);
-    assert_eq!(status.limit, Some(Limit::Pages(reset)));
+    drop(mac);
+    drop(db);
+    let db = Connection::open(file.path())?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.send_status()?.pending.edits, 1);
+    assert_eq!(mac.send_status()?.limit, Some(Limit::Pages(reset)));
+    assert_eq!(mac.sync(&client, &READ, &READ, reset - 1, 128, &Workspace::default())?, Progress::Wait(reset));
+    assert_eq!(mac.send_status()?.limit, Some(Limit::Pages(reset)));
+    assert_eq!(mac.sync(&client, &READ, &READ, NOW + 86400, 128, &Workspace::default())?, Progress::Wait(reset + 86400));
+    assert_eq!(mac.send_status()?.limit, Some(Limit::Pages(reset + 86400)));
     Ok(())
 }
 

@@ -861,7 +861,7 @@ impl Session<'_> {
         }
         times.push(now);
         tx.execute(
-            "INSERT INTO sync_pace(slot,retry,times,reservation) VALUES(1,0,?1,?2) ON CONFLICT(slot) DO UPDATE SET retry=0,times=excluded.times,reservation=coalesce(excluded.reservation,reservation)",
+            "INSERT INTO sync_pace(slot,retry,times,reservation) VALUES(1,0,?1,?2) ON CONFLICT(slot) DO UPDATE SET retry=0,daily=NULL,times=excluded.times,reservation=coalesce(excluded.reservation,reservation)",
             params![pack(&times)?,(action=="slot").then_some(&body)],
         )?;
         tx.commit()?;
