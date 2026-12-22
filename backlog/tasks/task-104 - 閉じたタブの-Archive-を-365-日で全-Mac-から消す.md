@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-22T06:17:09Z'
+updated_date: '2026-12-22T08:07:11Z'
 labels: []
 dependencies:
   - TASK-101
@@ -90,4 +90,8 @@ ordinal: 110000
 2026-12-22: 審査 6 で受理（syncarchive-review-6.md，指摘なし）．syncnotice が develop に入ったら refs/orch/syncarchive-7 を載せ替え，乱数の試験 500 本を流して統合を頼む．
 
 2026-12-22: syncnotice の上に載せ替えた（syncarchive-8.md，refs/orch/syncarchive-8）．載せ替えの審査と，orchestrator の試験を進めている．
+
+2026-12-22: TASK-120，116，117 の画面の上に載せ替えた（syncarchive-10.md，refs/orch/syncarchive-10）．期限の判定を中継から取り直した時刻で行う直しと試験が入った．載せ替えの審査（syncarchive-review-8.md）と，orchestrator の試験を進めている．
+
+2026-12-22: 最後の載せ替えは審査で受理（syncarchive-review-8.md，必須なし）．Rust 1,408 件，npm 148 と HTTP 108 が成功．残りは乱数の 500 本と，TASK-116，117 の画面の後の統合．
 <!-- SECTION:NOTES:END -->
