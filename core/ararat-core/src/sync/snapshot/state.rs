@@ -355,7 +355,7 @@ impl Slot {
     }
 }
 
-fn positions(value: &Value) -> Result<()> {
+pub(in crate::sync) fn positions(value: &Value) -> Result<()> {
     let entries = list(value)?;
     if entries.len() > 512 {
         return Err(invalid("Too many positions"));

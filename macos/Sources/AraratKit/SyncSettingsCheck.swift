@@ -150,7 +150,7 @@ public enum SyncSettingsCheck {
                 self?.sync.observe { [weak self] event in
                     switch event {
                     case .status(let status): self?.status = status
-                    case .preview(let value, _): self?.preview = value.previewJson
+                    case .preview(let value, _, _): self?.preview = value.previewJson
                     case .sponsorApproval(let device), .joinApproval(let device): self?.approval = device
                     default: break
                     }

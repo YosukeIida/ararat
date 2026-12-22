@@ -598,6 +598,23 @@ impl Replica<'_> {
                     Reply::Data(value) => self.record_receipt(&value)?,
                 }
             }
+            if self.image.contact.installed.is_some()
+                && self.image.contact.confirmed.is_none()
+                && self.db.table_exists(None, "sync_pair_anchor")?
+                && self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sync_pair_anchor WHERE device=?1)",
+                    [self.image.pin.stored.local], |r| r.get::<_, bool>(0),
+                )?
+            {
+                match self.acknowledge(&s) {
+                    Ok(()) => {
+                        if let Some(outcome) = ack.take() { *outcome = Some(Ok(())); }
+                    }
+                    Err(AckError::Wait(t)) => return Ok(Progress::Wait(t)),
+                    Err(AckError::Conflict) => return Ok(Progress::NewBase),
+                    Err(AckError::Failed(e)) => return Err(e),
+                }
+            }
             let received = self.receive(&s, sample);
             if awaiting && self.image.receipt.is_some() && self.anchor.is_some() {
                 self.save()?;

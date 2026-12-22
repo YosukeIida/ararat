@@ -220,6 +220,7 @@ pub fn replace_sync_writer(
         .admission_hash(&new)
         .ok_or_else(|| invalid("Missing replacement revision."))?;
     let result = Arc::new(SyncGroupAction {
+        download: Mutex::new(Some(Default::default())),
         epoch,
         secrets,
         device: replacement,

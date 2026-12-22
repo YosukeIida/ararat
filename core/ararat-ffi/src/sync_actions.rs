@@ -49,6 +49,7 @@ pub struct SyncGenesisAction {
 
 #[derive(uniffi::Object)]
 pub struct SyncGroupAction {
+    download: Mutex<Option<ararat_core::sync::replica::JoinDownload>>,
     epoch: Arc<Epoch>,
     secrets: EpochSecrets,
     device: Arc<SyncDeviceAction>,
@@ -231,6 +232,7 @@ impl SyncGenesisAction {
     fn provisioned(&self, operator: Device) -> Result<Arc<SyncGroupAction>, CoreError> {
         let genesis = &self.genesis;
         Ok(Arc::new(SyncGroupAction {
+            download: Mutex::new(Some(Default::default())),
             epoch: Arc::new(genesis.epoch()?),
             secrets: EpochSecrets {
                 content: genesis.secrets.content.clone(),
@@ -299,6 +301,7 @@ impl SyncDeviceAction {
             return Err(invalid("Bootstrap does not end at the verified roster."));
         }
         Ok(Arc::new(SyncGroupAction {
+            download: Mutex::new(Some(Default::default())),
             epoch: Arc::new(epoch),
             secrets,
             origin,
@@ -314,6 +317,39 @@ impl SyncDeviceAction {
 }
 
 impl SyncGroupAction {
+    fn with_join<T>(
+        &self, workspace: &WorkspaceStore, platform: &Platform, installing: bool,
+        run: impl FnOnce(ararat_core::sync::replica::Creator<'_>) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        use ararat_core::{storage::{StoreError, StoreFailure}, sync::replica::Creator};
+        use crate::SyncFailureKind;
+        let mut cache = self.download.lock().unwrap().take().ok_or_else(|| invalid("Join already running"))?;
+        let result = (|| {
+            let client = self.client(platform)?;
+            if installing && self.epoch.revision() == 1 {
+                return run(Creator::verify(&client, &self.epoch, &self.secrets.content)?);
+            }
+            let requests = std::cell::Cell::new(0);
+            let clock = || {
+                if requests.get() >= session::rotation::INITIAL_BURST {
+                    return Err(StoreError("Reading group data".into(), StoreFailure::JoinPending));
+                }
+                requests.set(requests.get() + 1);
+                client.time()
+            };
+            let paced = self.client(platform)?.with_relay_clock(&clock);
+            let join = if installing { Creator::approved_join } else { Creator::join };
+            run(join(&workspace.store, &paced, &self.epoch, &self.secrets.content, &mut cache)?)
+        })();
+        let keep = match &result {
+            Ok(_) => !installing,
+            Err(CoreError::Sync {kind: SyncFailureKind::RelayBusy {..} | SyncFailureKind::TemporaryNetwork | SyncFailureKind::JoinPending, ..}) => true,
+            _ => false,
+        };
+        *self.download.lock().unwrap() = Some(if keep { cache } else { Default::default() });
+        result
+    }
+
     fn client<'a>(&self, platform: &'a Platform) -> SyncResult<Client<'a>> {
         Client::new(
             platform,
@@ -386,11 +422,9 @@ impl SyncGroupAction {
     pub fn join_replica_preview(
         &self, workspace: Arc<WorkspaceStore>, backup: String, choices: String, platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncInitialPreview, CoreError> {
-        let adapter = Platform(platform);
-        let client = self.client(&adapter)?;
-        let joined = ararat_core::sync::replica::Creator::join(&workspace.store,
-            &client, &self.epoch, &self.secrets.content)?;
-        summary(&joined.preview(std::path::Path::new(&backup), &parse_json(&choices)?)?)
+        self.with_join(&workspace, &Platform(platform), false, |joined| {
+            summary(&joined.preview(std::path::Path::new(&backup), &parse_json(&choices)?)?)
+        })
     }
 
     pub fn install_replica(
@@ -401,23 +435,18 @@ impl SyncGroupAction {
         choices: String,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<(), CoreError> {
-        let adapter = Platform(platform);
-        let client = self.client(&adapter)?;
-        let creator = if self.epoch.revision() == 1 {
-            ararat_core::sync::replica::Creator::verify(&client, &self.epoch, &self.secrets.content)?
-        } else {
-            ararat_core::sync::replica::Creator::join(&workspace.store, &client, &self.epoch, &self.secrets.content)?
-        };
-        let mut local = workspace.workspace.lock().unwrap();
-        let result = creator.install(&workspace.store, std::path::Path::new(&backup),
-            &parse_json(&choices)?, sync_fixed(approval)?);
-        if workspace.store.replica_active() {
-            let current = workspace.store.replica_local()?;
-            if **local != current {
-                workspace.install_received(&mut local, current);
+        self.with_join(&workspace, &Platform(platform), true, |creator| {
+            let mut local = workspace.workspace.lock().unwrap();
+            let result = creator.install(&workspace.store, std::path::Path::new(&backup),
+                &parse_json(&choices)?, sync_fixed(approval)?);
+            if workspace.store.replica_active() {
+                let current = workspace.store.replica_local()?;
+                if **local != current {
+                    workspace.install_received(&mut local, current);
+                }
             }
-        }
-        Ok(result?)
+            Ok(result?)
+        })
     }
 
     pub fn initial_preview(
@@ -1014,6 +1043,7 @@ pub fn start_sync_recovery(
         epoch = register(&device)?;
     }
     let group = Arc::new(SyncGroupAction {
+        download: Mutex::new(Some(Default::default())),
         epoch: Arc::new(epoch),
         secrets: EpochSecrets {
             content: offer.secrets.content.clone(),
@@ -1083,6 +1113,7 @@ impl SyncRecoveryAction {
             ));
         }
         Ok(Arc::new(SyncGroupAction {
+            download: Mutex::new(Some(Default::default())),
             epoch: Arc::new(epoch),
             secrets,
             device: self.group.device.clone(),

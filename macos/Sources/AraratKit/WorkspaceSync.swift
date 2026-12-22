@@ -332,7 +332,7 @@ public struct WorkspaceSyncStatus: Sendable {
         case .temporaryNetwork, .temporaryDatabase:
             return active && !waitingForLease && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true && restoredWriter == nil
-        case .other, .historyLimit, .reviewRequired, .interruptedAdmission: return false
+        case .other, .historyLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
         }
     }
 
@@ -433,7 +433,7 @@ package struct SyncReviewDraft: Codable, Sendable {
 
 public enum WorkspaceSyncEvent: Sendable {
     case status(WorkspaceSyncStatus)
-    case preview(SyncInitialPreview, Data?)
+    case preview(SyncInitialPreview, Data?, changed: Bool)
     case sponsorApproval(String)
     case joinApproval(String)
     case pairingFinished
@@ -507,12 +507,22 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var genesis: SyncGenesisAction?
     private var group: SyncGroupAction?
     private var pendingPreview: WorkspaceSyncEvent?
+    private enum JoinStep {
+        case preview(String, Data?)
+        case install(SyncInitialPreview, String)
+    }
+    private var pendingJoin: JoinStep?
+    private var reviewChanged = false
+    private let restoreGroup: @Sendable (Data, any SyncPlatform) throws -> SyncGroupAction
     private var visiblePairApproval: WorkspaceSyncEvent?
     private var pair: SyncPairPhase?
     private var pairDeadline: ContinuousClock.Instant?
 
     init(store: WorkspaceStore, path: String, platform: any SyncPlatform,
          slot: any SyncCredentialSlot, userData: URL? = nil, invitationLifetime: Duration = .seconds(299),
+         restoreGroup: @escaping @Sendable (Data, any SyncPlatform) throws -> SyncGroupAction = {
+             try restoreReplicaGroup(bytes: $0, platform: $1)
+         },
          installed: @escaping () -> Void) {
         self.store = store
         self.userData = userData
@@ -520,6 +530,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         self.platform = platform
         self.slot = slot
         self.invitationLifetime = invitationLifetime
+        self.restoreGroup = restoreGroup
         self.installed = installed
     }
 
@@ -802,6 +813,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         let deadline: ContinuousClock.Instant
         if case let CoreError.Sync(_, .relayBusy(seconds)) = error {
             deadline = pace.relayBusy(seconds, at: now, jitter: jitter)
+        } else if case CoreError.Sync(_, .temporaryNetwork) = error {
+            deadline = pace.connectionFailed(at: now, jitter: jitter)
         } else {
             deadline = pace.failed(reason, at: now, jitter: jitter)
         }
@@ -829,7 +842,12 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func retry() {
         guard status.failureKind != .reviewRequired, status.error != nil || ContinuousClock.now >= pace.writesAfter else { return }
         if status.resumingPairing && !store.replicaActive() && slot.activated && !slot.hasSaved(.pairing) {
-            do { try resumePreview() } catch { pairingFailed(error) }
+            guard ContinuousClock.now >= pace.retryAfter else { return }
+            pace.retry(at: .now)
+            do {
+                if let step = pendingJoin { try advanceJoin(step) }
+                else { try resumePreview() }
+            } catch { pairingFailed(error) }
             return
         }
         nextSync = .now
@@ -917,8 +935,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         if slot.activated, let saved = try? savedGroup, saved.replica == true {
-            if status.retryInitialPreview {
-                do { try resumePreview() } catch { pairingFailed(error) }
+            if let step = pendingJoin {
+                do { try advanceJoin(step) } catch { pairingFailed(error) }
             } else if !status.setupAvailable {
                 status.resumingPairing = !saved.creator && (try? platform.pinRead() == nil) == true
                 status.setupAvailable = true
@@ -1027,7 +1045,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         if let group { return group }
         let saved = try savedGroup
         guard saved.replica == true else { throw invalid("Device credentials are unavailable.") }
-        let existing = try restoreReplicaGroup(bytes: saved.credentials, platform: platform)
+        let existing = try restoreGroup(saved.credentials, platform)
         backup = saved.backup
         creator = saved.creator
         group = existing
@@ -1078,13 +1096,63 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func resumePreview() throws {
         let draft = try SyncReviewDraft.read(backup: savedGroup.backup)
-        _ = try preview(choices: draft?.choices ?? "{}", answers: draft?.answers)
+        try refreshPreview(choices: draft?.choices ?? "{}", answers: draft?.answers)
+    }
+
+    public func refreshPreview(choices: String, answers: Data?) throws {
+        try advanceJoin(.preview(choices, answers))
+    }
+
+    private func advanceJoin(_ step: JoinStep) throws {
+        pendingJoin = nil
+        status.retryInitialPreview = false
+        do {
+            switch step {
+            case let .preview(choices, answers):
+                _ = try preview(choices: choices, answers: answers)
+            case let .install(preview, choices):
+                pendingPreview = nil
+                try installPreview(preview, choices: choices)
+            }
+        } catch {
+            try deferJoin(step, error)
+            return
+        }
         if status.resumingPairing {
-            status.retryInitialPreview = false
             status.retryAt = nil
             status.error = nil
             emit(.status(status))
         }
+    }
+
+    private func deferJoin(_ step: JoinStep, _ error: Error) throws {
+        guard !creator, status.setupAvailable else { throw error }
+        switch error {
+        case CoreError.Sync(_, .joinChanged):
+            group = nil
+            switch step {
+            case let .install(_, choices):
+                let draft = try SyncReviewDraft.read(backup: savedGroup.backup)
+                pendingJoin = .preview(choices, draft?.answers)
+                reviewChanged = true
+            case .preview:
+                pendingJoin = step
+                if pendingPreview != nil { reviewChanged = true }
+            }
+            nextPair = .now
+            return
+        case CoreError.Sync(_, .joinPending):
+            status.retryAt = nil
+            status.error = nil
+            nextPair = .now
+            emit(.status(status))
+        case CoreError.Sync(_, .relayBusy), CoreError.Sync(_, .temporaryNetwork):
+            pairingFailed(error)
+        default:
+            group = nil
+            throw error
+        }
+        pendingJoin = step
     }
 
     private func beginFirstFetch(_ purpose: WorkspaceSyncStatus.CheckPurpose = .receive) -> Bool {
@@ -1110,10 +1178,14 @@ public final class WorkspaceSync: @unchecked Sendable {
         if try !store.replicaBackupMatches(path: saved.backup) {
             let refreshed = try nextBackup()
             try store.initialSyncBackup(path: refreshed)
-            try SyncReviewDraft.discard(backup: saved.backup)
+            let previous = saved.backup
+            if answers != nil || choices != "{}" {
+                try SyncReviewDraft(choices: choices, answers: answers ?? Data("[]".utf8)).save(backup: refreshed)
+            }
             saved.backup = refreshed
             try slot.save(JSONEncoder().encode(saved))
             backup = refreshed
+            try SyncReviewDraft.discard(backup: previous)
         }
         let backup = saved.backup
         let preview = if saved.creator {
@@ -1133,12 +1205,18 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func showPreview(_ preview: SyncInitialPreview, answers: Data?) {
-        let event = WorkspaceSyncEvent.preview(preview, answers)
+        let event = WorkspaceSyncEvent.preview(preview, answers, changed: reviewChanged)
         pendingPreview = event
         emit(event)
     }
 
-    public func closePreview() { pendingPreview = nil }
+    public func closePreview() {
+        reviewChanged = false
+        pendingPreview = nil
+        pendingJoin = nil
+        status.retryInitialPreview = false
+        if !creator { group = nil }
+    }
 
     private func checkProfiles(_ names: [String], existing: [String]) throws {
         guard !names.isEmpty else { return }
@@ -1154,6 +1232,11 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func approvePreview(_ preview: SyncInitialPreview, choices: String) throws {
+        reviewChanged = false
+        try advanceJoin(.install(preview, choices))
+    }
+
+    private func installPreview(_ preview: SyncInitialPreview, choices: String) throws {
         let started = beginFirstFetch()
         defer { endFirstFetch(started) }
         guard preview.readiness, let backup else { throw invalid("Resolve the preview choices first.") }
@@ -1181,6 +1264,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 pendingPreview = nil
                 status.setupAvailable = false
                 status.active = true
+                status.retryAt = nil
                 status.deployment = group.deployment()
                 status.error = nil
                 status.progress = "Waiting to send"
@@ -1249,6 +1333,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func cancelPairing() throws {
         if pair == nil || slot.hasSaved(.pairing) {
             guard try platform.pinRead() == nil else { throw invalid("This Mac has already installed sync.") }
+            if status.resumingPairing { closePreview() }
             let cancellation: Cancellation
             if let data = try slot.read(.pairing) {
                 if let interrupted = try? JSONDecoder().decode(Cancellation.self, from: data) {
@@ -1313,6 +1398,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func stopPairing() {
         status.approvalNotice = nil
+        pendingJoin = nil
         status.retryInitialPreview = false
         pair = nil
         pairDeadline = nil
@@ -1457,8 +1543,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         backup = saved.backup
         creator = false
-        _ = try preparePreview(action, choices: "{}")
-        status.error = nil
+        do {
+            _ = try preparePreview(action, choices: "{}")
+            status.error = nil
+        } catch {
+            try deferJoin(.preview("{}", nil), error)
+        }
     }
 
     private func recordAdmissionDates(_ devices: [SyncDeviceStatus]) {

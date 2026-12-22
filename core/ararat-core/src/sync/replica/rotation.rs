@@ -3,8 +3,9 @@ use crate::sync::{
     crypto::Epoch,
     membership::{DeviceKeys, EpochSecrets, Proposal, RecoveryAuthorization, RecoverySelection},
     snapshot::CHUNK_PAYLOAD,
-    transport::{RotationError, RotationLease},
+    transport::RotationLease,
 };
+use crate::storage::{StoreError, StoreFailure::Http};
 use zeroize::Zeroizing;
 
 pub struct RotationBase {
@@ -13,7 +14,7 @@ pub struct RotationBase {
     chunks: Vec<Vec<u8>>,
 }
 
-fn entry(n: usize, data: &[u8]) -> Value {
+pub(super) fn entry(n: usize, data: &[u8]) -> Value {
     array([
         uint(n as u64),
         uint(data.len() as u64),
@@ -21,7 +22,7 @@ fn entry(n: usize, data: &[u8]) -> Value {
     ])
 }
 
-fn bounded(count: usize, data: usize, old: usize, new: usize) -> Result<()> {
+pub(super) fn bounded(count: usize, data: usize, old: usize, new: usize) -> Result<()> {
     if count > 100_000
         || !(1..=900).contains(&data)
         || !(1..=49).contains(&old)
@@ -57,7 +58,7 @@ impl RotationBase {
         lease: &RotationLease,
         recovery: Option<&RecoveryAuthorization>,
         seconds: u64,
-    ) -> std::result::Result<(), RotationError> {
+    ) -> Result<()> {
         self.check(lease)?;
         for (i, chunk) in self.chunks.iter().enumerate() {
             client.upload_rotation(lease.id, i as u64, chunk, recovery, seconds)?;
@@ -243,7 +244,7 @@ pub enum RotationStep {
     Cancelled,
 }
 
-type Step = std::result::Result<RotationStep, RotationError>;
+type Step = Result<RotationStep>;
 
 impl Replica<'_> {
     pub fn prepare_rotation(
@@ -275,7 +276,7 @@ impl Replica<'_> {
         let generation = epoch.generation();
         let read = crypto::epoch_key(content, group, epoch.epoch(), "relay");
         if crypto::public_key(&read) != epoch.roster().read_key(epoch.roster().tip()) {
-            return Err(invalid("Rotation content key changed").into());
+            return Err(invalid("Rotation content key changed"));
         }
         if job.body == Value::Null {
             if self.sync(
@@ -287,7 +288,7 @@ impl Replica<'_> {
                 &self.local_workspace()?,
             )? != Progress::Current
             {
-                return Err(invalid("Sync must finish before rotation").into());
+                return Err(invalid("Sync must finish before rotation"));
             }
             self.check_sponsor(epoch, signer)?;
         }
@@ -321,17 +322,17 @@ impl Replica<'_> {
                             break (payload, tree, lease, hash);
                         }
                         Ok(_) => match client.abort_rotation(lease.id, None, seconds) {
-                            Ok(()) | Err(RotationError::Http(409)) => {}
+                            Ok(()) | Err(StoreError(_, Http(409, _))) => {}
                             Err(e) => return Err(e),
                         },
-                        Err(RotationError::Http(409)) => {}
+                        Err(StoreError(_, Http(409, _))) => {}
                         Err(e) => return Err(e),
                     }
                     job.body = Value::Null;
                     record.save(self, &client.signing, job, false)?;
                     return Ok(RotationStep::Pending);
                 }
-                Err(RotationError::Http(409)) => {
+                Err(StoreError(_, Http(409, _))) => {
                     job.body = Value::Null;
                     job.conflicts += 1;
                     if job.conflicts == 3 {
@@ -342,7 +343,7 @@ impl Replica<'_> {
                     let session = self.image.session(client, content, &read, seconds, 128)?;
                     if self.receive(&session, &mut None)?.is_some() || self.image.pin.hash() == hash
                     {
-                        return Err(RotationError::Http(409));
+                        return Err(StoreError::http(409));
                     }
                     self.check_sponsor(epoch, signer)?;
                 }
@@ -444,7 +445,7 @@ impl Replica<'_> {
                 let released = match abort {
                     Some(id) => match client.abort_rotation(id, None, seconds) {
                         Ok(()) => true,
-                        Err(RotationError::Http(409)) => false,
+                        Err(StoreError(_, Http(409, _))) => false,
                         Err(e) => return Err(e),
                     },
                     None => false,
@@ -474,7 +475,7 @@ impl Replica<'_> {
         if crypto::public_key(&client.signing) != candidate.sign
             || !client.matches_state(epoch.group(), epoch.generation())
         {
-            return Err(invalid("Rotation client changed").into());
+            return Err(invalid("Rotation client changed"));
         }
         if matches!(
             job.phase,
@@ -484,7 +485,7 @@ impl Replica<'_> {
                 return record.verified(self, &client.signing, &mut job, outcome);
             }
             if job.phase != Phase::Check {
-                return Err(invalid("Missing confirmed rotation").into());
+                return Err(invalid("Missing confirmed rotation"));
             }
             job.phase = Phase::Renew;
         }
@@ -559,7 +560,7 @@ impl Replica<'_> {
                         RotationStep::Cancelled,
                     );
                 }
-                Err(RotationError::Http(403 | 409 | 507)) => {
+                Err(StoreError(_, Http(403 | 409 | 507, _))) => {
                     return discard(
                         self,
                         &mut record,
@@ -597,7 +598,7 @@ impl Replica<'_> {
                         if receipt
                             != array([uint(epoch.revision() + 1), bytes(digest(binary(roster)?))])
                         {
-                            return Err(invalid("Invalid rotation receipt").into());
+                            return Err(invalid("Invalid rotation receipt"));
                         }
                         let outcome =
                             confirmed(&job)?.ok_or_else(|| invalid("Unconfirmed rotation"))?;
@@ -616,13 +617,13 @@ impl Replica<'_> {
                         RotationStep::Pending
                     });
                 }
-                Err(RotationError::Http(403)) if job.phase == Phase::Check => {
+                Err(error @ StoreError(_, Http(403, _))) if job.phase == Phase::Check => {
                     if let Some(outcome) = confirmed(&job)? {
                         return record.verified(self, &client.signing, &mut job, outcome);
                     }
-                    return Err(RotationError::Http(403));
+                    return Err(error);
                 }
-                Err(RotationError::Http(code @ (409 | 507))) => {
+                Err(StoreError(_, Http(code @ (409 | 507), _))) => {
                     if job.phase == Phase::Check {
                         if let Some(outcome) = confirmed(&job)? {
                             return record.verified(self, &client.signing, &mut job, outcome);
@@ -640,7 +641,7 @@ impl Replica<'_> {
         match client.renew_rotation_stage(id, None, seconds) {
             Ok((expires, next)) => {
                 if next > entries.len() as u64 {
-                    return Err(invalid("Renew exceeds signed index").into());
+                    return Err(invalid("Renew exceeds signed index"));
                 }
                 job.next = next as usize;
                 job.expires = expires;
@@ -656,7 +657,7 @@ impl Replica<'_> {
                 }
                 record.save(self, &client.signing, &job, false)?;
             }
-            Err(RotationError::Http(409)) => {
+            Err(StoreError(_, Http(409, _))) => {
                 let outcome = if job.conflicts >= 3 {
                     RotationStep::Review
                 } else {

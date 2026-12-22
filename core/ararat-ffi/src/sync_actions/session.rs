@@ -720,6 +720,7 @@ pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) ->
         return Err(invalid("Bootstrap does not match the signed roster."));
     }
     Ok(Arc::new(SyncGroupAction {
+        download: Mutex::new(Some(Default::default())),
         origin: credentials.origin.clone(), operator: credentials.operator, epoch: Arc::new(epoch),
         secrets: EpochSecrets {
             content: Zeroizing::new(credentials.content), recovery: Zeroizing::new(credentials.recovery),
@@ -769,6 +770,7 @@ fn restore_group(
         return Err(invalid("Bootstrap does not match the signed roster."));
     }
     Ok(Arc::new(SyncGroupAction {
+        download: Mutex::new(Some(Default::default())),
         origin: credentials.origin.clone(),
         operator: credentials.operator,
         epoch: Arc::new(epoch),
@@ -825,6 +827,7 @@ pub fn run_credential_sync(
         platform, send,
     )?;
     let group = Arc::new(SyncGroupAction {
+        download: Mutex::new(Some(Default::default())),
         epoch: result.epoch,
         origin: credentials.origin.clone(),
         operator: credentials.operator,

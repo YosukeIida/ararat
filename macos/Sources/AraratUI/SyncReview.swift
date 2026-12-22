@@ -69,6 +69,7 @@ struct OversizedNotice: View {
 
 struct SyncReviewCard: View {
     let preview: SyncInitialPreview
+    let notice: String?
     let choices: SyncSettingsChoices
     let update: (SyncSettingsChoices) -> Void
     let later: () -> Void
@@ -82,6 +83,7 @@ struct SyncReviewCard: View {
         let data = review
         SettingsGroupCard(heading: "Review first sync") {
             VStack(alignment: .leading, spacing: 14) {
+                if let notice { Text(notice) }
                 if let data {
                     ForEach(data.blockers, id: \.self) { message in
                         let paragraphs = message.components(separatedBy: "\n\n")

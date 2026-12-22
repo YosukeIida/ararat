@@ -89,6 +89,9 @@ pub enum StoreFailure {
     DatabaseBusy,
     SyncDatabaseBusy,
     SyncReview,
+    GroupKeyChanged,
+    JoinPending,
+    JoinChanged,
     HistoryLimit(u64),
     Other,
 }
@@ -107,6 +110,10 @@ impl StoreError {
 
     pub fn stale_reset() -> Self {
         Self("Stale reset confirmation".into(), StoreFailure::SyncReview)
+    }
+
+    pub fn join_changed() -> Self {
+        Self("The local or remote inputs need a new preview approval".into(), StoreFailure::JoinChanged)
     }
 
     pub fn network() -> Self {
