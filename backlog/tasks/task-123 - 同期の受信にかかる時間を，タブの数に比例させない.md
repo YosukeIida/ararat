@@ -4,7 +4,7 @@ title: 同期の受信にかかる時間を，タブの数に比例させない
 status: In Progress
 assignee: []
 created_date: '2026-12-22T05:38:59Z'
-updated_date: '2026-12-22T08:57:19Z'
+updated_date: '2026-12-22T09:17:49Z'
 labels: []
 dependencies: []
 priority: high
@@ -43,4 +43,6 @@ ordinal: 129000
 2026-12-22: 短い経路ができた（syncperf-3.md）．変更が無い受信は，5,000 タブで CPU 846 → 0.7 ms．書き込み権は中央値 297 → 166 ms（最大 228 ms）．連続編集時の受信は 1 コアの約 7.6%．この 2 つの扱いを design に確認中（orch-to-design-perf-168.md）．通知の回の上へ載せ替えてから審査に出す．
 
 2026-12-22: design の判断（design-to-orch-perf-169.md）: 書き込み権の時間は「中央値で 200 ms 未満」と読み替えて受け入れる（166 ms．3 回中 1 回は 228 ms）．変更があるときの送信と受信の CPU は TASK-124 に分けた．載せ替え，審査，乱数の 500 本に進む．
+
+2026-12-22: 通知の回の入った develop の上に載せ替えた（syncperf-4.md）．変更が無い受信は，5,000 タブで CPU 0.64 ms，通信を除く実時間 0.52 ms．オフラインと Wait でも全行を読まない．審査 1（t1vd），Rust，npm，乱数 500 本（76000〜76499）を進めている．
 <!-- SECTION:NOTES:END -->
