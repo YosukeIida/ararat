@@ -132,6 +132,31 @@ impl Image {
     }
 }
 
+pub(super) fn request_wait(
+    db: &Connection, action: &str, times: &[u64], now: u64, sender: Option<&mut Replica<'_>>,
+) -> Result<Option<u64>> {
+    let available = 48usize.saturating_sub(times.len());
+    let opens = |count: usize| (available < count).then(|| times[count - available - 1] + 60);
+    let Some(replica) = sender else { return Ok(opens(1)) };
+    let confirming = replica.image.attempt.is_some();
+    match action {
+        "slot" if available < 2 => {}
+        "page" if replica.plan_send && available < 4 && replica.image.queue.iter()
+            .skip(usize::from(confirming)).any(Intent::sendable_edit) => {}
+        _ => return Ok(opens(1)),
+    }
+    let needed = 3 + usize::from(confirming);
+    let at = opens(needed).unwrap_or(now);
+    let limits = Pace::load(db)?.is_some_and(|p| p.needs_limits(&replica.image.pin, at, true));
+    let send = opens(needed + usize::from(limits));
+    if confirming {
+        if available == 0 { replica.next_send = send; }
+        Ok(opens(1))
+    } else {
+        Ok(send)
+    }
+}
+
 impl Pace {
     pub(super) fn load(db: &Connection) -> Result<Option<Self>> {
         let row = db
@@ -173,6 +198,13 @@ impl Pace {
         )
     }
 
+    fn needs_limits(&self, pin: &StatePin, now: u64, sending: bool) -> bool {
+        let reset = midnight(now);
+        self.budget.is_none_or(|(at, rows)| {
+            midnight(at) != reset || sending && (now.saturating_sub(at) >= 600 || pin.estimate(rows, reset - now) < 5000)
+        })
+    }
+
     pub(super) fn check(
         &mut self,
         replica: &Replica<'_>,
@@ -211,11 +243,7 @@ impl Pace {
             _ => false,
         };
         let sending = !waiting && cost.is_some() && due.is_some_and(|at| now >= at);
-        if rollover
-            || self.budget.is_none_or(|(at, rows)| {
-                sending && (now.saturating_sub(at) >= 600 || estimate(rows) < 5000)
-            })
-        {
+        if self.needs_limits(pin, now, sending) {
             let limits = match s.post(db, "limits", vec![]) {
                 Ok(Reply::Data(value)) => Limits::parse(&value, now),
                 Err(e) if matches!(e.1, crate::storage::StoreFailure::Http(429, _)) => return Err(e),

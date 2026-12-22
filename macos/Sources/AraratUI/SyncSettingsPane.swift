@@ -275,7 +275,7 @@ struct SyncConnectionStatus: View {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
             let reason = switch status.failureKind {
-            case .relayBusy where status.retriesAutomatically || (status.resumingPairing && status.setupAvailable && status.retryAt != nil):
+            case .relayBusy where status.retriesAutomatically:
                 "The sync server is busy. Ararat will retry automatically."
             case _ where status.retriesAutomatically && error == "Relay request failed":
                 "Can’t reach the sync server. Ararat will retry automatically."
@@ -415,7 +415,7 @@ struct SyncSettingsPane: View {
                             .accessibilityHint(Text(verbatim: notice.message))
                         if notice.count > 1 {
                             Button("Dismiss All") { model.dismissRestore(notice, all: true) }
-                                .accessibilityHint(Text(verbatim: notice.message))
+                                .accessibilityHint("Dismisses all restore notices.")
                         }
                     }
                 }

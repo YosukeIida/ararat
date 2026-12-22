@@ -474,6 +474,9 @@ impl Replica<'_> {
             .and_then(|s| self.run_sync(s, local, Some(&mut ack), &mut None, false));
         Poll { sync, ack }
     }
+    pub fn next_send(&self) -> Option<u64> {
+        self.next_send
+    }
     pub fn sync_with_clock(
         &mut self,
         client: &Client<'_>,
@@ -485,6 +488,8 @@ impl Replica<'_> {
         sample: &mut Option<Contact>,
     ) -> Poll {
         let mut ack = None;
+        self.plan_send = true;
+        self.next_send = None;
         let sync = (|| {
             let seconds = match self.first_page.as_ref().map(|p| p.0).or_else(|| client.cached_time()) {
                 Some(now) => now,
@@ -497,6 +502,7 @@ impl Replica<'_> {
             let session = self.image.session(client, content, read, seconds, 128)?;
             self.run_sync(session, local, periodic.then_some(&mut ack), sample, flush)
         })();
+        self.plan_send = false;
         Poll { sync, ack }
     }
     fn build(
@@ -716,7 +722,7 @@ impl Replica<'_> {
                 self.image.queue[0].expires = batch.expires;
             }
             let signed = p.slot.sign(&client.signing)?;
-            let reservation = s.post(self.db, "slot", encode(&signed));
+            let reservation = s.post_with_sender(self.db, "slot", encode(&signed), Some(self));
             if matches!(&reservation, Err(e) if *e == crate::sync::Error::http(400)) {
                 let prior = self.image.pin.hash();
                 if let Some(progress) = self.receive(&s, sample)? {

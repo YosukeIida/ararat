@@ -211,7 +211,7 @@ impl Replica<'_> {
                 Value::Bool(freeze),
             ]);
             let reply = match self.first_page.take().map_or_else(
-                || s.post(self.db, "page", encode(&request)),
+                || s.post_with_sender(self.db, "page", encode(&request), Some(self)),
                 |(_, reply)| reply,
             )? {
                 Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),

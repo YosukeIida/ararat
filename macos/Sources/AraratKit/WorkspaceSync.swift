@@ -143,6 +143,7 @@ public struct WorkspaceSyncStatus: Sendable {
     var sendLimit: SyncSendLimit?
     public var dailyLimit: SyncDailyLimit?
     public var retryAt: Date?
+    var retryInitialPreview = false
     var waitingForLease = false
 
     mutating func expireWait(at now: Date) -> Bool {
@@ -313,7 +314,7 @@ public struct WorkspaceSyncStatus: Sendable {
     fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
         guard failureKind != .reviewRequired else { return false }
-        if case .relayBusy = failureKind, active { return false }
+        if case .relayBusy = failureKind, retriesAutomatically { return false }
         if error != nil && (resumingPairing || active && failureKind == .other) {
             return receiveStarted == nil && retryAt == nil
         }
@@ -327,7 +328,7 @@ public struct WorkspaceSyncStatus: Sendable {
     package var retriesAutomatically: Bool {
         switch failureKind {
         case .interruptedReset: return true
-        case .relayBusy: return active
+        case .relayBusy: return active || retryInitialPreview
         case .temporaryNetwork, .temporaryDatabase:
             return active && !waitingForLease && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true && restoredWriter == nil
@@ -347,7 +348,7 @@ public struct WorkspaceSyncStatus: Sendable {
             return (pending?.queued ?? 0) > 0 ? "Waiting to send" : "Receiving edits…"
         }
         if progress == "Writer fenced" { return Self.restored }
-        if dailyLimitMessage != nil || retryAt != nil || waitingForMac {
+        if dailyLimitMessage != nil || retryAt != nil || (retryInitialPreview && retriesAutomatically) || waitingForMac {
             return "Waiting to send"
         }
         if let pending, restoredWriter == nil {
@@ -498,6 +499,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var pace = SyncPace(now: .now)
     private var resumed = true
     private var scheduledSend: ContinuousClock.Instant?
+    private var sendRetry: (retry: UInt64, send: UInt64, wall: Date, clock: ContinuousClock.Instant)?
     private var nextPair = ContinuousClock.now
     private var activity: SyncActivity?
     private var backup: String?
@@ -505,7 +507,6 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var genesis: SyncGenesisAction?
     private var group: SyncGroupAction?
     private var pendingPreview: WorkspaceSyncEvent?
-    private var retryInitialPreview = false
     private var visiblePairApproval: WorkspaceSyncEvent?
     private var pair: SyncPairPhase?
     private var pairDeadline: ContinuousClock.Instant?
@@ -811,7 +812,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         status.membershipAvailable = false
         nextSync = reason == "Relay request failed" ? now : deadline
-        retryInitialPreview = status.resumingPairing && status.setupAvailable && pace.retryAfter > now
+        status.retryInitialPreview = status.resumingPairing && status.setupAvailable && pace.retryAfter > now
         if pace.retryAfter > now && (status.active || status.resumingPairing) {
             status.retryAt = Date().addingTimeInterval(TimeInterval(now.duration(to: pace.retryAfter).components.seconds + 1))
         }
@@ -916,7 +917,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         if slot.activated, let saved = try? savedGroup, saved.replica == true {
-            if retryInitialPreview {
+            if status.retryInitialPreview {
                 do { try resumePreview() } catch { pairingFailed(error) }
             } else if !status.setupAvailable {
                 status.resumingPairing = !saved.creator && (try? platform.pinRead() == nil) == true
@@ -942,6 +943,9 @@ public final class WorkspaceSync: @unchecked Sendable {
             if store.syncInstallCount() != before { installed() }
             status.receiveStarted = nil
         }
+        let previous = sendRetry
+        let previousDate = status.retryAt
+        sendRetry = nil
         status.retryAt = nil
         let saved = try savedGroup
         guard saved.replica == true else { throw invalid("Device credentials are unavailable.") }
@@ -984,11 +988,23 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.lastVerified = Date()
             status.progress = cycle.pending == 0 ? "Up to date" : "Waiting to send"
         case let .wait(retryAt, relayNow):
-            pace.waitForReplica(retryAt: retryAt, relayNow: relayNow, at: finished)
-            scheduledSend = pace.writesAfter
-            if cycle.limit == nil {
-                status.retryAt = Date().addingTimeInterval(Double(max(retryAt, relayNow) - relayNow))
+            let sending = cycle.limit == nil && cycle.pending > cycle.sealed
+            let send = sending ? cycle.nextSendSeconds ?? retryAt : retryAt
+            if !sending || previous?.retry != retryAt || retryAt <= relayNow || pace.writesAfter <= finished {
+                pace.waitForReplica(retryAt: retryAt, relayNow: relayNow, at: finished)
             }
+            if cycle.limit == nil {
+                let wall = Date()
+                let clock = ContinuousClock.now
+                if sending, let previous, previous.send == send, send > relayNow, let previousDate,
+                   abs(wall.timeIntervalSince(previous.wall) - Double(previous.clock.duration(to: clock).components.seconds)) < 2 {
+                    status.retryAt = previousDate
+                } else {
+                    status.retryAt = wall.addingTimeInterval(Double(max(send, relayNow) - relayNow))
+                }
+                if sending { sendRetry = (retryAt, send, wall, clock) }
+            }
+            scheduledSend = pace.writesAfter
             status.progress = "Waiting to send"
         case .review(let review):
             scheduledSend = nil
@@ -1064,7 +1080,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         let draft = try SyncReviewDraft.read(backup: savedGroup.backup)
         _ = try preview(choices: draft?.choices ?? "{}", answers: draft?.answers)
         if status.resumingPairing {
-            retryInitialPreview = false
+            status.retryInitialPreview = false
             status.retryAt = nil
             status.error = nil
             emit(.status(status))
@@ -1297,7 +1313,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func stopPairing() {
         status.approvalNotice = nil
-        retryInitialPreview = false
+        status.retryInitialPreview = false
         pair = nil
         pairDeadline = nil
         visiblePairApproval = nil
