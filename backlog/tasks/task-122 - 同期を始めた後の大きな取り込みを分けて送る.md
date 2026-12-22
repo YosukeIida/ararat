@@ -4,7 +4,7 @@ title: 同期を始めた後の大きな取り込みを分けて送る
 status: In Progress
 assignee: []
 created_date: '2026-12-21T22:45:47Z'
-updated_date: '2026-12-21T23:26:43Z'
+updated_date: '2026-12-22T01:00:55Z'
 labels: []
 dependencies: []
 priority: high
@@ -44,4 +44,18 @@ ordinal: 128000
 2026-12-22: ACK の条件を design が了承し，条件と試験を足した（design-to-orch-heldack-114.md）．§4 の日英にも書く．
 
 2026-12-22: 実装 1 が終わり（synclarge-1.md），単位 8 の入った develop に移した（refs/orch/synclarge-1b）．実測: 200／500／700／2,000／5,000 タブの取り込みが 1／2／2／5／12 commit で届き，もう 1 台と一致．通常枠の行数は計算で 621／1,527／2,127／6,045／15,087．t1vd が審査 1 を開始．
+
+2026-12-22: t1vd の審査と並行して，t1vc が単位 10 の直しの入った develop に合わせている（worktree syncsplit，syncsplit-implementation-1.md）．未送信の件数は，操作 ID とインデックスの集合の組で数える形に揃える．
+
+2026-12-22: 単位 10 の直しの入った develop に合わせ，件数を操作 ID ごとに数える形に揃えた（syncsplit-1.md，refs/orch/syncsplit-1）．
+
+2026-12-22: 審査 1 は差し戻し（synclarge-review-1.md）．500，700，3,000 タブの取り込みは 2 台で一致．must-fix: (1) 保留中のフォルダに子フォルダを作ってタブを入れると送信が全部止まる (2) 検査を通った取り込みが保留になる 2 つの場合．順序キーの振り直しは design に確認中（orch-to-design-reorder-125.md）．直しは syncsplit-implementation-2.md（t1vc）．
+
+2026-12-22: 順序キーの振り直しは，上限に収まらないときだけ並びの順に連続した範囲で分けて送る（design-to-orch-reorder-126.md）．直しは t1vf（syncsplit-implementation-2-1.md）．
+
+2026-12-22: 審査 1 の直しができた（syncsplit-2.md，refs/orch/syncsplit-2）．追加の試験 11 件は，直す前に 9 件失敗，直した後は全件成功．t1vd の審査 2 へ（syncsplit-review-2.md）．
+
+2026-12-22: develop に合わせた差分（競合の解消と件数の形）は受理（syncsplit-review-1.md）．審査 2 は進行中で，must-fix を 2 件再現: 保留中に削除して Arc を取り込み直すと panic し開き直しても続く．同じ順序キーのあるフォルダで離れた 2 タブを split にして取り込み直すと同期が無限ループになる．
+
+2026-12-22: 審査 2 の先行 2 件の直しを t1vf が開始（syncsplit-implementation-2-3.md）．未送信の削除の後の取り込み直しは 1 つの変更に統合し，つながりと並びが循環するときはつながりを優先する（orch-to-design-cycle-134.md）．
 <!-- SECTION:NOTES:END -->

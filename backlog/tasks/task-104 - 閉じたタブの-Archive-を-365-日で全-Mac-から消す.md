@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-21T23:30:32Z'
+updated_date: '2026-12-22T01:00:56Z'
 labels: []
 dependencies:
   - TASK-101
@@ -64,4 +64,12 @@ ordinal: 110000
 2026-12-22: 審査 3 で差し戻し（syncarchive-review-3.md）．前回の指摘と単位 10 との統合は受理．残りの must-fix: 同期の実行をまたぐと同じタブの操作がまとまらず，残りの枠が少ない日に未送信の編集が溜まる．t1vf が TASK-122 の実装の上に重ねて直す（syncarchive-implementation-2-4.md）．削除の送信が次の編集を待たせる件は design に確認中（orch-to-design-expiry-119.md）．
 
 2026-12-22: 削除と編集の送信間隔の決定（design-to-orch-expiry-120.md）を，t1vf の今の回に入れた．残りが毎日 5,000 行を下回ってから Mac を使う場合は削除が進まないが，許容して設計書に書く．
+
+2026-12-22: 審査 3 の指摘と決定 120 を実装し，TASK-122 の実装の上に統合した（syncarchive-4.md，refs/orch/syncarchive-4）．審査 4 は review-2 の TASK-120 の審査の後（syncarchive-review-2-4.md）．
+
+2026-12-22: 審査 4 の前に，TASK-122 の直した版の上へ移す（syncarchive-implementation-2-5.md，t1vf）．審査 4 は移した版で行う．保留中も期限切れの削除が進むかを確認する．
+
+2026-12-22: 審査 4 の先行分（syncarchive-review-4a.md）: 決定 120 は問題なし．Clear Archive の送信待ちの間に届いたほかの Mac の変更が手元の DB に入らず，もう一度 Clear すると失われる（前からある）．9a で直す．期限の対象を明示的な Archive だけにするかを design に確認中（orch-to-design-archive-132.md）．
+
+2026-12-22: 期限の対象は，Archive への移動が記録されたタブだけにする．決定 96 の 1 は取り消し（design-to-orch-archive-133.md）．
 <!-- SECTION:NOTES:END -->
