@@ -7,7 +7,7 @@ use super::{
 };
 
 const MAX_CHUNKS: usize = 900;
-const CHUNK_PAYLOAD: usize = CHUNK_LIMIT - 4;
+pub(super) const CHUNK_PAYLOAD: usize = CHUNK_LIMIT - 4;
 pub(super) const RETIRED_CHECKPOINT_AUTHOR: &str = "Periodic checkpoint author was removed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
