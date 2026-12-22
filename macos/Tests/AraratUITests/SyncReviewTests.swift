@@ -314,12 +314,13 @@ import Testing
     #expect(current.answers.first?.key.id == "b")
 }
 
-@Test func unclassifiedProfileFailureDoesNotOfferRetry() {
+@Test func unclassifiedProfileFailureOffersManualRetry() {
     var status = WorkspaceSyncStatus()
     status.active = true
     status.progress = "Up to date"
     status.error = "Could not create an empty profile."
-    #expect(!status.canRetry)
+    #expect(status.canRetry)
+    #expect(!status.canRetryAutomatically)
     #expect(status.connectionStatus != "Up to date")
     status.error = nil
     #expect(!status.canRetry)
@@ -463,7 +464,7 @@ import Testing
     status.pending?.reviews = [group]
     #expect(status.connectionStatus == "Review unsent edits")
     status.recordFailure(CoreError.Store(message: "Relay request failed"))
-    #expect(!status.canRetry)
+    #expect(status.canRetry)
     for kind in [SyncFailureKind.temporaryNetwork, .temporaryDatabase] {
         status.recordFailure(CoreError.Sync(message: "changed wording", kind: kind))
         #expect(status.canRetry)
@@ -474,11 +475,12 @@ import Testing
     for error in ["Relay returned HTTP 403", "Relay returned HTTP 409",
                   "Relay returned HTTP 429", "Relay returned HTTP 507", "Invalid signature"] {
         status.error = error
-        #expect(!status.canRetry)
+        #expect(status.canRetry)
         #expect(status.connectionStatus != "Review unsent edits")
     }
     status.recordFailure(CoreError.Sync(message: "Relay request failed", kind: .other))
-    #expect(!status.canRetry)
+    #expect(status.canRetry)
+    #expect(!status.canRetryAutomatically)
     status.recordFailure(CoreError.Store(message: "key removal failed"), resetting: true)
     #expect(status.canRetry)
     status.recordFailure(CoreError.Sync(message: "reset", kind: .interruptedReset))

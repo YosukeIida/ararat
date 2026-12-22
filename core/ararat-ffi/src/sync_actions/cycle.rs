@@ -26,7 +26,6 @@ pub(crate) struct Received {
     pub heads_changed: bool,
     pub history_resume: Option<u64>,
     pub daily_limit: Option<SyncDailyLimit>,
-    pub capacity: Option<SyncCapacity>,
     pub storage_full: Option<bool>,
 }
 

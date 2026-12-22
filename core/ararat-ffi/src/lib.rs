@@ -32,6 +32,7 @@ pub enum SyncFailureKind {
     TemporaryNetwork,
     TemporaryDatabase,
     InterruptedReset,
+    ReviewRequired,
     HistoryLimit { reset: u64 },
     Other,
 }
@@ -75,6 +76,7 @@ impl From<StoreError> for CoreError {
         let kind = match error.1 {
             StoreFailure::HistoryLimit(reset) => SyncFailureKind::HistoryLimit { reset },
             StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
+            StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
             StoreFailure::DatabaseBusy | StoreFailure::HttpRefusal | StoreFailure::Other => return Self::Store { message: error.0 },
         };
@@ -464,7 +466,6 @@ impl WorkspaceStore {
         let scope = (generation, group, device);
         let probe = charge.is_some() || receive.next_limits.is_none_or(|(previous, at)| previous != scope || now >= at);
         let now = if probe { relay_seconds()? } else { now };
-        let mut capacity = None;
         if probe && let Ok(limits) = client.limits(epoch.epoch(), now, &read_seed) {
             if let Some(limit) = charge.and_then(|n| limits.daily_reset(n)) {
                 wait = Some(limit.reset.map_or(300, |at| at - now));
@@ -472,10 +473,6 @@ impl WorkspaceStore {
             } else if attempted && charge.is_some() {
                 storage_full = Some(true);
             }
-            capacity = Some(sync_actions::SyncCapacity {
-                seconds: now, logs: limits.logs, bytes: limits.bytes, metadata: limits.metadata,
-                available: limits.available,
-            });
         }
         if let Some(reason) = network.failure.take() {
             return Err(reason.into());
@@ -484,7 +481,7 @@ impl WorkspaceStore {
         if probe { receive.next_limits = Some((scope, now.saturating_add(3600))); }
         receive.revisions = bootstrap.revisions;
         Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, acknowledgments, notice, wait, history_resume, daily_limit,
-            waiting_for_lease, heads_changed, capacity, storage_full })
+            waiting_for_lease, heads_changed, storage_full })
     }
 
     fn install_received(&self, local: &mut Workspace, current: Workspace) {

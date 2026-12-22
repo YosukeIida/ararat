@@ -56,7 +56,7 @@ When applying a deletion or preparing a send, remove queued values such as the l
 
 When applying received state to the local view, also refresh the keys that left the queue and the items whose local parent differs from the committed one. A placement repaired only locally because of a pending edit then returns to the committed placement once that edit commits or is dropped.
 
-Record Validation for a unit that still fails validation and Oversized for an indivisible unit that exceeds a limit. The sender reports the reason through send_status and continues receiving changes. Batch subsequent edits that do not depend on a held unit. Exclude held units from the send interval calculation. A contradictory writer position or a missing result row is a sync error.
+Record Validation for a unit that still fails validation and Oversized for an indivisible unit that exceeds a limit. The sender reports the reason through send_status and continues receiving changes. Batch subsequent edits that do not depend on a held unit. Mark edits waiting on a held unit as Dependent. Exclude both from the send interval calculation. When collection removes the last held unit, schedule the remaining edits again. A contradictory writer position or a missing result row is a sync error.
 
 The signed batch binds 3 groups of fields.
 
@@ -294,10 +294,22 @@ The review also used a fresh DO with the same item keys and index. Insert 1,000 
 
 ### Calculations under stated assumptions
 
-[Worker limits](https://developers.cloudflare.com/workers/platform/limits/), [DO pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [DO limits](https://developers.cloudflare.com/durable-objects/platform/limits/) give 100,000 daily requests each, 5,000,000 reads, 100,000 writes, 13,000 GB-s, 5 GB total SQL and 1 GB per Free DO. An always-active 128 MiB DO uses 10,800 GB-s/day at 0.125 GB or 11,059 GB-s/day rounded at 0.128 GB. Share account limits with other workloads.
+[Worker limits](https://developers.cloudflare.com/workers/platform/limits/), [DO pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [DO limits](https://developers.cloudflare.com/durable-objects/platform/limits/) give 100,000 daily requests each, 5,000,000 reads, 100,000 writes, 13,000 GB-s, 5 GB total SQL and 1 GB per Free DO. If idle time is billed all day, the upper bound for a 128 MiB DO is 10,800 GB-s/day at 0.125 GB or 11,059 GB-s/day rounded at 0.128 GB. Share account limits with other workloads.
 
-- Two Macs × 8 hours × 120 sends/hour = 1,920 batches. Assume 1 slot request, 1 commit and 1 combined peer fetch per batch, 576 polls with piggybacked ACKs, 576 Worker-only clock requests (one per poll for two Macs at five-minute intervals over 24 hours), 300 limits requests (about 150 per Mac for ten-minute checks and wakeups) and two upgrades. This gives 7,214 Worker and 6,638 DO requests including the §4 periodic samples. For signing, keep one sample in memory per relay origin and generation. Reuse it for up to five minutes on the same boot while the continuous clock is available and has not gone backwards. On HTTP 401 discard the sample, fetch a new one and retry once with new authentication and the same body. Mark that sample. Return subsequent 401s without refreshing or retrying while the marked sample remains valid. Expiry or a fresh sample for another reason clears the mark. A failed refresh counts as a network failure. A 401 alone cannot establish removal. Count cold starts, extra refreshes, initial installations, resets and restore deadline checks separately. Outgoing hints add zero. Count inbound socket messages at 20 per DO request. Add 1,440 active alarms (one per minute) and 200 cleanup alarms (6,400 proofs in batches of 32) for 8,278 DO requests. Excludes additional low-balance checks, retries, extra pages and rotation.
-- Model 32 reads per DO request for small batches plus 6,400 proof deletions = 271,296 reads/day. Preserve separate bulk reservations of 2,500,000 reads and 8,000 requests per UTC day. The Mac persists the resume cursor and the time to resume. At 128 rows/page, 100,000 items and 101,760 proofs need 782 + 795 pages plus up to 129 base fetches at seven chunks each, before byte limits and membership. Meter actual scans and stop at the reservation.
+Receive every 15 seconds while the app is active and every 300 seconds in the background. On activation receive immediately if at least 15 seconds have elapsed since the last receive. Check for pending edits locally every 15 seconds. Two Macs active for eight hours and in the background for 16 make 2 × (8 × 240 + 16 × 12) = 4,224 scheduled fetches per day. Two active all day make 11,520. Each Mac reads and updates its ACK every five minutes, adding 576 × 2 requests across the pair. The §4 samples add 576 Worker-only requests to `/v1/time`.
+
+For both cases keep the comparison workload of two Macs × 8 hours × 120 sends/hour = 1,920 batches. Count a sender fetch before publication, slot, commit, sender fetch after publication and one peer fetch per batch. Assuming no overlap with scheduled fetches adds 9,600 requests. Include 300 limits checks and two upgrades. Add 1,440 active alarms and 200 cleanup alarms to the DO total. Percentages use the respective daily limits of 100,000 requests.
+
+| Active hours per Mac | Scheduled fetches and ACKs only (DO) | Worker total | DO total |
+|---|---:|---:|---:|
+| 8 | 5,376 (5.38%) | 15,854 (15.85%) | 16,918 (16.92%) |
+| 24 | 12,672 (12.67%) | 23,150 (23.15%) | 24,214 (24.21%) |
+
+[Duration charges](https://developers.cloudflare.com/durable-objects/platform/pricing/) exclude idle time while [eligible for hibernation](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/), including the delay before hibernation. On staging (7313d084), two Macs in one synthetic group each committed every 15 seconds and fetched the other’s changes. Over 788 seconds Cloudflare recorded 354 DO calls (including alarms, zero errors), 5.16 seconds of activeTime and 0.661 GB-s of duration. Processing times from 353 logs (mean 14.3 ms, p95 32 ms, maximum 55 ms) imply 0.644 GB-s. Billing idle time too would give about 101 GB-s. The planned 20-minute run ended early when slot returned HTTP 500. The request was absent from Worker logs and the cause is unknown.
+
+Applying the mean including commits (0.00187 GB-s per call) to scheduled fetches and ACKs in the table gives about 10 GB-s/day for eight active hours and 24 GB-s/day for 24 (both under 0.2% of the daily allowance). Sustaining the measured workload for 24 hours would use about 72 GB-s (0.6%). The run did not isolate unchanged fetches or cover large groups.
+
+For signing, keep one sample in memory per relay origin and generation. Reuse it for up to five minutes on the same boot while the continuous clock is available and has not gone backwards. On HTTP 401 discard the sample, fetch a new one and retry once with new authentication and the same body. Mark that sample. Return subsequent 401s without refreshing or retrying while the marked sample remains valid. Expiry or a fresh sample for another reason clears the mark. A failed refresh counts as a network failure. A 401 alone cannot establish removal. Count cold starts, extra refreshes, initial installations, resets and restore deadline checks separately. Count extra low-balance checks, retries, additional pages and rotation separately. At 32 reads per DO request plus 6,400 proof deletions, allow 547,776 and 781,248 reads per day respectively. Preserve separate bulk reservations of 2,500,000 reads and 8,000 requests per UTC day. The Mac persists the resume cursor and the time to resume. At 128 rows/page, 100,000 items and 101,760 proofs need 782 + 795 pages plus up to 129 base fetches at seven chunks each, before byte limits and membership. Meter actual scans and stop at the reservation.
 
 | Daily write allocation | Rows per UTC day |
 |---|---:|
@@ -306,7 +318,7 @@ The review also used a fresh DO with the same item keys and index. Insert 1,000 
 | `page_budget` | 8,000 |
 | Unallocated headroom | 12,000 |
 
-Each successful page request writes one `page_budget` row, so the 8,000-request cap also bounds these writes. With two Macs and 1,920 commits in total, one peer fetch per commit takes about 1,920 pages. At 128 items per page, an initial set of 10,000 items takes about 80 pages before byte limits.
+After checking daily and minute limits, skip daily accounting only for an unfrozen, complete page requested at the head (both revisions equal the head and the key is lastId) with no proofs or items. In a five-minute test, 20 such requests each read nine rows and wrote none. The two ACK requests together wrote two rows. All other successful page and base requests write one `page_budget` row, so the 8,000-request cap also bounds these writes. With two Macs and 1,920 commits in total, one peer fetch per commit takes about 1,920 pages. At 128 items per page, an initial set of 10,000 items takes about 80 pages before byte limits.
 
 For a day with 200 full cleanup batches, allow 2,880 active `setAlarm` writes (two per minute), 200 cleanup `setAlarm` writes, 6,400 proof deletions and 200 counter writes. Allow another 1,152 writes for 576 boundary advances at two rows each. This conservative estimate uses 10,832 of the 12,000 spare rows and leaves 1,168. Boundary writes also count against the ordinary budget. Only the proof count has a hard daily cap here. Smaller batches due to byte or tombstone limits can require more alarms and counter writes.
 
@@ -340,7 +352,7 @@ Let i count new SQL rows (including first overrides), u existing rows updated an
 | 9 | 64,512 | no | 47,232 | yes |
 | 10 | 70,272 | no | 51,072 | no |
 
-Proposed defaults for owner edits are 3 seconds of quiet or 10 seconds from the first edit, whichever comes first. Bundle compatible unsigned edits only. Keep the visit-only pacing in protocol §8.
+Send owner edits after 3 seconds of quiet or 10 seconds from the first edit, whichever comes first. Before sleep or quit, skip only this batching delay. Keep the 150 ms total wait, request and storage limits, daily allocations, send intervals and retry deadlines. Bundle compatible unsigned edits only. Keep the visit-only pacing in protocol §8.
 
 For comparison, 2 Macs each sending 120 batches per hour for 8 hours at a mean of 1.9 items per batch, with 200 inserts and 3,448 updates in total, would cost 20,168 writes per day. The distribution in actual use is unknown.
 
@@ -354,6 +366,13 @@ Only when R falls below 5,000 rows, lengthen the normal interval to at least the
 
 In Settings › Sync (§9), show the pending count and reuse SyncDailyLimit.message. Convert the next 00:00 UTC to local time, including “tomorrow” when needed. On the previous local evening in Japan, show “3 edits waiting” and “Today’s sync limit is reached. Edits stay on this Mac and are sent after 9:00 AM tomorrow.”
 
+For validation failures, oversized edits, full storage and reduced send frequency respectively, show these messages. Replace {time} with the local phrase above or “later” if the time is unknown.
+
+- “Ararat couldn’t validate an edit. It stays on this Mac. Other edits still sync.”
+- “An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. Other edits still sync.”
+- “Sync storage is full. Edits stay on this Mac. Ararat tries again {time}.”
+- “Ararat is sending edits less often today. Edits stay on this Mac and are sent {time}.”
+
 For a restore blocking an ACK, show “Can’t send the restore of X. Discard this restore now or keep it until [local date and time].” Offer “Discard restore” and “Keep until deadline”. Use the automatic discard time in §4. After automatic discard show “The unsent restore of X was discarded to let sync continue. Other edits were kept.” Keep this notice distinct from the reset in §4.
 
 If 20,000 shared IDs remain eligible after rechecking and batches can hold 128 IDs, Clear Archive takes 157 commits. Budget 60,942 writes for inserts only or 40,942 for updates only. At 1 later cleanup write per ID, the respective totals are 80,942 and 60,942. Count ACKs and other edits separately. Spread the work across days as needed to respect the daily limit. Recheck actual deletion costs before scheduling cleanup.
@@ -366,7 +385,7 @@ Send order key reassignment and its insertion in one commit whenever they fit. O
 
 A profile change for one Space with one folder and one two-pane split measured 1,047,652 bytes at 414 tabs and exceeded 1 MiB at 415 tabs with 38-character URLs and 24-character titles. The threshold depends on the encoded contents. When reimporting a folder moved across profiles in Arc, apply pending edits before running the same size and budget checks as the sender. Reserve an extra 64 KiB for this import check alone and reject the import if the move does not fit. The margin cannot guarantee delivery. If additional dependencies or concurrent edits push the move over a limit before sending, hold it.
 
-Restoring a folder from a deleted profile leaves it usable on this Mac. If the move cannot fit, persist Oversized, keep receiving and send unrelated edits. Hold edits to the same items and edits that depend on them. Recompute groups and prerequisite order across the entire queue, including parents created by later actions. Send the move automatically once it fits. Undoing the changes clears the hold. Archiving the tabs of a held folder and running Clear Archive leaves the hold in place. Deleting those tabs one at a time from Archive clears it.
+Restoring a folder from a deleted profile leaves it usable on this Mac. If the move cannot fit, persist Oversized, keep receiving and send unrelated edits. Hold edits to the same items and edits that depend on them. When only held edits remain, keep the normal receive interval and schedule no send. Recompute groups and prerequisite order across the entire queue, including parents created by later actions. Send the move automatically once it fits. Undoing the changes clears the hold. Archiving the tabs of a held folder and running Clear Archive leaves the hold in place. Deleting those tabs one at a time from Archive clears it.
 
 When rebasing pending edits, combine changes to each key into one operation. If Arc recreates an item before its deletion is sent, apply the net change since the first pending edit to the committed value. This preserves concurrent changes to other fields. A concurrent deletion wins. Clear Archive rechecks eligibility separately. If this Mac commits a pending archive after confirmation and only its move clock changes, update the expected clock for that item. Keep the original precondition for any other change.
 

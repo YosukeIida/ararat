@@ -424,6 +424,7 @@ impl Replica<'_> {
             local,
             None,
             None,
+            false,
         )
     }
     pub fn periodic_sync(
@@ -438,7 +439,7 @@ impl Replica<'_> {
         let mut ack = None;
         let sync = self
             .session(client, content, read, seconds, size)
-            .and_then(|s| self.run_sync(s, local, Some(&mut ack), None));
+            .and_then(|s| self.run_sync(s, local, Some(&mut ack), None, false));
         Poll { sync, ack }
     }
     pub fn sync_with_clock(
@@ -447,6 +448,7 @@ impl Replica<'_> {
         content: &Digest,
         read: &Digest,
         periodic: bool,
+        flush: bool,
         local: &Workspace,
     ) -> Poll {
         let mut ack = None;
@@ -459,7 +461,7 @@ impl Replica<'_> {
                 }
             };
             let session = self.session(client, content, read, seconds, 128)?;
-            self.run_sync(session, local, periodic.then_some(&mut ack), sample)
+            self.run_sync(session, local, periodic.then_some(&mut ack), sample, flush)
         })();
         Poll { sync, ack }
     }
@@ -530,6 +532,7 @@ impl Replica<'_> {
         local: &Workspace,
         mut ack: Option<&mut Option<AckResult>>,
         mut sample: Option<Contact>,
+        flush: bool,
     ) -> Result<Progress> {
         let client = s.client;
         let seconds = s.seconds;
@@ -572,7 +575,7 @@ impl Replica<'_> {
             if awaiting && let Some(raw) = &self.image.attempt {
                 if let Some(mut schedule) = pace::Pace::load(self.db)?
                     && let Some(progress) =
-                        schedule.check(self, &s, client.request_time(seconds)?, None)?
+                        schedule.check(self, &s, client.request_time(seconds)?, None, flush)?
                 {
                     return Ok(progress);
                 }
@@ -621,7 +624,7 @@ impl Replica<'_> {
             let mut pace = pace::Pace::load(self.db)?;
             if self.image.queue.is_empty() {
                 if let Some(schedule) = &mut pace
-                    && let Some(progress) = schedule.check(self, &s, now, None)?
+                    && let Some(progress) = schedule.check(self, &s, now, None, flush)?
                 {
                     return Ok(progress);
                 }
@@ -632,9 +635,9 @@ impl Replica<'_> {
                     .image
                     .queue
                     .front()
-                    .is_some_and(|i| i.plan.held().is_some())
+                    .is_some_and(|i| !i.plan.sendable())
                 && let Some(at) = schedule.observe(&self.image, now)
-                && at > now
+                && at > now && !flush
             {
                 schedule.save(self.db)?;
                 return Ok(Progress::Wait(at));
@@ -660,7 +663,7 @@ impl Replica<'_> {
             }
             let cost = p.cost;
             if let Some(schedule) = &mut pace
-                && let Some(progress) = schedule.check(self, &s, now, Some(cost))?
+                && let Some(progress) = schedule.check(self, &s, now, Some(cost), flush)?
             {
                 return Ok(progress);
             }
@@ -677,7 +680,17 @@ impl Replica<'_> {
                 self.image.queue[0].expires = batch.expires;
             }
             let signed = p.slot.sign(&client.signing)?;
-            let reply = match s.post(self.db, "slot", encode(&signed))? {
+            let reservation = s.post(self.db, "slot", encode(&signed));
+            if matches!(&reservation, Err(e) if *e == crate::sync::Error::http(400)) {
+                let prior = self.image.pin.hash();
+                if let Some(progress) = self.receive(&s, &mut sample)? {
+                    return Ok(progress);
+                }
+                if self.image.pin.hash() != prior {
+                    continue;
+                }
+            }
+            let reply = match reservation? {
                 Reply::Wait(t) => return Ok(Progress::Wait(t)),
                 Reply::Conflict => return Err(invalid("Writer sequence rejected")),
                 Reply::Data(v) => v,

@@ -79,7 +79,7 @@ struct SyncPace {
             connectionRetry = due > now ? due : nil
         }
         active = value
-        receive = wake || active ? now : last + .seconds(300) + jitter
+        receive = wake ? now : active ? max(now, last + .seconds(15)) : last + .seconds(300) + jitter
     }
 
     mutating func retry(at now: ContinuousClock.Instant) {
@@ -116,8 +116,7 @@ struct SyncPace {
 
     mutating func waitForReplica(retryAt: UInt64, relayNow: UInt64, at now: ContinuousClock.Instant) {
         let delay = max(retryAt, relayNow) - relayNow
-        retryAfter = now + .seconds(Double(delay))
-        receive = retryAfter
+        writesAfter = now + .seconds(Double(delay))
     }
 
     mutating func received(at now: ContinuousClock.Instant, jitter: Double) {
@@ -151,9 +150,40 @@ struct SyncPace {
     }
 }
 
+extension SyncSendLimit {
+    func message(now: Date = Date(), zone: TimeZone = .current, locale: Locale = .current) -> String? {
+        let reset: UInt64
+        let reason: SyncDailyLimit.Reason
+        switch self {
+        case .ordinary(let at), .pages(let at):
+            reset = at
+            reason = .daily
+        case .capacity(let at):
+            reset = at
+            reason = .capacity
+        case .interval(let at):
+            reset = at
+            reason = .interval
+        case .validation:
+            return "Ararat couldn’t validate an edit. It stays on this Mac. Other edits still sync."
+        case .oversized:
+            return "An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. Other edits still sync."
+        }
+        guard Double(reset) > now.timeIntervalSince1970 else { return nil }
+        return SyncDailyLimit(reset: reset).message(now: now, zone: zone, locale: locale, reason: reason)
+    }
+}
+
 extension SyncDailyLimit {
-    func message(now: Date = Date(), zone: TimeZone = .current, locale: Locale = .current) -> String {
-        let prefix = "Today’s sync limit is reached. Edits stay on this Mac and are sent "
+    enum Reason: String {
+        case daily = "Today’s sync limit is reached. Edits stay on this Mac and are sent "
+        case capacity = "Sync storage is full. Edits stay on this Mac. Ararat tries again "
+        case interval = "Ararat is sending edits less often today. Edits stay on this Mac and are sent "
+    }
+
+    func message(now: Date = Date(), zone: TimeZone = .current, locale: Locale = .current,
+                 reason: Reason = .daily) -> String {
+        let prefix = reason.rawValue
         guard let reset else { return prefix + "later." }
         let date = Date(timeIntervalSince1970: Double(reset))
         let formatter = DateFormatter()
@@ -164,41 +194,5 @@ extension SyncDailyLimit {
         calendar.timeZone = zone
         let suffix = calendar.isDate(date, inSameDayAs: now) ? "." : " tomorrow."
         return prefix + "after " + formatter.string(from: date) + suffix
-    }
-}
-
-extension SyncCapacity {
-    func message(key: String, defaults: UserDefaults = .standard) -> String? {
-        let physical: UInt64 = 1_000_000_000 - 240 * 1024 * 1024 - 256 * 1024 - 65536
-        let amounts = [logs, bytes, metadata, physical - min(available, physical)]
-        let limits: [UInt64] = [100_000, 224 * 1024 * 1024, 13 * 1024 * 1024 - 256 * 1024, physical]
-        var samples = (defaults.array(forKey: key) as? [[UInt64]] ?? []).filter {
-            $0.count == 5 && $0[0] <= seconds && $0[1] <= logs && $0[2] <= bytes
-        }
-        let baseline = samples.last { seconds - $0[0] >= 86400 }
-        if let baseline { samples.removeAll { $0[0] < baseline[0] } }
-        if samples.last.map({ seconds - $0[0] >= 3600 }) ?? true {
-            samples.append([seconds] + amounts)
-            defaults.set(samples, forKey: key)
-        }
-        let ratios = zip(amounts, limits).map { min($0, $1) * 100 / $1 }
-        guard let percent = ratios.max(), percent >= 75 else { return nil }
-        if percent == 100 { return "Sync storage is full (100% used). Edits stay on this Mac when syncing stops." }
-        let heading = percent >= 90 ? "Sync storage is almost full" : "Sync storage is filling up"
-        let days = baseline.flatMap { start in
-            amounts.indices.dropLast().compactMap { i -> Double? in
-                guard amounts[i] > start[i + 1] else { return nil }
-                return Double(limits[i] - min(amounts[i], limits[i])) / Double(amounts[i] - start[i + 1])
-                    * Double(seconds - start[0]) / 86400
-            }.min()
-        }
-        var usage = "\(percent)% used"
-        if let days {
-            let remaining = days < 1 ? "less than a day" : days < 2 ? "about 1 day" : "about \(Int(days)) days"
-            usage += ", \(remaining) left at this rate"
-        } else if baseline == nil {
-            usage += ", no estimate yet"
-        }
-        return "\(heading) (\(usage)). Edits stay on this Mac when syncing stops."
     }
 }

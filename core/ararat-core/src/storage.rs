@@ -87,6 +87,7 @@ pub enum StoreFailure {
     HttpRefusal,
     DatabaseBusy,
     SyncDatabaseBusy,
+    SyncReview,
     HistoryLimit(u64),
     Other,
 }

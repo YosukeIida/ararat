@@ -6,10 +6,10 @@ import Testing
 @Test func pendingResetStopsAutomaticSyncEvenWhenResumingPairing() {
     var status = WorkspaceSyncStatus()
     status.active = true
-    status.recordFailure(CoreError.Sync(message: "Sync stopped pending reset", kind: .other))
+    status.recordFailure(CoreError.Sync(message: "Sync stopped pending reset", kind: .reviewRequired))
     #expect(!status.canRetryAutomatically)
     status.resumingPairing = true
-    #expect(status.canRetry)
+    #expect(!status.canRetry)
     #expect(!status.canRetryAutomatically)
     status.recordFailure(CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork))
     #expect(status.canRetryAutomatically)
@@ -31,13 +31,15 @@ import Testing
     #expect(pace.poll == start + .seconds(300))
 }
 
-@Test func replicaWaitUsesOnlyTheRelayDeadline() {
+@Test func replicaWaitDoesNotBlockReceiving() {
     let start = ContinuousClock.now
     var pace = SyncPace(now: start)
+    pace.activity(true, at: start)
+    pace.received(at: start, jitter: 0)
     pace.waitForReplica(retryAt: 1030, relayNow: 1000, at: start)
-    pace.reconnected(at: start + .seconds(2))
-    pace.retry(at: start + .seconds(4))
-    #expect(!pace.ready(at: start + .seconds(29)))
+    #expect(pace.receive == start + .seconds(15))
+    #expect(pace.ready(at: start + .seconds(15)))
+    #expect(!pace.send(.edit, at: start + .seconds(29)))
     #expect(pace.ready(at: start + .seconds(30)))
     pace.waitForReplica(retryAt: 1000, relayNow: 1030, at: start)
     #expect(pace.retryAfter == start)
@@ -66,15 +68,17 @@ import Testing
     pace.received(at: start, jitter: 2)
     #expect(pace.receive == start + .seconds(302))
     pace.activity(true, at: start + .seconds(1))
-    #expect(pace.receive == start + .seconds(1))
+    #expect(pace.receive == start + .seconds(15))
     pace.received(at: start + .seconds(1), jitter: 1)
     #expect(pace.receive == start + .seconds(17))
     pace.activity(true, at: start + .seconds(3))
     #expect(pace.receive == start + .seconds(17))
     pace.activity(false, at: start + .seconds(4))
     #expect(pace.receive == start + .seconds(302))
-    pace.activity(false, at: start + .seconds(6), wake: true)
-    #expect(pace.receive == start + .seconds(6))
+    pace.activity(true, at: start + .seconds(16))
+    #expect(pace.receive == start + .seconds(16))
+    pace.activity(false, at: start + .seconds(19), wake: true)
+    #expect(pace.receive == start + .seconds(19))
 }
 
 @Test func syncEditsAndVisitsHaveSeparateDeadlines() {
@@ -222,61 +226,10 @@ import Testing
     #expect(pace.send(.visits, at: start + .seconds(60)))
 }
 
-@Test func capacityWarningsUseTheFullestCounterAndSurviveRestart() throws {
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    let key = "capacity"
-    defer { defaults.removeObject(forKey: key) }
-    for (index, limit) in [100_000, 224 * 1024 * 1024, 13 * 1024 * 1024 - 256 * 1024, 748_014_080].enumerated() {
-        for threshold in [75, 90] {
-            let boundary = (limit * threshold + 99) / 100
-            for offset in -1...1 {
-                defaults.removeObject(forKey: key)
-                var values = [UInt64](repeating: 0, count: 4)
-                values[index] = UInt64(boundary + offset)
-                let sample = SyncCapacity(seconds: 1, logs: values[0], bytes: values[1], metadata: values[2], available: 748_014_080 - values[3])
-                let message = sample.message(key: key, defaults: defaults)
-                let percent = offset < 0 ? threshold - 1 : threshold
-                if percent < 75 {
-                    #expect(message == nil)
-                } else {
-                    #expect(message?.contains("\(percent)%") == true)
-                    #expect(message?.contains("Edits stay on this Mac") == true)
-                    #expect(message?.contains("estimate") == true)
-                    #expect(message?.contains("almost full") == (percent >= 90))
-                }
-            }
-        }
-    }
-    defaults.removeObject(forKey: key)
-    let first = SyncCapacity(seconds: 1, logs: 74_000, bytes: 0, metadata: 0, available: 748_014_080)
-    #expect(first.message(key: key, defaults: defaults) == nil)
-    let next = SyncCapacity(seconds: 86401, logs: 75_000, bytes: 0, metadata: 0, available: 748_014_080)
-    let restarted = try #require(UserDefaults(suiteName: suite))
-    #expect(next.message(key: key, defaults: restarted)?.contains("25 days") == true)
-    let spike = SyncCapacity(seconds: 86401, logs: 75_000, bytes: 0, metadata: 0, available: 1)
-    #expect(spike.message(key: key, defaults: restarted)?.contains("25 days") == true)
-    let flat = SyncCapacity(seconds: 172801, logs: 75_000, bytes: 0, metadata: 0, available: 1)
-    let warning = try #require(flat.message(key: key, defaults: restarted))
-    #expect(!warning.contains("day") && !warning.contains("estimate"))
-    let full = SyncCapacity(seconds: 86402, logs: 100_000, bytes: 0, metadata: 0, available: 748_014_080)
-    #expect(full.message(key: key, defaults: defaults)?.contains("full") == true)
-}
-
-@Test func refusedAppendSurvivesRestartUntilAcceptanceOrReplacement() throws {
-    var saved = WorkspaceSync.SavedGroup(credentials: Data(), backup: "", creator: true)
-    var status = WorkspaceSyncStatus()
-    status.capacityWarning = "Sync storage is almost full (99% used)."
-    saved.storageFull = true
-    let data = try JSONEncoder().encode(saved)
-    let restored = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data)
-    status.storageFull = restored.storageFull == true
-    #expect(status.capacityMessage == "Sync storage is full, so syncing has stopped. Edits stay on this Mac.")
-    #expect(status.connectionStatus == "Sending stopped")
-    status.storageFull = false
-    #expect(status.capacityMessage == nil)
-    let replacement = WorkspaceSync.SavedGroup(credentials: Data(), backup: "", creator: false)
-    #expect(replacement.storageFull == nil)
+@Test func sendLimitsWithoutResumeTime() {
+    let limit = SyncDailyLimit(reset: nil)
+    #expect(limit.message(reason: .capacity) == "Sync storage is full. Edits stay on this Mac. Ararat tries again later.")
+    #expect(limit.message(reason: .interval) == "Ararat is sending edits less often today. Edits stay on this Mac and are sent later.")
 }
 
 @Test func leaseWaitCapsTheJitterWithoutShorteningOtherDelays() {
@@ -380,4 +333,21 @@ import Testing
     _ = pace.connectionFailed(at: now, jitter: 3)
     #expect(!pace.ready(at: now + .seconds(1)))
     #expect(pace.ready(at: now + .seconds(2)))
+}
+
+@Test func replicaLimitReasonsAndUTCRollover() {
+    let midnight = Date(timeIntervalSince1970: 86400)
+    func message(_ limit: SyncSendLimit, offset: Double = -36000) -> String? {
+        limit.message(now: midnight.addingTimeInterval(offset), zone: TimeZone(secondsFromGMT: 32400)!,
+                      locale: Locale(identifier: "en_US"))?.replacingOccurrences(of: "\u{202F}", with: " ")
+    }
+    for limit in [SyncSendLimit.ordinary(reset: 86400), .pages(reset: 86400)] {
+        #expect(message(limit) == "Today’s sync limit is reached. Edits stay on this Mac and are sent after 9:00 AM tomorrow.")
+        #expect(message(limit, offset: -1)?.hasSuffix("9:00 AM.") == true)
+        #expect(message(limit, offset: 0) == nil)
+    }
+    #expect(message(.capacity(reset: 86400)) == "Sync storage is full. Edits stay on this Mac. Ararat tries again after 9:00 AM tomorrow.")
+    #expect(message(.interval(reset: 86400)) == "Ararat is sending edits less often today. Edits stay on this Mac and are sent after 9:00 AM tomorrow.")
+    #expect(message(.validation) == "Ararat couldn’t validate an edit. It stays on this Mac. Other edits still sync.")
+    #expect(message(.oversized) == "An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. Other edits still sync.")
 }

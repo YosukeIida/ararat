@@ -3226,11 +3226,15 @@ fn recreation_after_rotation_http() -> Result<()> {
     group.settle(&mut macs)?;
     assert_eq!(live_keys(&macs[0]), ["keep", "one"]);
 
-    group.edit(&mut macs, item("one", Verb::Delete))?;
-    group.collect(&mut macs)?;
-    group.edit(&mut macs, item("one", Verb::Create))?;
-    group.settle(&mut macs)?;
-    assert_eq!(live_keys(&macs[0]), ["keep", "one"]);
+    for plan in [Plan::Oversized, Plan::Validation] {
+        group.edit(&mut macs, item("one", Verb::Delete))?;
+        group.collect(&mut macs)?;
+        let mac = &mut macs[0];
+        queue_held_recreation(mac, plan)?;
+        group.settle(&mut macs)?;
+        assert_eq!(live_keys(&macs[1]), ["keep", "one"]);
+        assert_eq!(macs[0].send_status()?.limit, None);
+    }
 
     for mac in &mut macs {
         mac.queue(vec![item("three", Verb::Create)], vec![])?;
@@ -3380,4 +3384,116 @@ fn creator_persists_fresh_contact_at_installation() -> Result<()> {
         assert_eq!(mac.image.contact.installed.as_ref().unwrap().relay, NOW + 10);
         Ok(())
     })
+}
+
+#[test]
+fn bad_slot_with_unchanged_head_preserves_page_wait_or_original_error() -> Result<()> {
+    struct BadSlot(PagesRelay, Cell<usize>, bool);
+    impl Transport for BadSlot {
+        fn execute(&self, request: Request) -> Result<Response> {
+            if request.url.ends_with("/slot") {
+                return Ok(Response { status: 400, body: encode(&array([uint(400), Value::Null])) });
+            }
+            if request.url.ends_with("/page") {
+                self.1.update(|n| n + 1);
+                if self.2 && self.1.get() == 2 {
+                    return Ok(Response { status: 429, body: encode(&array([uint(429), uint(60)])) });
+                }
+            }
+            self.0.execute(request)
+        }
+    }
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.queue(vec![edit("local")], vec![])?;
+    let relay = BadSlot(pages(1, initial().0.sign(&A)?), Cell::new(0), false);
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let error = mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default()).unwrap_err();
+    assert_eq!(error, crate::sync::Error::http(400));
+    assert_eq!(relay.1.get(), 2);
+    let relay = BadSlot(relay.0, Cell::new(0), true);
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert_eq!(mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default())?, Progress::Wait(NOW + 60));
+    assert_eq!(mac.pending(), 1);
+    Ok(())
+}
+
+#[test]
+fn oversized_and_dependent_edits_have_no_deadline_until_an_independent_edit() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    mac.queue(
+        vec![edit("held")],
+        (0..2048).map(|i| Key::v1("future", &i.to_string())).collect(),
+    )?;
+    mac.queue(vec![edit("dependent")], vec![Key::v1("future", "held")])?;
+    let relay = pages(1, initial().0.sign(&A)?);
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert_eq!(mac.schedule(NOW, false)?, Some(NOW + 3));
+    assert_eq!(mac.sync(&client, &READ, &READ, NOW + 3, 128, &Workspace::default())?, Progress::Current);
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.pending(), 2);
+    assert_eq!(mac.send_status()?.limit, Some(Limit::Oversized));
+    assert_eq!(mac.schedule(NOW + 15, false)?, None);
+    mac.queue(vec![edit("free")], vec![])?;
+    assert_eq!(mac.schedule(NOW + 16, false)?, Some(NOW + 19));
+    Ok(())
+}
+
+#[test]
+fn discarded_restore_clears_interval_and_leaves_one_notice() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    mac.queue(vec![item("retry", Verb::Restore)], vec![])?;
+    mac.schedule(NOW, false)?;
+    let mut pace = pace::Pace::load(&db)?.unwrap();
+    let interval = Limit::Interval(NOW + 300);
+    pace.refused(interval);
+    pace.save(&db)?;
+    assert_eq!(mac.send_status()?.limit, Some(interval));
+    mac.discard_restore(edit("retry").key)?;
+    let relay = pages(1, initial().0.sign(&A)?);
+    for _ in 0..2 {
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!(poll(&mut mac, &relay, 0)?, Progress::Current);
+        assert_eq!(mac.pending(), 0);
+        assert_eq!(mac.send_status()?.limit, None);
+        assert!(matches!(
+            mac.notices(),
+            [Notice::RestoreDiscarded { key, reason: RestoreLoss::UserDiscard, .. }] if key.id == "retry"
+        ));
+    }
+    Ok(())
+}
+
+fn queue_held_recreation(mac: &mut Replica<'_>, plan: Plan) -> Result<()> {
+    mac.queue(vec![item("four", Verb::Restore)], vec![])?;
+    mac.queue(vec![item("one", Verb::Create)], vec![edit("four").key])?;
+    mac.image.queue[0].plan = plan;
+    mac.image.queue[1].plan = Plan::Dependent;
+    for intent in &mut mac.image.queue {
+        intent.id = crypto::random()?;
+    }
+    mac.save()
+}
+
+#[test]
+fn collected_restore_releases_dependent_edits() -> Result<()> {
+    for (plan, limit) in [(Plan::Validation, Limit::Validation), (Plan::Oversized, Limit::Oversized)] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        queue_held_recreation(&mut mac, plan)?;
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!(mac.send_status()?.limit, Some(limit));
+        assert!(!mac.has_sendable_edits());
+        assert_eq!(mac.schedule(NOW, false)?, None);
+        mac.discard_restores(BTreeSet::from([edit("four").key]), RestoreLoss::RemoteDeletion)?;
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!(mac.pending(), 1);
+        assert_eq!(mac.send_status()?.limit, None);
+        assert_eq!(mac.schedule(NOW + 1, false)?, Some(NOW + 4));
+    }
+    Ok(())
 }

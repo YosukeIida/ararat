@@ -141,6 +141,7 @@ public enum SyncSettingsCheck {
         init(_ fixture: ProfileFixture, credentials: TestCredentials = TestCredentials(), lifetime: Duration = .seconds(299)) {
             sync = WorkspaceSync(store: fixture.store, path: fixture.backup, platform: fixture.slot,
                                  slot: credentials, invitationLifetime: lifetime, installed: {})
+            sync.changeActivity(true, wake: false)
             sync.start()
             DispatchQueue.main.async { [weak self] in
                 self?.sync.observe { [weak self] event in
@@ -390,7 +391,7 @@ public enum SyncSettingsCheck {
 
     private static func exchange(_ profile: ProfileFixture, _ credentials: Data) throws {
         for _ in 0..<10 {
-            let result = try profile.store.runReplicaSync(bytes: credentials, platform: profile.slot, periodic: false)
+            let result = try profile.store.runReplicaSync(bytes: credentials, platform: profile.slot, periodic: false, flush: false)
             if result.progress == .current && result.pending == 0 { return }
             if case let .wait(deadline, now) = result.progress { Thread.sleep(forTimeInterval: Double(max(deadline, now) - now)) }
         }

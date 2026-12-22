@@ -141,9 +141,12 @@ impl Replica<'_> {
             .image
             .queue
             .front()
-            .is_some_and(|i| i.plan.held().is_some())
+            .is_some_and(|i| !i.plan.sendable())
             && !self.resume_held(s, local, now)?
         {
+            if paced {
+                self.schedule(now, false)?;
+            }
             return Ok(None);
         }
         let q = &self.image.queue;
@@ -393,8 +396,10 @@ impl Image {
                 && old.edits == new.edits
                 && old.references == new.references
                 && old.history == new.history
-                && old.plan == new.plan
+                && old.clear == new.clear
+                && (old.plan == new.plan || matches!(old.plan, Plan::Dependent))
             {
+                new.plan = old.plan.clone();
                 new.id = old.id;
             }
         }
@@ -442,11 +447,17 @@ impl Replica<'_> {
                     }
                 }
                 if free.is_empty() {
+                    if !matches!(intent.plan, Plan::Dependent) {
+                        let waiting = &mut self.image.queue[index];
+                        waiting.plan = Plan::Dependent;
+                        waiting.id = crypto::random()?;
+                    }
                     index += 1;
                     continue;
                 }
                 let next = intent.part(&free)?;
-                let held = intent.part(&waiting)?;
+                let mut held = intent.part(&waiting)?;
+                held.plan = Plan::Dependent;
                 self.image.queue[index] = held;
                 index += 1;
                 self.image.queue.insert(index, next);
@@ -492,11 +503,15 @@ impl Replica<'_> {
                 index += 1;
                 continue;
             }
-            let mut next = self.image.queue.remove(index).unwrap();
-            if next.plan.held().is_some() {
-                next.id = crypto::random()?;
-                next.plan = Plan::Packed;
+            for (i, pending) in self.image.queue.iter_mut().enumerate() {
+                if matches!(pending.plan, Plan::Dependent)
+                    || i == index && pending.plan.held().is_some()
+                {
+                    pending.id = crypto::random()?;
+                    pending.plan = Plan::Packed;
+                }
             }
+            let next = self.image.queue.remove(index).unwrap();
             self.image.queue.push_front(next);
             self.persist(Change::Rebase(removed))?;
             return Ok(true);
