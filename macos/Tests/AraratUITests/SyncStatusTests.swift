@@ -18,7 +18,30 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     private(set) var schedules: [Bool] = []
     private(set) var flushes: [Bool] = []
     var matched: UInt64?
+    var loss: SyncRestoreNotice?
+    var readFailure: CoreError?
+    var dismissFailure: CoreError?
+    var dismissed: [UInt64] = []
+
+    override func replicaRestoreNotice() throws -> SyncRestoreNotice? {
+        precondition(!Thread.isMainThread)
+        if let readFailure { throw readFailure }
+        return loss
+    }
+
+    override func dismissReplicaRestores(first: UInt64, count: UInt64) throws -> SyncRestoreNotice? {
+        precondition(!Thread.isMainThread)
+        if let dismissFailure { throw dismissFailure }
+        guard let current = loss, current.first == first else { return loss }
+        dismissed.append(count)
+        loss = count == current.count ? nil : SyncRestoreNotice(first: first + count, count: current.count - count,
+                                                               title: "Next", url: nil, reason: .retryDeadline)
+        return loss
+    }
+
     var unsent: UInt64 = 0
+    var unsentItems: UInt64 = 0
+    var sealed: UInt64 = 0
     private(set) var confirmed: [SyncResetReview] = []
 
     override func confirmReplicaReset(review: SyncResetReview) throws {
@@ -38,7 +61,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         schedules.append(resumed)
         if let scheduleError { throw scheduleError }
         if limit == .oversized { return nil }
-        if recordPolls || waits { return try replicaPending() > 0 ? 3 : nil }
+        if recordPolls || waits { return try replicaPending().edits > 0 ? 3 : nil }
         return try super.scheduleReplica(bytes: bytes, platform: platform, resumed: resumed)
     }
 
@@ -47,11 +70,15 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
             polls.append(periodic)
             flushes.append(flush)
             if let pollError { throw pollError }
-            return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false, matched: matched, progress: progress)
+            let counts = try replicaPending()
+            return SyncReplicaCycle(group: Data(), devices: [], pending: counts.edits, pendingItems: counts.items,
+                                    sealed: counts.sealed, limit: limit, installed: false, matched: matched, progress: progress)
         }
         if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic, flush: flush) }
         requests += 1
-        return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false, matched: nil,
+        let counts = try replicaPending()
+        return SyncReplicaCycle(group: Data(), devices: [], pending: counts.edits, pendingItems: counts.items,
+                                sealed: counts.sealed, limit: limit, installed: false, matched: nil,
                                 progress: .wait(retryAtSeconds: 1030, relayNowSeconds: 1000))
     }
 
@@ -67,13 +94,13 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     }
     override func replicaActive() -> Bool { lock.withLock { enabled } && super.replicaActive() }
 
-    override func replicaPending() throws -> UInt64 {
+    override func replicaPending() throws -> SyncReplicaPending {
         let pending = try super.replicaPending()
         if lock.withLock({ delay }) {
             reading.signal()
             _ = finish.wait(timeout: .now() + 4)
         }
-        return pending + unsent
+        return SyncReplicaPending(sealed: pending.sealed + sealed, edits: pending.edits + unsent + sealed, items: pending.items + unsentItems)
     }
 }
 
@@ -132,6 +159,7 @@ func syncStatusDuringReceive() async throws {
     try await Task.sleep(for: .milliseconds(150))
     #expect(before.status.active)
     #expect(before.status.connectionStatus != "Receiving edits…")
+    store.loss = SyncRestoreNotice(first: 0, count: 1, title: "Offline", url: nil, reason: .remoteDeletion)
     let during = SyncSettingsModel(sync: sync)
     during.attach()
     try await Task.sleep(for: .milliseconds(100))
@@ -143,15 +171,21 @@ func syncStatusDuringReceive() async throws {
     #expect(!during.status.checkingHistory && during.status.historyDetail == nil)
     #expect(during.status.connectionStatus == "Receiving edits…")
     #expect(notices.contains("Receiving edits…"))
+    #expect(during.status.restoreNotice == store.loss)
 
     before.detach()
     _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
     sync.workspaceChanged()
     try await Task.sleep(for: .milliseconds(250))
-    let pending = try store.replicaPending()
+    let pending = try store.replicaPending().edits
     #expect(pending > 0)
     #expect(during.status.connectionStatus == "Waiting to send")
     #expect(during.status.pending?.queued == pending)
+    var checking = during.status
+    checking.check = SyncCheckProgress(step: "logs", checked: 1, target: 4, waiting: nil)
+    checking.pending?.items = 30
+    #expect(checking.waitingEdits(1) == "1 edit waiting (30 tabs and folders left to send). It’ll be sent when the check finishes.")
+    #expect(checking.waitingEdits(2) == "2 edits waiting (30 tabs and folders left to send). They’ll be sent when the check finishes.")
     let ending = SyncSettingsModel(sync: sync)
     ending.attach()
     resume.signal()
@@ -372,7 +406,7 @@ func syncStatusAnotherStatusDoesNotBringBackAnOldCount() async throws {
     #expect(model.status.pending?.queued == 0)
     _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
     sync.workspaceChanged()
-    let now = try store.replicaPending()
+    let now = try store.replicaPending().edits
     try await waitUntil { model.status.pending?.queued == now }
     store.delayRead()
     defer { store.finish.signal() }
@@ -891,9 +925,15 @@ func editsResumeAfterStaleConfirmation(wake: Bool) async throws {
     defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.progress = held
+    store.limit = .validation
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
     let start = ContinuousClock.now
     sync.tick(now: start)
+    try await waitUntil { model.status.resetReview != nil || model.status.pausedForDeviceChange }
+    #expect(model.status.dailyLimitMessage == nil)
     if wake {
         sync.changeActivity(false, wake: true)
         await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
@@ -906,6 +946,7 @@ func editsResumeAfterStaleConfirmation(wake: Bool) async throws {
     } else {
         sync.tick(now: lifted)
     }
+    try await waitUntil { model.status.dailyLimitMessage == SyncSendLimit.validation.message() }
     store.unsent = 1
     let schedules = store.schedules.count
     let polls = store.polls.count
@@ -941,6 +982,7 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
     #expect(model.status.pending?.queued == 2)
     #expect(!model.status.canRetry && !model.status.membershipAvailable)
     #expect(model.status.matched == nil)
+    #expect(model.status.dailyLimitMessage == nil)
     if fork {
         #expect(model.status.resetReview == nil)
         #expect(model.status.connectionStatus == "Sync can’t continue on this Mac")
@@ -949,4 +991,279 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
         #expect(choice.title == "Discard 2 local edits and match your other Macs?")
         #expect(choice.confirm == "Discard and Match" && choice.cancel == "Cancel")
     }
+}
+
+@Test @MainActor
+func lostRestoresStayLocalUntilOpeningSucceeds() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let notice = SyncRestoreNotice(first: 3, count: 500, title: "Notes", url: "https://notes.test/a", reason: .remoteDeletion)
+    store.loss = notice
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Offline", kind: .temporaryNetwork)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick(now: .now)
+    try await waitUntil { model.status.restoreNotice == notice && model.status.error == "Offline" }
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model, openTab: { _, _ in Issue.record("Opened automatically") }))
+    host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
+    host.layoutSubtreeIfNeeded()
+    #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
+    #expect(notice.message == "“Notes” was deleted on another Mac before your restore was sent.")
+    #expect(store.dismissed.isEmpty)
+    var finish: ((Bool) -> Void)?
+    var opened: [String] = []
+    func open(_ url: String, done: @escaping (Bool) -> Void) { opened.append(url); finish = done }
+    model.openRestore(notice, using: open)
+    model.openRestore(notice, using: open)
+    #expect(opened == ["https://notes.test/a"] && store.dismissed.isEmpty)
+    finish?(false)
+    #expect(model.status.restoreNotice == notice && store.dismissed.isEmpty && !model.busy)
+    model.openRestore(notice, using: open)
+    #expect(store.dismissed.isEmpty)
+    finish?(true)
+    try await waitUntil { model.status.restoreNotice?.count == 499 && !model.busy }
+    #expect(store.dismissed == [1])
+    let next = try #require(model.status.restoreNotice)
+    #expect(next.message == "“Next” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.")
+    #expect(next.openableURL == nil)
+    model.openRestore(notice, using: open)
+    #expect(opened.count == 2)
+    model.dismissRestore(next, all: true)
+    try await waitUntil { model.status.restoreNotice == nil && !model.busy }
+    #expect(store.dismissed == [1, 499])
+}
+
+@Test(arguments: [false, true]) @MainActor
+func lostRestoreCanBeDismissedWhileStoppedOrPaused(paused: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.matched = 2
+    let review = SyncResetReview(reason: .missingProofs, edits: 1, generation: 3)
+    store.progress = paused ? .deviceChange : .review(review: review)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    store.loss = SyncRestoreNotice(first: 0, count: 1, title: "Lost", url: nil, reason: .remoteDeletion)
+    sync.tick(now: .now)
+    try await waitUntil { model.status.restoreNotice != nil }
+    #expect(model.status.pausedForDeviceChange == paused)
+    #expect(model.status.resetReview == (paused ? nil : review))
+    let notice = try #require(model.status.restoreNotice)
+    model.dismissRestore(notice, all: false)
+    try await waitUntil { model.status.restoreNotice == nil && !model.busy }
+    #expect(store.dismissed == [1] && store.polls.count == 1)
+    #expect(model.status.matched == WorkspaceSyncStatus.matchMessage(discarded: 2))
+}
+
+@Test @MainActor
+func lostRestoreRejectsNonWebAddresses() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    store.loss = SyncRestoreNotice(first: 0, count: 1, title: "Unsafe", url: "javascript:alert(1)", reason: .remoteDeletion)
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.restoreNotice != nil }
+    for suffix in ["?family=A|B", "?a[]=1", "?q={x}", "?q=^", "?q=100%", "#/x|y"] {
+        let url = "https://a.test/" + suffix
+        #expect(SyncRestoreNotice(first: 0, count: 1, title: "Tab", url: url, reason: .remoteDeletion).openableURL == url)
+    }
+    for url in ["view-source:https://a.test/", "blob:https://a.test/x", " https://a.test/", "https://a.test/\nx",
+                "java\nscript:alert(1)", "javascript:alert(1)", "data:text/plain,a", "file:///tmp/a", "chrome://settings", "mailto:a@test", "https:", "http:///path", "bad"] {
+        let notice = SyncRestoreNotice(first: 0, count: 1, title: "Unsafe", url: url, reason: .remoteDeletion)
+        #expect(notice.openableURL == nil)
+        model.openRestore(notice) { _, _ in Issue.record("Opened a non-web address") }
+    }
+    #expect(store.dismissed.isEmpty && !model.busy)
+}
+
+@Test @MainActor
+func remainingItemsFollowPendingRereads() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.unsent = 1
+    store.unsentItems = 30
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.pending?.items == 30 }
+    #expect(model.status.waitingEdits(1) == "1 edit waiting (30 tabs and folders left to send)")
+    for count: UInt64 in [12, 1, 0] {
+        store.unsentItems = count
+        sync.workspaceChanged()
+        try await waitUntil { model.status.pending?.items == count }
+        #expect(model.status.waitingEdits(1) == (count == 12 ? "1 edit waiting (12 tabs and folders left to send)" : "1 edit waiting"))
+    }
+    store.unsent = 0
+    store.sealed = 1
+    sync.workspaceChanged()
+    try await waitUntil { model.status.pending?.sealed == 1 }
+    #expect(model.status.pending?.queued == 0)
+    var confirmations: [UInt64?] = []
+    let seen = model.$status.dropFirst().sink { confirmations.append($0.pending?.sealed) }
+    store.unsent = 1
+    sync.workspaceChanged()
+    try await waitUntil { model.status.pending?.queued == 1 }
+    seen.cancel()
+    #expect(!confirmations.isEmpty && confirmations.allSatisfy { $0 == 1 })
+}
+
+@Test func nextSendRequiresAnUninterruptedQueue() {
+    var status = WorkspaceSyncStatus()
+    let date = Date().addingTimeInterval(3600)
+    let time = date.formatted(date: .omitted, time: .standard)
+    let retry = "Ararat will try again at \(time)."
+    #expect(status.retryMessage == nil)
+    status.retryAt = date
+    status.pending = SyncPending(items: 2, visitsOnly: false, visitsFirst: false, queued: 0, sealed: 1,
+                                 oversized: 0, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
+    #expect(status.retryMessage == retry)
+    status.pending?.queued = 2
+    #expect(status.waitingEdits(2) == "2 edits waiting")
+    #expect(status.retryMessage == "Next send at \(time).")
+    status.waitingForLease = true
+    #expect(status.retryMessage == retry)
+    status.waitingForLease = false
+    status.error = "Network error"
+    #expect(status.retryMessage == retry)
+    status.error = nil
+    status.pending?.paused = true
+    #expect(status.retryMessage == retry)
+    status.pending?.paused = false
+    let reset = UInt64(date.timeIntervalSince1970)
+    for limit: SyncSendLimit in [.ordinary(reset: reset), .capacity(reset: reset), .interval(reset: reset), .oversized, .validation] {
+        status.sendLimit = limit
+        #expect(status.dailyLimitMessage != nil)
+        #expect(status.retryMessage == retry)
+    }
+    status.error = "Relay returned HTTP 403"
+    #expect(status.dailyLimitMessage == nil && status.retryMessage == nil)
+}
+
+@Test @MainActor
+func restoreFailureIsVisibleEvenWhenPaused() async throws {
+    for kind in ["normal", "paused", "review"] {
+        let (path, platform, store, slot) = try statusParts()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        store.recordPolls = true
+        store.progress = kind == "paused" ? .deviceChange : kind == "review" ? .review(review: SyncResetReview(reason: .missingProofs, edits: 1, generation: 3)) : .current
+        store.loss = SyncRestoreNotice(first: 0, count: 2, title: "Lost", url: "https://a.test/", reason: .remoteDeletion)
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        sync.tick(now: .now)
+        try await waitUntil { model.status.restoreNotice != nil && model.status.active && !model.status.receiving }
+        let notice = try #require(model.status.restoreNotice)
+        let host = NSHostingView(rootView: SyncSettingsPane(model: model, openTab: { _, done in done(false) }))
+        host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
+        func height() -> CGFloat {
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+        let before = height()
+        model.openRestore(notice) { _, done in done(false) }
+        try await waitUntil { height() > before }
+        #expect(model.status.restoreError == "Couldn’t open the tab. Try again.")
+        store.dismissFailure = .Store(message: "Could not save")
+        for all in [false, true] {
+            model.dismissRestore(notice, all: all)
+            try await waitUntil { !model.busy }
+            #expect(model.status.restoreError == "Could not save" && model.error == nil)
+            #expect(height() > before && model.status.restoreNotice == notice)
+        }
+    }
+}
+
+@Test @MainActor
+func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.loss = SyncRestoreNotice(first: 0, count: 1, title: "Lost", url: "https://a.test/", reason: .remoteDeletion)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let first = SyncSettingsModel(sync: sync), second = SyncSettingsModel(sync: sync)
+    first.attach()
+    try await waitUntil { first.status.restoreNotice != nil }
+    let notice = try #require(first.status.restoreNotice)
+    let gate = DispatchSemaphore(value: 0)
+    sync.perform({ _ in _ = gate.wait(timeout: .now() + 5) }) { _ in }
+    var opened = 0
+    first.openRestore(notice) { _, done in opened += 1; done(true) }
+    first.detach()
+    second.attach()
+    second.openRestore(try #require(second.status.restoreNotice)) { _, done in opened += 1; done(true) }
+    gate.signal()
+    try await waitUntil { second.status.restoreNotice == nil && !second.busy }
+    #expect(opened == 1 && store.dismissed == [1])
+    second.detach()
+}
+
+@Test func restoreControlsDescribeTheNoticeAndUseALiveWindow() throws {
+    let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+    let pane = try String(contentsOf: sources.appendingPathComponent("AraratUI/SyncSettingsPane.swift"), encoding: .utf8)
+    #expect(pane.contains("card(\"Restore not completed\")"))
+    #expect(pane.contains(".accessibilityHint(Text(verbatim: matched))"))
+    #expect(pane.contains(".accessibilityHint(Text(verbatim: notice.message))"))
+    let app = try String(contentsOf: sources.appendingPathComponent("Ararat/main.swift"), encoding: .utf8)
+    let action = try #require(app.components(separatedBy: "owner.settings?.setWorkspaceSync").last?.components(separatedBy: "owner.settings?.setArcImport").first)
+    #expect(action.contains("[weak owner]"))
+    #expect(action.contains("openRegularWindow"))
+    #expect(action.contains("openExternalSpace((url, true)"))
+}
+
+@Test func unavailableRestoreURLIsShownOnce() {
+    let url = "file:///local"
+    var notice = SyncRestoreNotice(first: 0, count: 1, title: "Local", url: url, reason: .remoteDeletion)
+    #expect(notice.selectableURL(canOpen: true) == url)
+    notice.title = url
+    #expect(notice.selectableURL(canOpen: true) == nil)
+    notice.url = "https://example.test/"
+    #expect(notice.selectableURL(canOpen: true) == nil)
+    #expect(notice.selectableURL(canOpen: false) == notice.url)
+}
+
+@Test(arguments: ["normal", "paused", "review", "fork", "offline"]) @MainActor
+func restoreReadFailureUsesAnExistingErrorWhenVisible(kind: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    switch kind {
+    case "paused": store.progress = .deviceChange
+    case "review": store.progress = .review(review: SyncResetReview(reason: .missingProofs, edits: 1, generation: 3))
+    case "fork": store.pollError = .Sync(message: "Conflicting history", kind: .reviewRequired)
+    case "offline": store.pollError = .Sync(message: "Offline", kind: .temporaryNetwork)
+    default: break
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    let model = SyncSettingsModel(sync: sync)
+    store.readFailure = .Store(message: "Cannot read local state")
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.restoreReadFailed }
+    let other = kind == "offline" || kind == "fork"
+    #expect((model.status.error != nil) == other)
+    #expect(model.status.restoreReadMessage == (other ? nil : "Cannot read local state"))
+    model.detach()
+    store.readFailure = nil
+    store.loss = SyncRestoreNotice(first: 0, count: 1, title: "Lost", url: nil, reason: .remoteDeletion)
+    model.attach()
+    try await waitUntil { model.status.restoreNotice != nil }
+    model.detach()
+    store.readFailure = .Store(message: "Cannot read local state")
+    model.attach()
+    try await waitUntil { model.status.restoreReadFailed }
+    #expect(model.status.restoreReadMessage == (other ? nil : "Couldn’t read restore notices. Reopen Sync settings to try again."))
 }

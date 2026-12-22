@@ -2978,7 +2978,7 @@ fn publish_tabs(n: usize, measure: bool) {
     creator
         .install(&store, &backup, &choices, preview.approved_content)
         .unwrap();
-    assert_eq!(store.replica_pending().unwrap(), 1);
+    assert_eq!(store.replica_pending().unwrap().edits, 1);
     let read =
         ararat_core::sync::crypto::epoch_key(&genesis.secrets.content, epoch.group(), 1, "relay");
     relay
@@ -3216,7 +3216,12 @@ fn received_deletion(restore: bool, clear: bool, committed: bool) {
     } else {
         assert!(reopened.notices().is_empty());
     }
-    reopened.dismiss_notice().unwrap();
+    if restore && !committed {
+        let removed = usize::from(!clear);
+        assert_eq!(reopened.archive_removals().unwrap(), removed);
+        reopened.dismiss_restores(reopened.restore_offset(), 1).unwrap();
+        assert_eq!(reopened.archive_removals().unwrap(), removed);
+    }
     assert!(Replica::open(&a, &pa).unwrap().notices().is_empty());
 }
 
@@ -3830,6 +3835,12 @@ mod restore_notices {
         store
             .with_replica(|r| r.sync(&client(B), &CONTENT, &CONTENT, at + 2, 128, &local))
             .unwrap();
+        let (first, saved) = store.replica_notices().unwrap();
+        assert_eq!(first, 0);
+        if expiry {
+            store.with_replica(|r| r.dismiss_archive_removals(1)).unwrap();
+            assert_eq!(store.replica_notices().unwrap(), (first, saved.clone()));
+        }
         let (notices, shared) = store
             .with_replica(|r| {
                 Ok((
@@ -3838,6 +3849,7 @@ mod restore_notices {
                 ))
             })
             .unwrap();
+        assert_eq!(notices, saved);
         drop(hook);
         drop(store);
         let (_, ws) = Store::open_pinned(&path, None, own).unwrap();
@@ -4618,10 +4630,10 @@ fn archive_retention_near_the_daily_limit_shows_no_user_limit() {
     for t in [due, due + 12, due + 60] {
         mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
         let s = mac.send_status().unwrap();
-        seen.push((s.pending, s.limit));
+        seen.push((s.pending.edits, s.pending.items, s.pending.sealed, s.limit));
     }
     assert_eq!(relay.inner.time_reads.get(), 1);
-    assert!(seen.iter().all(|s| *s == (0, None)), "{seen:?}");
+    assert!(seen.iter().all(|s| *s == (0, 0, 0, None)), "{seen:?}");
 }
 
 fn edit_wait(tabs: usize) -> Option<u64> {
@@ -5045,7 +5057,7 @@ fn archive_retention_sends_behind_a_hold_and_its_dependent_edit() {
         assert_eq!(mac.schedule(now, false).unwrap(), None);
         assert!(!mac.has_sendable_edits());
         assert_eq!(mac.sync(&c, &CONTENT, &CONTENT, now, 128, &ws).unwrap(), Progress::Current);
-        assert_eq!(mac.send_status().unwrap().pending, 2);
+        assert_eq!(mac.send_status().unwrap().pending.edits, 2);
         assert_eq!(mac.send_status().unwrap().limit, Some(Limit::Oversized));
         assert_eq!(mac.archive_removals().unwrap(), 1);
         assert_eq!(relay.commits.get(), before + 1);

@@ -2252,7 +2252,7 @@ fn pair_replicas(collection: Collection) {
         let confirmed: Vec<_> = listed.into_iter().filter(|i| i.id == made).collect();
         assert_eq!(confirmed.len(), 1);
         a.confirm_replica_clear_archive("w".into(), confirmed).unwrap();
-        assert_eq!(a.replica_pending().unwrap(), 1);
+        assert_eq!(a.replica_pending().unwrap().edits, 1);
         let reopened = open(&dir.join("a.sqlite"), mac.clone());
         assert_eq!(reopened.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap().pending, 0);
         assert!(!reopened.store.replica_local().unwrap().items.contains_key(&made));
@@ -2466,17 +2466,17 @@ fn pair_replicas(collection: Collection) {
         let tabs:Vec<_> = a.store.replica_local().unwrap().items.values()
             .filter(|i| matches!(i.kind,ararat_core::model::ItemKind::Tab{..})).map(|i|i.id.clone()).collect();
         for id in &tabs { a.archive_item("w".into(),id.clone()).unwrap(); }
-        assert_eq!(a.replica_pending().unwrap(),2);
-        assert_eq!(a.replica_pending().unwrap(),2);
+        assert_eq!(a.replica_pending().unwrap().edits,2);
+        assert_eq!(a.replica_pending().unwrap().edits,2);
         let listed=a.replica_clear_archive_preview("w".into()).unwrap();
         assert_eq!(listed.len(),2);
         let keep=listed[1].id.clone();
         let remove=listed[0].id.clone();
         let confirmed=listed.into_iter().take(1).collect();
         a.confirm_replica_clear_archive("w".into(),confirmed).unwrap();
-        assert_eq!(a.replica_pending().unwrap(),3);
+        assert_eq!(a.replica_pending().unwrap().edits,3);
         let reopened=open(&dir.join("a.sqlite"),mac.clone());
-        assert_eq!(reopened.replica_pending().unwrap(),3);
+        assert_eq!(reopened.replica_pending().unwrap().edits,3);
         let after=reopened.run_replica_sync(group.credential_bytes().unwrap(),mac.clone(), false, false).unwrap();
         assert_eq!(after.pending,0);
         let local=reopened.store.replica_local().unwrap();
@@ -2777,6 +2777,8 @@ fn cancel_interrupted_install_then_pair_again() {
         let path = dir.join(format!("{name}.sqlite"));
         let b = if reopen { drop(b); open(&path, other.clone()) } else { b };
         assert!(b.replica_active());
+        assert!(b.replica_restore_notice().unwrap().is_none());
+        assert!(other.pins.lock().unwrap().is_none());
         b.create_tab("w".into(), format!("https://{name}.test/later")).unwrap();
         let before = b.store.replica_local().unwrap();
         b.cancel_replica_pairing(None, Some(credentials.clone())).unwrap();
@@ -3329,7 +3331,7 @@ fn large_import(n: usize, parent: bool) {
             .with_replica(|r| r.queue_workspace(&moved, &left))
             .unwrap();
         drain(&a, &mac, &group);
-        assert_eq!(status().pending, 0);
+        assert_eq!(status().pending.edits, 0);
         assert_eq!(status().limit, None);
         drain(&b, &other, &peer.1);
         assert_eq!(
@@ -3635,7 +3637,7 @@ fn scheduled_replica_receives_during_capacity_wait() {
     assert_eq!(store.run_replica_sync(keys.clone(), mac.clone(), false, true).unwrap().pending, 1);
     mac.log.lock().unwrap().clear();
     let waiting = sync(true);
-    assert_eq!(waiting.pending, store.replica_pending().unwrap());
+    assert_eq!(waiting.pending, store.replica_pending().unwrap().edits);
     assert!(matches!(waiting.limit, Some(SyncSendLimit::Capacity { .. })));
     let log = mac.log.lock().unwrap();
     assert_eq!(log.iter().filter(|r| r.2.ends_with("/page")).count(), 1);
@@ -3732,23 +3734,25 @@ fn scheduled_flush_before_sleep() {
 #[test]
 #[ignore]
 fn fork_stops_scheduling_and_reports_conflicting_history() {
-    let (store, mac, _, group) = creator();
+    let (a, first, _dir, owner, peer, mac) = split_test::pair();
+    let (store, group, _) = &peer;
     let keys = group.credential_bytes().unwrap();
     let run = || store.run_replica_sync(keys.clone(), mac.clone(), false, false);
     let platform = Platform(mac.clone());
     let client = group.client(&platform).unwrap();
     let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let floor = collection_floor(&mac, group);
     let page = client.state_request(1, &read, client.time().unwrap(), "page",
-        encode(&array([uint(1), uint(128), Value::Bool(false)]))).unwrap();
+        encode(&array([uint(floor), uint(128), Value::Bool(false)]))).unwrap();
     assert_eq!(page.status, 200);
-    discard_restore(&store, &mac, &group);
+    split_test::lose_restore(&a, &first, &owner, &peer, &mac);
     store.create_tab("w".into(), "https://first.test/".into()).unwrap();
     assert_eq!(run().unwrap().pending, 0);
     store.create_tab("w".into(), "https://pending.test/".into()).unwrap();
     mac.old_page.lock().unwrap().replace(page.body);
     let error = run().err().unwrap();
     assert!(error.to_string().contains("history conflicts"), "{error}");
-    assert_eq!(store.replica_pending().unwrap(), 1);
+    assert_eq!(store.replica_pending().unwrap().edits, 1);
     store.store.with_replica(|r| {
         assert!(r.forked() && r.review().is_none());
         assert_eq!(r.notices().len(), 1);
@@ -3914,30 +3918,31 @@ fn rotated_roster_after_unauthorized_page() {
         } else {
             assert!(matches!(result, Err(CoreError::Sync { message, .. }) if message == "Signed roster no longer admits this device"));
         }
-        assert_eq!(store.replica_pending().unwrap(), 1);
+        assert_eq!(store.replica_pending().unwrap().edits, 1);
     }
 }
 
 #[test]
 #[ignore]
 fn discarded_restore_does_not_report_a_workspace_match() {
-    let (store, mac, _dir, group) = creator();
-    discard_restore(&store, &mac, &group);
-}
-
-fn discard_restore(store: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction) {
-    use ararat_core::sync::replica::{Notice, RestoreLoss};
-    let key = Key::v1("future", "restore");
-    store.store.with_replica(|replica| {
-        replica.queue(vec![Operation { key: key.clone(), verb: Verb::Restore, body: Some(b"true".to_vec()) }], vec![])?;
-        replica.discard_restore(key.clone())
-    }).unwrap();
+    let (a, first, _dir, owner, peer, mac) = split_test::pair();
+    split_test::lose_restore(&a, &first, &owner, &peer, &mac);
+    let (store, group, _) = &peer;
     let cycle = store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
     assert_eq!((cycle.pending, cycle.matched), (0, None));
-    store.store.with_replica(|replica| {
-        assert!(matches!(replica.notices(), [Notice::RestoreDiscarded { key: lost, reason: RestoreLoss::UserDiscard, .. }] if *lost == key));
-        Ok(())
-    }).unwrap();
+    let shown = store.replica_restore_notice().unwrap().unwrap();
+    assert_eq!(shown.count, 1);
+    assert!(matches!(shown.reason, SyncRestoreLoss::RemoteDeletion));
+    assert_eq!(shown.url.as_deref(), Some("https://restore.test"));
+    assert_eq!(shown.title, "https://restore.test");
+    split_test::lose_restore(&a, &first, &owner, &peer, &mac);
+    assert_eq!(store.replica_restore_notice().unwrap().unwrap().count, 2);
+    let next = store.dismiss_replica_restores(shown.first, shown.count).unwrap().unwrap();
+    assert_eq!(next.count, 1);
+    assert_ne!(shown.first, next.first);
+    assert_eq!(store.dismiss_replica_restores(shown.first, 1).unwrap().unwrap().first, next.first);
+    assert!(store.dismiss_replica_restores(next.first, 1).unwrap().is_none());
+    assert!(store.replica_restore_notice().unwrap().is_none());
 }
 
 type RosterReply = Box<dyn Fn(&SyncHttpRequest) -> (u16, Value) + Send + Sync>;
@@ -4038,9 +4043,9 @@ fn rotation_and_removal_while_away() {
         }));
         let members = vec![(founder, [1; 16]), (public_key(&peer.signing), [2; 16])];
         let (store, credentials, path) = roster_store(&mac, &genesis, &epoch, keys, &pinned, members);
-        let before = store.replica_pending().unwrap();
+        let before = store.replica_pending().unwrap().edits;
         let cycle = store.run_replica_sync(credentials, mac.clone(), true, false);
-        assert_eq!((before, store.replica_pending().unwrap()), (1, 1));
+        assert_eq!((before, store.replica_pending().unwrap().edits), (1, 1));
         match name {
             "rotated, boundary at the pin" => assert!(matches!(cycle.unwrap().progress, SyncReplicaProgress::NewBase)),
             "rotated, boundary past the pin" => assert!(matches!(cycle.unwrap().progress, SyncReplicaProgress::Review {
@@ -4116,10 +4121,10 @@ fn only_a_roster_transition_failure_pauses() {
     assert!(matches!(run(), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
     *mac.reply.lock().unwrap() = Some(relay(wrong, 200));
     assert!(matches!(run().unwrap().progress, SyncReplicaProgress::DeviceChange));
-    assert_eq!((mac.pin_read().unwrap(), store.replica_pending().unwrap()), (anchor.clone(), 1));
+    assert_eq!((mac.pin_read().unwrap(), store.replica_pending().unwrap().edits), (anchor.clone(), 1));
     *mac.reply.lock().unwrap() = Some(relay(good, 200));
     assert!(!matches!(run(), Ok(SyncReplicaCycle { progress: SyncReplicaProgress::DeviceChange, .. })));
     assert_ne!(mac.pin_read().unwrap(), anchor);
-    assert_eq!(store.replica_pending().unwrap(), 1);
+    assert_eq!(store.replica_pending().unwrap().edits, 1);
     std::fs::remove_file(path).unwrap();
 }

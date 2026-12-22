@@ -54,6 +54,8 @@ const tests = cycle ? [
   "split_test::reduce_by_moving",
   "split_test::clear_after_held_folder_waits_for_relay",
   "split_test::idle_poll_keeps_held_rows",
+  "split_test::flush_sends_an_edit_behind_a_held_folder",
+  "split_test::import_counts_remaining_items_across_commits",
   "split_test::reduce_by_archiving",
   "split_test::reduce_by_deleting",
   "split_test::departure_before_folder_survives_restart_and_renames",

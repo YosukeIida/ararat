@@ -223,7 +223,7 @@ fn review_counts_match_a_model_of_the_operations() -> Result<()> {
                 .len();
             assert_eq!(mac.pending(), ids);
             mac.save()?;
-            assert_eq!(pending_count(&db.unchecked_transaction()?)?, ids as u64);
+            assert_eq!(pending_count(&db.unchecked_transaction()?)?.edits, ids as u64);
             if rng.gen_bool(0.3) {
                 mac = Replica::open(&db, &pins)?;
                 assert_eq!(mac.pending(), ids);
