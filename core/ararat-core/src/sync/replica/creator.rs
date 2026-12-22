@@ -34,6 +34,7 @@ pub(in crate::sync) fn creator_head(epoch: &Epoch, seed: &Digest) -> Result<Valu
 }
 
 pub struct Creator<'a> {
+    pub(super) pairing: Option<(Digest, bool)>,
     pub(super) pin: StatePin,
     pub(super) directory: Directory,
     pub(super) map: Map,
@@ -93,6 +94,7 @@ impl<'a> Creator<'a> {
             digest(&key),
         )?;
         Ok(Self {
+            pairing: None,
             pin,
             directory,
             map: Map {
@@ -111,6 +113,7 @@ impl<'a> Creator<'a> {
         let mut preview = initial::replica_preview(self.group, &local, choices, &self.state)?;
         preview.approved_content = digest(&pack(&(
             self.pin.hash(),
+            self.pairing.map(|(anchor, _)| anchor),
             backup,
             baseline,
             preview.approved_content,
@@ -130,7 +133,14 @@ impl<'a> Creator<'a> {
         approval: Digest,
     ) -> Result<()> {
         let (mut preview, baseline) = self.review(backup, choices)?;
-        let changed = || invalid("The local or remote inputs need a new preview approval");
+        let changed = || if self.pairing.is_some() {
+            storage::StoreError::join_changed()
+        } else {
+            invalid("The local or remote inputs need a new preview approval")
+        };
+        if matches!(self.pairing, Some((_, false))) {
+            return Err(changed());
+        }
         if !preview.ready() || preview.approved_content != approval {
             return Err(changed());
         }

@@ -335,59 +335,50 @@ impl Replica<'_> {
         let (mut pages, head) = Pages::staged(self.db, start)?;
         let head = head.ok_or_else(|| invalid("Missing staged head"))?;
         let pin = &self.image.pin;
-        let target = &tuple::<7>(&tuple::<2>(&head)?[0])?[0];
-        let mut current = crate::sync::catchup::continuity::Candidate {
-            pin: pin.clone(),
-            cache: self.cache.clone(),
+        let requested = decode(signed, LOG_LIMIT)?;
+        let fields = tuple::<7>(&tuple::<2>(&requested)?[0])?;
+        let revision = natural(&fields[1])?;
+        let count = revision
+            .checked_sub(start)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0 && n <= pages.proofs.len())
+            .ok_or_else(|| invalid("Invalid membership revision"))?;
+        let complete = fields[0] == tuple::<7>(&tuple::<2>(&head)?[0])?[0];
+        let (proofs, target) = if complete {
+            (&pages.proofs[..], &head)
+        } else {
+            (&pages.proofs[..count], &requested)
         };
-        let mut authorities = BTreeMap::new();
-        let mut from = 0;
-        loop {
-            let scope = current.pin.manifest()?.scope;
-            let (i, parent, _) = pages.boundary(&scope, start, from)?;
-            let cut = start + i as u64;
-            let prefix = verify(
-                &current.pin,
-                &self.image.directory,
-                Source::Cached(&current.cache),
-                &pages.proofs[from..i],
-                HeadCut {
-                    revision: cut,
-                    hash: parent.map_or_else(|| current.pin.hash(), |p| hash_value("manifest", &p)),
-                    floor: pin.floor,
-                },
-            )
-            .map_err(|_| invalid("Invalid membership parent"))?;
-            let event = decode(&pages.proofs[i], LOG_LIMIT)?;
-            let link = encode(&tuple::<2>(&event)?[1]);
-            current = prefix
-                .change_roster(roster, &link, None)
-                .map_err(roster_transition_error)?;
-            current.pin.member(current.pin.stored.local)?;
-            authorities.insert(cut + 1, prefix.pin);
-            from = i + 1;
-            if current.pin.manifest()?.scope == *target {
-                if link != signed {
-                    return Err(invalid("Conflicting membership manifest"));
-                }
-                break;
-            }
-            if link == signed {
-                return Ok(());
-            }
-        }
-        let candidate = verify(
-            &current.pin,
+        let (candidate, authorities) = crate::sync::catchup::continuity::verify_epoch(
+            pin,
             &self.image.directory,
-            Source::Cached(&current.cache),
-            &pages.proofs[from..],
+            Source::Cached(&self.cache),
+            proofs,
             HeadCut {
-                revision: pages.head,
-                hash: hash_value("manifest", &head),
+                revision: if complete { pages.head } else { revision },
+                hash: hash_value("manifest", target),
                 floor: pin.floor,
             },
+            Some(roster),
         )
-        .map_err(|_| invalid("Invalid membership suffix"))?;
+        .map_err(|error| match error {
+            VerifyError::InvalidMembership(cause) => {
+                roster_transition_error(VerifyError::InvalidProof(cause))
+            }
+            VerifyError::InvalidProof(cause) => cause,
+            _ => invalid("Invalid membership chain"),
+        })?;
+        if authorities.last_key_value().map(|(&r, _)| r) != Some(revision)
+            || tuple::<2>(&decode(&proofs[count - 1], LOG_LIMIT)?)?[1] != requested
+        {
+            return Err(invalid("Conflicting membership manifest"));
+        }
+        if !complete {
+            if signed == pages.last_admission()? {
+                return Err(invalid("Conflicting membership manifest"));
+            }
+            return Ok(());
+        }
         let mut revision = start;
         pages.proofs.retain(|_| {
             revision += 1;
@@ -435,7 +426,7 @@ impl Replica<'_> {
         keys: &ItemKeys,
         pages: Pages,
         candidate: crate::sync::catchup::continuity::Candidate,
-        authorities: BTreeMap<u64, StatePin>,
+        authorities: crate::sync::catchup::continuity::Authorities,
     ) -> Result<()> {
         let pin = &self.image.pin;
         let epoch = natural(&tuple::<6>(&pin.manifest()?.scope)?[3])?;
@@ -452,11 +443,12 @@ impl Replica<'_> {
                 return Err(invalid("Receipt fork"));
             }
         }
-        let authority = |revision| {
-            authorities
-                .range(revision..)
-                .next()
-                .map_or(&candidate.pin, |(_, pin)| pin)
+        let member = |revision, writer| match authorities.range(revision..).next() {
+            Some((_, members)) => members
+                .get(&writer)
+                .copied()
+                .ok_or_else(|| invalid("Unauthorized state writer")),
+            None => candidate.pin.member(writer),
         };
         let mut removed = 0;
         let mut latest = BTreeMap::new();
@@ -467,7 +459,7 @@ impl Replica<'_> {
             let [signed, manifest] = tuple(&proof)?;
             let values = tuple::<7>(&tuple::<2>(manifest)?[0])?;
             let rev = natural(&values[1])?;
-            let key = authority(rev).member(fixed(&values[6])?)?.0;
+            let key = member(rev, fixed(&values[6])?)?.0;
             let batch = Batch::from_signed(&key, &encode(signed))?;
             if batch.archive_start.is_some() {
                 removed += list(&batch.writes)?.len();
@@ -529,7 +521,7 @@ impl Replica<'_> {
                     let deletion = merge::Dot {
                         epoch: natural(epoch)?,
                         device: writer,
-                        incarnation: authority(rev).member(writer)?.1,
+                        incarnation: member(rev, writer)?.1,
                         seq: natural(seq)?,
                     };
                     let entry = if let Some((clock, deps)) = history.get(&deletion) {

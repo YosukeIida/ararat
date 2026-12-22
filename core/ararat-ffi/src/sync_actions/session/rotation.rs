@@ -10,12 +10,14 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
 };
 
+pub(crate) const INITIAL_BURST: u64 = 12;
+
 pub(crate) fn paced_clock<'a>(
     client: &'a Client<'_>,
     renew_after: u64,
     renew: impl Fn(u64) -> SyncResult<()> + 'a,
 ) -> impl Fn() -> SyncResult<u64> + 'a {
-    paced_clock_with_burst(client, renew_after, renew, 12)
+    paced_clock_with_burst(client, renew_after, renew, INITIAL_BURST)
 }
 
 pub(crate) fn paced_clock_with_burst<'a>(

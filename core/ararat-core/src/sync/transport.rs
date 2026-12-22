@@ -167,19 +167,6 @@ pub struct RotationLease {
     pub reserved_bytes: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum RotationError {
-    Http(u16),
-    Failed(super::Error),
-}
-
-impl From<super::Error> for RotationError {
-    fn from(error: super::Error) -> Self {
-        Self::Failed(error)
-    }
-}
-
-type RotationResult<T> = std::result::Result<T, RotationError>;
 const ROTATION_CHUNKS: u64 = 998;
 
 fn rotation_expiry(value: &Value, signed_at: u64) -> Result<u64> {
@@ -517,7 +504,7 @@ impl<'a> Client<'a> {
 
     pub(super) fn rotation_request(
         &self, action: &str, body: Value, recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> RotationResult<(Value, u64)> {
+    ) -> Result<(Value, u64)> {
         let seed = recovery.map(RecoveryAuthorization::admit_seed);
         let auth = Self::rotation_auth(recovery.zip(seed.as_deref()), seconds);
         let path = format!("/v2/groups/{}/{action}", base64url(&self.group));
@@ -525,17 +512,16 @@ impl<'a> Client<'a> {
         let (response, signed_at) = self.exchange(Method::Post, &path, encode(&body), cap, Some(auth), None)?;
         match response.status {
             200 => Ok((decode(&response.body, cap)?, signed_at.unwrap())),
-            status @ (401 | 403 | 409 | 429 | 507) => Err(RotationError::Http(status)),
-            status => Err(super::Error::http(status).into()),
+            status => Err(super::Error::http(status)),
         }
     }
 
     pub fn freeze_rotation(
         &self, roster: Digest, head: Digest, reserved_bytes: u64,
         recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> RotationResult<RotationLease> {
+    ) -> Result<RotationLease> {
         if !(1..=ROTATION_CHUNKS * CHUNK_PAYLOAD as u64).contains(&reserved_bytes) {
-            return Err(invalid("Invalid rotation reservation").into());
+            return Err(invalid("Invalid rotation reservation"));
         }
         let body = array([bytes(roster), bytes(head), uint(reserved_bytes)]);
         let (value, at) = self.rotation_request("freeze", body, recovery, seconds)?;
@@ -546,28 +532,28 @@ impl<'a> Client<'a> {
         if number(version)? != 2 || !self.matches_state(fixed(group)?, fixed(generation)?)
             || fixed::<32>(tip)? != roster || hash_value("manifest", frozen) != head
         {
-            return Err(invalid("Rotation head does not match the verified state").into());
+            return Err(invalid("Rotation head does not match the verified state"));
         }
         Ok(RotationLease { id: fixed(id)?, expires: rotation_expiry(expiry, at)?, reserved_bytes })
     }
 
     pub fn renew_rotation_stage(
         &self, id: Group, recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> RotationResult<(u64, u64)> {
+    ) -> Result<(u64, u64)> {
         let (value, at) = self.rotation_request("renew", array([bytes(id)]), recovery, seconds)?;
         let [expiry, next] = tuple(&value)?;
         let next = number(next)?;
         if next > ROTATION_CHUNKS {
-            return Err(invalid("Invalid next rotation chunk").into());
+            return Err(invalid("Invalid next rotation chunk"));
         }
         Ok((rotation_expiry(expiry, at)?, next))
     }
 
     pub fn upload_rotation(
         &self, id: Group, index: u64, data: &[u8], recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> RotationResult<()> {
+    ) -> Result<()> {
         if index >= ROTATION_CHUNKS || data.is_empty() || data.len() > CHUNK_PAYLOAD {
-            return Err(invalid("Invalid rotation chunk").into());
+            return Err(invalid("Invalid rotation chunk"));
         }
         let chunk = bytes(data);
         let expected = hash_value("chunk", &chunk);
@@ -575,17 +561,17 @@ impl<'a> Client<'a> {
         let (value, _) = self.rotation_request("upload", body, recovery, seconds)?;
         let [digest] = tuple(&value)?;
         if fixed::<32>(digest)? != expected {
-            return Err(invalid("Rotation chunk digest mismatch").into());
+            return Err(invalid("Rotation chunk digest mismatch"));
         }
         Ok(())
     }
 
     pub fn abort_rotation(
         &self, id: Group, recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> RotationResult<()> {
+    ) -> Result<()> {
         let (value, _) = self.rotation_request("abort", array([bytes(id)]), recovery, seconds)?;
         if !value.is_null() {
-            return Err(invalid("Invalid rotation abort response").into());
+            return Err(invalid("Invalid rotation abort response"));
         }
         Ok(())
     }
@@ -1440,7 +1426,7 @@ impl<'a> Client<'a> {
     }
 
     pub fn state_request(&self, epoch: u64, read_key: &Digest, seconds: u64, action: &str, body: Vec<u8>) -> Result<Response> {
-        if !matches!(action, "slot" | "commit" | "release" | "page" | "ack" | "limits") {
+        if !matches!(action, "slot" | "commit" | "release" | "page" | "base" | "ack" | "limits") {
             return Err(invalid("Unknown state route"));
         }
         let path = format!("/v2/groups/{}/epochs/{epoch}/{action}", base64url(&self.group));
@@ -1677,6 +1663,30 @@ mod tests {
                 status: 200,
                 body: vec![index],
             })
+        }
+    }
+
+    #[test]
+    fn rotation_at_five_minutes_to_midnight_is_not_a_checkpoint_request() {
+        struct Refusal(bool);
+
+        impl Transport for Refusal {
+            fn execute(&self, request: Request) -> Result<Response> {
+                assert!(request.url.contains("/v2/groups/") && request.url.ends_with("/freeze"));
+                assert_eq!(request.headers.iter().any(|(name, _)| name == "Ararat-Auth-Recovery-Admit-Proof"), self.0);
+                Ok(Response { status: 507, body: encode(&array([uint(507), uint(300)])) })
+            }
+        }
+
+        let auth: RecoveryAuthorization = serde_json::from_value(serde_json::json!({
+            "group": vec![1; 16], "epoch": 1, "revision": 1,
+            "tip": vec![4; 32], "entropy": vec![5; 32]
+        })).unwrap();
+        for recovery in [None, Some(&auth)] {
+            let relay = Refusal(recovery.is_some());
+            let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            let err = client.freeze_rotation([4; 32], [6; 32], 1, recovery, 86100).unwrap_err();
+            assert_eq!(err.1, crate::storage::StoreFailure::Http(507, None));
         }
     }
 

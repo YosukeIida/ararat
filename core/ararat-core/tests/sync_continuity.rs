@@ -1150,11 +1150,100 @@ fn admission_and_replacement_preserve_only_authorized_positions() {
             parent: Some(pin.hash()),
             signer: author(seed),
         };
-        prev.change_roster(
-            joined.roster(),
-            &encode(&manifest.sign(&seed).unwrap()),
-            None,
-        )
+        let signed = manifest.sign(&seed).unwrap();
+        let proof = |tip: Digest, head: Value| {
+            encode(&array([array([text("membership"), bytes(tip)]), head]))
+        };
+        let run = |raw: Vec<u8>| {
+            verify_epoch(
+                &pin,
+                &dir,
+                Source::Current(Map::default()),
+                &[raw.clone()],
+                HeadCut {
+                    revision: 4,
+                    hash: head(&raw),
+                    floor: 1,
+                },
+                Some(joined.roster()),
+            )
+        };
+        let checked = run(proof(joined.roster_tip(), signed.clone()));
+        let direct = prev.change_roster(joined.roster(), &encode(&signed), None);
+        assert_eq!(checked.is_ok(), direct.is_ok());
+        if let Ok((candidate, authorities)) = checked {
+            assert_eq!(candidate.pin.hash(), hash_value("manifest", &signed));
+            assert_eq!(authorities[&4][&author(old)], (public_key(&old), [8; 16]));
+            assert!(!authorities[&4].contains_key(&author(seed)));
+            let mut proofs = vec![proof(joined.roster_tip(), signed.clone())];
+            let mut tree = Tree::default();
+            let tomb = descriptor([1; 16], [2; 16], [4; 32], true);
+            for seq in 1..=2 {
+                let slot = Slot {
+                    scope: scope(&joined, group),
+                    incarnation: joined.roster_tip()[..16].try_into().unwrap(),
+                    ..slot(seed, seq)
+                };
+                let mut batch = batch_for([0; 32], 1);
+                batch.dependencies = array([prior.clone()]);
+                let (before, after) = if seq == 1 {
+                    (Value::Null, desc(1))
+                } else {
+                    (desc(1), tomb.clone())
+                };
+                tree.set(ID, (seq == 1).then_some(&after)).unwrap();
+                batch.reads = array([array([bytes(ID), before, Value::Null])]);
+                batch.writes = array([array([bytes(ID), after])]);
+                let (raw, _) = signed_step(
+                    slot,
+                    seed,
+                    head(proofs.last().unwrap()),
+                    4 + seq,
+                    batch,
+                    state_root(tree.root(), dir.base, &[]),
+                    vec![prior.clone()],
+                );
+                proofs.push(raw);
+            }
+            let cut = HeadCut {
+                revision: 6,
+                hash: head(&proofs[2]),
+                floor: 1,
+            };
+            let (end, _) = verify_epoch(
+                &pin,
+                &dir,
+                Source::Current(Map::default()),
+                &proofs,
+                cut,
+                Some(joined.roster()),
+            )
+            .unwrap();
+            assert_eq!(end.pin.deletions()[&ID], (tomb, 6));
+            assert_eq!(end.pin.hash(), cut.hash);
+            assert!(run(proof([0; 32], signed)).is_err());
+            let fork = Manifest {
+                parent: Some([9; 32]),
+                ..manifest
+            };
+            assert!(matches!(
+                run(proof(joined.roster_tip(), fork.sign(&seed).unwrap())),
+                Err(VerifyError::Fork)
+            ));
+            assert!(matches!(
+                run(proof(
+                    joined.roster_tip(),
+                    Manifest {
+                        signer: author(old),
+                        ..fork
+                    }
+                    .sign(&old)
+                    .unwrap()
+                )),
+                Err(VerifyError::InvalidMembership(_))
+            ));
+        }
+        direct
     };
     let group = epoch.group();
     assert!(run(group, *peer.signing, array([]), root).is_err());

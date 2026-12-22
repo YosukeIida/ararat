@@ -170,12 +170,85 @@ fn check(image: &Image, base: &RotationBase) -> Result<()> {
     Ok(())
 }
 
+fn read_back(base: &RotationBase, secret: &Digest) -> Result<State> {
+    let start = std::time::Instant::now();
+    let mut requests = 0;
+    let bitmap = vec![0; base.directory.entries.len().div_ceil(8)];
+    let mut download = crate::sync::replica::base::Download::default();
+    download.fetch(base.directory.base, &bitmap, |request| {
+        let [id, n] = tuple(&request)?;
+        let n = number(n)? as usize;
+        assert!(if n == 0 {
+            id.is_null()
+        } else {
+            id == &bytes(LEASE.id)
+        });
+        requests += 1;
+        let part = base.chunks.get(n).ok_or_else(|| invalid("Missing chunk"))?;
+        decode(
+            &encode(&array([base.index.clone(), bytes(part)])),
+            2 * LOG_LIMIT,
+        )
+    })?;
+    let (directory, state) = download.open(base.directory.base, [42; 16], 2, secret)?;
+    eprintln!("base requests={requests} read={:?}", start.elapsed());
+    assert_eq!(directory.entries, base.directory.entries);
+    assert_eq!(
+        requests,
+        base.chunks.len() - natural(&tuple::<7>(&base.index)?[4])? as usize
+    );
+    Ok(state)
+}
+
+#[test]
+#[ignore]
+fn measure_read() -> Result<()> {
+    let base = sample(5000)?
+        .base(&OLD, &NEW, crypto::random)?
+        .bind(&LEASE)?;
+    eprintln!(
+        "tabs=5000 items={} chunks={}",
+        base.directory.entries.len(),
+        base.chunks.len()
+    );
+    read_back(&base, &NEW)?;
+    Ok(())
+}
+
 #[test]
 fn rotation_preserves_frontiers_and_rejects_incomplete_uploads() -> Result<()> {
     let image = sample(300)?;
     let mut base = image.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;
     check(&image, &base)?;
     assert!(base.chunks.len() >= 5);
+    let mut state = read_back(&base, &NEW)?;
+    assert_eq!(state.high_water(), image.state.high_water());
+    assert!(state.frontiers().contains_key(&edit("kept").key));
+    assert!(!state.frontiers().contains_key(&edit("expired").key));
+    let high = state.high_water();
+    let dot = merge::Dot {
+        epoch: 2,
+        device: [7; 32],
+        incarnation: [8; 16],
+        seq: 1,
+    };
+    state.advance_verified(
+        dot,
+        &[],
+        Clock {
+            device: dot.device,
+            millis: high.millis - 1,
+            counter: 0,
+        },
+    )?;
+    assert_eq!(state.high_water(), high);
+    let local = high.advance(None, high.millis + 1, dot.device)?;
+    state.advance_verified(merge::Dot { seq: 2, ..dot }, &[], local)?;
+    assert_eq!(state.high_water(), local);
+    assert!(read_back(&base, &OLD).is_err());
+    base.directory.base[0] ^= 1;
+    assert!(read_back(&base, &NEW).is_err());
+    base.directory.base[0] ^= 1;
     assert!(
         base.check(&RotationLease {
             reserved_bytes: 1,
@@ -185,11 +258,14 @@ fn rotation_preserves_frontiers_and_rejects_incomplete_uploads() -> Result<()> {
     );
     base.chunks.swap(0, 1);
     assert!(base.check(&LEASE).is_err());
+    assert!(read_back(&base, &NEW).is_err());
     base.chunks.swap(0, 1);
     base.chunks[1][0] ^= 1;
     assert!(base.check(&LEASE).is_err());
+    assert!(read_back(&base, &NEW).is_err());
     base.chunks.remove(1);
     assert!(base.check(&LEASE).is_err());
+    assert!(read_back(&base, &NEW).is_err());
     bounded(100000, 900, 49, 49)?;
     assert!(bounded(100001, 900, 49, 49).is_err());
     assert!(bounded(1, 901, 49, 49).is_err());
@@ -275,6 +351,34 @@ fn sample_job(body: Value) -> Job {
 }
 
 #[test]
+fn replacing_replica_state_preserves_the_rotation_and_unseen_notice() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    Record::default().stage(&mac, &OLD, &mut sample_job(Value::Null), &[vec![1]])?;
+    db.execute(
+        "INSERT INTO sync_rotation_notice VALUES(?1,?2)",
+        params![OLD, NEW],
+    )?;
+    for change in [Change::Rotate, Change::Reset] {
+        mac.persist(change)?;
+        mac = Replica::open(&db, &pins)?;
+        Record::load(&db)?.job(&crypto::public_key(&OLD))?;
+        saved::chunk(&db, 0, &entry(0, &[1]))?;
+        assert_eq!(
+            db.query_row(
+                "SELECT hash FROM sync_rotation_notice WHERE device=?1",
+                [OLD],
+                |r| r.get::<_, Digest>(0)
+            )?,
+            NEW
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn rotation_journal_rejects_stale_writers_and_rolls_back_failed_cleanup() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
@@ -309,5 +413,91 @@ fn rotation_journal_rejects_stale_writers_and_rolls_back_failed_cleanup() -> Res
     db.execute_batch("DROP TRIGGER stop_cleanup")?;
     latest.clear(&writer, RotationStep::Cancelled).unwrap();
     assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
+    Ok(())
+}
+#[test]
+#[ignore]
+fn large_join_resumes_after_throttling() -> Result<()> {
+    let base = sample(15000)?
+        .base(&OLD, &NEW, crypto::random)?
+        .bind(&LEASE)?;
+    let bitmap = vec![0; base.directory.entries.len().div_ceil(8)];
+    let mut received = BTreeSet::new();
+    let mut download = crate::sync::replica::base::Download::default();
+    for minute in 1..=3 {
+        let mut requests = 0;
+        let result = download.fetch(base.directory.base, &bitmap, |request| {
+            if requests == 60 {
+                return Err(crate::sync::Error::http_retry(429, Some(60)));
+            }
+            requests += 1;
+            let n = number(&tuple::<2>(&request)?[1])? as usize;
+            assert!(received.insert(n));
+            Ok(array([base.index.clone(), bytes(&base.chunks[n])]))
+        });
+        eprintln!(
+            "minute={minute} fetched={requests} unique={}",
+            received.len()
+        );
+        match result {
+            Ok(()) => {
+                download.fetch(base.directory.base, &bitmap, |_| {
+                    panic!("duplicate download")
+                })?;
+                let (directory, _) = download.open(base.directory.base, [42; 16], 2, &NEW)?;
+                assert_eq!(directory.entries, base.directory.entries);
+                assert_eq!(minute, 3);
+                return Ok(());
+            }
+            Err(e) => assert_eq!(e, crate::sync::Error::http_retry(429, Some(60))),
+        }
+    }
+    panic!("join did not complete");
+}
+
+#[test]
+#[ignore]
+fn maximum_join_download() -> Result<()> {
+    let chunk = vec![3; CHUNK_PAYLOAD];
+    let index = array([
+        bytes(LEASE.id),
+        uint(100000),
+        bytes([1; 32]),
+        uint(900),
+        uint(49),
+        array([]),
+        array((0..998).map(|n| entry(n, &chunk))),
+    ]);
+    let hash = hash_value("index", &index);
+    let mut cache = crate::sync::replica::base::Download::default();
+    let mut received = BTreeSet::new();
+    let start = std::time::Instant::now();
+    for minute in 1..=16 {
+        let mut budget = 60;
+        let result = cache.fetch(hash, &[0; 12500], |request| {
+            if budget == 0 {
+                return Err(crate::sync::Error::http_retry(429, Some(60)));
+            }
+            budget -= 1;
+            let n = number(&tuple::<2>(&request)?[1])?;
+            assert!(received.insert(n));
+            decode(
+                &encode(&array([index.clone(), bytes(&chunk)])),
+                2 * LOG_LIMIT,
+            )
+        });
+        if minute < 16 {
+            assert_eq!(result, Err(crate::sync::Error::http_retry(429, Some(60))));
+        } else {
+            result?;
+        }
+    }
+    assert_eq!(received.len(), 949);
+    eprintln!(
+        "requests={} bytes={} elapsed={:?}",
+        received.len(),
+        received.len() * CHUNK_PAYLOAD,
+        start.elapsed()
+    );
     Ok(())
 }

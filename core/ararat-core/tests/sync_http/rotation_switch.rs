@@ -403,7 +403,11 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         return;
     }
     if !remove && !later {
-        mac.queue(vec![edit("lost")], vec![]).unwrap();
+        mac.queue(vec![edit("tombstone")], vec![]).unwrap();
+        mac.sync(&a, &g.secrets.content, &old, now, 128, &Workspace::default()).unwrap();
+        mac.queue(vec![edit("lost"), Operation {
+            key: edit("tombstone").key, verb: Verb::Delete, body: None,
+        }], vec![]).unwrap();
         relay.fault.set("commit");
         assert!(
             mac.sync(
@@ -426,7 +430,12 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         upload(&mut || advance(&mut mac, false).unwrap());
         a.abort_rotation(stale.id, None, now).unwrap();
         let mut writer = Replica::open(&peer_db, &peer_pins).unwrap();
-        writer.queue(vec![edit("changed")], vec![]).unwrap();
+        writer
+            .queue(
+                vec![edit("changed"), edit("survivor"), edit("overwrite")],
+                vec![],
+            )
+            .unwrap();
         assert_eq!(
             writer
                 .sync(
@@ -596,7 +605,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         assert_eq!(relay.rotation.borrow().last().unwrap().0, "abort");
         assert!(matches!(
             a.renew_rotation_stage(stage.id, None, now),
-            Err(RotationError::Http(409))
+            Err(StoreError(_, ararat_core::storage::StoreFailure::Http(409, _)))
         ));
         let db = Connection::open(&path).unwrap();
         empty(&db);
@@ -627,7 +636,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     } else {
         "wrong_receipt"
     });
-    assert!(matches!(reopen(), Err(RotationError::Failed(_))));
+    assert!(matches!(reopen(), Err(StoreError(_, ararat_core::storage::StoreFailure::Other))));
     assert!(relay.fault.get().is_empty());
     same_request("switch");
     let now = if later { now + 61 } else { now };
@@ -847,6 +856,19 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         );
         for _ in 0..60 {
             if status() == array([uint(1), uint(1), uint(if race { 3 } else { 2 })]) {
+                if race {
+                    let mut owner = Replica::open(&db, &pins).unwrap();
+                    pair_after_collection(
+                        &relay,
+                        &a,
+                        &g,
+                        &next,
+                        &secrets,
+                        &mut owner,
+                        &body,
+                        now + 61,
+                    );
+                }
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -862,6 +884,9 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         .open_roster_handoff(&other.id, &peer.sealing, &box_bytes)
         .unwrap();
     assert!(opened[0] == *secrets.recovery && opened[1] == *secrets.content);
+    if !later {
+        pair_after_collection(&relay, &a, &g, &next, &secrets, &mut Replica::open(&db, &pins).unwrap(), &body, now + 61);
+    }
     if later {
         let now = now + 61;
         relay.relay_time.set(now);
@@ -883,7 +908,16 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         };
         assert!(matches!(step(), RotationStep::Staged(_)));
         upload(&mut step);
-        assert!(matches!(step(), RotationStep::Committed(_)));
+        let RotationStep::Committed(latest) = step() else {
+            panic!()
+        };
+        let key = read(&latest.content, 3);
+        for stage in [tuple::<7>(&body)[2].clone(), Value::Null] {
+            let response = b
+                .state_request(3, &key, now, "base", encode(&array([stage, uint(2)])))
+                .unwrap();
+            assert_eq!(response.status, 200);
+        }
         assert!(
             a.lookup_replica_recovery(&secrets.phrase().unwrap(), now)
                 .is_err()
@@ -910,4 +944,456 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         }
         assert_eq!(relay.switch_status.get(), if removed { 403 } else { 409 });
     }
+}
+
+fn pair_after_collection(
+    relay: &Relay,
+    a: &SyncClient<'_>,
+    g: &Genesis,
+    next: &Epoch,
+    secrets: &EpochSecrets,
+    owner: &mut Replica<'_>,
+    body: &Value,
+    now: u64,
+) {
+    let operator = public_key(&OPERATOR);
+    relay.relay_time.set(now);
+    let read = ararat_core::sync::crypto::epoch_key(&secrets.content, next.group(), 2, "relay");
+    let raw = relay
+        .rotation
+        .borrow()
+        .iter()
+        .rev()
+        .find(|r| r.0 == "upload")
+        .unwrap()
+        .1
+        .clone();
+    let upload = decode(&raw, LOG_LIMIT).unwrap();
+    let directory = decode(tuple::<3>(&upload)[2].as_bytes().unwrap(), LOG_LIMIT).unwrap();
+    let entries = directory
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let [id, desc, rev] = tuple(item);
+            let revision = rev.as_integer().map(|r| u64::try_from(r).unwrap());
+            (
+                id.as_bytes().unwrap().as_slice().try_into().unwrap(),
+                desc.clone(),
+                revision,
+            )
+        })
+        .collect();
+    let directory = Directory {
+        base: next.base(),
+        entries,
+    };
+    let [_, _, _, _, _, head, link] = tuple(body);
+    assert!(
+        owner
+            .change_roster(
+                next.roster(),
+                &encode(head),
+                Some((
+                    directory,
+                    link.as_bytes().unwrap().as_slice().try_into().unwrap()
+                )),
+                a,
+                &g.secrets.content,
+                &read,
+                now
+            )
+            .unwrap()
+            .is_none()
+    );
+    let key = edit("changed").key;
+    let collected = next.roster().active_devices().len() == 1;
+    if collected {
+        owner
+            .queue(
+                vec![Operation {
+                    key: key.clone(),
+                    verb: Verb::Delete,
+                    body: None,
+                }],
+                vec![],
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let poll = owner.periodic_sync(a, &secrets.content, &read, now, 128, &Workspace::default());
+            assert_eq!(poll.sync.unwrap(), Progress::Current);
+            assert_eq!(poll.ack, Some(Ok(())));
+        }
+        for _ in 0..120 {
+            let (_, answer) = http("/rotation-status", "GET", &[], &[]);
+            if decode(&answer, 256).unwrap() == array([uint(1), uint(1), uint(5)]) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    let send = |owner: &mut Replica<'_>, operation: Operation| {
+        owner.queue(vec![operation], vec![]).unwrap();
+        assert_eq!(
+            owner.sync(a, &secrets.content, &read, now, 128, &Workspace::default()).unwrap(),
+            Progress::Current
+        );
+    };
+    if !collected {
+        send(owner, edit("overlay"));
+        send(owner, Operation { key: edit("overlay").key, verb: Verb::Delete, body: None });
+    }
+    let (pin, floors) = owner.pairing_pin(a, next, &secrets.content).unwrap();
+    assert_eq!(pin.floor, if collected { 5 } else { 1 });
+    let keys = DeviceKeys::generate().unwrap();
+    let c = SyncClient::new(
+        relay,
+        loopback(),
+        next.group(),
+        GENERATION,
+        keys.signing.clone(),
+    )
+    .unwrap()
+    .for_replica_pair();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("third");
+    let backup = dir.path().join("backup");
+    let pins = Arc::new(MemoryPins::default());
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let (mut sponsor, code) = Sponsor::create(now).unwrap();
+    let id = sponsor.id();
+    a.create_pair(id, now).unwrap();
+    let candidate = keys.candidate().unwrap();
+    c.reserve_pair(id, candidate.sign).unwrap();
+    let (joiner, ke1) = Joiner::start(id, code, now + 300, now).unwrap();
+    let ke2 = sponsor.start(&ke1, candidate.sign, now).unwrap();
+    let (mut joiner, ke3) = joiner.finish(&ke2, now).unwrap();
+    let mut sponsor = sponsor.finish(&ke3, now).unwrap();
+    let incoming = sponsor
+        .receive_candidate(&joiner.send_candidate(candidate, now).unwrap(), now)
+        .unwrap();
+    let offer = sponsor
+        .confirm_replica(incoming, AdmissionTarget::current(next), pin, now)
+        .unwrap();
+    let target = joiner.receive_target(&offer, now).unwrap();
+    let proof = joiner.admit(&store, target, &keys, now).unwrap();
+    let proposal = sponsor.admit(&proof, next, secrets, &g.keys, now).unwrap();
+    owner
+        .admit_device(
+            a,
+            next,
+            &secrets.content,
+            &operator,
+            &proposal,
+            floors.clone(),
+            &mut false,
+        )
+        .unwrap();
+    let boot = c.replica_bootstrap(now, &operator).unwrap();
+    let roster = ararat_core::sync::roster::Roster::verify(
+        &boot.revisions,
+        next.group(),
+        GENERATION,
+        g.keys.candidate().unwrap().sign,
+    )
+    .unwrap();
+    let opened = target
+        .open_handoff(&keys, &roster, boot.handoff.as_ref().unwrap())
+        .unwrap();
+    let epoch = Epoch::verify_roster(
+        &boot.revisions,
+        next.group(),
+        GENERATION,
+        g.keys.candidate().unwrap().sign,
+        &opened.content,
+    )
+    .unwrap();
+    store.sync_backup(backup.clone()).unwrap();
+    struct During<'a> {
+        relay: &'a Relay,
+        starts: Cell<u8>,
+        fetched: RefCell<std::collections::BTreeSet<Vec<u8>>>,
+        fault: &'static str,
+        boundary: Option<Value>,
+        commit: RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+    }
+    impl Transport for During<'_> {
+        fn execute(&self, r: Request) -> Result<Response, StoreError> {
+            if r.url.ends_with("/ack") && let Some(boundary) = &self.boundary {
+                let mut reply = self.relay.execute(r)?;
+                reply.body = encode(&array([Value::Null, boundary.clone()]));
+                return Ok(reply);
+            }
+            let start = r.url.ends_with("/page") && r.body == encode(&array([text("start")]));
+            let base = r.url.ends_with("/base");
+            let page = r.url.ends_with("/page") && !start;
+            if start {
+                self.starts.set(self.starts.get() + 1);
+            }
+            let status = match self.fault {
+                "old start" if start => 400,
+                "old base" if base => 404,
+                "rotated" if base && !self.fetched.borrow().is_empty() => 401,
+                "race" if base && self.starts.get() == 1 => 409,
+                "race" if base && self.starts.get() == 2 && !self.fetched.borrow().is_empty() => {
+                    return Err(StoreError::network());
+                }
+                "race" if page && self.starts.get() == 4 => 409,
+                "race" if page && self.starts.get() == 5 => 429,
+                _ => 0,
+            };
+            if status != 0 {
+                return Ok(Response {
+                    status,
+                    body: vec![],
+                });
+            }
+            if base {
+                assert!(self.fetched.borrow_mut().insert(r.body.clone()));
+            }
+            let mut reply = self.relay.execute(r)?;
+            if start && self.starts.get() == 6 {
+                self.commit.borrow_mut().take().unwrap()();
+            }
+            if start && self.fault == "floor" {
+                let decoded = decode(&reply.body, LOG_LIMIT)?;
+                let [head, boundary, base, bits] = tuple(&decoded);
+                let forged = array([uint(4), tuple::<2>(boundary)[1].clone()]);
+                reply.body = encode(&array([head.clone(), forged, base.clone(), bits.clone()]));
+            }
+            if start && self.fault == "bitmap" {
+                let decoded = decode(&reply.body, LOG_LIMIT)?;
+                let [head, boundary, base, _] = tuple(&decoded);
+                reply.body = encode(&array([
+                    head.clone(),
+                    boundary.clone(),
+                    base.clone(),
+                    bytes([0]),
+                ]));
+            }
+            if base && self.fault == "chunk" {
+                *reply.body.last_mut().unwrap() ^= 1;
+            }
+            if page && self.fault == "race" && self.starts.get() == 3 {
+                let decoded = decode(&reply.body, LOG_LIMIT)?;
+                let [head, _, rows, cursor, done, limit] = tuple(&decoded);
+                reply.body = encode(&array([
+                    head.clone(),
+                    array([]),
+                    rows.clone(),
+                    cursor.clone(),
+                    done.clone(),
+                    limit.clone(),
+                ]));
+            }
+            Ok(reply)
+        }
+    }
+    let client = |t| {
+        SyncClient::new(
+            t,
+            loopback(),
+            next.group(),
+            GENERATION,
+            keys.signing.clone(),
+        )
+        .unwrap()
+        .for_replica_pair()
+    };
+    let saved = store.sync_paired_pin(candidate.id).unwrap();
+    let pending = store.sync_pending().unwrap();
+    let monitor = Connection::open(&path).unwrap();
+    let version = || {
+        monitor
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let faults: &[_] = if collected {
+        &["old start", "old base", "rotated", "bitmap", "chunk"]
+    } else {
+        &["floor"]
+    };
+    for &fault in faults {
+        let transport = During {
+            relay,
+            starts: Cell::new(0),
+            fetched: Default::default(),
+            fault,
+            boundary: None,
+            commit: RefCell::new(None),
+        };
+        let failed = SyncClient::new(
+            &transport,
+            loopback(),
+            next.group(),
+            GENERATION,
+            keys.signing.clone(),
+        )
+        .unwrap()
+        .for_replica_pair();
+        let err = Creator::join(
+            &store,
+            &failed,
+            &epoch,
+            &opened.content,
+            &mut JoinDownload::default(),
+        )
+        .err()
+        .unwrap();
+        if fault == "rotated" {
+            assert_eq!(err.1, ararat_core::storage::StoreFailure::GroupKeyChanged);
+        }
+        assert_eq!(version(), before);
+        assert!(pins.read().unwrap().is_none() && !store.replica_active());
+        assert_eq!(store.sync_paired_pin(candidate.id).unwrap(), saved);
+        assert_eq!(store.sync_pending().unwrap(), pending);
+    }
+    let choices = ararat_core::sync::initial::Choices::default();
+    if !collected {
+        assert_eq!(*floors.end(), 3);
+        let transport = During {
+            relay,
+            starts: Cell::new(0),
+            fetched: Default::default(),
+            fault: "ack",
+            boundary: Some(array([uint(pin.revision), head.clone()])),
+            commit: RefCell::new(None),
+        };
+        let mut saved = JoinDownload::default();
+        Creator::join(&store, &c, &epoch, &opened.content, &mut saved).unwrap();
+        let failed = client(&transport);
+        let err = Creator::approved_join(&store, &failed, &epoch, &opened.content, &mut saved)
+            .err().unwrap();
+        assert_eq!(err, StoreError::join_changed());
+        assert_eq!(version(), before);
+        let forged = During {
+            relay,
+            starts: Cell::new(0),
+            fetched: Default::default(),
+            fault: "floor",
+            boundary: None,
+            commit: RefCell::new(None),
+        };
+        let failed = client(&forged);
+        for name in ["overlay", "tombstone"] {
+            send(owner, edit(name));
+            let fresh = |c: &SyncClient<'_>| -> Result<(), StoreError> {
+                Creator::join(&store, c, &epoch, &opened.content, &mut JoinDownload::default()).map(|_| ())
+            };
+            fresh(&c).unwrap();
+            forged.fetched.borrow_mut().clear();
+            assert_eq!(fresh(&failed).err().unwrap().0, "Invalid pinned deletion evidence");
+            assert_eq!(version(), before);
+        }
+        let mut download = JoinDownload::default();
+        let joined = Creator::join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+        let preview = joined.preview(&backup, &choices).unwrap();
+        drop(joined);
+        let joined = Creator::approved_join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+        joined.install(&store, &backup, &choices, preview.approved_content).unwrap();
+        let third = Replica::open(&monitor, &*pins).unwrap();
+        for name in ["overlay", "tombstone"] {
+            assert_eq!(third.state().frontiers()[&edit(name).key][0].operation.body.as_deref(), Some(b"true".as_slice()));
+        }
+        return;
+    }
+    let original = Creator::join(
+        &store,
+        &c,
+        &epoch,
+        &opened.content,
+        &mut JoinDownload::default(),
+    )
+    .unwrap()
+    .preview(&backup, &choices)
+    .unwrap();
+    relay.relay_time.set(now + 61);
+    let transport = During {
+        relay,
+        starts: Cell::new(0),
+        fetched: Default::default(),
+        fault: "race",
+        boundary: None,
+        commit: RefCell::new(Some(Box::new(|| {
+            let mut change = edit("overwrite");
+            change.body = Some(b"false".to_vec());
+            owner.queue(vec![change], vec![]).unwrap();
+            assert_eq!(
+                owner
+                    .sync(
+                        a,
+                        &secrets.content,
+                        &read,
+                        now + 61,
+                        128,
+                        &Workspace::default()
+                    )
+                    .unwrap(),
+                Progress::Current
+            );
+        }))),
+    };
+    let c = client(&transport);
+    let mut download = JoinDownload::default();
+    let clock = || {
+        if transport.starts.get() == 2 && transport.fetched.borrow().len() == 1 {
+            return Err(StoreError(
+                "Reading group data".into(),
+                ararat_core::storage::StoreFailure::JoinPending,
+            ));
+        }
+        c.time()
+    };
+    let paced = client(&transport).with_relay_clock(&clock);
+    let paused = Creator::join(&store, &paced, &epoch, &opened.content, &mut download)
+        .err()
+        .unwrap();
+    assert_eq!(paused.1, ararat_core::storage::StoreFailure::JoinPending);
+    assert_eq!(version(), before);
+    let offline = Creator::join(&store, &c, &epoch, &opened.content, &mut download)
+        .err()
+        .unwrap();
+    assert_eq!(offline, StoreError::network());
+    assert_eq!(version(), before);
+    let busy = Creator::join(&store, &c, &epoch, &opened.content, &mut download)
+        .err()
+        .unwrap();
+    assert_eq!(busy.1, ararat_core::storage::StoreFailure::Http(429, None));
+    assert_eq!(transport.starts.get(), 5);
+    assert_eq!(version(), before);
+    let changed = Creator::join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+    drop(changed);
+    let changed = Creator::approved_join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+    assert!(
+        changed
+            .install(&store, &backup, &choices, original.approved_content)
+            .is_err()
+    );
+    assert!(!store.replica_active());
+    assert_eq!(version(), before);
+    let joined = Creator::join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+    let preview = joined.preview(&backup, &choices).unwrap();
+    drop(joined);
+    let joined = Creator::approved_join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+    assert_eq!(transport.fetched.borrow().len(), 2);
+    joined
+        .install(&store, &backup, &choices, preview.approved_content)
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    let third = Replica::open(&db, &*pins).unwrap();
+    assert!(!third.state().frontiers().contains_key(&key));
+    assert!(
+        third
+            .state()
+            .frontiers()
+            .contains_key(&edit("survivor").key)
+    );
+    assert_eq!(
+        third.state().frontiers()[&edit("overwrite").key][0]
+            .operation
+            .body
+            .as_deref(),
+        Some(b"false".as_slice())
+    );
 }

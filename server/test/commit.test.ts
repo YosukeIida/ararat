@@ -964,7 +964,7 @@ test.each(["overlay", "added"])("one excess item in %s rejects the commit withou
 
 test("commit reserves the next rotation and unused proof allowance down to the last byte", async () => {
   const body = await attempt(await reserve());
-  const reserveBytes = 998 * 262144 + 15 * 1024 * 1024 + 256 * 1024 + 101760 * 1368;
+  const reserveBytes = 998 * 262140 + 4096 + 15 * 1024 * 1024 + 256 * 1024 + 101760 * 1368;
   let free = reserveBytes + encode(body).length + 4096 - 1;
   vi.spyOn(RelayStorage.prototype, "fits").mockImplementation(growth => growth <= free);
   expect(await result(await post("commit", body), 507)).toEqual([507n, null]);

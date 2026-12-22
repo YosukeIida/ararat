@@ -6,6 +6,8 @@ import {
 } from "./storage";
 import { binary, cbor, decode, encode, equal, fromKey, hash, now, requireThat, tuple, uint, validSignature, type Bytes } from "./wire";
 
+export const maxRevision = 512n;
+
 export async function candidate(body: Bytes) {
   const value = values(decode(body), 7);
   requireThat(value.length === 6 || value.length === 7);
@@ -40,6 +42,7 @@ export function prepare(
     db.query("UPDATE stage SET expires = ? WHERE lease = ?", leaseExpiry, lease.id);
   } else {
     requireThat(value.lease === null, 409);
+    if (target.target.startsWith("/v2/")) requireThat(BigInt(group.revision) < maxRevision, 507);
     db.capacity(group, 256, 0, true);
     db.mutation(target, auth, 1);
     db.query("INSERT OR REPLACE INTO provisional VALUES (1, ?, ?, ?, ?, ?)",
@@ -113,7 +116,10 @@ export async function proposal(body: Bytes, group: GroupRow, auth: Proof, sign: 
     ], binary(approval, 64)), 401);
     frozen = heads;
   }
-  return { next, rotating, newcomer, invitation, finalHead, committed, leaseId, snap, newCapsule, frozen };
+  const metadata = next.raw.length + 128 + committed.reduce((sum, item) => sum + item.box.length + 96, 0) +
+    (newcomer ? 128 : 0) + (snap ? snap.raw.length + encode(frozen ?? next.cutoff).length + encode(next.cutoff).length + 256 : 0) +
+    (newCapsule ? newCapsule.length - group.capsule.byteLength : 0);
+  return { next, rotating, newcomer, invitation, finalHead, committed, leaseId, snap, newCapsule, frozen, metadata };
 }
 
 export function commit(
@@ -121,7 +127,7 @@ export function commit(
   input: Awaited<ReturnType<typeof proposal>>, generation: Bytes,
 ) {
   const state = target.target.startsWith("/v2/");
-  const { next, rotating, newcomer, invitation, finalHead, committed, leaseId, snap, newCapsule, frozen } = input;
+  const { next, rotating, newcomer, invitation, finalHead, committed, leaseId, snap, newCapsule, frozen, metadata } = input;
   requireThat(matches(group.group_id, next.group) && equal(generation, next.generation));
   if (!state && !recovering && matches(group.roster_hash, next.hash)) {
     db.mutation(target, auth, 0);
@@ -129,7 +135,7 @@ export function commit(
   }
   requireThat(next.revision === BigInt(group.revision + 1) && next.prior &&
     matches(group.roster_hash, next.prior) && next.epoch === BigInt(group.epoch + Number(rotating)), 409);
-  requireThat(next.revision <= (rotating ? 512n : 496n), 507);
+  requireThat(next.revision <= (rotating ? maxRevision : 496n), 507);
   const previous = db.get<{ entry: ArrayBuffer }>("SELECT entry FROM roster WHERE revision = ?", group.revision);
   requireThat(previous, 500);
   const [prior] = tuple(decode(bytes(previous.entry)), 3);
@@ -195,9 +201,6 @@ export function commit(
     checkChunks(db, stage, snap);
   }
 
-  const metadata = next.raw.length + 128 + committed.reduce((sum, item) => sum + item.box.length + 96, 0) +
-    (newcomer ? 128 : 0) + (snap ? snap.raw.length + encode(frozen ?? next.cutoff).length + encode(next.cutoff).length + 256 : 0) +
-    (newCapsule ? newCapsule.length - group.capsule.byteLength : 0);
   db.capacity(group, metadata, 0, rotating);
   if (!state) db.mutation(target, auth, rotating ? 28 : 13, rotating ? "protection" : "ordinary", replacing, rotating);
   else if (!rotating) db.mutation(target, auth, 19, "ordinary", replacing);

@@ -3,14 +3,19 @@ import { same, values } from "./objects";
 import type { Proof, Route } from "./routes";
 import { checkDependencies, digest, signed } from "./state";
 import {
-  bind, bytes, cleanupLimit, matches, metaSlot, protectionLimit, randomId, rotationWrites, type GroupRow, type RelayStorage,
+  bind, bytes, cleanupLimit, matches, metaSlot, protectionLimit, randomId, rotationWrites, untilMidnight, type GroupRow, type RelayStorage,
 } from "./storage";
-import { binary, cbor, decode, encode, equal, now, requireThat, tuple, uint, type Bytes, type Value } from "./wire";
+import { binary, cbor, decode, encode, equal, failure, HttpError, now, requireThat, tuple, uint, type Bytes, type Value } from "./wire";
 
 const payload = 262140;
 const stride = 1000;
 const overhead = 15 * 1024 * 1024 + 256 * 1024;
-const maximum = 998 * 262144 + overhead;
+const maximum = 998 * payload + overhead + 4096;
+
+function reservation(size: number) {
+  const chunks = Math.min(998, Math.ceil(size / payload) + 2);
+  return Math.min(rotationWrites, chunks * 8 + 64 * 16 + 3 * 64 + 128 * 8);
+}
 
 type Stage = {
   slot: number; size: number; controls: number; retries: number; attempts: number; count: number; total: number;
@@ -109,9 +114,10 @@ export function rotate(db: RelayStorage, group: GroupRow, target: Route, auth: P
       requireThat(lease.purpose === "rotation" && matches(lease.holder, auth.device) && matches(lease.checkpoint, parent), 409);
       return cbor([bytes(lease.id), BigInt(lease.expires), head]);
     }
+    requireThat(BigInt(group.revision) < membership.maxRevision, 507);
     db.capacity(group, 0, Number(size) + overhead + 4096, true);
     const id = bind(randomId());
-    db.mutation(target, auth, 16, "reserve");
+    db.mutation(target, auth, 16, { reserve: reservation(Number(size)) });
     db.query("INSERT OR REPLACE INTO lease VALUES (1, ?, ?, 'rotation', ?, ?, x'', ?, ?, ?)",
       id, bind(auth.device), group.roster_hash, bind(parent), expires, Number(!!auth.recoveryProof), budget.day);
     db.query("INSERT INTO rotation(id,size,controls,retries,attempts,count,total) VALUES (?,?,1,0,0,0,0)", id, Number(size));
@@ -127,17 +133,24 @@ export function rotate(db: RelayStorage, group: GroupRow, target: Route, auth: P
   const retry = upload && uint(number) < BigInt(stage.count);
   const cost = upload ? 8 : update ? 64 : 16;
   const renew = budget.day !== lease.day;
-  const exhausted = renew ? budget.protection + rotationWrites > protectionLimit :
-    budget.remaining < cost + 8 || budget.protection + cost > protectionLimit;
+  const reserve = reservation(stage.size);
+  const daily = renew && budget.protection + reserve > protectionLimit;
+  const abort = target.kind === "abort";
+  const release = abort || (!!update && stage.attempts === 2);
+  const exhausted = !renew && (budget.remaining < cost + (release ? 0 : 8) ||
+    budget.protection + cost > protectionLimit);
   const space = update ? 256 * 1024 : upload && !retry ? body.length + 4096 : 0;
-  if (exhausted || (space && !db.fits(space, true)) || (retry && stage.retries >= 128) ||
-      (!upload && !update && stage.controls >= 64)) {
+  const limited = (space && !db.fits(space, true)) || (retry && stage.retries >= 128) ||
+    (!upload && !update && stage.controls >= 64);
+  if (daily || exhausted || limited) {
+    const permanent = limited || (update && (update.input.next.revision > membership.maxRevision ||
+      !db.fitsMetadata(group, update.input.metadata, true))) ||
+      (upload && !retry && stage.total + binary(chunk).length > stage.size);
     db.query("DELETE FROM lease");
     db.query("UPDATE day_budget SET remaining=0, protection=min(?,protection+3) WHERE day=?", protectionLimit, budget.day);
-    return cbor([507n, null], 507);
+    return failure(new HttpError(507, daily && !permanent ? untilMidnight() : null));
   }
-  const abort = target.kind === "abort";
-  db.mutation(target, auth, cost, renew ? "reserve" : "protection", false, abort);
+  db.mutation(target, auth, cost, renew ? { reserve } : "protection", false, release);
   if (renew) db.query("UPDATE lease SET day=?", budget.day);
   if (update) return install(db, group, target, auth, generation, update, stage);
   if (abort) {
@@ -192,8 +205,8 @@ export function retire(db: RelayStorage, floor: bigint, wake?: bigint) {
   if (lease?.purpose === "rotation") wake = sooner(BigInt(lease.expires));
   const old = db.query<{ rowid: number }>("SELECT rowid FROM item WHERE e<? LIMIT 32", group.epoch);
   const current = Number(tuple(db.meta(metaSlot.base), 3)[0]);
-  const stage = db.get<{ slot: number; parts: number; cut: number | null }>(
-    `SELECT slot,parts,cut FROM rotation WHERE (cut IS NULL AND id IS NOT ?)
+  const stage = db.get<{ slot: number; parts: number; cut: number | null; idx: ArrayBuffer }>(
+    `SELECT slot,parts,cut,idx FROM rotation WHERE (cut IS NULL AND id IS NOT ?)
      OR (cut IS NOT NULL AND (slot<>? AND parts>0 OR cut<=? AND (slot<>? OR maps=1)))
      ORDER BY slot LIMIT 1`, lease?.id ?? null, current, Number(floor), current);
   if (!old.length && !stage) return wake;
@@ -206,8 +219,9 @@ export function retire(db: RelayStorage, floor: bigint, wake?: bigint) {
     const active = stage.slot === current;
     const maps = !stage.cut || BigInt(stage.cut) <= floor;
     const start = stride * stage.slot;
+    const end = active ? stage.parts + Number(uint(tuple(decode(bytes(stage.idx)), 7)[4])) : maps ? stride : stage.parts;
     const rows = db.query<{ n: number }>("SELECT n FROM base WHERE n>=? AND n<? LIMIT 32",
-      start + (active ? stage.parts : 0), start + (maps ? stride : stage.parts));
+      start + (active ? stage.parts : 0), start + end);
     for (const row of rows) db.query("DELETE FROM base WHERE n=?", row.n);
     if (rows.length < 32) {
       if (active) db.query("UPDATE rotation SET maps=0 WHERE slot=?", stage.slot);

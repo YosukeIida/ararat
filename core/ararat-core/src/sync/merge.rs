@@ -1279,6 +1279,12 @@ impl State {
         self.rows.take();
         self.entries
             .retain(|key, _| key.id != id || super::replica::family(key) != family);
+        self.insert_verified(entries, family, id)
+    }
+    pub(super) fn from_base(epoch: u64, high_water: Clock) -> Self {
+        Self { epoch, high_water, ..Self::default() }
+    }
+    pub(super) fn insert_verified(&mut self, entries: Vec<Entry>, family: &str, id: &str) -> Result<()> {
         for entry in entries {
             let key = &entry.operation.key;
             validate_field(&entry.operation)?;
@@ -1299,7 +1305,7 @@ impl State {
             {
                 return Err(invalid("Invalid item frontier"));
             }
-            let values = self.entries.entry(key.clone()).or_default();
+            let values = self.entries.entry(key.clone()).or_insert_with(|| Vec::with_capacity(1));
             if values.last().is_some_and(|prior| prior.dot >= entry.dot) {
                 return Err(invalid("Unordered frontier"));
             }

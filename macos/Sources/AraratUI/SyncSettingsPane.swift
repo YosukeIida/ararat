@@ -110,7 +110,15 @@ final class SyncSettingsModel: ObservableObject {
     @Published private var running = false
     var busy: Bool { running || status.restoreBusy }
     @Published var error: String?
-    @Published var preview: SyncInitialPreview?
+    @Published var preview: SyncInitialPreview? {
+        didSet { if preview == nil { reviewNotice = nil } }
+    }
+    private(set) var reviewNotice: String?
+    private static let changedReview = "This Mac or the sync group changed during your review. Check the updated merge before you approve it."
+    var announceReview: (String) -> Void = { message in
+        NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
     @Published var provision: Data?
@@ -135,9 +143,17 @@ final class SyncSettingsModel: ObservableObject {
             case .status(let status):
                 if status.canSetUp { self.preview = nil }
                 self.status = status
-            case .preview(let preview, let answers):
+            case .preview(let preview, let answers, let changed):
                 do {
                     self.choices = try SyncSettingsChoices.restored(preview, answers: answers)
+                    if changed, self.reviewNotice == nil {
+                        let choices = self.choices
+                        let kept = !choices.profiles.isEmpty || !choices.directories.isEmpty ||
+                            !choices.values.isEmpty || !choices.keepLocal.isEmpty
+                        let notice = Self.changedReview + (kept ? " Answers that still apply were kept." : "")
+                        self.reviewNotice = notice
+                        self.announceReview(notice)
+                    }
                     self.preview = preview
                 } catch {
                     self.preview = nil
@@ -218,7 +234,14 @@ final class SyncSettingsModel: ObservableObject {
     }
 
     func refreshPreview(_ next: SyncSettingsChoices) {
-        run({ _ = try $0.preview(choices: next.json(), answers: JSONEncoder().encode(next.answers)) })
+        run({ try $0.refreshPreview(choices: next.json(), answers: JSONEncoder().encode(next.answers)) })
+    }
+
+    func reviewLater() {
+        run({ $0.closePreview() }) {
+            self.preview = nil
+            self.choices = SyncSettingsChoices()
+        }
     }
 
     func approvePreview() {
@@ -602,12 +625,7 @@ struct SyncSettingsPane: View {
     }
 
     private func previewCard(_ preview: SyncInitialPreview) -> some View {
-        SyncReviewCard(preview: preview, choices: model.choices, update: model.refreshPreview, later: {
-            model.run({ $0.closePreview() }) {
-                model.preview = nil
-                model.choices = SyncSettingsChoices()
-            }
-        }, approve: model.approvePreview)
+        SyncReviewCard(preview: preview, notice: model.reviewNotice, choices: model.choices, update: model.refreshPreview, later: model.reviewLater, approve: model.approvePreview)
         .disabled(model.busy || model.status.receiving)
     }
 
@@ -663,7 +681,6 @@ struct SyncSettingsPane: View {
                 model.run({ try $0.cancelPairing() }) { model.closePairing() }
             }
             .background { SettingsMarker(id: "sync-cancel-pairing") }
-            .disabled(model.status.receiving)
         }
         .background { SettingsMarker(id: "sync-pairing-card") }
     }

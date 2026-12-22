@@ -19,8 +19,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
+mod base;
 mod creator;
 mod join;
+pub use join::JoinDownload;
 pub use creator::Creator;
 pub(super) use creator::creator_head;
 mod journal;

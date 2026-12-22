@@ -34,6 +34,8 @@ pub enum SyncFailureKind {
     TemporaryDatabase,
     InterruptedReset,
     InterruptedAdmission,
+    JoinPending,
+    JoinChanged,
     ReviewRequired,
     HistoryLimit { reset: u64 },
     Other,
@@ -78,10 +80,12 @@ impl From<StoreError> for CoreError {
         let kind = match error.1 {
             StoreFailure::HistoryLimit(reset) => SyncFailureKind::HistoryLimit { reset },
             StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
+            StoreFailure::JoinPending => SyncFailureKind::JoinPending,
+            StoreFailure::JoinChanged => SyncFailureKind::JoinChanged,
             StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
-            StoreFailure::DatabaseBusy | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
+            StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
         };
         Self::Sync { message: error.0, kind }
     }
@@ -282,7 +286,7 @@ impl Platform {
 
     fn request_raw(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<SyncHttpResponse> {
         let range = request.is_history_range();
-        let page = if request.url.ends_with("/page") {
+        let page = if request.url.ends_with("/page") || request.url.ends_with("/base") {
             request.headers.iter().find(|(key, _)| key == "Ararat-Auth-Time")
                 .and_then(|(_, value)| value.parse::<u64>().ok())
                 .map(|at| (at, self.0.clock(), std::time::Instant::now()))
