@@ -2314,7 +2314,7 @@ fn late_join(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, dir: &std::path::Path, gro
     assert_eq!(ranges.lock().unwrap().len(), usize::from(recreate));
     let requests = third.log.lock().unwrap().len();
     if !first.readiness {
-        assert!(preview(map_profile(&first)).readiness);
+        approve_profiles(&first, |answers| Ok(preview(answers.clone()))).unwrap();
     }
     preview("{}".into());
     assert_eq!(third.log.lock().unwrap().len(), requests);
@@ -2345,6 +2345,28 @@ fn join_after_reordered_tab_closes() {
     assert_eq!(drain(&b, &other, &again.1), 0);
     assert_eq!(drain(&a, &mac, &group), 0);
     same_contents(&a, &b);
+}
+
+#[test]
+#[ignore]
+fn late_join_with_two_shared_profiles() {
+    let (a, mac, dir, group) = creator();
+    let ops = vec![
+        Op::Put(Record::ProfileName {
+            directory: "Profile 2".into(),
+            value: ProfileName { name: "Work".into(), user_renamed: false },
+        }),
+        Op::Put(Record::ProfileBinding {
+            directory: "Profile 2".into(),
+            profile_id: ProfileId([1; 16]),
+        }),
+    ];
+    a.store.write_confirmed(ops.clone()).unwrap();
+    for op in ops { a.workspace.lock().unwrap().apply(&op); }
+    a.create_space_in_profile("w".into(), "Work".into(), "work".into(), "Profile 2".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    late_join(&a, &mac, &dir, &group, false);
 }
 
 #[test]

@@ -2914,15 +2914,24 @@ fn install(j: &AdmittedPeer, other: &Arc<Mac>) -> Result<(), CoreError> {
     advance(61_000);
     let (b, paired, backup) = j;
     let first = paired.join_replica_preview(b.clone(), backup.clone(), "{}".into(), other.clone())?;
-    let mut answers = if first.readiness { "{}".into() } else { map_profile(&first) };
-    let preview = |answers: &String| paired.join_replica_preview(b.clone(), backup.clone(), answers.clone(), other.clone());
+    let (approved, answers) = approve_profiles(&first, |answers| {
+        paired.join_replica_preview(b.clone(), backup.clone(), answers.clone(), other.clone())
+    })?;
+    paired.install_replica(b.clone(), backup.clone(), approved.approval, answers, other.clone())
+}
+
+fn approve_profiles(
+    first: &SyncInitialPreview,
+    preview: impl Fn(&String) -> Result<SyncInitialPreview, CoreError>,
+) -> Result<(SyncInitialPreview, String), CoreError> {
+    let mut answers = if first.readiness { "{}".into() } else { map_profile(first) };
     let mut approved = preview(&answers)?;
     if !approved.readiness {
         let info: serde_json::Value = serde_json::from_str(&approved.preview_json).unwrap();
         let mut choices = info["choices"].clone();
         for question in info["questions"].as_array().unwrap() {
-            assert_eq!(question["key"]["kind"], "profile_name");
-            assert_eq!(question["field"], "name");
+            assert_eq!(question["key"]["kind"], "profile_name", "{}", approved.preview_json);
+            assert_eq!(question["field"], "name", "{}", approved.preview_json);
             choices["values"].as_array_mut().unwrap().push(serde_json::json!({
                 "key": question["key"], "field": "name", "choice": "Remote"
             }));
@@ -2931,7 +2940,7 @@ fn install(j: &AdmittedPeer, other: &Arc<Mac>) -> Result<(), CoreError> {
         approved = preview(&answers)?;
     }
     assert!(approved.readiness, "{}", approved.preview_json);
-    paired.install_replica(b.clone(), backup.clone(), approved.approval, answers, other.clone())
+    Ok((approved, answers))
 }
 
 fn second(dir: &std::path::Path, name: &str) -> (Arc<WorkspaceStore>, Arc<Mac>) {
@@ -5014,4 +5023,116 @@ fn head_with_an_earlier_roster_stops_after_one_request() {
 #[ignore]
 fn head_with_an_unknown_roster_stops_after_one_request() {
     head_with_another_roster(99);
+}
+
+fn early_ack(extra: usize, edit: bool) {
+    let (a, mac, dir, group) = creator();
+    let (c, third) = second(&dir, "c");
+    let first = admit(&a, &mac, &group, &c, &third, dir.join("before-c").display().to_string());
+    install(&first, &third).unwrap();
+    if edit { c.create_tab("w".into(), "https://local.test".into()).unwrap(); }
+    for i in 0..extra {
+        let (b, other) = second(&dir, &format!("b{i}"));
+        let peer = admit(&a, &mac, &group, &b, &other, dir.join(format!("before-b{i}")).display().to_string());
+        install(&peer, &other).unwrap();
+        if extra == 1 {
+            let status = || {
+                let (code, body, _) = send("GET", &format!("{}/rotation-status",loopback()), vec![], &[]);
+                assert_eq!(code, 200);
+                decode(&body, 256).unwrap()
+            };
+            let floor = collection_floor(&mac, &group);
+            assert!(poll(&a, &mac, &group));
+            assert!(poll(&b, &other, &peer.1));
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let before = status();
+            eprintln!("before first ACK {before:?}");
+            assert_eq!(before, array([uint(3),uint(2),uint(floor)]));
+        }
+    }
+    if edit {
+        a.create_tab("w".into(), "https://remote.test".into()).unwrap();
+        advance(61_000);
+        a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
+    }
+    advance(61_000);
+    let from = third.log.lock().unwrap().len();
+    for _ in 0..6 {
+        let cycle = c.run_replica_sync(first.1.credential_bytes().unwrap(), third.clone(), true, true).unwrap();
+        if matches!(cycle.progress, SyncReplicaProgress::Current) && cycle.pending == 0 { break; }
+        advance(61_000);
+    }
+    if edit {
+        assert!(tabs(&a).iter().all(|id| tabs(&c).contains(id)));
+    }
+    let log = third.log.lock().unwrap();
+    let requests = &log[from..];
+    let failed = requests.iter().position(|r|r.2.ends_with("/ack") && r.3 == 400).unwrap();
+    assert!(requests[failed+1..].iter().any(|r|r.2.contains("/bootstrap")));
+    assert!(requests[failed+1..].iter().filter(|r|r.2.ends_with("/ack") && r.3 == 200).count() >= 2);
+    assert_eq!(c.replica_pending().unwrap().edits,0);
+}
+#[test]
+#[ignore]
+fn first_ack_after_admission() { early_ack(1,false); }
+#[test]
+#[ignore]
+fn first_ack_after_two_admissions_and_edits() { early_ack(2,true); }
+
+#[test]
+#[ignore]
+fn first_ack_refused_without_admission() {
+    let (a, mac, dir, group) = creator();
+    let (c, third) = second(&dir, "c");
+    let first = admit(&a, &mac, &group, &c, &third, dir.join("before-c").display().to_string());
+    install(&first, &third).unwrap();
+    for status in [400,403] {
+        advance(61_000);
+        third.reject_ack.lock().unwrap().replace(status);
+        let error = c.run_replica_sync(first.1.credential_bytes().unwrap(), third.clone(), false, true).err().unwrap();
+        assert!(error.to_string().contains(&format!("HTTP {status}")));
+    }
+}
+
+#[test]
+#[ignore]
+fn first_ack_after_key_rotation() {
+    use ararat_core::sync::{membership::RecoverySelection, replica::RotationStep};
+    let (a, mac, dir, group) = creator();
+    let (c, third) = second(&dir, "c");
+    let first = admit(&a, &mac, &group, &c, &third, dir.join("before-c").display().to_string());
+    install(&first, &third).unwrap();
+    advance(61_000);
+    let adapter = Platform(mac.clone());
+    let client = group.client(&adapter).unwrap();
+    a.store.with_replica(|r| {
+        r.prepare_rotation(&client, &first.1.epoch, &group.secrets.content, RecoverySelection { lost: &[], keep: &[] }, &[])?;
+        for _ in 0..30 {
+            match r.advance_rotation(&client, &group.device.keys, &first.1.epoch, &group.secrets.content, &public_key(&OPERATOR), client.time()?, false)? {
+                RotationStep::Committed(_) => return Ok(()),
+                RotationStep::Staged(_) | RotationStep::Pending | RotationStep::Ready => (),
+                _ => panic!("unexpected rotation outcome"),
+            }
+        }
+        panic!("rotation did not finish");
+    }).unwrap();
+    let result = c.run_replica_sync(first.1.credential_bytes().unwrap(), third.clone(), true, true).unwrap();
+    assert!(matches!(result.progress, SyncReplicaProgress::NewBase));
+}
+
+#[test]
+#[ignore]
+fn admission_during_install_needs_approval() {
+    let (a, mac, dir, group) = creator();
+    let (c, third) = second(&dir, "c");
+    let (_, joined, backup) = admit(&a, &mac, &group, &c, &third, dir.join("before-c").display().to_string());
+    let preview = |answers| joined.join_replica_preview(c.clone(), backup.clone(), answers, third.clone()).unwrap();
+    let answers = map_profile(&preview("{}".into()));
+    let approved = preview(answers.clone());
+    assert!(approved.readiness);
+    let (b, other) = second(&dir, "b");
+    admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    let result = joined.install_replica(c.clone(), backup, approved.approval, answers, third.clone());
+    assert!(matches!(result, Err(CoreError::Sync { kind: crate::SyncFailureKind::JoinChanged, .. })), "{result:?}");
+    assert!(!c.replica_active());
 }
