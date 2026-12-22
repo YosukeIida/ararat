@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) enum Change<'a> {
     Control,
+    Dismiss,
     Rebase(BTreeSet<Key>),
     Evidence,
     Install,

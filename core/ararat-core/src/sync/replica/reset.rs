@@ -78,34 +78,6 @@ pub enum Notice {
 pub enum RestoreLoss {
     RemoteDeletion,
     RetryDeadline,
-    UserDiscard,
-    Unknown,
-}
-
-pub(super) fn load_notices<'de, D: serde::Deserializer<'de>>(
-    reader: D,
-) -> std::result::Result<Vec<Notice>, D::Error> {
-    #[derive(Deserialize)]
-    enum Old {
-        RestoreDiscarded(Key),
-    }
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Current(Notice),
-        Previous(Old),
-    }
-
-    Ok(Vec::<Saved>::deserialize(reader)?
-        .into_iter()
-        .map(|saved| match saved {
-            Saved::Current(notice) => notice,
-            Saved::Previous(Old::RestoreDiscarded(key)) => {
-                Notice::restore(key, None, RestoreLoss::Unknown)
-            }
-        })
-        .collect())
 }
 
 fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
@@ -126,12 +98,15 @@ impl Notice {
                 kind: records::ItemBodyKind::Tab { url, saved_title },
                 ..
             }) => (
-                title.or(saved_title).unwrap_or_else(|| url.clone()),
+                title.into_iter().chain(saved_title)
+                    .find(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| url.clone()),
                 Some(url),
             ),
             other => (
                 other
                     .and_then(|item| item.title)
+                    .filter(|title| !title.trim().is_empty())
                     .unwrap_or_else(|| key.id.clone()),
                 None,
             ),
@@ -279,17 +254,34 @@ impl Replica<'_> {
     pub fn notices(&self) -> &[Notice] {
         &self.image.notices
     }
-    pub fn dismiss_notice(&mut self) -> Result<()> {
-        if !self.image.notices.is_empty() {
-            self.image.notices.remove(0);
-            self.save()?;
-        }
-        Ok(())
+    pub fn restore_offset(&self) -> u64 {
+        self.image.restore_offset
     }
+
+    pub fn dismiss_restores(&mut self, first: u64, count: u64) -> Result<()> {
+        let end = first.checked_add(count).ok_or_else(|| invalid("Invalid restore count"))?;
+        if first > self.image.restore_offset || end <= self.image.restore_offset {
+            return Ok(());
+        }
+        let mut left = end - self.image.restore_offset;
+        if left > self.image.notices.iter().filter(|n| matches!(n, Notice::RestoreDiscarded { .. })).count() as u64 {
+            return Err(invalid("Invalid restore count"));
+        }
+        self.image.notices.retain(|n| {
+            if left == 0 || matches!(n, Notice::Matched { .. }) {
+                return true;
+            }
+            left -= 1;
+            false
+        });
+        self.image.restore_offset = end;
+        self.persist(Change::Dismiss)
+    }
+
     pub fn dismiss_match(&mut self) -> Result<()> {
         if let Some(i) = self.image.notices.iter().position(|n| matches!(n, Notice::Matched { .. })) {
             self.image.notices.remove(i);
-            self.save()?;
+            self.persist(Change::Dismiss)?;
         }
         Ok(())
     }
@@ -304,7 +296,7 @@ impl Replica<'_> {
             Recovery::Stopped(reason, _) => Some(Review {
                 reason,
                 edits: self.pending(),
-                generation: self.image.pin.generation(),
+                generation: self.image.review_generation.unwrap_or_else(|| self.image.pin.generation()),
             }),
             _ => None,
         }
@@ -384,14 +376,6 @@ impl Replica<'_> {
     pub fn restore_deadline(&self) -> Option<u64> {
         self.image.contact.blocked_since?.checked_add(23 * DAY)
     }
-    pub fn discard_restore(&mut self, key: Key) -> Result<()> {
-        self.ensure_running()?;
-        if !self.blocked_restores().contains(&key) {
-            return Err(invalid("No pending restore"));
-        }
-        self.image.discard.insert(key);
-        self.save()
-    }
     pub(super) fn sample(&self, s: &Session<'_>, sample: &mut Option<Contact>) -> Result<Contact> {
         if let Some(now) = sample {
             return Ok(now.clone());
@@ -431,10 +415,7 @@ impl Replica<'_> {
                 self.save()?;
             }
         }
-        Ok(restores
-            .into_iter()
-            .filter(|k| expired || self.image.discard.contains(k))
-            .collect())
+        Ok(if expired { restores.into_iter().collect() } else { BTreeSet::new() })
     }
     pub(super) fn release_attempt(&self, s: &Session<'_>) -> Result<Option<Progress>> {
         let Some(raw) = &self.image.attempt else {
@@ -466,14 +447,8 @@ impl Replica<'_> {
             return Ok(());
         }
         for (key, item) in removed {
-            let reason = if self.image.discard.contains(&key) {
-                RestoreLoss::UserDiscard
-            } else {
-                reason
-            };
             self.image.notices.push(Notice::restore(key, item, reason));
         }
-        self.image.discard.retain(|key| !due.contains(key));
         self.persist(Change::Rebase(dropped))
     }
 }
@@ -932,7 +907,6 @@ impl Replica<'_> {
         self.image.queue.clear();
         self.image.attempt = None;
         self.image.receipt = None;
-        self.image.discard.clear();
         self.reset_roster = None;
         self.image.recovery = Recovery::Normal;
         self.image.contact.installed = Some(contact);

@@ -22,6 +22,7 @@ public final class SettingsModel: ObservableObject {
     }
     @Published var snapshot: WorkspaceSnapshot
     @Published var workspaceSync: WorkspaceSync?
+    var openRestoreTab: ((String, @escaping (Bool) -> Void) -> Void)?
     @Published var page: Page = .spaces
     @Published var query = "" { didSet { if query != oldValue { searchIndex = 0 } } }
     /// The result the search's arrows move and Return opens: the first one until an arrow moves

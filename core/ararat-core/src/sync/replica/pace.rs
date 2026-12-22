@@ -13,7 +13,7 @@ pub enum Limit {
 
 #[derive(Debug)]
 pub struct SendStatus {
-    pub pending: usize,
+    pub pending: PendingCounts,
     pub limit: Option<Limit>,
 }
 
@@ -79,7 +79,7 @@ pub(super) fn plan(
 }
 
 impl Intent {
-    fn sendable_edit(&self) -> bool {
+    pub(super) fn sendable_edit(&self) -> bool {
         self.plan.sendable() && !self.edits.is_empty()
     }
 }
@@ -121,7 +121,7 @@ impl Replica<'_> {
             .or(Pace::load(self.db)?.and_then(|p| p.limit))
             .or_else(|| self.image.queue.iter().find_map(|i| i.plan.held()));
         Ok(SendStatus {
-            pending: self.pending(),
+            pending: self.image.pending_counts(),
             limit,
         })
     }

@@ -1661,6 +1661,7 @@ impl WorkspaceStore {
     pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
         let pending = self.store.sync_pending()?;
         Ok(SyncPending {
+            items: 0,
             visits_only: pending.visits_only, visits_first: pending.visits_first, queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized,
             paused: pending.paused, blocked: pending.blocked, dependent: pending.dependent,
             examples: pending.examples, first: pending.first,
@@ -2377,6 +2378,8 @@ pub struct SyncHeldEdit {
 
 #[derive(uniffi::Record)]
 pub struct SyncPending {
+    #[uniffi(default = 0)]
+    pub items: u64,
     pub visits_only: bool,
     pub visits_first: bool,
     pub queued: u64,

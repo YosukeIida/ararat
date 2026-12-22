@@ -156,7 +156,7 @@ mod tests {
                 if let Some(store) = self.3.lock().unwrap().upgrade() {
                     assert!(store.workspace.try_lock().is_ok());
                     store.rename_profile("main".into(), "Default".into(), "During HTTP".into())?;
-                    assert_eq!(store.replica_pending()?, 1);
+                    assert_eq!(store.replica_pending()?.edits, 1);
                     self.5.fetch_add(1000, std::sync::atomic::Ordering::SeqCst);
                 }
             }
@@ -176,7 +176,7 @@ mod tests {
         store.archive_item("main".into(), id.clone()).unwrap();
         let listed = store.replica_clear_archive_preview("main".into()).unwrap();
         assert_eq!(listed.len(), 1);
-        let count = store.replica_pending().unwrap();
+        let count = store.replica_pending().unwrap().edits;
         let (held, release) = std::sync::mpsc::channel();
         let (started, running) = std::sync::mpsc::channel();
         let syncing = store.clone();
@@ -190,7 +190,7 @@ mod tests {
         let clearing = store.clone();
         let edit = std::thread::spawn(move || {
             clearing.confirm_replica_clear_archive("main".into(), listed).unwrap();
-            assert_eq!(clearing.replica_pending().unwrap(), count + 1);
+            assert_eq!(clearing.replica_pending().unwrap().edits, count + 1);
             assert!(clearing.replica_clear_archive_preview("main".into()).unwrap().is_empty());
             clearing.create_tab("main".into(), "https://later.test".into()).unwrap();
             done.send(()).unwrap();
@@ -201,14 +201,14 @@ mod tests {
         edit.join().unwrap();
         assert!(!waited, "Clear Archive waited for the replica sync");
         assert!(store.store.waiting_clear().contains(&id));
-        let pending = store.replica_pending().unwrap();
+        let pending = store.replica_pending().unwrap().edits;
         drop(store);
         for _ in 0..2 {
             let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
             assert!(store.replica_clear_archive_preview("main".into()).unwrap().is_empty());
             let duplicate = crate::ClearArchiveItem { id: id.clone(), label: String::new() };
             store.confirm_replica_clear_archive("main".into(), vec![duplicate]).unwrap();
-            assert_eq!(store.replica_pending().unwrap(), pending);
+            assert_eq!(store.replica_pending().unwrap().edits, pending);
             store.save_replica_pending().unwrap();
         }
         std::fs::remove_file(path).unwrap();
@@ -295,7 +295,7 @@ mod tests {
                 assert!(review.reason == crate::sync_actions::SyncResetReason::MissingProofs);
                 assert_eq!(review.edits, 3);
             }
-            assert_eq!(restarted.replica_pending().unwrap(), 3);
+            assert_eq!(restarted.replica_pending().unwrap().edits, 3);
             assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "Before error");
             assert!(slot.2.lock().unwrap().is_empty());
         };

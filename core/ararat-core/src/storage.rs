@@ -242,7 +242,11 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn replica_pending(&self) -> Result<u64, StoreError> {
+    pub fn replica_notices(&self) -> Result<(u64, Vec<crate::sync::replica::Notice>), StoreError> {
+        self.sync_transaction(crate::sync::replica::saved_notices)
+    }
+
+    pub fn replica_pending(&self) -> Result<crate::sync::replica::PendingCounts, StoreError> {
         self.sync_transaction(crate::sync::replica::pending_count)
     }
 

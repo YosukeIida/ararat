@@ -158,9 +158,11 @@ struct Image {
     ack_limit: u64,
     contact: Contacts,
     recovery: Recovery,
-    #[serde(deserialize_with = "reset::load_notices")]
     notices: Vec<Notice>,
-    discard: BTreeSet<Key>,
+    #[serde(default)]
+    restore_offset: u64,
+    #[serde(default)]
+    review_generation: Option<u64>,
     #[serde(skip)]
     directory: Directory,
     #[serde(skip)]
@@ -319,6 +321,28 @@ impl Image {
         self.queue.iter().flat_map(|i| i.edits.keys()).collect::<BTreeSet<_>>().len()
     }
 
+    fn pending_counts(&self) -> PendingCounts {
+        let mut queued = self.queue.iter();
+        let signed = self.attempt.as_ref().and_then(|_| queued.next());
+        let mut edits: BTreeSet<&Group> = BTreeSet::new();
+        let mut items: HashSet<&String> = HashSet::new();
+        for intent in queued {
+            edits.extend(intent.edits.keys());
+            if intent.sendable_edit() {
+                items.extend(intent.ops.iter().filter(|op| op.key.kind == "item").map(|op| &op.key.id));
+            }
+        }
+        let unsent = edits.len();
+        if let Some(intent) = signed {
+            edits.extend(intent.edits.keys());
+        }
+        PendingCounts {
+            edits: edits.len() as u64,
+            sealed: (edits.len() - unsent) as u64,
+            items: items.len() as u64,
+        }
+    }
+
     fn queue_clear(&mut self, ids: &[String]) -> Result<()> {
         let mut seen = self.waiting_clear();
         let ops: Vec<_> = ids
@@ -428,7 +452,8 @@ impl<'a> Replica<'a> {
             contact: Contacts::default(),
             recovery: Recovery::Normal,
             notices: vec![],
-            discard: BTreeSet::new(),
+            restore_offset: 0,
+            review_generation: None,
             ack_limit: pin.manifest()?.revision,
             pin,
             directory,
@@ -519,6 +544,12 @@ impl<'a> Replica<'a> {
         if self.image.pin.generation() > 0 && old.is_none() {
             return Err(invalid("Reopen interrupted sync writer"));
         }
+        self.image.review_generation = if matches!(change, Change::Dismiss) {
+            change = Change::Control;
+            self.review().map(|review| review.generation)
+        } else {
+            None
+        };
         self.image.pin.stored.generation = self
             .image
             .pin
@@ -1045,9 +1076,19 @@ pub(crate) fn capture_clear(
     Ok(())
 }
 
-pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
+fn saved_image(db: &Connection) -> Result<(Image, Vec<Group>)> {
     let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica ORDER BY slot DESC LIMIT 1", [], |row| row.get(0))?;
-    let (mut image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
+    let (image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
+    Ok((image, ids))
+}
+
+pub(crate) fn saved_notices(db: &rusqlite::Transaction<'_>) -> Result<(u64, Vec<Notice>)> {
+    let (image, _) = saved_image(db)?;
+    Ok((image.restore_offset, image.notices))
+}
+
+pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
+    let (mut image, ids) = saved_image(db)?;
     for id in ids {
         let intent = journal::load_intent(db, id)?;
         if matches!(intent.action, Action::Clear) { image.queue.push_back(intent); }
@@ -1056,14 +1097,20 @@ pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
     Ok(image.waiting_clear())
 }
 
-pub(crate) fn pending_count(db: &rusqlite::Transaction<'_>) -> Result<u64> {
-    let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica ORDER BY slot DESC LIMIT 1", [], |row| row.get(0))?;
-    let (mut image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
+#[derive(Debug)]
+pub struct PendingCounts {
+    pub sealed: u64,
+    pub edits: u64,
+    pub items: u64,
+}
+
+pub(crate) fn pending_count(db: &rusqlite::Transaction<'_>) -> Result<PendingCounts> {
+    let (mut image, ids) = saved_image(db)?;
     for id in ids {
         image.queue.push_back(journal::load_intent(db, id)?);
     }
     image.import_pending(db)?;
-    Ok(image.pending() as u64)
+    Ok(image.pending_counts())
 }
 
 fn captured(db: &Connection) -> Result<Vec<(i64, Intent)>> {
