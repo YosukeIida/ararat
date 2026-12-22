@@ -106,6 +106,7 @@ const tests = cycle ? [
   "restored_copy_replacement",
 ].map(name => "sync_actions::cycle_test::" + name) : [
   ...(argument === "--checkpoint" ? [
+    "state::rotation_requests",
     "sync::replica::ack_test::reset_test::collected_rotation_stops_after_admission_http",
     "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
     "sync::replica::ack_test::reset_test::replacement_reset_roster_http",

@@ -6,6 +6,7 @@ use ararat_core::sync::{
     pins::{PinStorage, StatePin},
     replica::*,
     snapshot::state::*,
+    transport::RotationError,
 };
 use rusqlite::Connection;
 use std::{
@@ -161,6 +162,200 @@ impl Transport for Relay {
         Ok(result)
     }
 }
+
+struct RotationReply(u16, Value);
+
+impl Transport for RotationReply {
+    fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        if request.url.ends_with("/v1/time") {
+            return Ok(Response {
+                status: 200,
+                body: encode(&array([uint(100), bytes(GENERATION)])),
+            });
+        }
+        if self.0 == 0 {
+            return Err(StoreError::network());
+        }
+        Ok(Response {
+            status: self.0,
+            body: encode(&self.1),
+        })
+    }
+}
+
+fn rotation_client(relay: &RotationReply) -> SyncClient<'_> {
+    SyncClient::new(relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap()
+}
+
+#[test]
+fn rotation_preserves_http_status_and_network_errors() {
+    let abort = |status| {
+        rotation_client(&RotationReply(status, Value::Null)).abort_rotation([1; 16], None, 100)
+    };
+    for status in [401, 403, 409, 429, 507] {
+        assert_eq!(abort(status), Err(RotationError::Http(status)));
+    }
+    assert_eq!(abort(0), Err(RotationError::Failed(StoreError::network())));
+}
+
+#[test]
+fn rotation_signs_the_device_and_recovery_proofs_in_their_own_domains() {
+    use ararat_core::sync::membership::RecoveryOffer;
+    use base64ct::{Base64UrlUnpadded, Encoding};
+
+    struct CandidateRelay;
+    impl Transport for CandidateRelay {
+        fn execute(&self, request: Request) -> Result<Response, StoreError> {
+            let path = format!("/v2/groups/{}/abort", base64url(&GROUP));
+            assert_eq!(request.url, format!("{}{path}", loopback()));
+            let header = |name: &str| &request.headers.iter().find(|(k, _)| k == name).unwrap().1;
+            let mut nonce = [0; 16];
+            Base64UrlUnpadded::decode(header("Ararat-Auth-Nonce"), &mut nonce).unwrap();
+            let proof = |domain, role, seed| {
+                let value = array([
+                    text(domain),
+                    text(role),
+                    text("POST"),
+                    text(loopback()),
+                    text(&path),
+                    bytes(device(&A)),
+                    Value::Null,
+                    uint(NOW),
+                    bytes(nonce),
+                    bytes(digest(&request.body)),
+                ]);
+                base64url(&sign(seed, &value))
+            };
+            assert_eq!(
+                header("Ararat-Auth-Device-Proof"),
+                &proof("ararat-sync/v2/request", "device", &A)
+            );
+            assert_eq!(
+                header("Ararat-Auth-Recovery-Admit-Proof"),
+                &proof(
+                    "ararat-sync/v1/request",
+                    "recovery-admit",
+                    &recovery_key(&RECOVERY, "admit")
+                )
+            );
+            Ok(Response {
+                status: 200,
+                body: encode(&Value::Null),
+            })
+        }
+    }
+    let offer = array([
+        bytes(GROUP),
+        uint(1),
+        bytes([9; 32]),
+        bytes(capsule(CAPSULE, &RECOVERY, &CONTENT, GROUP, device(&B))),
+        uint(1),
+    ]);
+    let auth = RecoveryOffer::open(Zeroizing::new(RECOVERY), &encode(&offer))
+        .unwrap()
+        .authorization();
+    let client = SyncClient::new(
+        &CandidateRelay,
+        loopback(),
+        GROUP,
+        GENERATION,
+        Zeroizing::new(A),
+    )
+    .unwrap();
+    client.abort_rotation([1; 16], Some(&auth), NOW).unwrap();
+}
+
+#[test]
+fn rotation_rejects_changed_head_and_invalid_stage_receipts() {
+    let head = decode(&initial(), LOG_LIMIT).unwrap();
+    let hash = hash_value("manifest", &head);
+    let freeze = |id: &[u8], expires, expected, tip| {
+        let relay = RotationReply(200, array([bytes(id), uint(expires), head.clone()]));
+        rotation_client(&relay).freeze_rotation(tip, expected, 5, None, 100)
+    };
+    let tip = [9; 32];
+    let id = [1; 16];
+    assert_eq!(freeze(&id, 1900, hash, tip).unwrap().reserved_bytes, 5);
+    assert!(freeze(&id, 1900, [0; 32], tip).is_err());
+    assert!(freeze(&id, 1900, hash, [0; 32]).is_err());
+    assert!(freeze(&id[..15], 1900, hash, tip).is_err());
+    assert!(freeze(&id, 100, hash, tip).is_err());
+    assert!(freeze(&id, u64::MAX, hash, tip).is_err());
+    let renew = |next| {
+        rotation_client(&RotationReply(200, array([uint(1900), uint(next)])))
+            .renew_rotation_stage(id, None, 100)
+    };
+    assert_eq!(renew(998).unwrap(), (1900, 998));
+    assert!(renew(999).is_err());
+    let relay = RotationReply(200, array([bytes([0; 32])]));
+    let client = rotation_client(&relay);
+    assert!(client.upload_rotation(id, 0, b"abc", None, 100).is_err());
+    assert!(client.abort_rotation(id, None, 100).is_err());
+}
+
+#[test]
+#[ignore]
+fn rotation_requests() {
+    use RotationError::Http;
+
+    let seed = array([
+        bytes(initial()),
+        bytes(public_key(&CONTENT)),
+        array([array([bytes(device(&A)), bytes(public_key(&A))])]),
+        bytes([8; 32]),
+    ]);
+    assert_eq!(http("/seed-state", "POST", &[], &encode(&seed)).0, 200);
+    let relay = Relay::default();
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let hash = hash_value("manifest", &decode(&initial(), LOG_LIMIT).unwrap());
+    let midnight = (NOW / 86400 + 1) * 86400;
+    let freeze = |size, t| client.freeze_rotation([9; 32], hash, size, None, t);
+    let t = midnight - 60;
+    relay.fault.set("freeze");
+    assert!(freeze(5, t).is_err());
+    let lease = freeze(5, t + 1).unwrap();
+    assert_eq!(lease.expires, t + 1800);
+    assert_eq!(freeze(5, t + 2).unwrap(), lease);
+    assert_eq!(freeze(6, t + 3), Err(Http(409)));
+    let upload = |n, chunk: &[u8], at| client.upload_rotation(lease.id, n, chunk, None, at);
+    assert_eq!(upload(1, b"abc", t + 4), Err(Http(409)));
+    relay.fault.set("upload");
+    assert!(upload(0, b"abc", t + 5).is_err());
+    assert_eq!(
+        client
+            .renew_rotation_stage(lease.id, None, t + 5)
+            .unwrap()
+            .1,
+        1
+    );
+    upload(0, b"abc", t + 6).unwrap();
+    assert_eq!(upload(0, b"xyz", t + 7), Err(Http(409)));
+    assert_eq!(upload(1, b"def", t + 8), Err(Http(507)));
+    let (expiry, next) = client
+        .renew_rotation_stage(lease.id, None, midnight)
+        .unwrap();
+    assert_eq!((expiry, next), (midnight + 1800, 1));
+    upload(next, b"de", lease.expires).unwrap();
+    assert_eq!(
+        client.renew_rotation_stage(lease.id, None, expiry),
+        Err(Http(409))
+    );
+    assert_eq!(upload(1, b"de", expiry), Err(Http(409)));
+
+    let fresh = freeze(5, expiry).unwrap();
+    assert_ne!(fresh.id, lease.id);
+    client.abort_rotation(fresh.id, None, expiry).unwrap();
+    assert_eq!(
+        client.renew_rotation_stage(fresh.id, None, expiry),
+        Err(Http(409))
+    );
+    let restarted = freeze(5, expiry).unwrap();
+    assert_ne!(fresh.id, restarted.id);
+    client
+        .upload_rotation(restarted.id, 0, b"abcde", None, expiry)
+        .unwrap();
+}
+
 #[test]
 #[ignore]
 fn two_writers() {

@@ -4,13 +4,13 @@ use std::{collections::BTreeMap, sync::{Arc, Mutex}};
 
 use super::{
     Result,
-    crypto::{self, Sealed},
+    crypto::{self, Sealed, item::hash_value},
     invalid,
     membership::{
         Candidate, EpochSecrets, Genesis, OperatorAction, OperatorStatement, Proposal,
         RecoveryAuthorization, RecoveryOffer,
     },
-    snapshot::Snapshot,
+    snapshot::{CHUNK_PAYLOAD, Snapshot},
     wire::*,
 };
 
@@ -152,6 +152,36 @@ pub struct Lease {
     pub expires: u64,
     pub checkpoint: Digest,
     pub heads: Vec<Head>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RotationLease {
+    pub id: Group,
+    pub expires: u64,
+    pub reserved_bytes: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RotationError {
+    Http(u16),
+    Failed(super::Error),
+}
+
+impl From<super::Error> for RotationError {
+    fn from(error: super::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+type RotationResult<T> = std::result::Result<T, RotationError>;
+const ROTATION_CHUNKS: u64 = 998;
+
+fn rotation_expiry(value: &Value, signed_at: u64) -> Result<u64> {
+    let expires = natural(value)?;
+    if expires <= signed_at || expires - signed_at > 1800 + 120 {
+        return Err(invalid("Invalid rotation lease expiry"));
+    }
+    Ok(expires)
 }
 
 pub struct Client<'a> {
@@ -477,6 +507,81 @@ impl<'a> Client<'a> {
             )?,
             proposal,
         )
+    }
+
+    fn rotation_request(
+        &self, action: &str, body: Value, recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> RotationResult<(Value, u64)> {
+        let seed = recovery.map(RecoveryAuthorization::admit_seed);
+        let auth = Self::rotation_auth(recovery.zip(seed.as_deref()), seconds);
+        let path = format!("/v2/groups/{}/{action}", base64url(&self.group));
+        let cap = if action == "freeze" { LOG_LIMIT } else { 128 };
+        let (response, signed_at) = self.exchange(Method::Post, &path, encode(&body), cap, Some(auth), None)?;
+        match response.status {
+            200 => Ok((decode(&response.body, cap)?, signed_at.unwrap())),
+            status @ (401 | 403 | 409 | 429 | 507) => Err(RotationError::Http(status)),
+            status => Err(super::Error::http(status).into()),
+        }
+    }
+
+    pub fn freeze_rotation(
+        &self, roster: Digest, head: Digest, reserved_bytes: u64,
+        recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> RotationResult<RotationLease> {
+        if !(1..=ROTATION_CHUNKS * CHUNK_PAYLOAD as u64).contains(&reserved_bytes) {
+            return Err(invalid("Invalid rotation reservation").into());
+        }
+        let body = array([bytes(roster), bytes(head), uint(reserved_bytes)]);
+        let (value, at) = self.rotation_request("freeze", body, recovery, seconds)?;
+        let [id, expiry, frozen] = tuple(&value)?;
+        let [manifest, _] = tuple(frozen)?;
+        let [scope, ..] = tuple::<7>(manifest)?;
+        let [version, generation, group, _, _, tip] = tuple(scope)?;
+        if number(version)? != 2 || !self.matches_state(fixed(group)?, fixed(generation)?)
+            || fixed::<32>(tip)? != roster || hash_value("manifest", frozen) != head
+        {
+            return Err(invalid("Rotation head does not match the verified state").into());
+        }
+        Ok(RotationLease { id: fixed(id)?, expires: rotation_expiry(expiry, at)?, reserved_bytes })
+    }
+
+    pub fn renew_rotation_stage(
+        &self, id: Group, recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> RotationResult<(u64, u64)> {
+        let (value, at) = self.rotation_request("renew", array([bytes(id)]), recovery, seconds)?;
+        let [expiry, next] = tuple(&value)?;
+        let next = number(next)?;
+        if next > ROTATION_CHUNKS {
+            return Err(invalid("Invalid next rotation chunk").into());
+        }
+        Ok((rotation_expiry(expiry, at)?, next))
+    }
+
+    pub fn upload_rotation(
+        &self, id: Group, index: u64, data: &[u8], recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> RotationResult<()> {
+        if index >= ROTATION_CHUNKS || data.is_empty() || data.len() > CHUNK_PAYLOAD {
+            return Err(invalid("Invalid rotation chunk").into());
+        }
+        let chunk = bytes(data);
+        let expected = hash_value("chunk", &chunk);
+        let body = array([bytes(id), uint(index), chunk]);
+        let (value, _) = self.rotation_request("upload", body, recovery, seconds)?;
+        let [digest] = tuple(&value)?;
+        if fixed::<32>(digest)? != expected {
+            return Err(invalid("Rotation chunk digest mismatch").into());
+        }
+        Ok(())
+    }
+
+    pub fn abort_rotation(
+        &self, id: Group, recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> RotationResult<()> {
+        let (value, _) = self.rotation_request("abort", array([bytes(id)]), recovery, seconds)?;
+        if !value.is_null() {
+            return Err(invalid("Invalid rotation abort response").into());
+        }
+        Ok(())
     }
 
     pub fn acquire_rotation(&self, roster: Digest, snapshot: Group, seconds: u64) -> Result<Lease> {
@@ -1436,9 +1541,10 @@ impl<'a> Client<'a> {
             getrandom::fill(&mut nonce).map_err(|_| invalid("OS randomness unavailable"))?;
             let device = crypto::digest(&crypto::public_key(&self.signing));
             let raw_digest = crypto::digest(body);
-            let message = |role| {
+            let message = |role: &str| {
+                let v2 = target.starts_with("/v2/") && !role.starts_with("recovery-");
                 array([
-                    text(if target.starts_with("/v2/") { "ararat-sync/v2/request" } else { "ararat-sync/v1/request" }),
+                    text(if v2 { "ararat-sync/v2/request" } else { "ararat-sync/v1/request" }),
                     text(role),
                     text(method.as_str()),
                     text(&self.origin),
