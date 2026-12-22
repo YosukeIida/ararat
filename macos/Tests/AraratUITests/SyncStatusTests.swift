@@ -47,6 +47,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var sent: [UInt64]?
     var unsent: UInt64 = 0
     var unsentItems: UInt64 = 0
+    var nextSend: UInt64?
     var sealed: UInt64 = 0
     private(set) var confirmed: [SyncResetReview] = []
 
@@ -89,13 +90,13 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
             }
             let counts = try replicaPending()
             return SyncReplicaCycle(group: Data(), devices: [], pending: counts.edits, pendingItems: counts.items,
-                                    sealed: counts.sealed, limit: limit, installed: false, matched: matched, progress: progress)
+                                    sealed: counts.sealed, limit: limit, installed: false, matched: matched, nextSendSeconds: nextSend, progress: progress)
         }
         if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic, flush: flush) }
         requests += 1
         let counts = try replicaPending()
         return SyncReplicaCycle(group: Data(), devices: [], pending: counts.edits, pendingItems: counts.items,
-                                sealed: counts.sealed, limit: limit, installed: false, matched: nil,
+                                sealed: counts.sealed, limit: limit, installed: false, matched: nil, nextSendSeconds: nil,
                                 progress: .wait(retryAtSeconds: 1030, relayNowSeconds: 1000))
     }
 
@@ -400,6 +401,64 @@ func replicaPollsAtMostOnceInFiveMinutesAcrossEditsAndRetries() throws {
     #expect(store.polls.first == true)
     #expect(store.polls.count > 2)
     #expect(store.polls.dropFirst().filter { $0 }.count == 1)
+}
+
+@Test @MainActor
+func confirmingOneCommitShowsTheFollowingSendTime() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.unsent = 1
+    store.sealed = 1
+    store.nextSend = 1045
+    store.progress = .wait(retryAtSeconds: 1013, relayNowSeconds: 1000)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let start = ContinuousClock.now + .seconds(1)
+    sync.tick(now: start)
+    try await waitUntil { model.status.retryAt != nil }
+    let deadline = try #require(model.status.retryAt)
+    #expect(abs(deadline.timeIntervalSinceNow - 45) < 2)
+    store.nextSend = nil
+    store.sealed = 0
+    store.progress = .wait(retryAtSeconds: 1045, relayNowSeconds: 1013)
+    sync.tick(now: start + .seconds(13))
+    try await waitUntil { model.status.pending?.sealed == 0 }
+    #expect(model.status.retryAt == deadline)
+    store.progress = .current
+    store.sent = []
+    sync.tick(now: start + .seconds(45))
+    #expect(store.sent == [1])
+}
+
+@Test @MainActor
+func nextSendKeepsTheSameRelayDeadlineThroughReceives() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.unsent = 31
+    store.progress = .wait(retryAtSeconds: 1092, relayNowSeconds: 1051)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let start = ContinuousClock.now + .seconds(1)
+    sync.tick(now: start)
+    try await waitUntil { model.status.retryAt != nil && model.status.pending?.queued == 31 }
+    let deadline = try #require(model.status.retryAt)
+    #expect(model.status.retryMessage == "Next send at \(deadline.formatted(date: .omitted, time: .standard)).")
+    store.progress = .wait(retryAtSeconds: 1092, relayNowSeconds: 1067)
+    sync.tick(force: true, now: start + .milliseconds(16_500))
+    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    #expect(model.status.retryAt == deadline)
+    sync.tick(now: start + .seconds(40))
+    #expect(store.polls.count == 2)
+    store.progress = .current
+    store.sent = []
+    sync.tick(now: start + .seconds(41))
+    #expect(store.sent == [31])
 }
 
 @Test @MainActor
@@ -1662,8 +1721,16 @@ func previewUsesTheRelayDelay() async throws {
         try await waitUntil { model.status.retryAt != nil }
         #expect(syncErrorText(model.status) == "The sync server is busy. Ararat will retry automatically.")
         #expect(!model.status.canRetry)
-        var manual = model.status
-        manual.retryAt = nil
+        var expired = model.status
+        let changed = expired.expireWait(at: .distantFuture)
+        #expect(changed)
+        #expect(expired.retryAt == nil)
+        #expect(expired.connectionStatus == model.status.connectionStatus)
+        #expect(syncErrorText(expired) == "The sync server is busy. Ararat will retry automatically.")
+        #expect(!expired.canRetry)
+        var manual = expired
+        manual.retryInitialPreview = false
+        #expect(manual.canRetry)
         #expect(syncErrorText(manual) == "The sync server is busy. Please retry later.")
         let deadline = try #require(model.status.retryAt)
         #expect(abs(deadline.timeIntervalSinceNow - Double(delay)) < 4)

@@ -3877,6 +3877,45 @@ fn bad_slot_during_second_admission() {
 
 #[test]
 #[ignore]
+fn scheduled_send_window() {
+    let (store, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let run = || store.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap();
+    store.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    run();
+    advance(61_000);
+    let start = NOW.load(SeqCst) / 1000;
+    for count in [1, 1, 3, 43] {
+        for _ in 0..count {
+            assert!(matches!(run().progress, SyncReplicaProgress::Current));
+        }
+        if count != 43 { advance(16_000); }
+    }
+    for i in 0..31 {
+        store.create_tab("w".into(), format!("https://window.test/{i}")).unwrap();
+    }
+    assert_eq!(store.schedule_replica(keys.clone(), mac.clone(), false).unwrap(), Some(3));
+    advance(3_000);
+    let mut waits = Vec::new();
+    for at in [51, 60, 76, 91, 92] {
+        NOW.store((start + at) * 1000, SeqCst);
+        mac.log.lock().unwrap().clear();
+        let cycle = run();
+        let log = mac.log.lock().unwrap();
+        let actions: Vec<_> = log.iter().map(|r| r.2.rsplit('/').next().unwrap()).collect();
+        if let SyncReplicaProgress::Wait { retry_at_seconds, relay_now_seconds } = cycle.progress {
+            eprintln!("now={} retry={} pending={} {actions:?}", relay_now_seconds - start, retry_at_seconds - start, cycle.pending);
+            waits.push(retry_at_seconds - start);
+        } else {
+            eprintln!("now={at} current pending={} {actions:?}", cycle.pending);
+        }
+        assert_eq!(actions.contains(&"commit"), at == 92);
+    }
+    assert_eq!(waits, [92, 92, 92, 92]);
+}
+
+#[test]
+#[ignore]
 fn scheduled_flush_before_sleep() {
     let (store, mac, _, group) = creator();
     let keys = group.credential_bytes().unwrap();
@@ -4492,4 +4531,129 @@ fn page_busy_near_midnight_expires_within_minutes() {
             }
         }
     }
+}
+
+fn tight_window(confirm: bool) {
+    let (a, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let run = || a.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap();
+    let edit = |url: &str| {
+        a.create_tab("w".into(), url.into()).unwrap();
+        a.schedule_replica(keys.clone(), mac.clone(), false).unwrap();
+        advance(3000);
+    };
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    advance(700_000);
+    edit("https://warm.test/");
+    assert!(matches!(run().progress, SyncReplicaProgress::Current));
+    advance(if confirm { 61_000 } else { 660_000 });
+    for count in [3, 1, 1, 43] {
+        for _ in 0..count {
+            assert!(matches!(run().progress, SyncReplicaProgress::Current));
+        }
+        if count != 43 { advance(16_000); }
+    }
+    edit("https://one.test/");
+    if confirm {
+        advance(9_000);
+        assert_eq!(run().sealed, 1);
+        edit("https://two.test/");
+    }
+    let start = NOW.load(SeqCst) / 1000;
+    let first = run();
+    let SyncReplicaProgress::Wait { retry_at_seconds, .. } = first.progress else { panic!() };
+    let send = first.next_send_seconds.unwrap_or(retry_at_seconds);
+    eprintln!("confirm={confirm} retry={} send={}", retry_at_seconds - start, send - start);
+    assert_eq!(retry_at_seconds - start, if confirm { 13 } else { 25 });
+    assert_eq!(send - start, if confirm { 45 } else { 25 });
+    if confirm {
+        advance(13_000);
+        let next = run();
+        assert_eq!(next.sealed, 0);
+        assert!(matches!(next.progress, SyncReplicaProgress::Wait { retry_at_seconds, .. } if retry_at_seconds == send));
+    }
+    NOW.store(send * 1000, SeqCst);
+    mac.log.lock().unwrap().clear();
+    run();
+    assert!(mac.log.lock().unwrap().iter().any(|r| r.2.ends_with("/commit")));
+}
+
+#[test]
+#[ignore]
+fn limits_before_sending() {
+    tight_window(false);
+}
+
+#[test]
+#[ignore]
+fn edit_while_confirming() {
+    tight_window(true);
+}
+
+#[test]
+#[ignore]
+fn periodic_ack_during_continuous_edits() {
+    let (a, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    advance(700_000);
+    let start = NOW.load(SeqCst);
+    let (mut poll, mut at, mut polls, mut acked, mut sent, mut worst, mut since) = (start, 0, 0, 0, 0, 0, start);
+    for i in 0.. {
+        let now = NOW.load(SeqCst);
+        if now - start > 950_000 { break }
+        a.create_tab("w".into(), format!("https://busy.test/{i}")).unwrap();
+        a.schedule_replica(keys.clone(), mac.clone(), false).unwrap();
+        advance(3000);
+        NOW.store(NOW.load(SeqCst).max(at), SeqCst);
+        let periodic = NOW.load(SeqCst) >= poll;
+        if periodic { polls += 1; poll = NOW.load(SeqCst) + 300_000; }
+        let before = mac.ack_posts.load(SeqCst);
+        mac.log.lock().unwrap().clear();
+        let c = a.run_replica_sync(keys.clone(), mac.clone(), periodic, false).unwrap();
+        let commits = mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit")).count();
+        if commits > 0 { sent += commits; worst = worst.max(NOW.load(SeqCst) - since); since = NOW.load(SeqCst); }
+        if mac.ack_posts.load(SeqCst) > before { acked += 1; }
+        at = if let SyncReplicaProgress::Wait { retry_at_seconds, .. } = c.progress { retry_at_seconds * 1000 } else { 0 };
+    }
+    eprintln!("16 min of edits every 3 s: ACK {acked}/{polls} polls, commits={sent}, longest gap={}s", worst / 1000);
+    assert_eq!((acked, polls), (4, 4));
+}
+
+#[test]
+#[ignore]
+fn edit_during_admission() {
+    admission_with_edit(3)
+}
+
+#[test]
+#[ignore]
+fn edit_during_admission_with_two_slots_left() {
+    admission_with_edit(4)
+}
+
+fn admission_with_edit(free: usize) {
+    let (a, mac, dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    advance(61_000);
+    let backup = dir.join("before-b").display().to_string();
+    b.initial_sync_backup(backup.clone()).unwrap();
+    let sponsor = restore_replica_group(keys.clone(), mac.clone()).unwrap();
+    let (channel, proof, _device, _id) = pair_offer(&a, &mac, &sponsor, &b, &other);
+    advance(61_000);
+    for _ in 0..48 - free { a.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap(); }
+    let store = a.clone();
+    let mut done = false;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        if url.ends_with("/membership") && !done {
+            done = true;
+            store.create_tab("w".into(), "https://admission.test/".into()).unwrap();
+        }
+        false
+    }));
+    let result = channel.admit_replica(a.clone(), proof, sponsor, mac.clone());
+    *mac.before.lock().unwrap() = None;
+    result.unwrap();
 }
