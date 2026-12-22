@@ -1,0 +1,27 @@
+---
+id: TASK-127
+title: 配備の前に，staging で新しい同期を本番と同じ入口で通す
+status: To Do
+assignee: []
+created_date: '2026-12-22T13:23:03Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 133000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+今の --staging の試験は 0.0.9 の要求（v1）だけを通す．このままだと，本番の配備の後が，新しい同期（v2）の実際の Cloudflare での最初の確認になる．TASK-126 の後に始め，TASK-118 の項目 07 の統合後に仕上げる．本番の配備の条件にする．staging での実行，資格情報，後始末は design が行う．根拠は reports/relaydeploy-prep-1.md と design-to-orch-deployprep-191.md．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 worker.ts を入口に，作成，参加，送受信，除名，フレーズの変更，交代から回収と新しい Mac の参加まで，復旧を通す
+- [ ] #2 同じ版の Worker で，0.0.9 が使う v1 の要求も通す
+- [ ] #3 計測用の別名の Worker だけを対象にし，ararat-sync と ararat-sync-staging は名前の検査で止める．終わった後に Worker を消す手順がある
+- [ ] #4 手元の中継で全部通る
+- [ ] #5 2 台が 15 秒ごとに変更を確定する形で 30 分流せる．slot の HTTP 500 が出たら，時刻，要求の種類，cf-ray，本文を残して続け，再送で回復するかまで見る
+- [ ] #6 design が staging で実行し，結果を記録する
+<!-- AC:END -->
