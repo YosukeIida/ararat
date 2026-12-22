@@ -14,6 +14,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var scheduleError: CoreError?
     var limit: SyncSendLimit?
     var pollError: CoreError?
+    var beforePoll: (() -> Void)?
     var progress: SyncReplicaProgress = .current
     private(set) var schedules: [Bool] = []
     private(set) var flushes: [Bool] = []
@@ -43,6 +44,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         return loss
     }
 
+    var sent: [UInt64]?
     var unsent: UInt64 = 0
     var unsentItems: UInt64 = 0
     var sealed: UInt64 = 0
@@ -79,7 +81,12 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         if recordPolls {
             polls.append(periodic)
             flushes.append(flush)
+            beforePoll?()
             if let pollError { throw pollError }
+            if sent != nil && unsent > 0 {
+                sent?.append(unsent)
+                unsent = 0
+            }
             let counts = try replicaPending()
             return SyncReplicaCycle(group: Data(), devices: [], pending: counts.edits, pendingItems: counts.items,
                                     sealed: counts.sealed, limit: limit, installed: false, matched: matched, progress: progress)
@@ -639,6 +646,196 @@ func syncUpgradeRequiredDuringSyncJoiningAndRecovery() async throws {
     try await waitUntil { !model.busy }
     let operation = try #require(model.error)
     #expect(SyncSettingsPane.statusMessage(operation) == expected)
+}
+
+private let interrupted = "Pairing was interrupted. If the other Mac doesn’t appear under Devices, create a new invitation."
+
+private let syncFailures: [(error: CoreError, automatic: Bool, temporaryInvitation: Bool)] = [
+    (.Sync(message: "Relay request failed", kind: .temporaryNetwork), true, true),
+    (.Sync(message: "Database busy", kind: .temporaryDatabase), true, true),
+    (.Store(message: "Relay request failed"), false, true),
+    (.Store(message: "Sync is busy. Retry in 60 seconds."), false, true),
+    (.Store(message: "Relay returned HTTP 429"), false, true),
+    (.Store(message: "Pairing authentication failed"), false, false),
+    (.Store(message: "Invalid invitation or eight-digit code"), false, false),
+    (.Store(message: "Relay returned HTTP 426"), false, false),
+    (.Store(message: "Signed roster no longer admits this device"), false, false),
+    (.Store(message: "Local sync clock is ahead of relay time"), false, false),
+    (.Store(message: "Invalid invitation"), false, false),
+    (.Store(message: "The pairing invitation expired."), false, false),
+    (.Store(message: "Relay returned HTTP 401"), false, false),
+    (.Store(message: "Relay returned HTTP 403"), false, false),
+    (.Store(message: "Candidate cannot be admitted into this roster"), false, false),
+    (.Store(message: "Sync must finish before adding another Mac"), false, false)
+]
+
+private final class FailingSponsor: SyncGroupAction, @unchecked Sendable {
+    var failure = CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    private(set) var requests = 0
+
+    override func createInvitation(platform: SyncPlatform) throws -> SyncPairingInvitation {
+        SyncPairingInvitation(sponsor: SyncPairingSponsor(noHandle: .init()), rendezvous: Data(count: 16),
+                              code: "12345678", expires: 0)
+    }
+
+    override func pairingInbox(rendezvous: Data, ordinal: UInt64, platform: SyncPlatform) throws -> Data? {
+        requests += 1
+        throw failure
+    }
+}
+
+@Test @MainActor
+func syncRetryKeepsOneConnectionMessage() async throws {
+    _ = NSApplication.shared
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .titled, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; model.detach() }
+    func marker(_ id: String, in view: NSView) -> SettingsMarkerView? {
+        if let view = view as? SettingsMarkerView, view.identifier?.rawValue == id { return view }
+        return view.subviews.lazy.compactMap { marker(id, in: $0) }.first
+    }
+    func shown(_ id: String) -> String? {
+        host.layoutSubtreeIfNeeded()
+        return marker(id, in: host)?.text
+    }
+    model.attach()
+    sync.tick()
+    try await waitUntil { model.status.membershipAvailable }
+    let sponsor = FailingSponsor(noHandle: .init())
+    _ = try sync.invite(using: sponsor)
+    let start = ContinuousClock.now
+    sync.tick(force: true)
+    try await waitUntil { shown("sync-invitation-notice") != nil }
+    #expect(shown("sync-invitation-notice") == interrupted)
+    #expect(store.polls.count == 1)
+    store.pollError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    sync.tick(now: start + .seconds(305))
+    let automatic = "Can’t reach the sync server. Ararat will retry automatically."
+    try await waitUntil { shown("sync-error") == automatic }
+    #expect(shown("sync-invitation-notice") == interrupted)
+    let resume = DispatchSemaphore(value: 0)
+    store.beforePoll = { _ = resume.wait(timeout: .now() + 5) }
+    sync.perform({ $0.tick(now: start + .seconds(610)) }) { _ in }
+    try await waitUntil { !model.status.canRetry }
+    #expect(shown("sync-error") == automatic)
+    resume.signal()
+    try await waitUntil { model.status.canRetry }
+    #expect(shown("sync-error") == automatic)
+    #expect(shown("sync-invitation-notice") == interrupted)
+    store.beforePoll = nil
+    store.pollError = nil
+    sync.tick(now: start + .seconds(915))
+    try await waitUntil { model.status.membershipAvailable && shown("sync-error") == nil }
+    #expect(shown("sync-invitation-notice") == interrupted)
+    #expect(sponsor.requests == 1)
+}
+
+@Test
+func sponsorAlreadySeesTheAdmittedDevice() {
+    var status = WorkspaceSyncStatus()
+    let reason = "Admission did not extend the current state"
+    let failure = CoreError.Sync(message: reason, kind: .interruptedAdmission)
+    let peer = SyncDeviceStatus(id: Data(repeating: 1, count: 32), revision: 2, own: false, acknowledged: true,
+                                ackExpected: true, joinedWithPhrase: false)
+    let code = String(repeating: "01", count: 32)
+    status.recordInvitationFailure(failure, reason: reason, candidate: code, waiting: false)
+    #expect(SyncSettingsPane.invitationMessage(status) == interrupted)
+    status.devices = [peer]
+    #expect(SyncSettingsPane.invitationMessage(status) == nil)
+    status.recordInvitationFailure(failure, reason: reason, candidate: code, waiting: false)
+    #expect(SyncSettingsPane.invitationMessage(status) == nil)
+    status.recordInvitationFailure(failure, reason: reason, candidate: String(repeating: "02", count: 32), waiting: false)
+    #expect(SyncSettingsPane.invitationMessage(status) == interrupted)
+}
+
+@Test @MainActor
+func sponsorRecoversAfterPairingFailure() async throws {
+    for (failure, _, temporary) in syncFailures {
+        let (path, platform, store, slot) = try statusParts()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        store.recordPolls = true
+        store.sent = []
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        sync.tick()
+        try await waitUntil { model.status.membershipAvailable }
+        let sponsor = FailingSponsor(noHandle: .init())
+        sponsor.failure = failure
+        _ = try sync.invite(using: sponsor)
+        sync.tick(force: true)
+        try await waitUntil { !model.status.membershipAvailable }
+        let reason = try #require(failure.storeMessage)
+        let expected: String
+        switch reason {
+        case _ where temporary: expected = interrupted
+        case "Pairing authentication failed", "Invalid invitation or eight-digit code":
+            expected = "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
+        case "Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 426",
+             "Signed roster no longer admits this device", "Local sync clock is ahead of relay time":
+            expected = "Pairing failed. " + SyncSettingsPane.statusMessage(reason)
+            var duplicate = model.status
+            duplicate.error = reason
+            #expect(SyncSettingsPane.invitationMessage(duplicate) == "Pairing failed.")
+        default: expected = "Pairing failed. Create a new invitation and try again."
+        }
+        #expect(SyncSettingsPane.invitationMessage(model.status) == expected)
+        #expect(model.status.error == nil)
+        store.unsent = 2
+        let start = ContinuousClock.now
+        sync.tick(edited: true, now: start)
+        #expect(store.polls.count == 1)
+        sync.tick(now: start + .seconds(305))
+        try #require(store.sent == [2])
+        try await waitUntil { model.status.membershipAvailable && model.status.connectionStatus == "Up to date" }
+        #expect(SyncSettingsPane.invitationMessage(model.status) == expected)
+        var changed = model.status
+        changed.devices.append(SyncDeviceStatus(id: Data(count: 16), revision: 1, own: false, acknowledged: true,
+                                                ackExpected: true, joinedWithPhrase: false))
+        #expect(SyncSettingsPane.invitationMessage(changed) == (temporary ? nil : expected))
+        _ = try sync.invite(using: sponsor)
+        try await waitUntil { SyncSettingsPane.invitationMessage(model.status) == nil }
+        #expect(model.status.error == nil)
+    }
+}
+
+@Test @MainActor
+func syncFailuresOfferTheApplicableRetry() async throws {
+    for (failure, automatic, _) in syncFailures {
+        let (path, platform, store, slot) = try statusParts()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        store.recordPolls = true
+        store.pollError = failure
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        sync.tick()
+        try await waitUntil { model.status.error != nil }
+        #expect(model.status.canRetry)
+        #expect(model.status.canRetryAutomatically == automatic)
+        store.pollError = nil
+        sync.tick(now: .now + .seconds(305))
+        #expect(store.polls.count == (automatic ? 2 : 1))
+        if !automatic { sync.retry() }
+        try await waitUntil { model.status.membershipAvailable }
+
+        var joining = WorkspaceSyncStatus()
+        joining.resumingPairing = true
+        joining.recordFailure(failure)
+        #expect(joining.canRetry)
+        #expect(!joining.canRetryAutomatically)
+        let reason = try #require(failure.storeMessage)
+        #expect(!SyncSettingsPane.statusMessage(reason, pairing: true).contains("retry automatically"))
+    }
 }
 
 @Test @MainActor

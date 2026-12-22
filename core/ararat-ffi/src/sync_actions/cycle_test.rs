@@ -2127,6 +2127,24 @@ fn replica_pairing_after_collection() {
 
 #[test]
 #[ignore]
+fn sponsor_recovers_after_membership_lock() {
+    pair_replicas(Collection::Lock);
+}
+
+#[test]
+#[ignore]
+fn sponsor_recovers_after_membership_wait() {
+    pair_replicas(Collection::Pace);
+}
+
+#[test]
+#[ignore]
+fn sponsor_recovers_after_membership_disconnect() {
+    pair_replicas(Collection::Disconnect);
+}
+
+#[test]
+#[ignore]
 fn replica_pairing_from_recent_proof() {
     pair_replicas(Collection::None);
 }
@@ -2157,7 +2175,8 @@ fn periodic_replica_ack_advances_collection() {
     pair_replicas(Collection::Periodic);
 }
 
-enum Collection { Periodic, None, BeforeOffer, AfterOffer, Deleted, Unchanged }
+#[derive(Clone, Copy)]
+enum Collection { Lock, Pace, Disconnect, Periodic, None, BeforeOffer, AfterOffer, Deleted, Unchanged }
 
 fn pair_replicas(collection: Collection) {
     FIXED_TIME.store(true, SeqCst);
@@ -2299,12 +2318,55 @@ fn pair_replicas(collection: Collection) {
         assert_eq!(sync().devices.len(), 1);
         return;
     }
+    if matches!(collection, Collection::Disconnect | Collection::Lock | Collection::Pace) {
+        if matches!(collection, Collection::Disconnect) {
+            let mut disconnected = false;
+            *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+                let cut = disconnected;
+                disconnected |= url.ends_with("/membership");
+                cut
+            }));
+        } else {
+            let path = dir.join("a.sqlite");
+            let mut held = None;
+            *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, status| {
+                if url.ends_with("/membership") && status == 200 {
+                    let db = rusqlite::Connection::open(&path).unwrap();
+                    if matches!(collection, Collection::Lock) {
+                        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        assert!(held.replace(db).is_none());
+                    } else {
+                        assert_eq!(db.execute("UPDATE sync_pace SET retry=?1", [(NOW.load(SeqCst) / 1000 + 60) as i64]).unwrap(), 1);
+                    }
+                }
+            }));
+        }
+        let error = channel.admit_replica(a.clone(), proof, group.clone(), mac.clone()).unwrap_err();
+        mac.hook.lock().unwrap().take();
+        assert!(mac.log.lock().unwrap().iter().any(|(_, _, url, status)| url.ends_with("/membership") && *status == 200));
+        use crate::SyncFailureKind;
+        assert!(matches!((collection, &error),
+            (Collection::Pace, CoreError::Sync { kind: SyncFailureKind::InterruptedAdmission, .. }) |
+            (Collection::Lock, CoreError::Sync { kind: SyncFailureKind::TemporaryDatabase, .. }) |
+            (Collection::Disconnect, CoreError::Sync { kind: SyncFailureKind::TemporaryNetwork, .. })
+        ), "{error:?}");
+        if matches!(collection, Collection::Pace) { advance(61_000); }
+        a.rename_profile("w".into(), "Default".into(), "Offline".into()).unwrap();
+        assert!(a.replica_pending().unwrap().edits > 0);
+        mac.before.lock().unwrap().take();
+        let recovered = sync();
+        assert_eq!(recovered.devices.len(), 2);
+        assert!(recovered.devices.contains(&device.keys.candidate().unwrap().id.to_vec()));
+        assert!(matches!(recovered.progress, SyncReplicaProgress::Current));
+        assert_eq!(recovered.pending, 0);
+        return;
+    }
     mac.lose_reply.lock().unwrap().replace("/membership".into());
     channel
         .admit_replica(a.clone(), proof, group.clone(), mac.clone())
         .unwrap();
     assert!(mac.lose_reply.lock().unwrap().is_none());
-    assert_eq!(sync().devices.len(), 2);
+    assert!(sync().devices.contains(&device.keys.candidate().unwrap().id.to_vec()));
     let b = open(&path, other.clone());
     let paired = device
         .finish_pairing(

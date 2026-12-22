@@ -531,7 +531,8 @@ fn phrase_recovery_can_admit_or_rotate_a_full_roster_without_online_peers() {
     let admission = incoming
         .admit(&AdmissionTarget::current(&epoch), None)
         .unwrap();
-    assert!(Proposal::add(&epoch, &genesis.secrets, admission, None).is_err());
+    let error = Proposal::add(&epoch, &genesis.secrets, admission, None).err().unwrap();
+    assert_eq!(error.0, "Candidate cannot be admitted into this roster");
     let removed = genesis.keys.candidate().unwrap().id;
     let rotation = Proposal::recover_rotate(RecoveryRotation {
         epoch: &epoch,
