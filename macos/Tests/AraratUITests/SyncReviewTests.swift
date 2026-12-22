@@ -288,7 +288,7 @@ import Testing
         ("Relay returned HTTP 409", "409"), ("Relay returned HTTP 500", "500"),
         ("Relay is reclaiming snapshot storage", "reclaiming"), ("Invalid relay origin", "origin"),
         ("Relay returned HTTP 507", "quota"), ("Relay returned HTTP 429", "retry"),
-        ("Relay returned HTTP 401", "refused"), ("Relay returned HTTP 403", "refused"),
+        ("Relay returned HTTP 401", "could not verify"), ("Relay returned HTTP 403", "refused"),
         ("Signed roster no longer admits this device", "removed"),
         ("The pairing invitation expired.", "expired"), ("The local backup is unavailable.", "backup")
     ] {
@@ -471,7 +471,7 @@ import Testing
         #expect(!status.canRetry)
         status.retryAt = nil
     }
-    for error in ["Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 409",
+    for error in ["Relay returned HTTP 403", "Relay returned HTTP 409",
                   "Relay returned HTTP 429", "Relay returned HTTP 507", "Invalid signature"] {
         status.error = error
         #expect(!status.canRetry)
@@ -489,4 +489,15 @@ import Testing
     status.recordFailure(CoreError.Sync(message: "offline", kind: .temporaryNetwork))
     #expect(!status.canRetry)
     #expect(status.connectionStatus == "Sending stopped")
+}
+
+@Test func unauthorizedMacCanRetryWithoutAssumingRemoval() {
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.recordFailure(CoreError.Sync(message: "Relay returned HTTP 401", kind: .other))
+    #expect(status.canRetry)
+    #expect(!status.canRetryAutomatically)
+    #expect(SyncSettingsPane.statusMessage(status.error!) == "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac.")
+    status.recordFailure(CoreError.Sync(message: "Relay returned HTTP 403", kind: .other))
+    #expect(SyncSettingsPane.statusMessage(status.error!).contains("may have been removed"))
 }

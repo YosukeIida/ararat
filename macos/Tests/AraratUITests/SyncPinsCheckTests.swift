@@ -29,6 +29,8 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
 
     func removePins() throws { Self.lock.withLock { Self.slots[path] = nil } }
     var onRequest: (() -> Void)?
+    private let samples = SyncRelayClock()
+    func relayClock() -> SyncRelayClock { samples }
     func clock() -> SyncClockReading? { onRequest == nil ? nil : SyncClockReading(boot: "test", monotonicMillis: 1000) }
     func request(request: SyncHttpRequest) throws -> SyncHttpResponse { onRequest?(); throw CoreError.Store(message: "offline") }
 }
