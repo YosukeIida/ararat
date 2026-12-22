@@ -1,0 +1,24 @@
+---
+id: TASK-137
+title: 復元した Mac の未送信の編集を，履歴の回収の後も残せるかを決める
+status: To Do
+assignee: []
+created_date: '2026-12-22T22:45:40Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 143000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Stable の条件（調べて決めるまで．実装するかは結果を見て決める）．バックアップから戻した Mac は，その間に中継の履歴が回収されると，未送信の編集を確認の後に破棄して同期する．Mac 2 台のグループでは 48 組のうち 47 組がこの扱いになった（reports/syncrecover-review-36.md）．再参加と同じ統合を使うと編集は残るが，写しの後にほかの Mac で消したタブが戻り得る（決定 229 で採らなかった理由）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 未送信の編集だけを載せ直し，ほかの Mac で消したタブを戻さない方法があるかが，試した結果と一緒に書かれている
+- [ ] #2 破棄される編集の内訳（写しを取る前の未送信と，戻した後の編集）が測られている
+- [ ] #3 実装するかどうかが決まっている
+<!-- AC:END -->
