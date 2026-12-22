@@ -428,9 +428,8 @@ func splitSwitchReturnsTheFocusedMember() async throws {
     sidebar.onShowSpace = { [weak runtime] in runtime?.switchWorkspaceSpace($0) }
     let target = try #require(before.spaces.firstIndex { $0.id == "space-work" })
     sidebar.showSpace(at: target)
-    for _ in 0..<100 {
-        if try await splitValue({ adapter.snapshot(completion: $0) }).shownSpaceId == "space-work" { break }
-        try await Task.sleep(for: .milliseconds(10))
+    try await waitUntil(interval: .milliseconds(10)) {
+        try await splitValue { adapter.snapshot(completion: $0) }.shownSpaceId == "space-work"
     }
     let selected = try await splitValue { adapter.snapshot(completion: $0) }
     #expect(selected.shownSpaceId == "space-work" && selected.selectedId == "tab-a")

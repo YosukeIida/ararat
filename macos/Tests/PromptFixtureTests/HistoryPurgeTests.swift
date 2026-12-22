@@ -52,16 +52,14 @@ func historyPurgeRemainsPendingOnFailureAndAcknowledgesOnRetry() async throws {
         completion(attempts.count > 1)
     }
     session.queue.async { session.drainHistoryPurges() }
-    for _ in 0..<200 {
-        if attempts.count == 1 && session.queue.sync(execute: { (try? store.pendingHistoryPurges().count) == 1 }) { break }
-        try await Task.sleep(for: .milliseconds(5))
+    try await waitUntil {
+        attempts.count == 1 && session.queue.sync(execute: { (try? store.pendingHistoryPurges().count) == 1 })
     }
     #expect(attempts.count == 1)
     #expect(try store.pendingHistoryPurges().count == 1)
     session.queue.async { session.drainHistoryPurges() }
-    for _ in 0..<200 {
-        if attempts.count == 2 && session.queue.sync(execute: { (try? store.pendingHistoryPurges().isEmpty) == true }) { break }
-        try await Task.sleep(for: .milliseconds(5))
+    try await waitUntil {
+        attempts.count == 2 && session.queue.sync(execute: { (try? store.pendingHistoryPurges().isEmpty) == true })
     }
     #expect(attempts.count == 2)
     #expect(attempts[0].0 == "Default")

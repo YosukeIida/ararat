@@ -446,15 +446,6 @@ private func routingWindow(_ id: String, path: String, session: WorkspaceSession
     return (runtime, host)
 }
 
-@MainActor
-private func waitForRouting(_ ready: () -> Bool) async throws {
-    for _ in 0..<200 {
-        if ready() { return }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    try #require(ready())
-}
-
 @Test(arguments: ["settings", "sidebar"]) @MainActor
 func firstSpaceOpensPagesInItsProfileInBothWindows(route: String) async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -497,12 +488,12 @@ func firstSpaceOpensPagesInItsProfileInBothWindows(route: String) async throws {
         sidebar.applyCreatedSpace(snapshot: next)
         runtime.show(next)
     }
-    try await waitForRouting { second.profile == "Work" && (route == "settings" || host.profile == "Work") }
+    try await waitUntil { second.profile == "Work" && (route == "settings" || host.profile == "Work") }
     for (window, target) in [(runtime, host), (other, second)] {
         #expect(target.profile == "Work")
         window.adapter?.openCommandURL("https://new.test", expectedSpace: window.snapshot.shownSpaceId, profile: target.profile)
     }
-    try await waitForRouting { !host.opened.isEmpty && !second.opened.isEmpty }
+    try await waitUntil { !host.opened.isEmpty && !second.opened.isEmpty }
     #expect(host.opened == ["https://new.test|Work|false|false"])
     #expect(second.opened == host.opened)
 }
@@ -526,7 +517,7 @@ func externalLinksKeepTrustAndOrderAcrossARefusal() async throws {
     var alerts: [String] = []
     runtime.reportExternalLinkFailure = { alerts.append($0) }
     runtime.openURLs([("https://a.test", true), ("https://b.test", false), ("https://c.test", true), ("https://d.test", true)])
-    try await waitForRouting { runtime.externalURLs.isEmpty }
+    try await waitUntil { runtime.externalURLs.isEmpty }
     #expect(host.opened == ["https://a.test|Default|true|true", "https://b.test|Default|true|false", "https://d.test|Default|true|true"])
     #expect(alerts == ["https://c.test"])
     let snapshot = session.queue.sync { store.snapshot(windowId: "w") }
