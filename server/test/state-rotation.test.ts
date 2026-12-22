@@ -4,8 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import vectors from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json";
 import { bind, RelayStorage } from "../src/storage";
 import { dailyProofLimit } from "../src/collection";
-import { checkDependencies, digest } from "../src/state";
-import { base64url, binary, decode, encode, hash, now, tuple, type Value } from "../src/wire";
+import { checkDependencies, digest, signed as verifySigned } from "../src/state";
+import { base64url, binary, decode, encode, hash, logBytes, now, tuple, type Bytes, type Value } from "../src/wire";
 import { addition, admitSeed, config, locator, recoverySeed, epochSeed, fill, generation, group, identity, result, seed, send, sign, started } from "./support";
 
 const relay = () => config.RELAY.getByName("v2/" + config.DEPLOYMENT_GENERATION);
@@ -45,7 +45,8 @@ async function freeze(reserved = size) {
   return binary(tuple(await result(response), 3)[0]);
 }
 
-async function proposal(id: Value, positions: Value = [], dependencies: Value = [], parts = chunks) {
+async function proposal(id: Value, positions: Value = [], dependencies: Value = [], parts = chunks,
+  stateRoot = (_base: Value) => tuple(vector("rotationLink"), 7)[3]) {
   const large = parts.length === 998;
   const index = [id, large ? 100000n : 1n, directoryDigest, large ? 900n : 1n, large ? 49n : 1n, dependencies,
     parts.map((b, i) => [BigInt(i), BigInt(b.length), digest("chunk", b)])];
@@ -60,7 +61,7 @@ async function proposal(id: Value, positions: Value = [], dependencies: Value = 
   const entry = encode([statement, signer, sign(seed, ["ararat-sync/v1/roster", statement, signer])]);
   const tip = await hash(entry);
   const parent = digest("manifest", head);
-  const nextRoot = tuple(vector("rotationLink"), 7)[3];
+  const nextRoot = stateRoot(base);
   const manifest = signed("manifest", [[2n, generation, group, 2n, 2n, tip], 2n, positions, nextRoot, tip, parent, a.author.id]);
   const link = [parent, digest("manifest", manifest), root, nextRoot, tip, base, index[2]];
   return [entry, [[a.author.id, box]], id, index, capsule, manifest, sign(seed, ["ararat-sync/v2/rotation", link])];
@@ -81,8 +82,13 @@ test("shared rotation vector verifies the Rust signature and stores the same lin
   expect(body[3]).toEqual(index);
   expect(digest("index", index)).toEqual(vector("rotationBase"));
   expect(body[5]).toEqual(vector("rotationManifest"));
+  expect(singleEntryRoot(entries, vector("rotationBase"), fill(1, 0))).toEqual(tuple(vector("rotationLink"), 7)[3]);
   expect(body[6]).toEqual(vector("rotationSignature"));
   await result(await post("switch", body.with(6, vector("rotationSignature"))));
+  const start = (key: typeof read) => send("POST", path + "/epochs/2/page", a.author,
+    encode(vector("pageStart")), { domain, epoch: 2n, read: key });
+  await result(await start(epochSeed), 401);
+  expect(await result(await start(read))).toEqual([body[5], [1n, head], vector("rotationBase"), fill(1, 0)]);
   const proof = await inspect(db => db.get<{ b: ArrayBuffer }>("SELECT b FROM proof WHERE v=2")!.b);
   expect(decode(new Uint8Array(proof))).toEqual([
     ["rotation", vector("rotationLink"), vector("rotationSignature"), index, new Uint8Array()],
@@ -159,6 +165,101 @@ function positions(count: number) {
     return [device, a.tip.slice(0, 16), 1n, root];
   });
 }
+
+function singleEntryRoot(directory: Value, base: Value, bitmap: Bytes) {
+  const [key, desc] = tuple(tuple(directory, 1)[0], 3);
+  const id = binary(key, 32);
+  let empty = digest("empty", null);
+  let node = bitmap[0] & 128 ? empty : digest("leaf", [id, ...tuple(desc, 4).slice(0, 3)]);
+  for (let bit = 255; bit >= 0; bit--) {
+    node = digest("pair", id[bit >> 3] & (128 >> (bit % 8)) ? [empty, node] : [node, empty]);
+    empty = digest("pair", [empty, empty]);
+  }
+  return digest("root", [node, base, digest("bitmap", bitmap)]);
+}
+
+test("page start identifies a deleted base entry after its tombstone and proof are collected", async () => {
+  const parts = chunks.with(0, encode(entries));
+  const stage = await freeze(parts.reduce((sum, chunk) => sum + chunk.length, 0));
+  for (const [n, part] of parts.entries()) await result(await upload(stage, n, part));
+  const change = await proposal(stage, [], [], parts, base => singleEntryRoot(entries, base, fill(1, 0)));
+  await result(await post("switch", change));
+  const call = async (action: string, body: Value) => result(await send("POST", path + "/epochs/2/" + action,
+    a.author, encode(body), { domain, epoch: 2n, read }));
+  const [scope] = tuple(tuple(change[5], 2)[0], 7);
+  const base = digest("index", change[3]);
+  const [id, old] = tuple(tuple(entries, 1)[0], 3);
+  const author = a.author.id;
+  const incarnation = a.tip.slice(0, 16);
+  const op = fill(16, 11);
+  const [ticket, , floor] = tuple(await call("slot", signed("slot", [scope, author, incarnation, 1n, op, now() + 5n])), 3);
+  const version = fill(16, 12);
+  const generation = tuple(old, 4)[0];
+  const body = [[2n, group, 2n, author, op, id, generation, version, true], fill(24, 1), fill(1040, 2)];
+  const row = [body, sign(seed, ["ararat-sync/v2/item", digest("ciphertext", body)])];
+  const reads = [[id, old, [base, 0n, digest("entry", [id, old])]]];
+  const writes = [[id, [generation, version, digest("row", row), true]]];
+  const batch = signed("batch", [ticket, [now() * 1000n, 0n, author], floor, [], reads, writes]);
+  const transition = digest("batch", batch);
+  const manifest = signed("manifest", [scope, 3n, [[author, incarnation, 1n, transition]],
+    singleEntryRoot(entries, base, fill(1, 128)), transition, digest("manifest", change[5]), author]);
+  await call("commit", [[batch, manifest], [row]]);
+  await call("ack", signed("ack", [scope, incarnation, 3n, digest("manifest", manifest), now()]));
+  await runDurableObjectAlarm(relay());
+
+  const [current, boundary, identity, bits] = tuple(await call("page", vector("pageStart")), 4);
+  expect(boundary).toEqual([3n, current]);
+  const [tip, proofs, items, , done] = tuple(await call("page", [[identity, 3n, 0n, fill(32, 0)], 128n, false]), 6);
+  expect([tip, proofs, items, done]).toEqual([current, [], [], true]);
+  expect(await inspect(db => db.query("SELECT v FROM proof"))).toEqual([]);
+  const [index, data] = tuple(await call("base", [null, 0n]), 2);
+  expect(digest("index", index)).toEqual(identity);
+  const directory = decode(binary(data));
+  expect(digest("directory", directory)).toEqual(tuple(index, 7)[2]);
+  const root = tuple(verifySigned("manifest", a.author.sign, current), 7)[3];
+  const bitmap = binary(bits, 1);
+  expect(bitmap).toEqual(fill(1, 128));
+  expect(singleEntryRoot(directory, identity, bitmap)).toEqual(root);
+  bitmap[0] ^= 128;
+  expect(singleEntryRoot(directory, identity, bitmap)).not.toEqual(root);
+});
+
+const start = () => send("POST", path + "/epochs/1/page", a.author, encode(["start"]),
+  { domain, epoch: 1n, read: epochSeed });
+
+test("page start requires the exact bitmap length and zero padding", async () => {
+  expect(tuple(await result(await start()), 4)[3]).toEqual(new Uint8Array());
+  await inspect(db => db.setMeta(2, [0n, root, 9n]));
+  for (const bitmap of [fill(1, 0), fill(3, 0), fill(2, 1)]) {
+    await inspect(db => db.setMeta(3, bitmap));
+    await result(await start(), 400);
+  }
+  const padded = Uint8Array.of(255, 128);
+  await inspect(db => db.setMeta(3, padded));
+  expect(tuple(await result(await start()), 4)[3]).toEqual(padded);
+});
+
+test("page start fits the final read allowance with 100000 entries and 512 positions", async () => {
+  const bitmap = fill(12500, 255);
+  const full = signed("manifest", tuple(head[0], 7).with(2, positions(512)));
+  await inspect(db => {
+    db.setMeta(1, full);
+    db.setMeta(2, [0n, root, 100000n]);
+    db.setMeta(3, bitmap);
+    db.setMeta(4, [1n, full]);
+    db.query("INSERT INTO page_budget VALUES (1, ?, 2499968, 7999, 0)", Number(now() / 86400n));
+  });
+  const answer = await result(await start());
+  const size = encode(answer).length;
+  expect(binary(tuple(answer, 4)[3], 12500)).toEqual(bitmap);
+  expect(size).toBeLessThanOrEqual(2 * logBytes);
+  const budget = await inspect(db => db.get<{ reads: number; requests: number }>("SELECT reads, requests FROM page_budget")!);
+  console.log("page start bytes and charged reads", size, budget.reads - 2499968);
+  expect(budget.requests).toBe(8000);
+  expect(budget.reads).toBeGreaterThan(2499968);
+  expect(budget.reads).toBeLessThanOrEqual(2500000);
+  await result(await start(), 429);
+});
 
 test("dependency validation accepts 512 committed positions and rejects the 513th", () => {
   const all = positions(513);
