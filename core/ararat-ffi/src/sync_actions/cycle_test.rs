@@ -101,10 +101,14 @@ type Hook = Box<dyn FnMut(&str, &str, &[u8], u16) + Send>;
 #[derive(Default)]
 pub struct Mac {
     lag: AtomicU64,
-    relay: Arc<crate::SyncRelayClock>,
+    ahead: AtomicU64,
+    time_delay: AtomicU64,
+    relay: Mutex<Arc<crate::SyncRelayClock>>,
+    page_limit: Mutex<Option<u64>>,
     on_read: Mutex<Option<Box<dyn Fn() + Send>>>,
     pins: Mutex<Option<Vec<u8>>>,
     lose_reply: Mutex<Option<String>>,
+    admission_timeout: std::sync::atomic::AtomicBool,
     interrupt_pin: std::sync::atomic::AtomicBool,
     forget: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<Value>>,
@@ -120,6 +124,7 @@ pub struct Mac {
     replay: std::sync::atomic::AtomicBool,
     range_limit: AtomicUsize,
     slot_limit: AtomicUsize,
+    throttle: Mutex<Option<(&'static str, SyncHttpResponse)>>,
     busy: std::sync::atomic::AtomicBool,
     prepare_conflict: std::sync::atomic::AtomicBool,
     hook: Mutex<Option<Hook>>,
@@ -128,7 +133,7 @@ pub struct Mac {
     log: Mutex<Vec<(u64, String, String, u16)>>,
 }
 impl SyncPlatform for Mac {
-    fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.relay.clone() }
+    fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.relay.lock().unwrap().clone() }
     fn allocate_profiles(
         &self,
         n: u64,
@@ -159,10 +164,30 @@ impl SyncPlatform for Mac {
     fn clock(&self) -> Option<SyncClockReading> {
         Some(SyncClockReading {
             boot: "b".into(),
-            monotonic_millis: NOW.load(SeqCst) - self.lag.load(SeqCst),
+            monotonic_millis: NOW.load(SeqCst) - self.lag.load(SeqCst) + self.ahead.load(SeqCst),
         })
     }
     fn request(&self, mut q: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        {
+            let mut throttle = self.throttle.lock().unwrap();
+            if let Some((route, _)) = throttle.as_ref() {
+                if *route == "bootstrap" && q.url.ends_with("/page") {
+                    return Ok(SyncHttpResponse { status: 401, retry_after: None, body: encode(&array([uint(401), Value::Null])) });
+                }
+                let hit = match *route {
+                    "bootstrap" => q.url.contains("/bootstrap?"),
+                    "inspect" => q.url.ends_with("/ack") && q.body == encode(&Value::Null),
+                    "ack" => q.url.ends_with("/ack") && q.body != encode(&Value::Null),
+                    name => q.url.ends_with(&format!("/{name}")),
+                };
+                if hit {
+                    let reply = throttle.take().unwrap().1;
+                    if q.url.ends_with("/page") { advance(self.page_limit.lock().unwrap().take().unwrap_or(0)); }
+                    self.log.lock().unwrap().push((NOW.load(SeqCst), q.method, q.url, reply.status));
+                    return Ok(reply);
+                }
+            }
+        }
         if let Some(reply) = self.reply.lock().unwrap().as_ref() {
             let (status, body) = reply(&q);
             let body = if status == 200 { body } else { array([uint(status.into()), Value::Null]) };
@@ -223,11 +248,20 @@ impl SyncPlatform for Mac {
                 body: encode(&array([uint(507), delay])),
             });
         }
+        if q.url.ends_with("/page") && let Some(lag) = self.page_limit.lock().unwrap().take() {
+            advance(lag);
+            q.headers.insert("X-Test-Pages".into(), "1".into());
+        }
         if q.method == "PUT" && self.quota.swap(false, SeqCst) {
             q.headers.insert("X-Test-Quota".into(), "1".into());
         }
         let (status, body, retry_after) =
             send(&q.method, &q.url, q.headers.into_iter().collect(), &q.body);
+        if q.url.ends_with("/time") { advance(self.time_delay.load(SeqCst)); }
+        if q.url.ends_with("/page") && status == 429 {
+            eprintln!("page HTTP 429 Retry-After={retry_after:?}");
+            assert_eq!(body, encode(&array([uint(429), uint(retry_after.unwrap())])));
+        }
         if q.url.ends_with("/ack") && let Some(boundary) = self.boundary.lock().unwrap().take() {
             assert_eq!(status, 200);
             let mut ack = decode(&body, LOG_LIMIT).unwrap();
@@ -268,6 +302,13 @@ impl SyncPlatform for Mac {
             .lock()
             .unwrap()
             .push((NOW.load(SeqCst), q.method.clone(), q.url.clone(), status));
+        if q.url.ends_with("/membership") && self.admission_timeout.swap(false, SeqCst) {
+            assert_eq!(status, 200);
+            self.throttle.lock().unwrap().replace(("bootstrap", SyncHttpResponse {
+                status: 403, retry_after: None, body: encode(&array([uint(403), Value::Null])),
+            }));
+            return Ok(SyncHttpResponse { status: 524, retry_after: None, body: vec![] });
+        }
         let mut lost = self.lose_reply.lock().unwrap();
         if status == 200
             && q.method != "GET"
@@ -2133,6 +2174,12 @@ fn sponsor_recovers_after_membership_lock() {
 
 #[test]
 #[ignore]
+fn sponsor_recovers_after_membership_timeout() {
+    pair_replicas(Collection::Timeout);
+}
+
+#[test]
+#[ignore]
 fn sponsor_recovers_after_membership_wait() {
     pair_replicas(Collection::Pace);
 }
@@ -2176,7 +2223,7 @@ fn periodic_replica_ack_advances_collection() {
 }
 
 #[derive(Clone, Copy)]
-enum Collection { Lock, Pace, Disconnect, Periodic, None, BeforeOffer, AfterOffer, Deleted, Unchanged }
+enum Collection { Lock, Pace, Timeout, Disconnect, Periodic, None, BeforeOffer, AfterOffer, Deleted, Unchanged }
 
 fn pair_replicas(collection: Collection) {
     FIXED_TIME.store(true, SeqCst);
@@ -2318,8 +2365,10 @@ fn pair_replicas(collection: Collection) {
         assert_eq!(sync().devices.len(), 1);
         return;
     }
-    if matches!(collection, Collection::Disconnect | Collection::Lock | Collection::Pace) {
-        if matches!(collection, Collection::Disconnect) {
+    if matches!(collection, Collection::Disconnect | Collection::Lock | Collection::Pace | Collection::Timeout) {
+        if matches!(collection, Collection::Timeout) {
+            mac.admission_timeout.store(true, SeqCst);
+        } else if matches!(collection, Collection::Disconnect) {
             let mut disconnected = false;
             *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
                 let cut = disconnected;
@@ -2346,6 +2395,8 @@ fn pair_replicas(collection: Collection) {
         assert!(mac.log.lock().unwrap().iter().any(|(_, _, url, status)| url.ends_with("/membership") && *status == 200));
         use crate::SyncFailureKind;
         assert!(matches!((collection, &error),
+            (Collection::Timeout, CoreError::Sync { message, kind: SyncFailureKind::InterruptedAdmission }) if message == "Relay returned HTTP 403"
+        ) || matches!((collection, &error),
             (Collection::Pace, CoreError::Sync { kind: SyncFailureKind::InterruptedAdmission, .. }) |
             (Collection::Lock, CoreError::Sync { kind: SyncFailureKind::TemporaryDatabase, .. }) |
             (Collection::Disconnect, CoreError::Sync { kind: SyncFailureKind::TemporaryNetwork, .. })
@@ -2496,6 +2547,12 @@ fn pair_replicas(collection: Collection) {
             let title = format!("Sending during ACK {status}");
             a.rename_profile("w".into(), "Default".into(), title.clone()).unwrap();
             mac.reject_ack.lock().unwrap().replace(status);
+            if status == 429 {
+                let refused = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false);
+                assert!(matches!(refused, Err(CoreError::Sync { kind: crate::SyncFailureKind::RelayBusy { retry_after: Some(60) }, .. })));
+                assert_eq!(a.replica_pending().unwrap().edits, 1);
+                advance(60_000);
+            }
             let cycle = poll();
             assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
             assert_eq!(cycle.pending, 0);
@@ -3542,6 +3599,48 @@ fn relay_sample_retries_unauthorized_commit_once() {
 
 #[test]
 #[ignore]
+fn busy_relay_resumes_each_request() {
+    let mut failures = Vec::new();
+    let (store, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    for route in ["time", "bootstrap", "page", "inspect", "ack", "slot", "commit", "limits"] {
+        if route == "time" { advance(301_000); }
+        if route == "limits" { store.schedule_replica(keys.clone(), mac.clone(), true).unwrap(); }
+        if matches!(route, "slot" | "commit") {
+            store.create_tab("w".into(), "https://busy.test/".into()).unwrap();
+        }
+        let sync = || store.run_replica_sync(keys.clone(), mac.clone(), matches!(route, "ack" | "inspect"), false);
+        mac.throttle.lock().unwrap().replace((route, SyncHttpResponse {
+            status: 429, retry_after: Some(60), body: b"<html>busy</html>".to_vec(),
+        }));
+        let first = sync();
+        assert!(mac.throttle.lock().unwrap().is_none(), "{route}");
+        let result = match &first {
+            Ok(cycle) if matches!(cycle.progress, SyncReplicaProgress::Wait { .. }) => "wait".to_owned(),
+            Ok(_) => "continued".to_owned(),
+            Err(error) => format!("{error:?}"),
+        };
+        let count = || mac.log.lock().unwrap().len();
+        let before = count();
+        advance(59_999);
+        assert!(group.create_invitation(mac.clone()).is_err());
+        assert!(store.sync_reset_proof(keys.clone(), None, mac.clone()).is_err());
+        assert!(restore_replica_group(keys.clone(), mac.clone()).is_err());
+        let _ = sync();
+        let early = count() - before;
+        advance(1);
+        let recovered = sync();
+        let current = recovered.as_ref().is_ok_and(|cycle| matches!(cycle.progress, SyncReplicaProgress::Current) && cycle.pending == 0);
+        eprintln!("{route} {result}, early={early}, current={current}");
+        if early != 0 || !current || !matches!(first, Err(CoreError::Sync { kind: crate::SyncFailureKind::RelayBusy { retry_after: Some(60) }, .. })) {
+            failures.push(route);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+#[ignore]
 fn foreground_clock_requests() {
     let (store, mac, _dir, group) = creator();
     let keys = group.credential_bytes().unwrap();
@@ -4189,4 +4288,208 @@ fn only_a_roster_transition_failure_pauses() {
     assert_ne!(mac.pin_read().unwrap(), anchor);
     assert_eq!(store.replica_pending().unwrap().edits, 1);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore]
+fn page_limit_stays_in_the_group() {
+    let (a, mac, _dir, group) = creator();
+    SECOND_GROUP.store(true, SeqCst);
+    let (b, other, _dir2, second) = creator();
+    SECOND_GROUP.store(false, SeqCst);
+    *other.relay.lock().unwrap() = mac.relay_clock();
+    let keys = group.credential_bytes().unwrap();
+    let run = || a.run_replica_sync(keys.clone(), mac.clone(), false, false);
+    let peer = || {
+        SECOND_GROUP.store(true, SeqCst);
+        let cycle = b.run_replica_sync(second.credential_bytes().unwrap(), other.clone(), false, false);
+        SECOND_GROUP.store(false, SeqCst);
+        matches!(cycle, Ok(c) if matches!(c.progress, SyncReplicaProgress::Current))
+    };
+    advance(61_000);
+    for (lag, short) in [(0, false), (2_001, false), (0, true)] {
+        let midnight = (NOW.load(SeqCst) / 86_400_000 + 1) * 86400;
+        if short { NOW.store((midnight - 60) * 1000, SeqCst); }
+        mac.page_limit.lock().unwrap().replace(lag);
+        let check = |stage: &str| {
+            let cycle = run().unwrap();
+            eprintln!("{stage} lag={lag} short={short} pending={} pages={}", cycle.pending,
+                matches!(cycle.limit, Some(SyncSendLimit::Pages { .. })));
+            assert!(matches!(cycle.limit, Some(SyncSendLimit::Pages { reset }) if reset == midnight));
+            assert!(matches!(cycle.progress, SyncReplicaProgress::Wait { retry_at_seconds, .. } if retry_at_seconds == midnight));
+        };
+        check("first");
+        a.create_tab("w".into(), format!("https://daily.test/{midnight}")).unwrap();
+        let other_current = peer();
+        eprintln!("second group current={other_current}");
+        if !short {
+            advance(316_000);
+            let restored = restore_replica_group(keys.clone(), mac.clone()).is_ok();
+            eprintln!("after 316s restored={restored}");
+            check("after 316s");
+            assert!(other_current && restored && peer());
+        } else {
+            assert!(!other_current);
+            advance(59_999);
+            assert!(!peer());
+        }
+        assert_eq!(a.replica_pending().unwrap().edits, 1);
+        NOW.store(midnight * 1000, SeqCst);
+        let cycle = run().unwrap();
+        eprintln!("midnight pending={} limit={}", cycle.pending, cycle.limit.is_some());
+        assert!(matches!(cycle.progress, SyncReplicaProgress::Current) && cycle.limit.is_none());
+        assert_eq!(cycle.pending, 0);
+        assert!(peer());
+        advance(100_000);
+    }
+}
+
+#[test]
+#[ignore]
+fn page_busy_still_blocks_the_origin() {
+    let (a, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    for (seconds, html, lag, daily) in [
+        (60, false, 0, false), (300, true, 0, false),
+        (179, false, 0, false), (421, false, 0, false),
+        (178, false, 2000, true), (422, false, 2000, true),
+    ] {
+        let midnight = (NOW.load(SeqCst) / 86_400_000 + 1) * 86_400_000;
+        NOW.store(midnight - 300_000, SeqCst);
+        let body = if html { b"<html>busy</html>".to_vec() } else { encode(&array([uint(429), uint(seconds)])) };
+        mac.page_limit.lock().unwrap().replace(lag);
+        mac.throttle.lock().unwrap().replace(("page", SyncHttpResponse { status: 429, retry_after: Some(seconds), body }));
+        let result = a.run_replica_sync(keys.clone(), mac.clone(), false, false);
+        if daily {
+            assert!(matches!(result.unwrap().limit, Some(SyncSendLimit::Pages { reset }) if reset == midnight / 1000));
+            restore_replica_group(keys.clone(), mac.clone()).unwrap();
+            NOW.store(midnight + 1000, SeqCst);
+            continue;
+        }
+        assert!(mac.throttle.lock().unwrap().is_none());
+        let sent = mac.log.lock().unwrap().len();
+        advance(seconds * 1000 - 1);
+        assert!(restore_replica_group(keys.clone(), mac.clone()).is_err());
+        assert_eq!(mac.log.lock().unwrap().len(), sent);
+        advance(1);
+        restore_replica_group(keys.clone(), mac.clone()).unwrap();
+        NOW.store(midnight + 1000, SeqCst);
+    }
+}
+
+#[test]
+#[ignore]
+fn release_retries_after_busy() {
+    let (a, mac, _dir, group, peer, other) = split_test::pair();
+    advance(61_000);
+    let tab = tabs(&a)[0].clone();
+    a.rename_tab("w".into(), tab.clone(), "From A".into()).unwrap();
+    advance(20_000);
+    let (b, bg, o, t) = (peer.0.clone(), peer.1.clone(), other.clone(), tab.clone());
+    let mut once = true;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        if url.ends_with("/slot") && std::mem::take(&mut once) {
+            b.rename_tab("w".into(), t.clone(), "From B".into()).unwrap();
+            let cycle = b.run_replica_sync(bg.credential_bytes().unwrap(), o.clone(), false, true).unwrap();
+            assert_eq!(cycle.pending, 0);
+        }
+        false
+    }));
+    mac.throttle.lock().unwrap().replace(("release", SyncHttpResponse {
+        status: 429, retry_after: Some(60), body: b"<html>busy</html>".to_vec(),
+    }));
+    let run = || a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false);
+    assert!(matches!(run(), Err(CoreError::Sync { kind: crate::SyncFailureKind::RelayBusy { retry_after: Some(60) }, .. })));
+    assert!(mac.throttle.lock().unwrap().is_none());
+    let sent = mac.log.lock().unwrap().len();
+    advance(59_999);
+    assert!(run().is_err());
+    assert_eq!(mac.log.lock().unwrap().len(), sent);
+    advance(1);
+    assert_eq!(run().unwrap().pending, 0);
+    let received = peer.0.run_replica_sync(peer.1.credential_bytes().unwrap(), other, false, false).unwrap();
+    assert!(matches!(received.progress, SyncReplicaProgress::Current));
+    let title = |w: &WorkspaceStore| w.store.replica_local().unwrap().items[&tab].title.clone();
+    assert_eq!(title(&a), title(&peer.0));
+}
+
+#[test]
+#[ignore]
+fn page_limit_with_clock_error() {
+    let (a, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let run = || a.run_replica_sync(keys.clone(), mac.clone(), false, false);
+    let one = |frac: u64, delay, gap: u64, uplink, ahead| {
+        mac.ahead.store(0, SeqCst);
+        mac.time_delay.store(0, SeqCst);
+        NOW.store((NOW.load(SeqCst) / 86_400_000 + 1) * 86_400_000 + 60_000, SeqCst);
+        assert!(matches!(run().unwrap().progress, SyncReplicaProgress::Current));
+        advance(400_000 + frac);
+        mac.time_delay.store(delay, SeqCst);
+        assert!(matches!(run().unwrap().progress, SyncReplicaProgress::Current));
+        advance(10_000 + gap);
+        mac.ahead.store(ahead, SeqCst);
+        mac.page_limit.lock().unwrap().replace(uplink);
+        let cycle = run().unwrap();
+        assert!(mac.page_limit.lock().unwrap().is_none());
+        assert!(matches!(cycle.limit, Some(SyncSendLimit::Pages { .. })));
+        restore_replica_group(keys.clone(), mac.clone()).is_ok()
+    };
+    for sample in [
+        (950, 0, 950, 100, 0), (950, 50, 950, 200, 0),
+        (500, 3000, 0, 50, 0), (500, 10_000, 0, 50, 0),
+        (0, 0, 999, 0, 1), (0, 0, 0, 0, 1000), (0, 0, 0, 0, 60_000),
+    ] {
+        let (frac, delay, gap, uplink, ahead) = sample;
+        assert!(one(frac, delay, gap, uplink, ahead), "{sample:?}");
+    }
+}
+
+#[test]
+#[ignore]
+fn page_busy_near_midnight_expires_within_minutes() {
+    let (a, mac, _dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let run = || a.run_replica_sync(keys.clone(), mac.clone(), false, false);
+    for offset in [-120, -61, -1, 0, 1, 120] {
+        for seconds in [61, 120, 300] {
+            for html in [false, true] {
+                let midnight = (NOW.load(SeqCst) / 86_400_000 + 2) * 86400;
+                let start = midnight.checked_add_signed(offset).unwrap();
+                NOW.store(start * 1000, SeqCst);
+                let body = if html { b"<html>busy</html>".to_vec() } else { encode(&array([uint(429), uint(seconds)])) };
+                mac.throttle.lock().unwrap().replace(("page", SyncHttpResponse { status: 429, retry_after: Some(seconds), body }));
+                let daily = !html && start < midnight && seconds <= 120;
+                let at = match run() {
+                    Ok(cycle) => {
+                        let SyncReplicaProgress::Wait { retry_at_seconds, .. } = cycle.progress else { panic!() };
+                        if daily {
+                            assert!(matches!(cycle.limit, Some(SyncSendLimit::Pages { reset }) if reset == midnight));
+                            assert_eq!(retry_at_seconds, midnight);
+                        } else {
+                            assert_eq!(retry_at_seconds, start + seconds);
+                            if start < midnight && midnight < retry_at_seconds {
+                                NOW.store(midnight * 1000, SeqCst);
+                                assert!(run().unwrap().limit.is_none());
+                            }
+                            assert!(cycle.limit.is_none());
+                        }
+                        retry_at_seconds
+                    }
+                    Err(CoreError::Sync { kind: crate::SyncFailureKind::RelayBusy { retry_after: Some(delay) }, .. }) => {
+                        assert!(!daily);
+                        assert_eq!(delay, seconds);
+                        start + delay
+                    }
+                    _ => panic!(),
+                };
+                assert!(mac.throttle.lock().unwrap().is_none());
+                eprintln!("offset={offset} seconds={seconds} html={html} wait={} pages={}", at - start, daily);
+                assert!((1..=300).contains(&(at - start)));
+                NOW.store(at * 1000, SeqCst);
+                let resumed = run().unwrap();
+                assert!(matches!(resumed.progress, SyncReplicaProgress::Current) && resumed.limit.is_none());
+            }
+        }
+    }
 }

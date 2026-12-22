@@ -385,3 +385,15 @@ import Testing
     #expect(WorkspaceSyncStatus.matchMessage(discarded: 0) == matched)
     #expect(WorkspaceSyncStatus.matchMessage(discarded: 2) == matched + " Unsent edits on this Mac were discarded.")
 }
+
+@Test func busyRelayBacksOffWhenRetryAfterIsUnusable() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    for (i, header) in [nil, "-1", "Wed, 21 Oct 2015 07:28:00 GMT", "86401", "18446744073709551616", "+8", ""].enumerated() {
+        let delay = SyncPlatformAdapter.retryDelay(header)
+        #expect(delay == nil)
+        let deadline = pace.relayBusy(delay, at: start, jitter: 0)
+        #expect(deadline == start + .seconds(min(6 << i, 192)))
+    }
+    #expect(SyncPlatformAdapter.retryDelay("86400") == 86400)
+}
