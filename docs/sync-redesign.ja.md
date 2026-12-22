@@ -238,7 +238,9 @@ Dotはepoch，端末世代，書き手の確定連番の組で操作を識別す
 | switch | [rosterBytes, handoffs, stageID, index, capsuleBytes, manifest, linkSignature] | [rosterRevision, rosterHash] |
 | epochs/{epoch}/base | [stageID（現在の初期状態ならnullも可）, number] | [index, bytes]．エポックの読み取り証明とページの予算を使う |
 
-一覧indexは[stageID, itemCount, directoryDigest, dataChunks, oldMapChunks, dependencies, entries]とする．本文，旧記述子の一覧，新記述子の一覧の順に，0からの連番で[number, length, chunkDigest]を並べる．名簿のbaseはdigest("index", index)とし，切断位置は空配列とする．[oldManifestHash, newManifestHash, oldRoot, newRoot, rosterHash, base, directoryDigest]にv2のrotationドメインで署名する．証明として[["rotation", link, linkSignature, index, oldBitmap], manifest]を保存する．交代を伴わない名簿変更は同じ7要素のうちstageID，index，カプセル，リンクの署名をnullにする．交代を伴わない名簿変更の応答を失ったら，bootstrapで名簿を再取得し，提案したrevisionの署名付きエントリが送信したものと一致するか検証する．切り替え応答を失ったら，同じ本文に端末の要求署名を付け直して再送する．加入後の再送には復旧証明を付けない．リースを取り直した場合は再度確認する．
+一覧indexは[stageID, itemCount, directoryDigest, dataChunks, oldMapChunks, dependencies, entries]とする．本文，旧記述子の一覧，新記述子の一覧の順に，0からの連番で[number, length, chunkDigest]を並べる．
+
+新記述子の一覧を序数順に並べた配列を`directoryEntries`とする．各要素は`[外部ID, 記述子, 削除時のrevision（未削除ならnull）]`とする．`directoryDigest = digest("directory", directoryEntries)`の入力に`base`は含めない．名簿のbaseはdigest("index", index)とし，切断位置は空配列とする．[oldManifestHash, newManifestHash, oldRoot, newRoot, rosterHash, base, directoryDigest]にv2のrotationドメインで署名する．証明として[["rotation", link, linkSignature, index, oldBitmap], manifest]を保存する．交代を伴わない名簿変更は同じ7要素のうちstageID，index，カプセル，リンクの署名をnullにする．交代を伴わない名簿変更の応答を失ったら，bootstrapで名簿を再取得し，提案したrevisionの署名付きエントリが送信したものと一致するか検証する．切り替え応答を失ったら，同じ本文に端末の要求署名を付け直して再送する．加入後の再送には復旧証明を付けない．リースを取り直した場合は再度確認する．
 
 ### Archiveの保存期間（TASK-104）
 
