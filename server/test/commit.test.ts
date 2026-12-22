@@ -962,3 +962,78 @@ test("concurrent commits spend the last 17 ordinary rows only once", async () =>
   expect(await result(replies[0])).toEqual(await result(replies[1]));
   expect((await snapshot())[4][0].ordinary).toBe(50000);
 });
+
+test.each([1023n, 1024n])("archive expiry uses relay UTC and counts once after %i deletions", async count => {
+  const day = now() / 86400n;
+  await sql(db => db.exec("INSERT INTO meta(n,b) VALUES (-3, ?), (5, ?)",
+    encode([count === 1024n ? day - 1n : day, count]), encode([day, 6400n])).toArray());
+  const ticket = await reserve();
+  const tombstone = tuple(batch[5], 4).filter(w => tuple(tuple(w, 2)[1], 4)[3]);
+  const start = now() * 1000n - 365n * 86400000n;
+  const expiry = (at: bigint) => attempt(ticket, batch.with(2, [1n, at]).with(5, tombstone), [read("tombstone")]);
+  await result(await post("commit", await expiry(start + 1n)), 409);
+  await result(await post("commit", await attempt(ticket, batch.with(2, [1n, start]))), 400);
+  const body = await expiry(start);
+  await sql(db => db.exec("UPDATE day_budget SET ordinary=49992").toArray());
+  const full = await snapshot();
+  await result(await post("commit", body), 507);
+  expect(await snapshot()).toEqual(full);
+  await sql(db => db.exec("UPDATE day_budget SET ordinary=49991").toArray());
+  const receipt = await result(await post("commit", body));
+  expect(await result(await post("commit", body))).toEqual(receipt);
+  expect(await sql(db => db.exec("SELECT ordinary, protection FROM day_budget").one()))
+    .toEqual({ ordinary: 50000, protection: 0 });
+  expect(await runInDurableObject(relay(), (_, ctx) => new RelayStorage(ctx.storage).meta(-3))).toEqual([day, count === 1024n ? 1n : 1024n]);
+});
+
+test("full UTC archive quota rejects a deletion atomically", async () => {
+  await sql(db => db.exec("INSERT INTO meta(n,b) VALUES (-3, ?)", encode([now() / 86400n, 1024n])).toArray());
+  const ticket = await reserve();
+  const before = await snapshot();
+  const writes = tuple(batch[5], 4).filter(w => tuple(tuple(w, 2)[1], 4)[3]);
+  await result(await post("commit", await attempt(ticket, batch.with(2, [1n, 1n]).with(5, writes),
+    [read("tombstone")])), 507);
+  expect(await snapshot()).toEqual(before);
+});
+
+test.each([2, 128, 129])("archive expiry counts %i distinct tabs across epoch rotation", async count => {
+  const ticket = await reserve();
+  const [source, descriptor] = tuple(tuple(batch[5], 4).find(w => tuple(tuple(w, 2)[1], 4)[3])!, 2);
+  const [aad, nonce, ciphertext] = tuple(tuple(read("tombstone"), 2)[0], 3);
+  const ids = Array.from({ length: count }, (_, i) => fill(32, i + 1));
+  const prior = reads.find(r => equal(binary(r[0]), binary(source)))!;
+  const inputs = ids.map(id => [id, prior[1], null]);
+  const bodies = ids.map(id => {
+    const body = [tuple(aad, 9).with(5, id), nonce, ciphertext];
+    return [body, sign(seed, ["ararat-sync/v2/item", digest("ciphertext", body)])];
+  });
+  const writes = ids.map((id, i) => [id, tuple(descriptor, 4).with(2, digest("row", bodies[i]))]);
+  await sql(db => {
+    db.exec("DELETE FROM item");
+    for (const id of ids) db.exec("INSERT INTO item VALUES (3, ?, 4, ?)", id, encode([prior[1], null]));
+  });
+  const body = await attempt(ticket, batch.with(2, [1n, 1n]).with(4, inputs).with(5, writes), bodies);
+  const counter = () => runInDurableObject(relay(), (_, ctx) => new RelayStorage(ctx.storage).meta(-3));
+  if (count === 129) {
+    await result(await post("commit", body), 400);
+    expect(await counter()).toBeNull();
+    return;
+  }
+  await result(await post("commit", body));
+  const expected = [now() / 86400n, BigInt(count)];
+  expect(await counter()).toEqual(expected);
+  await sql(db => db.exec("UPDATE sync_group SET epoch=4").toArray());
+  expect(await counter()).toEqual(expected);
+});
+
+test("expiry rejects an existing tombstone without charging another deletion", async () => {
+  const ticket = await reserve();
+  const writes = tuple(batch[5], 4).filter(w => tuple(tuple(w, 2)[1], 4)[3]);
+  const id = binary(tuple(writes[0], 2)[0]);
+  const old = tuple(reads.find(r => equal(binary(r[0]), id))![1], 4).with(3, true);
+  await sql(db => db.exec("INSERT OR REPLACE INTO item VALUES (3, ?, 4, ?)", id, encode([old, null])).toArray());
+  const before = await snapshot();
+  const fields = batch.with(2, [1n, 1n]).with(4, [[id, old, null]]).with(5, writes);
+  await result(await post("commit", await attempt(ticket, fields, [read("tombstone")])), 400);
+  expect(await snapshot()).toEqual(before);
+});

@@ -118,6 +118,7 @@ fn change(
         Value::Null
     };
     let mut batch = Batch {
+        archive_start: None,
         ticket,
         clock: Clock {
             millis: 100000,

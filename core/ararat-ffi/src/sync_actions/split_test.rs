@@ -1017,6 +1017,52 @@ fn collect_deleted(
     );
 }
 
+fn advance_364_days(
+    a: &WorkspaceStore,
+    mac: &Arc<Mac>,
+    group: &SyncGroupAction,
+    peer: &AdmittedPeer,
+    other: &Arc<Mac>,
+) {
+    for _ in 0..26 {
+        advance(14 * 86_400_000);
+        drain(a, mac, group);
+        drain(&peer.0, other, &peer.1);
+    }
+}
+
+#[test]
+#[ignore]
+fn reimport_after_expiry_and_collection() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    import_data(&a, little());
+    converge(&a, &mac, &group, &peer, &other);
+    a.archive_item("w".into(), "small".into()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    let view = a.store.replica_local().unwrap();
+    let initial = a.store.with_replica(|r| r.archive_retention(&view, NOW.load(SeqCst))).unwrap();
+    let deadline = initial.deadlines["small"];
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    advance(86_400_000);
+    assert!(NOW.load(SeqCst) >= deadline);
+    let floor = collection_floor(&mac, &group);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(a.store.with_replica(|r| r.archive_removals()).unwrap(), 1);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    assert!(collection_floor(&mac, &group) > floor);
+    assert!(!a.store.replica_local().unwrap().items.contains_key("small"));
+    import_data(&a, little());
+    converge(&a, &mac, &group, &peer, &other);
+    assert!(!peer.0.store.replica_local().unwrap().is_archived("small"));
+    let start = NOW.load(SeqCst) / 1000 * 1000;
+    a.archive_item("w".into(), "small".into()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    let view = peer.0.store.replica_local().unwrap();
+    let report = peer.0.store.with_replica(|r| r.archive_retention(&view, NOW.load(SeqCst))).unwrap();
+    assert!((start..=NOW.load(SeqCst)).contains(&(report.deadlines["small"] - 365 * 86_400_000)));
+}
+
 #[test]
 #[ignore]
 fn reimport_after_collection() {
@@ -1335,6 +1381,26 @@ fn random_edits() {
                         .filter(|k| !view.items.contains_key(*k))
                         .collect::<Vec<_>>()
                 ));
+            }
+            if std::env::var("ARARAT_RANDOM_EXPIRY").as_deref() == Ok("1") && step == 10 + seed % 15 {
+                let mut ids = vec![];
+                for (name, w) in [("a", &a), ("b", &peer.0)] {
+                    for i in 0..3 {
+                        ids.push(archived(w, &format!("https://expiry-{name}-{i}.test")));
+                    }
+                }
+                trail.push(format!("{step} archived {ids:?}"));
+                converge(&a, &mac, &group, &peer, &other);
+                advance_364_days(&a, &mac, &group, &peer, &other);
+                peer.0.restore_item("w".into(), ids[0].clone(), None).unwrap();
+                advance(86_400_000);
+                drain(&a, &mac, &group);
+                peer.0.restore_item("w".into(), ids[3].clone(), None).unwrap();
+                converge(&a, &mac, &group, &peer, &other);
+                let removed = a.store.with_replica(|r| r.archive_removals()).unwrap();
+                eprintln!("expiry seed={seed} removed={removed}");
+                assert!(removed >= ids.len());
+                assert!(ids.iter().all(|id| !peer.0.store.replica_local().unwrap().items.contains_key(id)));
             }
             if step == seed % 30 {
                 let mut ids = tabs(&a);

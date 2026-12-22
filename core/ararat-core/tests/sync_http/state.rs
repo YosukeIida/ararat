@@ -108,12 +108,21 @@ fn interrupted_activation_and_restored_writer() {
 
 #[derive(Default)]
 struct Relay {
+    relay_time: Cell<u64>,
     fault: Cell<&'static str>,
     attempts: RefCell<Vec<Vec<u8>>>,
 }
 impl Transport for Relay {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
         let path = r.url.strip_prefix(loopback()).unwrap();
+        if path == "/v1/time" {
+            let mut request = r;
+            request.headers.push((
+                "X-Test-Clock".into(),
+                (self.relay_time.get() * 1000).to_string(),
+            ));
+            return CurlTransport(loopback()).execute(request);
+        }
         assert!(path.starts_with("/v2/"));
         let action = path.rsplit('/').next().unwrap();
         let fault = self.fault.get();
@@ -126,6 +135,12 @@ impl Transport for Relay {
                 return Err(StoreError::new("request lost".into()));
             }
         }
+        if action == "commit" && fault == "archive_limit" {
+            self.fault.set("");
+            let mut request = r;
+            request.headers.push(("X-Test-Quota".into(), "1".into()));
+            return CurlTransport(loopback()).execute(request);
+        }
         if action == "commit" && fault == "quota" {
             self.fault.set("");
             return Ok(Response {
@@ -134,7 +149,12 @@ impl Transport for Relay {
             });
         }
         let lost = fault == action;
+        let lose_receipt = fault == "archive_receipt" && action == "commit";
         let result = CurlTransport(loopback()).execute(r)?;
+        if lose_receipt && result.status == 200 {
+            self.fault.set("");
+            return Err(StoreError::new("expiry receipt lost".into()));
+        }
         if lost {
             return Err(StoreError::new("reply lost".into()));
         }
@@ -254,6 +274,35 @@ fn two_writers() {
         let replica = Replica::open(db, p).unwrap();
         assert_eq!(replica.pending(), 0);
         assert!(!replica.workspace(&ws).unwrap().items.contains_key(&id));
+    }
+    let mut live = ws.clone();
+    live.create_tab("w", "https://expiry.test").unwrap();
+    let tab = live.selected("w").unwrap().to_owned();
+    let mut closed = live.clone();
+    closed.archive_item(&tab).unwrap();
+    let mut writer = Replica::open(&a, &pa).unwrap();
+    writer.queue_workspace(&ws, &live).unwrap();
+    writer.queue_workspace(&live, &closed).unwrap();
+    t += 140;
+    assert_eq!(sync(&a, &pa, A, t).unwrap(), Progress::Current);
+    t += 365 * 86400;
+    relay.relay_time.set(t);
+    relay.fault.set("archive_limit");
+    let midnight = (t / 86400 + 1) * 86400;
+    assert_eq!(sync(&b, &pb, B, t).unwrap(), Progress::Current);
+    let waiting = Replica::open(&b, &pb).unwrap();
+    assert_eq!(waiting.archive_retention(&ws, t * 1000).unwrap().overdue, 1);
+    assert_eq!(sync(&b, &pb, B, midnight - 1).unwrap(), Progress::Current);
+    t = midnight;
+    relay.relay_time.set(t);
+    relay.fault.set("archive_receipt");
+    assert!(sync(&b, &pb, B, t).is_err());
+    assert_eq!(sync(&b, &pb, B, t + 1).unwrap(), Progress::Current);
+    assert_eq!(sync(&a, &pa, A, t + 1).unwrap(), Progress::Current);
+    for (db, p) in [(&a, &pa), (&b, &pb)] {
+        let replica = Replica::open(db, p).unwrap();
+        assert!(!replica.workspace(&closed).unwrap().items.contains_key(&tab));
+        assert_eq!(replica.archive_removals().unwrap(), 1);
     }
 }
 
@@ -397,6 +446,11 @@ fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
 
 #[derive(Default)]
 struct LocalState {
+    interrupt_commit: Cell<bool>,
+    expiry_refusal: Cell<Option<Value>>,
+    time_reads: Cell<u32>,
+    fail_time: Cell<bool>,
+    relay_time: Cell<u64>,
     commits: RefCell<Vec<Value>>,
     busy: Cell<bool>,
     expire: Cell<bool>,
@@ -405,10 +459,31 @@ struct LocalState {
     restarts: Cell<u32>,
     lose_body: Cell<bool>,
 }
+#[path = "archive_clear.rs"]
+mod clear4a;
+#[path = "archive_races.rs"]
+mod review4a;
+
 impl Transport for LocalState {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
-        if r.url.ends_with("/v1/time") {
-            return Ok(Response { status: 200, body: encode(&array([uint(NOW), bytes(GENERATION)])) });
+        if r.url.ends_with("/release") {
+            return Ok(Response {status: 200, body: encode(&Value::Null)});
+        }
+        if r.url.ends_with("/time") {
+            self.time_reads.set(self.time_reads.get() + 1);
+            if self.fail_time.take() {
+                return Err(StoreError::new("clock unavailable".into()));
+            }
+            return Ok(Response {
+                status: 200,
+                body: encode(&array([uint(self.relay_time.get()), bytes(GENERATION)])),
+            });
+        }
+        if r.url.ends_with("/limits") {
+            return Ok(Response {
+                status: 200,
+                body: encode(&array([0; 8].map(uint).into_iter().chain([Value::Null]))),
+            });
         }
         let value = decode(&r.body, LOG_LIMIT).unwrap();
         let now = r
@@ -530,6 +605,14 @@ impl Transport for LocalState {
                 array([ticket, head, uint(0)])
             }
             "commit" => {
+                if self.interrupt_commit.take() {
+                    return Err(StoreError::new("offline".into()));
+                }
+                if commit_fields(&value)[2].is_array()
+                    && let Some(delay) = self.expiry_refusal.take()
+                {
+                    return Ok(retry(507, delay));
+                }
                 if self.restarts.get() == 0 {
                     self.restarts.set(1);
                     return Ok(retry(409, Value::Null));
@@ -981,10 +1064,16 @@ fn overwritten_body_during_paging_extends_the_verified_cut() {
 struct Race<'a> {
     relay: &'a LocalState,
     before_slot: Cell<Option<Value>>,
+    local: Cell<Option<(&'a Store, Vec<ararat_core::model::Op>)>>,
     released: Cell<bool>,
 }
 impl Transport for Race<'_> {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        if r.url.ends_with("/slot")
+            && let Some((store, ops)) = self.local.take()
+        {
+            store.write_confirmed(ops)?;
+        }
         if r.url.ends_with("/slot")
             && let Some(commit) = self.before_slot.take()
         {
@@ -1021,6 +1110,7 @@ fn slot_releases_only_for_changed_dependencies() {
         let race = Race {
             relay: &relay,
             before_slot: Cell::new(relay.commits.borrow_mut().pop()),
+            local: Cell::default(),
             released: Cell::default(),
         };
         let client =
@@ -1240,6 +1330,7 @@ fn clear_releases_when_unrelated_commit_advances_parent() {
     let race = Race {
         relay: &relay,
         before_slot: Cell::new(relay.commits.borrow_mut().pop()),
+        local: Cell::default(),
         released: Cell::default(),
     };
     let client = SyncClient::new(&race, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
@@ -2365,6 +2456,7 @@ fn measure_edit(n: usize) {
 struct PacedRelay {
     inner: LocalState,
     used: Cell<u64>,
+    unavailable: Cell<bool>,
     reads: Cell<u32>,
     slots: Cell<u32>,
     commits: Cell<u32>,
@@ -2376,6 +2468,9 @@ impl Transport for PacedRelay {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
         if r.url.ends_with("/limits") {
             self.reads.set(self.reads.get() + 1);
+            if self.unavailable.get() {
+                return Err(StoreError::new("limits unavailable".into()));
+            }
             return Ok(Response {
                 status: 200,
                 body: encode(&array(
@@ -3088,7 +3183,7 @@ fn received_deletion(restore: bool, clear: bool, committed: bool) {
     }
     if clear {
         mb.clear_archive(std::slice::from_ref(&tab)).unwrap();
-    } else {
+    } else if committed {
         mb.queue(
             vec![Operation {
                 key: Key::v1("item", &tab),
@@ -3099,7 +3194,9 @@ fn received_deletion(restore: bool, clear: bool, committed: bool) {
         )
         .unwrap();
     }
+    relay.relay_time.set(due);
     mb.sync(&cb, &CONTENT, &CONTENT, due, 128, &ws).unwrap();
+    assert_eq!(mb.archive_removals().unwrap(), usize::from(!clear && !committed));
     ma.sync(&ca, &CONTENT, &CONTENT, due + 60, 128, &local)
         .unwrap();
     assert!(mb.notices().is_empty());
@@ -3665,9 +3762,10 @@ mod restore_notices {
             self.0.compare_and_set(old, new)
         }
     }
-    fn store_case(during: bool, crash: Option<bool>) -> (Vec<Notice>, bool, bool) {
+    fn store_case(during: bool, crash: Option<bool>, expiry: bool) -> (Vec<Notice>, bool, bool) {
         let (mut ws, _) = archive_fixture();
         let id = tab(&mut ws, "https://due.test", "Notes");
+        let live = ws.clone();
         ws.archive_item(&id).unwrap();
         let relay = LocalState::default();
         relay.restarts.set(1);
@@ -3677,7 +3775,8 @@ mod restore_notices {
         let pins = MemoryPins::default();
         start(&source, &pins, A);
         let mut peer = Replica::open(&source, &pins).unwrap();
-        peer.queue_workspace(&Workspace::default(), &ws).unwrap();
+        peer.queue_workspace(&Workspace::default(), &live).unwrap();
+        peer.queue_workspace(&live, &ws).unwrap();
         peer.sync(&client(A), &CONTENT, &CONTENT, NOW, 128, &ws)
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -3697,16 +3796,14 @@ mod restore_notices {
         if !during {
             store.write_confirmed(ops.clone()).unwrap();
         }
-        peer.queue(
-            vec![Operation {
-                key: Key::v1("item", &id),
-                verb: Verb::Delete,
-                body: None,
-            }],
-            vec![],
-        )
-        .unwrap();
-        peer.sync(&client(A), &CONTENT, &CONTENT, NOW + 1, 128, &ws)
+        let at = if expiry {
+            NOW + 365 * 86400
+        } else {
+            peer.clear_archive(std::slice::from_ref(&id)).unwrap();
+            NOW + 1
+        };
+        relay.relay_time.set(at);
+        peer.sync(&client(A), &CONTENT, &CONTENT, at, 128, &ws)
             .unwrap();
         let write = || {
             if during {
@@ -3720,17 +3817,18 @@ mod restore_notices {
             Some(false) => own.0.before.store(true, Ordering::SeqCst),
             None => {}
         }
-        let result = store.with_replica(|r| r.sync(&c, &CONTENT, &CONTENT, NOW + 2, 128, &local));
+        let result = store.with_replica(|r| r.sync(&c, &CONTENT, &CONTENT, at + 1, 128, &local));
         assert_eq!(result.is_err(), crash.is_some());
         store
             .with_replica(|r| {
                 assert_eq!(r.notices().len(), 1);
+                assert_eq!(r.archive_removals()?, usize::from(expiry));
                 assert!(!r.local_workspace()?.items.contains_key(&id));
                 Ok(())
             })
             .unwrap();
         store
-            .with_replica(|r| r.sync(&client(B), &CONTENT, &CONTENT, NOW + 3, 128, &local))
+            .with_replica(|r| r.sync(&client(B), &CONTENT, &CONTENT, at + 2, 128, &local))
             .unwrap();
         let (notices, shared) = store
             .with_replica(|r| {
@@ -3747,15 +3845,19 @@ mod restore_notices {
     }
     #[test]
     fn store_removes_the_tab() {
-        let (n, shared, local) = store_case(false, None);
-        assert_eq!(n.len(), 1);
-        assert!(!shared && !local);
+        for expiry in [false, true] {
+            let (n, shared, local) = store_case(false, None, expiry);
+            assert_eq!(n.len(), 1);
+            assert!(!shared && !local);
+        }
     }
     #[test]
     fn store_restore_during_receive() {
-        let (n, shared, local) = store_case(true, None);
-        assert_eq!(n.len(), 1);
-        assert!(!shared && !local);
+        for expiry in [false, true] {
+            let (n, shared, local) = store_case(true, None, expiry);
+            assert_eq!(n.len(), 1);
+            assert!(!shared && !local);
+        }
     }
 
     #[test]
@@ -3906,9 +4008,1048 @@ mod restore_notices {
     #[test]
     fn crash_around_the_pin_write() {
         for after in [false, true] {
-            let (n, shared, local) = store_case(false, Some(after));
+            let (n, shared, local) = store_case(false, Some(after), true);
             assert_eq!(n.len(), 1);
             assert!(!shared && !local);
         }
     }
+}
+
+#[test]
+fn archive_retention_shared_deadline_and_verified_count() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, old) = archive_fixture();
+    ws.create_tab("w", "https://new.test").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    let live = ws.clone();
+    ws.archive_item(&id).unwrap();
+    let (a, b) = (
+        Connection::open_in_memory().unwrap(),
+        Connection::open_in_memory().unwrap(),
+    );
+    let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+    start(&a, &pa, A);
+    start(&b, &pb, B);
+    let client =
+        |s| SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(s)).unwrap();
+    let mut writer = Replica::open(&a, &pa).unwrap();
+    writer
+        .queue_workspace(&Workspace::default(), &live)
+        .unwrap();
+    let reading = |ms| ararat_core::sync::clock::Reading {
+        boot: "same".into(),
+        monotonic_millis: ms,
+    };
+    *pa.reading.lock().unwrap() = Some(reading(0));
+    writer.queue_workspace(&live, &ws).unwrap();
+    *pa.reading.lock().unwrap() = Some(reading(90_000));
+    let due = NOW + 365 * 86400;
+    writer
+        .sync(&client(A), &CONTENT, &CONTENT, NOW + 90, 128, &ws)
+        .unwrap();
+    let mut other = Replica::open(&b, &pb).unwrap();
+    other
+        .sync(&client(B), &CONTENT, &CONTENT, due - 1, 128, &ws)
+        .unwrap();
+    for replica in [&writer, &other] {
+        let notice = replica
+            .archive_retention(&ws, (due - 7 * 86400) * 1000)
+            .unwrap();
+        assert_eq!(notice.deadlines.get(&id), Some(&(due * 1000)));
+        assert!(!notice.deadlines.contains_key(&old));
+        assert_eq!(notice.within_week, 1);
+        assert_eq!(
+            replica
+                .archive_retention(&ws, (due - 7 * 86400) * 1000 - 1)
+                .unwrap()
+                .within_week,
+            0
+        );
+        assert_eq!(
+            replica.archive_retention(&ws, due * 1000).unwrap().overdue,
+            1
+        );
+    }
+    relay.relay_time.set(due);
+    relay.fail_time.set(true);
+    assert_eq!(
+        other
+            .sync(&client(B), &CONTENT, &CONTENT, due, 128, &ws)
+            .unwrap(),
+        Progress::Current
+    );
+    assert!(other.workspace(&ws).unwrap().items.contains_key(&id));
+    other
+        .sync(&client(B), &CONTENT, &CONTENT, due, 128, &ws)
+        .unwrap();
+    writer
+        .sync(&client(A), &CONTENT, &CONTENT, due + 1, 128, &ws)
+        .unwrap();
+    for (db, pins) in [(&a, &pa), (&b, &pb)] {
+        let mut mac = Replica::open(db, pins).unwrap();
+        let view = mac.workspace(&ws).unwrap();
+        assert!(view.items.contains_key(&old));
+        assert!(!view.items.contains_key(&id));
+        let shown = mac.archive_removals().unwrap();
+        assert_eq!(shown, 1);
+        assert_eq!(mac.archive_removals().unwrap(), shown);
+        mac.dismiss_archive_removals(shown + 1).unwrap();
+        assert_eq!(mac.archive_removals().unwrap(), 0);
+    }
+}
+
+#[test]
+fn archive_retention_restore_and_rename() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, _) = archive_fixture();
+    ws.create_tab("w", "https://explicit.test").unwrap();
+    let explicit = ws.selected("w").unwrap().to_owned();
+    ws.create_tab("w", "https://timer.test").unwrap();
+    let timer = ws.selected("w").unwrap().to_owned();
+    ws.windows.clear();
+    ws.last_selected.clear();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+    let before = ws.clone();
+    ws.archive_item(&explicit).unwrap();
+    ws.stamp_selection(&timer, NOW * 1000);
+    writer.queue_workspace(&before, &ws).unwrap();
+    writer
+        .sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws)
+        .unwrap();
+    let before = ws.clone();
+    ws.items.get_mut(&explicit).unwrap().title = Some("renamed".into());
+    writer.queue_workspace(&before, &ws).unwrap();
+    writer
+        .sync(&client, &CONTENT, &CONTENT, NOW + 60, 128, &ws)
+        .unwrap();
+    let due = NOW + 365 * 86400;
+    let notice = writer.archive_retention(&ws, due * 1000).unwrap();
+    assert_eq!(notice.deadlines[&explicit], due * 1000);
+    assert!(!notice.deadlines.contains_key(&timer));
+    let before = ws.clone();
+    let boot = |name: &str| {
+        Some(ararat_core::sync::clock::Reading {
+            boot: name.into(),
+            monotonic_millis: 0,
+        })
+    };
+    *pins.reading.lock().unwrap() = boot("before");
+    ws.restore_item("w", &explicit).unwrap();
+    ws.last_selected.remove(&explicit);
+    ws.stamp_selection(&timer, (due + 86400) * 1000);
+    writer.queue_workspace(&before, &ws).unwrap();
+    *pins.reading.lock().unwrap() = boot("after");
+    relay.relay_time.set(due + 86400);
+    writer
+        .sync(&client, &CONTENT, &CONTENT, due + 86400, 128, &ws)
+        .unwrap();
+    ws.windows.clear();
+    let winners = writer.state().winners();
+    let raw = winners[&Key::v1("item", &explicit)]
+        .operation
+        .body
+        .as_ref()
+        .unwrap();
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(raw)
+            .unwrap()
+            .get("retention")
+            .is_none()
+    );
+    let notice = writer.archive_retention(&ws, (due + 86400) * 1000).unwrap();
+    assert_eq!(notice.overdue, 0);
+    assert!(notice.deadlines.is_empty());
+    assert_eq!(writer.archive_removals().unwrap(), 0);
+}
+
+#[test]
+fn archive_retention_split_uses_shared_start_and_keeps_old_entries() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, old) = archive_fixture();
+    ws.create_tab("w", "https://left.test").unwrap();
+    let left = ws.selected("w").unwrap().to_owned();
+    ws.create_tab("w", "https://right.test").unwrap();
+    let right = ws.selected("w").unwrap().to_owned();
+    let (_, pair) = ws
+        .make_split(&left, &right, ararat_core::model::SplitSide::Right)
+        .unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+    let live = ws.clone();
+    ws.archive_item(&pair.split).unwrap();
+    writer.queue_workspace(&live, &ws).unwrap();
+    writer
+        .sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws)
+        .unwrap();
+    let due = NOW + 365 * 86400;
+    let notice = writer.archive_retention(&ws, due * 1000).unwrap();
+    assert_eq!(notice.deadlines[&left], due * 1000);
+    assert_eq!(notice.deadlines[&right], due * 1000);
+    assert_eq!(notice.overdue, 2);
+    relay.relay_time.set(due);
+    writer
+        .sync(&client, &CONTENT, &CONTENT, due, 128, &ws)
+        .unwrap();
+    let view = writer.workspace(&ws).unwrap();
+    assert!(!view.items.contains_key(&left) && !view.items.contains_key(&right));
+    assert!(view.items.contains_key(&old));
+    let commits = relay.commits.borrow();
+    let reads = commit_fields(commits.last().unwrap())[4]
+        .as_array()
+        .unwrap();
+    let keys = ararat_core::sync::crypto::item::ItemKeys::new(&CONTENT, GROUP, 1);
+    for (family, id) in [
+        ("item", &pair.split),
+        ("item", &left),
+        ("item", &right),
+        ("item", &ws.spaces[0].today),
+        ("space", &ws.spaces[0].id),
+    ] {
+        assert!(
+            reads
+                .iter()
+                .any(|r| tuple::<3>(r)[0] == bytes(keys.name(family, id))),
+            "{family} {id}"
+        );
+    }
+    assert_eq!(writer.archive_removals().unwrap(), 2);
+}
+
+#[test]
+fn archive_retention_excludes_old_activity_policy_changes_and_selected_tabs() {
+    use ararat_core::model::{ArchiveAfter, Profile};
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, _) = archive_fixture();
+    ws.create_tab("w", "https://unmarked.test").unwrap();
+    let old = ws.selected("w").unwrap().to_owned();
+    ws.windows.clear();
+    ws.last_selected.insert(old.clone(), 60000);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+    let before = ws.clone();
+    ws.set_archive_after(Profile::Default, ArchiveAfter::Hours24);
+    writer.queue_workspace(&before, &ws).unwrap();
+    relay.relay_time.set(NOW);
+    writer
+        .sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws)
+        .unwrap();
+    assert!(writer.workspace(&ws).unwrap().items.contains_key(&old));
+    assert!(
+        writer
+            .archive_retention(&ws, NOW * 1000)
+            .unwrap()
+            .deadlines
+            .is_empty()
+    );
+    let before = ws.clone();
+    ws.select_item_at("w", &old, NOW * 1000).unwrap();
+    writer.queue_workspace(&before, &ws).unwrap();
+    let later = NOW + 396 * 86400;
+    relay.relay_time.set(later);
+    writer
+        .sync(&client, &CONTENT, &CONTENT, later, 128, &ws)
+        .unwrap();
+    assert!(writer.workspace(&ws).unwrap().items.contains_key(&old));
+    ws.windows.clear();
+    assert_eq!(writer.archive_retention(&ws, later * 1000).unwrap().overdue, 0);
+    assert_eq!(writer.archive_removals().unwrap(), 0);
+}
+
+#[test]
+fn archive_retention_little_window_but_not_detached_repair() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, old) = archive_fixture();
+    ws.create_tab("w", "https://detached.test").unwrap();
+    let detached = ws.selected("w").unwrap().to_owned();
+    let before = ws.clone();
+    ws.archive_item(&detached).unwrap();
+    let item = ws.items.get_mut(&detached).unwrap();
+    item.membership.parent = None;
+    item.archive.as_mut().unwrap().source_today = None;
+    ws.archive_little_window(
+        "w",
+        &ararat_core::model::Profile::Default,
+        "https://little.test",
+        "Little",
+    )
+    .unwrap();
+    let little = ws
+        .items
+        .keys()
+        .find(|id| !before.items.contains_key(*id))
+        .unwrap()
+        .clone();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let client = SyncClient::new(&relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let mut writer = Replica::open(&db, &pins).unwrap();
+    writer
+        .queue_workspace(&Workspace::default(), &before)
+        .unwrap();
+    writer.queue_workspace(&before, &ws).unwrap();
+    writer
+        .sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws)
+        .unwrap();
+    let notice = writer.archive_retention(&ws, NOW * 1000).unwrap();
+    assert!(!notice.deadlines.contains_key(&old));
+    assert!(!notice.deadlines.contains_key(&detached));
+    assert_eq!(notice.deadlines[&little], (NOW + 365 * 86400) * 1000);
+}
+
+fn archive_client(relay: &dyn Transport, key: Digest) -> SyncClient<'_> {
+    SyncClient::new(relay, loopback(), GROUP, GENERATION, Zeroizing::new(key)).unwrap()
+}
+
+fn commit_fields(value: &Value) -> &[Value; 6] {
+    tuple(&tuple::<2>(&tuple::<2>(&tuple::<2>(value)[0])[0])[0])
+}
+
+#[test]
+fn archive_retention_refusal_leaves_edits_and_receives_running() {
+    for delay in [Value::Null, uint(1234)] {
+        let relay = PacedRelay::default();
+        relay.inner.restarts.set(1);
+        let (mut ws, _) = archive_fixture();
+        ws.create_tab("w", "https://due.test").unwrap();
+        let id = ws.selected("w").unwrap().to_owned();
+        let a = Connection::open_in_memory().unwrap();
+        let b = Connection::open_in_memory().unwrap();
+        let (pa, pb) = (MemoryPins::default(), MemoryPins::default());
+        start(&a, &pa, A);
+        start(&b, &pb, B);
+        let ca = archive_client(&relay, A);
+        let cb = archive_client(&relay, B);
+        let mut mac = Replica::open(&a, &pa).unwrap();
+        mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+        let before = ws.clone();
+        ws.archive_item(&id).unwrap();
+        mac.queue_workspace(&before, &ws).unwrap();
+        mac.sync(&ca, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+        let due = NOW + 365 * 86400;
+        let reset = (due / 86400 + 1) * 86400;
+        relay.inner.relay_time.set(due);
+        relay.inner.expiry_refusal.set(Some(delay));
+        mac.schedule(due, false).unwrap();
+        for t in [due, due + 12] {
+            mac.sync(&ca, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+        }
+        assert!(relay.inner.expiry_refusal.take().is_none());
+        let mut mac = Replica::open(&a, &pa).unwrap();
+        assert_eq!(mac.send_status().unwrap().limit, None);
+        assert_eq!(mac.pending(), 0);
+        mac.queue(vec![edit("after")], vec![]).unwrap();
+        for t in [due + 120, due + 135] {
+            mac.sync(&ca, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+        }
+        assert_eq!(mac.pending(), 0);
+        let mut peer = Replica::open(&b, &pb).unwrap();
+        relay.inner.relay_time.set(due - 1);
+        peer.queue(vec![edit("peer")], vec![]).unwrap();
+        peer.sync(&cb, &CONTENT, &CONTENT, due + 150, 128, &ws)
+            .unwrap();
+        assert!(peer.state().winners().contains_key(&edit("after").key));
+        relay.inner.relay_time.set(reset - 1);
+        mac.sync(&ca, &CONTENT, &CONTENT, reset - 1, 128, &ws)
+            .unwrap();
+        assert!(mac.state().winners().contains_key(&edit("peer").key));
+        assert!(mac.workspace(&ws).unwrap().items.contains_key(&id));
+        relay.inner.relay_time.set(reset);
+        for t in [reset, reset + 12, reset + 60] {
+            mac.sync(&ca, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+        }
+        assert_eq!(mac.archive_removals().unwrap(), 1);
+    }
+}
+
+#[test]
+fn archive_retention_rechecks_changes_during_slot() {
+    for change in ["local", "remote", "unrelated", "saved"] {
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        let (mut ws, _) = archive_fixture();
+        ws.create_tab("w", "https://due.test").unwrap();
+        let tab = ws.selected("w").unwrap().to_owned();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace");
+        let pa = Arc::new(MemoryPins::default());
+        let (store, local) = Store::open_pinned(&path, None, pa.clone()).unwrap();
+        if local.logical_profile_id("Default").is_none() {
+            store
+                .write_confirmed(vec![local.bind_profile("Default", PROFILE).unwrap()])
+                .unwrap();
+        }
+        let a = Connection::open(&path).unwrap();
+        start(&a, &pa, A);
+        let mut writer = Replica::open(&a, pa.as_ref()).unwrap();
+        writer.queue_workspace(&Workspace::default(), &ws).unwrap();
+        let live = ws.clone();
+        ws.archive_item(&tab).unwrap();
+        writer.queue_workspace(&live, &ws).unwrap();
+        writer
+            .sync(
+                &archive_client(&relay, A),
+                &CONTENT,
+                &CONTENT,
+                NOW,
+                128,
+                &ws,
+            )
+            .unwrap();
+        let mut restored = ws.clone();
+        let ops = restored.restore_item("w", &tab).unwrap();
+        let due = NOW + 365 * 86400;
+        let commit = if change == "local" {
+            None
+        } else {
+            let b = Connection::open_in_memory().unwrap();
+            let pb = MemoryPins::default();
+            start(&b, &pb, B);
+            let mut peer = Replica::open(&b, &pb).unwrap();
+            if matches!(change, "remote" | "saved") {
+                peer.queue_workspace(&ws, &restored).unwrap();
+            } else {
+                peer.queue(vec![edit("unrelated")], vec![]).unwrap();
+            }
+            peer.sync(
+                &archive_client(&relay, B),
+                &CONTENT,
+                &CONTENT,
+                due - 1,
+                128,
+                &ws,
+            )
+            .unwrap();
+            relay.commits.borrow_mut().pop()
+        };
+        if change == "saved" {
+            relay.relay_time.set(due);
+            relay.interrupt_commit.set(true);
+            let client = archive_client(&relay, A);
+            assert!(writer.sync(&client, &CONTENT, &CONTENT, due, 128, &ws).is_err());
+            assert!(!relay.interrupt_commit.get());
+            drop(writer);
+            relay.commits.borrow_mut().push(commit.unwrap());
+            relay.restarts.set(0);
+            let mut reopened = Replica::open(&a, pa.as_ref()).unwrap();
+            assert_eq!(reopened.pending(), 0);
+            reopened.sync(&client, &CONTENT, &CONTENT, due + 1, 128, &ws).unwrap();
+            let (_, records) = Store::open_pinned(&path, None, pa.clone()).unwrap();
+            assert!(records.items.contains_key(&tab) && !records.is_archived(&tab));
+            continue;
+        }
+        let race = Race {
+            relay: &relay,
+            before_slot: Cell::new(commit),
+            local: Cell::new((change == "local").then_some((&store, ops))),
+            released: Cell::default(),
+        };
+        relay.relay_time.set(due);
+        writer
+            .sync(&archive_client(&race, A), &CONTENT, &CONTENT, due, 128, &ws)
+            .unwrap();
+        assert!(race.released.get(), "{change}");
+        if change == "remote" {
+            let local = writer.local_workspace().unwrap();
+            assert!(local.items.contains_key(&tab) && !local.is_archived(&tab));
+        }
+        let view = writer.workspace(&ws).unwrap();
+        if change == "unrelated" {
+            assert!(!view.items.contains_key(&tab));
+        } else {
+            assert!(
+                view.items.contains_key(&tab) && !view.is_archived(&tab),
+                "{change}"
+            );
+            assert_eq!(writer.archive_removals().unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn archive_retention_batches_use_the_latest_start() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, _) = archive_fixture();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let c = archive_client(&relay, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    let mut ids = vec![];
+    for i in 0..130 {
+        ws.create_tab("w", &format!("https://tab{i}.test")).unwrap();
+        ids.push(ws.selected("w").unwrap().to_owned());
+    }
+    ids.sort();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    for (i, group) in [&ids[1..], &ids[..1]].into_iter().enumerate() {
+        let before = ws.clone();
+        for id in group {
+            ws.archive_item(id).unwrap();
+        }
+        mac.queue_workspace(&before, &ws).unwrap();
+        mac.sync(&c, &CONTENT, &CONTENT, NOW + 60 * i as u64, 128, &ws)
+            .unwrap();
+    }
+    let t = NOW + 366 * 86400;
+    relay.relay_time.set(t);
+    mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+    let commits = relay.commits.borrow();
+    let batches: Vec<_> = commits
+        .iter()
+        .map(commit_fields)
+        .filter_map(|fields| {
+            Some((
+                fields[5].as_array().unwrap().len(),
+                fields[2].as_array()?[1].clone(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        batches,
+        [(128, uint((NOW + 60) * 1000)), (2, uint(NOW * 1000))]
+    );
+    assert_eq!(mac.archive_removals().unwrap(), 130);
+}
+
+#[test]
+fn archive_retention_reinstall_preserves_unreported_removals() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (mut ws, _) = archive_fixture();
+    ws.create_tab("w", "https://reinstall.test").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    ws.create_tab("w", "https://later.test").unwrap();
+    let later = ws.selected("w").unwrap().to_owned();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let c = archive_client(&relay, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    let before = ws.clone();
+    ws.archive_item(&id).unwrap();
+    mac.queue_workspace(&before, &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    let before = ws.clone();
+    ws.archive_item(&later).unwrap();
+    mac.queue_workspace(&before, &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW + 60, 128, &ws).unwrap();
+    let due = NOW + 365 * 86400;
+    relay.relay_time.set(due);
+    mac.sync(&c, &CONTENT, &CONTENT, due, 128, &ws).unwrap();
+    assert!(!mac.workspace(&ws).unwrap().items.contains_key(&id));
+    let shown = mac.archive_removals().unwrap();
+    assert_eq!(shown, 1);
+    relay.relay_time.set(due + 60);
+    mac.sync(&c, &CONTENT, &CONTENT, due + 60, 128, &ws).unwrap();
+    assert_eq!(mac.archive_removals().unwrap(), 2);
+    mac.dismiss_archive_removals(shown).unwrap();
+    drop(mac);
+    db.execute_batch("DELETE FROM sync_replica; DELETE FROM sync_rows;")
+        .unwrap();
+    pins.slot.lock().unwrap().take();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    assert_eq!(mac.archive_removals().unwrap(), 1);
+    mac.dismiss_archive_removals(1).unwrap();
+    assert_eq!(mac.archive_removals().unwrap(), 0);
+}
+
+fn expired_tabs(
+    relay: &PacedRelay,
+    db: &Connection,
+    pins: &MemoryPins,
+    tabs: usize,
+) -> (Workspace, u64) {
+    relay.inner.restarts.set(1);
+    let (mut ws, _) = archive_fixture();
+    let mut ids = vec![];
+    for i in 0..tabs {
+        ws.create_tab("w", &format!("https://due{i}.test")).unwrap();
+        ids.push(ws.selected("w").unwrap().to_owned());
+    }
+    start(db, pins, A);
+    let c = archive_client(relay, A);
+    let mut mac = Replica::open(db, pins).unwrap();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    let before = ws.clone();
+    for id in &ids {
+        ws.archive_item(id).unwrap();
+    }
+    mac.queue_workspace(&before, &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    assert_eq!(mac.pending(), 0);
+    let due = NOW + 366 * 86400;
+    relay.inner.relay_time.set(due);
+    (ws, due)
+}
+
+#[test]
+fn archive_retention_near_the_daily_limit_shows_no_user_limit() {
+    let relay = PacedRelay::default();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (ws, due) = expired_tabs(&relay, &db, &pins, 1);
+    let c = archive_client(&relay, A);
+    relay.used.set(49_990);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.schedule(due, false).unwrap();
+    let mut seen = vec![];
+    for t in [due, due + 12, due + 60] {
+        mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+        let s = mac.send_status().unwrap();
+        seen.push((s.pending, s.limit));
+    }
+    assert_eq!(relay.inner.time_reads.get(), 1);
+    assert!(seen.iter().all(|s| *s == (0, None)), "{seen:?}");
+}
+
+fn edit_wait(tabs: usize) -> Option<u64> {
+    let relay = PacedRelay::default();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (ws, due) = expired_tabs(&relay, &db, &pins, tabs.max(1));
+    let c = archive_client(&relay, A);
+    relay.used.set(46_500);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    let due = if tabs == 0 { due - 10 * 86400 } else { due };
+    mac.queue(vec![edit("first")], vec![]).unwrap();
+    mac.schedule(due, false).unwrap();
+    let mut asked = due;
+    let mut queued = false;
+    let mut t = due;
+    while t < due + 86400 {
+        relay.inner.relay_time.set(t);
+        let p = mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+        if !queued && mac.state().winners().contains_key(&edit("first").key) {
+            mac.queue(vec![edit("second")], vec![]).unwrap();
+            queued = true;
+            asked = t;
+            t = mac.schedule(t, false).unwrap().unwrap().max(t + 1);
+            continue;
+        }
+        if queued && mac.state().winners().contains_key(&edit("second").key) {
+            return Some(t - asked);
+        }
+        t = match p {
+            Progress::Wait(at) => at.max(t + 1),
+            _ => t + 60,
+        };
+    }
+    None
+}
+
+#[test]
+fn archive_retention_does_not_delay_a_small_edit() {
+    let alone = edit_wait(0);
+    let with = edit_wait(128);
+    assert!(with.unwrap() <= alone.unwrap() + 60, "{alone:?} {with:?}");
+}
+
+#[test]
+fn archive_retention_tab_edits_within_seconds_share_one_commit() {
+    let relay = PacedRelay::default();
+    relay.inner.restarts.set(1);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (mut ws, _) = archive_fixture();
+    start(&db, &pins, A);
+    let c = archive_client(&relay, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    mac.schedule(NOW + 60, false).unwrap();
+    let before_all = relay.commits.get();
+    for i in 0..5u64 {
+        let before = ws.clone();
+        ws.create_tab("w", &format!("https://t{i}.test")).unwrap();
+        mac.queue_workspace(&before, &ws).unwrap();
+        mac.schedule(NOW + 60 + i, false).unwrap();
+    }
+    let tab = ws.selected("w").unwrap().to_owned();
+    for i in 1..=2 {
+        let before = ws.clone();
+        ws.stamp_selection(&tab, (NOW + i * 60) * 1000);
+        mac.queue_workspace(&before, &ws).unwrap();
+    }
+    let before = ws.clone();
+    ws.archive_item(&tab).unwrap();
+    mac.queue_workspace(&before, &ws).unwrap();
+    let before = ws.clone();
+    ws.rename_tab(&tab, "Archived").unwrap();
+    mac.queue_workspace(&before, &ws).unwrap();
+    let captured = NOW + 65;
+    assert!(matches!(
+        mac.sync(&c, &CONTENT, &CONTENT, captured, 128, &ws).unwrap(),
+        Progress::Wait(_)
+    ));
+    drop(mac);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    for t in [NOW + 71, NOW + 72] {
+        mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+    }
+    assert_eq!(mac.pending(), 0);
+    assert_eq!(relay.commits.get() - before_all, 1);
+    assert_eq!(
+        mac.archive_retention(&ws, (NOW + 72) * 1000)
+            .unwrap()
+            .deadlines
+            .get(&tab),
+        Some(&((captured + 365 * 86400) * 1000))
+    );
+}
+
+#[test]
+fn archive_retention_edits_across_sync_share_a_commit() {
+    for archive in [true, false] {
+        let relay = PacedRelay::default();
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        let (mut ws, due) = expired_tabs(&relay, &db, &pins, 0);
+        let c = archive_client(&relay, A);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        let commits = relay.commits.get();
+        let before = ws.clone();
+        ws.create_tab("w", "https://new.test").unwrap();
+        let tab = ws.selected("w").unwrap().to_owned();
+        mac.queue_workspace(&before, &ws).unwrap();
+        mac.schedule(due, false).unwrap();
+        assert!(matches!(
+            mac.sync(&c, &CONTENT, &CONTENT, due, 128, &ws).unwrap(),
+            Progress::Wait(_)
+        ));
+        drop(mac);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        let before = ws.clone();
+        if archive {
+            ws.archive_item(&tab).unwrap();
+        } else {
+            ws.rename_tab(&tab, "Name").unwrap();
+        }
+        mac.queue_workspace(&before, &ws).unwrap();
+        mac.schedule(due + 1, false).unwrap();
+        for t in [due + 4, due + 11, due + 22] {
+            mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+        }
+        assert_eq!(mac.pending(), 0);
+        assert_eq!(relay.commits.get() - commits, 1, "archive={archive}");
+        let view = mac.workspace(&ws).unwrap();
+        assert_eq!(view.is_archived(&tab), archive);
+        assert_eq!(view.items[&tab].title, ws.items[&tab].title);
+    }
+}
+
+#[test]
+fn archive_retention_selection_keeps_up_with_minute_edits() {
+    let relay = PacedRelay::default();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (mut ws, _) = archive_fixture();
+    let ids = ["a", "b"].map(|name| {
+        ws.create_tab("w", &format!("https://{name}.test")).unwrap();
+        ws.selected("w").unwrap().to_owned()
+    });
+    start(&db, &pins, A);
+    let c = archive_client(&relay, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    let commits = relay.commits.get();
+    relay.used.set(46_500);
+    let base = NOW + 3600;
+    let mut next = base;
+    for elapsed in 0..=5 * 3600 {
+        let t = base + elapsed;
+        if elapsed < 4 * 3600 && elapsed % 60 == 0 {
+            let before = ws.clone();
+            ws.stamp_selection(&ids[(elapsed / 60 % 2) as usize], t * 1000);
+            mac.queue_workspace(&before, &ws).unwrap();
+            next = next.min(mac.schedule(t, false).unwrap().unwrap());
+        }
+        if t >= next {
+            relay.inner.relay_time.set(t);
+            next = match mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap() {
+                Progress::Wait(at) => at.clamp(t + 1, t + 300),
+                _ => t + 300,
+            };
+        }
+    }
+    assert_eq!(mac.pending(), 0);
+    assert_eq!(relay.commits.get() - commits, 26);
+}
+
+#[test]
+fn archive_retention_reserves_five_thousand_rows_until_midnight() {
+    for (extra, expected) in [(0, 1), (1, 0)] {
+        let relay = PacedRelay::default();
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        let (ws, due) = expired_tabs(&relay, &db, &pins, 1);
+        let c = archive_client(&relay, A);
+        let reset = (due / 86400 + 1) * 86400;
+        let reserve = (reset - due).div_ceil(300) * 4 + 9;
+        relay.used.set(50_000 - reserve - 5000 - 8 + extra);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        mac.schedule(due, false).unwrap();
+        mac.sync(&c, &CONTENT, &CONTENT, due, 128, &ws).unwrap();
+        assert_eq!(mac.archive_removals().unwrap(), expected, "extra={extra}");
+        assert_eq!(mac.send_status().unwrap().limit, None);
+        drop(mac);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        relay.used.set(0);
+        for t in [reset - 1, reset, reset + 3] {
+            relay.inner.relay_time.set(t);
+            mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap();
+            if t < reset {
+                assert_eq!(mac.archive_removals().unwrap(), expected);
+            }
+        }
+        assert_eq!(mac.archive_removals().unwrap(), 1);
+    }
+}
+
+#[test]
+fn archive_retention_missing_limits_only_skips_this_check() {
+    for paced in [false, true] {
+        let relay = PacedRelay::default();
+        let db = Connection::open_in_memory().unwrap();
+        let pins = MemoryPins::default();
+        let (ws, due) = expired_tabs(&relay, &db, &pins, 1);
+        let c = archive_client(&relay, A);
+        let mut mac = Replica::open(&db, &pins).unwrap();
+        if paced {
+            mac.schedule(due, false).unwrap();
+        }
+        relay.unavailable.set(true);
+        assert_eq!(
+            mac.sync(&c, &CONTENT, &CONTENT, due, 128, &ws).unwrap(),
+            Progress::Current
+        );
+        assert_eq!(mac.archive_removals().unwrap(), 0);
+        relay.unavailable.set(false);
+        mac.sync(&c, &CONTENT, &CONTENT, due + 300, 128, &ws)
+            .unwrap();
+        assert_eq!(mac.archive_removals().unwrap(), 1);
+    }
+}
+
+#[test]
+fn archive_retention_only_edits_start_the_send_interval() {
+    for used in [0, 46_500, 48_000] {
+        let wait = |tabs| {
+            let relay = PacedRelay::default();
+            let db = Connection::open_in_memory().unwrap();
+            let pins = MemoryPins::default();
+            let (ws, due) = expired_tabs(&relay, &db, &pins, tabs);
+            let c = archive_client(&relay, A);
+            relay.used.set(used);
+            let mut mac = Replica::open(&db, &pins).unwrap();
+            mac.schedule(due, false).unwrap();
+            mac.sync(&c, &CONTENT, &CONTENT, due, 128, &ws).unwrap();
+            assert_eq!(
+                mac.archive_removals().unwrap(),
+                if used == 0 { tabs } else { 0 }
+            );
+            relay.used.set(48_000);
+            mac.queue(vec![edit("after")], vec![]).unwrap();
+            mac.schedule(due + 10, true).unwrap();
+            let mut t = due + 10;
+            while mac.pending() > 0 {
+                assert!(t < due + 86400);
+                match mac.sync(&c, &CONTENT, &CONTENT, t, 128, &ws).unwrap() {
+                    Progress::Wait(at) => t = at.max(t + 1),
+                    _ => assert_eq!(mac.pending(), 0),
+                }
+            }
+            t - due
+        };
+        assert_eq!(wait(1), wait(0));
+    }
+}
+
+#[test]
+fn archive_retention_survives_rebase_behind_an_oversized_edit() {
+    expiry_behind_hold(Limit::Oversized);
+}
+
+#[test]
+fn archive_retention_survives_rebase_behind_a_validation_failure() {
+    expiry_behind_hold(Limit::Validation);
+}
+
+fn expiry_behind_hold(limit: Limit) {
+    let relay = PacedRelay::default();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (mut ws, old) = archive_fixture();
+    ws.create_tab("w", "https://held.test").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    start(&db, &pins, A);
+    let c = archive_client(&relay, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    if limit == Limit::Validation {
+        let mut bad = ws.clone();
+        bad.items.get_mut(&old).unwrap().membership.parent = Some("unknown".into());
+        mac.queue_workspace(&ws, &bad).unwrap();
+    } else {
+        mac.queue(
+            vec![edit("held")],
+            (0..2048)
+                .map(|i| Key::v1("future", &i.to_string()))
+                .collect(),
+        )
+        .unwrap();
+    }
+    let before = ws.clone();
+    ws.archive_item(&tab).unwrap();
+    mac.queue_workspace(&before, &ws).unwrap();
+    let before = ws.clone();
+    ws.rename_tab(&tab, "Archived").unwrap();
+    mac.queue_workspace(&before, &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW + 60, 128, &ws)
+        .unwrap();
+    let mac = Replica::open(&db, &pins).unwrap();
+    assert_eq!(mac.pending(), 1);
+    assert_eq!(
+        mac.workspace(&ws).unwrap().items[&tab].title.as_deref(),
+        Some("Archived")
+    );
+    assert_eq!(
+        mac.archive_retention(&ws, NOW * 1000)
+            .unwrap()
+            .deadlines
+            .get(&tab),
+        Some(&((NOW + 60 + 365 * 86400) * 1000))
+    );
+    let due = NOW + 60 + 365 * 86400;
+    relay.inner.relay_time.set(due);
+    let mut mac = mac;
+    mac.sync(&c, &CONTENT, &CONTENT, due, 128, &ws).unwrap();
+    assert_eq!(mac.pending(), 1);
+    assert_eq!(mac.send_status().unwrap().limit, Some(limit));
+    assert_eq!(mac.archive_removals().unwrap(), 1);
+    assert!(!mac.workspace(&ws).unwrap().items.contains_key(&tab));
+}
+
+#[test]
+fn archive_retention_clear_before_the_first_archive_send() {
+    let relay = PacedRelay::default();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (mut ws, _) = archive_fixture();
+    ws.create_tab("w", "https://clear.test").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    start(&db, &pins, A);
+    let c = archive_client(&relay, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    let before = ws.clone();
+    ws.archive_item(&tab).unwrap();
+    mac.queue_workspace(&before, &ws).unwrap();
+    mac.clear_archive(std::slice::from_ref(&tab)).unwrap();
+    drop(mac);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.sync(&c, &CONTENT, &CONTENT, NOW + 60, 128, &ws).unwrap();
+    assert_eq!(mac.pending(), 0);
+    assert!(!mac.workspace(&ws).unwrap().items.contains_key(&tab));
+}
+
+#[test]
+fn archive_retention_checks_fresh_relay_time() {
+    use ararat_core::sync::{clock::Reading, transport::RelayClock};
+    struct Sampled<'a>(&'a PacedRelay, Arc<RelayClock>, Cell<u64>);
+
+    impl Transport for Sampled<'_> {
+        fn relay_clock(&self) -> Option<(Arc<RelayClock>, Option<Reading>)> {
+            Some((
+                self.1.clone(),
+                Some(Reading {
+                    boot: "one".into(),
+                    monotonic_millis: self.2.get(),
+                }),
+            ))
+        }
+
+        fn execute(&self, r: Request) -> Result<Response, StoreError> {
+            self.0.execute(r)
+        }
+    }
+
+    let relay = PacedRelay::default();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (ws, _) = expired_tabs(&relay, &db, &pins, 1);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    let due = NOW + 365 * 86400;
+    let net = Sampled(&relay, Default::default(), Cell::new(0));
+    let client = archive_client(&net, A);
+    relay.inner.relay_time.set(due - 60);
+    client.time().unwrap();
+    let reads = relay.inner.time_reads.get();
+    let slots = relay.slots.get();
+    net.2.set(61_000);
+    relay.inner.relay_time.set(due - 1);
+    mac.sync_with_clock(&client, &CONTENT, &CONTENT, false, false, &ws, &mut None)
+        .sync
+        .unwrap();
+    assert_eq!(relay.inner.time_reads.get(), reads + 1);
+    assert_eq!(relay.slots.get(), slots);
+    assert_eq!(mac.archive_removals().unwrap(), 0);
+}
+
+#[test]
+fn archive_retention_sends_behind_a_hold_and_its_dependent_edit() {
+    let relay = PacedRelay::default();
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    let (ws, due) = expired_tabs(&relay, &db, &pins, 1);
+    let c = archive_client(&relay, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    let held = edit("blocked");
+    mac.queue(
+        vec![held.clone()],
+        (0..2048)
+            .map(|i| Key::v1("future", &i.to_string()))
+            .collect(),
+    )
+    .unwrap();
+    mac.queue(vec![edit("dependent")], vec![held.key]).unwrap();
+    relay.inner.relay_time.set(NOW + 60);
+    mac.sync(&c, &CONTENT, &CONTENT, NOW + 60, 128, &ws).unwrap();
+    let before = relay.commits.get();
+    relay.inner.relay_time.set(due);
+    for now in [due, due + 1] {
+        assert_eq!(mac.schedule(now, false).unwrap(), None);
+        assert!(!mac.has_sendable_edits());
+        assert_eq!(mac.sync(&c, &CONTENT, &CONTENT, now, 128, &ws).unwrap(), Progress::Current);
+        assert_eq!(mac.send_status().unwrap().pending, 2);
+        assert_eq!(mac.send_status().unwrap().limit, Some(Limit::Oversized));
+        assert_eq!(mac.archive_removals().unwrap(), 1);
+        assert_eq!(relay.commits.get(), before + 1);
+    }
+    mac.queue(vec![edit("next")], vec![]).unwrap();
+    assert_eq!(mac.schedule(due + 2, false).unwrap(), Some(due + 5));
 }
