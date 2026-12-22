@@ -3,6 +3,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import vectors from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json";
 import { bind, RelayStorage } from "../src/storage";
+import { retire } from "../src/rotation";
 import { dailyProofLimit } from "../src/collection";
 import { checkDependencies, digest, signed as verifySigned } from "../src/state";
 import { base64url, binary, decode, encode, hash, logBytes, now, tuple, type Bytes, type Value } from "../src/wire";
@@ -48,7 +49,7 @@ async function freeze(reserved = size) {
 async function proposal(id: Value, positions: Value = [], dependencies: Value = [], parts = chunks,
   stateRoot = (_base: Value) => tuple(vector("rotationLink"), 7)[3]) {
   const large = parts.length === 998;
-  const index = [id, large ? 100000n : 1n, directoryDigest, large ? 900n : 1n, large ? 49n : 1n, dependencies,
+  const index = [id, large ? 100000n : 1n, directoryDigest, large ? 900n : 1n, large ? 49n : BigInt(parts.length - 2), dependencies,
     parts.map((b, i) => [BigInt(i), BigInt(b.length), digest("chunk", b)])];
   const base = digest("index", index);
   const capsule = encode([fill(24, 23), fill(1040, 22)]);
@@ -138,7 +139,8 @@ test("a frozen upload resumes after eviction and a lost switch response is repla
     await runDurableObjectAlarm(relay());
     expect(await inspect(db => db.meta(4))).toEqual([BigInt(i + 1), manifest]);
   }
-  await result(await fetch(2n), 404);
+  await result(await fetch(1n), 404);
+  expect(tuple(await result(await fetch(2n)), 2)[1]).toEqual(chunks[2]);
   expect(tuple(await result(await fetch(0n)), 2)[1]).toEqual(chunks[0]);
   const writes = measured.mock.contexts.map(db => (db as RelayStorage).rowsWritten);
   console.log({ rotationWrites: writes });
@@ -211,10 +213,14 @@ test("page start identifies a deleted base entry after its tombstone and proof a
   const transition = digest("batch", batch);
   const manifest = signed("manifest", [scope, 3n, [[author, incarnation, 1n, transition]],
     singleEntryRoot(entries, base, fill(1, 128)), transition, digest("manifest", change[5]), author]);
+  const [, , before, prior] = tuple(await call("page", vector("pageStart")), 4);
+  expect(prior).toEqual(fill(1, 0));
   await call("commit", [[batch, manifest], [row]]);
   await call("ack", signed("ack", [scope, incarnation, 3n, digest("manifest", manifest), now()]));
   await runDurableObjectAlarm(relay());
 
+  await result(await send("POST", path + "/epochs/2/page", a.author,
+    encode([[before, 2n, 0n, fill(32, 0)], 128n, false]), { domain, epoch: 2n, read }), 409);
   const [current, boundary, identity, bits] = tuple(await call("page", vector("pageStart")), 4);
   expect(boundary).toEqual([3n, current]);
   const [tip, proofs, items, , done] = tuple(await call("page", [[identity, 3n, 0n, fill(32, 0)], 128n, false]), 6);
@@ -312,6 +318,28 @@ test("three mismatches consume the lease and a fourth switch cannot install a co
   expect(await inspect(db => [db.budget().remaining, db.lease(db.group()!), db.meta(1)])).toEqual([0, undefined, head]);
 });
 
+test("pairing can read the current directory during and after old map collection", async () => {
+  const parts = [chunks[0], ...Array(49).fill(chunks[1]), chunks[2]];
+  const id = await freeze(parts.reduce((n, chunk) => n + chunk.length, 0));
+  for (const [i, chunk] of parts.entries()) await result(await upload(id, i, chunk));
+  await result(await post("switch", await proposal(id, [], [], parts)));
+  const part = (n: bigint) => send("POST", path + "/epochs/2/base", a.author,
+    encode([id, n]), { domain, epoch: 2n, read });
+  const count = () => inspect(db => db.query("SELECT n FROM base").length);
+  for (const remaining of [19, 2]) {
+    await inspect(db => {
+      const before = db.budget().protection;
+      expect(retire(db, 2n)).toBeDefined();
+      expect(db.budget().protection - before).toBeLessThanOrEqual(102);
+    });
+    expect(await count()).toBe(remaining);
+    expect(tuple(await result(await part(0n)), 2)[1]).toEqual(chunks[0]);
+    expect(tuple(await result(await part(50n)), 2)[1]).toEqual(chunks[2]);
+  }
+  expect(await inspect(db => retire(db, 2n))).toBeUndefined();
+  await result(await part(1n), 404);
+});
+
 test("a former stage map stops being readable at its cut before physical cleanup", async () => {
   const id = await freeze();
   for (const i of chunks.keys()) await result(await upload(id, i));
@@ -319,9 +347,13 @@ test("a former stage map stops being readable at its cut before physical cleanup
   await result(await post("switch", body));
   const map = () => send("POST", path + "/epochs/2/base", a.author, encode([id, 1n]), { domain, epoch: 2n, read });
   await inspect(db => db.setMeta(2, [2n, root, 1n]));
+  await inspect(db => retire(db, 1n));
+  expect(await inspect(db => db.query("SELECT n FROM base"))).toHaveLength(2);
   expect(tuple(await result(await map()), 2)[1]).toEqual(chunks[1]);
   await inspect(db => db.setMeta(4, [2n, body[5]]));
   await result(await map(), 409);
+  await inspect(db => retire(db, 2n));
+  expect(await inspect(db => db.query("SELECT n FROM base"))).toHaveLength(0);
 });
 
 test("rotation clears both counters and collecting an old tombstone leaves them at zero", async () => {
