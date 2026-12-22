@@ -1,7 +1,7 @@
 use super::*;
 use crate::sync::{
     crypto::Epoch,
-    membership::{EpochSecrets, Proposal, RecoveryAuthorization, RecoverySelection},
+    membership::{DeviceKeys, EpochSecrets, Proposal, RecoveryAuthorization, RecoverySelection},
     snapshot::CHUNK_PAYLOAD,
     transport::{RotationError, RotationLease},
 };
@@ -228,45 +228,76 @@ impl RotationPayload {
     }
 }
 
-pub struct PendingRotation {
-    lease: RotationLease,
-    base: RotationBase,
-    body: Value,
-    secrets: EpochSecrets,
-    genesis: Device,
-    signer: Device,
-    group: Group,
-    generation: Group,
-    revision: u64,
+#[path = "rotation_journal.rs"]
+mod saved;
+pub use saved::RotationStatus;
+use saved::{Job, Phase, Record};
+
+pub enum RotationStep {
+    Staged(RotationLease),
+    Pending,
+    Ready,
+    Committed(EpochSecrets),
+    Superseded,
+    Review,
+    Cancelled,
 }
+
+type Step = std::result::Result<RotationStep, RotationError>;
 
 impl Replica<'_> {
     pub fn prepare_rotation(
-        &mut self,
+        &self,
         client: &Client<'_>,
         epoch: &Epoch,
         content: &Digest,
         selection: RecoverySelection<'_>,
         reviewed: &[Device],
-        seconds: u64,
-    ) -> std::result::Result<PendingRotation, RotationError> {
+    ) -> Result<()> {
         self.ensure_running()?;
         let signer = digest(&crypto::public_key(&client.signing));
         self.check_sponsor(epoch, signer)?;
+        let job = Job::review(client, epoch, signer, content, selection, reviewed)?;
+        Record::default().save(self, &client.signing, &job, true)
+    }
+
+    fn stage_rotation(
+        &mut self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        content: &Digest,
+        seconds: u64,
+        record: &mut Record,
+        job: &mut Job,
+    ) -> Step {
+        let signer = self.image.pin.stored.local;
         let group = epoch.group();
         let generation = epoch.generation();
-        let roster = epoch.roster();
         let read = crypto::epoch_key(content, group, epoch.epoch(), "relay");
-        let (members, candidates) = Proposal::survivors(epoch, signer, selection)?;
-        if !client.matches_state(group, generation)
-            || roster.tip().hash != epoch.roster_tip()
-            || crypto::public_key(&read) != roster.read_key(roster.tip())
-            || candidates != reviewed
-        {
-            return Err(invalid("Rotation review does not match verified roster").into());
+        if crypto::public_key(&read) != epoch.roster().read_key(epoch.roster().tip()) {
+            return Err(invalid("Rotation content key changed").into());
         }
+        if job.body == Value::Null {
+            if self.sync(
+                client,
+                content,
+                &read,
+                seconds,
+                128,
+                &self.local_workspace()?,
+            )? != Progress::Current
+            {
+                return Err(invalid("Sync must finish before rotation").into());
+            }
+            self.check_sponsor(epoch, signer)?;
+        }
+        let selection = RecoverySelection {
+            lost: &job.lost,
+            keep: &job.keep,
+        };
+        let (members, _) = Proposal::survivors(epoch, signer, selection)?;
         let secrets = EpochSecrets::generate()?;
-        let mut retried = false;
+
         let (payload, tree, lease, hash) = loop {
             let hash = self.image.pin.hash();
             let payload = self.rotation_base(content, &secrets.content)?;
@@ -277,9 +308,36 @@ impl Replica<'_> {
                 }
             }
             let tree = tree.root();
+            let request = array([bytes(hash), uint(payload.size())]);
+            if job.body != request {
+                job.body = request;
+                record.save(self, &client.signing, job, false)?;
+            }
             match client.freeze_rotation(epoch.roster_tip(), hash, payload.size(), None, seconds) {
-                Ok(lease) => break (payload, tree, lease, hash),
-                Err(RotationError::Http(409)) if !retried => {
+                Ok(mut lease) => {
+                    match client.renew_rotation_stage(lease.id, None, seconds) {
+                        Ok((expires, 0)) => {
+                            lease.expires = expires;
+                            break (payload, tree, lease, hash);
+                        }
+                        Ok(_) => match client.abort_rotation(lease.id, None, seconds) {
+                            Ok(()) | Err(RotationError::Http(409)) => {}
+                            Err(e) => return Err(e),
+                        },
+                        Err(RotationError::Http(409)) => {}
+                        Err(e) => return Err(e),
+                    }
+                    job.body = Value::Null;
+                    record.save(self, &client.signing, job, false)?;
+                    return Ok(RotationStep::Pending);
+                }
+                Err(RotationError::Http(409)) => {
+                    job.body = Value::Null;
+                    job.conflicts += 1;
+                    if job.conflicts == 3 {
+                        return Ok(RotationStep::Review);
+                    }
+                    record.save(self, &client.signing, job, false)?;
                     drop(payload);
                     let session = self.image.session(client, content, &read, seconds, 128)?;
                     if self.receive(&session, &mut None)?.is_some() || self.image.pin.hash() == hash
@@ -287,7 +345,6 @@ impl Replica<'_> {
                         return Err(RotationError::Http(409));
                     }
                     self.check_sponsor(epoch, signer)?;
-                    retried = true;
                 }
                 Err(e) => return Err(e),
             }
@@ -359,71 +416,257 @@ impl Replica<'_> {
         let (base, body) = build().inspect_err(|_| {
             let _ = client.abort_rotation(lease.id, None, seconds);
         })?;
-        Ok(PendingRotation {
-            lease,
-            base,
-            body,
-            secrets,
-            genesis: roster.genesis_key,
-            signer,
-            group,
-            generation,
-            revision: epoch.revision() + 1,
-        })
+        job.body = body;
+        job.expires = lease.expires;
+        job.next = 0;
+        record.stage(self, &client.signing, job, &base.chunks)?;
+        Ok(RotationStep::Staged(lease))
     }
 }
 
-impl PendingRotation {
-    pub fn lease(&self) -> &RotationLease {
-        &self.lease
-    }
-
-    fn check_client(&self, client: &Client<'_>) -> Result<()> {
-        if !client.matches_state(self.group, self.generation)
-            || digest(&crypto::public_key(&client.signing)) != self.signer
-        {
-            return Err(invalid("Rotation client changed"));
-        }
-        Ok(())
-    }
-
-    pub fn upload(
-        &self,
+impl Replica<'_> {
+    pub fn advance_rotation(
+        &mut self,
         client: &Client<'_>,
-        seconds: u64,
-    ) -> std::result::Result<(), RotationError> {
-        self.check_client(client)?;
-        self.base.upload(client, &self.lease, None, seconds)
-    }
-
-    pub fn switch(
-        &self,
-        client: &Client<'_>,
+        keys: &DeviceKeys,
+        epoch: &Epoch,
+        content: &Digest,
         operator: &Device,
         seconds: u64,
-    ) -> std::result::Result<&EpochSecrets, RotationError> {
-        self.check_client(client)?;
-        let (receipt, _) = client.rotation_request("switch", self.body.clone(), None, seconds)?;
-        let roster = binary(&tuple::<7>(&self.body)?[0])?;
-        if receipt != array([uint(self.revision), bytes(digest(roster))]) {
-            return Err(invalid("Invalid rotation receipt").into());
+        cancel: bool,
+    ) -> Step {
+        let mut record = Record::load(self.db)?;
+        let candidate = keys.candidate()?;
+        let confirmed =
+            |job: &Job| job.confirmed(epoch, keys, client.replica_bootstrap(seconds, operator)?);
+        let discard =
+            |replica: &Self, record: &mut Record, job: Option<&mut Job>, abort, outcome| -> Step {
+                let released = match abort {
+                    Some(id) => match client.abort_rotation(id, None, seconds) {
+                        Ok(()) => true,
+                        Err(RotationError::Http(409)) => false,
+                        Err(e) => return Err(e),
+                    },
+                    None => false,
+                };
+                if let Some(job) = job {
+                    if !released
+                        && tuple::<7>(&job.body).is_ok()
+                        && let Some(result) = confirmed(job)?
+                    {
+                        return record.verified(replica, &client.signing, job, result);
+                    }
+                    if matches!(outcome, RotationStep::Pending) {
+                        job.phase = Phase::Freeze;
+                        job.body = Value::Null;
+                        record.save(replica, &client.signing, job, true)?;
+                        return Ok(outcome);
+                    }
+                }
+                record.clear(replica, outcome)
+            };
+        let Ok(mut job) = record.job(&candidate.sign) else {
+            return discard(self, &mut record, None, None, RotationStep::Review);
+        };
+        if candidate.seal != job.seal || candidate.id != self.image.pin.stored.local {
+            return discard(self, &mut record, None, None, RotationStep::Review);
         }
-        let bootstrap = client.replica_bootstrap(seconds, operator)?;
-        let verified = Epoch::verify_roster(
-            &bootstrap.revisions,
-            self.group,
-            self.generation,
-            self.genesis,
-            &self.secrets.content,
-        )?;
-        let entry = verified.roster().revision(self.revision)?;
-        if entry.hash != digest(roster)
-            || entry.epoch != verified.epoch()
-            || bootstrap.epoch != verified.epoch()
+        if crypto::public_key(&client.signing) != candidate.sign
+            || !client.matches_state(epoch.group(), epoch.generation())
         {
-            return Err(invalid("Rotation differs from verified roster").into());
+            return Err(invalid("Rotation client changed").into());
         }
-        Ok(&self.secrets)
+        if matches!(
+            job.phase,
+            Phase::Check | Phase::Committed | Phase::Superseded
+        ) {
+            if let Some(outcome) = confirmed(&job)? {
+                return record.verified(self, &client.signing, &mut job, outcome);
+            }
+            if job.phase != Phase::Check {
+                return Err(invalid("Missing confirmed rotation").into());
+            }
+            job.phase = Phase::Renew;
+        }
+        if epoch.roster_tip() != job.tip {
+            return discard(
+                self,
+                &mut record,
+                Some(&mut job),
+                None,
+                RotationStep::Review,
+            );
+        }
+        self.ensure_running()?;
+        self.check_sponsor(epoch, candidate.id)?;
+        if job.phase == Phase::Writing && !cancel {
+            let id = fixed(&tuple::<7>(&job.body)?[2])?;
+            match discard(
+                self,
+                &mut record,
+                Some(&mut job),
+                Some(id),
+                RotationStep::Pending,
+            )? {
+                RotationStep::Pending => (),
+                other => return Ok(other),
+            }
+        }
+        if job.phase == Phase::Freeze && !cancel {
+            return match self.stage_rotation(client, epoch, content, seconds, &mut record, &mut job)
+            {
+                Ok(RotationStep::Review) => discard(
+                    self,
+                    &mut record,
+                    Some(&mut job),
+                    None,
+                    RotationStep::Review,
+                ),
+                result => result,
+            };
+        }
+        if let Phase::Abort(id) = job.phase {
+            return discard(
+                self,
+                &mut record,
+                Some(&mut job),
+                Some(id),
+                RotationStep::Cancelled,
+            );
+        }
+        if matches!(job.phase, Phase::Freeze | Phase::CancelFreeze) {
+            if job.body == Value::Null {
+                return discard(
+                    self,
+                    &mut record,
+                    Some(&mut job),
+                    None,
+                    RotationStep::Cancelled,
+                );
+            }
+            job.phase = Phase::CancelFreeze;
+            record.save(self, &client.signing, &job, false)?;
+            let [hash, size] = tuple(&job.body)?;
+            match client.freeze_rotation(job.tip, fixed(hash)?, number(size)?, None, seconds) {
+                Ok(lease) => {
+                    job.phase = Phase::Abort(lease.id);
+                    record.save(self, &client.signing, &job, false)?;
+                    return discard(
+                        self,
+                        &mut record,
+                        Some(&mut job),
+                        Some(lease.id),
+                        RotationStep::Cancelled,
+                    );
+                }
+                Err(RotationError::Http(403 | 409 | 507)) => {
+                    return discard(
+                        self,
+                        &mut record,
+                        Some(&mut job),
+                        None,
+                        RotationStep::Cancelled,
+                    );
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let [roster, _, stage, index, ..] = tuple::<7>(&job.body)?;
+        let id = fixed(stage)?;
+        let entries = list(&tuple::<7>(index)?[6])?;
+        if cancel {
+            job.phase = Phase::Abort(id);
+            record.save(self, &client.signing, &job, false)?;
+            return discard(
+                self,
+                &mut record,
+                Some(&mut job),
+                Some(id),
+                RotationStep::Cancelled,
+            );
+        }
+        if job.phase == Phase::Upload && seconds.saturating_add(120) < job.expires {
+            let result = if let Some(expected) = entries.get(job.next) {
+                let chunk = saved::chunk(self.db, job.next, expected)?;
+                client.upload_rotation(id, job.next as u64, &chunk, None, seconds)
+            } else {
+                job.phase = Phase::Check;
+                record.save(self, &client.signing, &job, false)?;
+                match client.rotation_request("switch", job.body.clone(), None, seconds) {
+                    Ok((receipt, _)) => {
+                        if receipt
+                            != array([uint(epoch.revision() + 1), bytes(digest(binary(roster)?))])
+                        {
+                            return Err(invalid("Invalid rotation receipt").into());
+                        }
+                        let outcome =
+                            confirmed(&job)?.ok_or_else(|| invalid("Unconfirmed rotation"))?;
+                        return record.verified(self, &client.signing, &mut job, outcome);
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            match result {
+                Ok(()) => {
+                    job.next += 1;
+                    record.save(self, &client.signing, &job, false)?;
+                    return Ok(if job.next == entries.len() {
+                        RotationStep::Ready
+                    } else {
+                        RotationStep::Pending
+                    });
+                }
+                Err(RotationError::Http(403)) if job.phase == Phase::Check => {
+                    if let Some(outcome) = confirmed(&job)? {
+                        return record.verified(self, &client.signing, &mut job, outcome);
+                    }
+                    return Err(RotationError::Http(403));
+                }
+                Err(RotationError::Http(code @ (409 | 507))) => {
+                    if job.phase == Phase::Check {
+                        if let Some(outcome) = confirmed(&job)? {
+                            return record.verified(self, &client.signing, &mut job, outcome);
+                        }
+                        if code == 409 {
+                            job.conflicts += 1;
+                        }
+                    }
+                    job.phase = Phase::Renew;
+                    record.save(self, &client.signing, &job, false)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        match client.renew_rotation_stage(id, None, seconds) {
+            Ok((expires, next)) => {
+                if next > entries.len() as u64 {
+                    return Err(invalid("Renew exceeds signed index").into());
+                }
+                job.next = next as usize;
+                job.expires = expires;
+                job.phase = Phase::Upload;
+                if job.conflicts >= 3 {
+                    return discard(
+                        self,
+                        &mut record,
+                        Some(&mut job),
+                        Some(id),
+                        RotationStep::Review,
+                    );
+                }
+                record.save(self, &client.signing, &job, false)?;
+            }
+            Err(RotationError::Http(409)) => {
+                let outcome = if job.conflicts >= 3 {
+                    RotationStep::Review
+                } else {
+                    RotationStep::Pending
+                };
+                return discard(self, &mut record, Some(&mut job), None, outcome);
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(RotationStep::Pending)
     }
 }
 
