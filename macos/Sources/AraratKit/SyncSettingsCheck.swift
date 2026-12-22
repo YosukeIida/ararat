@@ -7,6 +7,7 @@ public enum SyncSettingsCheck {
 
     private final class TestSlot: SyncPlatform, @unchecked Sendable {
         private let transport: SyncPlatformAdapter
+        private let name: String
         private let lock = NSLock()
         private var pins: Data?
         private var limitNext = false
@@ -16,7 +17,8 @@ public enum SyncSettingsCheck {
         func limitNextRequest() { limitNext = true }
         private(set) var allocationFailed = false
 
-        init(path: String) {
+        init(path: String, name: String) {
+            self.name = name
             transport = SyncPlatformAdapter(path: path, userData: URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("User Data"))
         }
 
@@ -29,6 +31,7 @@ public enum SyncSettingsCheck {
             }
         }
 
+        func relayClock() -> SyncRelayClock { transport.relayClock() }
         func clock() -> SyncClockReading? { transport.clock() }
         func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
             guard request.url.hasPrefix(origin + "/v2/") || request.url == origin + "/v1/time" else {
@@ -44,9 +47,9 @@ public enum SyncSettingsCheck {
                 self.limitedAt = nil
             }
             let response = try transport.request(request: request)
-            let route = ["time", "groups", "pair", "devices", "page", "slot", "commit", "membership", "bootstrap"]
+            let route = ["time", "groups", "ack", "limits", "release", "pair", "devices", "page", "slot", "commit", "membership", "bootstrap"]
                 .last { request.url.contains("/" + $0) } ?? "sync"
-            FileHandle.standardError.write(Data(("syncsettings relay " + route + " HTTP \(response.status) at \(Date().timeIntervalSince1970)\n").utf8))
+            FileHandle.standardError.write(Data(("syncsettings relay " + route + " HTTP \(response.status) at \(Date().timeIntervalSince1970) \(name)\n").utf8))
             return response
         }
         func removeLegacySync(backup: String?) -> Bool { true }
@@ -250,9 +253,11 @@ public enum SyncSettingsCheck {
         third.approval = nil
         third.preview = nil
         pending.limitNextPreview(local.slot)
+        FileHandle.standardError.write(Data("syncinvitation reinvite\n".utf8))
         let retry = try inviter.call { try $0.invite() }
         try third.call { try $0.joinPair(deployment: deployment, link: retry.link, code: retry.code) }
         try wait("Missing sponsor retry approval.") { inviter.approval != nil }
+        FileHandle.standardError.write(Data("syncinvitation approval\n".utf8))
         try inviter.call { try $0.approvePairing() }
         try wait("Missing joiner retry approval.") { third.approval != nil }
         try expect(third.approval != firstKey, "The cancelled device key was reused.")
@@ -272,6 +277,7 @@ public enum SyncSettingsCheck {
         try third.call { sync in
             let approved = try sync.preview(choices: choices)
             try sync.approvePreview(approved, choices: choices)
+            FileHandle.standardError.write(Data("syncinvitation installed\n".utf8))
         }
         try wait("The new pairing did not install.") { third.status.active && !third.status.resumingPairing }
         do {
@@ -401,7 +407,7 @@ public enum SyncSettingsCheck {
         let profile = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: profile.appendingPathComponent("User Data"), withIntermediateDirectories: true)
         let path = profile.appendingPathComponent("workspace.sqlite").path
-        let slot = TestSlot(path: path)
+        let slot = TestSlot(path: path, name: name)
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
         try store.registerRegularProfiles(directories: ["Default"])
         return ProfileFixture(store: store, slot: slot, backup: profile.appendingPathComponent("before.sqlite").path)

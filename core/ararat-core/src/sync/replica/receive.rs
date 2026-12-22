@@ -2,7 +2,6 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Pages {
-    pub(super) contact: Option<Contact>,
     pub(super) proofs: Vec<Vec<u8>>,
     pub(super) rows: BTreeMap<Digest, (u64, Vec<u8>)>,
     pub(super) cursor: Option<Value>,
@@ -292,7 +291,6 @@ impl Replica<'_> {
                     return Ok(Some(Progress::NewBase));
                 }
                 self.db.execute("DELETE FROM sync_pages", [])?;
-                pages.contact = sample.clone();
                 self.complete(&s.keys, pages, head)?;
                 return Ok(None);
             }
@@ -576,7 +574,6 @@ impl Replica<'_> {
         let old_map = std::mem::replace(&mut self.image.map, candidate.map().clone());
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
-        self.image.contact.installed = pages.contact;
         let mut released = BTreeSet::new();
         if self.image.receipt.take().is_some() {
             self.image.attempt = None;

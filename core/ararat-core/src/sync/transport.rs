@@ -1,4 +1,6 @@
 use zeroize::Zeroizing;
+use super::clock::{Reading, Sample};
+use std::{collections::BTreeMap, sync::{Arc, Mutex}};
 
 use super::{
     Result,
@@ -106,7 +108,16 @@ impl Response {
     }
 }
 
+struct RelaySample {
+    time: Sample,
+    after_401: bool,
+}
+
+#[derive(Default)]
+pub struct RelayClock(Mutex<BTreeMap<(String, Group), RelaySample>>);
+
 pub trait Transport {
+    fn relay_clock(&self) -> Option<(Arc<RelayClock>, Option<Reading>)> { None }
     fn execute(&self, request: Request) -> Result<Response>;
 }
 
@@ -243,17 +254,52 @@ impl<'a> Client<'a> {
     }
 
     pub(super) fn request_time(&self, seconds: u64) -> Result<u64> {
-        self.relay_clock.map_or(Ok(seconds), |clock| clock())
+        if let Some(clock) = self.relay_clock {
+            return clock();
+        }
+        match self.transport.relay_clock() {
+            Some((clock, reading)) => self.estimate(&clock, reading).map_or_else(|| self.fresh_time(), Ok),
+            None => Ok(seconds),
+        }
     }
 
     pub fn time(&self) -> Result<u64> {
+        self.cached_time().map_or_else(|| self.fresh_time(), Ok)
+    }
+
+    pub(super) fn cached_time(&self) -> Option<u64> {
+        let (clock, reading) = self.transport.relay_clock()?;
+        self.estimate(&clock, reading)
+    }
+
+    fn estimate(&self, clock: &RelayClock, reading: Option<Reading>) -> Option<u64> {
+        let key = (self.origin.clone(), self.generation);
+        Some(clock.0.lock().unwrap().get(&key)?.time.now(&reading?)? / 1000)
+    }
+
+    pub fn fresh_time(&self) -> Result<u64> {
+        self.fetch_time(false)
+    }
+
+    fn fetch_time(&self, after_401: bool) -> Result<u64> {
+        let key = (self.origin.clone(), self.generation);
+        if let Some((clock, _)) = self.transport.relay_clock() {
+            clock.0.lock().unwrap().remove(&key);
+        }
         let response = self.execute(Method::Get, "/v1/time", Vec::new(), 64, None)?;
         let value = decode(&response, 64)?;
         let [seconds, generation] = tuple(&value)?;
         if fixed::<16>(generation)? != self.generation {
             return Err(invalid("Relay generation changed"));
         }
-        number(seconds)
+        let seconds = number(seconds)?;
+        if let Some((clock, Some(reading))) = self.transport.relay_clock() {
+            let relay_millis = seconds.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow"))?;
+            clock.0.lock().unwrap().insert(key, RelaySample {
+                time: Sample { reading, relay_millis }, after_401,
+            });
+        }
+        Ok(seconds)
     }
 
     pub fn create(
@@ -1352,13 +1398,44 @@ impl<'a> Client<'a> {
         auth: Option<Auth<'_>>,
         pairing: Option<Group>,
     ) -> Result<(Response, Option<u64>)> {
-        let mut headers = Vec::new();
         let signed_at = auth.map(|a| self.request_time(a.seconds)).transpose()?;
+        let send = |body: Vec<u8>, signed_at| {
+            let headers = self.headers(method, target, &body, auth, pairing, signed_at)?;
+            let response = self.transport.execute(Request {
+                method, url: format!("{}{target}", self.origin), headers, body, response_limit: cap,
+            })?;
+            if response.body.len() > cap {
+                return Err(invalid("Relay body exceeds its route limit"));
+            }
+            Ok((response, signed_at))
+        };
+        if auth.is_none() {
+            return send(body, None);
+        }
+        let first = send(body.clone(), signed_at)?;
+        if first.0.status != 401 {
+            return Ok(first);
+        }
+        if let Some((clock, Some(reading))) = self.transport.relay_clock()
+            && let Some(sample) = clock.0.lock().unwrap().get(&(self.origin.clone(), self.generation))
+            && sample.after_401 && sample.time.now(&reading).is_some()
+        {
+            return Ok(first);
+        }
+        let now = self.fetch_time(true).map_err(|_| super::Error::network())?;
+        send(body, Some(now))
+    }
+
+    fn headers(
+        &self, method: Method, target: &str, body: &[u8], auth: Option<Auth<'_>>,
+        pairing: Option<Group>, signed_at: Option<u64>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut headers = Vec::new();
         if let (Some(auth), Some(seconds)) = (auth, signed_at) {
             let mut nonce = [0; 16];
             getrandom::fill(&mut nonce).map_err(|_| invalid("OS randomness unavailable"))?;
             let device = crypto::digest(&crypto::public_key(&self.signing));
-            let raw_digest = crypto::digest(&body);
+            let raw_digest = crypto::digest(body);
             let message = |role| {
                 array([
                     text(if target.starts_with("/v2/") { "ararat-sync/v2/request" } else { "ararat-sync/v1/request" }),
@@ -1413,18 +1490,7 @@ impl<'a> Client<'a> {
         if !body.is_empty() {
             headers.push(("Content-Type".into(), "application/cbor".into()));
         }
-        let request = Request {
-            method,
-            url: format!("{}{target}", self.origin),
-            headers,
-            body,
-            response_limit: cap,
-        };
-        let response = self.transport.execute(request)?;
-        if response.body.len() > cap {
-            return Err(invalid("Relay body exceeds its route limit"));
-        }
-        Ok((response, signed_at))
+        Ok(headers)
     }
 }
 

@@ -583,7 +583,9 @@ struct SyncSettingsPane: View {
             "Sync is paused. Update Ararat to continue."
         case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
         case "Relay returned HTTP 429": "The sync server is busy. Ararat will retry automatically."
-        case "Relay returned HTTP 401", "Relay returned HTTP 403":
+        case "Relay returned HTTP 401":
+            "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac."
+        case "Relay returned HTTP 403":
             "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
         case "Signed roster no longer admits this device":
             "The signed roster confirms that this Mac was removed. Its local workspace is retained."

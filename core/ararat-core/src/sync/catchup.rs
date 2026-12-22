@@ -555,7 +555,7 @@ impl CatchUp<'_> {
         stage: Staged,
         lease: &super::transport::Lease,
     ) -> Result<LogState> {
-        let now = client.time()?;
+        let now = client.fresh_time()?;
         if lease.expires <= now
             || stage.roster != self.epoch.roster_tip()
             || stage.advertised != lease.checkpoint
@@ -571,7 +571,7 @@ impl CatchUp<'_> {
             ..*self
         };
         let next = fresh.extend_lease(client, &stage, &lease.heads)?;
-        if client.time()? >= lease.expires {
+        if client.fresh_time()? >= lease.expires {
             return Err(invalid("The rotation lease expired."));
         }
         Ok(next.state)

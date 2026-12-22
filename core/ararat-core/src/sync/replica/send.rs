@@ -302,7 +302,7 @@ impl Replica<'_> {
         let key = public_key(seed);
         let mut now = s.client.request_time(s.seconds)?;
         if number(&tuple::<6>(&ticket)?[2])? > now {
-            now = s.client.time()?;
+            now = s.client.fresh_time()?;
         }
         p.slot
             .check(&key, &ticket, &ticket, now, self.image.pin.hash(), revision)?;
@@ -423,6 +423,7 @@ impl Replica<'_> {
             self.session(client, content, read, seconds, size)?,
             local,
             None,
+            None,
         )
     }
     pub fn periodic_sync(
@@ -437,7 +438,29 @@ impl Replica<'_> {
         let mut ack = None;
         let sync = self
             .session(client, content, read, seconds, size)
-            .and_then(|s| self.run_sync(s, local, Some(&mut ack)));
+            .and_then(|s| self.run_sync(s, local, Some(&mut ack), None));
+        Poll { sync, ack }
+    }
+    pub fn sync_with_clock(
+        &mut self,
+        client: &Client<'_>,
+        content: &Digest,
+        read: &Digest,
+        periodic: bool,
+        local: &Workspace,
+    ) -> Poll {
+        let mut ack = None;
+        let sync = (|| {
+            let (seconds, sample) = match client.cached_time() {
+                Some(now) => (now, None),
+                None => {
+                    let now = client.fresh_time()?;
+                    (now, Some(self.contact(now)))
+                }
+            };
+            let session = self.session(client, content, read, seconds, 128)?;
+            self.run_sync(session, local, periodic.then_some(&mut ack), sample)
+        })();
         Poll { sync, ack }
     }
     fn session<'s>(
@@ -506,10 +529,10 @@ impl Replica<'_> {
         mut s: Session<'_>,
         local: &Workspace,
         mut ack: Option<&mut Option<AckResult>>,
+        mut sample: Option<Contact>,
     ) -> Result<Progress> {
         let client = s.client;
         let seconds = s.seconds;
-        let mut sample = None;
         loop {
             if self.anchor.is_none() || self.pins.read()? != self.anchor {
                 return Err(invalid("Stale writer"));
@@ -526,7 +549,7 @@ impl Replica<'_> {
                 if self.pending() != edits {
                     self.stop(StopReason::ClockConflict, floor)?;
                 }
-                if let Some(progress) = self.match_current(&s, floor)? {
+                if let Some(progress) = self.match_current(&s, floor, &mut sample)? {
                     return Ok(progress);
                 }
             }
@@ -579,8 +602,6 @@ impl Replica<'_> {
                 self.save()?;
             }
             self.import_pending()?;
-            let install =
-                ack.is_some() || self.pins.clock().is_some() || self.accepted_contact().is_some();
             let collected = self.image.queue.iter().flat_map(|i| i.ops.iter().zip(&i.before))
                 .filter(|(op,before)| (op.verb == Verb::Restore || op.verb == Verb::Create && before.is_some())
                     && self.image.deletion_revision(&s.keys.name(family(&op.key), &op.key.id)).is_some_and(|rev| rev <= self.image.pin.floor))
@@ -588,7 +609,7 @@ impl Replica<'_> {
             if !collected.is_empty() {
                 self.discard_restores(collected, RestoreLoss::RemoteDeletion)?;
             }
-            let due = self.due(&s, &mut sample, install)?;
+            let due = self.due(&s, &mut sample, ack.is_some())?;
             self.discard_due(due)?;
             if let Some(outcome) = ack.take() {
                 *outcome = Some(self.acknowledge(&s));

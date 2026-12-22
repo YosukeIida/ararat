@@ -212,10 +212,10 @@ impl Replica<'_> {
     }
 }
 
-impl Creator {
+impl<'a> Creator<'a> {
     pub fn join(
         store: &Store,
-        client: &Client<'_>,
+        client: &'a Client<'a>,
         epoch: &Epoch,
         content: &Digest,
     ) -> Result<Self> {
@@ -402,7 +402,7 @@ impl Creator {
             directory,
             state,
             group: target.group,
-            now: client.time()?.saturating_mul(1000),
+            client,
         })
     }
 }

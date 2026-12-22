@@ -265,7 +265,9 @@ public struct WorkspaceSyncStatus: Sendable {
 
     fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
-        if resumingPairing && error != nil { return receiveStarted == nil && retryAt == nil }
+        if error != nil && (resumingPairing || active && error == "Relay returned HTTP 401") {
+            return receiveStarted == nil && retryAt == nil
+        }
         return canRetryAutomatically
     }
 

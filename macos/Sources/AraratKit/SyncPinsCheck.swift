@@ -141,6 +141,7 @@ public struct SyncPinsCheck {
             try inner.pinAdvance(expected: expected, next: next)
             kill(getpid(), SIGKILL)
         }
+        func relayClock() -> SyncRelayClock { inner.relayClock() }
         func clock() -> SyncClockReading? { inner.clock() }
         func request(request: SyncHttpRequest) throws -> SyncHttpResponse { try inner.request(request: request) }
     }

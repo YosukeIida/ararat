@@ -2,7 +2,6 @@ use super::*;
 use ararat_core::sync::{
     crypto::digest,
     membership::{Proposal, RecoveryAuthorization},
-    pins::PinStorage,
     wire::{CHUNK_LIMIT, Digest},
 };
 use std::{
@@ -12,27 +11,20 @@ use std::{
 };
 
 pub(crate) fn paced_clock<'a>(
-    platform: &'a Platform,
     client: &'a Client<'_>,
     renew_after: u64,
     renew: impl Fn(u64) -> SyncResult<()> + 'a,
 ) -> impl Fn() -> SyncResult<u64> + 'a {
-    paced_clock_with_burst(platform, client, renew_after, renew, 12)
+    paced_clock_with_burst(client, renew_after, renew, 12)
 }
 
 pub(crate) fn paced_clock_with_burst<'a>(
-    platform: &'a Platform,
     client: &'a Client<'_>,
     renew_after: u64,
     renew: impl Fn(u64) -> SyncResult<()> + 'a,
     burst: u64,
 ) -> impl Fn() -> SyncResult<u64> + 'a {
-    use ararat_core::{storage::StoreError, sync::clock::Sample};
-    use std::{
-        cell::{Cell, RefCell},
-        time::Instant,
-    };
-    let sample = RefCell::new(None::<Sample>);
+    use std::{cell::Cell, time::Instant};
     let requests = Cell::new(0_u64);
     let last = Cell::new(Instant::now());
     let renewal = Cell::new(None::<u64>);
@@ -45,28 +37,7 @@ pub(crate) fn paced_clock_with_burst<'a>(
                 std::time::Duration::from_secs(3).saturating_sub(last.get().elapsed()),
             );
         }
-        let reading = platform
-            .clock()
-            .ok_or_else(|| StoreError::new("Continuous clock unavailable.".into()))?;
-        let known = sample
-            .borrow()
-            .as_ref()
-            .and_then(|sample| sample.now(&reading));
-        let millis = match known {
-            Some(millis) => millis,
-            None => {
-                let millis = client
-                    .time()?
-                    .checked_mul(1000)
-                    .ok_or_else(|| StoreError::new("Relay time overflow.".into()))?;
-                sample.replace(Some(Sample {
-                    reading,
-                    relay_millis: millis,
-                }));
-                millis
-            }
-        };
-        let seconds = millis / 1000;
+        let seconds = client.time()?;
         if renewal.get().is_some_and(|due| seconds >= due) {
             renew(seconds)?;
             renewal.set(Some(seconds.saturating_add(renew_after)));
@@ -301,7 +272,7 @@ pub fn advance_sync_rotation(
             now,
         );
         if let Err(error) = renewal {
-            if now >= job.lease.expires
+            if client.fresh_time()? >= job.lease.expires
                 && matches!(
                     error.0.as_str(),
                     "Relay returned HTTP 401" | "Relay returned HTTP 409"

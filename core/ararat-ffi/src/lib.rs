@@ -204,8 +204,18 @@ pub struct ClearArchiveItem {
     pub label: String,
 }
 
+#[derive(Default, uniffi::Object)]
+pub struct SyncRelayClock(Arc<ararat_core::sync::transport::RelayClock>);
+
+#[uniffi::export]
+impl SyncRelayClock {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> { Arc::new(Self::default()) }
+}
+
 #[uniffi::export(foreign)]
 pub trait SyncPlatform: Send + Sync {
+    fn relay_clock(&self) -> Arc<SyncRelayClock>;
     fn allocate_profiles(&self, count: u64, registered: Vec<String>, existing: Vec<String>) -> Result<Vec<String>, CoreError>;
     fn remove_legacy_sync(&self, backup: Option<String>) -> bool;
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError>;
@@ -254,6 +264,9 @@ impl Platform {
 }
 
 impl ararat_core::sync::transport::Transport for Platform {
+    fn relay_clock(&self) -> Option<(Arc<ararat_core::sync::transport::RelayClock>, Option<ararat_core::sync::clock::Reading>)> {
+        Some((self.0.relay_clock().0.clone(), ararat_core::sync::pins::PinStorage::clock(self)))
+    }
     fn execute(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<ararat_core::sync::transport::Response> {
         let range = request.is_history_range();
         let result = self.send(request)?;
@@ -261,7 +274,7 @@ impl ararat_core::sync::transport::Transport for Platform {
         if range && response.range_limit() {
             return Ok(response);
         }
-        if result.status >= 400 && result.status != 409 && let Some(delay) = result.retry_after {
+        if result.status >= 400 && !matches!(result.status, 401 | 409) && let Some(delay) = result.retry_after {
             return Err(StoreError::new(format!("Sync is busy. Retry in {delay} seconds.")));
         }
         Ok(response)
@@ -314,14 +327,14 @@ impl WorkspaceStore {
         let supplied = Zeroizing::new(sync_fixed(cycle.epoch_secret)?);
         let adapter = Platform(platform);
         let client = Client::new(&adapter, &cycle.origin, group, generation, signing.clone())?;
-        let relay_millis = client.time()?.checked_mul(1000)
+        let relay_millis = client.fresh_time()?.checked_mul(1000)
             .ok_or_else(|| CoreError::Store { message: "Relay time overflow".into() })?;
         let reading = adapter.clock().ok_or_else(|| CoreError::Store { message: "Continuous clock unavailable".into() })?;
         let sample = Sample { reading, relay_millis };
         let mut receive = self.receive.lock().unwrap();
         let mut revisions = std::mem::take(&mut receive.revisions);
         let network = sync_actions::CycleTransport {
-            adapter: &adapter, sample: sample.clone().into(), receive: &receive,
+            adapter: &adapter, receive: &receive,
             quota: Default::default(), delay: Default::default(), waiting_for_lease: Default::default(), failure: Default::default(),
         };
         let relay_seconds = || network.seconds(&client);
