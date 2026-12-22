@@ -24,6 +24,8 @@ const tests = cycle ? [
   "discarded_restore_does_not_report_a_workspace_match",
   "rotated_roster_after_unauthorized_page",
   "second_admission_after_the_roster_is_fetched",
+  "head_with_an_earlier_roster_stops_after_one_request",
+  "head_with_an_unknown_roster_stops_after_one_request",
   "reset_after_absent_admission",
   "busy_relay_resumes_each_request",
   "page_limit_stays_in_the_group",

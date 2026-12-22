@@ -100,6 +100,7 @@ fn send(
 type Hook = Box<dyn FnMut(&str, &str, &[u8], u16) + Send>;
 #[derive(Default)]
 pub struct Mac {
+    head_revision: Mutex<Option<u64>>,
     lag: AtomicU64,
     ahead: AtomicU64,
     time_delay: AtomicU64,
@@ -270,6 +271,11 @@ impl SyncPlatform for Mac {
         }
         if q.url.ends_with("/page") && let Some(body) = self.old_page.lock().unwrap().take() {
             return Ok(SyncHttpResponse { status, retry_after, body });
+        }
+        if q.url.ends_with("/page") && status == 200 && let Some(revision) = self.head_revision.lock().unwrap().take() {
+            let mut page = decode(&body, 2 * LOG_LIMIT).unwrap();
+            page.as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[4] = uint(revision);
+            return Ok(SyncHttpResponse { status, retry_after, body: encode(&page) });
         }
         let hidden = self.hide_deletions.load(SeqCst);
         if hidden > 0 && status == 200 && q.url.ends_with("/page") {
@@ -4965,4 +4971,47 @@ fn admission_with_edit(free: usize) {
     let result = channel.admit_replica(a.clone(), proof, sponsor, mac.clone());
     *mac.before.lock().unwrap() = None;
     result.unwrap();
+}
+
+fn head_with_another_roster(revision: u64) {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joiner = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&joiner, &other).unwrap();
+    let keys = joiner.1.credential_bytes().unwrap();
+    let own = group.credential_bytes().unwrap();
+    let old = tabs(&b);
+    b.create_tab("w".into(), "https://roster.test/".into()).unwrap();
+    let tab = tabs(&b).into_iter().find(|id| !old.contains(id)).unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), false, true).unwrap();
+    a.run_replica_sync(own.clone(), mac.clone(), false, false).unwrap();
+    for name in ["c", "d"] {
+        advance(300_000);
+        b.rename_tab("w".into(), tab.clone(), format!("Before {name}")).unwrap();
+        b.run_replica_sync(keys.clone(), other.clone(), false, true).unwrap();
+        let (c, third) = second(&dir, name);
+        c.initial_sync_backup(dir.join(format!("before-{name}")).display().to_string()).unwrap();
+        let sponsor = restore_replica_group(keys.clone(), other.clone()).unwrap();
+        let (channel, proof, _, _) = pair_offer(&b, &other, &sponsor, &c, &third);
+        channel.admit_replica(b.clone(), proof, sponsor, other.clone()).unwrap();
+    }
+    *mac.head_revision.lock().unwrap() = Some(revision);
+    let start = mac.log.lock().unwrap().len();
+    let error = a.run_replica_sync(own, mac.clone(), false, false).err().unwrap();
+    assert!(matches!(error, CoreError::Sync { message, .. } if message == "Conflicting membership manifest"));
+    assert!(mac.head_revision.lock().unwrap().is_none());
+    let log = mac.log.lock().unwrap();
+    assert_eq!(log[start..].iter().filter(|r| r.2.contains("/bootstrap")).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn head_with_an_earlier_roster_stops_after_one_request() {
+    head_with_another_roster(3);
+}
+
+#[test]
+#[ignore]
+fn head_with_an_unknown_roster_stops_after_one_request() {
+    head_with_another_roster(99);
 }
