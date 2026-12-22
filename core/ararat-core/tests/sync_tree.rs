@@ -690,7 +690,9 @@ fn a_workspace_that_is_already_broken_is_repaired_at_launch() {
             }
             let shown_there = shown(&world.macs[1].workspace);
             assert_eq!(shown(&world.macs[0].workspace), shown_there, "{name}");
-            world.macs[0].workspace.check_tree().unwrap();
+            let mac = &world.macs[0];
+            assert_eq!(stored_places(mac), places(&mac.workspace), "{name}");
+            mac.workspace.check_tree().unwrap();
             world.macs[0].edit(|workspace| rename_the_tab(workspace).unwrap());
             world.settle().unwrap();
             assert_eq!(shared_places(&world), before, "{name}, pins {with_pins}");
@@ -707,33 +709,6 @@ fn write_lock(world: &World, mac: usize) -> rusqlite::Connection {
     let database = rusqlite::Connection::open(&world.macs[mac].path).unwrap();
     database.execute_batch("BEGIN IMMEDIATE").unwrap();
     database
-}
-
-#[test]
-fn a_launch_waits_for_a_short_write_and_then_repairs() {
-    for (name, mut world) in repaired_starts() {
-        let id = tab(&world.macs[0].workspace, SHARED);
-        forget_repairs(&world, 0, "");
-        world.macs[0].store = None;
-        let other = write_lock(&world, 0);
-        other
-            .execute(
-                "UPDATE records SET body = json_set(body, '$.title', 'Meanwhile') WHERE kind = 'item' AND id = ?1",
-                [&id],
-            )
-            .unwrap();
-        let writing = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            other.execute_batch("COMMIT").unwrap();
-        });
-        world.reopen(0);
-        let mac = &world.macs[0];
-        assert_eq!(stored_places(mac), places(&mac.workspace), "{name}");
-        mac.workspace.check_tree().unwrap();
-        let title = mac.workspace.items[&id].title.as_deref();
-        assert_eq!(title, Some("Meanwhile"), "{name}");
-        writing.join().unwrap();
-    }
 }
 
 #[test]

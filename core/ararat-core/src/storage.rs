@@ -744,3 +744,33 @@ fn local_writes_need_neither_readable_items_nor_sync_tables() {
     write_batch(&mut db, &[Op::Delete(Kind::HistoryPurge, "one".into())], 0, None, false).unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 }
+
+#[test]
+fn a_launch_waits_for_a_short_write_and_then_repairs() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut db = Connection::open(file.path()).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(crate::sync::store::SCHEMA).unwrap();
+    let mut workspace = Workspace::default();
+    let mut ops = workspace.create_space("w", "Home", "home").unwrap();
+    ops.extend(workspace.create_tab("w", "https://example.test/").unwrap());
+    let id = workspace.selected("w").unwrap().to_owned();
+    let mut item = workspace.items[&id].clone();
+    item.membership.parent = Some("missing".into());
+    ops.push(Op::Put(Record::Item(item)));
+    write_batch(&mut db, &ops, 0, None, false).unwrap();
+    assert!(load(&db).unwrap().check_tree().is_err());
+
+    let other = Connection::open(file.path()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    other.execute(
+        "UPDATE records SET body = json_set(body, '$.title', 'Meanwhile') WHERE kind = 'item' AND id = ?1",
+        [&id],
+    ).unwrap();
+    db.busy_handler(Some(move |_| other.execute_batch("COMMIT").is_ok())).unwrap();
+    let (repaired, _) = repair_at_launch(&mut db).unwrap();
+    assert_eq!(repaired.items[&id].title.as_deref(), Some("Meanwhile"));
+    repaired.check_tree().unwrap();
+    load(&db).unwrap().check_tree().unwrap();
+}
