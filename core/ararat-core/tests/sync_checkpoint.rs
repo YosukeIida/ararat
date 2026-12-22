@@ -252,16 +252,18 @@ fn version_twelve_keeps_local_edits_and_rolls_back_a_failed_reset() {
 }
 
 #[test]
-fn version_twelve_without_sync_preserves_the_workspace() {
+fn version_twelve_preserves_pairing_only_workspace_without_a_notice() {
     let path = sync_support::temporary("plain-nine");
     let (db, mut ws) = sync_support::reopen(&path);
     db.write_confirmed(ws.create_space("w", "Plain", "plain").unwrap())
         .unwrap();
     db.write_confirmed(ws.create_tab("w", "https://plain.test").unwrap())
         .unwrap();
+    assert!(!db.sync_update_notice().unwrap());
     drop(db);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("PRAGMA user_version=8").unwrap();
+    conn.execute_batch("PRAGMA user_version=9;
+        INSERT INTO sync_pair_anchor VALUES (X'01', X'02', X'03');").unwrap();
     let before = records(&conn);
     let (db, _) = sync_support::reopen(&path);
     assert!(!db.sync_enabled());
@@ -278,12 +280,12 @@ fn version_twelve_retries_legacy_cleanup_after_reset_commit() {
     conn.execute("INSERT INTO sync_initial_publish VALUES (1, ?1)", [br#"{"backup":"pending.sqlite"}"#.as_slice()]).unwrap();
     let pins = sync_support::pins(&path);
     *pins.legacy.lock().unwrap() = Some(vec![8]);
-    drop(ararat_core::storage::Store::open(&path).unwrap());
+    assert!(ararat_core::storage::Store::open(&path).unwrap().0.sync_update_notice().unwrap());
     assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 12);
     assert!(pins.legacy.lock().unwrap().is_some());
     conn.execute_batch("PRAGMA user_version=11").unwrap();
     pins.interrupt_cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
-    drop(sync_support::reopen(&path));
+    assert!(sync_support::reopen(&path).0.sync_update_notice().unwrap());
     assert_eq!(conn.query_row("SELECT backup FROM legacy_sync_cleanup", [], |r| r.get::<_, String>(0)).unwrap(), "pending.sqlite");
     *pins.legacy.lock().unwrap() = Some(vec![8]);
     *pins.slot.lock().unwrap() = Some(vec![12]);
@@ -336,7 +338,6 @@ fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
         db.enable_sync(&epoch, sync_support::device(&A), &genesis).unwrap();
         drop(db);
         let (db, mut ws) = reopen(&path);
-        assert!(!db.sync_update_notice().unwrap());
         db.write_confirmed(ws.create_space("owner", "One", "one").unwrap())
             .unwrap();
         let batch = db
@@ -351,41 +352,40 @@ fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
 }
 
 #[test]
-fn update_notice_stays_dismissed_and_local_data_survives_reset() {
-    use sync_support::{fixture, reopen, store, temporary};
-    for version in [9, 10, 11] {
-        let (epoch, genesis, _, _) = fixture();
-        let path = temporary("local-before-reset");
-        let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
-        assert!(!db.sync_update_notice().unwrap());
-        db.write_confirmed(ws.create_space("w", "Work", "work").unwrap()).unwrap();
-        for n in 0..3 {
-            db.write_confirmed(ws.create_tab("w", &format!("https://local.test/{n}")).unwrap()).unwrap();
-        }
-        let id = ws.selected("w").unwrap().to_owned();
-        db.write_confirmed(ws.archive_item(&id).unwrap()).unwrap();
-        db.write_confirmed(ws.rename_space("work", "Work 2").unwrap()).unwrap();
-        db.write_confirmed(ws.set_tooltips_shown(false)).unwrap();
-        db.write_confirmed(ws.set_new_tab_row_shown(false)).unwrap();
-        drop(db);
-        let sql = rusqlite::Connection::open(&path).unwrap();
-        sql.pragma_update(None, "user_version", version).unwrap();
-        let before = records(&sql);
-        let queued = || sql.query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get::<_, i64>(0)).unwrap();
-        assert!(queued() > 0);
-        let pins = sync_support::pins(&path);
-        *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
-        let (db, ws) = reopen(&path);
-        assert_eq!(records(&sql), before);
-        assert!(ws.is_archived(&id));
-        assert!(!ws.settings.tooltips_shown && !ws.settings.new_tab_row_shown);
-        assert_eq!(queued(), 0);
-        assert!(db.sync_update_notice().unwrap());
-        drop(db);
-        let (db, _) = reopen(&path);
-        assert!(db.sync_update_notice().unwrap());
-        db.dismiss_sync_update_notice().unwrap();
-        drop(db);
-        assert!(!reopen(&path).0.sync_update_notice().unwrap());
-    }
+fn reopening_version_twelve_removes_the_old_notice_trigger() {
+    let path = sync_support::temporary("old-notice-trigger");
+    drop(sync_support::reopen(&path));
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute_batch("INSERT INTO legacy_sync_notice VALUES (1);
+        CREATE TRIGGER IF NOT EXISTS dismiss_legacy_sync_notice AFTER INSERT ON sync_configuration
+        BEGIN DELETE FROM legacy_sync_notice; END;").unwrap();
+    assert!(sync_support::reopen(&path).0.sync_update_notice().unwrap());
+    assert!(!sql.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='dismiss_legacy_sync_notice')",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+}
+
+#[test]
+fn a_database_written_by_0_0_9_keeps_every_local_record() {
+    let path = sync_support::temporary("written-by-0-0-9");
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute_batch(include_str!("fixtures/workspace-0.0.9.sql")).unwrap();
+    let count = |table: &str| sql.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = records(&sql);
+    assert_eq!((before.len(), count("sync_outbox"), count("sync_configuration")), (94, 4, 1));
+    let (db, ws) = sync_support::reopen(&path);
+    assert_eq!(records(&sql), before);
+    assert_eq!((count("sync_outbox"), count("sync_configuration")), (0, 0));
+    assert!(db.sync_update_notice().unwrap());
+    assert_eq!(ws.items.values().filter(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).count(), 28);
+    assert_eq!(ws.download_device.directory, "/tmp/dl");
+    drop((db, ws));
+    let (db, ws) = sync_support::reopen(&path);
+    assert_eq!(records(&sql), before);
+    assert_eq!(ws.spaces.len(), 3);
+    assert!(!ws.settings.tooltips_shown && !ws.settings.new_tab_row_shown);
+    assert!(ws.items.keys().any(|id| ws.is_archived(id)));
+    assert!(db.sync_update_notice().unwrap());
+    db.dismiss_sync_update_notice().unwrap();
+    drop(db);
+    assert!(!sync_support::reopen(&path).0.sync_update_notice().unwrap());
 }

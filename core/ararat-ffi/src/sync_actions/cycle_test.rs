@@ -2804,7 +2804,7 @@ fn map_profile(first: &SyncInitialPreview) -> String {
     serde_json::json!({"profiles": {key: options["shared"]["profiles"][0]["id"]}}).to_string()
 }
 
-fn creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>) {
+fn prepare_creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, String) {
     FIXED_TIME.store(true, SeqCst);
     let (a, mac, dir) = populated_workspace(3);
     let backup = dir.join("before").display().to_string();
@@ -2812,6 +2812,46 @@ fn creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>) {
     let request = &g.genesis.request;
     let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
     let group = g.confirm_replica_provision(public_key(&OPERATOR).to_vec(), proof, mac.clone()).unwrap();
+    (a, mac, dir, group, backup)
+}
+
+#[test]
+#[ignore]
+fn update_notice_clears_only_on_replica_activation() {
+    let (a, mac, dir, group, backup) = prepare_creator();
+    let mark = |name: &str| {
+        let path = dir.join(format!("{name}.sqlite"));
+        rusqlite::Connection::open(&path).unwrap().execute("INSERT INTO legacy_sync_notice VALUES (1)", []).unwrap();
+        path
+    };
+    let first = mark("a");
+    let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
+    mac.refuse_pin.store(true, SeqCst);
+    group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap_err();
+    assert!(a.sync_update_notice().unwrap());
+    mac.refuse_pin.store(false, SeqCst);
+    a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap();
+    let (b, other) = second(&dir, "b");
+    let next = mark("b");
+    let joiner = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    other.refuse_pin.store(true, SeqCst);
+    install(&joiner, &other).unwrap_err();
+    assert!(b.sync_update_notice().unwrap());
+    other.refuse_pin.store(false, SeqCst);
+    b.run_replica_sync(joiner.1.credential_bytes().unwrap(), other.clone(), false, false).unwrap();
+    drop(joiner);
+    drop((a, b, group));
+    for path in [first, next] {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(db.execute("DELETE FROM sync_replica WHERE slot=0", []).unwrap(), 1);
+        let stopped = open(&path, Arc::new(Mac::default()));
+        assert!(!stopped.replica_active());
+        assert!(!stopped.sync_update_notice().unwrap());
+    }
+}
+
+fn creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>) {
+    let (a, mac, dir, group, backup) = prepare_creator();
     let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
     group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap();
     assert_eq!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap().pending, 0);
