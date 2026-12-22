@@ -4,7 +4,7 @@ title: '同期の作り直し: 中継の時刻の標本を使い回す'
 status: In Progress
 assignee: []
 created_date: '2026-12-21T21:22:49Z'
-updated_date: '2026-12-22T00:48:27Z'
+updated_date: '2026-12-22T01:40:22Z'
 labels: []
 dependencies:
   - TASK-114
@@ -46,4 +46,8 @@ ordinal: 126000
 2026-12-22: 件数の条件: 承認から導入まで（5 分以内）は 1 台 2 件以下，再招待から導入までは 3 件以下，合計は 1 分 70 件以下（design-to-orch-count-131.md）．
 
 2026-12-22: 審査 1 の直しができた（synctime-2.md）．時刻の取得は承認から 2 件，再招待から 3 件，2 台の合計の連続 60 秒の最大は 56 件．TASK-122 の直した版の上に載せた（refs/orch/synctime-2）．審査 2 は review-2（synctime-review-2-2.md）．
+
+2026-12-22: 審査 2 で受理（synctime-review-2.md）．件数は承認から 2 件，再招待から 3 件（導入の完了まで）．検査に導入の完了の印を足す．5 分を超える待ちは 5 分ごとに 2 件まで増える．TASK-122 が develop に入った後に載せ直して push する．
+
+2026-12-22: 統合の前に，2 台の乱数の試験を新しい種で 500 本流し，失敗 0 を確認する（design-to-orch-random-139.md）．
 <!-- SECTION:NOTES:END -->
