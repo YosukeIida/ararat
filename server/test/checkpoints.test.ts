@@ -240,6 +240,15 @@ test("ordinary writes stop at their durable quota, then a maximum rotation uses 
       return db.databaseSize;
     });
     const id = fill(16, 79);
+    const removed = fill(32, 87);
+    await sql(db => {
+      db.exec("INSERT INTO device VALUES (?,x'',x'',1,NULL)", removed.buffer);
+      db.exec("UPDATE day_budget SET protection=14001");
+    });
+    const refused = await rootLease("rotation", a.author, a.tip, id);
+    expect(refused.headers.get("Retry-After")).toBeNull();
+    expect(await result(refused, 507)).toEqual([507n, null]);
+    await sql(db => { db.exec("UPDATE day_budget SET protection=0"); });
     const [rawLease, , checkpointHash, frozen] = tuple(await result(await rootLease("rotation", a.author, a.tip, id)), 4);
     const lease = binary(rawLease);
     expect([checkpointHash, frozen]).toEqual([active, [[1n, a.author.id, BigInt(count), prior]]]);
@@ -270,6 +279,7 @@ test("ordinary writes stop at their durable quota, then a maximum rotation uses 
     const signer = ["device", a.author.id];
     const entry = encode([nextState, signer, sign(a.author.key, ["ararat-sync/v1/roster", nextState, signer])]);
     await result(await send("POST", groupPath + "/membership", a.author, encode([entry, [[a.author.id, box]], lease, next.raw, capsule])));
+    expect(await sql(db => db.exec<{ removed: number }>("SELECT removed FROM device WHERE id=?", removed.buffer).one().removed)).toBe(2);
     const counters = await sql(db => ({
       ...db.exec<{ ordinary: number; protection: number; remaining: number }>("SELECT ordinary, protection, remaining FROM day_budget").one(),
       chunks: db.exec<{ count: number }>("SELECT count(*) AS count FROM snapshot_chunk WHERE epoch = 2").one().count,

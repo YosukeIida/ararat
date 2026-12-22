@@ -1667,6 +1667,30 @@ mod tests {
     }
 
     #[test]
+    fn rotation_at_five_minutes_to_midnight_is_not_a_checkpoint_request() {
+        struct Refusal(bool);
+
+        impl Transport for Refusal {
+            fn execute(&self, request: Request) -> Result<Response> {
+                assert!(request.url.contains("/v2/groups/") && request.url.ends_with("/freeze"));
+                assert_eq!(request.headers.iter().any(|(name, _)| name == "Ararat-Auth-Recovery-Admit-Proof"), self.0);
+                Ok(Response { status: 507, body: encode(&array([uint(507), uint(300)])) })
+            }
+        }
+
+        let auth: RecoveryAuthorization = serde_json::from_value(serde_json::json!({
+            "group": vec![1; 16], "epoch": 1, "revision": 1,
+            "tip": vec![4; 32], "entropy": vec![5; 32]
+        })).unwrap();
+        for recovery in [None, Some(&auth)] {
+            let relay = Refusal(recovery.is_some());
+            let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            let err = client.freeze_rotation([4; 32], [6; 32], 1, recovery, 86100).unwrap_err();
+            assert_eq!(err.1, crate::storage::StoreFailure::Http(507, None));
+        }
+    }
+
+    #[test]
     fn only_daily_range_refusals_pause_history() {
         let read = |reason| {
             let relay = Bulk {

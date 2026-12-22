@@ -42,29 +42,34 @@ beforeEach(async () => {
 afterEach(() => { vi.restoreAllMocks(); });
 
 async function freeze(reserved = size) {
-  const response = await post("freeze", [a.tip, digest("manifest", head), BigInt(reserved)]);
+  const response = await post("freeze", [tuple(head[0], 7)[4], digest("manifest", head), BigInt(reserved)]);
   return binary(tuple(await result(response), 3)[0]);
 }
 
 async function proposal(id: Value, positions: Value = [], dependencies: Value = [], parts = chunks,
-  stateRoot = (_base: Value) => tuple(vector("rotationLink"), 7)[3]) {
+  stateRoot = (_base: Value) => tuple(vector("rotationLink"), 7)[3], rows?: bigint) {
+  const [, revision, , oldRoot, prior] = tuple(head[0], 7);
+  const next = (revision as bigint) + 1n;
+  const delta = Number(next - 2n);
   const large = parts.length === 998;
-  const index = [id, large ? 100000n : 1n, directoryDigest, large ? 900n : 1n, large ? 49n : BigInt(parts.length - 2), dependencies,
+  const data = rows ? BigInt(parts.length - 2) : 1n;
+  const index = [id, rows ?? (large ? 100000n : 1n), directoryDigest,
+    large ? 900n : data, large ? 49n : BigInt(parts.length - 1) - data, dependencies,
     parts.map((b, i) => [BigInt(i), BigInt(b.length), digest("chunk", b)])];
   const base = digest("index", index);
-  const capsule = encode([fill(24, 23), fill(1040, 22)]);
+  const capsule = encode([fill(24, 23), fill(1040, 22 + delta)]);
   const box = encode([fill(32, 18), fill(119, 20)]);
   const statement = [...a.statement];
-  statement.splice(3, 14, 2n, 2n, a.tip, "rotate", a.statement[7], fill(32, 24),
-    ed25519.getPublicKey(read), fill(32, 25), fill(32, 26), await hash(capsule),
+  statement.splice(3, 14, next, next, prior, "rotate", a.statement[7], fill(32, 24 + delta),
+    ed25519.getPublicKey(fill(32, 73 + delta)), fill(32, 25 + delta), fill(32, 26 + delta), await hash(capsule),
     [[a.author.id, await hash(box)]], [base, []], null, null);
   const signer = ["device", a.author.id];
   const entry = encode([statement, signer, sign(seed, ["ararat-sync/v1/roster", statement, signer])]);
   const tip = await hash(entry);
   const parent = digest("manifest", head);
   const nextRoot = stateRoot(base);
-  const manifest = signed("manifest", [[2n, generation, group, 2n, 2n, tip], 2n, positions, nextRoot, tip, parent, a.author.id]);
-  const link = [parent, digest("manifest", manifest), root, nextRoot, tip, base, index[2]];
+  const manifest = signed("manifest", [[2n, generation, group, next, next, tip], next, positions, nextRoot, tip, parent, a.author.id]);
+  const link = [parent, digest("manifest", manifest), oldRoot, nextRoot, tip, base, index[2]];
   return [entry, [[a.author.id, box]], id, index, capsule, manifest, sign(seed, ["ararat-sync/v2/rotation", link])];
 }
 
@@ -147,16 +152,116 @@ test("a frozen upload resumes after eviction and a lost switch response is repla
   expect(Math.max(...writes)).toBeLessThanOrEqual(64);
 });
 
+test.each([0, 14000])("three removals with 15000 rows after %i protected writes", async used => {
+  vi.spyOn(config.GROUP_LIMIT, "limit").mockResolvedValue({ success: true });
+  vi.spyOn(config.SOURCE_LIMIT, "limit").mockResolvedValue({ success: true });
+  const parts = Array<Bytes>(86).fill(fill(262140, 81));
+  for (let round = 1; round <= 3; ++round) {
+    const device = fill(32, round).buffer;
+    await inspect(db => {
+      db.query("INSERT INTO device VALUES (?,x'',x'',1,NULL)", device);
+      db.query("INSERT INTO writer VALUES (1,?,?)", device, fill(16, round).buffer);
+      if (round === 1 && used) db.charge(used, "cleanup");
+      if (round === 2 && !used) db.charge(13899 - db.budget().protection, "cleanup");
+    });
+    const before = await inspect(db => db.budget().protection);
+    const measured = vi.spyOn(RelayStorage.prototype, "mutation");
+    const id = await freeze(parts.length * 262140);
+    for (const [i, part] of parts.entries()) {
+      if (i % 40 === 0) seconds += 60;
+      await result(await upload(id, i, part));
+    }
+    const body = await proposal(id, [], [], parts, undefined, 15000n);
+    await result(await post("switch", body));
+    head = tuple(body[5], 2);
+    const budget = await inspect(db => db.budget());
+    const writes = measured.mock.contexts.reduce<number>((n, db) => n + (db as RelayStorage).rowsWritten, 0);
+    measured.mockRestore();
+    console.log({ round, before, writes, charged: budget.protection - before });
+    expect(writes).toBeLessThanOrEqual(2944);
+    expect(budget.protection - before).toBe(768);
+    expect(budget.remaining).toBe(0);
+    expect(await inspect(db => db.writer(new Uint8Array(device)))).toBeUndefined();
+  }
+}, 90000);
+
+async function refusal(response: Response, delay: bigint | null) {
+  expect(response.headers.get("Retry-After")).toBe(delay?.toString() ?? null);
+  expect(await result(response, 507)).toEqual([507n, delay]);
+}
+
+test.each([1, 300, 86400])("daily freeze refusal with %i seconds left yields to capacity", async delay => {
+  seconds += 86400 - seconds % 86400 - delay;
+  await inspect(db => { db.charge(1, "ordinary"); db.query("UPDATE day_budget SET protection=27737"); });
+  const request = () => post("freeze", [a.tip, digest("manifest", head), BigInt(size)]);
+  await refusal(await request(), BigInt(delay));
+  await inspect(db => { db.query("UPDATE sync_group SET metadata=16777216"); });
+  await refusal(await request(), null);
+});
+
+test("roster exhaustion takes precedence over both daily limits", async () => {
+  await inspect(db => {
+    db.query("UPDATE sync_group SET revision=512");
+    db.query("UPDATE day_budget SET ordinary=50000, protection=30000");
+  });
+  await refusal(await post("freeze", [a.tip, digest("manifest", head), BigInt(size)]), null);
+  const peer = await identity(fill(32, 95));
+  await refusal(await send("POST", "/v2/recovery/" + base64url(locator) + "/prepare", peer,
+    encode([group, 1n, 512n, peer.id, peer.sign, peer.seal]), { domain, locator, recovery: admitSeed }), null);
+});
+
+test("a complete small rotation fits exactly and only consumed writes count", async () => {
+  await inspect(db => { db.query("UPDATE day_budget SET protection=27736"); });
+  const measured = vi.spyOn(RelayStorage.prototype, "mutation");
+  const id = await freeze();
+  for (const i of chunks.keys()) await result(await upload(id, i));
+  await result(await post("switch", await proposal(id)));
+  const writes = measured.mock.contexts.reduce<number>((n, db) => n + (db as RelayStorage).rowsWritten, 0);
+  console.log({ size, writes });
+  expect(writes).toBeLessThanOrEqual(2264);
+  expect(await inspect(db => db.budget())).toMatchObject({ protection: 27840, remaining: 0 });
+});
+
+test("declaring less than the upload does not buy extra bytes or writes", async () => {
+  const id = await freeze(42);
+  await result(await upload(id, 0));
+  await refusal(await upload(id, 1), null);
+  expect(await inspect(db => db.budget())).toMatchObject({ protection: 24, remaining: 2240 });
+  await result(await post("abort", [id]));
+  expect(await inspect(db => db.budget())).toMatchObject({ protection: 40, remaining: 0 });
+});
+
+test.each(["daily", "space", "bytes", "retry"])("mid-upload refusal releases the lease at rollover (%s)", async reason => {
+  seconds += 86390 - seconds % 86400;
+  const id = await freeze(reason === "bytes" ? 42 : size);
+  await result(await upload(id, 0));
+  seconds += 11;
+  await inspect(db => {
+    db.query("UPDATE day_budget SET day=?, protection=27737, remaining=0", Number(now() / 86400n));
+    if (reason === "retry") db.query("UPDATE rotation SET retries=128");
+  });
+  const fits = vi.spyOn(RelayStorage.prototype, "fits");
+  if (reason === "space") fits.mockReturnValue(false);
+  await refusal(await upload(id, reason === "retry" ? 0 : 1), reason === "daily" ? 86399n : null);
+  fits.mockRestore();
+  expect(await inspect(db => db.lease(db.group()!))).toBeUndefined();
+  seconds += 86399;
+  expect(await freeze()).not.toEqual(id);
+});
+
 test("the maximum reservation fits and one byte more fails", async () => {
   await result(await post("freeze", [a.tip, digest("manifest", head), 998n * 262140n + 1n]), 400);
+  await inspect(db => { db.query("UPDATE day_budget SET protection=19777"); });
+  await refusal(await post("freeze", [a.tip, digest("manifest", head), 998n * 262140n]), 86400n - now() % 86400n);
+  await inspect(db => { db.query("UPDATE day_budget SET protection=19776"); });
   await freeze(998 * 262140);
-  expect(await inspect(db => db.budget().remaining)).toBe(15984);
+  expect(await inspect(db => db.budget().remaining)).toBe(10208);
 });
 
 test("exhaustion releases the freeze without moving the head", async () => {
   const id = await freeze();
   await inspect(db => { db.query("UPDATE day_budget SET remaining=15"); });
-  await result(await upload(id, 0), 507);
+  await refusal(await upload(id, 0), null);
   expect(await inspect(db => [db.meta(1), db.lease(db.group()!)])).toEqual([head, undefined]);
 });
 
@@ -165,7 +270,7 @@ test("renewal obtains a new UTC reservation", async () => {
   const id = await freeze();
   seconds += 11;
   await result(await post("renew", [id]));
-  expect(await inspect(db => db.budget().remaining)).toBe(15984);
+  expect(await inspect(db => db.budget().remaining)).toBe(2248);
 });
 
 function positions(count: number) {
@@ -409,6 +514,7 @@ test("900 payload and 98 map chunks fit, including controls, retries and three s
   const measured = vi.spyOn(RelayStorage.prototype, "mutation");
   vi.spyOn(config.GROUP_LIMIT, "limit").mockResolvedValue({ success: true });
   vi.spyOn(config.SOURCE_LIMIT, "limit").mockResolvedValue({ success: true });
+  await inspect(db => { db.query("UPDATE day_budget SET protection=19776"); });
   const id = await freeze(998 * 262140);
   const part = fill(262140, 81);
   const parts = Array(998).fill(part);
@@ -432,10 +538,12 @@ test("900 payload and 98 map chunks fit, including controls, retries and three s
   const writes = measured.mock.contexts.map(db => (db as RelayStorage).rowsWritten);
   const maxima = Object.fromEntries(["freeze", "renew", "upload", "switch"].map(kind =>
     [kind, Math.max(...writes.filter((_, i) => measured.mock.calls[i][0].kind === kind))]));
-  console.log("maximum", usage, "writes", maxima);
+  const total = writes.reduce((n, v) => n + v, 0);
+  console.log("maximum", usage, "writes", maxima, total);
+  expect(total).toBeLessThanOrEqual(10224);
   expect(maxima.upload).toBeLessThanOrEqual(8);
   expect(Math.max(maxima.freeze, maxima.renew)).toBeLessThanOrEqual(16);
-  expect(usage.slice(0, 2)).toEqual([10224, 0]);
+  expect(usage.slice(0, 2)).toEqual([30000, 0]);
   expect(Math.max(...writes)).toBeLessThanOrEqual(64);
 }, 180000);
 
@@ -467,6 +575,24 @@ test("removed and previously replaced writers lose receipts and ACKs but the sur
     .toEqual([receipt, [ack, ack, now()], null, null, null, null]);
 });
 
+test("ordinary exhaustion at both v2 recovery endpoints returns the daily delay", async () => {
+  seconds += 86100 - seconds % 86400;
+  const peer = await identity(fill(32, 95));
+  const call = (route: string, body: Value) => send("POST", "/v2/recovery/" + base64url(locator) + route,
+    peer, encode(body), { domain, locator, recovery: admitSeed });
+  const prepare = () => call("/prepare", [group, 1n, 1n, peer.id, peer.sign, peer.seal]);
+  const usage = (n: number) => inspect(db => { db.query("UPDATE day_budget SET ordinary=?", n); });
+  await inspect(db => { db.charge(50000 - db.budget().ordinary, "ordinary"); });
+  await refusal(await prepare(), 300n);
+  await usage(0);
+  await result(await prepare());
+  const next = await addition(a.statement, a.tip, a.author, peer, null);
+  const fields = [[2n, generation, group, 1n, 2n, next.tip], 2n, [], root, next.tip, digest("manifest", head), peer.id];
+  const manifest = [fields, sign(peer.key, ["ararat-sync/v2/manifest", fields])];
+  await usage(50000);
+  await refusal(await call("/devices", [...tuple(decode(next.body), 5), manifest, null]), 300n);
+});
+
 test("recovery installs the admitted signer, revokes old credentials and invalidates an invitation", async () => {
   const newcomer = await identity(fill(32, 97));
   await inspect(db => {
@@ -490,6 +616,9 @@ test("recovery installs the admitted signer, revokes old credentials and invalid
   const request = (action: string, body: Value) => send("POST", path + "/" + action, newcomer,
     encode(body), { domain, recovery: admitSeed });
   const parent = digest("manifest", head);
+  await inspect(db => { db.query("UPDATE day_budget SET protection=27737"); });
+  await refusal(await request("freeze", [a.tip, parent, BigInt(size)]), 86400n - now() % 86400n);
+  await inspect(db => { db.query("UPDATE day_budget SET protection=27736"); });
   const [id] = tuple(await result(await request("freeze", [a.tip, parent, BigInt(size)])), 3);
   for (const [i, b] of chunks.entries()) await result(await request("upload", [id, BigInt(i), b]));
   const [, , , index, capsule] = await proposal(id);
@@ -554,9 +683,9 @@ test("a lost lease requires review, and UTC exhaustion cannot switch a complete 
   for (const i of chunks.keys()) await result(await upload(id, i));
   seconds += 11;
   await inspect(db => {
-    db.query("UPDATE day_budget SET day=?, protection=14001, remaining=0", Number(now() / 86400n));
+    db.query("UPDATE day_budget SET day=?, protection=27737, remaining=0", Number(now() / 86400n));
   });
-  await result(await post("switch", await proposal(id)), 507);
+  await refusal(await post("switch", await proposal(id)), 86399n);
   expect(await inspect(db => [db.group()?.epoch, db.lease(db.group()!), db.meta(1)])).toEqual([1, undefined, head]);
   seconds += 86400;
   const next = await freeze();
@@ -572,11 +701,11 @@ test("the last charged retry and control succeed and the next releases the lease
   await result(await upload(id, 0));
   await inspect(db => { db.query("UPDATE rotation SET retries=127"); });
   await result(await upload(id, 0));
-  await result(await upload(id, 0), 507);
+  await refusal(await upload(id, 0), null);
   const next = await freeze();
   await inspect(db => { db.query("UPDATE rotation SET controls=63"); });
   await result(await post("renew", [next]));
-  await result(await post("renew", [next]), 507);
+  await refusal(await post("renew", [next]), null);
   expect(await inspect(db => db.lease(db.group()!))).toBeUndefined();
 });
 
