@@ -585,6 +585,11 @@ fn short_absence_and_clock_disagreement_stay_stopped() -> Result<()> {
 
 #[test]
 fn verified_rotation_keeps_the_restore_deadline() -> Result<()> {
+    verify_rotated_base(false)?;
+    verify_rotated_base(true)
+}
+
+fn verify_rotated_base(interrupt: bool) -> Result<()> {
     use crate::sync::{
         crypto::Epoch,
         membership::{DeviceRotation, Genesis, Proposal, RecoverySelection},
@@ -703,7 +708,11 @@ fn verified_rotation_keeps_the_restore_deadline() -> Result<()> {
     );
     mac.set_reset_roster(next.roster())?;
     assert!(mac.review().is_none());
-    mac.change_roster(
+    if interrupt {
+        db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END")?;
+    }
+    let result = mac.change_roster(
         next.roster(),
         &encode(&signed),
         Some((dir, crypto::sign(&seed, &link))),
@@ -711,10 +720,22 @@ fn verified_rotation_keeps_the_restore_deadline() -> Result<()> {
         &genesis.secrets.content,
         &READ,
         NOW + DAY,
-    )?;
-    let mac = Replica::open(&db, &pins)?;
+    );
+    if interrupt {
+        assert!(result.is_err());
+        db.execute_batch("DROP TRIGGER interrupt")?;
+    } else {
+        result?;
+    }
+    let mut mac = Replica::open(&db, &pins)?;
     assert_eq!(mac.image.revision()?, 2);
     assert_eq!(mac.restore_deadline(), Some(NOW + 23 * DAY));
+    assert_eq!(mac.image.directory.base, next.base());
+    let mut prior = pages(1, signed);
+    prior.base = epoch.base();
+    let client = Client::new(&prior, loopback(), next.group(), next.generation(), Zeroizing::new(seed))?;
+    let session = mac.image.session(&client, &genesis.secrets.content, &READ, NOW + DAY, 128)?;
+    assert!(matches!(mac.receive(&session, &mut None)?, Some(Progress::NewBase)));
     Ok(())
 }
 

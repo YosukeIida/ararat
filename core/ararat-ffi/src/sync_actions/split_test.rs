@@ -1441,6 +1441,12 @@ fn random_edits() {
         converge(&a, &mac, &group, &peer, &other);
         advance(61_000);
         assert!(collection_floor(&mac, &group) > floor);
+        if seed >= 75000 {
+            drain(&a, &mac, &group);
+            advance(15_000);
+            quiet_receive(&a, &mac, &group);
+            eprintln!("quiet receives {}", ararat_core::sync::replica::UNCHANGED_RECEIVES.get());
+        }
     }));
     if let Err(error) = result {
         eprintln!(
@@ -1576,6 +1582,8 @@ fn stale_edit(days: u64) {
     b.confirm_replica_reset(review).unwrap();
     assert_eq!(drain(b, &other, &peer.1), 0);
     assert_eq!(sync().matched, Some(1));
+    advance(61_000);
+    assert_eq!(quiet_receive(b, &other, &peer.1).matched, Some(1));
     b.dismiss_replica_match().unwrap();
     assert_eq!(sync().matched, None);
     b.store.with_replica(|r| {
@@ -1976,4 +1984,213 @@ fn import_counts_remaining_items_across_commits() {
     assert!(remaining.len() > 2, "{remaining:?}");
     assert_eq!(remaining.last(), Some(&0));
     assert_eq!(a.replica_pending().unwrap().edits, 0);
+}
+
+fn quiet_receive(w: &WorkspaceStore, m: &Arc<Mac>, group: &SyncGroupAction) -> SyncReplicaCycle {
+    use ararat_core::sync::replica::UNCHANGED_RECEIVES;
+    let before = UNCHANGED_RECEIVES.get();
+    let cycle = w.run_replica_sync(group.credential_bytes().unwrap(), m.clone(), false, false).unwrap();
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(!cycle.installed);
+    assert_eq!((cycle.pending, cycle.pending_items, cycle.sealed), (0, 0, 0));
+    assert!(cycle.limit.is_none());
+    assert_eq!(UNCHANGED_RECEIVES.get(), before + 1);
+    cycle
+}
+
+#[test]
+#[ignore]
+fn quiet_receive_rechecks_local_edits_and_reuses_the_page() {
+    use ararat_core::sync::replica::UNCHANGED_RECEIVES;
+    let (a, mac, _dir, group, peer, other) = pair();
+    a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), true).unwrap();
+    advance(15_000);
+    drain(&a, &mac, &group);
+    advance(61_000);
+    quiet_receive(&a, &mac, &group);
+    let prior = UNCHANGED_RECEIVES.get();
+    let start = mac.log.lock().unwrap().len();
+    let local = a.clone();
+    let shown = !a.workspace.lock().unwrap().settings.tooltips_shown;
+    let mut once = true;
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if url.ends_with("/page") && std::mem::take(&mut once) {
+            local.set_tooltips_shown("w".into(), shown).unwrap();
+        }
+    }));
+    a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap();
+    mac.hook.lock().unwrap().take();
+    assert_eq!(mac.log.lock().unwrap()[start..].iter().filter(|r| r.2.ends_with("/page")).count(), 1);
+    assert_eq!(UNCHANGED_RECEIVES.get(), prior);
+    assert_eq!(a.store.replica_local().unwrap().settings.tooltips_shown, shown);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    advance(61_000);
+    let start = mac.log.lock().unwrap().len();
+    let local = a.clone();
+    let mut once = true;
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if url.ends_with("/page") && std::mem::take(&mut once) {
+            local.create_tab("w".into(), "https://local.test".into()).unwrap();
+        }
+    }));
+    let cycle = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap();
+    mac.hook.lock().unwrap().take();
+    assert_eq!(mac.log.lock().unwrap()[start..].iter().filter(|r| r.2.ends_with("/page")).count(), 1);
+    assert_eq!(UNCHANGED_RECEIVES.get(), prior);
+    assert!(cycle.pending > 0 || matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(a.store.replica_local().unwrap().items.values().any(|i| {
+        matches!(&i.kind, ararat_core::model::ItemKind::Tab { url, .. } if url.starts_with("https://local.test"))
+    }));
+    advance(61_000);
+    drain(&a, &mac, &group);
+    let start = other.log.lock().unwrap().len();
+    let cycle = peer.0.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), false, false).unwrap();
+    assert!(cycle.installed);
+    assert_eq!(UNCHANGED_RECEIVES.get(), prior);
+    assert_eq!(other.log.lock().unwrap()[start..].iter().filter(|r| r.2.ends_with("/page")).count(), 1);
+    same_workspace(&a, &peer.0);
+}
+
+#[test]
+#[ignore]
+fn quiet_receive_defers_archive_expiry_until_ack() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let id = archived(&a, "https://expiry.test");
+    converge(&a, &mac, &group, &peer, &other);
+    let view = a.store.replica_local().unwrap();
+    let deadline = a.store.with_replica(|r| r.archive_retention(&view, NOW.load(SeqCst))).unwrap().deadlines[&id];
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    NOW.store(deadline - 60_000, SeqCst);
+    drain(&a, &mac, &group);
+    advance(61_000);
+    for _ in 0..3 {
+        quiet_receive(&a, &mac, &group);
+        advance(15_000);
+    }
+    assert!(a.store.replica_local().unwrap().items.contains_key(&id));
+    drain(&a, &mac, &group);
+    assert!(!a.store.replica_local().unwrap().items.contains_key(&id));
+    assert_eq!(a.store.with_replica(|r| r.archive_removals()).unwrap(), 1);
+}
+
+#[test]
+#[ignore]
+fn expiry_resumes_after_restart_without_counting_the_first_batch_twice() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 129, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    for i in 0..129 {
+        a.archive_item("w".into(), format!("tab-{i:05}")).unwrap();
+    }
+    converge(&a, &mac, &group, &peer, &other);
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    advance(86_400_000);
+    let mut slots = 0;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        if url.ends_with("/slot") { slots += 1; }
+        slots == 2
+    }));
+    let _ = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false);
+    mac.before.lock().unwrap().take();
+    assert_eq!(a.store.with_replica(|r| r.archive_removals()).unwrap(), 128);
+    let a = restart(a, &dir, &mac);
+    advance(301_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        assert_eq!(w.store.with_replica(|r| r.archive_removals()).unwrap(), 129);
+        assert!(!w.store.replica_local().unwrap().items.keys().any(|id| id.starts_with("tab-")));
+    }
+}
+
+#[test]
+#[ignore]
+fn quiet_receive_after_dismissing_a_restore_reloads_once() {
+    use ararat_core::sync::replica::FULL_RECEIVES;
+    let (a, mac, _dir, group, peer, other) = pair();
+    lose_restore(&a, &mac, &group, &peer, &other);
+    let (store, g, _) = &peer;
+    advance(61_000);
+    let full = store.run_replica_sync(g.credential_bytes().unwrap(), other.clone(), true, false).unwrap();
+    let shown = store.replica_restore_notice().unwrap().unwrap();
+    let quiet = quiet_receive(store, &other, g);
+    assert_eq!((quiet.pending, quiet.pending_items, quiet.sealed), (full.pending, full.pending_items, full.sealed));
+    assert!(full.limit.is_none());
+    assert_eq!((quiet.matched, quiet.devices, quiet.group), (full.matched, full.devices, full.group));
+    let counts = store.replica_pending().unwrap();
+    assert_eq!((counts.edits, counts.items, counts.sealed), (0, 0, 0));
+    let again = store.replica_restore_notice().unwrap().unwrap();
+    assert_eq!((shown.first, shown.count, shown.url), (again.first, again.count, again.url));
+    assert!(store.dismiss_replica_restores(shown.first, shown.count).unwrap().is_none());
+    let before = FULL_RECEIVES.get();
+    let first = store.run_replica_sync(g.credential_bytes().unwrap(), other.clone(), false, false).unwrap();
+    assert!(matches!(first.progress, SyncReplicaProgress::Current));
+    assert_eq!(FULL_RECEIVES.get(), before + 1);
+    quiet_receive(store, &other, g);
+    assert!(store.replica_restore_notice().unwrap().is_none());
+}
+
+#[test]
+#[ignore]
+fn quiet_receive_preserves_offline_and_daily_page_limit() {
+    use ararat_core::sync::replica::FULL_RECEIVES;
+    let (a, mac, _dir, group, _peer, _other) = pair();
+    advance(61_000);
+    quiet_receive(&a, &mac, &group);
+    let before = FULL_RECEIVES.get();
+    let poll = |periodic| a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), periodic, false);
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/page")));
+    for _ in 0..2 {
+        assert!(matches!(poll(false), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
+        advance(15_000);
+    }
+    mac.before.lock().unwrap().take();
+    quiet_receive(&a, &mac, &group);
+    *mac.reply.lock().unwrap() = Some(Box::new(|request| {
+        assert!(request.url.ends_with("/page"));
+        (429, Value::Null)
+    }));
+    let wait = poll(false).unwrap();
+    mac.reply.lock().unwrap().take();
+    assert_eq!(FULL_RECEIVES.get(), before);
+    let retry = |cycle: SyncReplicaCycle| {
+        let SyncReplicaProgress::Wait { retry_at_seconds, relay_now_seconds } = cycle.progress else { panic!() };
+        assert!(matches!(cycle.limit, Some(SyncSendLimit::Pages { reset }) if reset == retry_at_seconds));
+        assert_eq!((cycle.pending, cycle.pending_items, cycle.sealed), (0, 0, 0));
+        (retry_at_seconds, relay_now_seconds)
+    };
+    assert_eq!(retry(wait), retry(poll(true).unwrap()));
+    assert_eq!(FULL_RECEIVES.get(), before + 1);
+}
+
+#[test]
+#[ignore]
+fn second_writer_advancing_during_page_does_not_fork() {
+    let (a, mac, dir, group, peer, other) = pair();
+    advance(61_000);
+    quiet_receive(&a, &mac, &group);
+    let second = open(&dir.join("a.sqlite"), mac.clone());
+    let (b, bg) = (peer.0.clone(), peer.1.clone());
+    let (g, m) = (group.clone(), mac.clone());
+    let mut once = true;
+    advance(61_000);
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if url.ends_with("/page") && std::mem::take(&mut once) {
+            b.create_tab("w".into(), "https://second-writer.test".into()).unwrap();
+            advance(61_000);
+            drain(&b, &other, &bg);
+            let received = second.run_replica_sync(g.credential_bytes().unwrap(), m.clone(), false, false).unwrap();
+            assert!(received.installed);
+        }
+    }));
+    let poll = || a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false);
+    let during = poll();
+    mac.hook.lock().unwrap().take();
+    advance(61_000);
+    let after = poll();
+    let stopped = a.store.with_replica(|r| Ok((r.forked(), r.review().is_some()))).unwrap();
+    assert_eq!(stopped, (false, false));
+    assert!(matches!(during.unwrap().progress, SyncReplicaProgress::Current));
+    assert!(matches!(after.unwrap().progress, SyncReplicaProgress::Current));
+    same_workspace(&a, &peer.0);
 }
