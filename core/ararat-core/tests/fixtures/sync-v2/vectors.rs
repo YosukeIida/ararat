@@ -366,6 +366,25 @@ fn shared_vectors() {
         ("ticket", ticket),
         ("reads", reads),
         ("batch", signed),
+        ("pageStart", array([text("start")])),
+        (
+            "pageStartResponse",
+            array([
+                head.clone(),
+                array([uint(anchor.revision), parent.clone()]),
+                bytes(base),
+                bytes([192]),
+            ]),
+        ),
+        (
+            "pageStartCollected",
+            array([
+                head.clone(),
+                array([uint(manifest.revision), head.clone()]),
+                bytes(base),
+                bytes([192]),
+            ]),
+        ),
         ("parent", parent),
         ("parentKey", bytes(parent_key)),
         ("parentDevice", bytes(previous_writer)),

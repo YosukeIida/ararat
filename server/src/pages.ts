@@ -23,13 +23,24 @@ export function page(db: RelayStorage, group: GroupRow, target: Route, auth: Pro
     return response;
   }
   if (target.kind === "base") return finish(readBase(db, body));
-  const [cursor, size, freeze] = tuple(decode(body), 3);
+  const request = decode(body);
+  const head = db.meta(metaSlot.head);
+  const [, identityHash, count] = tuple(db.meta(metaSlot.base), 3);
+  const base = binary(identityHash, 32);
+  const boundary = tuple(db.meta(metaSlot.boundary), 2);
+  if (Array.isArray(request) && request.length === 1 && request[0] === "start") {
+    const entries = Number(uint(count));
+    requireThat(entries <= 100000);
+    const bitmap = binary(db.meta(metaSlot.bitmap), Math.ceil(entries / 8));
+    const unused = bitmap.length * 8 - entries;
+    requireThat(!unused || (bitmap[bitmap.length - 1] & ((1 << unused) - 1)) === 0);
+    return finish(cbor([head, boundary, base, bitmap]));
+  }
+  const [cursor, size, freeze] = tuple(request, 3);
   requireThat(uint(size, 1n) <= 128n && typeof freeze === "boolean");
   let remaining = Math.min(Number(size), Math.floor((2500000 - budget.reads - 24) / 2));
-  const head = db.meta(metaSlot.head);
   const through = uint(tuple(tuple(head, 2)[0], 7)[1]);
-  const base = binary(tuple(db.meta(metaSlot.base), 3)[1], 32);
-  const floor = uint(tuple(db.meta(metaSlot.boundary), 2)[0]);
+  const floor = uint(boundary[0]);
   const [identity, proofAt, revision, key] = typeof cursor === "bigint"
     ? [base, cursor, cursor, lastId] : tuple(cursor, 4);
   let after = uint(proofAt);

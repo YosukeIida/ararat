@@ -5,7 +5,7 @@ import { collect } from "../src/collection";
 import { RelayStorage } from "../src/storage";
 import { digest, requestDigest } from "../src/state";
 import { base64url, binary, decode, encode, equal, hash, now, tuple, type Value } from "../src/wire";
-import { config, epochSeed, fill, generation, identity, result, send, sign, sql as legacySql } from "./support";
+import { admitSeed, config, epochSeed, fill, generation, identity, locator, result, send, sign, sql as legacySql } from "./support";
 
 const read = (name: keyof typeof vectors) =>
   decode(Uint8Array.from(vectors[name].match(/../g)!, pair => parseInt(pair, 16)));
@@ -360,6 +360,27 @@ test("retired receipts bound dependencies until the epoch changes", async () => 
 const page = (cursor: Value, limit = 128n, freeze = false) => post("page", [cursor, limit, freeze]);
 const fetchPage = async (cursor: Value, limit?: bigint) => tuple(await result(await page(cursor, limit)), 6);
 
+test("page start returns the shared signed manifests and base without a cursor or freeze", async () => {
+  await sql(db => {
+    db.exec("UPDATE meta SET b=? WHERE n=1", encode(read("manifest")));
+    db.exec("UPDATE meta SET b=? WHERE n=3", encode(fill(1, 192)));
+    db.exec("UPDATE meta SET b=? WHERE n=4", encode([4n, read("parent")]));
+  });
+  expect(read("pageStart")).toEqual(["start"]);
+  expect(await result(await post("page", read("pageStart")))).toEqual(read("pageStartResponse"));
+  await sql(db => { db.exec("UPDATE meta SET b=? WHERE n=4", encode([5n, read("manifest")])); });
+  const collected = await result(await post("page", read("pageStart")));
+  expect(collected).toEqual(read("pageStartCollected"));
+  const [head, , base, bitmap] = tuple(collected, 4);
+  const [tree] = tuple(read("rootInput"), 3);
+  const stateRoot = (bits: Value) => digest("root", [tree, base, digest("bitmap", bits)]);
+  const root = tuple(tuple(head, 2)[0], 7)[3];
+  expect(stateRoot(bitmap)).toEqual(root);
+  expect(stateRoot(fill(1, 64))).not.toEqual(root);
+  await result(await post("page", ["start", true]), 400);
+  await result(await page("start", 1n, true), 400);
+});
+
 test("pages return the signed proof once and split tied IDs in byte order", async () => {
   const [proof, bodies] = await attempt(await reserve());
   await result(await post("commit", [proof, bodies]));
@@ -401,6 +422,7 @@ test.each(["requests", "reads"])("page %s stop until UTC rollover and resume aft
   const [, , first, cursor] = await fetchPage(4n, 2n);
   await sql(db => db.exec("UPDATE page_budget SET " + column + " = ?", column === "requests" ? 8000 : 2499969).toArray());
   await result(await page(5n), 429);
+  await result(await post("page", ["start"]), 429);
   const stopped = await page(cursor);
   await result(stopped, 429);
   expect(stopped.headers.get("Retry-After")).toBe(String(86400 - seconds % 86400));
@@ -675,6 +697,35 @@ async function pendingCollection(blocked = false) {
   await result(await post("ack", ack(blocked ? parent : body[0][1])));
   return body[0][1];
 }
+
+test("a provisional reader can start after collection without advancing ACKs or acquiring a lease", async () => {
+  const head = await pendingCollection();
+  seconds += 60;
+  await alarm();
+  const reader = await identity(fill(32, 44));
+  const admit = await identity(admitSeed);
+  await sql(db => {
+    db.exec("UPDATE sync_group SET locator=?, recovery_admit=?", locator, admit.sign);
+  });
+  const domain = "ararat-sync/v2/request";
+  await result(await send("POST", "/v2/recovery/" + base64url(locator) + "/prepare", reader,
+    encode([scope[2], 3n, 4n, reader.id, reader.sign, reader.seal]), { domain, locator, recovery: admitSeed }));
+  const request = (body: Value, read = epochSeed, action = "page") =>
+    send("POST", path + action, reader, encode(body), { epoch: 3n, read, domain });
+  const before = await snapshot();
+  await result(await request([1n, 128n, false]), 409);
+  await result(await request(null, epochSeed, "ack"), 403);
+  await result(await request(["start"], fill(32, 77)), 401);
+  expect(await result(await request(["start"]))).toEqual([head, [4n, parent], fill(32, 21), fill(1, 192)]);
+  await result(await request([5n, 128n, false]));
+  expect(await snapshot()).toEqual(before);
+  expect(await sql(db => db.exec("SELECT * FROM lease").toArray())).toEqual([]);
+  const budget = await sql(db => db.exec("SELECT requests, reads FROM page_budget").one());
+  expect(budget.requests).toBe(1);
+  expect(budget.reads).toBeGreaterThan(0);
+  await sql(db => { db.exec("UPDATE device SET removed=4 WHERE id=?", binary(slot[1])); });
+  await result(await post("page", ["start"]), 403);
+});
 
 test("an idle group collects at the minimum ACK until exactly 30 days after accepted contact", async () => {
   const head = await pendingCollection();
