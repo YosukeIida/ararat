@@ -100,7 +100,7 @@ impl Rows {
                 .map_err(|_| invalid("Invalid journal row"))?;
             let key: Row = unpack(k)?;
             match &key {
-                Row::Directory => image.directory = unpack(v)?,
+                Row::Directory => image.directory.entries = unpack(v)?,
                 Row::Frontier(key) => {
                     image.state.entries.insert(key.clone(), unpack(v)?);
                 }
@@ -183,7 +183,7 @@ impl Rows {
             db.execute("INSERT INTO sync_removals VALUES(1,?1) ON CONFLICT(slot) DO UPDATE SET count=count+excluded.count", [removed as i64])?;
         }
         if matches!(change, Change::Install | Change::Reset | Change::Rotate) {
-            self.put(db, Row::Directory, &image.directory)?;
+            self.put(db, Row::Directory, &image.directory.entries)?;
         }
         if matches!(
             change,
@@ -269,11 +269,13 @@ impl Rows {
             self.remove(db, Row::Intent(id))?;
         }
         let expires = image.queue.front().map_or(0, |i| i.expires);
+        let directory = std::mem::take(&mut image.directory.entries);
         let entries = std::mem::take(&mut image.state.entries);
         let ancestors = std::mem::take(&mut image.pin.ancestors);
         let own = std::mem::take(&mut image.pin.own);
         let deletions = std::mem::take(&mut image.pin.deletions);
         let raw = pack(&(&*image, ids, expires, self.root(), refresh));
+        image.directory.entries = directory;
         image.state.entries = entries;
         image.pin.ancestors = ancestors;
         image.pin.own = own;

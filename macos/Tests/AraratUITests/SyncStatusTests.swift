@@ -23,8 +23,12 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var dismissFailure: CoreError?
     var dismissed: [UInt64] = []
 
+    private var reads = 0
+    var restoreReads: Int { lock.withLock { reads } }
+
     override func replicaRestoreNotice() throws -> SyncRestoreNotice? {
         precondition(!Thread.isMainThread)
+        lock.withLock { reads += 1 }
         if let readFailure { throw readFailure }
         return loss
     }
@@ -56,6 +60,12 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     override func dismissReplicaMatch() throws { matched = nil }
     private(set) var polls: [Bool] = []
     private(set) var requests = 0
+    private(set) var snapshots = 0
+
+    override func snapshot(windowId: String) -> WorkspaceSnapshot {
+        snapshots += 1
+        return super.snapshot(windowId: windowId)
+    }
 
     override func scheduleReplica(bytes: Data, platform: SyncPlatform, resumed: Bool) throws -> UInt64? {
         schedules.append(resumed)
@@ -326,6 +336,41 @@ private final class StatusSlot: SyncCredentialSlot, @unchecked Sendable {
                    "recoveryCard", "restoredCard", "removalReview"] {
         #expect(!controls.contains(action))
     }
+}
+
+@Test @MainActor
+func unchangedForegroundReceiveDoesNotReloadTheWorkspace() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    var installs = 0
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: { installs += 1 })
+    sync.changeActivity(true, wake: false)
+    await withCheckedContinuation { done in
+        sync.perform({ $0.tick(now: .now + .seconds(16)) }) { _ in done.resume() }
+    }
+    #expect(store.polls == [true, false])
+    #expect(store.schedules == [true])
+    #expect(installs == 0)
+    #expect(store.snapshots == 0)
+    #expect(store.restoreReads == 0)
+    let id = UUID()
+    sync.observe(id: id) { _ in }
+    try await waitUntil { store.restoreReads == 1 }
+    for i in 2...3 {
+        await withCheckedContinuation { done in
+            sync.perform({ $0.tick(now: .now + .seconds(16 * i)) }) { _ in done.resume() }
+        }
+        try await waitUntil { store.restoreReads == i }
+    }
+    sync.observe(id: id, nil)
+    await withCheckedContinuation { done in
+        sync.perform({ $0.tick(now: .now + .seconds(64)) }) { _ in done.resume() }
+    }
+    #expect(store.polls == [true, false, false, false, false])
+    #expect(store.restoreReads == 3)
+    #expect(installs == 0)
+    #expect(store.snapshots == 0)
 }
 
 @Test @MainActor

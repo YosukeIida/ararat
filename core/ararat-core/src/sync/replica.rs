@@ -28,6 +28,13 @@ use journal::{Change, Rows};
 mod ack;
 mod pace;
 mod receive;
+mod poll;
+pub use poll::Receive;
+#[cfg(feature = "test-counts")]
+thread_local! {
+    pub static UNCHANGED_RECEIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static FULL_RECEIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 mod reset;
 mod retention;
 mod send;
@@ -163,7 +170,6 @@ struct Image {
     restore_offset: u64,
     #[serde(default)]
     review_generation: Option<u64>,
-    #[serde(skip)]
     directory: Directory,
     #[serde(skip)]
     map: Map,
@@ -187,6 +193,7 @@ pub struct Replica<'a> {
     #[cfg(test)]
     local_time: Option<(u64, super::clock::Reading)>,
     admission: Option<Vec<u8>>,
+    first_page: Option<(u64, Result<Reply>)>,
 }
 fn roster_transition_error(error: VerifyError) -> super::Error {
     match error {
@@ -240,7 +247,7 @@ fn activate(
             [image.imported],
         )?;
         if !matches!(refresh, journal::Refresh::None) {
-            let incoming = captured(&tx)?;
+            let incoming = captured(&tx, image.imported)?;
             let mut pending: BTreeSet<_> = image
                 .queue
                 .iter()
@@ -304,11 +311,9 @@ fn activate(
 }
 impl Image {
     fn import_pending(&mut self, db: &Connection) -> Result<()> {
-        for (ordinal, intent) in captured(db)? {
-            if ordinal > self.imported {
-                self.imported = ordinal;
-                self.queue.push_back(intent);
-            }
+        for (ordinal, intent) in captured(db, self.imported)? {
+            self.imported = ordinal;
+            self.queue.push_back(intent);
         }
         Ok(())
     }
@@ -478,6 +483,7 @@ impl<'a> Replica<'a> {
             #[cfg(test)]
             local_time: None,
             admission: None,
+            first_page: None,
         })
     }
     pub fn open(db: &'a Connection, pins: &'a dyn PinStorage) -> Result<Self> {
@@ -508,6 +514,7 @@ impl<'a> Replica<'a> {
             #[cfg(test)]
             local_time: None,
             admission: None,
+            first_page: None,
         };
         replica.import_pending()?;
         Ok(replica)
@@ -529,6 +536,9 @@ impl<'a> Replica<'a> {
 
     fn persist_checked(&mut self, mut change: Change, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
         let old = self.anchor.take();
+        if matches!(change, Change::Receive { .. }) {
+            self.import_pending()?;
+        }
         let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
         if let Change::Receive { state, released, .. } = &mut change {
             self.image.import_pending(&tx)?;
@@ -566,10 +576,7 @@ impl<'a> Replica<'a> {
             return Err(invalid("Stale sync writer"));
         }
         if matches!(change, Change::Reset) {
-            if captured(&tx)?
-                .iter()
-                .any(|(id, _)| *id > self.image.imported)
-            {
+            if !captured(&tx, self.image.imported)?.is_empty() {
                 tx.rollback()?;
                 *self = Self::open(self.db, self.pins)?;
                 let Recovery::Matching { floor, .. } = self.image.recovery else {
@@ -1113,13 +1120,13 @@ pub(crate) fn pending_count(db: &rusqlite::Transaction<'_>) -> Result<PendingCou
     Ok(image.pending_counts())
 }
 
-fn captured(db: &Connection) -> Result<Vec<(i64, Intent)>> {
+fn captured(db: &Connection, after: i64) -> Result<Vec<(i64, Intent)>> {
     if !db.table_exists(None, "sync_outbox")? {
         return Ok(vec![]);
     }
     let mut stmt =
-        db.prepare("SELECT ordinal,intent FROM sync_outbox WHERE status='state' ORDER BY ordinal")?;
-    let mut rows = stmt.query([])?;
+        db.prepare("SELECT ordinal,intent FROM sync_outbox WHERE status='state' AND ordinal>?1 ORDER BY ordinal")?;
+    let mut rows = stmt.query([after])?;
     let mut intents = vec![];
     while let Some(row) = rows.next()? {
         intents.push((row.get(0)?, unpack(&row.get::<_, Vec<u8>>(1)?)?));
