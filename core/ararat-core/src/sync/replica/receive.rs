@@ -359,7 +359,7 @@ impl Replica<'_> {
             let link = encode(&tuple::<2>(&event)?[1]);
             current = prefix
                 .change_roster(roster, &link, None)
-                .map_err(|_| invalid("Invalid roster transition"))?;
+                .map_err(roster_transition_error)?;
             current.pin.member(current.pin.stored.local)?;
             authorities.insert(cut + 1, prefix.pin);
             from = i + 1;

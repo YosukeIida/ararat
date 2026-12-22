@@ -202,6 +202,15 @@ public struct WorkspaceSyncStatus: Sendable {
     }
     fileprivate var receiveStarted: ContinuousClock.Instant?
     public var receiving: Bool { receiveStarted.map { $0.duration(to: .now) >= .seconds(3) } ?? false }
+    public fileprivate(set) var resetReview: SyncResetReview?
+    public fileprivate(set) var pausedForDeviceChange = false
+    public fileprivate(set) var matched: String?
+
+    static func matchMessage(discarded: UInt64) -> String {
+        let message = "This Mac could no longer verify all changes since it last finished syncing. This Mac has been updated to match your other Macs."
+        return discarded == 0 ? message : message + " Unsent edits on this Mac were discarded."
+    }
+
     public fileprivate(set) var updateNotice = false
     public fileprivate(set) var canSetUp = false
     public var lastVerified: Date?
@@ -277,6 +286,8 @@ public struct WorkspaceSyncStatus: Sendable {
         }
     }
     public var connectionStatus: String {
+        if resetReview != nil { return "Sync stopped on this Mac" }
+        if pausedForDeviceChange { return "Sync is paused" }
         if reset != nil || failureKind == .reviewRequired { return "Sync can’t continue on this Mac" }
         if restoredWriter?.removed == true && error == nil { return progress }
         if sendingStopped { return "Sending stopped" }
@@ -513,6 +524,26 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
+    public func dismissMatch() throws {
+        try store.dismissReplicaMatch()
+        status.matched = nil
+        emit(.status(status))
+    }
+
+    public func confirmReset(_ review: SyncResetReview) throws {
+        defer {
+            nextSync = .now
+            pace.retry(at: nextSync)
+            tick(force: true)
+        }
+        do {
+            try store.confirmReplicaReset(review: review)
+            status.resetReview = nil
+        } catch CoreError.Sync(_, .reviewRequired) {
+            return
+        }
+    }
+
     public func dismissUpdateNotice() throws {
         try store.dismissSyncUpdateNotice()
         status.updateNotice = false
@@ -716,6 +747,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         if store.replicaActive() {
+            if status.resetReview != nil && !force && !edited { return }
             if !status.active, !force, let saved = try? savedGroup, !saved.creator, (try? platform.pinRead() == nil) == true {
                 status.resumingPairing = true
                 status.setupAvailable = true
@@ -725,10 +757,10 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             guard force || status.error == nil || status.canRetryAutomatically else { return }
             guard now >= nextSync, force || flush || !status.active || due || pace.failures > 0 else { return }
-            let receive = !status.active || force || now >= pace.receive || pace.failures > 0
+            let receive = !status.active || force || now >= pace.receive || pace.failures > 0 || status.resetReview != nil
             do {
                 pace.checked(at: now)
-                if !resumed, edited || (!receive && scheduledSend == nil), try store.replicaPending() > 0 {
+                if !resumed, status.resetReview == nil, !status.pausedForDeviceChange, edited || (!receive && scheduledSend == nil), try store.replicaPending() > 0 {
                     let delay = try store.scheduleReplica(bytes: savedGroup.credentials, platform: platform, resumed: false)
                     scheduledSend = delay.map { now + .seconds(Double($0)) }
                 }
@@ -736,6 +768,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 try tickReplica(at: now, flush: flush, periodic: !flush && !force && now >= pace.poll)
                 emit(.status(status))
             } catch {
+                status.pausedForDeviceChange = false
                 status.recordFailure(error)
                 switch status.failureKind {
                 case .temporaryNetwork, .temporaryDatabase:
@@ -784,6 +817,9 @@ public final class WorkspaceSync: @unchecked Sendable {
             resumed = false
         }
         let cycle = try store.runReplicaSync(bytes: saved.credentials, platform: platform, periodic: periodic, flush: flush)
+        status.matched = cycle.matched.map(WorkspaceSyncStatus.matchMessage)
+        status.resetReview = nil
+        status.pausedForDeviceChange = false
         status.pending = Self.replicaPending(cycle.pending)
         status.sendLimit = cycle.limit
         if cycle.progress == .current, Set(status.devices.map(\.id)) != Set(cycle.devices) {
@@ -820,6 +856,13 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.retryAt = Date().addingTimeInterval(Double(max(retryAt, relayNow) - relayNow))
             }
             status.progress = "Waiting to send"
+        case .review(let review):
+            scheduledSend = nil
+            status.resetReview = review
+        case .deviceChange:
+            scheduledSend = nil
+            status.pausedForDeviceChange = true
+            nextSync = pace.receive
         case .newBase:
             throw CoreError.Sync(message: "The verified group changed. Review the workspace again.", kind: .reviewRequired)
         }

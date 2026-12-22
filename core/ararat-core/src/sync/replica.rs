@@ -1,7 +1,7 @@
 use super::records;
 use super::{
     Result,
-    catchup::continuity::{CachedMap, Directory, HeadCut, Map, Source, verify},
+    catchup::continuity::{CachedMap, Directory, HeadCut, Map, Source, VerifyError, verify},
     crypto::{
         self, digest,
         item::{ItemHeader, ItemKeys, hash_value},
@@ -32,8 +32,8 @@ mod reset;
 mod send;
 pub(super) use send::import_conflict;
 pub use pace::{Limit, SendStatus};
-use reset::{Contact, Contacts, Recovery};
-pub use reset::{Notice, RestoreLoss, Review, StopReason};
+use reset::{Contacts, Recovery};
+pub use reset::{Contact, Notice, RestoreLoss, Review, StopReason};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AckError {
@@ -159,6 +159,13 @@ pub struct Replica<'a> {
     local_time: Option<(u64, super::clock::Reading)>,
     admission: Option<Vec<u8>>,
 }
+fn roster_transition_error(error: VerifyError) -> super::Error {
+    match error {
+        VerifyError::InvalidProof(cause) if cause.0 == "Invalid sync signature" => cause,
+        _ => invalid("Invalid roster transition"),
+    }
+}
+
 fn pack(v: &impl Serialize) -> Result<Vec<u8>> {
     let mut raw = vec![];
     ciborium::into_writer(v, &mut raw).map_err(|_| invalid("Cannot encode sync state"))?;
@@ -501,7 +508,12 @@ impl<'a> Replica<'a> {
                 .iter()
                 .any(|(id, _)| *id > self.image.imported)
             {
-                return Err(invalid("New edits during reset"));
+                tx.rollback()?;
+                *self = Self::open(self.db, self.pins)?;
+                let Recovery::Matching { floor, .. } = self.image.recovery else {
+                    return Err(invalid("No pending reset"));
+                };
+                return self.stop(StopReason::ClockConflict, floor);
             }
             tx.execute("DELETE FROM sync_rows", [])?;
             tx.execute("UPDATE sync_pace SET reservation=NULL, schedule=CASE WHEN schedule IS NOT NULL THEN ?1 END", [pack(&pace::Pace::default())?])?;
@@ -629,7 +641,7 @@ impl<'a> Replica<'a> {
         let advance = |current: &super::catchup::continuity::Candidate| {
             current
                 .change_roster(roster, signed, rotation.as_ref().map(|(d, s)| (d, *s)))
-                .map_err(|_| invalid("Invalid roster transition"))
+                .map_err(roster_transition_error)
         };
         let current = super::catchup::continuity::Candidate {
             pin: self.image.pin.clone(),

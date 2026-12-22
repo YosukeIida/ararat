@@ -423,7 +423,7 @@ impl Replica<'_> {
             self.session(client, content, read, seconds, size)?,
             local,
             None,
-            None,
+            &mut None,
             false,
         )
     }
@@ -439,7 +439,7 @@ impl Replica<'_> {
         let mut ack = None;
         let sync = self
             .session(client, content, read, seconds, size)
-            .and_then(|s| self.run_sync(s, local, Some(&mut ack), None, false));
+            .and_then(|s| self.run_sync(s, local, Some(&mut ack), &mut None, false));
         Poll { sync, ack }
     }
     pub fn sync_with_clock(
@@ -450,14 +450,16 @@ impl Replica<'_> {
         periodic: bool,
         flush: bool,
         local: &Workspace,
+        sample: &mut Option<Contact>,
     ) -> Poll {
         let mut ack = None;
         let sync = (|| {
-            let (seconds, sample) = match client.cached_time() {
-                Some(now) => (now, None),
+            let seconds = match client.cached_time() {
+                Some(now) => now,
                 None => {
                     let now = client.fresh_time()?;
-                    (now, Some(self.contact(now)))
+                    *sample = Some(self.contact(now));
+                    now
                 }
             };
             let session = self.session(client, content, read, seconds, 128)?;
@@ -531,7 +533,7 @@ impl Replica<'_> {
         mut s: Session<'_>,
         local: &Workspace,
         mut ack: Option<&mut Option<AckResult>>,
-        mut sample: Option<Contact>,
+        sample: &mut Option<Contact>,
         flush: bool,
     ) -> Result<Progress> {
         let client = s.client;
@@ -552,7 +554,7 @@ impl Replica<'_> {
                 if self.pending() != edits {
                     self.stop(StopReason::ClockConflict, floor)?;
                 }
-                if let Some(progress) = self.match_current(&s, floor, &mut sample)? {
+                if let Some(progress) = self.match_current(&s, floor, sample)? {
                     return Ok(progress);
                 }
             }
@@ -566,7 +568,7 @@ impl Replica<'_> {
             }
             if self.image.attempt.is_some()
                 && self.image.receipt.is_none()
-                && !self.due(&s, &mut sample, false)?.is_empty()
+                && !self.due(&s, sample, false)?.is_empty()
                 && let Some(progress) = self.release_attempt(&s)?
             {
                 return Ok(progress);
@@ -591,7 +593,7 @@ impl Replica<'_> {
                     Reply::Data(value) => self.record_receipt(&value)?,
                 }
             }
-            let received = self.receive(&s, &mut sample);
+            let received = self.receive(&s, sample);
             if awaiting && self.image.receipt.is_some() && self.anchor.is_some() {
                 self.save()?;
             }
@@ -612,7 +614,7 @@ impl Replica<'_> {
             if !collected.is_empty() {
                 self.discard_restores(collected, RestoreLoss::RemoteDeletion)?;
             }
-            let due = self.due(&s, &mut sample, ack.is_some())?;
+            let due = self.due(&s, sample, ack.is_some())?;
             self.discard_due(due)?;
             if let Some(outcome) = ack.take() {
                 *outcome = Some(self.acknowledge(&s));
@@ -683,7 +685,7 @@ impl Replica<'_> {
             let reservation = s.post(self.db, "slot", encode(&signed));
             if matches!(&reservation, Err(e) if *e == crate::sync::Error::http(400)) {
                 let prior = self.image.pin.hash();
-                if let Some(progress) = self.receive(&s, &mut sample)? {
+                if let Some(progress) = self.receive(&s, sample)? {
                     return Ok(progress);
                 }
                 if self.image.pin.hash() != prior {
@@ -700,7 +702,7 @@ impl Replica<'_> {
                 return Err(invalid("Mismatched reservation"));
             }
             if hash_value("manifest", parent) != self.image.pin.hash() {
-                if let Some(progress) = self.receive(&s, &mut sample)? {
+                if let Some(progress) = self.receive(&s, sample)? {
                     return Ok(progress);
                 }
                 let ids = list(&p.reads)?

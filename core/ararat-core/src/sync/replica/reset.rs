@@ -3,7 +3,7 @@ use crate::sync::clock::Reading;
 
 const DAY: u64 = 86400;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Contact {
+pub struct Contact {
     pub(super) relay: u64,
     pub(super) wall: u64,
     pub(super) reading: Option<Reading>,
@@ -52,7 +52,7 @@ pub enum StopReason {
 pub struct Review {
     pub reason: StopReason,
     pub edits: usize,
-    generation: u64,
+    pub generation: u64,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) enum Recovery {
@@ -286,6 +286,13 @@ impl Replica<'_> {
         }
         Ok(())
     }
+    pub fn dismiss_match(&mut self) -> Result<()> {
+        if let Some(i) = self.image.notices.iter().position(|n| matches!(n, Notice::Matched { .. })) {
+            self.image.notices.remove(i);
+            self.save()?;
+        }
+        Ok(())
+    }
     pub fn accepted_contact(&self) -> Option<u64> {
         self.image.contact.confirmed.as_ref().map(|c| c.0)
     }
@@ -308,7 +315,7 @@ impl Replica<'_> {
         }
         self.import_pending()?;
         if review.reason == StopReason::MembershipChanged || self.review() != Some(review) {
-            return Err(invalid("Stale reset confirmation"));
+            return Err(crate::storage::StoreError::stale_reset());
         }
         let Recovery::Stopped(_, floor) = self.image.recovery else {
             return Err(invalid("No pending reset"));
@@ -348,6 +355,7 @@ impl Replica<'_> {
         self.save()
     }
     pub(super) fn stop(&mut self, reason: StopReason, floor: u64) -> Result<()> {
+        self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
         self.image.recovery = Recovery::Stopped(reason, floor);
         self.save()?;
         self.ensure_running()

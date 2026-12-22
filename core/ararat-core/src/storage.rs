@@ -104,6 +104,10 @@ impl StoreError {
         Self("Bulk history will resume at midnight UTC.".into(), StoreFailure::HistoryLimit(reset))
     }
 
+    pub fn stale_reset() -> Self {
+        Self("Stale reset confirmation".into(), StoreFailure::SyncReview)
+    }
+
     pub fn network() -> Self {
         Self("Relay request failed".into(), StoreFailure::TemporaryNetwork)
     }

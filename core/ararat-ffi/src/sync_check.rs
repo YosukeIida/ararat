@@ -254,8 +254,10 @@ mod tests {
         let conflict = || SyncHttpResponse {
             status: 409, retry_after: None, body: encode(&array([uint(409), Value::Null])),
         };
-        slot.2.lock().unwrap().extend([conflict(), conflict(), conflict()]);
-        assert!(matches!(run(&store).unwrap().progress, SyncReplicaProgress::NewBase));
+        slot.2.lock().unwrap().extend([SyncHttpResponse {
+            status: 503, retry_after: None, body: encode(&array([uint(503), Value::Null])),
+        }, conflict(), conflict(), conflict()]);
+        assert!(matches!(run(&store), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
         *slot.3.lock().unwrap() = Arc::downgrade(&store);
         slot.2.lock().unwrap().extend([SyncHttpResponse {
             status: 429, retry_after: Some(99), body: encode(&array([uint(429), uint(30)])),
@@ -284,10 +286,15 @@ mod tests {
         assert!(matches!(run(&restarted), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
         assert_eq!(restarted.sync_install_count(), 2);
         assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "Before error");
-        let stopped = || {
+        let stopped = |needs_roster| {
             let result = restarted.run_replica_sync(credentials.clone(), slot.clone(), true, false);
-            assert!(matches!(&result, Err(CoreError::Sync { message, kind: crate::SyncFailureKind::ReviewRequired })
-                if message.contains("while this Mac was away")), "{:?}", result.err());
+            if needs_roster {
+                assert!(matches!(result, Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
+            } else {
+                let SyncReplicaProgress::Review { review } = result.unwrap().progress else { panic!("expected review") };
+                assert!(review.reason == crate::sync_actions::SyncResetReason::MissingProofs);
+                assert_eq!(review.edits, 3);
+            }
             assert_eq!(restarted.replica_pending().unwrap(), 3);
             assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "Before error");
             assert!(slot.2.lock().unwrap().is_empty());
@@ -296,19 +303,22 @@ mod tests {
         changed.as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[4] = uint(2);
         for (floor, head) in [(2, changed), (1, signed)] {
             slot.5.fetch_add(301_000, std::sync::atomic::Ordering::SeqCst);
+            if floor == 2 {
+                slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
+            }
             let boundary = array([uint(floor), head]);
             slot.2.lock().unwrap().extend([
                 SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([Value::Null, boundary])) },
                 conflict(), conflict(),
                 SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([uint(1100), bytes(GENERATION)])) },
             ]);
-            stopped();
+            stopped(floor == 2);
             restarted.store.with_replica(|r| {
                 assert_eq!(r.review().is_some(), floor == 1);
                 Ok(())
             }).unwrap();
         }
-        stopped();
+        stopped(false);
         *slot.0.lock().unwrap() = None;
         assert!(matches!(run(&restarted), Err(CoreError::Sync { kind: crate::SyncFailureKind::Other, .. })));
         drop(restarted);
