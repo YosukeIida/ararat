@@ -26,7 +26,7 @@ test("measurement survives eviction between setup, page, alarm and finish", asyn
   try {
     await invoke(() => new Request(config.ORIGIN + "/start", { method: "POST", body: setup }));
     await invoke(() => signedRequest("POST", "/v2/groups/" + base64url(group) + "/epochs/1/page", writer,
-      encode([1n, 128n, false]), { epoch: 1n, read: epochSeed, domain: "ararat-sync/v2/request" }));
+      encode([[fill(32, 0), 1n, 1n, fill(32, 0)], 128n, false]), { epoch: 1n, read: epochSeed, domain: "ararat-sync/v2/request" }));
     await seedProof();
     await invoke();
     await seedProof();

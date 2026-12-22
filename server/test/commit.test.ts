@@ -400,6 +400,7 @@ test.each(["requests", "reads"])("page %s stop until UTC rollover and resume aft
   await result(await post("commit", await attempt(await reserve())));
   const [, , first, cursor] = await fetchPage(4n, 2n);
   await sql(db => db.exec("UPDATE page_budget SET " + column + " = ?", column === "requests" ? 8000 : 2499969).toArray());
+  await result(await page(5n), 429);
   const stopped = await page(cursor);
   await result(stopped, 429);
   expect(stopped.headers.get("Retry-After")).toBe(String(86400 - seconds % 86400));
@@ -500,15 +501,56 @@ test("a lost reply can only resume from the client's last durable cursor", async
   expect(tuple(lost[2], 1)[0]).toEqual(tuple((await fetchPage(4n))[2], 4)[1]);
 });
 
-test("an ordinary page spends one reserved write and no ordinary or protected writes", async () => {
-  const before = await snapshot();
+test("five minutes at the head write only the periodic ACK", async () => {
   const measured = vi.spyOn(RelayStorage.prototype, "run");
-  await fetchPage(4n);
-  await fetchPage(4n);
-  expect(measured.mock.contexts.map(db => (db as RelayStorage).rowsWritten)).toEqual([1, 1]);
-  expect(await snapshot()).toEqual(before);
-  expect(await sql(db => db.exec("SELECT requests FROM page_budget").one())).toEqual({ requests: 2 });
+  let cursor: Value = 4n;
+  for (let i = 0; i < 20; ++i) {
+    const [, proofs, items, next, done] = await fetchPage(cursor);
+    expect([proofs, items, done]).toEqual([[], [], true]);
+    cursor = next;
+    seconds += 15;
+  }
+  const pages = measured.mock.contexts as RelayStorage[];
+  console.log("unchanged page reads", pages.map(db => db.rowsRead));
+  expect(pages.map(db => db.rowsWritten)).toEqual(Array(20).fill(0));
+  expect(await sql(db => db.exec("SELECT requests, reads FROM page_budget").toArray())).toEqual([]);
+  await result(await post("ack", null));
+  await result(await post("ack", ack(parent)));
+  expect(pages.slice(20).map(db => db.rowsWritten)).toEqual([0, 2]);
 });
+
+const partial = [fill(32, 21), 4n, 4n, fill(32, 254)];
+test("partial cursors, freezes, base downloads and changes spend page budget", async () => {
+  await sql(db => {
+    db.exec("INSERT INTO rotation(slot, cut, parts, idx) VALUES(0, 1, 1, ?)", encode([]));
+    db.exec("INSERT INTO base VALUES(0, x'01', x'')");
+  });
+  await fetchPage(partial);
+  await result(await post("base", [null, 0n]));
+  await result(await page(4n, 1n, true));
+  seconds += 6;
+  await result(await post("commit", await attempt(await reserve())));
+  await fetchPage(4n);
+  expect(await sql(db => db.exec("SELECT requests FROM page_budget").one())).toEqual({ requests: 4 });
+});
+
+test("unchanged pages still consume device and group minute limits", async () => {
+  vi.spyOn(config.SOURCE_LIMIT, "limit").mockResolvedValue({ success: true });
+  vi.spyOn(config.GROUP_LIMIT, "limit").mockResolvedValue({ success: true });
+  const devices = await Promise.all([11, 12, 13, 14, 15].map(n => identity(fill(32, n))));
+  await sql(db => {
+    for (const device of devices) db.exec("INSERT INTO device VALUES (?, ?, x'', 1, NULL)", device.id, device.sign);
+  });
+  const poll = (index: number) => send("POST", path + "page", devices[index], encode([4n, 128n, false]),
+    { epoch: 3n, read: epochSeed, domain: "ararat-sync/v2/request" });
+  for (let i = 0; i < 4; ++i) {
+    for (let n = 0; n < 60; ++n) await result(await poll(i));
+    if (i === 0) await result(await poll(i), 429);
+  }
+  await result(await poll(4), 429);
+  seconds += 60;
+  await result(await poll(4));
+}, 30000);
 
 test("a missing final proof and item positions ahead of proofs are conflicts", async () => {
   await result(await page(3n), 409);
@@ -555,7 +597,7 @@ test("read leases leave a five-second publication window across midnight and evi
 });
 
 test("unexpected scan costs beyond the reservation roll back the lease and counters", async () => {
-  await fetchPage(4n);
+  await fetchPage(partial);
   await sql(db => { db.exec("UPDATE page_budget SET reads = 2499968"); });
   const before = await pageState();
   const meta = RelayStorage.prototype.meta;

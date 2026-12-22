@@ -114,9 +114,12 @@ pub struct Mac {
     hide_deletions: AtomicU64,
     boundary: Mutex<Option<Value>>,
     ack_posts: AtomicUsize,
+    bad_slot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    old_page: Mutex<Option<Vec<u8>>>,
     reject_ack: Mutex<Option<u16>>,
     replay: std::sync::atomic::AtomicBool,
     range_limit: AtomicUsize,
+    slot_limit: AtomicUsize,
     busy: std::sync::atomic::AtomicBool,
     prepare_conflict: std::sync::atomic::AtomicBool,
     hook: Mutex<Option<Hook>>,
@@ -191,6 +194,13 @@ impl SyncPlatform for Mac {
                 body: encode(&array([uint(429), text("range")])),
             });
         }
+        if q.url.ends_with("/slot") && self.slot_limit.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+            return Ok(SyncHttpResponse { status: 429, retry_after: None, body: encode(&array([uint(429), uint(60)])) });
+        }
+        if q.url.ends_with("/slot") && let Some(run) = self.bad_slot.lock().unwrap().take() {
+            run();
+            return Ok(SyncHttpResponse { status: 400, retry_after: None, body: encode(&array([uint(400), Value::Null])) });
+        }
         if self.busy.swap(false, SeqCst) {
             return Ok(SyncHttpResponse {
                 status: 429,
@@ -217,6 +227,9 @@ impl SyncPlatform for Mac {
             let mut ack = decode(&body, LOG_LIMIT).unwrap();
             ack.as_array_mut().unwrap()[1] = boundary;
             return Ok(SyncHttpResponse { status, retry_after, body: encode(&ack) });
+        }
+        if q.url.ends_with("/page") && let Some(body) = self.old_page.lock().unwrap().take() {
+            return Ok(SyncHttpResponse { status, retry_after, body });
         }
         let hidden = self.hide_deletions.load(SeqCst);
         if hidden > 0 && status == 200 && q.url.ends_with("/page") {
@@ -512,7 +525,7 @@ fn replica_creator_resumes_initial_publication() {
     assert!(ws.replica_active());
     ws.rename_profile("w".into(), "Default".into(), "After restart".into())
         .unwrap();
-    let run = |ws: &WorkspaceStore| ws.run_replica_sync(credentials.clone(), mac.clone(), false);
+    let run = |ws: &WorkspaceStore| ws.run_replica_sync(credentials.clone(), mac.clone(), false, false);
     *mac.before.lock().unwrap() = Some(Box::new(|_, url| {
         if url.ends_with("/slot") { advance(1000); }
         false
@@ -895,9 +908,11 @@ fn receive_cost_and_interruption() {
         (elapsed, requests)
     };
     advance(61_000);
-    let first = cycle(&ws, false).unwrap().capacity.unwrap();
-    assert!(first.logs > 0 && first.available > 0);
-    assert!(cycle(&ws, false).unwrap().capacity.is_none());
+    let probes = || mac.log.lock().unwrap().iter().filter(|r| r.2.contains("/limits")).count();
+    let before = probes();
+    cycle(&ws, false).unwrap();
+    cycle(&ws, false).unwrap();
+    assert_eq!(probes(), before + 1);
     let mut tail = peer.state.heads().iter().map(|h| h.dot.seq).sum::<u64>();
     for count in [10, 50, 200, 500] {
         for _ in tail..count {
@@ -1452,7 +1467,7 @@ fn lease_blocks_writes_but_not_receive() {
         receive.next_limits = Some((scope, until));
     }
     let blocked = cycle(true).unwrap();
-    assert!(blocked.capacity.is_some());
+    assert_eq!(ws.receive.lock().unwrap().next_limits.unwrap().0.1, group.epoch.group());
     assert_eq!(blocked.storage_full, None);
     assert!(blocked.daily_limit.is_none());
     assert!(blocked.waiting_for_lease && blocked.heads_changed);
@@ -2172,7 +2187,7 @@ fn pair_replicas(collection: Collection) {
         )
         .unwrap();
     let sync = || {
-        a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false)
+        a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false)
             .unwrap()
     };
     assert_eq!(sync().pending, 0);
@@ -2233,7 +2248,7 @@ fn pair_replicas(collection: Collection) {
         a.confirm_replica_clear_archive("w".into(), confirmed).unwrap();
         assert_eq!(a.replica_pending().unwrap(), 1);
         let reopened = open(&dir.join("a.sqlite"), mac.clone());
-        assert_eq!(reopened.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false).unwrap().pending, 0);
+        assert_eq!(reopened.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap().pending, 0);
         assert!(!reopened.store.replica_local().unwrap().items.contains_key(&made));
         drop(reopened);
     }
@@ -2382,7 +2397,7 @@ fn pair_replicas(collection: Collection) {
     b.rename_profile("w".into(), profile.clone(), "On second Mac".into())
         .unwrap();
     assert_eq!(
-        b.run_replica_sync(credentials.clone(), other.clone(), false)
+        b.run_replica_sync(credentials.clone(), other.clone(), false, false)
             .unwrap()
             .pending,
         0
@@ -2397,8 +2412,8 @@ fn pair_replicas(collection: Collection) {
             let info = post("ack", Value::Null);
             tuple::<2>(&tuple::<2>(&info).unwrap()[1]).unwrap()[0].clone()
         };
-        let poll = || a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true).unwrap();
-        let receive = || b.run_replica_sync(credentials.clone(), other.clone(), false).unwrap();
+        let poll = || a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
+        let receive = || b.run_replica_sync(credentials.clone(), other.clone(), false, false).unwrap();
         let ack_count = |peer: &Mac| peer.log.lock().unwrap().iter()
             .filter(|(_, _, url, _)| url.ends_with("/ack")).count();
         advance(300_000);
@@ -2432,7 +2447,7 @@ fn pair_replicas(collection: Collection) {
         assert_eq!(ack_count(&mac), 2);
         assert_eq!(floor(), uint(1));
         assert_eq!(ack_count(&other), 0);
-        let peer = b.run_replica_sync(credentials.clone(), other.clone(), true).unwrap();
+        let peer = b.run_replica_sync(credentials.clone(), other.clone(), true, false).unwrap();
         assert!(matches!(peer.progress, SyncReplicaProgress::Current));
         assert_eq!(ack_count(&other), 2);
         for _ in 0..38 {
@@ -2456,12 +2471,12 @@ fn pair_replicas(collection: Collection) {
         assert_eq!(a.replica_pending().unwrap(),3);
         let reopened=open(&dir.join("a.sqlite"),mac.clone());
         assert_eq!(reopened.replica_pending().unwrap(),3);
-        let after=reopened.run_replica_sync(group.credential_bytes().unwrap(),mac.clone(), false).unwrap();
+        let after=reopened.run_replica_sync(group.credential_bytes().unwrap(),mac.clone(), false, false).unwrap();
         assert_eq!(after.pending,0);
         let local=reopened.store.replica_local().unwrap();
         assert!(!local.items.contains_key(&remove));
         assert!(local.items.contains_key(&keep));
-        b.run_replica_sync(credentials.clone(),other.clone(), false).unwrap();
+        b.run_replica_sync(credentials.clone(),other.clone(), false, false).unwrap();
         assert!(!b.store.replica_local().unwrap().items.contains_key(&remove));
     }
     if matches!(collection, Collection::None) {
@@ -2487,7 +2502,7 @@ fn pair_replicas(collection: Collection) {
             {
                 writer.rename_profile("w".into(), profile.clone(), "Concurrent".into())
                     .unwrap();
-                assert_eq!(writer.run_replica_sync(keys, peer.clone(), false).unwrap().pending, 0);
+                assert_eq!(writer.run_replica_sync(keys, peer.clone(), false, false).unwrap().pending, 0);
             }
             false
         }));
@@ -2555,7 +2570,7 @@ fn pair_replicas(collection: Collection) {
                 .values()
                 .any(|p| p.name == "Concurrent")
         );
-        let followed = b.run_replica_sync(credentials, other.clone(), false).unwrap();
+        let followed = b.run_replica_sync(credentials, other.clone(), false, false).unwrap();
         assert!(matches!(followed.progress, SyncReplicaProgress::Current));
         assert_eq!(followed.devices.len(), 3);
     }
@@ -2674,7 +2689,7 @@ fn creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>) {
     let group = g.confirm_replica_provision(public_key(&OPERATOR).to_vec(), proof, mac.clone()).unwrap();
     let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
     group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap();
-    assert_eq!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false).unwrap().pending, 0);
+    assert_eq!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap().pending, 0);
     (a, mac, dir, group)
 }
 
@@ -2693,7 +2708,7 @@ fn archived(w: &WorkspaceStore, url: &str) -> String {
 
 fn poll(w: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction) -> bool {
     let start = mac.log.lock().unwrap().len();
-    let cycle = w.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true).unwrap();
+    let cycle = w.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
     assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
     mac.log.lock().unwrap()[start..].iter().filter(|r| r.2.ends_with("/ack") && r.3 == 200).count() >= 2
 }
@@ -2777,9 +2792,9 @@ fn cancel_interrupted_install_then_pair_again() {
         let joiner = admit(&a, &mac, &group, &b, &other, again);
         install(&joiner, &other).unwrap();
         let keys = joiner.1.credential_bytes().unwrap();
-        assert_eq!(b.run_replica_sync(keys.clone(), other.clone(), false).unwrap().pending, 0);
+        assert_eq!(b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap().pending, 0);
         let own = group.credential_bytes().unwrap();
-        a.run_replica_sync(own, mac.clone(), false).unwrap();
+        a.run_replica_sync(own, mac.clone(), false, false).unwrap();
         let (mut x, mut y) = (tabs(&a), tabs(&b));
         x.sort();
         y.sort();
@@ -2802,11 +2817,11 @@ fn joined_mac_acks_and_sponsors_after_collection() {
         Ok(())
     }).unwrap();
     let paired = joiner.1.clone();
-    b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), false).unwrap();
+    b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), false, false).unwrap();
     let gone = archived(&a, "https://review.test/gone");
-    a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap();
     a.confirm_replica_clear_archive("w".into(), vec![crate::ClearArchiveItem { id: gone.clone(), label: String::new() }]).unwrap();
-    a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap();
     let floor = collection_floor(&mac, &group);
     assert!(poll(&a, &mac, &group));
     assert!(poll(&b, &other, &paired));
@@ -2824,11 +2839,11 @@ fn joined_mac_acks_and_sponsors_after_collection() {
     let joiner = admit(&b, &other, &paired, &c, &third, dir.join("before-c").display().to_string());
     install(&joiner, &third).unwrap();
     let last = joiner.1.clone();
-    c.run_replica_sync(last.credential_bytes().unwrap(), third.clone(), false).unwrap();
+    c.run_replica_sync(last.credential_bytes().unwrap(), third.clone(), false, false).unwrap();
     for _ in 0..2 {
         advance(300_000);
-        a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
-        b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), false).unwrap();
+        a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap();
+        b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), false, false).unwrap();
         assert!(poll(&a, &mac, &restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap()));
         assert!(poll(&b, &other, &paired));
         assert!(poll(&c, &third, &last));
@@ -2852,7 +2867,7 @@ fn joined_mac_sponsors_with_a_floor_before_its_chain() {
     let sync = |w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction| {
         advance(61_000);
         assert_eq!(
-            w.run_replica_sync(g.credential_bytes().unwrap(), m.clone(), false)
+            w.run_replica_sync(g.credential_bytes().unwrap(), m.clone(), false, false)
                 .unwrap()
                 .pending,
             0
@@ -2891,7 +2906,7 @@ fn joined_mac_sponsors_with_a_floor_before_its_chain() {
     for _ in 0..20 {
         advance(61_000);
         assert!(matches!(
-            b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), true)
+            b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), true, false)
                 .unwrap()
                 .progress,
             SyncReplicaProgress::Current
@@ -2939,9 +2954,9 @@ fn relay_hides_a_deletion_behind_a_false_boundary() {
     let (a, mac, dir, group) = creator();
     let gone = archived(&a, "https://review.test/hidden");
     let keys = group.credential_bytes().unwrap();
-    a.run_replica_sync(keys.clone(), mac.clone(), false).unwrap();
+    a.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap();
     a.confirm_replica_clear_archive("w".into(), vec![crate::ClearArchiveItem { id: gone, label: String::new() }]).unwrap();
-    assert_eq!(a.run_replica_sync(keys, mac.clone(), false).unwrap().pending, 0);
+    assert_eq!(a.run_replica_sync(keys, mac.clone(), false, false).unwrap().pending, 0);
     let platform = Platform(mac.clone());
     let client = group.client(&platform).unwrap();
     let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
@@ -2979,7 +2994,7 @@ fn large_import(n: usize, parent: bool) {
     let drain = |w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction| {
         for _ in 0..50 {
             let cycle = w
-                .run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true)
+                .run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true, false)
                 .unwrap();
             match cycle.progress {
                 SyncReplicaProgress::Current => return,
@@ -3073,7 +3088,7 @@ fn large_import(n: usize, parent: bool) {
     let a = if n == 700 {
         mac.lose_reply.lock().unwrap().replace("/commit".into());
         assert!(
-            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false)
+            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false)
                 .is_err()
         );
         assert!(mac.lose_reply.lock().unwrap().is_none());
@@ -3098,7 +3113,7 @@ fn large_import(n: usize, parent: bool) {
         a
     } else if n == 500 {
         let result = a
-            .run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false)
+            .run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false)
             .unwrap();
         let SyncReplicaProgress::Wait {
             retry_at_seconds, ..
@@ -3332,9 +3347,9 @@ fn one_report_per_poll_across_admissions() {
     install(&joiner, &other).unwrap();
     let keys = joiner.1.credential_bytes().unwrap();
     let own = group.credential_bytes().unwrap();
-    b.run_replica_sync(keys.clone(), other.clone(), false).unwrap();
-    a.run_replica_sync(own.clone(), mac.clone(), false).unwrap();
-    for (index, at) in ["", "/slot", "/commit"].into_iter().enumerate() {
+    b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    a.run_replica_sync(own.clone(), mac.clone(), false, false).unwrap();
+    for (index, at) in ["", "/page", "/ack", "/slot", "/commit"].into_iter().enumerate() {
         advance(300_000);
         let (c, third) = second(&dir, &format!("p{index}"));
         c.initial_sync_backup(dir.join(format!("before-p{index}")).display().to_string()).unwrap();
@@ -3346,21 +3361,23 @@ fn one_report_per_poll_across_admissions() {
             let (channel, proof, sponsor, b, other) = job.take().unwrap();
             channel.admit_replica(b, proof, sponsor, other).unwrap();
         } else {
+            let mut remaining = if at == "/ack" { 2 } else { 1 };
             *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
-                if url.ends_with(at) && let Some((channel, proof, sponsor, b, other)) = job.take() {
+                if url.ends_with(at) && remaining > 0 { remaining -= 1; }
+                if remaining == 0 && let Some((channel, proof, sponsor, b, other)) = job.take() {
                     channel.admit_replica(b, proof, sponsor, other).unwrap();
                 }
             }));
         }
         let (posts, start) = (mac.ack_posts.load(SeqCst), mac.log.lock().unwrap().len());
-        let cycle = a.run_replica_sync(own.clone(), mac.clone(), true).unwrap();
+        let cycle = a.run_replica_sync(own.clone(), mac.clone(), true, false).unwrap();
         mac.hook.lock().unwrap().take();
         let trail: Vec<_> = mac.log.lock().unwrap()[start..].iter().map(|r| format!("{} {}", r.2.rsplit('/').next().unwrap(), r.3)).collect();
         assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
         assert_eq!((cycle.pending, cycle.devices.len()), (0, index + 3));
         assert!(trail.iter().any(|t| t.starts_with("bootstrap")));
         assert_eq!(mac.ack_posts.load(SeqCst) - posts, 1, "{at}");
-        b.run_replica_sync(keys.clone(), other.clone(), false).unwrap();
+        b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
     }
 }
 
@@ -3461,15 +3478,17 @@ fn foreground_clock_requests() {
     mac.log.lock().unwrap().clear();
     for tick in 0..20 {
         advance(15_000);
-        store.run_replica_sync(keys.clone(), mac.clone(), tick == 0).unwrap();
+        store.run_replica_sync(keys.clone(), mac.clone(), tick == 0, false).unwrap();
     }
     let log = mac.log.lock().unwrap();
     assert_eq!(log.iter().filter(|r| r.2.ends_with("/page")).count(), 20);
+    assert_eq!(log.iter().filter(|r| r.2.ends_with("/ack")).count(), 2);
+    assert_eq!(log.len(), 23);
     assert_eq!(log.iter().filter(|r| r.2.ends_with("/time")).count(), 1);
     drop(log);
     mac.log.lock().unwrap().clear();
     advance(15_001);
-    store.run_replica_sync(keys, mac.clone(), true).unwrap();
+    store.run_replica_sync(keys, mac.clone(), true, false).unwrap();
     let log = mac.log.lock().unwrap();
     assert_eq!(log.iter().filter(|r| r.2.ends_with("/time")).count(), 1);
 }
@@ -3580,8 +3599,100 @@ fn invitation_and_ticket_ahead_of_sample() {
     mac.lag.store(2_500, SeqCst);
     store.create_tab("w".into(), "https://ticket.test".into()).unwrap();
     let start = mac.log.lock().unwrap().len();
-    let cycle = store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    let cycle = store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap();
     assert_eq!(cycle.pending, 0);
     let log = mac.log.lock().unwrap();
     assert!(log[start..].windows(3).any(|w| w[0].2.ends_with("/slot") && w[1].2.ends_with("/time") && w[2].2.ends_with("/commit")));
+}
+#[test]
+#[ignore]
+fn scheduled_replica_receives_during_capacity_wait() {
+    let (store, mac, _, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let schedule = |resumed| store.schedule_replica(keys.clone(), mac.clone(), resumed).unwrap();
+    let sync = |periodic| store.run_replica_sync(keys.clone(), mac.clone(), periodic, false).unwrap();
+    mac.log.lock().unwrap().clear();
+    assert_eq!(schedule(true), None);
+    assert_eq!(sync(false).pending, 0);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/limits")).count(), 1);
+    store.create_tab("w".into(), "https://scheduled.test/".into()).unwrap();
+    assert_eq!(schedule(false), Some(3));
+    advance(3_000);
+    assert!(matches!(schedule(true), Some(1 | 2)));
+    advance(3_000);
+    mac.refusal.lock().unwrap().replace(Value::Null);
+    let cycle = sync(false);
+    assert_eq!(cycle.pending, 1);
+    assert!(matches!(cycle.limit, Some(SyncSendLimit::Capacity { .. })));
+    advance(300_000);
+    mac.log.lock().unwrap().clear();
+    assert_eq!(store.run_replica_sync(keys.clone(), mac.clone(), false, true).unwrap().pending, 1);
+    mac.log.lock().unwrap().clear();
+    let waiting = sync(true);
+    assert_eq!(waiting.pending, store.replica_pending().unwrap());
+    assert!(matches!(waiting.limit, Some(SyncSendLimit::Capacity { .. })));
+    let log = mac.log.lock().unwrap();
+    assert_eq!(log.iter().filter(|r| r.2.ends_with("/page")).count(), 1);
+    assert_eq!(log.iter().filter(|r| r.2.ends_with("/ack")).count(), 2);
+    assert!(!log.iter().any(|r| r.2.ends_with("/slot") || r.2.ends_with("/commit")));
+}
+
+
+#[test]
+#[ignore]
+fn bad_slot_after_an_ordinary_commit() {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joiner = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&joiner, &other).unwrap();
+    let keys = joiner.1.credential_bytes().unwrap();
+    let own = group.credential_bytes().unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    a.run_replica_sync(own.clone(), mac.clone(), false, false).unwrap();
+    a.create_tab("w".into(), "https://a.test/".into()).unwrap();
+    let (peer, theirs) = (b.clone(), other.clone());
+    *mac.bad_slot.lock().unwrap() = Some(Box::new(move || {
+        peer.create_tab("w".into(), "https://b.test/".into()).unwrap();
+        peer.run_replica_sync(keys, theirs, false, false).unwrap();
+    }));
+    let cycle = a.run_replica_sync(own, mac, false, false).unwrap();
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert_eq!(cycle.pending, 0);
+}
+
+#[test]
+#[ignore]
+fn scheduled_flush_before_sleep() {
+    let (store, mac, _, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let schedule = |resumed| store.schedule_replica(keys.clone(), mac.clone(), resumed).unwrap();
+    let run = || store.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap();
+    schedule(true);
+    run();
+    advance(5_000);
+    store.create_tab("w".into(), "https://sleep.test/".into()).unwrap();
+    assert_eq!(schedule(false), Some(3));
+    advance(1_000);
+    assert_eq!(run().pending, 1);
+    assert_eq!(store.run_replica_sync(keys, mac, false, true).unwrap().pending, 0);
+}
+
+#[test]
+#[ignore]
+fn fork_stops_scheduling_and_reports_conflicting_history() {
+    let (store, mac, _, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let run = || store.run_replica_sync(keys.clone(), mac.clone(), false, false);
+    let platform = Platform(mac.clone());
+    let client = group.client(&platform).unwrap();
+    let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let page = client.state_request(1, &read, client.time().unwrap(), "page",
+        encode(&array([uint(1), uint(128), Value::Bool(false)]))).unwrap();
+    store.create_tab("w".into(), "https://first.test/".into()).unwrap();
+    assert_eq!(run().unwrap().pending, 0);
+    store.create_tab("w".into(), "https://pending.test/".into()).unwrap();
+    mac.old_page.lock().unwrap().replace(page.body);
+    let error = run().err().unwrap();
+    assert!(error.to_string().contains("history conflicts"), "{error}");
+    assert_eq!(store.schedule_replica(keys, mac, false).unwrap(), None);
 }

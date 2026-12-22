@@ -10,7 +10,11 @@ if (argument && !checkpoint && argument !== "--staging") throw new Error("Unexpe
 const staging = argument === "--staging";
 const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
 const tests = cycle ? [
+  "bad_slot_after_an_ordinary_commit",
+  "scheduled_flush_before_sleep",
+  "fork_stops_scheduling_and_reports_conflicting_history",
   "foreground_clock_requests",
+  "scheduled_replica_receives_during_capacity_wait",
   "invitation_crosses_a_relay_second",
   "one_wait_for_sponsor",
   "six_waits_for_sponsor",
@@ -42,6 +46,8 @@ const tests = cycle ? [
   "split_test::review_reimport_into_the_held_folder",
   "split_test::reimport_deleted_folder_then_reopen_and_reduce",
   "split_test::reduce_by_moving",
+  "split_test::clear_after_held_folder_waits_for_relay",
+  "split_test::idle_poll_keeps_held_rows",
   "split_test::reduce_by_archiving",
   "split_test::reduce_by_deleting",
   "split_test::departure_before_folder_survives_restart_and_renames",
@@ -124,12 +130,13 @@ for (const { test, seed } of runs) {
   });
   try {
     await server.listen();
+    const checkAck = test.endsWith("::periodic_replica_ack_advances_collection");
     const result = spawn("cargo", [
       "test", "--locked", "--release", "--manifest-path", "../core/Cargo.toml",
       "-p", ...(cycle ? ["ararat-ffi", "--lib"] : ["ararat-core", ...(test.startsWith("sync::") ? ["--lib"] : ["--test", "sync_http"])]),
       test, "--", "--ignored", "--nocapture", "--exact",
     ], {
-      stdio: seed ? ["inherit", "inherit", "pipe"] : "inherit",
+      stdio: seed || checkAck ? ["inherit", "inherit", "pipe"] : "inherit",
       env: { ...process.env, ARARAT_SYNC_SCENARIO: scenario, ARARAT_RANDOM_SEED: seed },
     });
     let diagnostics = "";
@@ -139,6 +146,9 @@ for (const { test, seed } of runs) {
     });
     const [code] = await once(result, "close");
     if (code !== 0 || diagnostics.includes("Sync validation failed:")) process.exitCode = 1;
+    if (checkAck && diagnostics.match(/^Sync ACK failed: wait$/gm)?.length !== 2) {
+      throw new Error("Expected one ACK wait log per rejected report");
+    }
   } finally {
     await server.close();
   }

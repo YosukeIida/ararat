@@ -108,7 +108,7 @@ fn import_data(a: &WorkspaceStore, data: serde_json::Value) {
 fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
     for _ in 0..50 {
         let c = w
-            .run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true)
+            .run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true, false)
             .unwrap();
         use ararat_core::sync::replica::Limit;
         assert!(
@@ -315,7 +315,7 @@ fn reorder(n: usize, concurrent: bool) {
         let intended = a.store.replica_local().unwrap();
         mac.lose_reply.lock().unwrap().replace("/commit".into());
         assert!(
-            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false)
+            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false)
                 .is_err()
         );
         assert!(mac.lose_reply.lock().unwrap().is_none());
@@ -610,6 +610,11 @@ fn reduce_held(action: &str) {
     assert_eq!(drain(&a, &mac, &group), 0);
     drain(&peer.0, &other, &peer.1);
     hold(&a, &mac, &group);
+    let schedule = |store: &WorkspaceStore| store.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    advance(301_000);
+    let requests = mac.log.lock().unwrap().len();
+    assert_eq!(schedule(&a), None);
+    assert_eq!(mac.log.lock().unwrap().len(), requests);
     for i in 0..60 {
         let id = format!("tab-{i:05}");
         if action == "move" {
@@ -626,9 +631,11 @@ fn reduce_held(action: &str) {
     let a = open(&dir.join("a.sqlite"), mac.clone());
     if action == "archive" {
         assert_eq!(finishes(&a, &mac, &group), 61);
+        assert_eq!(schedule(&a), None);
         assert!(a.store.replica_local().unwrap().is_archived("tab-00000"));
         return;
     }
+    assert!(schedule(&a).is_some());
     assert_eq!(finishes(&a, &mac, &group), 0);
     drain(&peer.0, &other, &peer.1);
     let view = peer.0.store.replica_local().unwrap();
@@ -882,7 +889,7 @@ fn departures(concurrent: &str) {
         advance(61000);
         mac.lose_reply.lock().unwrap().replace("/commit".into());
         assert!(
-            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false)
+            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false)
                 .is_err()
         );
         assert!(mac.lose_reply.lock().unwrap().is_none());
@@ -1457,7 +1464,7 @@ fn stale_edit(days: u64) {
         a.create_tab("w".into(), "https://marker.test".into())
             .unwrap();
         drain(&a, &mac, &group);
-        b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), false)
+        b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), false, false)
             .unwrap();
     }
     b.rename_tab("w".into(), "small".into(), "Old edit".into())
@@ -1483,7 +1490,7 @@ fn stale_edit(days: u64) {
         .state_request(1, &read, client.time().unwrap(), "commit", signed)
         .unwrap();
     assert_eq!(replay.status, 409);
-    let outcome = b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true);
+    let outcome = b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false);
     let stopped = b.store.with_replica(|r| Ok(r.review().is_some())).unwrap();
     assert!(outcome.is_err() && stopped);
     assert!(b.replica_pending().unwrap() > 0);
@@ -1763,4 +1770,76 @@ fn import_accepts_a_profile_change_beside_a_large_reorder() {
     let view = b.store.replica_local().unwrap();
     assert_eq!(view.items["moving"].membership.parent.as_deref(), Some("folder"));
     assert_eq!(view.children("folder").len(), 602);
+}
+
+#[test]
+#[ignore]
+fn clear_after_held_folder_waits_for_relay() {
+    let (a, mac, _, group, peer, other) = pair();
+    import(&a, 440, "pin-named");
+    drain(&a, &mac, &group);
+    drain(&peer.0, &other, &peer.1);
+    let keys = group.credential_bytes().unwrap();
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    a.archive_item("w".into(), "tab-00003".into()).unwrap();
+    drain(&a, &mac, &group);
+    hold(&a, &mac, &group);
+    let list = a.replica_clear_archive_preview("w".into()).unwrap();
+    assert_eq!(list.len(), 1);
+    a.confirm_replica_clear_archive("w".into(), list).unwrap();
+    assert_eq!(drain(&a, &mac, &group), 2);
+    let schedule = || a.schedule_replica(keys.clone(), mac.clone(), false).unwrap();
+    assert_eq!(schedule(), None);
+    let view = a.store.replica_local().unwrap();
+    let pinned = &view.spaces.iter().find(|s| s.id == "default").unwrap().pinned;
+    for i in 10..90 {
+        a.move_item("w".into(), format!("tab-{i:05}"), pinned.clone(), 0, false).unwrap();
+    }
+    mac.slot_limit.store(3, SeqCst);
+    let run = || a.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap();
+    for _ in 0..10 {
+        advance(schedule().unwrap() * 1000);
+        let cycle = run();
+        if let SyncReplicaProgress::Wait { retry_at_seconds, .. } = cycle.progress {
+            if cycle.pending == 1 {
+                assert!(schedule().is_some());
+                NOW.store(retry_at_seconds * 1000, SeqCst);
+                assert_eq!(run().pending, 0);
+                return;
+            }
+            NOW.store(retry_at_seconds * 1000, SeqCst);
+        }
+    }
+    panic!("Clear Archive never reached the relay wait");
+}
+
+#[test]
+#[ignore]
+fn idle_poll_keeps_held_rows() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 500, "pin-named");
+    drain(&a, &mac, &group);
+    drain(&peer.0, &other, &peer.1);
+    hold(&a, &mac, &group);
+    for (id, parent) in [("outer", "folder"), ("inner", "outer")] {
+        a.create_folder("w".into(), id.into(), id.into(), parent.into(), 0, vec![]).unwrap();
+    }
+    assert_eq!(drain(&a, &mac, &group), 3);
+    let db = rusqlite::Connection::open(dir.join("a.sqlite")).unwrap();
+    let rows = || {
+        db.prepare("SELECT k FROM sync_rows").unwrap()
+            .query_map([], |r| r.get::<_, Vec<u8>>(0)).unwrap()
+            .map(Result::unwrap).collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = rows();
+    advance(301_000);
+    assert_eq!(drain(&a, &mac, &group), 3);
+    assert_eq!(before.symmetric_difference(&rows()).count(), 0);
+    for i in 0..120 {
+        let id = format!("tab-{i:05}");
+        a.archive_item("w".into(), id.clone()).unwrap();
+        a.delete_archive_item("w".into(), id).unwrap();
+    }
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(order(&a), order(&peer.0));
 }

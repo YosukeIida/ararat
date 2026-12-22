@@ -1187,7 +1187,7 @@ fn reassigning_equal_space_keys_keeps_the_insert_in_the_same_unit() -> Result<()
         edit("b", Some("M"), "P")?,
         edit("c", None, "O")?,
     ];
-    assert_eq!(records::units(&edits, &Workspace::default())?.len(), 1);
+    assert_eq!(records::units(&edits, &Workspace::default())?, [vec![0, 1, 2]]);
     assert_eq!(
         records::ordered_units(&edits, &Workspace::default(), true)?.units,
         [vec![0], vec![2], vec![1]]

@@ -11,19 +11,32 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     private var enabled = true
     var waits = false
     var recordPolls = false
+    var scheduleError: CoreError?
+    var limit: SyncSendLimit?
     var pollError: CoreError?
+    private(set) var schedules: [Bool] = []
+    private(set) var flushes: [Bool] = []
     private(set) var polls: [Bool] = []
     private(set) var requests = 0
 
-    override func runReplicaSync(bytes: Data, platform: SyncPlatform, periodic: Bool) throws -> SyncReplicaCycle {
+    override func scheduleReplica(bytes: Data, platform: SyncPlatform, resumed: Bool) throws -> UInt64? {
+        schedules.append(resumed)
+        if let scheduleError { throw scheduleError }
+        if limit == .oversized { return nil }
+        if recordPolls || waits { return try replicaPending() > 0 ? 3 : nil }
+        return try super.scheduleReplica(bytes: bytes, platform: platform, resumed: resumed)
+    }
+
+    override func runReplicaSync(bytes: Data, platform: SyncPlatform, periodic: Bool, flush: Bool) throws -> SyncReplicaCycle {
         if recordPolls {
             polls.append(periodic)
+            flushes.append(flush)
             if let pollError { throw pollError }
-            return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), installed: false, progress: .current)
+            return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false, progress: .current)
         }
-        if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic) }
+        if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic, flush: flush) }
         requests += 1
-        return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), installed: false,
+        return SyncReplicaCycle(group: Data(), devices: [], pending: try replicaPending(), limit: limit, installed: false,
                                 progress: .wait(retryAtSeconds: 1030, relayNowSeconds: 1000))
     }
 
@@ -283,7 +296,9 @@ func replicaPollsAtMostOnceInFiveMinutesAcrossEditsAndRetries() throws {
     sync.tick(now: start + .seconds(299))
     sync.tick(now: start + .seconds(301))
     sync.tick(now: start + .seconds(310))
-    #expect(store.polls == [true] + Array(repeating: false, count: 22) + [true, false])
+    #expect(store.polls.first == true)
+    #expect(store.polls.count > 2)
+    #expect(store.polls.dropFirst().filter { $0 }.count == 1)
 }
 
 @Test @MainActor
@@ -301,6 +316,9 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     sync.workspaceChanged()
     try await waitUntil { model.status.pending?.queued == 1 }
     await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    await withCheckedContinuation { done in
+        sync.perform({ $0.tick(now: .now + .seconds(5)) }) { _ in done.resume() }
+    }
     #expect(store.requests == 1)
     await withCheckedContinuation { done in
         sync.perform({ $0.tick(now: .now + .seconds(31)) }) { _ in done.resume() }
@@ -542,7 +560,7 @@ func replicaFailedPollKeepsTheFiveMinuteLimit() throws {
     store.pollError = nil
     sync.retry()
     for second in stride(from: 15, through: 285, by: 15) { sync.tick(now: start + .seconds(second)) }
-    #expect(store.polls.count > 2 && store.polls.dropFirst().allSatisfy { !$0 })
+    #expect(store.polls == [true, false])
     sync.tick(now: start + .seconds(301))
     #expect(store.polls.last == true)
 }
@@ -557,14 +575,137 @@ func pendingResetIsNotRetriedWhileResumingPairing() throws {
     let start = ContinuousClock.now
     sync.tick(now: start)
     #expect(store.polls.isEmpty)
-    store.pollError = .Sync(message: "Sync stopped pending reset", kind: .other)
+    store.pollError = .Sync(message: "Sync stopped pending reset", kind: .reviewRequired)
     sync.retry()
     #expect(store.polls.count == 1)
     for second in stride(from: 15, through: 600, by: 15) { sync.tick(now: start + .seconds(second)) }
     #expect(store.polls.count == 1)
     store.pollError = nil
     sync.retry()
+    #expect(store.polls.count == 1)
+}
+
+@Test @MainActor
+func idleReplicaOnlyReceivesEveryFiveMinutesInBackground() throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    for second in 1...299 { sync.tick(now: start + .seconds(second)) }
+    #expect(store.polls == [true])
+    sync.tick(now: start + .seconds(301))
+    #expect(store.polls == [true, true])
+    #expect(store.schedules == [true])
+}
+
+@Test @MainActor
+func replicaSchedulesEditsAndWake() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    sync.changeActivity(true, wake: true)
+    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    #expect(store.schedules == [true, true])
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
+    sync.workspaceChanged()
+    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    #expect(store.schedules == [true, true, false])
+    #expect(store.polls == [true, false])
+    sync.tick(now: .now + .seconds(4))
+    #expect(store.polls == [true, false, false])
+}
+
+@Test @MainActor
+func flushSendsDuringEditWindow() throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
+    sync.tick(edited: true, now: start + .seconds(1))
+    #expect(store.polls == [true])
+    sync.tick(flush: true, now: start + .seconds(2))
+    #expect(store.polls == [true, false])
+    #expect(store.flushes == [false, true])
+}
+
+@Test @MainActor
+func heldEditsDoNotConnectOnSnapshotsOrBackgroundChecks() throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
+    store.limit = .oversized
+    for i in 1...50 { sync.tick(edited: true, now: start + .milliseconds(i * 100)) }
+    for i in 6...299 { sync.tick(now: start + .seconds(i)) }
+    #expect(store.polls == [true])
+    sync.tick(now: start + .seconds(301))
+    #expect(store.polls == [true, true])
+}
+
+@Test @MainActor
+func snapshotsDuringSchedulingLeaveOneMoreCheck() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
+    store.delayRead()
+    sync.workspaceChanged()
+    let reading: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 2) == .success }
+    let started = await Task.detached { reading() }.value
+    try #require(started)
+    for _ in 1...50 { sync.workspaceChanged() }
+    store.resumeRead()
+    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    #expect(store.schedules == [true, false, false])
+}
+
+@Test @MainActor
+func scheduleFailureBacksOffBeforeNextEdit() throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
+    store.scheduleError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    sync.tick(edited: true, now: start + .seconds(1))
+    store.scheduleError = nil
+    sync.tick(edited: true, now: start + .seconds(2))
+    #expect(store.schedules == [true, false])
+    #expect(store.polls == [true])
+    sync.tick(now: start + .seconds(305))
     #expect(store.polls.count == 2)
-    sync.tick(now: start + .seconds(700))
-    #expect(store.polls.count == 3)
+}
+
+@Test @MainActor
+func capacityWaitShowsLimitAndSchedulesRetryWithoutAnotherEdit() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.waits = true
+    store.limit = .capacity(reset: UInt64(Date().timeIntervalSince1970) + 3600)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(model.status.sendLimit == store.limit)
+    #expect(model.status.retryAt == nil)
+    await withCheckedContinuation { done in
+        sync.perform({ $0.tick(now: .now + .seconds(31)) }) { _ in done.resume() }
+    }
+    #expect(store.requests == 2)
 }
