@@ -32,6 +32,7 @@ pub enum SyncFailureKind {
     TemporaryNetwork,
     TemporaryDatabase,
     InterruptedReset,
+    InterruptedAdmission,
     ReviewRequired,
     HistoryLimit { reset: u64 },
     Other,

@@ -240,7 +240,11 @@ public struct WorkspaceSyncStatus: Sendable {
     public var pending: SyncPending?
     fileprivate var showsPending: Bool { active && !setupAvailable && !publishing && reset == nil }
     public var deployment: SyncDeployment?
-    public var devices: [SyncDeviceStatus] = []
+    public var devices: [SyncDeviceStatus] = [] {
+        didSet {
+            if Set(oldValue.map(\.id)) != Set(devices.map(\.id)) { invitationNotice = nil }
+        }
+    }
     public var firstVerified: [Data: Date] = [:]
     public var epoch: UInt64 = 1
     public var pinsPresent: Bool?
@@ -257,8 +261,23 @@ public struct WorkspaceSyncStatus: Sendable {
             failureKind = .interruptedReset
         }
     }
-    fileprivate var errorFromPairing = false
     public var invitationNotice: String?
+    package fileprivate(set) var invitationFailure: String?
+
+    mutating func recordInvitationFailure(_ error: Error, reason: String, candidate: String?, waiting: Bool) {
+        if let candidate, devices.contains(where: { $0.id.map { String(format: "%02x", $0) }.joined() == candidate }) { return }
+        switch error {
+        case CoreError.Sync(_, .temporaryNetwork), CoreError.Sync(_, .temporaryDatabase), CoreError.Sync(_, .interruptedAdmission):
+            break
+        default:
+            if !waiting {
+                invitationFailure = reason
+                return
+            }
+        }
+        invitationNotice = "Pairing was interrupted. If the other Mac doesn’t appear under Devices, create a new invitation."
+    }
+
     private var attempts: (first: Int64, since: ContinuousClock.Instant, count: Int)?
     public private(set) var stalled = false
 
@@ -300,14 +319,19 @@ public struct WorkspaceSyncStatus: Sendable {
     }
 
     var canRetryAutomatically: Bool {
+        retriesAutomatically && (receiveStarted == nil || resetInterrupted)
+    }
+
+    package var retriesAutomatically: Bool {
         switch failureKind {
         case .interruptedReset: return true
         case .temporaryNetwork, .temporaryDatabase:
-            return active && receiveStarted == nil && !waitingForLease && retryAt == nil && dailyLimit == nil &&
-                pending?.paused != true && restoredWriter == nil && !errorFromPairing
-        case .other, .historyLimit, .reviewRequired: return false
+            return active && !waitingForLease && retryAt == nil && dailyLimit == nil &&
+                pending?.paused != true && restoredWriter == nil
+        case .other, .historyLimit, .reviewRequired, .interruptedAdmission: return false
         }
     }
+
     public var connectionStatus: String {
         if resetReview != nil { return "Sync stopped on this Mac" }
         if pausedForDeviceChange { return "Sync is paused" }
@@ -416,8 +440,8 @@ enum SyncPairPhase {
     case sponsorWait(SyncGroupAction, SyncPairingInvitation)
     case sponsorKe3(SyncGroupAction, SyncPairingInvitation)
     case sponsorCandidate(SyncGroupAction, SyncPairingInvitation, SyncSponsorChannel)
-    case sponsorConfirm(SyncGroupAction, SyncPairingInvitation, SyncSponsorChannel, Data)
-    case sponsorCommit(SyncGroupAction, SyncPairingInvitation, SyncSponsorChannel)
+    case sponsorConfirm(SyncGroupAction, SyncPairingInvitation, SyncSponsorChannel, Data, String)
+    case sponsorCommit(SyncGroupAction, SyncPairingInvitation, SyncSponsorChannel, String)
     case joinWait(SyncDeployment, Data, SyncDeviceAction, SyncReservedPairing, SyncPairingJoiner)
     case joinTarget(SyncDeployment, Data, SyncDeviceAction, SyncReservedPairing, SyncJoinerChannel)
     case joinConfirm(SyncDeployment, Data, SyncDeviceAction, SyncReservedPairing, SyncJoinerChannel, Data)
@@ -639,7 +663,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         let previous = status
         status = WorkspaceSyncStatus()
         status.error = previous.error
-        status.errorFromPairing = previous.errorFromPairing
         status.updateNotice = (try? store.syncUpdateNotice()) == true
         status.canSetUp = true
         status.progress = "Sync is off"
@@ -762,7 +785,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    private func pairingFailed(_ error: Error) {
+    private func pairingFailed(_ error: Error, candidate: String? = nil) {
         let reason = message(error)
         if reason == "Local edits changed during sync. Try again." {
             nextSync = .now
@@ -770,14 +793,17 @@ public final class WorkspaceSync: @unchecked Sendable {
             emit(.status(status))
             return
         }
-        status.recordFailure(error)
-        status.errorFromPairing = true
-        status.membershipAvailable = false
         let now = ContinuousClock.now
-        let deadline = pace.failed(status.error, at: now, jitter: Double.random(in: 0...3))
+        let deadline = pace.failed(reason, at: now, jitter: Double.random(in: 0...3))
+        if status.active && !status.resumingPairing {
+            status.recordInvitationFailure(error, reason: reason, candidate: candidate, waiting: !pace.ready(at: now))
+        } else {
+            status.recordFailure(error)
+        }
+        status.membershipAvailable = false
         nextSync = reason == "Relay request failed" ? now : deadline
         retryInitialPreview = status.resumingPairing && status.setupAvailable && pace.retryAfter > now
-        if pace.retryAfter > now {
+        if pace.retryAfter > now && (status.active || status.resumingPairing) {
             status.retryAt = Date().addingTimeInterval(TimeInterval(now.duration(to: pace.retryAfter).components.seconds + 1))
         }
         emit(.status(status))
@@ -828,13 +854,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                     pairingFailed(error)
                     return
                 }
-                if case .sponsorCommit = pair, message(error) == "Sync changed while pairing. Create a new invitation and try again." {
-                    status.invitationNotice = message(error)
-                    stopPairing()
-                    return
-                }
-                stopPairing()
-                pairingFailed(error)
+                interruptPairing(error)
             }
         }
         if slot.hasSaved(.pairing) {
@@ -926,7 +946,6 @@ public final class WorkspaceSync: @unchecked Sendable {
                 throw CoreError.Sync(message: "The verified group changed. Review the workspace again.", kind: .reviewRequired)
             }
             status.devices = devices
-            status.invitationNotice = nil
             status.deployment = verified.deployment()
             status.epoch = verified.epochNumber()
             recordAdmissionDates(devices)
@@ -1029,7 +1048,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             retryInitialPreview = false
             status.retryAt = nil
             status.error = nil
-            status.errorFromPairing = false
             emit(.status(status))
         }
     }
@@ -1145,11 +1163,15 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func invite() throws -> WorkspaceSyncInvite {
         try requirePairingWriter()
         self.group = nil
-        let group = try requireGroup()
+        return try invite(using: requireGroup())
+    }
+
+    func invite(using group: SyncGroupAction) throws -> WorkspaceSyncInvite {
         let deadline = ContinuousClock.now.advanced(by: invitationLifetime)
         let invite = try group.createInvitation(platform: platform)
         pair = .sponsorWait(group, invite)
         pairDeadline = deadline
+        status.invitationFailure = nil
         status.invitationNotice = nil
         emit(.status(status))
         return WorkspaceSyncInvite(link: "ararat-sync:" + Self.base64url(invite.rendezvous),
@@ -1204,7 +1226,6 @@ public final class WorkspaceSync: @unchecked Sendable {
                 cancellation = .admitted(saved.credentials)
             } else {
                 status.error = nil
-                status.errorFromPairing = false
                 backup = nil
                 stopPairing()
                 checkDisabled()
@@ -1246,6 +1267,15 @@ public final class WorkspaceSync: @unchecked Sendable {
         checkDisabled()
     }
 
+    private func interruptPairing(_ error: Error) {
+        let candidate: String? = switch pair {
+        case .sponsorConfirm(_, _, _, _, let code), .sponsorCommit(_, _, _, let code): code
+        default: nil
+        }
+        stopPairing()
+        pairingFailed(error, candidate: candidate)
+    }
+
     private func stopPairing() {
         retryInitialPreview = false
         pair = nil
@@ -1258,11 +1288,15 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func approvePairing() throws {
         switch pair {
-        case .sponsorConfirm(let group, let invite, let channel, let candidate):
-            try requirePairingWriter()
-            let message = try channel.confirmReplica(workspace: store, candidate: candidate, group: group, platform: platform)
-            try group.pairingSend(rendezvous: invite.rendezvous, ordinal: 2, payload: message, platform: platform)
-            pair = .sponsorCommit(group, invite, channel)
+        case .sponsorConfirm(let group, let invite, let channel, let candidate, let code):
+            do {
+                try requirePairingWriter()
+                let message = try channel.confirmReplica(workspace: store, candidate: candidate, group: group, platform: platform)
+                try group.pairingSend(rendezvous: invite.rendezvous, ordinal: 2, payload: message, platform: platform)
+                pair = .sponsorCommit(group, invite, channel, code)
+            } catch {
+                interruptPairing(error)
+            }
         case .joinConfirm(let deployment, let rendezvous, let device, let reservation, let channel, let target):
             guard let backup else { throw invalid("The local backup is unavailable.") }
             let time = try device.pairingSeconds(deployment: deployment, platform: platform)
@@ -1306,12 +1340,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         case .sponsorCandidate(let group, let invite, let channel):
             if let payload = try group.pairingInbox(rendezvous: invite.rendezvous, ordinal: 3, platform: platform) {
                 let candidate = try channel.candidate(payload: payload, now: group.relaySeconds(platform: platform))
-                pair = .sponsorConfirm(group, invite, channel, candidate)
-                let approval = WorkspaceSyncEvent.sponsorApproval(try syncCandidateCode(candidate: candidate))
+                let code = try syncCandidateCode(candidate: candidate)
+                pair = .sponsorConfirm(group, invite, channel, candidate, code)
+                let approval = WorkspaceSyncEvent.sponsorApproval(code)
                 visiblePairApproval = approval
                 emit(approval)
             }
-        case .sponsorCommit(let group, let invite, let channel):
+        case .sponsorCommit(let group, let invite, let channel, _):
             try requirePairingWriter()
             if let proof = try group.pairingInbox(rendezvous: invite.rendezvous, ordinal: 4, platform: platform) {
                 let before = store.syncInstallCount()
@@ -1381,7 +1416,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         creator = false
         _ = try preparePreview(action, choices: "{}")
         status.error = nil
-        status.errorFromPairing = false
     }
 
     private func recordAdmissionDates(_ devices: [SyncDeviceStatus]) {

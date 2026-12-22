@@ -268,7 +268,7 @@ struct SyncConnectionStatus: View {
         if let error = status.error, !status.checkingHistory {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
-            let reason = status.active && error == "Relay request failed"
+            let reason = status.retriesAutomatically && error == "Relay request failed"
                 ? "Can’t reach the sync server. Ararat will retry automatically."
                 : SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing)
             Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
@@ -491,9 +491,9 @@ struct SyncSettingsPane: View {
             if model.status.canRetry {
                 Button("Retry") { model.run { $0.retry() } }.disabled(model.busy || model.status.receiving)
             }
-            if let notice = model.status.invitationNotice {
-                Text(Self.statusMessage(notice)).foregroundStyle(.red).textSelection(.enabled)
-                    .background { SettingsMarker(id: "sync-invitation-notice", text: Self.statusMessage(notice)) }
+            if let notice = Self.invitationMessage(model.status) {
+                Text(verbatim: notice).foregroundStyle(.red).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-invitation-notice", text: notice) }
             }
         }
     }
@@ -699,12 +699,27 @@ struct SyncSettingsPane: View {
         "Mac " + id.prefix(5).map { String(format: "%02x", $0) }.joined()
     }
 
+    nonisolated static func invitationMessage(_ status: WorkspaceSyncStatus) -> String? {
+        guard let reason = status.invitationFailure else { return status.invitationNotice }
+        switch reason {
+        case "Pairing authentication failed", "Invalid invitation or eight-digit code":
+            return "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
+        default:
+            guard let detail = knownStatusMessage(reason) else { return "Pairing failed. Create a new invitation and try again." }
+            return reason == status.error ? "Pairing failed." : "Pairing failed. " + detail
+        }
+    }
+
     nonisolated static func statusMessage(_ error: String, pairing: Bool = false) -> String {
         if pairing && ["Invalid pinned deletion evidence", "Pairing anchor below collection floor",
                        "Collection floor below pairing anchor", "Unexpected CBOR tuple length", "Sponsor pin mismatch"].contains(error) {
             return "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac."
         }
-        return switch error {
+        return knownStatusMessage(error) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
+    }
+
+    nonisolated private static func knownStatusMessage(_ error: String) -> String? {
+        switch error {
         case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
             WorkspaceSyncStatus.otherMac
         case "This sync incarnation is fenced", "Writer fenced":
@@ -712,7 +727,7 @@ struct SyncSettingsPane: View {
         case "Unsupported sync envelope version", "Relay returned HTTP 426":
             "Sync is paused. Update Ararat to continue."
         case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
-        case "Relay returned HTTP 429": "The sync server is busy. Ararat will retry automatically."
+        case "Relay returned HTTP 429": "The sync server is busy. Please retry later."
         case "Relay returned HTTP 401":
             "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac."
         case "Relay returned HTTP 403":
@@ -736,7 +751,7 @@ struct SyncSettingsPane: View {
             "Check all 24 words of your recovery phrase and enter them in order."
         case "Local sync clock is ahead of relay time", "Snapshot clock is ahead of relay time":
             "Check the date and time on both Macs and try syncing again."
-        default: error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
+        default: nil
         }
     }
 

@@ -782,6 +782,18 @@ impl SyncPairingJoiner {
     }
 }
 
+fn admission_error(error: ararat_core::storage::StoreError, may_have_joined: bool) -> CoreError {
+    use ararat_core::storage::StoreFailure;
+    use crate::SyncFailureKind;
+    let kind = match error.1 {
+        StoreFailure::DatabaseBusy | StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
+        StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
+        _ if may_have_joined => SyncFailureKind::InterruptedAdmission,
+        _ => return error.into(),
+    };
+    CoreError::Sync { message: error.0, kind }
+}
+
 #[uniffi::export]
 impl SyncSponsorChannel {
     pub fn candidate(&self, payload: Vec<u8>, now: u64) -> Result<Vec<u8>, CoreError> {
@@ -811,7 +823,8 @@ impl SyncSponsorChannel {
         let candidate = Candidate::parse(&wire::decode(&candidate, 256)?)?;
         let platform = Platform(platform);
         let client = group.client(&platform)?;
-        let (pin, floors) = workspace.store.with_replica(|replica| replica.pairing_pin(&client, &group.epoch, &group.secrets.content))?;
+        let (pin, floors) = workspace.store.with_replica(|replica| replica.pairing_pin(&client, &group.epoch, &group.secrets.content))
+            .map_err(|error| admission_error(error, false))?;
         let mut channel = self.state.lock().unwrap();
         let message = channel.confirm_replica(candidate, AdmissionTarget::current(&group.epoch), pin, client.time()?)?;
         *self.floors.lock().unwrap() = Some(floors);
@@ -823,8 +836,9 @@ impl SyncSponsorChannel {
         let client = group.client(&platform)?;
         let proposal = self.state.lock().unwrap().admit(&payload, &group.epoch, &group.secrets, &group.device.keys, client.time()?)?;
         let floors = self.floors.lock().unwrap().take().ok_or_else(|| invalid("Missing pairing offer"))?;
-        Ok(workspace.store.with_replica(|replica| {
-            let result = replica.admit_device(&client, &group.epoch, &group.secrets.content, &group.operator, &proposal, floors);
+        let mut may_have_joined = false;
+        workspace.store.with_replica(|replica| {
+            let result = replica.admit_device(&client, &group.epoch, &group.secrets.content, &group.operator, &proposal, floors, &mut may_have_joined);
             let mut local = workspace.workspace.lock().unwrap();
             workspace.store.flush()?;
             let current = replica.local_workspace()?;
@@ -832,7 +846,7 @@ impl SyncSponsorChannel {
                 workspace.install_received(&mut local, current);
             }
             result
-        })?)
+        }).map_err(|error| admission_error(error, may_have_joined))
     }
 
     pub fn admit(
