@@ -1459,6 +1459,7 @@ fn stale_edit(days: u64) {
     mac.hook.lock().unwrap().take();
     let signed = previous.lock().unwrap().take().unwrap();
     let b = &peer.0;
+    discard_restore(b, &other, &peer.1);
     if days == 29 {
         advance(2 * 86_400_000);
         a.create_tab("w".into(), "https://marker.test".into())
@@ -1490,18 +1491,21 @@ fn stale_edit(days: u64) {
         .state_request(1, &read, client.time().unwrap(), "commit", signed)
         .unwrap();
     assert_eq!(replay.status, 409);
-    let outcome = b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false);
-    let stopped = b.store.with_replica(|r| Ok(r.review().is_some())).unwrap();
-    assert!(outcome.is_err() && stopped);
-    assert!(b.replica_pending().unwrap() > 0);
+    let sync = || b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false).unwrap();
+    let stopped = sync();
+    let SyncReplicaProgress::Review { review } = stopped.progress else { panic!("expected review") };
+    assert_eq!((review.edits, stopped.pending, stopped.matched), (1, 1, None));
+    assert_eq!(b.replica_pending().unwrap(), 1);
     assert_eq!(b.store.replica_local().unwrap().items["small"].title.as_deref(), Some("Old edit"));
-    b.store
-        .with_replica(|r| {
-            let review = r.review().unwrap();
-            r.decide(review, true)
-        })
-        .unwrap();
+    b.confirm_replica_reset(review).unwrap();
     assert_eq!(drain(b, &other, &peer.1), 0);
+    assert_eq!(sync().matched, Some(1));
+    b.dismiss_replica_match().unwrap();
+    assert_eq!(sync().matched, None);
+    b.store.with_replica(|r| {
+        assert!(matches!(r.notices(), [ararat_core::sync::replica::Notice::RestoreDiscarded { .. }]));
+        Ok(())
+    }).unwrap();
     same_workspace(b, &a);
     assert_ne!(title(b, "small").as_deref(), Some("Old edit"));
     assert!(
