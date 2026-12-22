@@ -4,6 +4,7 @@ title: 復元した Mac の未送信の編集を，履歴の回収の後も残�
 status: To Do
 assignee: []
 created_date: '2026-12-22T22:45:40Z'
+updated_date: '2026-12-22T22:54:40Z'
 labels: []
 dependencies: []
 priority: medium
@@ -22,3 +23,9 @@ Stable の条件（調べて決めるまで．実装するかは結果を見て�
 - [ ] #2 破棄される編集の内訳（写しを取る前の未送信と，戻した後の編集）が測られている
 - [ ] #3 実装するかどうかが決まっている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+手順の確認（2026-12-23，reports/syncrecover-review-37.md）: 外して参加し直すと，作成と改名は残る．復元した Mac での削除は取り消され，バックアップの後にほかの Mac で消したタブとスペースは全部戻る．移動とアーカイブは 2 つになる．止まっている間に外されても自分では気付かず，Review Replacement… をもう一度押すと再参加の案内に変わる．
+<!-- SECTION:NOTES:END -->
