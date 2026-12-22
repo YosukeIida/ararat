@@ -86,5 +86,8 @@ export function page(db: RelayStorage, group: GroupRow, target: Route, auth: Pro
     db.rowsRead += rows.rowsRead;
   }
   const next = [base, after, done ? through : v, done ? lastId : k];
-  return finish(cbor([head, proofs, items, next, done, expires]));
+  const response = cbor([head, proofs, items, next, done, expires]);
+  if (!freeze && proofAt === through && revision === through && equal(binary(key, 32), lastId) &&
+    done && !proofs.length && !items.length) return response;
+  return finish(response);
 }

@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 
 enum SyncCredentialItem: String, CaseIterable {
     case group, pairing, rotation, replacement, recoveryCandidate
@@ -139,14 +140,8 @@ public struct WorkspaceSyncStatus: Sendable {
     static func historyMessage(resumingAt historyResume: Date) -> String {
         "The daily limit for downloading history has been reached. Checking will resume at \(historyResume.formatted(date: .abbreviated, time: .shortened))."
     }
+    var sendLimit: SyncSendLimit?
     public var dailyLimit: SyncDailyLimit?
-    var storageFull = false {
-        didSet { if oldValue != storageFull { capacityWarning = nil } }
-    }
-    var capacityWarning: String?
-    public var capacityMessage: String? {
-        storageFull ? "Sync storage is full, so syncing has stopped. Edits stay on this Mac." : capacityWarning
-    }
     public var retryAt: Date?
     var waitingForLease = false
 
@@ -172,7 +167,7 @@ public struct WorkspaceSyncStatus: Sendable {
         waitingForLease || error?.hasPrefix("Waiting for the exclusive sync lease.") == true
     }
     private var sendingStopped: Bool {
-        storageFull || authorizationRefused || (pending?.paused == true && restoredWriter == nil)
+        authorizationRefused || (pending?.paused == true && restoredWriter == nil)
     }
     public var checkingHistory: Bool { receiving && historyHeading != nil && reset == nil && !sendingStopped }
     public func waitingEdits(_ count: UInt64) -> String {
@@ -265,7 +260,8 @@ public struct WorkspaceSyncStatus: Sendable {
 
     fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
-        if error != nil && (resumingPairing || active && error == "Relay returned HTTP 401") {
+        guard failureKind != .reviewRequired else { return false }
+        if error != nil && (resumingPairing || active && failureKind == .other) {
             return receiveStarted == nil && retryAt == nil
         }
         return canRetryAutomatically
@@ -276,12 +272,12 @@ public struct WorkspaceSyncStatus: Sendable {
         case .interruptedReset: return true
         case .temporaryNetwork, .temporaryDatabase:
             return active && receiveStarted == nil && !waitingForLease && retryAt == nil && dailyLimit == nil &&
-                !storageFull && pending?.paused != true && restoredWriter == nil && !errorFromPairing
-        case .other, .historyLimit: return false
+                pending?.paused != true && restoredWriter == nil && !errorFromPairing
+        case .other, .historyLimit, .reviewRequired: return false
         }
     }
     public var connectionStatus: String {
-        if reset != nil { return "Sync can’t continue on this Mac" }
+        if reset != nil || failureKind == .reviewRequired { return "Sync can’t continue on this Mac" }
         if restoredWriter?.removed == true && error == nil { return progress }
         if sendingStopped { return "Sending stopped" }
         if receiving {
@@ -313,7 +309,9 @@ public struct WorkspaceSyncStatus: Sendable {
         return active && error != nil || resetInterrupted ? "Sync interrupted" : progress
     }
     public var dailyLimitMessage: String? {
-        guard let dailyLimit, !authorizationRefused else { return nil }
+        guard !authorizationRefused else { return nil }
+        if let sendLimit { return sendLimit.message() }
+        guard let dailyLimit else { return nil }
         if let reset = dailyLimit.reset, Double(reset) <= Date().timeIntervalSince1970 { return nil }
         return dailyLimit.message()
     }
@@ -388,7 +386,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         var backup: String
         let creator: Bool
         var replica: Bool? = nil
-        var storageFull: Bool?
         var newProfiles: [String]? = nil
     }
 
@@ -416,6 +413,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let path: String
     private let userData: URL?
     private let queue = DispatchQueue(label: "Ararat.sync")
+    private let editQueued = Mutex(false)
     private let installed: () -> Void
     private let invitationLifetime: Duration
     @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
@@ -427,6 +425,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var nextSync = ContinuousClock.now
     private var pace = SyncPace(now: .now)
+    private var resumed = true
+    private var scheduledSend: ContinuousClock.Instant?
     private var nextPair = ContinuousClock.now
     private var activity: SyncActivity?
     private var backup: String?
@@ -462,9 +462,9 @@ public final class WorkspaceSync: @unchecked Sendable {
     func changeActivity(_ active: Bool, wake: Bool) {
         let now = ContinuousClock.now
         queue.async {
-            let flush = self.pace.active && !active
+            if wake { self.resumed = true }
             self.pace.activity(active, at: now, wake: wake)
-            self.tick(flush: flush)
+            self.tick()
         }
     }
 
@@ -596,6 +596,17 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func workspaceChanged() {
+        let enqueue = editQueued.withLock { queued in
+            if queued { return false }
+            queued = true
+            return true
+        }
+        if enqueue {
+            queue.async {
+                self.editQueued.withLock { $0 = false }
+                self.tick(edited: true)
+            }
+        }
         DispatchQueue.main.async {
             guard self.displayed.showsPending else { return }
             if let pending = self.displayed.pending, pending.queued == 0 && pending.reviews.isEmpty { self.displayed.pending = nil }
@@ -653,6 +664,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func retry() {
+        guard status.failureKind != .reviewRequired, status.error != nil || ContinuousClock.now >= pace.writesAfter else { return }
         if status.resumingPairing && !store.replicaActive() && slot.activated && !slot.hasSaved(.pairing) {
             do { try resumePreview() } catch { pairingFailed(error) }
             return
@@ -662,13 +674,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         tick(force: true)
     }
 
-    func tick(flush: Bool = false, force: Bool = false, now: ContinuousClock.Instant = .now) {
+    func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
         if status.expireWait(at: Date()) { emit(.status(status)) }
         guard pace.ready(at: now) else { return }
         let heartbeat = now >= nextPair
         if heartbeat { nextPair = now + .seconds(5) }
-        let due = status.active && (now >= pace.receive || now >= pace.edit ||
-            (status.pending?.visitsOnly == true && now >= pace.visits && now >= pace.writesAfter))
+        func sendDue() -> Bool { scheduledSend.map { now >= $0 && now >= pace.writesAfter } ?? false }
+        let due = status.active && (now >= pace.receive || now >= pace.edit || sendDue() || edited)
         guard heartbeat || force || flush || due else { return }
         if let deadline = pairDeadline, ContinuousClock.now >= deadline {
             switch pair {
@@ -713,7 +725,27 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             guard force || status.error == nil || status.canRetryAutomatically else { return }
             guard now >= nextSync, force || flush || !status.active || due || pace.failures > 0 else { return }
-            tickReplica(at: now, periodic: !flush && !force && now >= pace.poll)
+            let receive = !status.active || force || now >= pace.receive || pace.failures > 0
+            do {
+                pace.checked(at: now)
+                if !resumed, edited || (!receive && scheduledSend == nil), try store.replicaPending() > 0 {
+                    let delay = try store.scheduleReplica(bytes: savedGroup.credentials, platform: platform, resumed: false)
+                    scheduledSend = delay.map { now + .seconds(Double($0)) }
+                }
+                guard receive || sendDue() || (flush && scheduledSend != nil) else { return }
+                try tickReplica(at: now, flush: flush, periodic: !flush && !force && now >= pace.poll)
+                emit(.status(status))
+            } catch {
+                status.recordFailure(error)
+                switch status.failureKind {
+                case .temporaryNetwork, .temporaryDatabase:
+                    nextSync = now
+                    _ = pace.connectionFailed(at: now, jitter: Double.random(in: 0...3))
+                default:
+                    pace.failures = 0
+                }
+                emit(.status(status))
+            }
             return
         }
         if slot.activated, let saved = try? savedGroup, saved.replica == true {
@@ -731,7 +763,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         checkDisabled()
     }
 
-    private func tickReplica(at now: ContinuousClock.Instant, periodic: Bool) {
+    private func tickReplica(at now: ContinuousClock.Instant, flush: Bool, periodic: Bool) throws {
         status.membershipAvailable = false
         status.active = true
         status.setupAvailable = false
@@ -742,57 +774,54 @@ public final class WorkspaceSync: @unchecked Sendable {
         defer {
             if store.syncInstallCount() != before { installed() }
             status.receiveStarted = nil
-            emit(.status(status))
         }
-        do {
-            status.retryAt = nil
-            let saved = try savedGroup
-            guard saved.replica == true else { throw invalid("Device credentials are unavailable.") }
-            status.storageFull = saved.storageFull == true
-            defer { if periodic { pace.polled(at: max(now, .now)) } }
-            let cycle = try store.runReplicaSync(bytes: saved.credentials, platform: platform, periodic: periodic)
-            status.pending = Self.replicaPending(cycle.pending)
-            if cycle.progress == .current, Set(status.devices.map(\.id)) != Set(cycle.devices) {
-                group = nil
-                let verified = try requireGroup()
-                let devices = try verified.replicaDevices()
-                guard Set(devices.map(\.id)) == Set(cycle.devices) else {
-                    throw invalid("The verified group changed. Review the workspace again.")
-                }
-                status.devices = devices
-                status.invitationNotice = nil
-                status.deployment = verified.deployment()
-                status.epoch = verified.epochNumber()
-                recordAdmissionDates(devices)
+        status.retryAt = nil
+        let saved = try savedGroup
+        guard saved.replica == true else { throw invalid("Device credentials are unavailable.") }
+        defer { if periodic { pace.polled(at: max(now, .now)) } }
+        if resumed {
+            _ = try store.scheduleReplica(bytes: saved.credentials, platform: platform, resumed: true)
+            resumed = false
+        }
+        let cycle = try store.runReplicaSync(bytes: saved.credentials, platform: platform, periodic: periodic, flush: flush)
+        status.pending = Self.replicaPending(cycle.pending)
+        status.sendLimit = cycle.limit
+        if cycle.progress == .current, Set(status.devices.map(\.id)) != Set(cycle.devices) {
+            group = nil
+            let verified = try requireGroup()
+            let devices = try verified.replicaDevices()
+            guard Set(devices.map(\.id)) == Set(cycle.devices) else {
+                throw CoreError.Sync(message: "The verified group changed. Review the workspace again.", kind: .reviewRequired)
             }
-            if status.resumingPairing { stopPairing() }
-            status.pinsPresent = true
-            status.membershipAvailable = cycle.progress == .current
-            status.error = nil
-            let finished = ContinuousClock.now
-            pace.checked(at: finished)
-            pace.received(at: finished, jitter: 0)
-            nextSync = finished
-            switch cycle.progress {
-            case .current:
-                status.lastVerified = Date()
-                status.progress = cycle.pending == 0 ? "Up to date" : "Waiting to send"
-            case let .wait(retryAt, relayNow):
-                pace.waitForReplica(retryAt: retryAt, relayNow: relayNow, at: finished)
+            status.devices = devices
+            status.invitationNotice = nil
+            status.deployment = verified.deployment()
+            status.epoch = verified.epochNumber()
+            recordAdmissionDates(devices)
+        }
+        if status.resumingPairing { stopPairing() }
+        status.pinsPresent = true
+        status.membershipAvailable = cycle.progress == .current
+        status.error = nil
+        let finished = max(now, ContinuousClock.now)
+        pace.checked(at: finished)
+        pace.received(at: finished, jitter: 0)
+        nextSync = finished
+        switch cycle.progress {
+        case .current:
+            scheduledSend = nil
+            pace.writesAfter = finished
+            status.lastVerified = Date()
+            status.progress = cycle.pending == 0 ? "Up to date" : "Waiting to send"
+        case let .wait(retryAt, relayNow):
+            pace.waitForReplica(retryAt: retryAt, relayNow: relayNow, at: finished)
+            scheduledSend = pace.writesAfter
+            if cycle.limit == nil {
                 status.retryAt = Date().addingTimeInterval(Double(max(retryAt, relayNow) - relayNow))
-                status.progress = "Waiting to send"
-            case .newBase:
-                throw invalid("The verified group changed. Review the workspace again.")
             }
-        } catch {
-            status.recordFailure(error)
-            switch status.failureKind {
-            case .temporaryNetwork, .temporaryDatabase:
-                nextSync = .now
-                _ = pace.connectionFailed(at: nextSync, jitter: Double.random(in: 0...3))
-            default:
-                pace.failures = 0
-            }
+            status.progress = "Waiting to send"
+        case .newBase:
+            throw CoreError.Sync(message: "The verified group changed. Review the workspace again.", kind: .reviewRequired)
         }
     }
 
@@ -843,8 +872,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         try slot.save(JSONEncoder().encode(saved))
         if !creator { try slot.remove(.pairing) }
         group = action
-        status.storageFull = false
-        status.capacityWarning = nil
         status.dailyLimit = nil
         status.waitingForLease = false
         pace.writesAfter = .now

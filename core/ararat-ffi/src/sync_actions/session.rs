@@ -6,7 +6,7 @@ use super::*;
 use ararat_core::{
     storage::{StoreError, StoreFailure},
     sync::{
-        replica::{Progress, Replica},
+        replica::{AckError, Limit, Progress, Replica, StopReason},
         transport::{Request, Response, Transport},
         wire::Group,
     },
@@ -52,11 +52,22 @@ pub enum SyncReplicaProgress {
     NewBase,
 }
 
+#[derive(uniffi::Enum)]
+pub enum SyncSendLimit {
+    Interval { reset: u64 },
+    Ordinary { reset: u64 },
+    Capacity { reset: u64 },
+    Pages { reset: u64 },
+    Oversized,
+    Validation,
+}
+
 #[derive(uniffi::Record)]
 pub struct SyncReplicaCycle {
     pub group: Vec<u8>,
     pub devices: Vec<Vec<u8>>,
     pub pending: u64,
+    pub limit: Option<SyncSendLimit>,
     pub installed: bool,
     pub progress: SyncReplicaProgress,
 }
@@ -77,9 +88,10 @@ impl Credentials {
         replica: &mut Replica<'_>,
         transport: &ReplicaTransport,
         mut periodic: bool,
+        flush: bool,
     ) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
-        let stopped = || StoreError::new("Sync stopped pending reset".into());
-        if replica.review().is_some() { return Err(stopped()) }
+        let stopped = || StoreError("Ararat can’t verify the changes made while this Mac was away.".into(), StoreFailure::SyncReview);
+        if replica.review().is_some() || replica.forked() { return Err(stopped()) }
         replica.devices(self.epoch)?;
         let client = Client::new(
             transport, &self.origin, self.group, self.generation, Zeroizing::new(self.signing),
@@ -88,7 +100,14 @@ impl Credentials {
         let read = epoch_key(&self.content, self.group, self.epoch, "relay");
         let progress = loop {
             let local = replica.local_workspace()?;
-            let poll = replica.sync_with_clock(&client, &self.content, &read, periodic, &local);
+            let poll = replica.sync_with_clock(&client, &self.content, &read, periodic, flush, &local);
+            if let Some(Err(error)) = &poll.ack {
+                match error {
+                    AckError::Conflict => eprintln!("Sync ACK failed: conflict"),
+                    AckError::Wait(_) => eprintln!("Sync ACK failed: wait"),
+                    AckError::Failed(error) => eprintln!("Sync ACK failed: {:?}", error.1),
+                }
+            }
             periodic &= poll.ack.is_none();
             let result = poll.sync?;
             if result != Progress::NewBase || !replica.admission_pending() { break result }
@@ -117,11 +136,30 @@ impl Credentials {
 
 #[uniffi::export]
 impl WorkspaceStore {
+    pub fn schedule_replica(
+        &self,
+        bytes: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+        resumed: bool,
+    ) -> Result<Option<u64>, CoreError> {
+        let credentials = Credentials::read(bytes)?;
+        let transport = ReplicaTransport(Platform(platform));
+        Ok(self.store.with_replica(|replica| {
+            if replica.review().is_some() || replica.forked() { return Ok(None) }
+            if !resumed && !replica.has_sendable_edits() { return Ok(None) }
+            let client = Client::new(&transport, &credentials.origin, credentials.group,
+                credentials.generation, Zeroizing::new(credentials.signing))?;
+            let now = client.time()?;
+            Ok(replica.schedule(now, resumed)?.map(|at| at.saturating_sub(now)))
+        })?)
+    }
+
     pub fn run_replica_sync(
         &self,
         bytes: Vec<u8>,
         platform: Arc<dyn SyncPlatform>,
         periodic: bool,
+        flush: bool,
     ) -> Result<SyncReplicaCycle, CoreError> {
         use crate::SyncFailureKind;
 
@@ -130,7 +168,7 @@ impl WorkspaceStore {
         })?;
         let transport = ReplicaTransport(Platform(platform));
         self.store.with_replica(|replica| {
-            let result = credentials.sync_replica(replica, &transport, periodic);
+            let result = credentials.sync_replica(replica, &transport, periodic, flush);
             let mut workspace = self.workspace.lock().unwrap();
             self.store.flush()?;
             let current = replica.local_workspace()?;
@@ -138,17 +176,39 @@ impl WorkspaceStore {
             if installed {
                 self.install_received(&mut workspace, current);
             }
+            if replica.forked() {
+                return Err(StoreError("Sync stopped because the history conflicts with this Mac. Edits are saved here.".into(), StoreFailure::SyncReview));
+            }
+            if let Some(stop) = replica.review() {
+                let message = match stop.reason {
+                    StopReason::ClockConflict => "Ararat can’t confirm when this Mac last synced.",
+                    StopReason::MissingProofs | StopReason::MembershipChanged =>
+                        "Ararat can’t verify the changes made while this Mac was away.",
+                };
+                return Err(StoreError(message.into(), StoreFailure::SyncReview));
+            }
             let (devices, progress) = result?;
+            replica.refresh_pending()?;
+            let send = replica.send_status()?;
             Ok(SyncReplicaCycle {
                 group: credentials.group.to_vec(),
                 devices: devices.into_iter().map(|id| id.to_vec()).collect(),
-                pending: replica.refresh_pending()? as u64,
+                pending: send.pending as u64,
+                limit: send.limit.map(|reason| match reason {
+                    Limit::Interval(reset) => SyncSendLimit::Interval { reset },
+                    Limit::Ordinary(reset) => SyncSendLimit::Ordinary { reset },
+                    Limit::Capacity(reset) => SyncSendLimit::Capacity { reset },
+                    Limit::Pages(reset) => SyncSendLimit::Pages { reset },
+                    Limit::Oversized => SyncSendLimit::Oversized,
+                    Limit::Validation => SyncSendLimit::Validation,
+                }),
                 installed,
                 progress,
             })
         }).map_err(|error| CoreError::Sync {
             message: error.0,
             kind: match error.1 {
+                StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
                 StoreFailure::DatabaseBusy | StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
                 StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
                 _ => SyncFailureKind::Other,
@@ -562,15 +622,6 @@ pub struct SyncDailyLimit {
 }
 
 #[derive(uniffi::Record)]
-pub struct SyncCapacity {
-    pub seconds: u64,
-    pub logs: u64,
-    pub bytes: u64,
-    pub metadata: u64,
-    pub available: u64,
-}
-
-#[derive(uniffi::Record)]
 pub struct SyncReceipt {
     pub group: Arc<SyncGroupAction>,
     pub devices: Vec<SyncDeviceStatus>,
@@ -580,7 +631,6 @@ pub struct SyncReceipt {
     pub heads_changed: bool,
     pub history_resume: Option<u64>,
     pub daily_limit: Option<SyncDailyLimit>,
-    pub capacity: Option<SyncCapacity>,
     pub storage_full: Option<bool>,
 }
 
@@ -625,7 +675,7 @@ pub fn run_credential_sync(
     Ok(SyncReceipt {
         group, devices, history_resume: result.history_resume, wait: result.wait, daily_limit: result.daily_limit,
         waiting_for_lease: result.waiting_for_lease, heads_changed: result.heads_changed,
-        capacity: result.capacity, storage_full: result.storage_full,
+        storage_full: result.storage_full,
         progress: result.notice.unwrap_or(workspace.sync_writer_progress()?),
     })
 }

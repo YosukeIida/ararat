@@ -302,7 +302,7 @@ pub(in crate::sync) fn ordered_units(
             stack.extend(&reverse[j]);
             unit.push(j);
         }
-        unit.sort_by_key(|&j| order[j]);
+        unit.sort_unstable_by_key(|&j| (order[j], j));
         units.push(unit);
     }
     units.reverse();

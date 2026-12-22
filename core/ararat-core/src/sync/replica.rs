@@ -69,15 +69,20 @@ enum Plan {
     Open,
     Packed,
     Oversized,
+    Dependent,
     Validation,
 }
 
 impl Plan {
+    fn sendable(&self) -> bool {
+        matches!(self, Self::Open | Self::Packed)
+    }
+
     fn held(&self) -> Option<Limit> {
         match self {
             Self::Oversized => Some(Limit::Oversized),
             Self::Validation => Some(Limit::Validation),
-            Self::Packed | Self::Open => None,
+            Self::Packed | Self::Open | Self::Dependent => None,
         }
     }
 }

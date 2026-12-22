@@ -243,7 +243,7 @@ mod tests {
             "content": CONTENT, "recovery": CONTENT, "epoch": 1
         })).unwrap();
         let time = || SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([uint(1000), bytes(GENERATION)])) };
-        let run = |store: &WorkspaceStore| store.run_replica_sync(credentials.clone(), slot.clone(), false);
+        let run = |store: &WorkspaceStore| store.run_replica_sync(credentials.clone(), slot.clone(), false, false);
         slot.2.lock().unwrap().extend([SyncHttpResponse {
             status: 200, retry_after: None, body: encode(&array([
                 signed.clone(), array([]), array([]), array([bytes([8; 32]), uint(1), uint(1), bytes([255; 32])]),
@@ -285,9 +285,9 @@ mod tests {
         assert_eq!(restarted.sync_install_count(), 2);
         assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "Before error");
         let stopped = || {
-            let result = restarted.run_replica_sync(credentials.clone(), slot.clone(), true);
-            assert!(matches!(&result, Err(CoreError::Sync { message, kind: crate::SyncFailureKind::Other })
-                if message == "Sync stopped pending reset"), "{:?}", result.err());
+            let result = restarted.run_replica_sync(credentials.clone(), slot.clone(), true, false);
+            assert!(matches!(&result, Err(CoreError::Sync { message, kind: crate::SyncFailureKind::ReviewRequired })
+                if message.contains("while this Mac was away")), "{:?}", result.err());
             assert_eq!(restarted.replica_pending().unwrap(), 3);
             assert_eq!(restarted.workspace.lock().unwrap().profile_names["Default"].name, "Before error");
             assert!(slot.2.lock().unwrap().is_empty());

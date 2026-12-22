@@ -79,6 +79,10 @@ pub(super) fn plan(
 }
 
 impl Replica<'_> {
+    pub fn has_sendable_edits(&self) -> bool {
+        self.image.queue.iter().any(|intent| intent.plan.sendable())
+    }
+
     pub fn schedule(&mut self, now: u64, resumed: bool) -> Result<Option<u64>> {
         self.import_pending()?;
         let mut pace = Pace::load(self.db)?.unwrap_or_default();
@@ -142,7 +146,7 @@ impl Pace {
     }
 
     pub(super) fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
-        let Some(tail) = image.queue.iter().rfind(|i| i.plan.held().is_none()) else {
+        let Some(tail) = image.queue.iter().rfind(|i| i.plan.sendable()) else {
             self.window = None;
             self.limit = None;
             return None;
@@ -164,10 +168,13 @@ impl Pace {
         s: &Session<'_>,
         now: u64,
         cost: Option<u64>,
+        flush: bool,
     ) -> Result<Option<Progress>> {
         let db = replica.db;
         let pin = &replica.image.pin;
-        let due = self.observe(&replica.image, now);
+        let due = self.observe(&replica.image, now).map(|at| {
+            if flush { self.jitter_until } else { at }
+        });
         let reset = midnight(now);
         if let Some(Limit::Capacity(at)) = self.limit
             && now < at

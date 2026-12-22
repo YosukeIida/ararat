@@ -256,6 +256,21 @@ impl Image {
             }
         }
         self.queue.retain(|i| !i.ops.is_empty());
+        if !removed.is_empty() {
+            let held = self.queue.iter().any(|i| i.plan.held().is_some());
+            for intent in &mut self.queue {
+                let count = intent.references.len();
+                intent.references.retain(|key| !removed.contains(key));
+                let release = !held && intent.plan == Plan::Dependent;
+                if release {
+                    intent.plan = Plan::Packed;
+                }
+                if release || count != intent.references.len() {
+                    intent.id = crypto::random()?;
+                    intent.expires = 0;
+                }
+            }
+        }
         Ok(removed)
     }
 }
