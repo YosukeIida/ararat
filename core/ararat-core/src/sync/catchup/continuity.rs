@@ -33,6 +33,10 @@ pub struct Directory {
 
 impl Directory {
     pub fn digest(&self) -> Result<Digest> {
+        Ok(hash_value("directory", &self.value()?))
+    }
+
+    pub(in crate::sync) fn value(&self) -> Result<Value> {
         if self.entries.len() > 100000 {
             return Err(invalid("Oversized base directory"));
         }
@@ -48,7 +52,7 @@ impl Directory {
                 deletion.map_or(Value::Null, uint),
             ]));
         }
-        Ok(hash_value("directory", &array(entries)))
+        Ok(array(entries))
     }
 }
 
