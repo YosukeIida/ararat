@@ -14,6 +14,8 @@ use super::{
     wire::{Clock, Key, Operation, Verb, hex, unhex},
 };
 
+mod units;
+pub(super) use units::{Grouping, ordered_units, units};
 pub(crate) mod fields;
 pub(crate) mod json;
 pub use fields::expand;

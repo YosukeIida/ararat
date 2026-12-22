@@ -10,31 +10,82 @@ struct Prepared {
     writes: Value,
     rows: Value,
 }
-impl Replica<'_> {
+impl Image {
+    fn operations(
+        &self,
+        intent: &Intent,
+        now: u64,
+        view: Option<&Workspace>,
+    ) -> Result<(Clock, Vec<Operation>)> {
+        let mut ops = vec![];
+        let clock = self.state.high_water().advance(
+            None,
+            now.saturating_mul(1000),
+            self.pin.stored.local,
+        )?;
+        for (op, before) in intent.ops.iter().zip(&intent.before) {
+            let current = self.state.winning().get(&op.key);
+            let raw = current.and_then(|e| e.operation.body.as_deref());
+            if let Some(view) = &view {
+                if !view.is_archived(&op.key.id) || raw.is_none() || before.as_deref() != raw {
+                    continue;
+                }
+            }
+            if op.verb == Verb::Delete && raw.is_none() {
+                continue;
+            }
+            if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {
+                continue;
+            }
+            let verb = if op.verb == Verb::Create && current.is_some() && raw.is_none() {
+                Verb::Restore
+            } else {
+                op.verb
+            };
+            let edit = records::Edit::between(op.key.clone(), before.clone(), op.body.clone())?;
+            let updated = edit.operation(verb, clock, raw)?;
+            ops.extend(records::expand(&updated, raw)?);
+        }
+        Ok((clock, ops))
+    }
+    fn build(
+        &self,
+        keys: &ItemKeys,
+        seed: Option<&Digest>,
+        parent: &Manifest,
+        intent: &Intent,
+        now: u64,
+        view: Option<&Workspace>,
+    ) -> Result<Option<Prepared>> {
+        let (clock, ops) = self.operations(intent, now, view)?;
+        if ops.is_empty() {
+            return Ok(None);
+        }
+        self.prepare(keys, seed, parent, intent, ops, clock)
+            .map(Some)
+    }
+
     fn read_set(&self, ids: impl Iterator<Item = Digest>) -> Result<Value> {
         let mut reads = BTreeMap::new();
         for id in ids {
             let prior = self
-                .image
                 .map
                 .items
                 .get(&id)
-                .or_else(|| self.image.pin.deletions().get(&id).map(|p| &p.0))
+                .or_else(|| self.pin.deletions().get(&id).map(|p| &p.0))
                 .cloned()
                 .unwrap_or(Value::Null);
             reads.insert(id, array([bytes(id), prior, Value::Null]));
         }
-        for (index, (id, desc, _)) in self.image.directory.entries.iter().enumerate() {
-            if self.image.map.bitmap[index / 8] & (128 >> (index % 8)) == 0
-                && reads.contains_key(id)
-            {
+        for (index, (id, desc, _)) in self.directory.entries.iter().enumerate() {
+            if self.map.bitmap[index / 8] & (128 >> (index % 8)) == 0 && reads.contains_key(id) {
                 reads.insert(
                     *id,
                     array([
                         bytes(id),
                         desc.clone(),
                         array([
-                            bytes(self.image.directory.base),
+                            bytes(self.directory.base),
                             uint(index as u64),
                             bytes(entry_hash(*id, desc)?),
                         ]),
@@ -44,45 +95,54 @@ impl Replica<'_> {
         }
         Ok(array(reads.into_values()))
     }
-    fn prepare(
-        &self,
-        s: &Session<'_>,
-        intent: &Intent,
-        ops: Vec<Operation>,
-        clock: Clock,
-    ) -> Result<Prepared> {
-        let parent = self.image.pin.manifest()?;
-        let author = self.image.pin.stored.local;
-        let (_, incarnation) = self.image.pin.member(author)?;
-        let deps = dots(s.epoch, &parent.positions)?;
-        let sequence = deps
+    fn next_position(&self, parent: &Manifest) -> Result<(merge::Dot, Vec<merge::Dot>)> {
+        let epoch = natural(&tuple::<6>(&parent.scope)?[3])?;
+        let author = self.pin.stored.local;
+        let (_, incarnation) = self.pin.member(author)?;
+        let deps = dots(epoch, &parent.positions)?;
+        let seq = deps
             .iter()
             .find(|d| d.device == author)
             .map_or(0, |d| d.seq)
             .checked_add(1)
             .ok_or_else(|| invalid("Writer sequence exhausted"))?;
+        Ok((
+            merge::Dot {
+                device: author,
+                incarnation,
+                epoch,
+                seq,
+            },
+            deps,
+        ))
+    }
+    fn prepare(
+        &self,
+        keys: &ItemKeys,
+        seed: Option<&Digest>,
+        parent: &Manifest,
+        intent: &Intent,
+        ops: Vec<Operation>,
+        clock: Clock,
+    ) -> Result<Prepared> {
+        let (dot, deps) = self.next_position(parent)?;
+        let author = dot.device;
         let slot = Slot {
-            scope: parent.scope,
+            scope: parent.scope.clone(),
             author,
-            incarnation,
-            sequence,
+            incarnation: dot.incarnation,
+            sequence: dot.seq,
             operation: intent.id,
             expires: intent.expires,
-        };
-        let dot = merge::Dot {
-            device: author,
-            incarnation,
-            epoch: s.epoch,
-            seq: sequence,
         };
         let mut targets = BTreeMap::new();
         for op in &ops {
             let f = family(&op.key);
-            let name = s.keys.name(f, &op.key.id);
+            let name = keys.name(f, &op.key.id);
             targets.insert(name, (f.to_owned(), op.key.id.clone()));
         }
-        let next = self.state().merged_verified(dot, &deps, clock, ops)?;
-        let required = next.check_changes(self.state(), clock)?;
+        let next = self.state.merged_verified(dot, &deps, clock, ops)?;
+        let required = next.check_changes(&self.state, clock)?;
         let target_ids = targets
             .values()
             .map(|(_, id)| id.as_str())
@@ -92,7 +152,7 @@ impl Replica<'_> {
             if !target_ids.contains(key.id.as_str()) {
                 continue;
             }
-            let id = s.keys.name(family(key), &key.id);
+            let id = keys.name(family(key), &key.id);
             if targets.contains_key(&id) {
                 groups
                     .entry(id)
@@ -100,18 +160,27 @@ impl Replica<'_> {
                     .extend(entries.iter().cloned())
             }
         }
-        let reads = self.read_set(
+        let mut reads = self.read_set(
             targets
                 .keys()
                 .copied()
-                .chain(required.iter().map(|k| s.keys.name(family(k), &k.id)))
+                .chain(required.iter().map(|k| keys.name(family(k), &k.id)))
                 .chain(
                     intent
                         .references
                         .iter()
-                        .map(|k| s.keys.name(family(k), &k.id)),
+                        .map(|k| keys.name(family(k), &k.id)),
                 ),
         )?;
+        if seed.is_none() {
+            for read in reads.as_array_mut().unwrap() {
+                let row = read.as_array_mut().unwrap();
+                row[1] = crypto::item::descriptor([0; 16], [0; 16], [0; 32], false);
+                if !self.directory.entries.is_empty() {
+                    row[2] = array([bytes([0; 32]), uint(99999), bytes([0; 32])]);
+                }
+            }
+        }
         let mut cost = 6;
         let mut writes = vec![];
         let mut rows = vec![];
@@ -160,11 +229,15 @@ impl Replica<'_> {
             } else {
                 array(entries.iter().map(entry_value))
             };
-            let row = s.keys.seal(
-                &s.client.signing,
-                &header,
-                &array([text(kind), text(key), payload]),
-            )?;
+            let plain = array([text(kind), text(key), payload]);
+            let padded = (encode(&plain).len() + 4).next_multiple_of(1024);
+            let row = if padded >= crypto::item::ITEM_LIMIT {
+                Value::Null
+            } else if let Some(seed) = seed {
+                keys.seal(seed, &header, &plain)?
+            } else {
+                header.sized_row(keys, padded)
+            };
             writes.push(array([id.clone(), header.descriptor(&row)]));
             rows.push(row);
         }
@@ -172,12 +245,15 @@ impl Replica<'_> {
             cost,
             slot,
             clock,
-            dependencies: parent.positions,
+            dependencies: parent.positions.clone(),
             reads,
             writes: array(writes),
             rows: array(rows),
         })
     }
+}
+
+impl Replica<'_> {
     fn sign(&self, s: &Session<'_>, p: Prepared, ticket: Value, floor: u64) -> Result<Vec<u8>> {
         let parent = self.image.pin.manifest()?;
         let revision = parent
@@ -190,14 +266,8 @@ impl Replica<'_> {
         if number(&tuple::<6>(&ticket)?[2])? > now {
             now = s.client.time()?;
         }
-        p.slot.check(
-            &key,
-            &ticket,
-            &ticket,
-            now,
-            self.image.pin.hash(),
-            revision,
-        )?;
+        p.slot
+            .check(&key, &ticket, &ticket, now, self.image.pin.hash(), revision)?;
         if floor < self.image.pin.floor || floor >= revision {
             return Err(invalid("Invalid collection floor"));
         }
@@ -366,8 +436,6 @@ impl Replica<'_> {
         local: &Workspace,
         now: u64,
     ) -> Result<Option<Prepared>> {
-        let mut ops = vec![];
-
         let view = if intent.clear {
             let pending = self
                 .image
@@ -386,38 +454,14 @@ impl Replica<'_> {
         } else {
             None
         };
-        let clock = self.state().high_water().advance(
-            None,
-            now.saturating_mul(1000),
-            self.image.pin.stored.local,
-        )?;
-        for (op, before) in intent.ops.iter().zip(&intent.before) {
-            let current = self.state().winning().get(&op.key);
-            let raw = current.and_then(|e| e.operation.body.as_deref());
-            if let Some(view) = &view {
-                if !view.is_archived(&op.key.id) || raw.is_none() || before.as_deref() != raw {
-                    continue;
-                }
-            }
-            if op.verb == Verb::Delete && raw.is_none() {
-                continue;
-            }
-            if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {
-                continue;
-            }
-            let verb = if op.verb == Verb::Create && current.is_some() && raw.is_none() {
-                Verb::Restore
-            } else {
-                op.verb
-            };
-            let edit = records::Edit::between(op.key.clone(), before.clone(), op.body.clone())?;
-            let updated = edit.operation(verb, clock, raw)?;
-            ops.extend(records::expand(&updated, raw)?);
-        }
-        if ops.is_empty() {
-            return Ok(None);
-        }
-        self.prepare(s, intent, ops, clock).map(Some)
+        self.image.build(
+            &s.keys,
+            Some(&s.client.signing),
+            &self.image.pin.manifest()?,
+            intent,
+            now,
+            view.as_ref(),
+        )
     }
     fn run_sync(
         &mut self,
@@ -505,7 +549,7 @@ impl Replica<'_> {
             }
             let now = client.request_time(seconds)?;
             let mut pace = pace::Pace::load(self.db)?;
-            let Some(intent) = self.image.queue.front() else {
+            if self.image.queue.is_empty() {
                 if let Some(schedule) = &mut pace
                     && let Some(progress) = schedule.check(self, &s, now, None)?
                 {
@@ -513,36 +557,18 @@ impl Replica<'_> {
                 }
                 return Ok(Progress::Current);
             };
-            let mut count = 1;
-            let mut batch = intent.clone();
-            if pace.is_some() && !batch.clear && batch.expires == 0 {
-                for next in self.image.queue.iter().skip(1) {
-                    if !batch.combine(next) {
-                        break;
-                    }
-                    count += 1;
-                }
-                if count > 1 {
-                    batch.id = crypto::random()?;
-                }
-            }
-            let mut prepared = self.build(&s, &batch, local, now);
-            if count > 1
-                && !matches!(&prepared,Ok(Some(p)) if p.fits(4096)? && self.image.pin.fits_day(p.cost)?)
-            {
-                batch = intent.clone();
-                count = 1;
-                prepared = self.build(&s, &batch, local, now);
-            }
-            let Some(mut p) = prepared? else {
+            let Some((count, mut batch, prepared)) = self.pack(&s, local, now, pace.is_some())?
+            else {
+                return Ok(Progress::Current);
+            };
+            let Some(mut p) = prepared else {
                 self.image.queue.pop_front();
                 self.save()?;
                 continue;
             };
-            if let Some(schedule) = &mut pace
-                && !p.fits(0)?
-            {
-                return schedule.oversized(self.db);
+            if !p.fits(&self.image.pin, 0)? {
+                self.partition(&s.keys, &p, local)?;
+                continue;
             }
             let cost = p.cost;
             if let Some(schedule) = &mut pace
@@ -555,6 +581,7 @@ impl Replica<'_> {
                 p.slot.expires = batch.expires;
             }
             if count > 1 {
+                batch.plan = Plan::Packed;
                 self.image.queue.drain(..count);
                 self.image.queue.push_front(batch);
                 self.save()?;
@@ -579,7 +606,7 @@ impl Replica<'_> {
                     .iter()
                     .map(|v| fixed(&tuple::<3>(v)?[0]))
                     .collect::<Result<Vec<_>>>()?;
-                if self.read_set(ids.into_iter())? != p.reads
+                if self.image.read_set(ids.into_iter())? != p.reads
                     || self.image.queue[0].clear
                     || hash_value("manifest", parent) != self.image.pin.hash()
                 {
@@ -601,20 +628,32 @@ impl Replica<'_> {
     }
 }
 
+mod plan;
+pub(in crate::sync) use plan::import_conflict;
 impl Prepared {
-    fn fits(&self, overhead: usize) -> Result<bool> {
+    fn fits(&self, pin: &StatePin, margin: usize) -> Result<bool> {
         Ok(list(&self.reads)?.len() <= 2048
-            && [&self.reads, &self.writes, &self.rows, &self.dependencies]
+            && !list(&self.rows)?.iter().any(Value::is_null)
+            && pin.fits_day(self.cost)?
+            && [&self.reads, &self.writes, &self.rows]
                 .iter()
                 .map(|v| encode(v).len())
                 .sum::<usize>()
-                + overhead
+                + self.overhead()
+                + margin
                 <= LOG_LIMIT)
+    }
+    fn overhead(&self) -> usize {
+        1024 + 2 * encode(&self.dependencies).len()
     }
 }
 impl Intent {
     fn combine(&mut self, next: &Intent) -> bool {
-        if next.clear || next.expires != 0 || self.ops.len() + next.ops.len() > 2048 {
+        if !matches!(next.plan, Plan::Open)
+            || next.clear
+            || next.expires != 0
+            || self.ops.len() + next.ops.len() > 2048
+        {
             return false;
         }
         for (op, before) in next.ops.iter().zip(&next.before) {
@@ -624,23 +663,18 @@ impl Intent {
                 return false;
             }
         }
-        let mut indices = Vec::with_capacity(next.ops.len());
-        for (op, before) in next.ops.iter().zip(&next.before) {
-            if let Some(i) = self.ops.iter().position(|p| p.key == op.key) {
-                indices.push(i);
+        for (old, (op, before)) in next.ops.iter().zip(&next.before).enumerate() {
+            let new = if let Some(i) = self.ops.iter().position(|p| p.key == op.key) {
                 self.ops[i].body = op.body.clone();
+                i
             } else {
-                indices.push(self.ops.len());
                 self.ops.push(op.clone());
                 self.before.push(before.clone());
-            }
+                self.ops.len() - 1
+            };
+            self.inherit_edits(next, old, new);
         }
         self.references.extend_from_slice(&next.references);
-        self.edits.extend(
-            next.edits
-                .iter()
-                .map(|edit| edit.iter().map(|&i| indices[i]).collect()),
-        );
         true
     }
 }
@@ -649,7 +683,9 @@ impl Intent {
 fn combine_requires_the_previous_value_as_the_next_precondition() {
     let mut first = Intent {
         id: [1; 16],
-        edits: vec![vec![0]],
+        history: BTreeMap::new(),
+        edits: BTreeMap::from([([1; 16], BTreeSet::from([0]))]),
+        plan: Plan::Open,
         clear: false,
         expires: 0,
         references: vec![],

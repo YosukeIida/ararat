@@ -30,6 +30,7 @@ mod pace;
 mod receive;
 mod reset;
 mod send;
+pub(super) use send::import_conflict;
 pub use pace::{Limit, SendStatus};
 use reset::{Contact, Contacts, Recovery};
 pub use reset::{Notice, Review, StopReason};
@@ -63,9 +64,18 @@ pub enum Progress {
     ResetRoster,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+enum Plan {
+    Open,
+    Packed,
+    Oversized,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Intent {
-    edits: Vec<Vec<usize>>,
+    edits: BTreeMap<Group, BTreeSet<usize>>,
+    history: BTreeMap<Key, Vec<(Vec<u8>, Vec<Group>)>>,
+    plan: Plan,
     id: Group,
     ops: Vec<Operation>,
     before: Vec<Option<Vec<u8>>>,
@@ -74,6 +84,32 @@ struct Intent {
     #[serde(skip)]
     expires: u64,
 }
+
+impl Intent {
+    fn inherit_edits(&mut self, source: &Self, old: usize, new: usize) {
+        let key = &source.ops[old].key;
+        if let Some(history) = source.history.get(key) {
+            self.history.insert(key.clone(), history.clone());
+        }
+        for (&id, indices) in &source.edits {
+            if indices.contains(&old) {
+                self.edits.entry(id).or_default().insert(new);
+            }
+        }
+    }
+
+    fn remove_op(&mut self, i: usize) {
+        self.history.remove(&self.ops.remove(i).key);
+        self.before.remove(i);
+        self.edits.retain(|_, indices| {
+            indices.remove(&i);
+            let later = indices.split_off(&i);
+            indices.extend(later.into_iter().map(|j| j - 1));
+            !indices.is_empty()
+        });
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Image {
     pin: StatePin,
@@ -226,6 +262,10 @@ impl Image {
             .flat_map(|intent| intent.ops.iter().map(|op| op.key.id.clone())).collect()
     }
 
+    fn pending(&self) -> usize {
+        self.queue.iter().flat_map(|i| i.edits.keys()).collect::<BTreeSet<_>>().len()
+    }
+
     fn queue_clear(&mut self, ids: &[String]) -> Result<()> {
         let mut seen = self.waiting_clear();
         let ops: Vec<_> = ids
@@ -237,9 +277,12 @@ impl Image {
                 body: None,
             })
             .collect();
+        let edit = crypto::random()?;
         for chunk in ops.chunks(64) {
             self.queue.push_back(Intent {
-                edits: vec![(0..chunk.len()).collect()],
+                history: BTreeMap::new(),
+                edits: BTreeMap::from([(edit, (0..chunk.len()).collect())]),
+                plan: Plan::Open,
                 id: crypto::random()?,
                 before: chunk
                     .iter()
@@ -480,7 +523,7 @@ impl<'a> Replica<'a> {
         &self.image.state
     }
     pub fn pending(&self) -> usize {
-        self.image.queue.iter().map(|i| i.edits.len()).sum()
+        self.image.pending()
     }
     pub fn workspace(&self, local: &Workspace) -> Result<Workspace> {
         self.state().workspace(local)
@@ -514,7 +557,9 @@ impl<'a> Replica<'a> {
         references: Vec<Key>,
     ) -> Result<()> {
         self.image.queue.push_back(Intent {
-            edits: vec![(0..ops.len()).collect()],
+            history: BTreeMap::new(),
+            edits: BTreeMap::from([(crypto::random()?, (0..ops.len()).collect())]),
+            plan: Plan::Open,
             before,
             id: crypto::random()?,
             ops,
@@ -831,7 +876,9 @@ fn changes(before: &Workspace, after: &Workspace, excluded: &BTreeSet<Key>) -> R
         return Ok(None);
     }
     Ok(Some(Intent {
-        edits: vec![(0..ops.len()).collect()],
+        history: BTreeMap::new(),
+        edits: BTreeMap::from([(crypto::random()?, (0..ops.len()).collect())]),
+        plan: Plan::Open,
         id: crypto::random()?,
         before: prior,
         ops,
@@ -899,17 +946,12 @@ pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
 
 pub(crate) fn pending_count(db: &rusqlite::Transaction<'_>) -> Result<u64> {
     let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica ORDER BY slot DESC LIMIT 1", [], |row| row.get(0))?;
-    let (image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
-    let extra: i64 = db.query_row(
-        "SELECT count(*) FROM sync_outbox WHERE status='state' AND ordinal>?1",
-        [image.imported],
-        |row| row.get(0),
-    )?;
-    let mut count = extra as u64;
+    let (mut image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
     for id in ids {
-        count += journal::load_intent(db, id)?.edits.len() as u64;
+        image.queue.push_back(journal::load_intent(db, id)?);
     }
-    Ok(count)
+    image.import_pending(db)?;
+    Ok(image.pending() as u64)
 }
 
 fn captured(db: &Connection) -> Result<Vec<(i64, Intent)>> {

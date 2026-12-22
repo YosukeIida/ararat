@@ -1,0 +1,650 @@
+use super::*;
+
+impl Intent {
+    fn grouping(&self, local: &Workspace, split_runs: bool) -> Result<records::Grouping> {
+        let edits = self
+            .ops
+            .iter()
+            .zip(&self.before)
+            .map(|(op, before)| {
+                records::Edit::between(op.key.clone(), before.clone(), op.body.clone())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        records::ordered_units(&edits, local, split_runs)
+    }
+
+    fn part(&self, indices: &[usize]) -> Result<Self> {
+        let mut part = Self {
+            id: crypto::random()?,
+            plan: Plan::Packed,
+            history: BTreeMap::new(),
+            edits: BTreeMap::new(),
+            references: self.references.clone(),
+            clear: self.clear,
+            expires: 0,
+            ops: indices.iter().map(|&i| self.ops[i].clone()).collect(),
+            before: indices.iter().map(|&i| self.before[i].clone()).collect(),
+        };
+        for (new, &old) in indices.iter().enumerate() {
+            part.inherit_edits(self, old, new);
+        }
+        Ok(part)
+    }
+}
+
+impl Replica<'_> {
+    pub(super) fn partition(
+        &mut self,
+        keys: &ItemKeys,
+        p: &Prepared,
+        local: &Workspace,
+    ) -> Result<()> {
+        let parts = self.parts(&self.image.queue[0], keys, p, local)?;
+        self.image.queue.pop_front();
+        for part in parts.into_iter().rev() {
+            self.image.queue.push_front(part);
+        }
+        self.save()
+    }
+
+    fn parts(
+        &self,
+        intent: &Intent,
+        keys: &ItemKeys,
+        p: &Prepared,
+        local: &Workspace,
+    ) -> Result<Vec<Intent>> {
+        let mut units = intent.grouping(local, false)?.units;
+        if units.len() == 1 {
+            units = intent.grouping(local, true)?.units;
+        }
+        let mut parts = Vec::new();
+        if units.len() == 1 {
+            let mut held = intent.part(&units[0])?;
+            held.plan = Plan::Oversized;
+            parts.push(held);
+        } else {
+            let mut sizes = BTreeMap::new();
+            for read in list(&p.reads)? {
+                let [id, old, ordinal] = tuple(read)?;
+                sizes.insert(
+                    fixed::<32>(id)?,
+                    (
+                        encode(read).len(),
+                        if old.is_null() || !ordinal.is_null() {
+                            3
+                        } else {
+                            2
+                        },
+                    ),
+                );
+            }
+            for (write, row) in list(&p.writes)?.iter().zip(list(&p.rows)?) {
+                let name = fixed::<32>(&tuple::<2>(write)?[0])?;
+                sizes.get_mut(&name).unwrap().0 += encode(write).len()
+                    + if row.is_null() {
+                        LOG_LIMIT
+                    } else {
+                        encode(row).len()
+                    };
+            }
+            let mut indices = vec![];
+            let mut bytes = 0;
+            let mut cost = 6;
+            let mut reads = 0;
+            for unit in &units {
+                let names = unit
+                    .iter()
+                    .map(|&i| {
+                        let key = &intent.ops[i].key;
+                        keys.name(family(key), &key.id)
+                    })
+                    .collect::<BTreeSet<_>>();
+                let (size, rows) = names
+                    .iter()
+                    .filter_map(|name| sizes.get(name))
+                    .fold((0, 0), |(a, b), (n, c)| (a + n, b + c));
+                if !indices.is_empty()
+                    && (bytes + size + p.overhead() + 1024 > LOG_LIMIT
+                        || reads + names.len() > 2048
+                        || !self.image.pin.fits_day(cost + rows)?)
+                {
+                    parts.push(intent.part(&indices)?);
+                    indices.clear();
+                    bytes = 0;
+                    reads = 0;
+                    cost = 6;
+                }
+                indices.extend_from_slice(unit);
+                bytes += size;
+                reads += names.len();
+                cost += rows;
+            }
+            if parts.is_empty() {
+                let middle = units[..units.len() / 2].iter().map(Vec::len).sum::<usize>();
+                parts.push(intent.part(&indices[..middle])?);
+                indices.drain(..middle);
+            }
+            parts.push(intent.part(&indices)?);
+        }
+        Ok(parts)
+    }
+
+    pub(super) fn pack(
+        &mut self,
+        s: &Session<'_>,
+        local: &Workspace,
+        now: u64,
+        paced: bool,
+    ) -> Result<Option<(usize, Intent, Option<Prepared>)>> {
+        if matches!(self.image.queue[0].plan, Plan::Oversized)
+            && !self.resume_held(s, local, now)?
+        {
+            return Ok(None);
+        }
+        let q = &self.image.queue;
+        let first = &q[0];
+        if paced && !first.clear && first.expires == 0 && matches!(first.plan, Plan::Open) {
+            let mut upper = q.len();
+            let mut lower = 1;
+            let mut best = None;
+            let mut n = upper;
+            while lower < upper {
+                let mut batch = first.clone();
+                for (i, next) in q.iter().enumerate().take(n).skip(1) {
+                    if !batch.combine(next) {
+                        n = i;
+                        upper = i;
+                        break;
+                    }
+                }
+                if n == 1 {
+                    break;
+                }
+                batch.id = crypto::random()?;
+                if let Ok(Some(p)) = self.build(s, &batch, local, now)
+                    && p.fits(&self.image.pin, 0)?
+                {
+                    lower = n;
+                    best = Some((n, batch, Some(p)));
+                } else {
+                    upper = n - 1;
+                }
+                n = (upper + lower).div_ceil(2);
+            }
+            if best.is_some() {
+                return Ok(best);
+            }
+        }
+        Ok(Some((1, first.clone(), self.build(s, first, local, now)?)))
+    }
+}
+
+fn same_value(local: &Workspace, key: &Key, old: &[u8], new: &[u8]) -> Result<bool> {
+    if old == new {
+        return Ok(true);
+    }
+    if key.kind != "item" {
+        return Ok(false);
+    }
+    let (Some(records::Body::Item(mut a)), Some(records::Body::Item(b))) =
+        (records::parse(key, old)?, records::parse(key, new)?)
+    else {
+        return Ok(false);
+    };
+    if a.membership.parent != b.membership.parent {
+        return Ok(false);
+    }
+    if let Some(parent) = &b.membership.parent {
+        let children = local.children(parent);
+        let rank = |order: &String| {
+            children
+                .iter()
+                .filter(|i| i.id != key.id && (&i.membership.order, &i.id) < (order, &key.id))
+                .count()
+        };
+        if rank(&a.membership.order) != rank(&b.membership.order) {
+            return Ok(false);
+        }
+    }
+    a.membership = b.membership.clone();
+    Ok(a == b)
+}
+
+impl Image {
+    fn rebase_held(
+        &mut self,
+        local: &Workspace,
+    ) -> Result<(BTreeSet<Key>, BTreeMap<String, String>)> {
+        let mut view = self.state.workspace(local)?;
+        let mut removed = BTreeSet::new();
+        let Some(head) = self.queue.front() else {
+            return Ok((removed, BTreeMap::new()));
+        };
+        let mut all = head.part(&[])?;
+        all.references.clear();
+        all.clear = false;
+        let mut keys = Vec::new();
+        let mut changes = BTreeMap::new();
+        for (i, intent) in self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, intent)| !intent.clear)
+        {
+            for (j, (op, before)) in intent.ops.iter().zip(&intent.before).enumerate() {
+                changes
+                    .entry(&op.key)
+                    .or_insert_with(|| {
+                        keys.push(&op.key);
+                        Vec::new()
+                    })
+                    .push((i, intent, j, op, before));
+            }
+        }
+        let mut sources = Vec::new();
+        for key in keys {
+            let (&(i, first, j, original, base), rest) = changes
+                .get(key)
+                .and_then(|v| v.split_first())
+                .ok_or_else(|| invalid("Missing sync edit"))?;
+            let mut op = original.clone();
+            let current = self
+                .state
+                .winning()
+                .get(key)
+                .and_then(|e| e.operation.body.clone());
+            if current.is_none()
+                && (op.verb == Verb::Delete || op.verb == Verb::Put && records::entity(&key.kind))
+            {
+                removed.insert(key.clone());
+                continue;
+            }
+            let edit = records::Edit::between(key.clone(), base.clone(), op.body)?;
+            op.body = edit
+                .reapply(current.as_deref())
+                .map_err(records::ApplyError::error)?;
+            let index = all.ops.len();
+            all.inherit_edits(first, j, index);
+            let mut origins = BTreeMap::from([(i, first)]);
+            for &(source, intent, old, next, previous) in rest {
+                origins.insert(source, intent);
+                let (before, prior) = if matches!(next.verb, Verb::Create | Verb::Restore) {
+                    (base, &current)
+                } else {
+                    (previous, &op.body)
+                };
+                let edit = records::Edit::between(key.clone(), before.clone(), next.body.clone())?;
+                let body = edit
+                    .reapply(prior.as_deref())
+                    .map_err(records::ApplyError::error)?;
+                all.track_edit(intent, old, &op, body.as_deref(), local)?;
+                op.body = body;
+            }
+            if op.body.is_none() {
+                op.verb = Verb::Delete;
+            } else if current.is_some() {
+                op.verb = Verb::Put;
+            }
+            sources.push(origins);
+            for action in
+                records::reflect(local, &view, key, op.body.as_deref(), &BTreeSet::new(), 0)?
+            {
+                view.apply(&action);
+            }
+            all.ops.push(op);
+            all.before.push(current);
+        }
+        view.repair_tree();
+        let repaired = records::project(&view)?;
+        for i in (0..all.ops.len()).rev() {
+            let op = &mut all.ops[i];
+            if op.key.kind == "item"
+                && op.body.is_some()
+                && let Some(raw) = repaired.get(&op.key)
+            {
+                op.body = Some(raw.clone());
+            }
+            if op.body == all.before[i] {
+                removed.insert(op.key.clone());
+                all.remove_op(i);
+                sources.remove(i);
+            }
+        }
+        let mut ordered = VecDeque::new();
+        let mut free = Vec::new();
+        let groups = all.grouping(&view, false)?;
+        let parents = groups.departures.values().collect::<BTreeSet<_>>();
+        for unit in groups.units {
+            let origins = unit
+                .iter()
+                .flat_map(|&j| &sources[j])
+                .collect::<BTreeMap<_, _>>();
+            let held = origins.values().any(|source| {
+                matches!(source.plan, Plan::Oversized) && source.ops.len() <= unit.len()
+            }) || unit.iter().any(|&j| parents.contains(&all.ops[j].key.id));
+            if !held && origins.values().all(|source| source.references.is_empty()) {
+                free.extend(unit);
+                continue;
+            }
+            if !free.is_empty() {
+                ordered.push_back(all.part(&free)?);
+                free.clear();
+            }
+            let mut part = all.part(&unit)?;
+            if held {
+                part.plan = Plan::Oversized;
+            }
+            for source in origins.values() {
+                part.references.extend_from_slice(&source.references);
+            }
+            ordered.push_back(part);
+        }
+        if !free.is_empty() {
+            ordered.push_back(all.part(&free)?);
+        }
+        ordered.extend(
+            self.queue
+                .iter()
+                .filter(|i| i.clear && !i.ops.is_empty())
+                .cloned(),
+        );
+        for (old, new) in self.queue.iter().zip(&mut ordered) {
+            if old.ops == new.ops
+                && old.before == new.before
+                && old.edits == new.edits
+                && old.references == new.references
+                && old.history == new.history
+                && old.plan == new.plan
+            {
+                new.id = old.id;
+            }
+        }
+        self.queue = ordered;
+        Ok((removed, groups.departures))
+    }
+}
+
+impl Replica<'_> {
+    pub(in crate::sync::replica) fn resume_held(
+        &mut self,
+        s: &Session<'_>,
+        local: &Workspace,
+        now: u64,
+    ) -> Result<bool> {
+        let saved: Option<Vec<u8>> =
+            self.db
+                .query_row("SELECT reservation FROM sync_pace", [], |r| r.get(0))?;
+        if let Some(raw) = saved {
+            let signed = decode(&raw, LOG_LIMIT)?;
+            let [_, _, _, seq, _, expires] = tuple(&tuple::<2>(&signed)?[0])?;
+            let seq = natural(seq)?;
+            if natural(expires)? > now
+                && !dots(s.epoch, &self.image.pin.manifest()?.positions)?
+                    .iter()
+                    .any(|d| d.device == self.image.pin.stored.local && d.seq >= seq)
+            {
+                return Ok(false);
+            }
+        }
+        let (removed, departures) = self.image.rebase_held(local)?;
+        let mut blocked = BTreeSet::new();
+        let mut index = 0;
+        while let Some(intent) = self.image.queue.get(index) {
+            if intent.depends_on(&blocked, local)? {
+                let mut waiting = Vec::new();
+                let mut free = Vec::new();
+                for unit in intent.grouping(local, false)?.units {
+                    let part = intent.part(&unit)?;
+                    if part.depends_on(&blocked, local)? {
+                        part.block(&mut blocked, &departures)?;
+                        waiting.extend(unit);
+                    } else {
+                        free.extend(unit);
+                    }
+                }
+                if free.is_empty() {
+                    index += 1;
+                    continue;
+                }
+                let next = intent.part(&free)?;
+                let held = intent.part(&waiting)?;
+                self.image.queue[index] = held;
+                index += 1;
+                self.image.queue.insert(index, next);
+                continue;
+            }
+            if let Some(p) = self.build(s, intent, local, now)?
+                && !p.fits(&self.image.pin, 0)?
+            {
+                let parts = self.parts(intent, &s.keys, &p, local)?;
+                if parts.len() > 1 {
+                    self.image.queue.remove(index);
+                    for part in parts.into_iter().rev() {
+                        self.image.queue.insert(index, part);
+                    }
+                } else {
+                    intent.block(&mut blocked, &departures)?;
+                    if !matches!(intent.plan, Plan::Oversized) {
+                        let held = &mut self.image.queue[index];
+                        held.plan = Plan::Oversized;
+                        held.id = crypto::random()?;
+                    }
+                    index += 1;
+                }
+                continue;
+            }
+            let mut next = self.image.queue.remove(index).unwrap();
+            if matches!(next.plan, Plan::Oversized) {
+                next.id = crypto::random()?;
+                next.plan = Plan::Packed;
+            }
+            self.image.queue.push_front(next);
+            self.persist(Change::Rebase(removed))?;
+            return Ok(true);
+        }
+        if self.blocked_restores().is_empty()
+            && self.image.attempt.is_none()
+            && self.image.queue.iter().all(|i| i.expires <= now)
+        {
+            self.image.ack_limit = self.image.revision()?;
+        }
+        self.persist(Change::Rebase(removed))?;
+        Ok(false)
+    }
+}
+
+impl Intent {
+    fn track_edit(
+        &mut self,
+        source: &Intent,
+        old: usize,
+        op: &Operation,
+        body: Option<&[u8]>,
+        local: &Workspace,
+    ) -> Result<()> {
+        let j = self.ops.len();
+        if let Some(raw) = &op.body
+            && let Some(after) = body
+        {
+            let history = self.history.entry(op.key.clone()).or_default();
+            for (n, (earlier, _)) in history.iter().enumerate() {
+                if same_value(local, &op.key, earlier, after)? {
+                    for (_, ids) in history.drain(n..) {
+                        for id in ids {
+                            if let Some(indices) = self.edits.get_mut(&id) {
+                                indices.remove(&j);
+                                if indices.is_empty() {
+                                    self.edits.remove(&id);
+                                }
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            let added = source
+                .edits
+                .iter()
+                .filter_map(|(id, indices)| {
+                    (indices.contains(&old)
+                        && !self.edits.get(id).is_some_and(|prior| prior.contains(&j)))
+                    .then_some(*id)
+                })
+                .collect();
+            history.push((raw.clone(), added));
+        }
+        self.inherit_edits(source, old, j);
+        Ok(())
+    }
+
+    fn block(
+        &self,
+        blocked: &mut BTreeSet<String>,
+        departures: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        for op in &self.ops {
+            blocked.insert(op.key.id.clone());
+            if let Some(parent) = departures.get(&op.key.id) {
+                blocked.insert(parent.clone());
+            }
+            if let Some(raw) = &op.body
+                && let Some(records::Body::Space(space)) = records::parse(&op.key, raw)?
+            {
+                blocked.extend([space.today, space.pinned, space.favorites]);
+            }
+        }
+        Ok(())
+    }
+
+    fn depends_on(&self, blocked: &BTreeSet<String>, local: &Workspace) -> Result<bool> {
+        if blocked.is_empty() {
+            return Ok(false);
+        }
+        if self.references.iter().any(|key| blocked.contains(&key.id)) {
+            return Ok(true);
+        }
+        for op in &self.ops {
+            if blocked.contains(&op.key.id) {
+                return Ok(true);
+            }
+            let Some(raw) = &op.body else {
+                continue;
+            };
+            let target = match records::parse(&op.key, raw)? {
+                Some(records::Body::Item(item)) => {
+                    if blocked.contains(&item.profile) {
+                        return Ok(true);
+                    }
+                    if let Some(parent) = item.membership.parent.or(item.source_today)
+                        && (blocked.contains(&parent)
+                            || local.ancestors(&parent).any(|a| blocked.contains(&a.id)))
+                    {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+                Some(records::Body::Space(space)) => {
+                    if blocked.contains(&space.profile) {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+                Some(records::Body::RoutingRule(rule)) => {
+                    if blocked.contains(&rule.profile) {
+                        return Ok(true);
+                    }
+                    rule.destination
+                }
+                Some(records::Body::RoutingDefault(target)) => target,
+                _ => continue,
+            };
+            match target {
+                records::Target::Space { id } | records::Target::LittleWindow { profile: id }
+                    if blocked.contains(&id) =>
+                {
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+}
+
+pub(in crate::sync) fn import_conflict(
+    db: &Connection,
+    before: &Workspace,
+    after: &Workspace,
+    millis: u64,
+) -> Result<Option<crate::storage::ImportConflict>> {
+    let moved = |id: &str| {
+        before
+            .items
+            .get(id)
+            .zip(after.items.get(id))
+            .is_some_and(|(a, b)| a.profile_id != b.profile_id)
+    };
+    if !before.items.keys().any(|id| moved(id)) {
+        return Ok(None);
+    }
+    let Some(intent) = changes(before, after, &BTreeSet::new())? else {
+        return Ok(None);
+    };
+    let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
+        "SELECT image,anchor FROM sync_replica ORDER BY slot DESC LIMIT 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let (mut image, _, _, _) = Image::load(db, &raw, &anchor)?;
+    let mut manifest = image.pin.manifest()?;
+    let [_, _, group, epoch, _, _] = tuple(&manifest.scope)?;
+    let epoch = natural(epoch)?;
+    let keys = ItemKeys::new(&[0; 32], fixed(group)?, epoch);
+    image.import_pending(db)?;
+    for pending in &image.queue {
+        let (clock, ops) =
+            image.operations(pending, millis / 1000, pending.clear.then_some(before))?;
+        if ops.is_empty() {
+            continue;
+        }
+        let (dot, deps) = image.next_position(&manifest)?;
+        image.state.merge_verified(dot, &deps, clock, ops)?;
+        let positions = manifest.positions.as_array_mut().unwrap();
+        let position = array([
+            bytes(dot.device),
+            bytes(dot.incarnation),
+            uint(dot.seq),
+            bytes([0; 32]),
+        ]);
+        if let Some(row) = positions
+            .iter_mut()
+            .find(|v| v.as_array().unwrap()[0] == bytes(dot.device))
+        {
+            *row = position;
+        } else {
+            positions.push(position);
+        }
+    }
+    let mut large = Vec::new();
+    for unit in intent.grouping(before, false)?.units {
+        let Some(root) = unit
+            .iter()
+            .map(|&i| &intent.ops[i].key)
+            .find(|k| k.kind == "item" && moved(&k.id))
+        else {
+            continue;
+        };
+        let part = intent.part(&unit)?;
+        if let Some(p) = image.build(&keys, None, &manifest, &part, millis / 1000, None)?
+            && !p.fits(&image.pin, 64 * 1024)?
+        {
+            large.push(root.id.clone());
+        }
+    }
+    Ok((!large.is_empty()).then_some(crate::storage::ImportConflict::Items(large)))
+}
+
+#[cfg(test)]
+#[path = "plan_test.rs"]
+mod plan_test;

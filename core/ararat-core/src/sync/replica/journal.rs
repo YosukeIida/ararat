@@ -3,6 +3,7 @@ use super::*;
 pub(super) enum Change<'a> {
     Control,
     Discard(BTreeSet<Key>),
+    Rebase(BTreeSet<Key>),
     Evidence,
     Install,
     Reset,
@@ -19,7 +20,8 @@ pub(super) enum Refresh {
 impl Change<'_> {
     pub(super) fn refresh(&self, current: &State) -> Refresh {
         match self {
-            Self::Discard(keys) => Refresh::Keys(keys.clone()),
+            Self::Rebase(keys) if keys.is_empty() => Refresh::None,
+            Self::Discard(keys) | Self::Rebase(keys) => Refresh::Keys(keys.clone()),
             Self::Reset => Refresh::Reset,
             Self::Install => Refresh::All,
             Self::Receive { state, .. } => {
@@ -193,7 +195,7 @@ impl Rows {
         }
         if !matches!(
             change,
-            Change::Control | Change::Discard(_) | Change::Evidence
+            Change::Control | Change::Discard(_) | Change::Rebase(_) | Change::Evidence
         ) {
             let old = match change {
                 Change::Receive { map, .. } => Some(map),
@@ -211,7 +213,7 @@ impl Rows {
                 self.put(db, Row::Deleted(id), value)?;
             }
         }
-        if !matches!(change, Change::Control | Change::Discard(_)) {
+        if !matches!(change, Change::Control | Change::Discard(_) | Change::Rebase(_)) {
             for (&n, value) in &image.pin.ancestors {
                 if !self.hashes.contains_key(&Row::Ancestor(n)) {
                     self.put(db, Row::Ancestor(n), value)?;
