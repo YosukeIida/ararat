@@ -329,7 +329,7 @@ impl EpochSecrets {
         *Self::recovery_key(recovery, "locator")
     }
 
-    fn verifiers(&self, group: Group, epoch: u64) -> [Digest; 4] {
+    pub(super) fn verifiers(&self, group: Group, epoch: u64) -> [Digest; 4] {
         [
             Self::locator(&self.recovery),
             public_key(&crypto::epoch_key(&self.content, group, epoch, "relay")),

@@ -38,7 +38,7 @@ thread_local! {
 mod reset;
 mod retention;
 pub(crate) mod rotation;
-pub use rotation::{PendingRotation, RotationBase, RotationPayload};
+pub use rotation::{RotationBase, RotationPayload, RotationStatus, RotationStep};
 mod send;
 pub(super) use send::import_conflict;
 pub use pace::{Limit, SendStatus};
@@ -223,6 +223,8 @@ fn schema(db: &Connection) -> Result<()> {
  slot INTEGER PRIMARY KEY, image BLOB NOT NULL, anchor BLOB NOT NULL, prior BLOB);
  CREATE TABLE IF NOT EXISTS sync_rows(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS sync_removals(slot INTEGER PRIMARY KEY, count INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS sync_rotation_notice(device BLOB PRIMARY KEY, hash BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS sync_rotation(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_pages(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
@@ -576,6 +578,9 @@ impl<'a> Replica<'a> {
             .optional()?;
         if prior != old || self.pins.read()? != prior {
             return Err(invalid("Stale sync writer"));
+        }
+        if matches!(change, Change::Install) {
+            tx.execute_batch("DELETE FROM sync_rotation; DELETE FROM sync_rotation_notice;")?;
         }
         if matches!(change, Change::Reset) {
             if !captured(&tx, self.image.imported)?.is_empty() {

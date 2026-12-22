@@ -213,5 +213,101 @@ fn measure_base() -> Result<()> {
         base.chunks.len(),
         base.chunks.iter().map(Vec::len).sum::<usize>()
     );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replica");
+    let db = Connection::open(&path)?;
+    db.execute_batch("PRAGMA journal_mode=WAL")?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let replica = Replica::open(&db, &pins)?;
+    let measure = |label: &str| -> Result<()> {
+        let n = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+        let page = n("PRAGMA page_size")?;
+        let allocated = page * n("PRAGMA page_count")?;
+        let free = page * n("PRAGMA freelist_count")?;
+        let wal = dir.path().join("replica-wal").metadata().unwrap().len();
+        let rows = n("SELECT count(*) FROM sync_rotation")?;
+        eprintln!(
+            "{label} allocated={allocated} live={} free={free} wal={wal} rows={rows}",
+            allocated - free
+        );
+        Ok(())
+    };
+    let mut record = Record::default();
+    let mut job = sample_job(base.index);
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    measure("before")?;
+    saved::LOCKS.with_borrow_mut(Vec::clear);
+    record.stage(&replica, &OLD, &mut job, &base.chunks)?;
+    saved::LOCKS.with_borrow_mut(|times| {
+        times.sort();
+        assert_eq!(times.len(), base.chunks.len() + 2);
+        let median = times[times.len() / 2];
+        eprintln!(
+            "transactions={} median={median:?} max={:?}",
+            times.len(),
+            times.last().unwrap()
+        );
+        assert!(median < std::time::Duration::from_millis(200));
+    });
+    measure("staged")?;
+    record.clear(&replica, RotationStep::Cancelled).unwrap();
+    measure("deleted")?;
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    measure("checkpoint")?;
+    Ok(())
+}
+
+fn sample_job(body: Value) -> Job {
+    Job {
+        tip: [1; 32],
+        revision: 1,
+        seal: [2; 32],
+        lost: vec![],
+        keep: vec![],
+        reviewed: vec![],
+        phase: Phase::Upload,
+        conflicts: 0,
+        body,
+        next: 0,
+        expires: 1800,
+    }
+}
+
+#[test]
+fn rotation_journal_rejects_stale_writers_and_rolls_back_failed_cleanup() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let stale = Replica::open(&db, &pins)?;
+    let mut writer = Replica::open(&db, &pins)?;
+    let mut record = Record::default();
+    let mut job = sample_job(Value::Null);
+    db.execute_batch("CREATE TEMP TRIGGER stop_write BEFORE INSERT ON sync_rotation WHEN new.slot=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END")?;
+    assert!(
+        record
+            .stage(&writer, &OLD, &mut job, &[vec![1], vec![2]])
+            .is_err()
+    );
+    assert!(Record::load(&db)?.job(&crypto::public_key(&OLD))?.phase == Phase::Writing);
+    assert!(saved::chunk(&db, 0, &entry(0, &[1])).is_ok());
+    db.execute_batch("DROP TRIGGER stop_write")?;
+    record.stage(&writer, &OLD, &mut job, &[vec![1], vec![2]])?;
+    let first = Record::load(&db)?;
+    writer.queue(vec![edit("during-rotation")], vec![])?;
+    assert!(record.clear(&stale, RotationStep::Cancelled).is_err());
+    job.next = 1;
+    record.save(&writer, &OLD, &job, false)?;
+    assert!(first.clear(&writer, RotationStep::Cancelled).is_err());
+    let latest = Record::load(&db)?;
+    assert_eq!(latest.job(&crypto::public_key(&OLD))?.next, 1);
+    assert!(latest.job(&crypto::public_key(&NEW)).is_err());
+    db.execute_batch("CREATE TEMP TRIGGER stop_cleanup BEFORE DELETE ON sync_rotation WHEN old.slot=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END")?;
+    assert!(latest.clear(&writer, RotationStep::Cancelled).is_err());
+    assert!(saved::chunk(&db, 0, &entry(0, &[1])).is_ok());
+    assert!(saved::chunk(&db, 1, &entry(1, &[1])).is_err());
+    db.execute_batch("DROP TRIGGER stop_cleanup")?;
+    latest.clear(&writer, RotationStep::Cancelled).unwrap();
+    assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
     Ok(())
 }
