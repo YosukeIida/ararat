@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-22T08:45:03Z'
+updated_date: '2026-12-22T08:53:57Z'
 labels: []
 dependencies:
   - TASK-101
@@ -96,4 +96,6 @@ ordinal: 110000
 2026-12-22: 最後の載せ替えは審査で受理（syncarchive-review-8.md，必須なし）．Rust 1,408 件，npm 148 と HTTP 108 が成功．残りは乱数の 500 本と，TASK-116，117 の画面の後の統合．
 
 2026-12-22: 乱数の試験 500 本（63000〜63499．うち 250 本は期限切れの削除が起きる条件）は失敗 0．統合は TASK-117 の画面の次．
+
+2026-12-22: develop aa6ccd43 の上に載せ替えて feat/sync-archive-retention を push し，統合を依頼した（orch-to-design-archive-167.md）．
 <!-- SECTION:NOTES:END -->
