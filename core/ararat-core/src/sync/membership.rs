@@ -635,8 +635,19 @@ impl Proposal {
 
     pub fn rotate(request: DeviceRotation<'_>) -> Result<Self> {
         let DeviceRotation { epoch, author, selection, lease, snapshot_id, cut } = request;
-        let target = AdmissionTarget::current(epoch);
         let initiator = author.candidate()?.id;
+        let (members, _) = Self::survivors(epoch, initiator, selection)?;
+        let secrets = EpochSecrets::generate()?;
+        let snapshot = snapshot::seal_rotation(epoch, cut, &secrets.content, snapshot_id, &author.signing, None)?;
+        let (mut proposal, capsule) = Self::rotation_roster(epoch, &author.signing, &members,
+            &secrets, digest(&snapshot.manifest), &cut.heads())?;
+        proposal.rotation = Some(Rotation { lease, snapshot, capsule, secrets });
+        Ok(proposal)
+    }
+
+    pub(super) fn survivors(
+        epoch: &Epoch, initiator: Device, selection: RecoverySelection<'_>,
+    ) -> Result<(BTreeMap<Device, Member>, Vec<Device>)> {
         epoch.latest_key(&initiator)?;
         let mut members = epoch.roster().tip().members.clone();
         if selection.lost.iter().any(|id| !members.contains_key(id)) {
@@ -647,25 +658,39 @@ impl Proposal {
             return Err(invalid("Kept device is outside the confirmed removal choices"));
         }
         members.retain(|id, _| !removals.contains(id) || selection.keep.contains(id));
-        let secrets = EpochSecrets::generate()?;
+        Ok((members, removals))
+    }
+
+    pub(super) fn rotation_roster(
+        epoch: &Epoch, seed: &Digest, members: &BTreeMap<Device, Member>,
+        secrets: &EpochSecrets, base: Digest, cutoff: &[Head],
+    ) -> Result<(Self, Vec<u8>)> {
+        let initiator = digest(&public_key(seed));
+        if !members.contains_key(&initiator) {
+            return Err(invalid("Rotation must preserve its sponsor"));
+        }
+        let target = AdmissionTarget::current(epoch);
         let next_epoch = target.epoch.checked_add(1).ok_or_else(|| invalid("Epoch exhausted"))?;
         let next_revision = target.revision + 1;
-        let snapshot = snapshot::seal_rotation(epoch, cut, &secrets.content, snapshot_id, &author.signing, None)?;
         let capsule = secrets.capsule(target.group, next_epoch, target.genesis)?;
         let boxes = members.iter().map(|(id, member)| Ok((
-            *id, handoff(target, next_epoch, next_revision, *id, member.seal, &secrets)?,
+            *id, handoff(target, next_epoch, next_revision, *id, member.seal, secrets)?,
         ))).collect::<Result<BTreeMap<_, _>>>()?;
         let [locator, read, recovery_read, admit] = secrets.verifiers(target.group, next_epoch);
         let roster = signed_roster(
             RevisionDraft {
                 group: target.group, generation: epoch.generation(), epoch: next_epoch, revision: next_revision,
-                prior: Some(target.hash), action: "rotate", members: &members,
+                prior: Some(target.hash), action: "rotate", members,
                 verifiers: [locator, read, recovery_read, admit, digest(&capsule)], boxes: &boxes,
-                base: digest(&snapshot.manifest), cutoff: &cut.heads(), admission: Value::Null, recovery: Value::Null,
+                base, cutoff, admission: Value::Null, recovery: Value::Null,
             }.value(),
-            "device", initiator, &author.signing,
+            "device", initiator, seed,
         );
-        Ok(Self { roster, boxes, rotation: Some(Rotation { lease, snapshot, capsule, secrets }) })
+        Ok((Self { roster, boxes, rotation: None }, capsule))
+    }
+
+    pub(super) fn handoffs(&self) -> Value {
+        array(self.boxes.iter().map(|(id, data)| array([bytes(id), bytes(data)])))
     }
 
     pub fn value(&self) -> Value {
@@ -681,11 +706,7 @@ impl Proposal {
                 });
         array([
             bytes(&self.roster),
-            array(
-                self.boxes
-                    .iter()
-                    .map(|(id, data)| array([bytes(id), bytes(data)])),
-            ),
+            self.handoffs(),
             lease,
             manifest,
             capsule,

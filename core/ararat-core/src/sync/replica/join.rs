@@ -74,7 +74,7 @@ impl Replica<'_> {
         Ok((anchor, floor..=through))
     }
 
-    fn check_sponsor(&self, epoch: &Epoch, device: Device) -> Result<()> {
+    pub(super) fn check_sponsor(&self, epoch: &Epoch, device: Device) -> Result<()> {
         let pin = &self.image.pin;
         let parent = pin.manifest()?;
         if self.anchor.is_none()
