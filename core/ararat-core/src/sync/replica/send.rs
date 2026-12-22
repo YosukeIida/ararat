@@ -612,6 +612,13 @@ impl Replica<'_> {
                     }
                     Err(AckError::Wait(t)) => return Ok(Progress::Wait(t)),
                     Err(AckError::Conflict) => return Ok(Progress::NewBase),
+                    Err(AckError::Failed(e)) if e == crate::sync::Error::http(400) => {
+                        return match self.receive(&s, sample)? {
+                            Some(Progress::NewBase) if self.admission_pending() => Ok(Progress::NewBase),
+                            Some(Progress::Wait(t)) => Ok(Progress::Wait(t)),
+                            _ => Err(e),
+                        };
+                    }
                     Err(AckError::Failed(e)) => return Err(e),
                 }
             }
