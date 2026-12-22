@@ -109,7 +109,13 @@ fn interrupted_activation_and_restored_writer() {
 
 #[derive(Default)]
 struct Relay {
+    trip: Cell<Option<(&'static str, &'static str)>>,
+    held: RefCell<Option<Request>>,
+    release: Cell<&'static str>,
+    deliver: Cell<u16>,
     uploaded: Cell<u64>,
+    rotation: RefCell<Vec<(String, Vec<u8>, String)>>,
+    switch_status: Cell<u16>,
     relay_time: Cell<u64>,
     fault: Cell<&'static str>,
     attempts: RefCell<Vec<Vec<u8>>>,
@@ -127,12 +133,44 @@ impl Transport for Relay {
         }
         assert!(path.starts_with("/v2/"));
         let action = path.rsplit('/').next().unwrap();
+        if matches!(action, "freeze" | "upload" | "renew" | "switch" | "abort") {
+            let proof = r.headers.iter().find(|(k,_)| k == "Ararat-Auth-Device-Proof").unwrap();
+            self.rotation.borrow_mut().push((action.into(),r.body.clone(),proof.1.clone()));
+        }
+        if (self.release.get() == action || self.release.get() == "any") && action != "switch" {
+            if let Some(held) = self.held.borrow_mut().take() {
+                self.deliver.set(CurlTransport(loopback()).execute(held)?.status);
+            }
+        }
+        if let Some((target, mode)) = self.trip.get() && target == action {
+            self.trip.set(None);
+            match mode {
+                "drop" => return Err(StoreError::new("request lost".into())),
+                "lose" => { CurlTransport(loopback()).execute(r)?; return Err(StoreError::new("reply lost".into())); }
+                "hold" => { *self.held.borrow_mut() = Some(r); return Err(StoreError::new("request timed out".into())); }
+                "507" => return Ok(Response { status: 507, body: vec![] }),
+                "429" => return Ok(Response { status: 429, body: vec![] }),
+                "403" => return Ok(Response { status: 403, body: vec![] }),
+                _ => unreachable!(),
+            }
+        }
         if action == "upload" {
             let value = decode(&r.body, LOG_LIMIT).unwrap();
             let chunk = tuple::<3>(&value)[2].as_bytes().unwrap();
             self.uploaded.set(self.uploaded.get() + chunk.len() as u64);
         }
         let fault = self.fault.get();
+        if action == "switch" && matches!(fault, "before_switch" | "conflict") {
+            self.fault.set("");
+            if fault == "conflict" {
+                return Ok(Response {status:409,body:vec![]});
+            }
+            return Err(StoreError::new("request lost".into()));
+        }
+        if action == "upload" && fault == "full" {
+            self.fault.set("");
+            return Ok(Response {status:507,body:vec![]});
+        }
         if action == "commit" {
             self.attempts.borrow_mut().push(r.body.clone());
         }
@@ -158,7 +196,11 @@ impl Transport for Relay {
         let changed = action == "switch" && fault == "wrong_receipt";
         let lost = fault == action;
         let lose_receipt = fault == "archive_receipt" && action == "commit";
+        let switching = action == "switch";
         let result = CurlTransport(loopback()).execute(r)?;
+        if switching {
+            self.switch_status.set(result.status);
+        }
         if changed {
             self.fault.set("");
             return Ok(Response { status: 200, body: encode(&array([uint(3), bytes([0; 32])])) });
