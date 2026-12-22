@@ -196,6 +196,8 @@ pub struct Replica<'a> {
     local_time: Option<(u64, super::clock::Reading)>,
     admission: Option<Vec<u8>>,
     first_page: Option<(u64, Result<Reply>)>,
+    plan_send: bool,
+    next_send: Option<u64>,
 }
 fn roster_transition_error(error: VerifyError) -> super::Error {
     match error {
@@ -488,6 +490,8 @@ impl<'a> Replica<'a> {
             local_time: None,
             admission: None,
             first_page: None,
+            plan_send: false,
+            next_send: None,
         })
     }
     pub fn open(db: &'a Connection, pins: &'a dyn PinStorage) -> Result<Self> {
@@ -519,6 +523,8 @@ impl<'a> Replica<'a> {
             local_time: None,
             admission: None,
             first_page: None,
+            plan_send: false,
+            next_send: None,
         };
         replica.import_pending()?;
         Ok(replica)
@@ -856,8 +862,8 @@ impl Session<'_> {
         if retry > now {
             return Ok(Reply::Wait(retry));
         }
-        if times.len() >= 48 {
-            return Ok(Reply::Wait(times[0] + 60));
+        if let Some(at) = pace::request_wait(&tx, action, &times, now, sender.as_deref_mut())? {
+            return Ok(Reply::Wait(at));
         }
         times.push(now);
         tx.execute(

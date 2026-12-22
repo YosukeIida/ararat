@@ -142,6 +142,7 @@ pub struct SyncReplicaCycle {
     pub limit: Option<SyncSendLimit>,
     pub installed: bool,
     pub matched: Option<u64>,
+    pub next_send_seconds: Option<u64>,
     pub progress: SyncReplicaProgress,
 }
 
@@ -304,6 +305,7 @@ impl WorkspaceStore {
                     pending: 0, pending_items: 0, sealed: 0,
                     limit: wait.and_then(|(_, limit)| limit).map(send_limit),
                     installed: false, matched: matched(&notices),
+                    next_send_seconds: None,
                     progress: match wait {
                         Some((retry_at_seconds, _)) => SyncReplicaProgress::Wait {
                             retry_at_seconds, relay_now_seconds: client.time()?,
@@ -339,6 +341,7 @@ impl WorkspaceStore {
                 limit: send.limit.map(send_limit),
                 installed,
                 matched: matched(replica.notices()),
+                next_send_seconds: replica.next_send(),
                 progress,
             })
         }).map_err(|error| CoreError::Sync {
