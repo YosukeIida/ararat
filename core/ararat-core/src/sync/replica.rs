@@ -248,6 +248,9 @@ fn activate(
         return Err(invalid("Stale sync journal"));
     }
     if tx.table_exists(None, "records")? {
+        if prior.is_none() {
+            tx.execute("DELETE FROM legacy_sync_notice", [])?;
+        }
         tx.execute(
             "DELETE FROM sync_outbox WHERE status='state' AND ordinal<=?1",
             [image.imported],

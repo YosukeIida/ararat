@@ -56,6 +56,7 @@ pub(crate) const CLEAR_SYNC: &str = "
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_reset (id INTEGER PRIMARY KEY CHECK(id = 1), manifest BLOB NOT NULL);
+DROP TRIGGER IF EXISTS dismiss_legacy_sync_notice;
 CREATE TABLE IF NOT EXISTS legacy_sync_notice (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
 CREATE TABLE IF NOT EXISTS sync_range_limit (
@@ -368,7 +369,8 @@ impl Store {
                 }).optional()?.flatten();
                 tx.execute("INSERT INTO legacy_sync_cleanup VALUES (1, ?1)
                     ON CONFLICT(id) DO UPDATE SET backup = COALESCE(excluded.backup, legacy_sync_cleanup.backup)", [backup])?;
-                tx.execute("INSERT OR IGNORE INTO legacy_sync_notice SELECT 1 FROM sync_configuration", [])?;
+                tx.execute("INSERT OR IGNORE INTO legacy_sync_notice SELECT 1
+                    WHERE EXISTS(SELECT 1 FROM sync_configuration) OR EXISTS(SELECT 1 FROM sync_initial_publish)", [])?;
                 tx.execute("DELETE FROM sync_reset", [])?;
                 tx.execute_batch(CLEAR_SYNC)?;
             }

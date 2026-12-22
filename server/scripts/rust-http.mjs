@@ -38,6 +38,7 @@ const tests = cycle ? [
   "six_waits_for_sponsor",
   "invitation_and_ticket_ahead_of_sample",
   "one_report_per_poll_across_admissions",
+  "update_notice_clears_only_on_replica_activation",
   "cancel_interrupted_install_then_pair_again",
   "joined_mac_acks_and_sponsors_after_collection",
   "joined_mac_sponsors_with_a_floor_before_its_chain",
