@@ -10,7 +10,23 @@ npm exec -- cf dev
 
 The dev server binds `http://127.0.0.1:8787`. Each start uses an empty local SQLite Durable Object. Stop the dev server before running the tests. The Vitest suite runs inside workerd. The HTTP test starts the same local Worker, builds the Rust Core test and uses `curl` over loopback. Its two SQLite stores use disposable synthetic data.
 
+## Check the deployment environment
+
+Before each dry run and deployment, check that the shell has none of the following variables. If the configuration reports `Unset NAME`, run `unset NAME` with the indicated name and repeat the dry run. An empty value also blocks the command.
+Do not use `--prebuilt`. It deploys without running this check.
+
+```sh
+unset CLOUDFLARE_CI_OVERRIDE_WORKER_NAME WRANGLER_CI_OVERRIDE_NAME CLOUDFLARE_ENV
+unset WRANGLER_API_ENVIRONMENT CLOUDFLARE_COMPLIANCE_REGION CLOUDFLARE_API_BASE_URL CF_API_BASE_URL
+```
+
+Run `find server -maxdepth 1 -name '.env*' -print` from the repository root. If it lists anything, stop and use a checkout without those files. The CLI can read them after evaluating the configuration.
+
+Save the dry run and deployment output. If either contains `Overriding`, stop and check the account and Worker name before continuing. The `worker.config.json` file checked in production step 2 still shows the original name.
+
 ## Measure v2 writes
+
+Before deploying, [check the deployment environment](#check-the-deployment-environment).
 
 Run `node scripts/sync-load.mjs --devices 2 --count 120 --stagger --speed 1` in `server/` for one hour of §6 writes on local workerd (port 18760). Each of 1–8 writers commits every 30 seconds. After each commit every peer fetches changes from its last revision. Every ten rounds and at the end each writer checks the page and sends a signed ACK. With two writers, 960 rounds cover eight active hours (1,920 commits, 200 inserts, 3,448 updates).
 
@@ -49,6 +65,8 @@ After saving the results or abandoning the run, design checks the account and Wo
 The staging table sums Worker and Durable Object CPU milliseconds including alarm invocations. The fixture uses synthetic data and a shared in-memory reference state. It does not measure two Macs or their local stores.
 
 ## Rehearse a release on one private Worker
+
+Before deploying, [check the deployment environment](#check-the-deployment-environment).
 
 Design runs this check from `server/` in the repository's Node 22 shell. Use curl 7.84 or later for `cf-ray`. Pin the release commit and use synthetic data. The driver accepts only `ararat-sync-rehearsal`. It uses `src/worker.ts`, a dedicated pair of rate-limit namespaces (7 and 8), and a remote Service Binding to a fixed internal origin. It exposes no public URL. Keep the existing production and staging Workers out of this test.
 
@@ -138,6 +156,8 @@ Successful local and after runs remove `$tmp/rehearsal-$gen`. An interrupted run
 
 ## Private staging
 
+Before deploying, [check the deployment environment](#check-the-deployment-environment).
+
 The `staging` mode uses a separate generation, script name and synthetic operator verifier. The signed origin `https://ararat-sync-staging.invalid` is an internal Service Binding URL. The config disables workers.dev and preview URLs and defines no routes or custom domains. The `staging-probe` mode connects the local loopback server to the deployed staging Worker through a remote Service Binding. The probe is for local development. The fixture signing seeds are public test values.
 
 After the owner authorizes staging and makes the scoped Cloudflare token and account ID available in the shell, design runs:
@@ -166,6 +186,8 @@ node -e 'const g = require("node:crypto").randomBytes(16); console.log(g.toStrin
 The measurements show CPU milliseconds for each Worker and Durable Object fetch, plus per-operation SQL cursor rows read and written and allocated SQLite bytes. They cover only the 3a synthetic workload. Workers Logs reports CPU in whole milliseconds. Compare stateless Worker CPU against the 10 ms Workers Free gate. The script rejects missing or truncated data and flags a failed Worker invocation or a sample that reaches that threshold. [Workers Logs fields](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 
 ## Production
+
+Before deploying, [check the deployment environment](#check-the-deployment-environment).
 
 Never roll back the relay database, including through Durable Object point-in-time recovery. If an incident requires restoring an earlier state, retire the affected generation and recreate the groups under a new generation before resuming sync.
 

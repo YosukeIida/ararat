@@ -85,7 +85,7 @@ test("load totals include alarms and reject missing or overlapping samples", asy
   }
 });
 
-test("all rehearsal actions reject deployment overrides before running", async () => {
+test("all modes and rehearsal actions reject deployment overrides before running", async () => {
   const { plan } = await import("../scripts/rehearsal.mjs");
   const args = ["ararat-sync-rehearsal", "000102030405060708090a0b0c0d0e0f"];
   for (const key of ["CLOUDFLARE_CI_OVERRIDE_WORKER_NAME", "WRANGLER_CI_OVERRIDE_NAME",
@@ -95,6 +95,11 @@ test("all rehearsal actions reject deployment overrides before running", async (
     try {
       for (const value of ["override-check", ""]) {
         process.env[key] = value;
+        for (const mode of [undefined, "development", "production", "test", "ararat-production", "staging",
+          "staging-probe", "measure", "measure-probe", "rehearsal", "rehearsal-old", "rehearsal-probe",
+          "rehearsal-local", "rehearsal-old-local", "http-test", "checkpoint-test"]) {
+          assert.throws(() => worker(mode), { message: "Unset " + key });
+        }
         for (const action of ["dry-run", "deploy", "dry-run-old", "deploy-old", "run", "delete", "local", "smoke"]) {
           assert.throws(() => plan([action, ...args]), { message: "Unset " + key });
         }

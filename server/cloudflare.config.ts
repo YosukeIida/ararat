@@ -1,4 +1,4 @@
-import { target } from "./scripts/rehearsal-target.ts";
+import { checkDeploymentEnvironment, target } from "./scripts/rehearsal-target.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { bindings, defineConfig, exports } from "cf/config";
 
@@ -24,6 +24,7 @@ const stagingOrigin = "https://ararat-sync-staging.invalid";
 const compatibilityDate = "2026-12-08";
 
 export default defineConfig(({ mode }) => {
+  checkDeploymentEnvironment();
   const old = mode === "rehearsal-old" || mode === "rehearsal-old-local";
   const rehearsal = old || ["rehearsal", "rehearsal-local", "rehearsal-probe"].includes(mode ?? "")
     ? target(process.env.REHEARSAL_WORKER, process.env.REHEARSAL_HEX) : undefined;

@@ -5,9 +5,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { createServer as listener } from "node:net";
-import { target } from "./rehearsal-target.ts";
+import { checkDeploymentEnvironment, target } from "./rehearsal-target.ts";
 
 export function plan([action, name, hex, ...extra]) {
+  checkDeploymentEnvironment();
   const worker = target(name, hex);
   if (["before", "after", "replace-local"].includes(action)) {
     if (extra.length !== 1 || !extra[0]) throw new Error("Expected a temporary directory");
