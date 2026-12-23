@@ -147,6 +147,12 @@ impl Transport for Relay {
                 "drop" => return Err(StoreError::new("request lost".into())),
                 "lose" => { CurlTransport(loopback()).execute(r)?; return Err(StoreError::new("reply lost".into())); }
                 "hold" => { *self.held.borrow_mut() = Some(r); return Err(StoreError::new("request timed out".into())); }
+                "401_twice" => {
+                    self.trip.set(Some((target, "401")));
+                    return Ok(Response { status: 401, body: vec![] });
+                }
+                "401" => return Ok(Response { status: 401, body: vec![] }),
+                "daily" => return Ok(Response { status: 507, body: encode(&array([uint(507), uint(300)])) }),
                 "507" => return Ok(Response { status: 507, body: vec![] }),
                 "429" => return Ok(Response { status: 429, body: vec![] }),
                 "403" => return Ok(Response { status: 403, body: vec![] }),
@@ -5324,5 +5330,7 @@ fn archive_retention_sends_behind_a_hold_and_its_dependent_edit() {
     assert_eq!(mac.schedule(due + 2, false).unwrap(), Some(due + 5));
 }
 
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "rotation_switch.rs"]
 mod rotation_switch;

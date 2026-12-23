@@ -4,6 +4,10 @@ import Testing
 @testable import AraratUI
 
 final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
+    func recoveryRead() throws -> Data? { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+    func recoverySave(expected: Data?, next: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+    func recoveryInstall(expected: Data, credentials: Data, backup: String) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+    func recoveryClear(expected: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
     static let lock = NSLock()
     nonisolated(unsafe) static var slots: [String: Data] = [:]
     let path: String

@@ -1278,3 +1278,22 @@ fn recording_a_request_waits_for_another_writer() -> Result<()> {
     assert!(matches!(session.post(&db, "page", vec![])?, Reply::Wait(_)));
     Ok(())
 }
+
+#[test]
+fn rejoin_checks_the_previous_group_and_device() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let writer = Replica::open(&db, &pins)?;
+    let old = &writer.image;
+    assert!(!writer.retired());
+    assert!(creator::retired(&db, &pins).is_err());
+    let scope = old.pin.manifest()?;
+    let group = fixed::<16>(&tuple::<6>(&scope.scope)?[2])?;
+    assert!(old.check_rejoin(group, scope.revision - 1, old.pin.hash(), [8;32]).is_err());
+    assert!(old.check_rejoin(group, scope.revision, [0;32], [8;32]).is_err());
+    assert!(old.check_rejoin(group, scope.revision, old.pin.hash(), old.pin.stored.local).is_err());
+    old.check_rejoin(group, scope.revision, old.pin.hash(), [8;32])?;
+    old.check_rejoin([91;16], 0, [0;32], [8;32])?;
+    Ok(())
+}

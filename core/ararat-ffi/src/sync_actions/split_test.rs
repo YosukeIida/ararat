@@ -91,7 +91,7 @@ fn repeated_import() {
     );
 }
 
-fn import(a: &WorkspaceStore, n: usize, parent: &str) {
+pub(super) fn import(a: &WorkspaceStore, n: usize, parent: &str) {
     import_data(a, named(n, parent, &[]));
 }
 

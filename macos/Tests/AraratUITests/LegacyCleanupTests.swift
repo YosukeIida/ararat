@@ -273,3 +273,51 @@ func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
     }
     #expect(requested)
 }
+
+@Test
+func legacyCleanupPreservesReplicaRecovery() throws {
+    let accounts = SyncAccounts(path: "/synthetic/workspace")
+    #expect(!accounts.legacy.contains(accounts.current))
+    let legacy = LegacyItems()
+    let current = LegacyItems()
+    current.items = [:]
+    let plan = Data([1, 2])
+    try current.save(plan, as: .recoveryCandidate)
+    #expect(try current.recoveryRead() == nil)
+    try current.recoverySave(expected: nil, next: plan)
+    try SyncPlatformAdapter.cleanLegacyPublication(directory: testTemporaryDirectory(), backup: nil, credentials: legacy) { _ in }
+    #expect(try current.recoveryRead() == plan)
+    #expect(try current.read(.recoveryCandidate) == plan)
+    #expect(throws: CoreError.self) { try current.recoveryClear(expected: Data()) }
+    #expect(throws: CoreError.self) { try current.recoverySave(expected: nil, next: Data()) }
+    for _ in 0..<2 { try current.recoveryInstall(expected: plan, credentials: Data([3]), backup: "backup") }
+    #expect(throws: CoreError.self) { try current.recoveryInstall(expected: plan, credentials: Data([4]), backup: "backup") }
+    try current.recoveryClear(expected: plan)
+    #expect(try current.recoveryRead() == nil)
+    #expect(current.activated)
+}
+
+@Test
+func rejoinCredentialsSurviveCancellationAndInterruptedInstallation() throws {
+    let slot = LegacyItems()
+    slot.items = [:]
+    let old = Data([1])
+    let plan = Data([2])
+    let next = Data([3])
+    try slot.save(old)
+    try slot.save(old, as: .rotation)
+    try slot.recoverySave(expected: nil, next: plan)
+    try slot.recoveryClear(expected: plan)
+    #expect(try slot.read() == old)
+    #expect(try slot.read(.rotation) == old)
+    try slot.recoverySave(expected: nil, next: plan)
+    slot.interrupt = .rotation
+    #expect(throws: CocoaError.self) { try slot.recoveryInstall(expected: plan, credentials: next, backup: "backup") }
+    #expect(try slot.recoveryRead() == plan)
+    slot.interrupt = nil
+    try slot.recoveryInstall(expected: plan, credentials: next, backup: "backup")
+    try slot.recoveryClear(expected: plan)
+    let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read()))
+    #expect(saved.credentials == next)
+    #expect(try slot.read(.rotation) == nil)
+}

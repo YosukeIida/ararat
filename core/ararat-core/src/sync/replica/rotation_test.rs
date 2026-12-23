@@ -336,6 +336,7 @@ fn measure_base() -> Result<()> {
 
 fn sample_job(body: Value) -> Job {
     Job {
+        approval: None,
         tip: [1; 32],
         revision: 1,
         seal: [2; 32],
@@ -365,7 +366,7 @@ fn replacing_replica_state_preserves_the_rotation_and_unseen_notice() -> Result<
         mac.persist(change)?;
         mac = Replica::open(&db, &pins)?;
         Record::load(&db)?.job(&crypto::public_key(&OLD))?;
-        saved::chunk(&db, 0, &entry(0, &[1]))?;
+        saved::chunk(&db, 0, &entry(0, &[1]), false)?;
         assert_eq!(
             db.query_row(
                 "SELECT hash FROM sync_rotation_notice WHERE device=?1",
@@ -374,6 +375,27 @@ fn replacing_replica_state_preserves_the_rotation_and_unseen_notice() -> Result<
             )?,
             NEW
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn rotation_requires_both_the_installed_row_and_pin() -> Result<()> {
+    for missing_pin in [false, true] {
+        let db = Connection::open_in_memory()?;
+        let pins = Pins::default();
+        install(&db, &pins)?;
+        let writer = Replica::open(&db, &pins)?;
+        if missing_pin {
+            let empty = Pins::default();
+            let mut writer = writer;
+            writer.pins = &empty;
+            assert!(Record::default().save(&writer, &OLD, &sample_job(Value::Null), true).is_err());
+        } else {
+            db.execute("DELETE FROM sync_replica", [])?;
+            assert!(Record::default().save(&writer, &OLD, &sample_job(Value::Null), true).is_err());
+        }
+        assert!(Record::load(&db)?.job(&crypto::public_key(&OLD)).is_err());
     }
     Ok(())
 }
@@ -394,7 +416,7 @@ fn rotation_journal_rejects_stale_writers_and_rolls_back_failed_cleanup() -> Res
             .is_err()
     );
     assert!(Record::load(&db)?.job(&crypto::public_key(&OLD))?.phase == Phase::Writing);
-    assert!(saved::chunk(&db, 0, &entry(0, &[1])).is_ok());
+    assert!(saved::chunk(&db, 0, &entry(0, &[1]), false).is_ok());
     db.execute_batch("DROP TRIGGER stop_write")?;
     record.stage(&writer, &OLD, &mut job, &[vec![1], vec![2]])?;
     let first = Record::load(&db)?;
@@ -408,8 +430,8 @@ fn rotation_journal_rejects_stale_writers_and_rolls_back_failed_cleanup() -> Res
     assert!(latest.job(&crypto::public_key(&NEW)).is_err());
     db.execute_batch("CREATE TEMP TRIGGER stop_cleanup BEFORE DELETE ON sync_rotation WHEN old.slot=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END")?;
     assert!(latest.clear(&writer, RotationStep::Cancelled).is_err());
-    assert!(saved::chunk(&db, 0, &entry(0, &[1])).is_ok());
-    assert!(saved::chunk(&db, 1, &entry(1, &[1])).is_err());
+    assert!(saved::chunk(&db, 0, &entry(0, &[1]), false).is_ok());
+    assert!(saved::chunk(&db, 1, &entry(1, &[1]), false).is_err());
     db.execute_batch("DROP TRIGGER stop_cleanup")?;
     latest.clear(&writer, RotationStep::Cancelled).unwrap();
     assert_eq!(Replica::open(&db, &pins)?.pending(), 1);
@@ -499,5 +521,96 @@ fn maximum_join_download() -> Result<()> {
         received.len() * CHUNK_PAYLOAD,
         start.elapsed()
     );
+    Ok(())
+}
+
+impl RotationBase {
+    pub(in crate::sync::replica) fn part(&self, request: Value) -> Result<Value> {
+        let [stage, n] = tuple(&request)?;
+        assert_eq!(stage, &tuple::<7>(&self.index)?[0]);
+        Ok(array([self.index.clone(), bytes(&self.chunks[number(n)? as usize])]))
+    }
+}
+
+#[test]
+#[ignore]
+fn rotation_download_large_base() -> Result<()> {
+    let image = sample(15000)?;
+    let base = image.base(&OLD, &NEW, crypto::random)?.bind(&LEASE)?;
+    let mut download = crate::sync::replica::base::Download::default();
+    let mut received = 0;
+    for minute in 1..=3 {
+        let first = received;
+        let result = download.rotation(&base.index, true, |request| {
+            if received == first + 60 {
+                return Err(crate::sync::Error::http_retry(429, Some(60)));
+            }
+            let n = number(&tuple::<2>(&request)?[1])? as usize;
+            assert_eq!(n, received);
+            received += 1;
+            Ok(array([base.index.clone(), bytes(&base.chunks[n])]))
+        });
+        eprintln!("tabs=15000 minute={minute} first={first} requests={}", received - first);
+        match result {
+            Ok(map) => {
+                assert_eq!(minute, 3);
+                assert_eq!(received, base.chunks.len());
+                assert_eq!(map.items, image.map.items);
+                assert_eq!(map.bitmap, image.map.bitmap);
+                let (directory, _) = download.open(base.directory.base, [42; 16], 2, &NEW)?;
+                assert_eq!(directory.entries, base.directory.entries);
+                return Ok(());
+            }
+            Err(error) => assert_eq!(error, crate::sync::Error::http_retry(429, Some(60))),
+        }
+    }
+    panic!("rotation download did not complete")
+}
+
+#[test]
+fn rotation_download_long_history() -> Result<()> {
+    use crate::sync::replica::{RotationDownload, ack_test, receive};
+    let (_, directory, pin) = ack_test::initial();
+    let mut head = decode(&pin.stored.signed, LOG_LIMIT)?;
+    let raw = encode(&array([array([text("membership"), bytes([0; 32])]), head.clone()]));
+    let rotation = encode(&array([array([text("rotation")]), head.clone()]));
+    let mut download = RotationDownload::default();
+    let mut count = 0;
+    for minute in 1..=2 {
+        download.bind(pin.hash(), [1; 32], [2; 32], [9; 32]);
+        let through = 1 + 62 * 128 + minute - 1;
+        head.as_array_mut().unwrap()[0].as_array_mut().unwrap()[1] = uint(through);
+        let first = count;
+        let result = download.read(1, 1, |request| {
+            if count == first + 60 {
+                return Err(crate::sync::Error::http_retry(429, Some(60)));
+            }
+            let cursor = &tuple::<3>(&request)?[0];
+            let after = if count == 0 { natural(cursor)? } else { receive::position(cursor)?.1 };
+            assert_eq!(after, 1 + count * 128);
+            count += 1;
+            let proofs = array((after + 1..=after + 128).map(|n| {
+                array([uint(n), bytes(if n == 1 + 62 * 128 { &rotation } else { &raw })])
+            }));
+            let next = array([bytes(directory.base), uint(after + 128), uint(1), bytes([255; 32])]);
+            Ok(array([head.clone(), proofs, array([]), next, Value::Bool(false), Value::Null]))
+        });
+        eprintln!("pages=62 minute={minute} first={first} requests={}", count - first);
+        if minute == 1 {
+            assert_eq!(result, Err(crate::sync::Error::http_retry(429, Some(60))));
+        } else {
+            assert!(result?);
+            assert_eq!(count, 62);
+        }
+    }
+    assert!(download.read(1, 1, |_| panic!("proof fetched twice"))?);
+    for (pin, tip) in [(pin.hash(), [3; 32]), ([4; 32], [3; 32])] {
+        download.bind(pin, [1; 32], tip, [9; 32]);
+        let result = download.read(1, 1, |request| {
+            assert_eq!(tuple::<3>(&request)?[0], uint(1));
+            Err(crate::sync::Error::network())
+        });
+        assert_eq!(result, Err(crate::sync::Error::network()));
+    }
     Ok(())
 }

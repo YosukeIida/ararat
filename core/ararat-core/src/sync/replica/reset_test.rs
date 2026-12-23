@@ -121,6 +121,12 @@ impl Transport for PagesRelay {
             }
             assert!(r.url.ends_with("/page"));
             let req = decode(&r.body, LOG_LIMIT)?;
+            if req == array([text("start")]) {
+                let signed = if self.floor == 1 { initial().0.sign(&A)? } else { self.head.clone() };
+                return Ok(Response { status: 200, body: encode(&array([
+                    self.head.clone(), array([uint(self.floor), signed]), bytes(self.base), bytes([]),
+                ])) });
+            }
             let cursor = &tuple::<3>(&req)?[0];
             if *cursor == uint(1) && (self.floor > 1 || self.missing.replace(false)) {
                 return Ok(Response {
@@ -211,6 +217,28 @@ fn only_confirmation_discards_the_reviewed_edits() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn automatic_reset_rechecks_boot_after_interrupt() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    confirmed(&mut mac)?;
+    mac.queue(vec![edit("one")], vec![])?;
+    mac.image.recovery = Recovery::Matching { floor: 2, edits: 1, confirmed: false };
+    mac.save()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let relay = pages(2, successor()?.1);
+    let now = NOW + 31 * DAY;
+    relay.time.set(now);
+    let mut clock = sample(31).reading.unwrap();
+    clock.boot = "another boot".into();
+    mac.local_time = Some((now, clock));
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert!(mac.sync(&client, &READ, &READ, now, 128, &Workspace::default()).is_err());
+    assert_eq!(mac.review().unwrap().reason, StopReason::ClockConflict);
+    assert_eq!(mac.pending(), 1);
+    Ok(())
+}
+
 #[test]
 fn interrupted_return_retains_the_original_confirmed_time() -> Result<()> {
     let (db, pins) = setup()?;
@@ -1163,7 +1191,7 @@ fn wrong_roster_or_unsigned_extension_cannot_reset() -> Result<()> {
 }
 
 #[test]
-fn rotation_and_replacement_persist_a_non_confirmable_stop() -> Result<()> {
+fn only_replacement_of_the_local_writer_fences_the_writer() -> Result<()> {
     use crate::sync::{
         membership::{DeviceRotation, RecoverySelection},
         merge::LogState,
@@ -1215,7 +1243,7 @@ fn rotation_and_replacement_persist_a_non_confirmable_stop() -> Result<()> {
             fn execute(&self, r: Request) -> Result<Response> {
                 assert!(
                     r.url.ends_with(&format!("/epochs/{}/ack", self.1))
-                        || (self.1 == 1 && self.0.floor == 1 && r.url.ends_with("/epochs/1/page"))
+                        || (self.1 == 1 && (r.url.ends_with("/epochs/1/page") || r.url.ends_with("/time")))
                 );
                 self.0.execute(r)
             }
@@ -1231,11 +1259,21 @@ fn rotation_and_replacement_persist_a_non_confirmable_stop() -> Result<()> {
         assert_eq!(pins.read()?, anchor);
         assert!(mac.review().is_none());
         let relay = Collected(pages(2, a.heads[1].clone()), epoch);
+        if epoch > 1 {
+            assert_eq!(a.run(&mut mac, &relay, 31)?, Progress::NewBase);
+            assert_eq!(pins.read()?, anchor);
+            continue;
+        }
         assert!(a.run(&mut mac, &relay, 31).is_err());
         let mut mac = Replica::open(&db, &pins)?;
-        let review = mac.review().unwrap();
-        assert_eq!(review.reason, StopReason::MembershipChanged);
-        assert!(mac.decide(review, true).is_err());
+        if roster.tip().members.contains_key(&mac.image.pin.stored.local) {
+            let review = mac.review().unwrap();
+            assert_eq!(review.reason, StopReason::ClockConflict);
+            mac.decide(review, true)?;
+            continue;
+        }
+        assert!(mac.review().is_none());
+        assert!(mac.replaced_by().is_some());
         let anchor = pins.read()?;
         assert!(a.run(&mut mac, &pages(2, a.heads[1].clone()), 31).is_err());
         assert_eq!(pins.read()?, anchor);
@@ -1458,6 +1496,11 @@ fn boundary_and_head_rosters_differ() -> Result<()> {
                         status: 200,
                         body: encode(&array([Value::Null, array([uint(self.1), self.2.clone()])])),
                     });
+                }
+                if r.url.ends_with("/page") && r.body == encode(&array([text("start")])) {
+                    return Ok(Response { status: 200, body: encode(&array([
+                        self.0.head.clone(), array([uint(self.1), self.2.clone()]), bytes(self.0.base), bytes([]),
+                    ])) });
                 }
                 self.0.execute(r)
             }
@@ -1728,9 +1771,11 @@ fn confirmed_reset_checks_limits_for_an_edit_during_receive() -> Result<()> {
     struct Late<'a>(&'a Connection, PagesRelay, Cell<bool>, Cell<bool>);
     impl Transport for Late<'_> {
         fn execute(&self, r: Request) -> Result<Response> {
-            if r.url.ends_with("/page")
+            if r.url.ends_with("/page") && r.body == encode(&array([text("start")])) {
+                self.2.set(true);
+            } else if r.url.ends_with("/page")
                 && tuple::<3>(&decode(&r.body, LOG_LIMIT)?)?[0] == uint(2)
-                && self.2.replace(true)
+                && self.2.replace(false)
             {
                 let (db, pins) = setup()?;
                 let mut writer = Replica::open(&db, &pins)?;
@@ -1832,6 +1877,19 @@ fn rotation_cancels_confirmation_only_after_a_verified_boundary() -> Result<()> 
     Ok(())
 }
 
+#[test]
+fn rotation_retries_page_conflicts_before_reporting_missing_proofs() -> Result<()> {
+    let mut download = RotationDownload::default();
+    let mut requests = 0;
+    let available = download.read(1, 2, |_| {
+        requests += 1;
+        Err(crate::sync::Error::http(409))
+    })?;
+    assert!(!available);
+    assert_eq!(requests, 2);
+    Ok(())
+}
+
 struct Missing;
 impl Transport for Missing {
     fn execute(&self, r: Request) -> Result<Response> {
@@ -1908,7 +1966,7 @@ fn replacement_reset_roster_http() -> Result<()> {
     let mut returning = Replica::open(&away, &prior)?;
     returning.set_reset_roster(roster)?;
     assert!(a.run(&mut returning, &relay, 31).is_err());
-    assert_eq!(returning.review().unwrap().reason, StopReason::MembershipChanged);
+    assert_eq!(returning.review().unwrap().reason, StopReason::ClockConflict);
     assert_eq!(returning.pending(), 1);
     let mut mac = Replica::open(&db, &pins)?;
     mac.queue(vec![edit("keep")], vec![])?;
@@ -1947,12 +2005,11 @@ fn collected_rotation_stops_after_admission_http() -> Result<()> {
     let client = Client::new(&relay, loopback(), next.group(), next.generation(), Zeroizing::new(**seed))?;
     let mut mac = Replica::open(&db, &pins)?;
     mac.set_reset_roster(next.roster())?;
-    assert!(mac.sync(&client, &a.genesis.secrets.content, &read, NOW, 128, &Workspace::default()).is_err());
+    assert_eq!(mac.sync(&client, &a.genesis.secrets.content, &read, NOW, 128, &Workspace::default())?, Progress::NewBase);
     assert!(relay.0.get());
-    let mut reopened = Replica::open(&db, &pins)?;
-    let review = reopened.review().unwrap();
-    assert_eq!((review.reason, review.edits), (StopReason::MembershipChanged, 1));
-    assert!(reopened.decide(review, true).is_err());
+    let reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.pending(), 1);
+    assert!(reopened.review().is_none());
     assert_eq!(reopened.image.revision()?, 1);
     Ok(())
 }
@@ -2070,6 +2127,11 @@ impl Transport for ResetPages {
             "limits" => array([0, 0, 0, 0, 0, 0, 0, 0, sample(32).relay].map(uint)),
             "page" => {
                 let q = decode(&r.body, LOG_LIMIT)?;
+                if q == array([text("start")]) {
+                    return Ok(Response { status: 200, body: encode(&array([
+                        self.head.clone(), array([uint(1), self.boundary.clone()]), bytes(self.base), bytes([]),
+                    ])) });
+                }
                 let cursor = &tuple::<3>(&q)?[0];
                 let rev = tuple::<7>(&tuple::<2>(&self.head)?[0])?[1].clone();
                 let first = matches!(cursor, Value::Integer(_));
@@ -3282,6 +3344,71 @@ fn live_keys(mac: &Replica<'_>) -> Vec<String> {
 
 #[test]
 #[ignore]
+fn collected_base_reset_http() -> Result<()> { collected_during_reset(false) }
+
+#[test]
+#[ignore]
+fn collection_advances_during_reset_http() -> Result<()> { collected_during_reset(true) }
+
+fn collected_during_reset(collect: bool) -> Result<()> {
+    let (mut group, [a, b]) = RotatedGroup::new()?;
+    let mut macs = [Replica::open(&a.0, &a.1)?, Replica::open(&b.0, &b.1)?];
+    for name in ["keep", "gone"] {
+        group.edit(&mut macs, item(name, Verb::Create))?;
+    }
+    group.rotate(&mut macs, &["keep", "gone"])?;
+    macs[1].local_time = Some((NOW, sample(0).reading.unwrap()));
+    group.collect(&mut macs)?;
+    let [mut writer, mut away] = macs;
+    assert_eq!(away.image.map.bitmap, vec![0]);
+    away.queue(vec![edit("discard")], vec![])?;
+    group.relay.0.set(NOW + 32 * DAY);
+    writer.queue(vec![item("gone", Verb::Delete)], vec![])?;
+    for _ in 0..30 {
+        assert_eq!(group.sync(&mut writer, 0, true)?, Progress::Current);
+        if writer.image.pin.floor == writer.image.revision()? { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(writer.image.pin.floor > away.image.revision()?);
+    away.local_time = Some((NOW + 32 * DAY, sample(32).reading.unwrap()));
+    let high = Clock { millis: (NOW + 33 * DAY) * 1000, ..Default::default() };
+    away.image.state.high_water = high;
+    struct DuringStart<'a>(&'a TimedHttp, Cell<Option<&'a mut dyn FnMut() -> Result<()>>>);
+    impl Transport for DuringStart<'_> {
+        fn execute(&self, request: Request) -> Result<Response> {
+            let start = request.url.ends_with("/page") && request.body == encode(&array([text("start")]));
+            let reply = self.0.execute(request)?;
+            if start && let Some(run) = self.1.take() { run()?; }
+            Ok(reply)
+        }
+    }
+    let mut change = || {
+        writer.queue(vec![item("new", Verb::Create)], vec![])?;
+        assert_eq!(group.sync(&mut writer, 0, false)?, Progress::Current);
+        if collect {
+            for _ in 0..30 {
+                assert_eq!(group.sync(&mut writer, 0, true)?, Progress::Current);
+                if writer.image.pin.floor == writer.image.revision()? { break; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert_eq!(writer.image.pin.floor, writer.image.revision()?);
+        }
+        Ok(())
+    };
+    let relay = DuringStart(&group.relay, Cell::new(Some(&mut change)));
+    let client = Client::new(&relay, loopback(), group.epoch.group(), group.epoch.generation(), group.a.peers[0].signing.clone())?;
+    assert_eq!(away.sync(&client, &group.content, &group.read, group.relay.0.get(), 128, &Workspace::default())?, Progress::Current);
+    assert!(relay.1.take().is_none());
+    let away = Replica::open(&b.0, &b.1)?;
+    assert_eq!(live_keys(&away), ["keep", "new"]);
+    assert_eq!(away.state().high_water(), high);
+    assert_eq!(away.image.map, writer.image.map);
+    assert_eq!(away.notices(), &[Notice::Matched { discarded: 1 }]);
+    Ok(())
+}
+
+#[test]
+#[ignore]
 fn recreation_after_rotation_http() -> Result<()> {
     let (mut group, [a, b]) = RotatedGroup::new()?;
     let mut macs = [Replica::open(&a.0, &a.1)?, Replica::open(&b.0, &b.1)?];
@@ -3299,6 +3426,24 @@ fn recreation_after_rotation_http() -> Result<()> {
     );
     group.collect(&mut macs)?;
 
+    let next_rows = |mac: &Replica<'_>| -> Result<Vec<Group>> {
+        let new = [19; 32];
+        let payload = mac.rotation_base(&group.content, &new)?;
+        let reserved_bytes = payload.size();
+        let base = payload.bind(&crate::sync::transport::RotationLease {
+            id: [17; 16], expires: 1800, reserved_bytes,
+        })?;
+        let id = ItemKeys::new(&new, group.epoch.group(), 3).name("future", "one");
+        base.directory.entries.iter().filter(|row| row.0 == id).map(|(_, desc, rev)| {
+            assert_eq!(*rev, None);
+            Ok(fields(desc)?.0)
+        }).collect()
+    };
+    let id = ItemKeys::new(&group.content, group.epoch.group(), 2).name("future", "one");
+    let index = macs[0].image.directory.entries.iter().position(|row| row.0 == id).unwrap();
+    let mut generation = fields(&macs[0].image.directory.entries[index].1)?.0;
+    assert_eq!(macs[0].image.map.bitmap[0] & (128 >> index), 0);
+    assert!(next_rows(&macs[0])?.is_empty());
     let mut restore = item("two", Verb::Restore);
     restore.body = Some(b"false".to_vec());
     macs[0].queue(vec![restore, item("four", Verb::Create)], vec![])?;
@@ -3318,8 +3463,14 @@ fn recreation_after_rotation_http() -> Result<()> {
     assert_eq!(live_keys(&macs[0]), ["keep", "one"]);
 
     for plan in [Plan::Oversized, Plan::Validation] {
+        let current = fields(&macs[0].image.map.items[&id])?.0;
+        assert_ne!(generation, current);
+        generation = current;
+        assert_ne!(macs[0].image.map.bitmap[0] & (128 >> index), 0);
+        assert_eq!(next_rows(&macs[0])?, [generation]);
         group.edit(&mut macs, item("one", Verb::Delete))?;
         group.collect(&mut macs)?;
+        assert!(next_rows(&macs[0])?.is_empty());
         let mac = &mut macs[0];
         queue_held_recreation(mac, plan)?;
         group.settle(&mut macs)?;
@@ -3637,6 +3788,11 @@ impl Transport for TwoPages<'_> {
             "limits" => array([0, 0, 0, 0, 0, 0, 0, 0, sample(32).relay].map(uint)),
             "page" => {
                 let q = decode(&r.body, LOG_LIMIT)?;
+                if q == array([text("start")]) {
+                    return Ok(Response { status: 200, body: encode(&array([
+                        head, array([uint(1), self.boundary.clone()]), bytes(self.base), bytes([]),
+                    ])) });
+                }
                 let cursor = &tuple::<3>(&q)?[0];
                 let rev = tuple::<7>(&tuple::<2>(&head)?[0])?[1].clone();
                 let end = array([bytes(self.base), rev.clone(), rev.clone(), bytes([255; 32])]);
@@ -4090,5 +4246,163 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
         assert_eq!(state.check_received(&prior, &BTreeSet::from([clock, movement])).is_ok(), millis <= 11);
         assert_eq!(state.check_current(&prior, &clocks).is_ok(), millis <= 11);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn reset_writer_rotates_then_recreates_below_known_deletion_http() -> Result<()> {
+    use crate::sync::{membership::EpochSecrets, transport::RotationLease};
+    let (mut group, [a, j]) = RotatedGroup::new()?;
+    let mut reader = Replica::open(&a.0, &a.1)?;
+    let mut writer = Replica::open(&j.0, &j.1)?;
+    let key = edit("again").key;
+    reader.queue(vec![edit("keep"), item("again", Verb::Create)], vec![])?;
+    assert_eq!(group.sync(&mut reader, 0, false)?, Progress::Current);
+    group.relay.0.set(NOW + 240);
+    reader.queue(vec![item("again", Verb::Delete)], vec![])?;
+    assert_eq!(group.sync(&mut reader, 0, false)?, Progress::Current);
+    let known = reader.state().winning()[&key].clone();
+    assert!(!known.dependencies.is_empty());
+    let client = group.client(1)?;
+    let session = writer.image.session(
+        &client,
+        &group.content,
+        &group.read,
+        group.relay.0.get(),
+        128,
+    )?;
+    assert_eq!(writer.match_current(&session, 1, &mut None)?, None);
+    let reset = &writer.state().winning()[&key];
+    assert_eq!(reset.clock.millis, 0);
+    assert!(reset.dependencies.is_empty());
+    assert_eq!(reset.dot, known.dot);
+    reader.image.map = Map::default();
+    let secrets = EpochSecrets::generate()?;
+    let seed = &group.a.peers[0].signing;
+    let build = |writer: &Replica<'_>| -> Result<_> {
+        let payload = writer.rotation_base(&group.content, &secrets.content)?;
+        let reserved_bytes = payload.size();
+        let base = payload.bind(&RotationLease {
+            id: [7; 16],
+            expires: NOW + 600,
+            reserved_bytes,
+        })?;
+        let dir = &base.directory;
+        let (proposal, _) = Proposal::rotation_roster(
+            &group.epoch,
+            seed,
+            &group.epoch.roster().tip().members,
+            &secrets,
+            dir.base,
+            &[],
+        )?;
+        let mut history = group.history.clone();
+        history.push(proposal.roster);
+        let epoch = Epoch::verify_roster(
+            &history,
+            group.epoch.group(),
+            group.epoch.generation(),
+            public_key(&group.a.genesis.keys.signing),
+            &secrets.content,
+        )?;
+        let mut tree = Tree::default();
+        for (id, desc, rev) in &dir.entries {
+            if rev.is_none() {
+                tree.set(*id, Some(desc))?;
+            }
+        }
+        let pin = &writer.image.pin;
+        let mut head = pin.manifest()?;
+        let old = head.root;
+        head.scope = array([
+            uint(2),
+            bytes(epoch.generation()),
+            bytes(epoch.group()),
+            uint(2),
+            uint(epoch.revision()),
+            bytes(epoch.roster_tip()),
+        ]);
+        head.revision += 1;
+        head.parent = Some(pin.hash());
+        head.root = state_root(tree.root(), dir.base, &[0]);
+        head.transition = epoch.roster_tip();
+        head.signer = digest(&public_key(seed));
+        let signed = head.sign(seed)?;
+        let link = array([
+            bytes(pin.hash()),
+            bytes(hash_value("manifest", &signed)),
+            bytes(old),
+            bytes(head.root),
+            bytes(epoch.roster_tip()),
+            bytes(dir.base),
+            bytes(dir.digest()?),
+        ]);
+        let sig = crypto::sign(seed, &crypto::item::statement("rotation", &link));
+        let event = array([
+            text("rotation"),
+            link,
+            bytes(sig),
+            base.index.clone(),
+            bytes([]),
+        ]);
+        let proof = encode(&array([event, signed.clone()]));
+        let result =
+            reader.verify_rotations(&epoch, &group.content, &secrets.content, 1, &[proof], |q| {
+                base.part(q)
+            });
+        Ok((epoch, base, signed, sig, result))
+    };
+    let keep = edit("keep").key;
+    writer.image.state.entries.get_mut(&keep).unwrap()[0]
+        .operation
+        .body = Some(b"false".to_vec());
+    assert!(matches!(build(&writer)?.4, Err(VerifyError::Fork)));
+    writer.image.state.entries.get_mut(&keep).unwrap()[0]
+        .operation
+        .body = Some(b"true".to_vec());
+    let (epoch, base, signed, sig, checked) = build(&writer)?;
+    let checked = checked.unwrap();
+    assert_eq!(checked.state.high_water(), known.clock);
+    let read = *crypto::epoch_key(&secrets.content, epoch.group(), 2, "relay");
+    fixture(
+        "rotate-state",
+        array([
+            signed.clone(),
+            bytes(epoch.base()),
+            bytes(public_key(&read)),
+            uint(2),
+        ]),
+    )?;
+    writer.change_roster(
+        epoch.roster(),
+        &encode(&signed),
+        Some((base.directory, sig)),
+        &client,
+        &group.content,
+        &read,
+        group.relay.0.get(),
+    )?;
+    reader.image.map = checked.candidate.map().clone();
+    reader.image.pin = checked.candidate.pin;
+    reader.cache = checked.candidate.cache;
+    reader.image.directory = checked.directory;
+    reader.image.state = checked.state;
+    reader.persist(Change::Reset)?;
+    group.epoch = epoch;
+    group.content = secrets.content;
+    group.read = read;
+    group.relay.0.set(NOW + 61);
+    let mut macs = [Replica::open(&a.0, &a.1)?, writer];
+    macs[1].queue(vec![edit("later")], vec![])?;
+    assert_eq!(group.sync(&mut macs[1], 1, false)?, Progress::Current);
+    assert!(macs[1].state().winning()[&edit("later").key].clock < known.clock);
+    assert_eq!(group.sync(&mut macs[0], 0, false)?, Progress::Current);
+    assert_eq!(macs[0].state().frontiers(), macs[1].state().frontiers());
+    group.collect(&mut macs)?;
+    macs[1].queue(vec![item("again", Verb::Create)], vec![])?;
+    group.settle(&mut macs)?;
+    assert_eq!(live_keys(&macs[0]), ["again", "keep", "later"]);
+    assert_eq!(macs[0].state().frontiers(), macs[1].state().frontiers());
     Ok(())
 }

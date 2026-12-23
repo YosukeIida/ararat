@@ -368,7 +368,7 @@ import Testing
             let review = SyncResetReview(reason: reason, edits: UInt64(n), generation: 3)
             #expect(review.heading == "Sync stopped on this Mac")
             #expect(review.message == message)
-            let choice = try #require(review.choice)
+            let choice = review.choice
             #expect(choice.detail == detail)
             #expect(choice.button == "Match Other Macs…")
             #expect(choice.title == title)
@@ -377,10 +377,6 @@ import Testing
             #expect(choice.cancel == "Cancel")
         }
     }
-    let changed = SyncResetReview(reason: .membershipChanged, edits: 2, generation: 4)
-    #expect(changed.heading == "Sync stopped on this Mac")
-    #expect(changed.message == "Ararat can’t verify the changes made while this Mac was away.")
-    #expect(changed.choice == nil)
     let matched = "This Mac could no longer verify all changes since it last finished syncing. This Mac has been updated to match your other Macs."
     #expect(WorkspaceSyncStatus.matchMessage(discarded: 0) == matched)
     #expect(WorkspaceSyncStatus.matchMessage(discarded: 2) == matched + " Unsent edits on this Mac were discarded.")
