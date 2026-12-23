@@ -1,0 +1,25 @@
+---
+id: TASK-163
+title: '同期: プロファイルを消したグループから外された Mac が，参加し直せるようにする'
+status: To Do
+assignee: []
+created_date: '2026-12-23T20:57:57Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 169000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+**Preview の条件**（決定 410）．A がプロファイルを消し，B が受け取った後，B を外して参加し直すと，確認の画面が「Default was deleted from sync. Choose Review Later to keep your local data.」で止まり，抜ける操作が無い．手元のデータは残る．0.0.10 もコードは同じ．箇所: core/ararat-core/src/sync/initial.rs の retired_binding．記録: reports/syncbusy-review-2-78b.md．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 削除を受け取った後に外された Mac が，招待でもフレーズでも，画面の操作だけで参加し直せる
+- [ ] #2 削除を受け取る前に外され，そのプロファイルをまだ使っている Mac も，内容を黙って失わず，画面の操作だけで参加し直せる
+- [ ] #3 使用中のプロファイルを，消された ID に結び付けることは，今と同じく断る
+- [ ] #4 消したプロファイルのタブが，二重にならず，失われない
+<!-- AC:END -->
