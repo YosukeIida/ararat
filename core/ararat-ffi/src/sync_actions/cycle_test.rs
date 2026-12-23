@@ -145,6 +145,7 @@ pub struct Mac {
     replay: std::sync::atomic::AtomicBool,
     range_limit: AtomicUsize,
     slot_limit: AtomicUsize,
+    old_relay: Mutex<Option<(&'static str, u16)>>,
     throttle: Mutex<Option<(&'static str, SyncHttpResponse)>>,
     busy: std::sync::atomic::AtomicBool,
     prepare_conflict: std::sync::atomic::AtomicBool,
@@ -209,6 +210,12 @@ impl SyncPlatform for Mac {
         })
     }
     fn request(&self, mut q: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        if let Some((route, status)) = *self.old_relay.lock().unwrap()
+            && q.url.contains("/v2/") && q.url.ends_with(&format!("/{route}"))
+        {
+            self.log.lock().unwrap().push((NOW.load(SeqCst), q.method, q.url, status));
+            return Ok(SyncHttpResponse { status, retry_after: None, body: encode(&array([uint(status.into()), Value::Null])) });
+        }
         if q.url.ends_with("/abort") && self.deny_abort.load(SeqCst) {
             return Ok(SyncHttpResponse { status: 401, retry_after: None, body: encode(&array([uint(401), Value::Null])) });
         }
@@ -8925,5 +8932,228 @@ fn moved_workspace(case: &str) {
         assert_eq!(sync_credential_device(kb).unwrap(), prior);
         split_test::same_contents(&a, &b);
         assert_eq!(tabs(&a).iter().filter(|id| **id == edit).count(), 1);
+    }
+}
+
+#[test]
+#[ignore]
+fn recovery_after_base_collection() { recovery_after_collection(false); }
+
+#[test]
+#[ignore]
+fn removal_after_base_collection() { recovery_after_collection(true); }
+
+#[test]
+#[ignore]
+fn old_relay_sync_400() { old_relay("page", 400); }
+
+#[test]
+#[ignore]
+fn old_relay_sync_404() { old_relay("page", 404); }
+
+#[test]
+#[ignore]
+fn old_relay_reset_400() { old_relay("base", 400); }
+
+#[test]
+#[ignore]
+fn old_relay_reset_404() { old_relay("base", 404); }
+
+#[test]
+#[ignore]
+fn old_relay_rotation_400() { old_relay("freeze", 400); }
+
+#[test]
+#[ignore]
+fn old_relay_rotation_404() { old_relay("freeze", 404); }
+
+#[test]
+#[ignore]
+fn old_relay_recovery_400() { old_relay("devices", 400); }
+
+#[test]
+#[ignore]
+fn old_relay_recovery_404() { old_relay("devices", 404); }
+
+fn finish_phrase_install(store: &Arc<WorkspaceStore>, mac: &Arc<Mac>) -> Vec<u8> {
+    for _ in 0..20 {
+        match store.advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => return mac.installed.lock().unwrap().clone().unwrap(),
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    panic!("recovery did not finish");
+}
+
+fn recovery_after_collection(remove: bool) {
+    let (a, owner, dir, group) = creator();
+    let (b, peer) = second(&dir, "away");
+    let joined = admit(&a, &owner, &group, &b, &peer, dir.join("before-away").display().to_string());
+    install(&joined, &peer).unwrap();
+    let mut keys = group.credential_bytes().unwrap();
+    let deleted = archived(&a, "https://base-deleted.test/");
+    settle_copy(&a, &owner, &mut keys);
+    switch_epoch(&a, &owner, &restore_replica_group(keys.clone(), owner.clone()).unwrap());
+    settle_copy(&a, &owner, &mut keys);
+    let current = restore_replica_group(keys.clone(), owner.clone()).unwrap();
+    assert_eq!(current.epoch_number(), 2);
+    assert!(tabs(&a).contains(&deleted));
+    a.delete_archive_item("w".into(), deleted.clone()).unwrap();
+    a.create_tab("w".into(), "https://retained.test".into()).unwrap();
+    settle_copy(&a, &owner, &mut keys);
+    let (deletion, _) = split_test::relay_head(&owner, &current);
+    let mut peer_keys = joined.1.credential_bytes().unwrap();
+    assert!(!tabs(&a).contains(&deleted));
+    for _ in 0..20 {
+        settle_copy(&b, &peer, &mut peer_keys);
+        settle_copy(&a, &owner, &mut keys);
+        if collection_floor(&owner, &current) >= deletion { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let floor = collection_floor(&owner, &current);
+    assert!(floor >= deletion, "floor {floor} deletion {deletion}");
+    let (copy, mac) = second(&dir, "recover");
+    let id = joined.1.device.keys.candidate().unwrap().id.to_vec();
+    let lost = if remove { vec![id.clone()] } else { vec![] };
+    stage_recovery(&copy, &mac, &current, dir.join("before-recovery").display().to_string(), lost).unwrap();
+    let mut next = finish_phrase_install(&copy, &mac);
+    assert!(!tabs(&copy).contains(&deleted));
+    settle_copy(&copy, &mac, &mut next);
+    settle_copy(&a, &owner, &mut keys);
+    settle_copy(&copy, &mac, &mut next);
+    assert!(!tabs(&copy).contains(&deleted));
+    split_test::same_contents(&a, &copy);
+    let installed = restore_replica_group(next, mac).unwrap();
+    assert_eq!(installed.replica_devices().unwrap().iter().any(|d| d.id == id), !remove);
+}
+
+fn old_relay(route: &'static str, code: u16) {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "peer");
+    let mut keys = group.credential_bytes().unwrap();
+    let mut peer_keys = vec![];
+    if route == "base" {
+        let joined = admit(&a, &owner, &group, &b, &mac, dir.join("before-peer").display().to_string());
+        install(&joined, &mac).unwrap();
+        peer_keys = joined.1.credential_bytes().unwrap();
+        settle_copy(&b, &mac, &mut peer_keys);
+        a.create_tab("w".into(), "https://online.test".into()).unwrap();
+        settle_copy(&a, &owner, &mut keys);
+        switch_epoch(&a, &owner, &restore_replica_group(keys.clone(), owner.clone()).unwrap());
+        settle_copy(&a, &owner, &mut keys);
+        a.create_tab("w".into(), "https://later.test".into()).unwrap();
+        advance(32 * 86_400_000);
+        for _ in 0..4 {
+            settle_copy(&a, &owner, &mut keys);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let (store, platform) = if matches!(route, "base" | "devices") { (&b, &mac) } else { (&a, &owner) };
+    let before = tabs(store);
+    store.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let edit = tabs(store).into_iter().find(|id| !before.contains(id)).unwrap();
+    store.store.flush().unwrap();
+    if route == "base" {
+        let cycle = b.run_replica_sync(peer_keys.clone(), mac.clone(), true, true).unwrap();
+        let SyncReplicaProgress::Review { review } = cycle.progress else { panic!("missing reset review") };
+        assert_eq!(review.edits, 1);
+        b.confirm_replica_reset(review).unwrap();
+    } else if route == "freeze" {
+        let review = a.review_replica_rotation(keys.clone(), vec![], owner.clone()).unwrap();
+        a.prepare_replica_rotation(keys.clone(), review, vec![], owner.clone()).unwrap();
+    } else if route == "devices" {
+        stage_recovery(&b, &mac, &group, dir.join("before-recovery").display().to_string(), vec![]).unwrap();
+    }
+    let pin = platform.pins.lock().unwrap().clone();
+    let saved = platform.recovery_read().unwrap();
+    let local = || store.store.replica_local().unwrap().items.into_iter()
+        .filter(|(_, i)| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. }))
+        .map(|(id, i)| (id, i.kind)).collect::<std::collections::BTreeMap<_, _>>();
+    let old = local();
+    let pending = || if store.replica_active() { store.replica_pending().unwrap().edits } else { 0 };
+    let count = pending();
+    if route == "devices" {
+        assert!(saved.is_some());
+    } else {
+        assert_eq!(count, 1);
+        assert!(pin.is_some());
+    }
+    if route == "freeze" {
+        let start = platform.log.lock().unwrap().len();
+        *platform.old_relay.lock().unwrap() = Some(("page", code));
+        assert!(matches!(a.advance_replica_rotation(keys.clone(), false, owner.clone()),
+            Err(CoreError::Store { message }) if message == format!("Relay returned HTTP {code}")));
+        assert_eq!(platform.log.lock().unwrap()[start..].iter().filter(|r| r.3 == code).count(), 1);
+        assert!(local() == old);
+        assert_eq!(pending(), 1);
+        assert!(*platform.pins.lock().unwrap() == pin);
+        advance(61_000);
+    }
+    let start = platform.log.lock().unwrap().len();
+    *platform.old_relay.lock().unwrap() = Some((route, code));
+    advance(61_000);
+    let result = match route {
+        "base" => b.run_replica_sync(peer_keys.clone(), mac.clone(), true, true).map(|_| ()),
+        "freeze" => a.advance_replica_rotation(keys.clone(), false, owner.clone()).map(|_| ()),
+        "devices" if code == 400 => {
+            assert!(matches!(b.advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
+            Ok(())
+        }
+        "devices" => b.advance_replica_recovery(None, mac.clone()).map(|_| ()),
+        _ => a.run_replica_sync(keys.clone(), owner.clone(), true, true).map(|_| ()),
+    };
+    platform.old_relay.lock().unwrap().take();
+    assert_eq!(platform.log.lock().unwrap()[start..].iter().filter(|r| r.3 == code).count(), 1);
+    assert!(local() == old);
+    if route == "freeze" {
+        let log = platform.log.lock().unwrap();
+        assert_eq!(log[start..].iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+        assert_eq!(pending(), 0);
+        assert!(platform.pins.lock().unwrap().is_some());
+    } else {
+        assert_eq!(pending(), count);
+        assert!(*platform.pins.lock().unwrap() == pin);
+    }
+    assert!(platform.recovery_read().unwrap() == saved);
+    assert!(platform.installed.lock().unwrap().is_none());
+    if route != "devices" {
+        let prior = if route == "base" { &peer_keys } else { &keys };
+        assert!(store.replica_writer_identity(prior.clone()).unwrap().pins_survived);
+    }
+    if route != "devices" || code != 400 {
+        let message = match result.unwrap_err() {
+            CoreError::Sync { message, .. } | CoreError::Store { message } => message,
+            error => panic!("{error:?}"),
+        };
+        assert_eq!(message, format!("Relay returned HTTP {code}"));
+    }
+    advance(61_000);
+    match route {
+        "base" => {
+            settle_copy(&b, &mac, &mut peer_keys);
+            split_test::same_contents(&a, &b);
+        }
+        "freeze" => {
+            for _ in 0..15 {
+                if matches!(a.advance_replica_rotation(keys.clone(), false, owner.clone()).unwrap(), SyncReplicaRotation::Installing) { break; }
+            }
+            settle_copy(&a, &owner, &mut keys);
+            assert_eq!(restore_replica_group(keys, owner).unwrap().epoch_number(), 2);
+            assert!(tabs(&a).contains(&edit));
+        }
+        "devices" => {
+            if code == 400 {
+                stage_recovery(&b, &mac, &group, dir.join("retry").display().to_string(), vec![]).unwrap();
+            }
+            let mut installed = finish_phrase_install(&b, &mac);
+            settle_copy(&b, &mac, &mut installed);
+            settle_copy(&a, &owner, &mut keys);
+            assert!(tabs(&a).contains(&edit));
+        }
+        _ => {
+            settle_copy(&a, &owner, &mut keys);
+            assert!(tabs(&a).contains(&edit));
+        }
     }
 }

@@ -10,6 +10,16 @@ if (argument && !checkpoint && argument !== "--staging") throw new Error("Unexpe
 const staging = argument === "--staging";
 const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
 const tests = cycle ? [
+  "recovery_after_base_collection",
+  "removal_after_base_collection",
+  "old_relay_sync_400",
+  "old_relay_sync_404",
+  "old_relay_reset_400",
+  "old_relay_reset_404",
+  "old_relay_rotation_400",
+  "old_relay_rotation_404",
+  "old_relay_recovery_400",
+  "old_relay_recovery_404",
   "slot_race_detects_copy", "lost_slot_reply_sends_once", "replacement_keep_becomes_discard",
   "whole_backup_pending_ack_then_edit", "whole_backup_received_then_edit",
   "whole_backup_pending_commit_then_edit", "whole_backup_pending_ack_then_rotation",

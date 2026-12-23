@@ -11,6 +11,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     private var enabled = true
     var waits = false
     var recordPolls = false
+    var deviceIDs: [Data] = []
     var scheduleError: CoreError?
     var limit: SyncSendLimit?
     var rotation: SyncReplicaRotation = .idle
@@ -173,7 +174,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
                 unsent = 0
             }
             let counts = try replicaPending()
-            return SyncReplicaCycle(group: Data(), devices: [], pending: counts.edits, pendingItems: counts.items,
+            return SyncReplicaCycle(group: Data(), devices: deviceIDs, pending: counts.edits, pendingItems: counts.items,
                                     sealed: counts.sealed, limit: limit, installed: false, matched: matched, nextSendSeconds: nextSend, progress: progress)
         }
         if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic, flush: flush) }
@@ -3138,4 +3139,117 @@ func groupConflictDuringReplacementOrInvitationAsksToWait() async throws {
     #expect(model.status.replacing)
     #expect(SyncSettingsPane.statusMessage(raw, groupChange: model.status.changingGroup) == wait)
     #expect(announced.filter { $0 == wait }.count == 1)
+}
+
+private final class FullSyncGroup: SyncGroupAction, @unchecked Sendable {
+    let ids = (1...8).map { Data(repeating: UInt8($0), count: 32) }
+    override func replicaDevices() throws -> [SyncDeviceStatus] {
+        ids.map { SyncDeviceStatus(id: $0, revision: 1, own: $0 == ids.first, joinedWithPhrase: false) }
+    }
+    override func deployment() -> SyncDeployment {
+        SyncDeployment(origin: "http://127.0.0.1:1", generation: Data(count: 16), operator: Data(count: 32))
+    }
+    override func epochNumber() -> UInt64 { 1 }
+    override func createInvitation(platform: SyncPlatform) throws -> SyncPairingInvitation {
+        Issue.record("A full group must not create an invitation")
+        throw CoreError.Store(message: "Unexpected invitation")
+    }
+}
+
+@Test @MainActor func fullGroupStopsBeforeCreatingAnInvitation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let group = FullSyncGroup(noHandle: .init())
+    store.recordPolls = true
+    store.deviceIDs = group.ids
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
+                             restoreGroup: { _, _ in group }, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.membershipAvailable && model.status.devices.count == 8 }
+    model.run({ try $0.invite() }) { model.invite = $0; model.pairing = true }
+    try await waitUntil { !model.busy }
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    host.frame = NSRect(x: 0, y: 0, width: 700, height: 1600)
+    host.layoutSubtreeIfNeeded()
+    func messages(_ view: NSView) -> [String] {
+        if let marker = view as? SettingsMarkerView, ["sync-error", "sync-invitation-notice"].contains(marker.identifier?.rawValue ?? "") {
+            return [marker.text ?? ""]
+        }
+        return view.subviews.flatMap(messages)
+    }
+    #expect(messages(host) == ["This group already has 8 Macs. Remove one under Devices, then create a new invitation."])
+    #expect(model.invite == nil && !model.pairing)
+    #expect(SyncSettingsPane.invitationMessage(model.status) == nil)
+}
+
+@Test(arguments: ["sync", "reset", "rotation", "recovery"], [400, 404]) @MainActor
+func oldRelayStopsUntilRetry(operation: String, code: Int) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let group = try slot.read(.group)
+    let pin = try platform.pinRead()
+    store.recordPolls = true
+    store.unsent = 1
+    let raw = "Relay returned HTTP \(code)"
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    switch operation {
+    case "recovery":
+        platform.recoverySlot = slot
+        try slot.recoverySave(expected: nil, next: Data([9]))
+        store.recoverySteps = [code == 400 ? .success(.review) : .failure(.Store(message: raw)), .success(.installed)]
+        sync.tick()
+    case "rotation":
+        try sync.confirmRotation(sync.reviewRotation(lost: []), keep: [])
+        store.rotationError = .Store(message: raw)
+        #expect(throws: CoreError.self) { try sync.runRotation() }
+    case "reset":
+        let review = SyncResetReview(reason: .clockConflict, edits: 1, generation: 7)
+        store.progress = .review(review: review)
+        sync.tick()
+        try await waitUntil { model.status.resetReview == review }
+        store.pollError = .Sync(message: raw, kind: .other)
+        try sync.confirmReset(review)
+    default:
+        store.pollError = .Sync(message: raw, kind: .other)
+        sync.tick()
+    }
+    let reviewAgain = operation == "recovery" && code == 400
+    if reviewAgain {
+        try await waitUntil { model.status.recovery == .review }
+        #expect(model.status.operationMessage == "Review the sync group again. Enter your recovery phrase to check the device list.")
+        #expect(model.status.recoveryAction == .reviewDevices)
+    } else {
+        try await waitUntil { model.status.error == raw }
+        #expect(syncErrorText(model.status) == "Sync server returned HTTP \(code)")
+    }
+    let calls = store.polls.count + store.steps.count + store.recoveryCalls
+    for minute in 1...10 { sync.tick(now: .now + .seconds(minute * 60)) }
+    #expect(store.polls.count + store.steps.count + store.recoveryCalls == calls)
+    #expect(try slot.read(.group) == group)
+    #expect(try platform.pinRead() == pin)
+    #expect(store.unsent == 1)
+    switch operation {
+    case "recovery":
+        #expect(try slot.recoveryRead() == Data([9]))
+        if reviewAgain { return }
+        try sync.resumeRecovery()
+        try await waitUntil { model.status.recovery == .installed }
+    case "rotation":
+        store.rotationError = nil
+        try sync.runRotation()
+        try await waitUntil { model.status.error == nil && store.steps.count == 2 }
+    default:
+        #expect(model.status.canRetry)
+        store.pollError = nil
+        store.sent = []
+        sync.retry()
+        try await waitUntil { model.status.membershipAvailable }
+        #expect(store.sent == [1])
+    }
 }

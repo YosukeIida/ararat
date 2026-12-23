@@ -2404,13 +2404,13 @@ fn join_after_profile_deletion() {
     same_contents(&a, &c.0);
 }
 
-fn relay_head(mac: &Arc<Mac>, group: &SyncGroupAction) -> (u64, Value) {
+pub(super) fn relay_head(mac: &Arc<Mac>, group: &SyncGroupAction) -> (u64, Value) {
     let platform = Platform(mac.clone());
     let client = group.client(&platform).unwrap();
-    let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let read = epoch_key(&group.secrets.content, group.epoch.group(), group.epoch_number(), "relay");
     let response = client
         .state_request(
-            1,
+            group.epoch_number(),
             &read,
             client.time().unwrap(),
             "page",
