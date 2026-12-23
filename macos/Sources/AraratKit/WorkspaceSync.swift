@@ -178,6 +178,7 @@ public struct WorkspaceSyncStatus: Sendable {
         didSet { if rotating { canSetUp = false } }
     }
     public fileprivate(set) var replacementDevice: Data?
+    public fileprivate(set) var replacementReason: String?
     public var replacing = false
     var historyResume: Date?
     public func historyMessage(at now: Date) -> String? {
@@ -981,7 +982,9 @@ public final class WorkspaceSync: @unchecked Sendable {
             } catch { pairingFailed(error); return }
         }
         if store.replicaActive() {
+            if status.restoredWriter != nil { return }
             if let saved = try? savedGroup, let approved = saved.replacement {
+                status.replacementReason = approved.reason
                 do {
                     fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
                 } catch { status.recordFailure(error) }
@@ -990,7 +993,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             if status.canRejoin && !force { return }
             if status.resetReview != nil && !force && !edited { return }
-            if status.restoredWriter != nil { return }
             guard force || status.error == nil || status.rotationLimit != nil || status.canRetryAutomatically else { return }
             guard now >= nextSync, force || flush || !status.active || due || pace.failures > 0 else { return }
             let receive = !status.active || force || now >= pace.receive || pace.failures > 0 || status.resetReview != nil
@@ -1416,7 +1418,16 @@ public final class WorkspaceSync: @unchecked Sendable {
         try finishRejoin()
     }
 
+    public struct CopyReset: Sendable, Codable {
+        public let revision: UInt64
+        public let edits: UInt64
+        public let pinPresent: Bool
+    }
+
     public struct Replacement: Sendable, Codable {
+        public let reset: CopyReset?
+        fileprivate static let tooOld = "This copy of your data is too old to catch up with the sync group."
+        public var reason: String? { reset == nil ? nil : Self.tooOld }
         public let oldDevice: Data
         public let newDevice: Data
         private let candidate: Data
@@ -1427,15 +1438,20 @@ public final class WorkspaceSync: @unchecked Sendable {
             newDevice = review.newDevice
             candidate = review.candidate
             predecessor = review.predecessor
+            reset = review.reset.map { CopyReset(revision: $0.revision, edits: $0.edits, pinPresent: $0.pinPresent) }
         }
 
         fileprivate var review: SyncReplacementReview {
-            SyncReplacementReview(oldDevice: oldDevice, newDevice: newDevice, candidate: candidate, predecessor: predecessor)
+            SyncReplacementReview(oldDevice: oldDevice, newDevice: newDevice, candidate: candidate,
+                                  predecessor: predecessor, reset: reset.map {
+                SyncCopyReset(revision: $0.revision, edits: $0.edits, pinPresent: $0.pinPresent)
+            })
         }
     }
 
     private func markRetired() {
         status.canRejoin = true
+        status.replacementReason = nil
         status.active = false
         status.membershipAvailable = false
         status.restoredWriter = nil
@@ -1457,18 +1473,35 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func reviewReplacement() throws -> Replacement {
         let saved = try savedGroup
-        guard saved.replica == true, store.replicaActive(), saved.replacement == nil, status.restoredWriter != nil else {
+        guard saved.replica == true, store.replicaActive(), status.restoredWriter != nil,
+              !slot.hasSaved(.replicaRecovery), !slot.hasSaved(.rejoin) else {
             throw invalid("No restored writer to replace.")
         }
-        return Replacement(try store.reviewReplicaReplacement(credentials: saved.credentials, platform: platform))
+        let review: Replacement
+        if let approved = saved.replacement {
+            guard status.replacementReason != nil else { throw invalid("Finish replacing this Mac first.") }
+            var refreshed = approved.review
+            refreshed.reset = try store.reviewAdmittedCopy(oldDevice: approved.oldDevice)
+            review = Replacement(refreshed)
+        } else {
+            review = Replacement(try store.reviewReplicaReplacement(credentials: saved.credentials, platform: platform))
+        }
+        status.replacementReason = review.reason
+        emit(.status(status))
+        return review
     }
 
     public func confirmReplacement(_ approved: Replacement) throws {
         var saved = try savedGroup
-        guard saved.replica == true, saved.replacement == nil, status.restoredWriter?.device == approved.oldDevice,
+        guard !slot.hasSaved(.replicaRecovery), !slot.hasSaved(.rejoin),
+              saved.replica == true, saved.replacement.map({ $0.newDevice == approved.newDevice }) ?? true,
+              status.restoredWriter?.device == approved.oldDevice,
               try store.replicaWriterIdentity(bytes: saved.credentials).device == approved.oldDevice else {
             throw invalid("Restored writer identities changed.")
         }
+        let path = try nextBackup()
+        try store.initialSyncBackup(path: path)
+        saved.backup = path
         saved.replacement = approved
         try slot.save(JSONEncoder().encode(saved))
         try resumeReplacement()
@@ -1476,9 +1509,11 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func resumeReplacement() throws {
         var saved = try savedGroup
-        guard store.replicaActive(), saved.replica == true, let approved = saved.replacement else {
+        guard !slot.hasSaved(.replicaRecovery), !slot.hasSaved(.rejoin),
+              store.replicaActive(), saved.replica == true, let approved = saved.replacement else {
             throw invalid("No confirmed replacement.")
         }
+        status.replacementReason = approved.reason
         fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
         emit(.status(status))
         let before = store.syncInstallCount()
@@ -1497,11 +1532,21 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.devices = []
             status.restoredWriter = nil
             status.replacementDevice = nil
+            status.replacementReason = nil
             status.replacing = false
             status.progress = "Checking…"
             nextSync = .now
             pace.retry(at: nextSync)
         } catch {
+            if case CoreError.Sync("Stale reset confirmation", .reviewRequired) = error {
+                saved.replacement = nil
+                try slot.save(JSONEncoder().encode(saved))
+                status.replacementDevice = nil
+                status.replacing = false
+                status.replacementReason = nil
+            } else if case CoreError.Sync("Review the edits on the replaced Mac again.", .reviewRequired) = error {
+                status.replacementReason = Replacement.tooOld
+            }
             status.recordFailure(error)
             throw error
         }

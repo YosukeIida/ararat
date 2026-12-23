@@ -521,7 +521,8 @@ impl Replica<'_> {
                         std::mem::take(&mut download.pages),
                         latest,
                         contact,
-                        Some((directory, state, (scope, hash, handoff))),
+                        Some((directory, state)),
+                        Some(reset::ResetOrigin::Rotation((scope, hash, handoff))),
                     )?;
                     Ok(true)
                 })();

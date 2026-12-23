@@ -485,7 +485,13 @@ impl Replica<'_> {
 
 impl Image {
     pub(super) fn check_authority(&self, roster: &Roster) -> Result<()> {
-        let pin = &self.pin;
+        self.pin.check_authority(roster)
+    }
+}
+
+impl StatePin {
+    pub(super) fn check_authority(&self, roster: &Roster) -> Result<()> {
+        let pin = self;
         let prior = pin.manifest()?;
         let [_, generation, group, epoch, number, hash] = tuple(&prior.scope)?;
         let number = natural(number)?;
@@ -609,6 +615,15 @@ impl Replica<'_> {
         head: &Value,
         latest: bool,
     ) -> Result<(Manifest, StatePin)> {
+        let candidate = self.reset_head(head, latest, None)?;
+        if self.head_conflicts(&self.image.pin, &candidate)? {
+            self.conflict(vec![encode(head)])?;
+            return Err(invalid("Conflicting sync history"));
+        }
+        Ok((candidate.manifest()?, candidate))
+    }
+
+    pub(super) fn reset_head(&self, head: &Value, latest: bool, successor: Option<Device>) -> Result<StatePin> {
         let pin = &self.image.pin;
         let prior = pin.manifest()?;
         let scope = &tuple::<7>(&tuple::<2>(head)?[0])?[0];
@@ -642,14 +657,20 @@ impl Replica<'_> {
             }
             pin.stored.members.clone()
         };
-        let candidate = StatePin::from_trusted(
+        let local = successor.filter(|_| !members.iter().any(|(key, _)| digest(key) == pin.stored.local))
+            .unwrap_or(pin.stored.local);
+        StatePin::from_trusted(
             &encode(head),
             members,
             &self.image.directory,
-            pin.stored.local,
-        )?;
+            local,
+        )
+    }
+
+    pub(super) fn head_conflicts(&self, pin: &StatePin, candidate: &StatePin) -> Result<bool> {
+        let prior = pin.manifest()?;
         let manifest = candidate.manifest()?;
-        let hash = hash_value("manifest", head);
+        let hash = candidate.hash();
         let mut conflict = manifest.revision < prior.revision
             || manifest.revision == prior.revision && hash != pin.hash()
             || prior.revision.checked_add(1) == Some(manifest.revision)
@@ -672,26 +693,26 @@ impl Replica<'_> {
         if let Some((n, h)) = self.image.receipt {
             conflict |= manifest.revision < n || manifest.revision == n && hash != h;
         }
-        if conflict {
-            self.conflict(vec![encode(head)])?;
-            return Err(invalid("Conflicting sync history"));
-        }
-        Ok((manifest, candidate))
+        Ok(conflict)
     }
+
     pub(super) fn check_reset_cut(&mut self, signed: &Value, head: &Value, floor: u64) -> Result<()> {
         let (boundary, _) = self.check_head(signed, false)?;
-        if boundary.revision != floor {
-            return Err(invalid("Invalid reset boundary"));
-        }
         let (current, _) = self.check_head(head, true)?;
-        if current.revision < floor
-            || current.revision == floor && head != signed
-            || floor.checked_add(1) == Some(current.revision) && current.parent != Some(hash_value("manifest", signed))
-        {
+        if !Self::consistent_cut(&boundary, &current, signed, head, floor)? {
             self.conflict(vec![encode(signed), encode(head)])?;
             return Err(invalid("Conflicting reset history"));
         }
         Ok(())
+    }
+
+    pub(super) fn consistent_cut(boundary: &Manifest, current: &Manifest, signed: &Value, head: &Value, floor: u64) -> Result<bool> {
+        if boundary.revision != floor {
+            return Err(invalid("Invalid reset boundary"));
+        }
+        Ok(current.revision >= floor
+            && (current.revision != floor || head == signed)
+            && (floor.checked_add(1) != Some(current.revision) || current.parent == Some(hash_value("manifest", signed))))
     }
 
     pub(super) fn rejected_page(
@@ -828,7 +849,7 @@ impl Replica<'_> {
             }
         };
         let contact = self.sample(s, sample)?;
-        self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None)?;
+        self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None, None)?;
         Ok(None)
     }
     pub(super) fn install_current(
@@ -840,19 +861,20 @@ impl Replica<'_> {
         pages: receive::Pages,
         latest: Value,
         contact: Contact,
-        rotation: Option<(Directory, State, (crypto::HandoffScope, Digest, Vec<u8>))>,
+        downloaded: Option<(Directory, State)>,
+        origin: Option<ResetOrigin>,
     ) -> Result<()> {
         let manifest = pin.manifest()?;
         pin.floor = floor;
-        pin.stored.generation = self.image.pin.generation();
-        let directory = rotation.as_ref().map_or(&self.image.directory, |r| &r.0);
+        pin.stored.generation = pin.generation().max(self.image.pin.generation());
+        let directory = downloaded.as_ref().map_or(&self.image.directory, |r| &r.0);
         pin.stored.directory = directory.digest()?;
         let count = directory.entries.len();
         if bitmap.len() != count.div_ceil(8) || count % 8 != 0 && bitmap[count / 8] << (count % 8) != 0 {
             return Err(invalid("Invalid reset bitmap"));
         }
         let mut map = Map { bitmap: bitmap.clone(), items: BTreeMap::new() };
-        let mut state = rotation.as_ref().map_or(&self.image.state, |r| &r.1).clone();
+        let mut state = downloaded.as_ref().map_or(&self.image.state, |r| &r.1).clone();
         state.high_water = state.high_water.max(self.image.state.high_water());
         let mut base = BTreeSet::new();
         for (index, (id, desc, deleted)) in directory.entries.iter().enumerate() {
@@ -977,11 +999,21 @@ impl Replica<'_> {
         }
         state.finish_verified(&State::default(), &changed)?;
         state.check_current(self.state(), &clocks)?;
-        if let Some((directory, _, handoff)) = rotation {
-            self.image.rotation_install = self.resolve_rotation(self.reset_roster.as_ref().unwrap())?;
+        if let Some((directory, _)) = downloaded {
             self.image.directory = directory;
-            self.image.handoff = Some(handoff);
         }
+        let replacement = match origin {
+            Some(ResetOrigin::Rotation(handoff)) => {
+                self.image.rotation_install = self.resolve_rotation(self.reset_roster.as_ref().unwrap())?;
+                self.image.handoff = Some(handoff);
+                None
+            }
+            Some(ResetOrigin::Replacement(prior)) => {
+                self.image.replaced_by = None;
+                Some(prior)
+            }
+            None => None,
+        };
         self.image.state = state;
         self.image.map = candidate.map().clone();
         self.cache = candidate.cache;
@@ -997,6 +1029,11 @@ impl Replica<'_> {
         self.image.rotation_review = None;
         self.image.contact.installed = Some(contact);
         self.image.contact.pending = None;
-        self.persist(Change::Reset)
+        self.persist_anchored(Change::Reset, replacement, |_| Ok(()))
     }
+}
+
+pub(super) enum ResetOrigin {
+    Rotation((crypto::HandoffScope, Digest, Vec<u8>)),
+    Replacement(Option<Vec<u8>>),
 }

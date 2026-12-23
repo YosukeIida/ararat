@@ -2,6 +2,7 @@ use super::*;
 use ararat_core::sync::{
     crypto::{digest, public_key},
     membership::Proposal,
+    replica::CopyReset,
     wire::Digest,
 };
 
@@ -12,12 +13,26 @@ pub struct SyncRestoredWriter {
     pub removed: bool,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
+pub struct SyncCopyReset {
+    pub revision: u64,
+    pub edits: u64,
+    pub pin_present: bool,
+}
+
+impl From<CopyReset> for SyncCopyReset {
+    fn from(r: CopyReset) -> Self {
+        Self { revision: r.revision, edits: r.edits, pin_present: r.pin_present }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
 pub struct SyncReplacementReview {
     pub old_device: Vec<u8>,
     pub new_device: Vec<u8>,
     pub candidate: Vec<u8>,
     pub predecessor: Vec<u8>,
+    pub reset: Option<SyncCopyReset>,
 }
 
 #[derive(uniffi::Record)]
@@ -102,6 +117,10 @@ impl WorkspaceStore {
         replacement_review(self, credentials, platform)
     }
 
+    pub fn review_admitted_copy(&self, old_device: Vec<u8>) -> Result<SyncCopyReset, CoreError> {
+        Ok(self.store.copy_reset_inputs(sync_fixed(old_device)?)?.into())
+    }
+
     pub fn replace_replica_writer(
         &self, credentials: Vec<u8>, review: SyncReplacementReview, platform: Arc<dyn SyncPlatform>,
     ) -> Result<Vec<u8>, CoreError> {
@@ -137,14 +156,15 @@ pub fn prepare_sync_replacement(
 fn replacement_review(
     workspace: &WorkspaceStore, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>,
 ) -> Result<SyncReplacementReview, CoreError> {
-    let (group, old) = if workspace.replica_active() {
-        let group = restore_replica_group(credentials, platform)?;
-        let old = workspace.store.check_replica_writer(&group.epoch)?;
-        (group, old)
+    let (group, old, reset) = if workspace.replica_active() {
+        let adapter = ReplicaTransport(Platform(platform.clone()));
+        let group = restore_replica(credentials, platform, None, true)?;
+        let (old, reset) = workspace.store.check_replica_writer(&group.client(&adapter)?, &group.epoch, &group.secrets.content)?;
+        (group, old, reset)
     } else {
         let group = restore_group(credentials, platform, Some(workspace))?;
         let old = workspace.store.sync_check_restored_group(&group.epoch)?;
-        (group, old)
+        (group, old, None)
     };
     if group.device.keys.candidate()?.id != old {
         return Err(invalid("The restored writer's signing key is unavailable."));
@@ -155,6 +175,7 @@ fn replacement_review(
         new_device: fresh.keys.candidate()?.id.to_vec(),
         candidate: fresh.pairing_credential(),
         predecessor: group.epoch.roster_tip().to_vec(),
+        reset: reset.map(Into::into),
     })
 }
 
@@ -183,6 +204,7 @@ fn replace_writer(
         return Err(invalid("Restored writer identities changed."));
     }
     let expected: Digest = sync_fixed(review.predecessor)?;
+    let reset = review.reset.map(|r| CopyReset { revision: r.revision, edits: r.edits, pin_present: r.pin_present });
     let transport = ReplicaTransport(Platform(platform.clone()));
     let adapter: &dyn Transport = if replica { &transport } else { &transport.0 };
     let client = Client::new(
@@ -207,13 +229,16 @@ fn replace_writer(
     let bootstrap = if let Some(bootstrap) = already_committed {
         bootstrap
     } else if replica {
-        let current = restore_replica_group(credentials, platform)?;
+        let current = restore_replica(credentials, platform, None, true)?;
         if current.epoch.roster_tip() != expected {
-            return Err(invalid("The roster changed. Review the restored writer again."));
+            return Err(StoreError::stale_reset().into());
         }
         let proposal = Proposal::replace(&current.epoch, &current.secrets, &current.device.keys, &replacement.keys, None)?;
         let sent = workspace.store.submit_replica_replacement(&current.client(adapter)?, &current.epoch,
-            &current.secrets.content, &proposal, &replacement.keys.signing);
+            &current.secrets.content, &proposal, &replacement.keys.signing, reset);
+        if sent == Err(StoreError::stale_reset()) {
+            return Err(StoreError::stale_reset().into());
+        }
         bootstrap_candidate(client.time()?).map_err(|error| sent.err().unwrap_or(error))?
     } else {
         let current = restore_sync_group(credentials, platform)?;
@@ -294,7 +319,7 @@ fn replace_writer(
     let client = result.client(adapter)?.with_relay_clock(&clock);
     if replica {
         workspace.store.remember_replacement(&result.epoch, &bootstrap.revisions, old_device, new)?;
-        workspace.store.install_replica_replacement(&client, &result.epoch, &result.secrets, old_device, &old.content, handoff)?;
+        workspace.store.install_replica_replacement(&client, &result.epoch, &result.secrets, old_device, &old.content, handoff, reset)?;
         workspace.store.with_replica(|r| workspace.refresh_replica_workspace(r))?;
         return Ok(result);
     }

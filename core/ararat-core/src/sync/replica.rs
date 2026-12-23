@@ -26,6 +26,8 @@ use transitions::RotationDownload;
 pub(crate) use poll::PollCache;
 mod creator;
 mod join;
+mod old_copy;
+pub use old_copy::CopyReset;
 pub use join::{JoinDownload, RecoveryCandidate};
 pub use creator::Creator;
 pub(super) use creator::creator_head;

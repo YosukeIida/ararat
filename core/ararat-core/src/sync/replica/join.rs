@@ -23,6 +23,20 @@ fn scope(epoch: &Epoch) -> Value {
     ])
 }
 
+pub(super) fn start_page(get: impl FnOnce(Value) -> Result<Value>) -> Result<Value> {
+    get(array([text("start")])).map_err(|e| {
+        if e == StoreError::http(400) { invalid("Invalid stored group state") } else { e }
+    })
+}
+
+pub(super) fn start_fields<'a>(response: &'a Value, epoch: &Epoch) -> Result<(&'a Value, &'a Value, Vec<u8>)> {
+    let [head, boundary, base, bitmap] = tuple(response)?;
+    if fixed::<32>(base)? != epoch.base() {
+        return Err(StoreError::http(409));
+    }
+    Ok((head, boundary, binary(bitmap)?.to_vec()))
+}
+
 pub(super) fn fetch(
     client: &Client<'_>,
     epoch: u64,
@@ -397,29 +411,17 @@ impl<'a> Creator<'a> {
             download.start = Some(if initial_pair {
                 get("ack", Value::Null)?
             } else {
-                get("page", array([text("start")])).map_err(|e| {
-                    if e == StoreError::http(400) {
-                        invalid("Invalid stored group state")
-                    } else {
-                        e
-                    }
-                })?
+                start_page(|body| get("page", body))?
             });
         }
         let response = download.start.as_ref().unwrap();
         let (boundary, snapshot, bitmap) = if initial_pair {
             (tuple::<2>(response)?[1].clone(), None, vec![])
         } else {
-            let [head, boundary, base, bitmap] = tuple(&response)?;
-            if fixed::<32>(base)? != epoch.base() {
+            let (head, boundary, bitmap) = start_fields(response, epoch).inspect_err(|_| {
                 download.base = base::Download::default();
-                return Err(StoreError::http(409));
-            }
-            (
-                boundary.clone(),
-                Some(head.clone()),
-                binary(bitmap)?.to_vec(),
-            )
+            })?;
+            (boundary.clone(), Some(head.clone()), bitmap)
         };
         let [floor, boundary] = tuple(&boundary)?;
         let floor = natural(floor)?;
@@ -1039,7 +1041,7 @@ pub(super) fn joined_state(
     Ok(state)
 }
 
-fn check_tail(
+pub(super) fn check_tail(
     from: u64,
     proofs: &mut Vec<Vec<u8>>,
     mut get: impl FnMut(Value) -> Result<Value>,
@@ -1131,10 +1133,15 @@ struct ReplacementCut {
 }
 
 impl Replica<'_> {
+    pub(super) fn inherit_writer(&mut self) -> Result<()> {
+        self.image.inherited_ack.push(self.image.pin.member(self.image.pin.stored.local)?);
+        self.image.contact.pending = None;
+        Ok(())
+    }
+
     pub(super) fn inherit_receipt(&mut self, pin: &StatePin, row: &Value, replaced: bool) -> Result<()> {
         if replaced {
-            self.image.inherited_ack.push(self.image.pin.member(self.image.pin.stored.local)?);
-            self.image.contact.pending = None;
+            self.inherit_writer()?;
         }
         if !row.is_null() {
             let highest = &tuple::<3>(row)?[0];
@@ -1233,12 +1240,13 @@ impl Store {
         self.with_replica_connection(|_, pins| Ok(pins.read()?.is_some()))
     }
 
-    pub fn check_replica_writer(&self, epoch: &Epoch) -> Result<Device> {
+    pub fn check_replica_writer(&self, client: &Client<'_>, epoch: &Epoch, content: &Digest) -> Result<(Device, Option<CopyReset>)> {
         self.with_replica_connection(|db, pins| {
             let mut replica = Replica::load_writer(db, pins, true)?;
             replica.set_reset_roster(epoch.roster())?;
             replica.ensure_running()?;
-            Ok(replica.image.pin.stored.local)
+            let cut = replica.copy_cut(client, epoch, content, None)?;
+            Ok((replica.image.pin.stored.local, cut.map(|c| c.review)))
         })
     }
 
@@ -1249,12 +1257,19 @@ impl Store {
         content: &Digest,
         proposal: &Proposal,
         signing: &Digest,
+        approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
             let mut replica = Replica::load_writer(db, pins, true)?;
             replica.ensure_running()?;
-            let ReplacementCut { candidate, .. } = replica.replacement_cut(client, epoch, content, None)?;
-            let pin = candidate.pin;
+            let cut = replica.copy_cut(client, epoch, content, None)?;
+            if cut.as_ref().map(|c| c.review) != approved {
+                return Err(StoreError::stale_reset());
+            }
+            let pin = match cut {
+                Some(cut) => cut.pin,
+                None => replica.replacement_cut(client, epoch, content, None)?.candidate.pin,
+            };
             let head = membership_head(
                 pin.manifest()?,
                 pin.hash(),
@@ -1274,6 +1289,7 @@ impl Store {
         old: Device,
         old_content: &Digest,
         handoff: Vec<u8>,
+        approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
             let mut replica = Replica::load_writer(db, pins, true)?;
@@ -1289,6 +1305,13 @@ impl Store {
                 return Err(invalid("Restored writer changed"));
             }
             let content = &secrets.content;
+            let cut = replica.copy_cut(client, epoch, content, Some(new))?;
+            if let Some(cut) = cut {
+                return replica.match_copy(client, epoch, content, cut, approved);
+            }
+            if approved.is_some() {
+                return Err(invalid("Replacement boundary changed"));
+            }
             if epoch.epoch() != natural(&tuple::<6>(&replica.image.pin.manifest()?.scope)?[3])? {
                 let mut last = self.last_receive.lock().unwrap();
                 replica.rotation_download = std::mem::take(&mut last.rotation);

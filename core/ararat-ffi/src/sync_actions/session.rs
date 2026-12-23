@@ -317,7 +317,7 @@ impl WorkspaceStore {
         if self.replica_active() && !self.store.replica_retired()? {
             return Err(invalid("The workspace already joined."));
         }
-        restore_replica(bytes, platform, Some(self))
+        restore_replica(bytes, platform, Some(self), false)
     }
 
     pub fn schedule_replica(
@@ -761,10 +761,10 @@ impl Credentials {
 
 #[uniffi::export]
 pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
-    restore_replica(bytes, platform, None)
+    restore_replica(bytes, platform, None, false)
 }
 
-fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Option<&WorkspaceStore>) -> Result<Arc<SyncGroupAction>, CoreError> {
+fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Option<&WorkspaceStore>, replacing: bool) -> Result<Arc<SyncGroupAction>, CoreError> {
     let credentials = Credentials::read(bytes)?;
     let adapter = ReplicaTransport(Platform(platform));
     let client = Client::new(&adapter, &credentials.origin, credentials.group,
@@ -783,6 +783,10 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
             return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
         }
         target.open_handoff(&keys, &roster, bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing admission handoff"))?)?
+    } else if replacing && bootstrap.epoch > credentials.epoch {
+        let handoff = bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing replacement handoff"))?;
+        let keys = roster.open_handoff(bootstrap.epoch, &local, &credentials.sealing, handoff)?;
+        EpochSecrets { content: Zeroizing::new(keys[1]), recovery: Zeroizing::new(keys[0]) }
     } else {
         if bootstrap.epoch != credentials.epoch || !roster.active_devices().iter().any(|(id,_)| *id == local) {
             return Err(invalid("The initial group changed. Review the workspace again."));

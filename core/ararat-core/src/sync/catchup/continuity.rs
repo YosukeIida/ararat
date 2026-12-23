@@ -113,6 +113,12 @@ struct Step {
     root: Digest,
 }
 
+pub(in crate::sync) fn verify_history(
+    pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut, roster: &Roster, successor: Option<Device>,
+) -> Verification<()> {
+    chain(pin, proofs, target, Some(roster), successor, &mut Authorities::new()).map(|_| ())
+}
+
 fn chain(
     pin: &mut StatePin,
     proofs: &[Vec<u8>],
