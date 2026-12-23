@@ -2240,6 +2240,21 @@ func confirmedRecoveryBlocksCancellation() async throws {
 }
 
 @Test @MainActor
+func pendingRecoveryErrorWithoutJoinedNoticeIsPresented() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var announced: [String] = []
+    model.announceOperation = { announced.append($0) }
+    let message = "Finish the pending recovery first"
+    model.run { _ -> Void in throw CoreError.Store(message: message) }
+    try await waitUntil { !model.busy }
+    #expect(model.error == message)
+    #expect(announced.contains(message))
+}
+
+@Test @MainActor
 func uncertainRecoveryStaysPendingUntilResumed() async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
@@ -2771,4 +2786,60 @@ func phraseNoticeFollowsTheDisplayedHash(exit: String) async throws {
     let expected: SyncReplicaRotation = exit == "done" ? .idle : .unseen(hash: Data([exit == "changed" ? 7 : 8]))
     #expect(store.rotation == expected)
     if exit == "changed" { #expect(model.status.rotation == expected) }
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ARARAT_RECOVERY_FIXTURE"] != nil)) @MainActor
+func cancelRecoveryWithChangedPhrase() async throws {
+    struct Fixture: Decodable {
+        let path, phrase, origin: String
+        let plan, `operator`: [UInt8]
+        let now: UInt64
+    }
+    let raw = try #require(ProcessInfo.processInfo.environment["ARARAT_RECOVERY_FIXTURE"])
+    let f = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+    let deployment = SyncDeployment(origin: f.origin, generation: Data(repeating: 43, count: 16), operator: Data(f.operator))
+    let slot = StatusSlot([:])
+    try slot.recoverySave(expected: nil, next: Data(f.plan))
+    var saved: Data?
+    for cancel in [true, false] {
+        let platform = MemorySlot(f.path)
+        platform.recoverySlot = slot
+        let transport = SyncPlatformAdapter(path: f.path)
+        platform.relay = { request in
+            var q = request
+            try #require(URL(string: q.url)?.host == "127.0.0.1")
+            q.headers["X-Test-Clock"] = String(f.now)
+            return try transport.request(request: q)
+        }
+        let store = try WorkspaceStore.openPinnedBrowser(path: f.path, enableInitialShortcut: false, platform: platform)
+        let sync = WorkspaceSync(store: store, path: f.path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        sync.tick()
+        try await waitUntil { model.status.error != nil }
+        try #require(model.status.canCancelRecovery)
+        if cancel {
+            model.cancelRecovery()
+            try await waitUntil { !model.busy }
+        }
+        try #require(model.status.canCancelRecovery && model.status.offerNewPhrase)
+        if cancel { saved = try #require(try slot.recoveryRead()) }
+        #expect(try slot.recoveryRead() == saved)
+        model.rootMode = .newPhrase
+        model.run { _ = try $0.beginRecovery(phrase: "wrong", deployment: deployment) }
+        try await waitUntil { !model.busy }
+        #expect(model.rootMode == nil && model.status.offerNewPhrase)
+        #expect(try slot.recoveryRead() == saved)
+        if cancel { continue }
+        model.rootMode = .newPhrase
+        model.run { _ = try $0.beginRecovery(phrase: f.phrase, deployment: deployment) }
+        try await waitUntil { !model.busy }
+        try #require(model.rootMode == .newPhrase)
+        model.reviewLater()
+        model.rootMode = nil
+        try await waitUntil { !model.busy }
+        #expect(model.status.offerNewPhrase)
+        #expect(try slot.recoveryRead() == saved)
+    }
 }

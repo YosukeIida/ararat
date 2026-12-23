@@ -1491,18 +1491,60 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
     let mut first = Replica::open(&db, &pins).unwrap();
     first.queue(vec![edit("fork")], vec![]).unwrap();
     assert_eq!(run(&mut first, &relay, A).unwrap(), Progress::Current);
-    for expected in ["Receipt fork", "Unrecognized local commit"] {
-        let db = Connection::open_in_memory().unwrap();
-        let pins = MemoryPins::default();
-        start(&db, &pins, A);
-        let mut mac = Replica::open(&db, &pins).unwrap();
+    let original = relay.commits.borrow()[0].clone();
+    for expected in ["Receipt fork", "Unrecognized local commit", "Restored sync writer"] {
+        let local = Connection::open_in_memory().unwrap();
+        let saved = MemoryPins::default();
+        start(&local, &saved, A);
+        let mut mac = Replica::open(&local, &saved).unwrap();
         mac.queue(vec![edit("original")], vec![]).unwrap();
         if expected == "Receipt fork" {
             relay.substitute.replace(relay.commits.borrow_mut().pop());
+        } else if expected == "Unrecognized local commit" {
+            let offline = LocalState::default();
+            offline.interrupt_commit.set(true);
+            assert_eq!(run(&mut mac, &offline, A).unwrap_err().0, "offline");
+            relay.restarts.set(0);
         }
         assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, expected);
-        assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 1);
+        drop(mac);
+        if expected == "Restored sync writer" {
+            let reopened = Replica::open(&local, &saved).and_then(|mut m| run(&mut m, &relay, A));
+            assert_eq!(reopened.unwrap_err().0, expected);
+            assert_eq!(&*relay.commits.borrow(), &[original.clone()]);
+            let proof: Vec<u8> = local.query_row(
+                "DELETE FROM sync_restored_copy RETURNING proof", [], |r| r.get(0),
+            ).unwrap();
+            assert_eq!(proof, encode(&tuple::<2>(&original)[0]));
+        }
+        assert_eq!(Replica::open(&local, &saved).unwrap().pending(), 1);
     }
+}
+#[test]
+fn current_or_unsigned_local_commit_is_not_copy_evidence() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue(vec![edit("sent")], vec![]).unwrap();
+    assert_eq!(run(&mut mac, &relay, A).unwrap(), Progress::Current);
+    let mut proof = tuple::<2>(&relay.commits.borrow()[0])[0].clone();
+    db.execute("INSERT INTO sync_restored_copy VALUES(1,?1,?2)",
+        rusqlite::params![device(&A), encode(&proof)]).unwrap();
+    assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 0);
+    let local = Connection::open_in_memory().unwrap();
+    let saved = MemoryPins::default();
+    start(&local, &saved, A);
+    proof.as_array_mut().unwrap()[1].as_array_mut().unwrap()[1] = bytes([0; 64]);
+    local.execute("INSERT INTO sync_restored_copy VALUES(1,?1,?2)",
+        rusqlite::params![device(&A), encode(&proof)]).unwrap();
+    let mut restored = Replica::open(&local, &saved).unwrap();
+    restored.queue(vec![edit("original")], vec![]).unwrap();
+    relay.commits.borrow_mut()[0].as_array_mut().unwrap()[0] = proof;
+    assert_eq!(run(&mut restored, &relay, A).unwrap_err().0, "State continuity check failed");
+    assert_eq!(Replica::open(&local, &saved).unwrap().pending(), 1);
 }
 #[test]
 fn stale_pin_after_open_sends_nothing() {

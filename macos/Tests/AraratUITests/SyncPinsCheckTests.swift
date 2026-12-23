@@ -40,6 +40,7 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     }
 
     func removePins() throws { Self.lock.withLock { Self.slots[path] = nil } }
+    var relay: ((SyncHttpRequest) throws -> SyncHttpResponse)?
     var onRequest: (() -> Void)?
     var retryAfter: UInt64?
     var millis: UInt64 = 1000
@@ -47,6 +48,7 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     func relayClock() -> SyncRelayClock { samples }
     func clock() -> SyncClockReading? { onRequest == nil ? nil : SyncClockReading(boot: "test", monotonicMillis: millis) }
     func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
+        if let relay { return try relay(request) }
         onRequest?()
         if let retryAfter { return SyncHttpResponse(retryAfter: retryAfter, status: 429, body: Data()) }
         throw CoreError.Store(message: "offline")
