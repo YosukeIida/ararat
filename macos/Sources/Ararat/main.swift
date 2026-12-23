@@ -655,6 +655,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
 
 @MainActor
 final class Runtime: NSObject, NSMenuItemValidation {
+  var translationLanguages = TranslationLanguages()
   var translationOfferKey: [String] = []
   var translationOfferTask: Task<Void, Never>?
   var translationTargets: [Locale.Language] = []
