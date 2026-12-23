@@ -91,7 +91,7 @@ fn repeated_import() {
     );
 }
 
-fn import(a: &WorkspaceStore, n: usize, parent: &str) {
+pub(super) fn import(a: &WorkspaceStore, n: usize, parent: &str) {
     import_data(a, named(n, parent, &[]));
 }
 
@@ -685,7 +685,7 @@ fn same_workspace(a: &WorkspaceStore, b: &WorkspaceStore) {
     same_contents(a, b);
 }
 
-fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
+pub(super) fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
     assert_eq!(a.routing(), b.routing());
     let projected_without_windows_selection_collapsed_state_and_move_clocks = |w: &WorkspaceStore| {
         let mut view = w.store.replica_local().unwrap();

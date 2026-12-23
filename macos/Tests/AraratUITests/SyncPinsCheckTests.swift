@@ -4,6 +4,18 @@ import Testing
 @testable import AraratUI
 
 final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
+    var recoverySlot: (any SyncCredentialSlot)?
+    var failRecoveryRead = false
+    func recoveryRead() throws -> Data? {
+        if failRecoveryRead { throw CoreError.Store(message: "Keychain is locked.") }
+        return try recoverySlot?.recoveryRead()
+    }
+    func recoverySave(expected: Data?, next: Data) throws {
+        guard let recoverySlot else { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+        try recoverySlot.recoverySave(expected: expected, next: next)
+    }
+    func recoveryInstall(expected: Data, credentials: Data, backup: String) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+    func recoveryClear(expected: Data) throws { try recoverySlot?.recoveryClear(expected: expected) }
     static let lock = NSLock()
     nonisolated(unsafe) static var slots: [String: Data] = [:]
     let path: String
@@ -28,6 +40,7 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     }
 
     func removePins() throws { Self.lock.withLock { Self.slots[path] = nil } }
+    var relay: ((SyncHttpRequest) throws -> SyncHttpResponse)?
     var onRequest: (() -> Void)?
     var retryAfter: UInt64?
     var millis: UInt64 = 1000
@@ -35,6 +48,7 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     func relayClock() -> SyncRelayClock { samples }
     func clock() -> SyncClockReading? { onRequest == nil ? nil : SyncClockReading(boot: "test", monotonicMillis: millis) }
     func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
+        if let relay { return try relay(request) }
         onRequest?()
         if let retryAfter { return SyncHttpResponse(retryAfter: retryAfter, status: 429, body: Data()) }
         throw CoreError.Store(message: "offline")

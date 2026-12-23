@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 pub(crate) struct Receive {
+    pub join: Option<ararat_core::sync::replica::JoinDownload>,
     pub revisions: Vec<Vec<u8>>,
     pub next_limits: Option<((wire::Group, wire::Group, Device), u64)>,
     minute: Cell<u64>,
@@ -19,7 +20,6 @@ pub(crate) struct Received {
     pub epoch: Arc<Epoch>,
     pub content: Zeroizing<Device>,
     pub recovery: Option<Zeroizing<Device>>,
-    pub acknowledgments: Vec<Device>,
     pub notice: Option<String>,
     pub wait: Option<u64>,
     pub waiting_for_lease: bool,

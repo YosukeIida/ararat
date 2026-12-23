@@ -1,0 +1,206 @@
+use super::super::{catchup::continuity::verify_history, crypto::Epoch, pins::StoredPin};
+use super::*;
+use crate::storage::{Store, StoreError, StoreFailure};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CopyReset {
+    pub revision: u64,
+    pub edits: u64,
+    pub pin_present: bool,
+}
+
+pub(super) struct CopyCut {
+    pub review: CopyReset,
+    pub pin: StatePin,
+    floor: u64,
+    bitmap: Vec<u8>,
+    prior: Option<Vec<u8>>,
+}
+
+impl Store {
+    pub fn copy_reset_inputs(&self, old: Device) -> Result<CopyReset> {
+        self.with_replica_connection(|db, pins| {
+            let replica = Replica::load_writer(db, pins, true)?;
+            if replica.image.pin.stored.local != old {
+                return Err(invalid("Restored writer changed"));
+            }
+            replica.copy_inputs(pins.read()?.is_some())
+        })
+    }
+}
+
+impl Replica<'_> {
+    fn copy_inputs(&self, pin_present: bool) -> Result<CopyReset> {
+        Ok(CopyReset {
+            revision: self.image.revision()?,
+            edits: self.pending() as u64,
+            pin_present: pin_present && !self.image.restored_copy(self.db, self.pins)?,
+        })
+    }
+
+    pub(super) fn copy_cut(
+        &mut self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        content: &Digest,
+        successor: Option<Device>,
+    ) -> Result<Option<CopyCut>> {
+        self.set_reset_roster(epoch.roster())?;
+        let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
+        let page = |body| join::fetch(client, epoch.epoch(), &read, "page", body);
+        let start = join::start_page(page)?;
+        let (head, boundary, bitmap) = join::start_fields(&start, epoch)?;
+        let [through, signed] = tuple(boundary)?;
+        let floor = natural(through)?;
+        let revision = self.image.revision()?;
+        if floor <= revision {
+            return Ok(None);
+        }
+        if self.image.handoff.is_some() {
+            return Err(invalid("Unexpected replacement base"));
+        }
+        let boundary = self.reset_head(signed, false, successor)?;
+        let mut pin = self.reset_head(head, true, successor)?;
+        let current = pin.manifest()?;
+        if pin.stored.local != digest(&crypto::public_key(&client.signing))
+            || !Self::consistent_cut(&boundary.manifest()?, &current, signed, head, floor)?
+            || self.head_conflicts(&self.image.pin, &boundary)?
+            || self.head_conflicts(&self.image.pin, &pin)?
+        {
+            return Err(invalid("Conflicting replacement history"));
+        }
+        let prior = self.pins.read()?;
+        if let Some(raw) = &prior {
+            let (_, saved, _): (Digest, StoredPin, Option<Value>) = unpack(raw)?;
+            let mut anchor = StatePin::from_trusted(
+                &saved.signed,
+                saved.members,
+                &self.image.directory,
+                saved.local,
+            )?;
+            anchor.check_authority(epoch.roster())?;
+            let after = anchor.manifest()?.revision;
+            if saved.local != self.image.pin.stored.local
+                || self.head_conflicts(&anchor, &pin)?
+                || after <= floor && self.head_conflicts(&anchor, &boundary)?
+                || after <= revision && self.image.pin.manifest_hash(after)? != anchor.hash()
+            {
+                return Err(invalid("Replacement conflicts with independent pin"));
+            }
+            if after >= floor {
+                let mut proofs = Vec::new();
+                if after < current.revision
+                    && join::check_tail(after, &mut proofs, page)? != pin.hash()
+                {
+                    return Err(invalid("Replacement head changed"));
+                }
+                let mut suffix = proofs.as_slice();
+                if natural(&tuple::<6>(&anchor.manifest()?.scope)?[3])? != epoch.epoch() {
+                    let mut end = None;
+                    for (i, raw) in proofs.iter().enumerate() {
+                        let proof = decode(raw, LOG_LIMIT)?;
+                        if list(&tuple::<2>(&proof)?[0])?
+                            .first()
+                            .and_then(Value::as_text)
+                            == Some("rotation")
+                        {
+                            end = Some(i + 1);
+                        }
+                    }
+                    let prefix;
+                    (prefix, suffix) = proofs
+                        .split_at(end.ok_or_else(|| invalid("Missing replacement rotation"))?);
+                    anchor = Self::check_rotations(
+                        &anchor,
+                        &self.image.directory,
+                        None,
+                        successor,
+                        epoch,
+                        content,
+                        floor,
+                        prefix,
+                        &mut BTreeMap::new(),
+                        |body| join::fetch(client, epoch.epoch(), &read, "base", body),
+                    )
+                    .map_err(|_| invalid("Invalid replacement rotation"))?
+                    .candidate
+                    .pin;
+                }
+                verify_history(
+                    &mut anchor,
+                    suffix,
+                    HeadCut {
+                        revision: current.revision,
+                        hash: pin.hash(),
+                        floor,
+                    },
+                    epoch.roster(),
+                    successor,
+                )
+                .map_err(|_| invalid("Replacement continuity check failed"))?;
+                pin.ancestors.extend(anchor.ancestors);
+            }
+            pin.stored.generation = saved.generation;
+        }
+        if pin
+            .ancestors
+            .first_key_value()
+            .is_some_and(|(&first, _)| first.checked_sub(1) == Some(floor))
+        {
+            pin.ancestors.insert(floor, boundary.hash());
+        }
+        let review = self.copy_inputs(prior.is_some())?;
+        Ok(Some(CopyCut {
+            review,
+            pin,
+            floor,
+            bitmap,
+            prior,
+        }))
+    }
+
+    pub(super) fn match_copy(
+        &mut self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        content: &Digest,
+        cut: CopyCut,
+        approved: Option<CopyReset>,
+    ) -> Result<()> {
+        if Some(cut.review) != approved {
+            return Err(StoreError(
+                "Review the edits on the replaced Mac again.".into(),
+                StoreFailure::SyncReview,
+            ));
+        }
+        let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
+        let get = |route, body| join::fetch(client, epoch.epoch(), &read, route, body);
+        let state = if self.image.directory.base == epoch.base() {
+            None
+        } else {
+            let mut base = base::Download::default();
+            base.fetch(epoch.base(), &cut.bitmap, |body| get("base", body))?;
+            Some(base.open(epoch.base(), epoch.group(), epoch.epoch(), content)?)
+        };
+        let mut pages = receive::Pages::default();
+        let latest = join::download_pages(
+            &mut pages,
+            epoch.base(),
+            cut.pin.manifest()?.revision,
+            |body| get("page", body),
+        )?;
+        let keys = ItemKeys::new(content, epoch.group(), epoch.epoch());
+        self.inherit_writer()?;
+        self.install_current(
+            &keys,
+            cut.floor,
+            cut.pin,
+            cut.bitmap,
+            pages,
+            latest,
+            self.contact(client.time()?),
+            state,
+            Some(reset::ResetOrigin::Replacement(cut.prior)),
+        )
+    }
+}

@@ -235,6 +235,19 @@ impl Roster {
         Ok(encode(&array([statement, signer, bytes(signature)])))
     }
 
+    pub(super) fn replacement_for(&self, old: Device) -> Option<Device> {
+        self.admissions.iter().find_map(|(&id, &(revision, sponsor))| {
+            (sponsor == Some(old)
+                && self.revision(revision).ok()?.replacement.is_some_and(|(writer, _)| writer == old))
+                .then_some(id)
+        })
+    }
+
+    pub(super) fn succeeds(&self, new: Device, old: Device) -> bool {
+        self.admission_revision(&new).is_some_and(|at| self.admission_revision(&old).is_some_and(|prior| prior < at)
+            && self.revision(at).is_ok_and(|entry| !entry.members.contains_key(&old)))
+    }
+
     pub(super) fn permits_reenrollment(&self, old: Device, new: Device, approval: Digest) -> bool {
         if old == new
             || self.tip().members.contains_key(&old)
@@ -271,7 +284,7 @@ impl Roster {
         if entries.is_empty() || entries.len() > 512 {
             return Err(invalid("Invalid roster revision count"));
         }
-        let mut roster = Self {
+        let roster = Self {
             group,
             generation,
             genesis_key,
@@ -279,8 +292,25 @@ impl Roster {
             handoffs: BTreeMap::new(),
             admissions: BTreeMap::new(),
         };
+        roster.extend(entries)
+    }
+
+    pub(super) fn with_proposal(&self, revision: u64, entry: &[u8]) -> Result<Self> {
+        self.revision(revision)?;
+        if revision >= 512 { return Err(invalid("Invalid roster revision count")); }
+        let mut prefix = self.clone();
+        prefix.revisions.truncate(revision as usize);
+        prefix.admissions.retain(|_, (at, _)| *at <= revision);
+        prefix.handoffs.retain(|_, (scope, _)| scope.revision <= revision);
+        prefix.extend(&[entry.to_vec()])
+    }
+
+    fn extend(self, entries: &[Vec<u8>]) -> Result<Self> {
+        let (group, generation, genesis_key) = (self.group, self.generation, self.genesis_key);
+        let mut roster = self;
         let genesis_device = digest(&genesis_key);
-        for (index, encoded) in entries.iter().enumerate() {
+        for encoded in entries {
+            let index = roster.revisions.len();
             let value = decode(encoded, CHUNK_LIMIT)?;
             let [statement, signer, signature] = tuple(&value)?;
             let [

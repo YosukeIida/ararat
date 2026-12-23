@@ -35,6 +35,20 @@ const OPERATOR: [u8; 32] = [66; 32];
 const RECOVERY: [u8; 32] = [47; 32];
 const STAGING_ORIGIN: &str = "https://ararat-sync-staging.invalid";
 
+const REHEARSAL: &str = "https://ararat-sync-rehearsal.invalid";
+
+fn rehearsal_origin() -> &'static str {
+    match std::env::var("ARARAT_SYNC_SCENARIO").as_deref() {
+        Ok("rehearsal-local") => loopback(),
+        Ok("rehearsal") => REHEARSAL,
+        _ => panic!("Use scripts/rehearsal.mjs"),
+    }
+}
+
+fn rehearsal_generation() -> [u8; 16] {
+    unhex(&std::env::var("REHEARSAL_HEX").unwrap()).unwrap()
+}
+
 struct CurlTransport<'a>(&'a str);
 
 impl Transport for CurlTransport<'_> {
@@ -86,7 +100,13 @@ fn http(route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (
 fn http_at(origin: &str, route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (u16, Vec<u8>) {
     assert!(route.starts_with('/'));
     let mut command = Command::new("curl");
+    let rehearsal = matches!(std::env::var("ARARAT_SYNC_SCENARIO").as_deref(), Ok("rehearsal" | "rehearsal-local"));
+    let mut parts = route.split('?').next().unwrap().rsplit('/');
+    let last = parts.next().unwrap();
+    let kind = if last.len() >= 22 { parts.next().unwrap_or("unknown") } else { last };
+    let timestamp = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
     command.args([
+        "--disable",
         "--silent",
         "--show-error",
         "--noproxy",
@@ -98,7 +118,7 @@ fn http_at(origin: &str, route: &str, method: &str, headers: &[(&str, String)], 
         "--request",
         method,
         "--write-out",
-        "%{http_code}",
+        if rehearsal { "\n%header{cf-ray}\n%{http_code}" } else { "%{http_code}" },
         "--url",
         &format!("{origin}{route}"),
     ]);
@@ -116,12 +136,27 @@ fn http_at(origin: &str, route: &str, method: &str, headers: &[(&str, String)], 
     let mut process = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    process.stdin.take().unwrap().write_all(body).unwrap();
+    let sent = process.stdin.take().unwrap().write_all(body);
     let mut output = process.wait_with_output().unwrap();
-    assert!(output.status.success());
+    if !output.status.success() || sent.is_err() {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        eprintln!("unix_ms={} {method} {kind} connection={} reason={reason:?} write={sent:?}", timestamp(), output.status);
+        assert!(rehearsal, "curl failed");
+        return (0, Vec::new());
+    }
     let status = output.stdout.split_off(output.stdout.len() - 3);
+    if rehearsal {
+        assert_eq!(output.stdout.pop(), Some(b'\n'));
+        let at = output.stdout.iter().rposition(|&b| b == b'\n').unwrap();
+        let ray = output.stdout.split_off(at);
+        if status[0] == b'5' || status == b"408" {
+            eprintln!("unix_ms={} {method} {kind} HTTP {} cf-ray={:?} body_hex={}",
+                timestamp(), String::from_utf8_lossy(&status), String::from_utf8_lossy(&ray[1..]), hex(&output.stdout));
+        }
+    }
     (
         std::str::from_utf8(&status).unwrap().parse().unwrap(),
         output.stdout,
@@ -346,10 +381,12 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     let (origin, expected_generation, operator) =
         match std::env::var("ARARAT_SYNC_SCENARIO").as_deref() {
             Ok("local") => (loopback(), GENERATION, OPERATOR),
+            Ok("rehearsal" | "rehearsal-local") => (rehearsal_origin(), rehearsal_generation(), OPERATOR),
             Ok("staging") => (STAGING_ORIGIN, [44; 16], [67; 32]),
             _ => panic!("Run the local or staging script in server/"),
         };
-    if origin == loopback() {
+    let local = std::env::var("ARARAT_SYNC_SCENARIO").unwrap() == "local";
+    if local {
         SyncClient::new(
             &CurlTransport(STAGING_ORIGIN),
             STAGING_ORIGIN,
@@ -591,7 +628,7 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     );
     origin.sync_mark_sent(sent.header.name).unwrap();
     sync.append(&sent, 0).unwrap();
-    if client.origin == loopback() {
+    if local {
         let head = sync.heads(1, 0, &client.relay_seed).unwrap().heads[0];
         let logs = sync.log_range(head, 0, 0, &client.relay_seed).unwrap();
         assert_eq!(logs.entries, [sent.raw.clone()]);
@@ -610,7 +647,7 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     .unwrap();
     origin.install_sync(epoch, staged, millis).unwrap();
     assert_eq!(origin.sync_pending().unwrap().sealed, 0);
-    if client.origin == loopback() {
+    if local {
         let operator_key = public_key(&operator);
         let unchanged = || {
             let after = sync.bootstrap(0, &operator_key).unwrap();

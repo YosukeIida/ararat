@@ -231,6 +231,9 @@ impl RotationPayload {
 
 #[path = "rotation_journal.rs"]
 mod saved;
+#[path = "recovery_commit.rs"]
+mod recovery_commit;
+pub use recovery_commit::{RecoveryPlan, RecoveryStep, Recovered};
 pub use saved::RotationStatus;
 use saved::{Job, Phase, Record};
 
@@ -246,6 +249,69 @@ pub enum RotationStep {
 
 type Step = Result<RotationStep>;
 
+fn switch_body(
+    client: &Client<'_>, epoch: &Epoch, pin: &StatePin, base: &RotationBase,
+    members: &BTreeMap<Device, crate::sync::roster::Member>, proposal: Proposal,
+    lease: Group, capsule: Vec<u8>, tree: Digest,
+) -> Result<Value> {
+    let signer = digest(&crypto::public_key(&client.signing));
+    let generation = epoch.generation();
+    let group = epoch.group();
+    let hash = pin.hash();
+    let parent = pin.manifest()?;
+    let directory = &base.directory;
+    let tip = digest(&proposal.roster);
+    let bitmap = vec![0; directory.entries.len().div_ceil(8)];
+    let root = state_root(tree, directory.base, &bitmap);
+    let mut positions = vec![];
+    for p in list(&parent.positions)? {
+        if members.contains_key(&fixed::<32>(&tuple::<4>(p)?[0])?) {
+            positions.push(p.clone());
+        }
+    }
+    let head = Manifest {
+        scope: array([
+            uint(2),
+            bytes(generation),
+            bytes(group),
+            uint(epoch.epoch() + 1),
+            uint(epoch.revision() + 1),
+            bytes(tip),
+        ]),
+        revision: parent
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| invalid("Revision exhausted"))?,
+        positions: array(positions),
+        root,
+        transition: tip,
+        parent: Some(hash),
+        signer,
+    }
+    .sign(&client.signing)?;
+    let link = array([
+        bytes(hash),
+        bytes(hash_value("manifest", &head)),
+        bytes(parent.root),
+        bytes(root),
+        bytes(tip),
+        bytes(directory.base),
+        tuple::<7>(&base.index)?[2].clone(),
+    ]);
+    let signature =
+        crypto::sign(&client.signing, &crypto::item::statement("rotation", &link));
+    let body = array([
+        bytes(&proposal.roster),
+        proposal.handoffs(),
+        bytes(lease),
+        base.index.clone(),
+        Value::Bytes(capsule),
+        head,
+        bytes(signature),
+    ]);
+    Ok(body)
+}
+
 impl Replica<'_> {
     pub fn prepare_rotation(
         &self,
@@ -256,6 +322,9 @@ impl Replica<'_> {
         reviewed: &[Device],
     ) -> Result<()> {
         self.ensure_running()?;
+        if self.image.handoff.is_some() {
+            return Err(invalid("Finish installing the previous rotation"));
+        }
         let signer = digest(&crypto::public_key(&client.signing));
         self.check_sponsor(epoch, signer)?;
         let job = Job::review(client, epoch, signer, content, selection, reviewed)?;
@@ -273,7 +342,6 @@ impl Replica<'_> {
     ) -> Step {
         let signer = self.image.pin.stored.local;
         let group = epoch.group();
-        let generation = epoch.generation();
         let read = crypto::epoch_key(content, group, epoch.epoch(), "relay");
         if crypto::public_key(&read) != epoch.roster().read_key(epoch.roster().tip()) {
             return Err(invalid("Rotation content key changed"));
@@ -299,7 +367,7 @@ impl Replica<'_> {
         let (members, _) = Proposal::survivors(epoch, signer, selection)?;
         let secrets = EpochSecrets::generate()?;
 
-        let (payload, tree, lease, hash) = loop {
+        let (payload, tree, lease) = loop {
             let hash = self.image.pin.hash();
             let payload = self.rotation_base(content, &secrets.content)?;
             let mut tree = Tree::default();
@@ -319,7 +387,7 @@ impl Replica<'_> {
                     match client.renew_rotation_stage(lease.id, None, seconds) {
                         Ok((expires, 0)) => {
                             lease.expires = expires;
-                            break (payload, tree, lease, hash);
+                            break (payload, tree, lease);
                         }
                         Ok(_) => match client.abort_rotation(lease.id, None, seconds) {
                             Ok(()) | Err(StoreError(_, Http(409, _))) => {}
@@ -352,7 +420,6 @@ impl Replica<'_> {
         };
         let build = || -> Result<_> {
             self.check_sponsor(epoch, signer)?;
-            let parent = self.image.pin.manifest()?;
             let base = payload.bind(&lease)?;
             let directory = &base.directory;
             let (proposal, capsule) = Proposal::rotation_roster(
@@ -363,55 +430,8 @@ impl Replica<'_> {
                 directory.base,
                 &[],
             )?;
-            let tip = digest(&proposal.roster);
-            let bitmap = vec![0; directory.entries.len().div_ceil(8)];
-            let root = state_root(tree, directory.base, &bitmap);
-            let mut positions = vec![];
-            for p in list(&parent.positions)? {
-                if members.contains_key(&fixed::<32>(&tuple::<4>(p)?[0])?) {
-                    positions.push(p.clone());
-                }
-            }
-            let head = Manifest {
-                scope: array([
-                    uint(2),
-                    bytes(generation),
-                    bytes(group),
-                    uint(epoch.epoch() + 1),
-                    uint(epoch.revision() + 1),
-                    bytes(tip),
-                ]),
-                revision: parent
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("Revision exhausted"))?,
-                positions: array(positions),
-                root,
-                transition: tip,
-                parent: Some(hash),
-                signer,
-            }
-            .sign(&client.signing)?;
-            let link = array([
-                bytes(hash),
-                bytes(hash_value("manifest", &head)),
-                bytes(parent.root),
-                bytes(root),
-                bytes(tip),
-                bytes(directory.base),
-                tuple::<7>(&base.index)?[2].clone(),
-            ]);
-            let signature =
-                crypto::sign(&client.signing, &crypto::item::statement("rotation", &link));
-            let body = array([
-                bytes(&proposal.roster),
-                proposal.handoffs(),
-                bytes(lease.id),
-                base.index.clone(),
-                Value::Bytes(capsule),
-                head,
-                bytes(signature),
-            ]);
+            let body = switch_body(client, epoch, &self.image.pin, &base, &members, proposal,
+                lease.id, capsule, tree)?;
             Ok((base, body))
         };
         let (base, body) = build().inspect_err(|_| {
@@ -436,6 +456,9 @@ impl Replica<'_> {
         seconds: u64,
         cancel: bool,
     ) -> Step {
+        if self.image.handoff.is_some() {
+            return Err(invalid("Save rotated credentials first").into());
+        }
         let mut record = Record::load(self.db)?;
         let candidate = keys.candidate()?;
         let confirmed =
@@ -586,9 +609,10 @@ impl Replica<'_> {
                 RotationStep::Cancelled,
             );
         }
+        let mut refusal = None;
         if job.phase == Phase::Upload && seconds.saturating_add(120) < job.expires {
             let result = if let Some(expected) = entries.get(job.next) {
-                let chunk = saved::chunk(self.db, job.next, expected)?;
+                let chunk = saved::chunk(self.db, job.next, expected, false)?;
                 client.upload_rotation(id, job.next as u64, &chunk, None, seconds)
             } else {
                 job.phase = Phase::Check;
@@ -623,7 +647,7 @@ impl Replica<'_> {
                     }
                     return Err(error);
                 }
-                Err(StoreError(_, Http(code @ (409 | 507), _))) => {
+                Err(error @ StoreError(_, Http(code @ (409 | 507), _))) => {
                     if job.phase == Phase::Check {
                         if let Some(outcome) = confirmed(&job)? {
                             return record.verified(self, &client.signing, &mut job, outcome);
@@ -634,6 +658,9 @@ impl Replica<'_> {
                     }
                     job.phase = Phase::Renew;
                     record.save(self, &client.signing, &job, false)?;
+                    if code == 507 {
+                        refusal = Some(error);
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -663,11 +690,14 @@ impl Replica<'_> {
                 } else {
                     RotationStep::Pending
                 };
-                return discard(self, &mut record, Some(&mut job), None, outcome);
+                let result = discard(self, &mut record, Some(&mut job), None, outcome)?;
+                if !matches!(result, RotationStep::Pending) {
+                    return Ok(result);
+                }
             }
             Err(e) => return Err(e),
         }
-        Ok(RotationStep::Pending)
+        refusal.map_or(Ok(RotationStep::Pending), Err)
     }
 }
 

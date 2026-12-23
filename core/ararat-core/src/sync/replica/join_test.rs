@@ -138,13 +138,14 @@ fn deletion_history_resumes_after_each_interruption() -> Result<()> {
         };
         let missing = BTreeMap::from([([1; 32], Value::Null)]);
         assert_eq!(
-            restore_deletions(
+            pairing_history(
                 &get,
                 epoch.roster(),
                 1,
                 512,
-                missing,
-                &mut download.restored
+                &mut download.restored,
+                Some(missing),
+                None
             ),
             Err(error.clone())
         );

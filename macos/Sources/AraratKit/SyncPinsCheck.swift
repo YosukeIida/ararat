@@ -130,6 +130,10 @@ public struct SyncPinsCheck {
     }
 
     final class KillAfterAdvance: SyncPlatform, @unchecked Sendable {
+        func recoveryRead() throws -> Data? { try inner.recoveryRead() }
+        func recoverySave(expected: Data?, next: Data) throws { try inner.recoverySave(expected: expected, next: next) }
+        func recoveryInstall(expected: Data, credentials: Data, backup: String) throws { try inner.recoveryInstall(expected: expected, credentials: credentials, backup: backup) }
+        func recoveryClear(expected: Data) throws { try inner.recoveryClear(expected: expected) }
         let inner: SyncPlatform
         init(_ inner: SyncPlatform) { self.inner = inner }
         func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {

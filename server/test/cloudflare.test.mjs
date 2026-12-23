@@ -84,3 +84,62 @@ test("load totals include alarms and reject missing or overlapping samples", asy
     await assert.rejects(loadMetrics(1, 60002, 3, async (_, start) => start === 1 ? first : broken), /Incomplete/);
   }
 });
+
+test("only the private rehearsal Worker can receive a rehearsal", async () => {
+  const { plan } = await import("../scripts/rehearsal.mjs");
+  const name = "ararat-sync-rehearsal";
+  const generation = "000102030405060708090a0b0c0d0e0f";
+  for (const action of ["dry-run", "deploy", "run", "delete", "local", "smoke"]) {
+    for (const invalid of ["ararat-sync-measure",
+      name + ".example", name + "@example.com", name + "/", name + "\n", "--mode", "https://" + name + ".invalid"]) {
+      assert.throws(() => plan([action, invalid, generation]), /Expected ararat-sync-rehearsal/);
+    }
+    assert.throws(() => plan([action, name, generation, "https://another.invalid"]));
+    assert.throws(() => plan([action, name, generation + "/"]));
+    assert.equal(plan([action, name, generation]).worker.name, name);
+  }
+  assert.throws(() => plan(["ararat-production", name, generation]));
+  assert.deepEqual(plan(["delete", name, generation]).args, ["workers", "delete", name]);
+  assert.deepEqual(plan(["deploy", name, generation]).args, ["deploy", "--mode", "rehearsal"]);
+  for (const invalid of ["ararat-sync", "ararat-sync-staging"]) {
+    process.env.REHEARSAL_WORKER = invalid;
+    process.env.REHEARSAL_HEX = generation;
+    for (const mode of ["rehearsal", "rehearsal-local", "rehearsal-probe"]) assert.throws(() => worker(mode));
+  }
+  process.env.REHEARSAL_WORKER = name;
+  process.env.ARARAT_SYNC_HTTP_PORT = "19749";
+  const relay = worker("rehearsal");
+  const probe = worker("rehearsal-probe");
+  assert.equal(relay.name, name);
+  assert.equal(relay.entrypoint, "./src/worker.ts");
+  assert.equal(relay.env.DEPLOYMENT_GENERATION.value, "AAECAwQFBgcICQoLDA0ODw");
+  assert.equal(relay.env.ORIGIN.value, "https://" + name + ".invalid");
+  assert.deepEqual(relay.domains, []);
+  assert.equal(relay.workersDev, false);
+  assert.equal(relay.previewUrls, false);
+  assert.equal(relay.env.SOURCE_LIMIT.simple.limit, 120);
+  assert.equal(probe.env.TARGET.worker, name);
+  assert.equal(probe.env.ORIGIN.value, relay.env.ORIGIN.value);
+  assert.equal(probe.env.LOOPBACK.value, "http://127.0.0.1:19749");
+  const { default: proxy } = await import("../scripts/staging-probe.ts");
+  let calls = 0;
+  const env = {
+    LOOPBACK: probe.env.LOOPBACK.value, ORIGIN: probe.env.ORIGIN.value,
+    TARGET: { fetch(url, init) {
+      calls++;
+      assert.equal(new URL(url).origin, relay.env.ORIGIN.value);
+      assert.equal(init.headers.has("Host"), false);
+      assert.equal(init.redirect, "manual");
+      return Response.redirect("https://another.invalid");
+    } },
+  };
+  for (const url of ["https://another.invalid/", env.LOOPBACK + "@another.invalid/", "http://127.0.0.1:19750/"]) {
+    assert.equal(proxy.fetch({ url }, env).status, 404);
+  }
+  assert.equal(calls, 0);
+  for (const path of ["/v1/time", "//another.invalid/", "/https://another.invalid/"]) {
+    const request = new Request(env.LOOPBACK + path, { headers: { Host: "another.invalid" } });
+    assert.equal(proxy.fetch(request, env).status, 302);
+  }
+  assert.equal(calls, 3);
+});

@@ -114,21 +114,22 @@ final class SyncSettingsModel: ObservableObject {
         didSet { if preview == nil { reviewNotice = nil } }
     }
     private(set) var reviewNotice: String?
-    private static let changedReview = "This Mac or the sync group changed during your review. Check the updated merge before you approve it."
-    var announceReview: (String) -> Void = { message in
+    private static func announce(_ message: String) {
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
+    var announceReview: @MainActor (String) -> Void = SyncSettingsModel.announce
+    var announceOperation: @MainActor (String) -> Void = SyncSettingsModel.announce
     @Published var choices = SyncSettingsChoices()
     @Published var oversized: [OversizedRecord] = []
     @Published var provision: Data?
     @Published var invite: WorkspaceSyncInvite?
     @Published var pairApproval: String?
     @Published var pairing = false
-    @Published var phrase: String?
+    @Published var phrase: (words: String, notice: Data?)?
     @Published var rootMode: RootMode?
 
-    enum RootMode: Hashable { case create, pairing }
+    enum RootMode: Hashable { case create, pairing, recovery, newPhrase }
     private var auth: LAContext?
     private var authID: UUID?
     private let observerID = UUID()
@@ -141,7 +142,22 @@ final class SyncSettingsModel: ObservableObject {
             guard let self else { return }
             switch event {
             case .status(let status):
-                if status.canSetUp { self.preview = nil }
+                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending) {
+                    self.preview = nil
+                }
+                if let message = status.operationMessage, message != self.status.operationMessage {
+                    self.announceOperation(message)
+                } else if self.status.operationMessage != nil && status.operationMessage == nil {
+                    self.announceOperation(status.connectionStatus)
+                }
+                if let error = status.error, error != self.status.error, error != status.operationMessage,
+                   status.rotationLimit == nil, status.changingGroup {
+                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true))
+                }
+                if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
+                    status.canRejoin && !self.status.canRejoin {
+                    self.rootMode = nil
+                }
                 self.status = status
             case .preview(let preview, let answers, let changed):
                 do {
@@ -150,7 +166,7 @@ final class SyncSettingsModel: ObservableObject {
                         let choices = self.choices
                         let kept = !choices.profiles.isEmpty || !choices.directories.isEmpty ||
                             !choices.values.isEmpty || !choices.keepLocal.isEmpty
-                        let notice = Self.changedReview + (kept ? " Answers that still apply were kept." : "")
+                        let notice = WorkspaceSyncStatus.changedReview + (kept ? " Answers that still apply were kept." : "")
                         self.reviewNotice = notice
                         self.announceReview(notice)
                     }
@@ -172,6 +188,10 @@ final class SyncSettingsModel: ObservableObject {
         authID = nil
         phrase = nil
         sync.observe(id: observerID, nil)
+        if rootMode == .recovery || rootMode == .newPhrase {
+            sync.perform({ $0.discardRecoveryInput() }) { _ in }
+            rootMode = nil
+        }
     }
 
     func run<T: Sendable>(_ action: @escaping @Sendable (WorkspaceSync) throws -> T,
@@ -184,8 +204,33 @@ final class SyncSettingsModel: ObservableObject {
             self.running = false
             switch result {
             case .success(let value): accept(value)
-            case .failure(let error): self.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+            case .failure(let error): self.failed(error)
             }
+        }
+    }
+
+    private func failed(_ error: Error) {
+        if error is WorkspaceSync.ReplacementRequired { return }
+        let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        if rootMode == .newPhrase || message == "Finish the pending recovery first" { rootMode = nil }
+        if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
+        self.error = message
+        if message != status.error { announceOperation(operationMessage(message)) }
+    }
+
+    func operationMessage(_ message: String) -> String {
+        SyncSettingsPane.statusMessage(message, pairing: status.resumingPairing || pairing,
+            groupChange: status.active || status.changingGroup || rootMode == .recovery || rootMode == .newPhrase || status.recoverySelection != nil)
+    }
+
+    func cancelRecovery() {
+        guard !busy, status.canCancelRecovery else { return }
+        running = true
+        error = nil
+        Task {
+            defer { running = false }
+            do { try await sync.cancelRecovery() }
+            catch { failed(error) }
         }
     }
 
@@ -221,6 +266,12 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
+    func finishPhrase(saved: Bool) {
+        guard saved, !busy, let phrase else { return }
+        self.phrase = nil
+        if let hash = phrase.notice { run { try $0.phraseSeen(hash) } }
+    }
+
     func approvePairing() {
         run({ try $0.approvePairing() }) {
             if self.status.approvalNotice == nil { self.pairApproval = nil }
@@ -237,8 +288,16 @@ final class SyncSettingsModel: ObservableObject {
         run({ try $0.refreshPreview(choices: next.json(), answers: JSONEncoder().encode(next.answers)) })
     }
 
-    func reviewLater() {
-        run({ $0.closePreview() }) {
+    func reviewLater(restartWithPhrase: Bool = false) {
+        let cancel = restartWithPhrase && (status.resumingPairing || pairing)
+        run({ sync in
+            if cancel { try sync.cancelPairing() }
+            sync.closePreview()
+        }) {
+            if restartWithPhrase {
+                self.closePairing()
+                self.rootMode = .recovery
+            }
             self.preview = nil
             self.choices = SyncSettingsChoices()
         }
@@ -247,8 +306,15 @@ final class SyncSettingsModel: ObservableObject {
     func approvePreview() {
         guard let preview else { return }
         let choices = choices
-        run({ try $0.approvePreview(preview, choices: choices.json()) }) { self.preview = nil }
+        reviewNotice = nil
+        run({ try $0.approvePreview(preview, choices: choices.json()) }) {
+            if self.preview == preview && self.reviewNotice == nil { self.preview = nil }
+        }
     }
+}
+
+extension WorkspaceSyncStatus {
+    var changingGroup: Bool { recovery.blocksSync || rotating || replacing }
 }
 
 struct SyncConnectionStatus: View {
@@ -294,7 +360,7 @@ struct SyncConnectionStatus: View {
                 }
             }
         }
-        if let error = status.error, !status.checkingHistory {
+        if let error = status.error, !status.checkingHistory, status.rotationLimit == nil, error != status.operationMessage {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
             let reason = switch status.failureKind {
@@ -302,7 +368,7 @@ struct SyncConnectionStatus: View {
                 "The sync server is busy. Ararat will retry automatically."
             case _ where status.retriesAutomatically && error == "Relay request failed":
                 "Can’t reach the sync server. Ararat will retry automatically."
-            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing)
+            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup)
             }
             Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
                 .background { SettingsMarker(id: "sync-error", text: reason) }
@@ -351,8 +417,7 @@ extension SyncResetReview {
         let confirm: String
     }
 
-    var choice: Choice? {
-        guard reason != .membershipChanged else { return nil }
+    var choice: Choice {
         if edits == 0 {
             return Choice(detail: "To continue, match your other Macs.", title: "Match your other Macs?",
                           body: nil, confirm: "Match")
@@ -378,6 +443,15 @@ struct SyncSettingsPane: View {
     @State private var pairingCode = ""
     @State private var phraseStored = false
     @State private var confirmation: SyncResetReview?
+    @State private var modal: Confirmation?
+    @State private var confirmPairingExit = false
+    @State private var words = ""
+    @State private var recoveryList: SyncDeviceList?
+    @State private var lost: Set<Data> = []
+    @State private var relatedReview: SyncRemoval?
+    @State private var keep: Set<Data> = []
+    @State private var finalList = false
+    @State private var replacement: WorkspaceSync.Replacement?
 
     private let openTab: ((String, @escaping (Bool) -> Void) -> Void)?
 
@@ -395,15 +469,9 @@ struct SyncSettingsPane: View {
             if let review = model.status.resetReview {
                 card(review.heading) {
                     Text(verbatim: review.message)
-                    if let choice = review.choice {
-                        Text(verbatim: choice.detail)
-                        Button(choice.button) { confirmation = review }
-                    }
-                    if let error = model.error { Text(verbatim: error) }
-                }
-            } else if model.status.pausedForDeviceChange {
-                card("Connection") {
-                    Text("Sync is paused. This Mac needs to catch up after a device change. Your edits are kept on this Mac.")
+                    Text(verbatim: review.choice.detail)
+                    Button(review.choice.button) { confirmation = review }
+                    if let error = model.error { Text(verbatim: model.operationMessage(error)) }
                 }
             } else {
                 statusCard
@@ -443,8 +511,10 @@ struct SyncSettingsPane: View {
                     }
                 }
             }
-            if model.status.resumingPairing && !model.status.setupAvailable {}
+            if model.status.recovery == .unavailable || model.status.resumingPairing && !model.status.setupAvailable {}
             else if let preview = model.preview { previewCard(preview) }
+            else if model.rootMode == .recovery || model.rootMode == .newPhrase { recoverySetup }
+            else if model.status.recovery.blocksSync || model.status.rotating || model.status.rotation == .review || model.status.restoredWriter != nil { operations }
             else if model.status.setupAvailable && (!model.status.publishing || model.status.reviewingPublication) {
                 card("First sync") {
                     Button("Review Workspace Merge") { model.run({ try $0.resumePreview() }) }
@@ -461,7 +531,7 @@ struct SyncSettingsPane: View {
                     }.textSelection(.enabled)
                 }
             }
-            else if model.status.canSetUp && !model.status.receiving {
+            else if (model.status.canSetUp || model.status.canRejoin) && !model.status.receiving {
                 if model.status.updateNotice {
                     card("Sync was turned off by this update.") {
                         Text("This version of Ararat uses a new sync format. Your tabs, spaces and Archive on this Mac are unchanged.")
@@ -473,34 +543,39 @@ struct SyncSettingsPane: View {
             }
             if model.pairing || model.status.resumingPairing { pairingCard }
         }
-        .alert(confirmation?.choice?.title ?? "", isPresented: Binding(
+        .alert(confirmation?.choice.title ?? "", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { review in
-            if let choice = review.choice {
-                Button(choice.confirm, role: review.edits == 0 ? nil : .destructive) {
-                    model.run { try $0.confirmReset(review) }
-                }
-                Button(choice.cancel, role: .cancel) {}
+            Button(review.choice.confirm, role: review.edits == 0 ? nil : .destructive) {
+                model.run { try $0.confirmReset(review) }
             }
+            Button(review.choice.cancel, role: .cancel) {}
         } message: { review in
-            if let body = review.choice?.body { Text(verbatim: body) }
+            if let body = review.choice.body { Text(verbatim: body) }
         }
         .background { SettingsMarker(id: "sync-settings") }
         .onAppear { model.attach() }
         .onDisappear {
             model.detach()
+            if recoveryList != nil { clearRecovery() }
             pairingCode = ""
+            words = ""
         }
+        .onChange(of: model.preview != nil) {
+            if model.preview != nil && model.status.recoverySelection != nil { clearRecovery() }
+        }
+        .sheet(item: $modal, content: confirmationSheet)
         .sheet(isPresented: Binding(get: { model.phrase != nil }, set: { if !$0 { model.phrase = nil } })) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Recovery phrase").font(.title2)
                 Text("Store these 24 words somewhere you can access if you lose every synced Mac.")
                 if let phrase = model.phrase {
-                    Text(phrase).font(.system(.body, design: .monospaced)).textSelection(.disabled)
+                    Text(phrase.words).font(.system(.body, design: .monospaced)).textSelection(.disabled)
                         .accessibilityIdentifier("sync-recovery-words")
                 }
                 Toggle("I saved all 24 words in order", isOn: $phraseStored)
-                Button("Done") { model.phrase = nil }.disabled(!phraseStored).keyboardShortcut(.defaultAction)
+                Button("Done") { model.finishPhrase(saved: phraseStored) }
+                    .disabled(!phraseStored || model.busy).keyboardShortcut(.defaultAction)
             }
             .padding(24).frame(width: 480)
             .onDisappear { phraseStored = false }
@@ -517,11 +592,23 @@ struct SyncSettingsPane: View {
                 Text(verbatim: retry)
             }
             if model.busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
-            if let error = model.error, error != model.status.error {
-                Text(Self.statusMessage(error, pairing: model.status.resumingPairing || model.pairing)).foregroundStyle(.primary).textSelection(.enabled)
-                    .background { SettingsMarker(id: "sync-error", text: Self.statusMessage(error, pairing: model.status.resumingPairing || model.pairing)) }
+            if let error = model.error, error != model.status.error, model.status.rotationLimit == nil {
+                let message = model.operationMessage(error)
+                Text(message).foregroundStyle(.primary).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-error", text: message) }
             }
-            if model.status.canRetry {
+            if Self.earlierRecovery(model.error ?? model.status.error) != nil {
+                Button("Join with a recovery phrase") {
+                    if model.status.resumingPairing || model.pairing { confirmPairingExit = true }
+                    else { model.reviewLater(restartWithPhrase: true) }
+                }.disabled(model.busy).confirmationDialog("Cancel Pairing?", isPresented: $confirmPairingExit) {
+                    Button("Cancel Pairing", role: .destructive) { model.reviewLater(restartWithPhrase: true) }
+                }
+            }
+            if model.error == "Finish syncing before showing the recovery phrase" {
+                Button("Sync Now") { model.run { $0.retry() } }
+            }
+            if model.status.canRetry && !model.status.rotating && !model.status.recovery.blocksSync && model.status.restoredWriter == nil {
                 Button("Retry") { model.run { $0.retry() } }.disabled(model.busy || model.status.receiving)
             }
             if let notice = Self.invitationMessage(model.status) {
@@ -534,18 +621,27 @@ struct SyncSettingsPane: View {
     private var setupCard: some View {
         card("Set up sync", marker: "sync-setup") {
             if model.rootMode == nil {
-                let create = "Create a sync group"
-                Button(create) {
-                    model.rootMode = .create
-                    model.choices = SyncSettingsChoices()
-                    model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
-                        model.oversized = $0
+                if !model.status.canRejoin {
+                    let create = "Create a sync group"
+                    Button(create) {
+                        model.rootMode = .create
+                        model.choices = SyncSettingsChoices()
+                        model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
+                            model.oversized = $0
+                        }
                     }
+                    .background { SettingsMarker(id: "sync-create", text: create) }
+                    .id("sync-create")
                 }
-                .background { SettingsMarker(id: "sync-create", text: create) }
-                .id("sync-create")
                 Button("Pair with another Mac") { model.rootMode = .pairing }
+                    .background { SettingsMarker(id: "sync-join", text: "Pair with another Mac") }
                     .id("sync-join")
+                Button("Join with a recovery phrase") { clearRecovery(); model.rootMode = .recovery }
+                    .background { SettingsMarker(id: "sync-phrase", text: "Join with a recovery phrase") }
+                Text("Use this if you can’t pair with a Mac that’s already in the group.")
+                if model.status.canRejoin && model.status.error == "Signed roster no longer admits this device" {
+                    Text("Use the group’s current recovery phrase. It changed when this Mac was removed.")
+                }
             }
             if let mode = model.rootMode {
                 if !model.pairing {
@@ -625,25 +721,34 @@ struct SyncSettingsPane: View {
     }
 
     private func previewCard(_ preview: SyncInitialPreview) -> some View {
-        SyncReviewCard(preview: preview, notice: model.reviewNotice, choices: model.choices, update: model.refreshPreview, later: model.reviewLater, approve: model.approvePreview)
+        SyncReviewCard(preview: preview, notice: model.reviewNotice, choices: model.choices, update: model.refreshPreview, later: {
+            model.reviewLater()
+            clearRecovery()
+        }, approve: {
+            if let selection = model.status.recoverySelection, !selection.lost.isEmpty {
+                let removal = SyncRemoval(devices: SyncDeviceList(model.status.reviewedDeviceIDs), lost: selection.lost, candidates: selection.reviewed)
+                keep = Set(selection.keep)
+                modal = .join(removal, preview)
+            } else { model.approvePreview() }
+        })
         .disabled(model.busy || model.status.receiving)
     }
 
     private var deviceCard: some View {
         card("Devices") {
+            if let notice = model.status.movedNotice { Text(verbatim: notice) }
+            if case .unseen = model.status.rotation, let message = model.status.operationMessage {
+                Text(verbatim: message)
+            }
             ForEach(model.status.devices, id: \.id) { device in
                 HStack {
                     deviceLabel(device)
                     Spacer()
                     if device.own { Text("This Mac").foregroundStyle(.secondary) }
-                }
-            }
-            if model.status.devices.contains(where: \.ackExpected) {
-                DisclosureGroup("Survivor acknowledgments") {
-                    ForEach(model.status.devices.filter(\.ackExpected), id: \.id) { device in
-                        Label(deviceName(device.id), systemImage: device.acknowledged ? "checkmark.circle" : "clock")
+                    else {
+                        Button("Remove…") { reviewRotation([device.id]) }
+                            .disabled(!canRotate)
                     }
-                    Text("A Mac can still hold earlier data until it verifies the new epoch.")
                 }
             }
             HStack {
@@ -654,7 +759,12 @@ struct SyncSettingsPane: View {
                 Button("Show Recovery Phrase", action: model.revealPhrase)
             }
             .disabled(model.status.receiving)
+            Button("Change Recovery Phrase…") { reviewRotation([]) }.disabled(!canRotate)
         }
+    }
+
+    private var canRotate: Bool {
+        model.status.membershipAvailable && model.status.rotation == .idle && !model.status.receiving && !model.pairing
     }
 
     private var pairingCard: some View {
@@ -687,7 +797,7 @@ struct SyncSettingsPane: View {
 
     private func deviceLabel(_ device: SyncDeviceStatus) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(deviceName(device.id))
+            Text(verbatim: model.status.deviceList.name(device.id))
             let date = model.status.firstVerified[device.id]?.formatted(date: .abbreviated, time: .omitted)
             Text("Revision \(device.revision)" + (date.map { " · First verified " + $0 } ?? ""))
                 .font(.caption).foregroundStyle(.secondary)
@@ -722,13 +832,216 @@ struct SyncSettingsPane: View {
             .font(.caption)
     }
 
-    private func deviceName(_ id: Data) -> String {
-        "Mac " + id.prefix(5).map { String(format: "%02x", $0) }.joined()
+
+    @ViewBuilder private var operations: some View {
+        let status = model.status
+        if status.recovery.blocksSync {
+            card("Set up sync") {
+                if let message = status.operationMessage { Text(verbatim: message) }
+                switch status.recoveryAction {
+                case .reviewDevices:
+                    Button("Review Devices") { clearRecovery(); model.rootMode = .recovery }
+                case .reviewMerge:
+                    Button("Review Workspace Merge") { model.run { try $0.resumePreview() } }
+                case .resume, .retry:
+                    Button(status.recoveryAction == .resume ? "Resume Recovery" : "Try Again…") {
+                        model.run { try $0.resumeRecovery() }
+                    }
+                case nil: EmptyView()
+                }
+                if status.offerNewPhrase {
+                    Text("If the recovery phrase was changed on another Mac, enter the new one.")
+                    Button("Enter New Phrase…") {
+                        clearRecovery()
+                        model.rootMode = .newPhrase
+                    }
+                }
+                if status.canCancelRecovery {
+                    Button("Cancel Recovery", action: model.cancelRecovery)
+                }
+            }
+        } else if let writer = status.restoredWriter {
+            card("Restore sync") {
+                if let message = status.operationMessage { Text(verbatim: message) }
+                if status.replacing {
+                    Button("Resume Replacement") { model.run { try $0.resumeReplacement() } }
+                } else if let replacement, replacement.reset != nil {
+                    Text(verbatim: replacement.detail)
+                    Button("Match Sync Group…") { modal = .replacement(replacement, writer.pinsSurvived) }
+                } else {
+                    Button("Review Replacement…") {
+                        model.run({ try $0.reviewReplacement() }) { review in
+                            if review.reset == nil { modal = .replacement(review, writer.pinsSurvived) }
+                            else { replacement = review }
+                        }
+                    }
+                    .background { SettingsMarker(id: "sync-review-replacement") }
+                }
+            }
+        } else if status.rotating || status.rotation == .review {
+            card("Devices") {
+            if let notice = model.status.movedNotice { Text(verbatim: notice) }
+                if let message = status.operationMessage { Text(verbatim: message) }
+                if status.rotation == .review {
+                    Button("Review Devices") { reviewRotation(status.rotationLost) }
+                    Button("Cancel") { model.run { $0.dismissRotationReview() } }
+                } else {
+                    if !status.advancingRotation {
+                        Button(status.rotationLimit == nil ? "Resume" : "Try Again…") { model.run { try $0.runRotation() } }
+                    }
+                    if status.canCancelRotation {
+                        Button("Cancel") { model.run { _ = try $0.advanceRotation(cancel: true) } }
+                    }
+                }
+            }
+        }
     }
+
+    private func reviewRotation(_ lost: [Data]) {
+        model.run({ try $0.reviewRotation(lost: lost) }) { review in
+            keep = []
+            finalList = false
+            modal = .rotation(review)
+        }
+    }
+
+    private enum Confirmation: Identifiable {
+        case rotation(SyncReplicaRotationReview)
+        case join(SyncRemoval, SyncInitialPreview)
+        case replacement(WorkspaceSync.Replacement, Bool)
+        var id: Int {
+            switch self { case .rotation: 0; case .join: 1; case .replacement: 2 }
+        }
+    }
+
+    @ViewBuilder private func confirmationSheet(_ item: Confirmation) -> some View {
+        switch item {
+        case .rotation(let review):
+            let removal = SyncRemoval(devices: model.status.deviceList, lost: review.lost, candidates: review.candidates)
+            let name = review.lost.first.map(removal.devices.name)
+            let title = name.map { "Remove “\($0)” from the sync group?" } ?? "Change the recovery phrase?"
+            let choosing = !removal.related.isEmpty && !finalList
+            let deletes = !removal.removing(keep).isEmpty
+            let submit = !deletes ? "Change Recovery Phrase" : finalList ? "Remove Devices and Change Phrase" : "Remove"
+            SyncDeviceConfirmation(title: title, action: choosing ? "Continue" : submit,
+                                   destructive: deletes && !choosing, confirm: {
+                if choosing { finalList = true; return }
+                let kept = Array(keep)
+                modal = nil
+                model.run { sync in
+                    try sync.confirmRotation(review, keep: kept)
+                    try sync.runRotation()
+                }
+            }, cancel: { modal = nil }) {
+                if let name {
+                    Text("“\(name)” will stop syncing with the group, but keeps the spaces and tabs already on it. Your recovery phrase will change.")
+                } else {
+                    Text("Your current phrase will stop working. Save the new phrase when the change is complete.")
+                }
+                if choosing {
+                    Text(verbatim: removal.explanation)
+                    SyncDeviceChoices(devices: removal.devices, ids: removal.related, keeping: true, selected: $keep)
+                } else if finalList {
+                    SyncRemovalSummary(removal: removal, keep: keep)
+                }
+            }
+        case .join(let removal, let preview):
+            SyncDeviceConfirmation(title: "Remove these devices and join the sync group?", action: "Remove Devices and Join",
+                                   destructive: true, confirm: {
+                modal = nil
+                if model.preview == preview { model.approvePreview() }
+            }, cancel: { modal = nil }) {
+                Text("The devices listed below will stop syncing. Save the new recovery phrase when recovery finishes.")
+                SyncRemovalSummary(removal: removal, keep: keep)
+            }
+        case .replacement(let review, let pins):
+            SyncDeviceConfirmation(title: review.title, action: review.discards ? "Discard and Match" : review.reset == nil ? "Replace" : "Match",
+                                   destructive: review.discards, confirm: {
+                modal = nil
+                replacement = nil
+                model.run { try $0.confirmReplacement(review) }
+            }, cancel: { modal = nil; replacement = nil }) {
+                if review.reset != nil {
+                    Text("This Mac will show the group’s current spaces and tabs, and will replace its earlier entry in Devices.")
+                    if let warning = review.discardWarning { Text(verbatim: warning) }
+                } else { Text(verbatim: review.detail) }
+                Text("Previous device ID: \(SyncDeviceList.hex(review.oldDevice))")
+                Text("New device ID: \(SyncDeviceList.hex(review.newDevice))")
+                if review.reset?.pinPresent ?? pins {
+                    Text("This Mac’s own record of its last sync is available.")
+                } else {
+                    Text("This Mac’s own record of its last sync is missing, so Ararat can’t tell whether the sync server is hiding newer changes.")
+                }
+            }
+        }
+    }
+
+    private var recoverySetup: some View {
+        card("Set up sync") {
+            if let devices = recoveryList {
+                Text("If the sync server shows an older device list and matching data, this Mac can’t tell whether newer changes are missing. If another Mac is still in the group, pair with it instead.")
+                if let selection = relatedReview {
+                    Text(verbatim: selection.explanation)
+                    SyncDeviceChoices(devices: devices, ids: selection.related, keeping: true, selected: $keep)
+                    Button("Review Workspace Merge") {
+                        let kept = Array(keep)
+                        model.run { try $0.reviewRecoveryMerge(keep: kept) }
+                    }
+                } else {
+                    Text("Which Macs did you lose?").bold()
+                    let full = devices.ids.count >= 8
+                    Text(full ? Self.fullRecovery : "Select the Macs you lost. If you still have them all, leave the list unchecked.")
+                    SyncDeviceChoices(devices: devices, ids: devices.ids, keeping: false, selected: $lost)
+                    if !lost.isEmpty {
+                        Text("The selected Macs will be removed from the sync group. Your recovery phrase will change.")
+                    }
+                    Button("Review Workspace Merge") {
+                        let selected = devices.ids.filter(lost.contains)
+                        model.run({ sync in
+                            let review = try sync.reviewRecovery(lost: selected)
+                            let removal = SyncRemoval(devices: devices, lost: selected, candidates: review.removals)
+                            if removal.related.isEmpty { try sync.reviewRecoveryMerge(keep: []) }
+                            return removal
+                        }) { if !$0.related.isEmpty { relatedReview = $0 } }
+                    }.disabled(full && devices.ids.allSatisfy { !lost.contains($0) })
+                }
+            } else {
+                deploymentFields
+                SecureField("24-word recovery phrase", text: $words)
+                if model.busy { Text("Checking the sync group…") }
+                Button("Continue") {
+                    withDeployment { deployment in
+                        let input = words
+                        words = ""
+                        model.run({ try $0.beginRecovery(phrase: input, deployment: deployment) }) {
+                            recoveryList = SyncDeviceList($0.devices.map(\.id))
+                        }
+                    }
+                }
+                .disabled(words.isEmpty).keyboardShortcut(.defaultAction)
+            }
+            Button("Cancel", role: .cancel) {
+                if recoveryList != nil { model.reviewLater() }
+                clearRecovery()
+            }.keyboardShortcut(.cancelAction)
+        }
+    }
+
+    private func clearRecovery() {
+        words = ""
+        recoveryList = nil
+        lost = []
+        relatedReview = nil
+        keep = []
+        model.rootMode = nil
+    }
+    nonisolated static let fullRecovery = "This group already has 8 Macs. Select a Mac you no longer use, then continue."
+    nonisolated static let fullInvitation = "This group already has 8 Macs. Remove one under Devices, then create a new invitation."
 
     nonisolated static func invitationMessage(_ status: WorkspaceSyncStatus) -> String? {
         guard let reason = status.invitationFailure else { return status.invitationNotice }
         switch reason {
+        case "Sync group is full": return fullInvitation
         case "Pairing authentication failed", "Invalid invitation or eight-digit code":
             return "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
         default:
@@ -737,10 +1050,23 @@ struct SyncSettingsPane: View {
         }
     }
 
-    nonisolated static func statusMessage(_ error: String, pairing: Bool = false) -> String {
+    nonisolated static func earlierRecovery(_ error: String?) -> String? {
+        let prefix = "Earlier recovery joined "
+        guard let error, error.hasPrefix(prefix),
+              let id = WorkspaceSync.decodeBase64url(String(error.dropFirst(prefix.count)), count: 32) else { return nil }
+        return "An earlier recovery added this Mac to the group, but it can’t be finished here. Your edits stay on this Mac. On another Mac, remove the earlier entry (\(SyncDeviceList.shortID(id))) under Devices, then pair this Mac again. If you don’t have another Mac, join with your recovery phrase and select the earlier entry as lost."
+    }
+
+    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false) -> String {
+        if error == "Sync group is full" { return fullInvitation }
+        if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }
+        if let notice = earlierRecovery(error) { return notice }
         if pairing && ["Invalid pinned deletion evidence", "Pairing anchor below collection floor",
                        "Collection floor below pairing anchor", "Unexpected CBOR tuple length", "Sponsor pin mismatch"].contains(error) {
             return "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac."
+        }
+        if error == "Finish the pending recovery first" || groupChange && (error == "Relay returned HTTP 409" || error == "Sync server returned HTTP 409") {
+            return SyncRotationLimit(retryAfter: nil).groupBusyMessage
         }
         return knownStatusMessage(error) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
     }
@@ -753,6 +1079,8 @@ struct SyncSettingsPane: View {
             WorkspaceSyncStatus.restored
         case "Unsupported sync envelope version", "Relay returned HTTP 426":
             "Sync is paused. Update Ararat to continue."
+        case "Finish syncing before showing the recovery phrase":
+            "The recovery phrase changed again. Sync this Mac before showing it."
         case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
         case "Relay returned HTTP 429": "The sync server is busy. Please retry later."
         case "Relay returned HTTP 401":
@@ -760,7 +1088,11 @@ struct SyncSettingsPane: View {
         case "Relay returned HTTP 403":
             "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
         case "Signed roster no longer admits this device":
-            "The signed roster confirms that this Mac was removed. Its local workspace is retained."
+            "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."
+        case "Writer sequence rejected":
+            "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
+        case "Writer replaced":
+            "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
         case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
             "The workspace changed. Choose Review Later, then open Review Workspace Merge and check your answers."
         case "Invalid schema-1 item membership", "Invalid record reference or membership clock at author's cut":

@@ -206,12 +206,7 @@ impl AdmissionTarget {
         })
     }
 
-    pub fn open_handoff(
-        &self,
-        keys: &DeviceKeys,
-        roster: &Roster,
-        encoded: &[u8],
-    ) -> Result<EpochSecrets> {
+    pub fn still_admitted(&self, keys: &DeviceKeys, roster: &Roster) -> Result<bool> {
         let pinned = roster.revision(self.revision)?;
         let tip = roster.tip();
         if self.group != roster.group
@@ -227,12 +222,25 @@ impl AdmissionTarget {
         let joined = roster
             .admission_revision(&candidate.id)
             .ok_or_else(|| invalid("Candidate is missing from roster"))?;
-        if self.revision.checked_add(1) != Some(joined) || !tip.members.contains_key(&candidate.id)
-        {
+        if self.revision.checked_add(1) != Some(joined) {
             return Err(invalid(
                 "Candidate was not admitted at the confirmed revision",
             ));
         }
+        Ok(tip.members.contains_key(&candidate.id))
+    }
+
+    pub fn open_handoff(
+        &self,
+        keys: &DeviceKeys,
+        roster: &Roster,
+        encoded: &[u8],
+    ) -> Result<EpochSecrets> {
+        if !self.still_admitted(keys, roster)? {
+            return Err(invalid("Signed roster no longer admits this device"));
+        }
+        let candidate = keys.candidate()?;
+        let tip = roster.tip();
         let opened = roster.open_handoff(tip.epoch, &candidate.id, &keys.sealing, encoded)?;
         if opened[2] != self.genesis {
             return Err(invalid("Handoff supplies a different genesis key"));
@@ -530,7 +538,7 @@ pub struct RecoveryAuthorization {
     epoch: u64,
     revision: u64,
     tip: Digest,
-    entropy: [u8; 32],
+    pub(super) entropy: [u8; 32],
 }
 
 impl RecoveryOffer {
@@ -669,6 +677,43 @@ impl Proposal {
         if !members.contains_key(&initiator) {
             return Err(invalid("Rotation must preserve its sponsor"));
         }
+        Self::rotation_entry(epoch, members, secrets, base, cutoff, ("rotate", "device", initiator), seed, Value::Null)
+    }
+
+    pub(super) fn recovery_members(
+        epoch: &Epoch, candidate: Candidate, selection: RecoverySelection<'_>,
+    ) -> Result<(BTreeMap<Device, Member>, Vec<Device>)> {
+        let mut members = epoch.roster().tip().members.clone();
+        if selection.lost.is_empty() || selection.lost.iter().any(|id| !members.contains_key(id))
+            || epoch.roster().admission_revision(&candidate.id).is_some()
+        {
+            return Err(invalid("Recovery requires an active lost device and a new candidate"));
+        }
+        let removals = epoch.roster().removal_candidates(selection.lost, candidate.id)?;
+        if selection.keep.iter().any(|id| !removals.contains(id) || selection.lost.contains(id)) {
+            return Err(invalid("Invalid recovery selection"));
+        }
+        members.retain(|id, _| !removals.contains(id) || selection.keep.contains(id));
+        members.insert(candidate.id, Member { sign: candidate.sign, seal: candidate.seal });
+        if members.len() > MAX_MEMBERS {
+            return Err(invalid("Recovery requires a free device slot"));
+        }
+        Ok((members, removals))
+    }
+
+    pub(super) fn recovery_entry(
+        epoch: &Epoch, members: &BTreeMap<Device, Member>, secrets: &EpochSecrets,
+        base: Digest, keys: &DeviceKeys, auth: &RecoveryAuthorization,
+    ) -> Result<(Self, Vec<u8>)> {
+        let admission = keys.admit(&AdmissionTarget::current(epoch), None)?;
+        let seed = auth.admit_seed();
+        Self::rotation_entry(epoch, members, secrets, base, &[], ("recover-rotate", "recovery", public_key(&seed)), &seed, admission.value())
+    }
+
+    fn rotation_entry(
+        epoch: &Epoch, members: &BTreeMap<Device, Member>, secrets: &EpochSecrets,
+        base: Digest, cutoff: &[Head], (action, role, signer): (&'static str, &'static str, Device), seed: &Digest, admission: Value,
+    ) -> Result<(Self, Vec<u8>)> {
         let target = AdmissionTarget::current(epoch);
         let next_epoch = target.epoch.checked_add(1).ok_or_else(|| invalid("Epoch exhausted"))?;
         let next_revision = target.revision + 1;
@@ -680,11 +725,11 @@ impl Proposal {
         let roster = signed_roster(
             RevisionDraft {
                 group: target.group, generation: epoch.generation(), epoch: next_epoch, revision: next_revision,
-                prior: Some(target.hash), action: "rotate", members,
+                prior: Some(target.hash), action, members,
                 verifiers: [locator, read, recovery_read, admit, digest(&capsule)], boxes: &boxes,
-                base, cutoff, admission: Value::Null, recovery: Value::Null,
+                base, cutoff, admission, recovery: Value::Null,
             }.value(),
-            "device", initiator, seed,
+            role, signer, seed,
         );
         Ok((Self { roster, boxes, rotation: None }, capsule))
     }

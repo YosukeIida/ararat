@@ -108,6 +108,8 @@ fn interrupted_activation_and_restored_writer() {
 
 #[derive(Default)]
 struct Relay {
+    live: bool,
+    request_errors: Cell<usize>,
     trip: Cell<Option<(&'static str, &'static str)>>,
     held: RefCell<Option<Request>>,
     release: Cell<&'static str>,
@@ -121,6 +123,19 @@ struct Relay {
 }
 impl Transport for Relay {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
+        if self.live {
+            let route = r.url.strip_prefix(rehearsal_origin()).unwrap();
+            let action = route.rsplit('/').next().unwrap();
+            if matches!(action, "upload" | "switch") {
+                self.rotation.borrow_mut().push((action.into(), r.body.clone(), String::new()));
+            }
+            let result = CurlTransport(rehearsal_origin()).execute(r)?;
+            if matches!(result.status, 0 | 408 | 500 | 502 | 503 | 504) {
+                self.request_errors.set(self.request_errors.get() + 1);
+                return Err(StoreError::network());
+            }
+            return Ok(result);
+        }
         let path = r.url.strip_prefix(loopback()).unwrap();
         if path == "/v1/time" {
             let mut request = r;
@@ -147,6 +162,12 @@ impl Transport for Relay {
                 "drop" => return Err(StoreError::new("request lost".into())),
                 "lose" => { CurlTransport(loopback()).execute(r)?; return Err(StoreError::new("reply lost".into())); }
                 "hold" => { *self.held.borrow_mut() = Some(r); return Err(StoreError::new("request timed out".into())); }
+                "401_twice" => {
+                    self.trip.set(Some((target, "401")));
+                    return Ok(Response { status: 401, body: vec![] });
+                }
+                "401" => return Ok(Response { status: 401, body: vec![] }),
+                "daily" => return Ok(Response { status: 507, body: encode(&array([uint(507), uint(300)])) }),
                 "507" => return Ok(Response { status: 507, body: vec![] }),
                 "429" => return Ok(Response { status: 429, body: vec![] }),
                 "403" => return Ok(Response { status: 403, body: vec![] }),
@@ -705,6 +726,7 @@ fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
 #[derive(Default)]
 struct LocalState {
     interrupt_commit: Cell<bool>,
+    lose_commit_reply: Cell<bool>,
     expiry_refusal: Cell<Option<Value>>,
     time_reads: Cell<u32>,
     fail_time: Cell<bool>,
@@ -876,6 +898,9 @@ impl Transport for LocalState {
                     return Ok(retry(409, Value::Null));
                 }
                 commits.push(self.substitute.take().unwrap_or(value));
+                if self.lose_commit_reply.take() {
+                    return Err(StoreError::new("reply lost".into()));
+                }
                 array([uint(rev + 1), bytes(request_digest(&r.body).unwrap())])
             }
             _ => panic!(),
@@ -1485,19 +1510,115 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
     let mut first = Replica::open(&db, &pins).unwrap();
     first.queue(vec![edit("fork")], vec![]).unwrap();
     assert_eq!(run(&mut first, &relay, A).unwrap(), Progress::Current);
-    for expected in ["Receipt fork", "Unrecognized local commit"] {
-        let db = Connection::open_in_memory().unwrap();
-        let pins = MemoryPins::default();
-        start(&db, &pins, A);
-        let mut mac = Replica::open(&db, &pins).unwrap();
+    let original = relay.commits.borrow()[0].clone();
+    for (expected, pending) in [("Receipt fork", false), ("Restored sync writer", true), ("Restored sync writer", false)] {
+        let local = Connection::open_in_memory().unwrap();
+        let saved = MemoryPins::default();
+        start(&local, &saved, A);
+        let mut mac = Replica::open(&local, &saved).unwrap();
         mac.queue(vec![edit("original")], vec![]).unwrap();
         if expected == "Receipt fork" {
             relay.substitute.replace(relay.commits.borrow_mut().pop());
+        } else if pending {
+            let offline = LocalState::default();
+            offline.interrupt_commit.set(true);
+            assert_eq!(run(&mut mac, &offline, A).unwrap_err().0, "offline");
+            relay.restarts.set(0);
         }
         assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, expected);
-        assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 1);
+        drop(mac);
+        if expected == "Restored sync writer" {
+            let reopened = Replica::open(&local, &saved).and_then(|mut m| run(&mut m, &relay, A));
+            assert_eq!(reopened.unwrap_err().0, expected);
+            assert_eq!(&*relay.commits.borrow(), &[original.clone()]);
+            let proof: Vec<u8> = local.query_row(
+                "DELETE FROM sync_restored_copy RETURNING proof", [], |r| r.get(0),
+            ).unwrap();
+            assert_eq!(proof, encode(&tuple::<2>(&original)[0]));
+        }
+        assert_eq!(Replica::open(&local, &saved).unwrap().pending(), 1);
     }
 }
+#[test]
+fn accepted_attempt_after_lost_reply_is_consumed_once() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    relay.lose_commit_reply.set(true);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue(vec![edit("accepted")], vec![]).unwrap();
+    assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, "reply lost");
+    relay.restarts.set(0);
+    let mut resumed = Replica::open(&db, &pins).unwrap();
+    assert_eq!(run(&mut resumed, &relay, A).unwrap(), Progress::Current);
+    assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 0);
+    assert_eq!(relay.commits.borrow().len(), 1);
+}
+
+#[test]
+fn current_or_unsigned_local_commit_is_not_copy_evidence() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue(vec![edit("sent")], vec![]).unwrap();
+    assert_eq!(run(&mut mac, &relay, A).unwrap(), Progress::Current);
+    let mut proof = tuple::<2>(&relay.commits.borrow()[0])[0].clone();
+    db.execute("INSERT INTO sync_restored_copy VALUES(1,?1,?2)",
+        rusqlite::params![device(&A), encode(&proof)]).unwrap();
+    assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 0);
+    let local = Connection::open_in_memory().unwrap();
+    let saved = MemoryPins::default();
+    start(&local, &saved, A);
+    proof.as_array_mut().unwrap()[1].as_array_mut().unwrap()[1] = bytes([0; 64]);
+    local.execute("INSERT INTO sync_restored_copy VALUES(1,?1,?2)",
+        rusqlite::params![device(&A), encode(&proof)]).unwrap();
+    let mut restored = Replica::open(&local, &saved).unwrap();
+    restored.queue(vec![edit("original")], vec![]).unwrap();
+    relay.commits.borrow_mut()[0].as_array_mut().unwrap()[0] = proof;
+    assert_eq!(run(&mut restored, &relay, A).unwrap_err().0, "State continuity check failed");
+    assert_eq!(Replica::open(&local, &saved).unwrap().pending(), 1);
+}
+#[test]
+fn slot_conflict_rechecks_once_and_keeps_the_edit() {
+    #[derive(Default)]
+    struct Conflict {
+        relay: LocalState,
+        sends: Cell<usize>,
+        pages: Cell<usize>,
+    }
+    impl Transport for Conflict {
+        fn execute(&self, r: Request) -> Result<Response, StoreError> {
+            if r.url.ends_with("/slot") {
+                self.sends.set(self.sends.get() + 1);
+                return Ok(retry(409, Value::Null));
+            }
+            if r.url.ends_with("/page") {
+                self.pages.set(self.pages.get() + 1);
+            }
+            self.relay.execute(r)
+        }
+    }
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue(vec![edit("queued")], vec![]).unwrap();
+    let conflict = Conflict::default();
+    assert_eq!(run(&mut mac, &conflict, A).unwrap_err().0, "Writer sequence rejected");
+    assert_eq!((conflict.pages.get(), conflict.sends.get()), (2, 2));
+    let mut resumed = Replica::open(&db, &pins).unwrap();
+    assert_eq!(resumed.pending(), 1);
+    conflict.relay.restarts.set(1);
+    assert_eq!(run(&mut resumed, &conflict.relay, A).unwrap(), Progress::Current);
+    assert_eq!(resumed.pending(), 0);
+    assert_eq!(conflict.relay.commits.borrow().len(), 1);
+}
+
 #[test]
 fn stale_pin_after_open_sends_nothing() {
     let db = Connection::open_in_memory().unwrap();
@@ -2418,6 +2539,8 @@ fn admission(initial: &[&str], after: &[Option<&str>]) {
         assert_eq!(sync(&mut reader, b), Progress::NewBase);
         reader = Replica::open(&db, &pb).unwrap();
         assert_eq!(reader.pending(), 1);
+        let retained = || db.query_row("SELECT COUNT(*) FROM sync_pages WHERE slot=-1", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(retained(), 1);
         if i == 0 {
             let before = reader.state().frontiers();
             for name in initial {
@@ -2450,6 +2573,7 @@ fn admission(initial: &[&str], after: &[Option<&str>]) {
         );
         reader = Replica::open(&db, &pb).unwrap();
         assert_eq!(reader.pending(), 1);
+        assert_eq!(retained(), i64::from(i + 1 < rosters.len()));
         if overwrite && i + 1 < rosters.len() {
             assert_eq!(pb.writes.load(Ordering::SeqCst), writes);
             assert!(reader.state().frontiers().is_empty());
@@ -5324,5 +5448,7 @@ fn archive_retention_sends_behind_a_hold_and_its_dependent_edit() {
     assert_eq!(mac.schedule(due + 2, false).unwrap(), Some(due + 5));
 }
 
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "rotation_switch.rs"]
 mod rotation_switch;

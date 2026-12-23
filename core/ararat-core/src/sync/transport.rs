@@ -98,10 +98,14 @@ impl Response {
         self.status == 429 && self.body == encode(&array([uint(429), text("range")]))
     }
     pub fn busy_delay(&self) -> Option<u64> {
+        self.delay(429)
+    }
+
+    fn delay(&self, status: u64) -> Option<u64> {
         let value = decode(&self.body, 32).ok()?;
         let [code, delay] = tuple(&value).ok()?;
         let seconds = natural(delay).ok()?;
-        (number(code).ok()? == 429 && seconds <= 86400).then_some(seconds)
+        (number(code).ok()? == status && (1..=86400).contains(&seconds)).then_some(seconds)
     }
     pub fn lease_wait(&self) -> Option<u64> {
         if self.status != 409 {
@@ -512,8 +516,23 @@ impl<'a> Client<'a> {
         let (response, signed_at) = self.exchange(Method::Post, &path, encode(&body), cap, Some(auth), None)?;
         match response.status {
             200 => Ok((decode(&response.body, cap)?, signed_at.unwrap())),
+            409 if recovery.is_some() => Err(super::Error::http_retry(409, response.lease_wait().filter(|t| *t > 0))),
+            507 => {
+                eprintln!("Sync rotation {action} returned HTTP 507");
+                Err(super::Error::http_retry(507, response.delay(507)))
+            }
             status => Err(super::Error::http(status)),
         }
+    }
+
+    pub(super) fn admit_recovered(
+        &self, auth: &RecoveryAuthorization, body: &Value, seconds: u64,
+    ) -> Result<Value> {
+        let path = format!("/v2/recovery/{}/devices", base64url(&auth.locator()));
+        let seed = auth.admit_seed();
+        let proof = Self::rotation_auth(Some((auth, &seed)), seconds);
+        let raw = self.execute(Method::Post, &path, encode(body), 128, Some(proof))?;
+        decode(&raw, 128)
     }
 
     pub fn freeze_rotation(
@@ -821,15 +840,14 @@ impl<'a> Client<'a> {
     }
 
     pub fn lookup_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
-        self.lookup_at("v1", phrase, seconds)
+        self.lookup_at("v1", EpochSecrets::entropy(phrase)?, seconds)
     }
 
     pub fn lookup_replica_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
-        self.lookup_at("v2", phrase, seconds)
+        self.lookup_at("v2", EpochSecrets::entropy(phrase)?, seconds)
     }
 
-    fn lookup_at(&self, version: &str, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
-        let entropy = EpochSecrets::entropy(phrase)?;
+    pub(super) fn lookup_at(&self, version: &str, entropy: Zeroizing<[u8; 32]>, seconds: u64) -> Result<RecoveryOffer> {
         let locator = EpochSecrets::locator(&entropy);
         let seed = EpochSecrets::recovery_key(&entropy, "read");
         let path = format!("/{version}/recovery/{}", base64url(&locator));
@@ -852,8 +870,28 @@ impl<'a> Client<'a> {
         RecoveryOffer::open(entropy, &raw)
     }
 
+    pub fn begin_replica_recovery(
+        &self, offer: &RecoveryOffer, candidate: Candidate, operator: &Device, seconds: u64,
+    ) -> Result<crypto::Epoch> {
+        Ok(self.replica_recovery_roster(offer, candidate, operator, seconds)?.0)
+    }
+
+    pub(super) fn replica_recovery_roster(
+        &self, offer: &RecoveryOffer, candidate: Candidate, operator: &Device, seconds: u64,
+    ) -> Result<(crypto::Epoch, Vec<Vec<u8>>)> {
+        self.register_recovery("v2", offer, candidate, None, seconds)?;
+        let bootstrap = self.replica_bootstrap(seconds, operator)?;
+        Ok((self.verify_recovery(offer, &bootstrap)?, bootstrap.revisions))
+    }
+
     pub fn prepare_recovery(
-        &self,
+        &self, offer: &RecoveryOffer, candidate: Candidate, lease: Option<Group>, seconds: u64,
+    ) -> Result<u64> {
+        self.register_recovery("v1", offer, candidate, lease, seconds)
+    }
+
+    fn register_recovery(
+        &self, version: &str,
         offer: &RecoveryOffer,
         candidate: Candidate,
         lease: Option<Group>,
@@ -867,7 +905,7 @@ impl<'a> Client<'a> {
         let seed = EpochSecrets::recovery_key(&offer.secrets.recovery, "admit");
         let auth = Auth::recovery(seconds, offer, &seed);
         let path = format!(
-            "/v1/recovery/{}/prepare",
+            "/{version}/recovery/{}/prepare",
             base64url(&EpochSecrets::locator(&offer.secrets.recovery))
         );
         let mut body = vec![
@@ -901,7 +939,10 @@ impl<'a> Client<'a> {
     }
 
     pub fn recovery_epoch(&self, offer: &RecoveryOffer, operator: &Device, seconds: u64) -> Result<crypto::Epoch> {
-        let bootstrap = self.bootstrap(seconds, operator)?;
+        self.verify_recovery(offer, &self.bootstrap(seconds, operator)?)
+    }
+
+    fn verify_recovery(&self, offer: &RecoveryOffer, bootstrap: &Bootstrap) -> Result<crypto::Epoch> {
         let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
         if bootstrap.tip != epoch.roster_tip() || bootstrap.epoch != epoch.epoch() {
             return Err(invalid("Recovery lookup and signed bootstrap disagree"));
@@ -1069,16 +1110,7 @@ impl<'a> Client<'a> {
         })
     }
 
-    pub fn verified_acks(
-        &self,
-        epoch: &crypto::Epoch,
-        seconds: u64,
-        key: &[u8; 32],
-    ) -> Result<Vec<Device>> {
-        self.check_acks(epoch, &self.heads(epoch.epoch(), seconds, key)?)
-    }
-
-    pub(super) fn check_acks(&self, epoch: &crypto::Epoch, target: &Target) -> Result<Vec<Device>> {
+    pub(super) fn check_acks(&self, epoch: &crypto::Epoch, target: &Target) -> Result<()> {
         let acks = &target.acknowledgments;
         if target.roster != epoch.roster_tip() {
             return Err(invalid("Acknowledgments are outside the verified roster"));
@@ -1105,7 +1137,7 @@ impl<'a> Client<'a> {
                 &fixed(signature)?,
             )?;
         }
-        Ok(verified.into_iter().collect())
+        Ok(())
     }
 
     pub fn acknowledge(&self, epoch: &crypto::Epoch, seconds: u64) -> Result<()> {
@@ -1471,6 +1503,9 @@ impl<'a> Client<'a> {
                     "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
                 ));
             }
+            if response.status == 409 && target.starts_with("/v2/recovery/") {
+                return Err(super::Error::http_retry(409, response.lease_wait().filter(|t| *t > 0)));
+            }
             if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
                 return Err(invalid(SNAPSHOT_CLEANUP));
             }
@@ -1479,7 +1514,10 @@ impl<'a> Client<'a> {
                     "Waiting for the exclusive sync lease. It expires in {seconds} seconds unless renewed."
                 )));
             }
-            if response.status == 507 && response.body == encode(&array([uint(507), uint(300)])) {
+            if response.status == 507 && target.starts_with("/v2/") {
+                return Err(super::Error::http_retry(507, response.delay(507)));
+            }
+            if response.status == 507 && target.starts_with("/v1/") && response.body == encode(&array([uint(507), uint(300)])) {
                 return Err(invalid(
                     "Sending is waiting for a checkpoint. The relay log limit is 1,024 entries or 8 MiB.",
                 ));
@@ -1686,8 +1724,33 @@ mod tests {
             let relay = Refusal(recovery.is_some());
             let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
             let err = client.freeze_rotation([4; 32], [6; 32], 1, recovery, 86100).unwrap_err();
-            assert_eq!(err.1, crate::storage::StoreFailure::Http(507, None));
+            assert_eq!(err.1, crate::storage::StoreFailure::Http(507, Some(300)));
         }
+    }
+
+    #[test]
+    fn relay_limit_preserves_v1_checkpoint_and_bounds_v2_delays() {
+        struct Limited(Value);
+        impl Transport for Limited {
+            fn execute(&self, _: Request) -> Result<Response> {
+                Ok(Response { status: 507, body: encode(&self.0) })
+            }
+        }
+        for (seconds, expected) in [(1, Some(1)), (300, Some(300)), (86400, Some(86400)), (0, None), (86401, None)] {
+            let relay = Limited(array([uint(507), uint(seconds)]));
+            let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+            let run = |url| client.execute(Method::Post, url, vec![], 128, None).unwrap_err();
+            assert_eq!(run("/v2/recovery/test/prepare"), super::super::Error::http_retry(507, expected));
+            let v1 = run("/v1/recovery/test/prepare");
+            if seconds == 300 {
+                assert!(v1.0.contains("waiting for a checkpoint"));
+            } else {
+                assert_eq!(v1, super::super::Error::http(507));
+            }
+        }
+        let relay = Limited(array([uint(507)]));
+        let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
+        assert_eq!(client.freeze_rotation([4;32], [6;32], 1, None, 86100).unwrap_err(), super::super::Error::http(507));
     }
 
     #[test]

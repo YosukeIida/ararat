@@ -53,7 +53,7 @@ fn recovery_and_unfinished_sends_require_the_full_journal() -> Result<()> {
         let mut mac = Replica::open(&db, &pins)?;
         match case {
             "stopped" => mac.image.recovery = Recovery::Stopped(StopReason::ClockConflict, 1),
-            "matching" => mac.image.recovery = Recovery::Matching { floor: 1, edits: 0 },
+            "matching" => mac.image.recovery = Recovery::Matching { floor: 1, edits: 0, confirmed: false },
             "fork" => mac.image.recovery = Recovery::Fork(vec![]),
             "restore" => mac.image.contact.blocked_since = Some(NOW - 23*86400),
             "expires" => {}

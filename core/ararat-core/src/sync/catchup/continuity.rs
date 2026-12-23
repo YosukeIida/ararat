@@ -66,6 +66,7 @@ pub struct Map {
 pub enum VerifyError {
     BelowFloor,
     MissingProofs,
+    MissingDirectory,
     Rollback,
     Fork,
     InvalidProof(crate::sync::Error),
@@ -112,11 +113,18 @@ struct Step {
     root: Digest,
 }
 
+pub(in crate::sync) fn verify_history(
+    pin: &mut StatePin, proofs: &[Vec<u8>], target: HeadCut, roster: &Roster, successor: Option<Device>,
+) -> Verification<()> {
+    chain(pin, proofs, target, Some(roster), successor, &mut Authorities::new()).map(|_| ())
+}
+
 fn chain(
     pin: &mut StatePin,
     proofs: &[Vec<u8>],
     target: HeadCut,
     roster: Option<&Roster>,
+    successor: Option<Device>,
     authorities: &mut Authorities,
 ) -> Verification<Vec<Step>> {
     let mut parent = pin.manifest()?;
@@ -151,6 +159,12 @@ fn chain(
             parent = pin.manifest()?;
             if fixed::<32>(&tuple::<2>(signed)?[1])? != parent.transition {
                 return Err(invalid("Invalid membership proof").into());
+            }
+            if successor == Some(parent.signer)
+                && roster.replacement_for(pin.stored.local) == successor
+            {
+                pin.stored.local = parent.signer;
+                pin.own.clear();
             }
             pin.member(pin.stored.local)?;
             authorities.insert(parent.revision, previous);
@@ -325,6 +339,51 @@ pub(in crate::sync) fn restore_batch(
     Ok(())
 }
 
+pub(in crate::sync) fn verify_pairing_prefix(
+    pin: &StatePin,
+    base: Digest,
+    map: Map,
+    proofs: &[Vec<u8>],
+    target: HeadCut,
+    roster: &Roster,
+    successor: Option<Device>,
+) -> Verification<Candidate> {
+    let mut next = pin.clone();
+    let steps = chain(&mut next, proofs, target, Some(roster), successor, &mut Authorities::new())?;
+    let mut tree = Tree::default();
+    for (&id, desc) in &map.items {
+        tree.set(id, Some(desc))?;
+    }
+    let mut prior = map.clone();
+    let mut root = tree.clone();
+    for step in steps.iter().rev() {
+        if state_root(root.root(), base, &prior.bitmap) != step.root {
+            return Err(VerifyError::Fork);
+        }
+        restore_batch(&mut prior, &step.batch, None)?;
+        for write in list(&step.batch.writes)? {
+            let id = fixed(&tuple::<2>(write)?[0])?;
+            root.set(id, prior.items.get(&id))?;
+        }
+    }
+    if state_root(root.root(), base, &prior.bitmap) != pin.manifest()?.root {
+        return Err(VerifyError::Fork);
+    }
+    for step in steps {
+        for write in list(&step.batch.writes)? {
+            let [id, desc] = tuple(write)?;
+            let id = fixed(id)?;
+            if fields(desc)?.3 {
+                next.deletions.insert(id, (desc.clone(), step.revision));
+            } else {
+                next.deletions.remove(&id);
+            }
+        }
+    }
+    next.stored.deletion_hash = deletion_digest(&next.deletions);
+    Ok(Candidate { pin: next, cache: CachedMap { map, tree } })
+}
+
 pub fn verify(
     pin: &StatePin,
     directory: &Directory,
@@ -343,9 +402,22 @@ pub fn verify_epoch(
     target: HeadCut,
     roster: Option<&Roster>,
 ) -> Verification<(Candidate, Authorities)> {
+    verify_epoch_with_pin(pin, directory, source, proofs, target, roster, None, |_| Ok(()))
+}
+
+pub(in crate::sync) fn verify_epoch_with_pin(
+    pin: &StatePin,
+    directory: &Directory,
+    source: Source<'_>,
+    proofs: &[Vec<u8>],
+    target: HeadCut,
+    roster: Option<&Roster>,
+    successor: Option<Device>,
+    inspect: impl FnOnce(&Map) -> Result<()>,
+) -> Verification<(Candidate, Authorities)> {
     let mut next = pin.clone();
     let mut authorities = BTreeMap::new();
-    let steps = chain(&mut next, proofs, target, roster, &mut authorities)?;
+    let steps = chain(&mut next, proofs, target, roster, successor, &mut authorities)?;
     if directory.digest()? != pin.stored.directory
         || directory
             .entries
@@ -393,6 +465,7 @@ pub fn verify_epoch(
     if state_root(tree.root(), directory.base, &map.bitmap) != pin.manifest()?.root {
         return Err(invalid("Pinned root mismatch").into());
     }
+    inspect(&map)?;
     for step in steps {
         let batch = &step.batch;
         for (id, (old, ordinal)) in reads(batch)? {

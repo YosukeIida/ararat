@@ -40,6 +40,10 @@ impl Image {
         seconds: u64,
         size: u64,
     ) -> Result<Session<'s>> {
+        if self.replaced_by.is_some() { return Err(invalid("Writer replaced")); }
+        if self.handoff.is_some() {
+            return Err(invalid("Save the new epoch keys before syncing"));
+        }
         let manifest = self.pin.manifest()?;
         let [_, generation, group, epoch, _, _] = tuple(&manifest.scope)?;
         let group = fixed(group)?;
@@ -549,6 +553,7 @@ impl Replica<'_> {
     ) -> Result<Progress> {
         let client = s.client;
         let seconds = s.seconds;
+        let mut retried_slot = false;
         loop {
             if self.anchor.is_none() || self.pins.read()? != self.anchor {
                 return Err(invalid("Stale writer"));
@@ -561,8 +566,8 @@ impl Replica<'_> {
             {
                 return Ok(progress);
             }
-            if let Recovery::Matching { floor, edits } = self.image.recovery {
-                if self.pending() != edits {
+            if let Recovery::Matching { floor, edits, confirmed } = self.image.recovery {
+                if self.pending() != edits || !confirmed && !self.image.contact.absent(&self.sample(&s, sample)?) {
                     self.stop(StopReason::ClockConflict, floor)?;
                 }
                 if let Some(progress) = self.match_current(&s, floor, sample)? {
@@ -648,7 +653,7 @@ impl Replica<'_> {
             if let Some(outcome) = ack.take() {
                 let report = self.acknowledge(&s);
                 if let Err(AckError::Failed(error)) = &report
-                    && matches!(error.1, crate::storage::StoreFailure::Http(429, _))
+                    && (error.0 == "Restored sync writer" || matches!(error.1, crate::storage::StoreFailure::Http(429, _)))
                 {
                     return Err(error.clone());
                 }
@@ -758,6 +763,10 @@ impl Replica<'_> {
             }
             let reply = match reservation? {
                 Reply::Wait(t) => return Ok(Progress::Wait(t)),
+                Reply::Conflict if !retried_slot => {
+                    retried_slot = true;
+                    continue;
+                }
                 Reply::Conflict => return Err(invalid("Writer sequence rejected")),
                 Reply::Data(v) => v,
             };

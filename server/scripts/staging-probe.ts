@@ -14,6 +14,7 @@ export default {
       method: request.method,
       body: request.body,
       headers,
+      redirect: "manual",
     });
   },
 } satisfies ExportedHandler<ProbeEnv>;

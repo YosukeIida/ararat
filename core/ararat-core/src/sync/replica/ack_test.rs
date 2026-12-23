@@ -1278,3 +1278,70 @@ fn recording_a_request_waits_for_another_writer() -> Result<()> {
     assert!(matches!(session.post(&db, "page", vec![])?, Reply::Wait(_)));
     Ok(())
 }
+
+#[test]
+fn rejoin_checks_the_previous_group_and_device() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let writer = Replica::open(&db, &pins)?;
+    let old = &writer.image;
+    assert!(!writer.retired());
+    assert!(creator::retired(&db, &pins).is_err());
+    let scope = old.pin.manifest()?;
+    let group = fixed::<16>(&tuple::<6>(&scope.scope)?[2])?;
+    assert!(old.check_rejoin(group, scope.revision - 1, old.pin.hash(), [8;32]).is_err());
+    assert!(old.check_rejoin(group, scope.revision, [0;32], [8;32]).is_err());
+    assert!(old.check_rejoin(group, scope.revision, old.pin.hash(), old.pin.stored.local).is_err());
+    old.check_rejoin(group, scope.revision, old.pin.hash(), [8;32])?;
+    old.check_rejoin([91;16], 0, [0;32], [8;32])?;
+    Ok(())
+}
+
+#[test]
+fn restored_ack_must_be_local_current_and_strictly_ahead() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    db.execute("DROP TABLE sync_restored_copy", [])?;
+    let mut replica = Replica::open(&db, &pins)?;
+    assert!(db.table_exists(None, "sync_restored_copy")?);
+    let (head, _, pin) = initial();
+    let hash = successor()?.0.hash();
+    let ack = |scope: Value, inc: Group, position, key: Digest| {
+        signed("ack", &key, array([scope, bytes(inc), uint(position), bytes(hash), uint(NOW + 1)]))
+    };
+    let future = ack(head.scope.clone(), [1; 16], 2, A);
+    let mut invalid_rows = vec![
+        ack(head.scope.clone(), [1; 16], 1, A),
+        ack(head.scope.clone(), [1; 16], 2, [88; 32]),
+        ack(head.scope.clone(), [9; 16], 2, A),
+        Value::Null,
+    ];
+    for i in 0..4 {
+        let mut fields = tuple::<6>(&head.scope)?.clone();
+        fields[i] = if i == 1 || i == 2 { bytes([0; 16]) } else { uint(3) };
+        invalid_rows.push(ack(array(fields), [1; 16], 2, A));
+    }
+    for value in invalid_rows {
+        replica.inspect_copy_proof(&value)?;
+        db.execute("INSERT OR REPLACE INTO sync_restored_copy VALUES(1,?1,?2)", params![pin.stored.local, encode(&value)])?;
+        Replica::open(&db, &pins)?;
+    }
+    replica.image.contact.pending = Some(([7; 32], Contact { relay: NOW, wall: NOW, reading: None }));
+    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
+    replica.image.contact.pending = None;
+    replica.image.attempt = Some(vec![0]);
+    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
+    replica.image.attempt = None;
+    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
+    assert!(matches!(Replica::open(&db, &pins), Err(e) if e == invalid("Restored sync writer")));
+    db.execute("UPDATE sync_restored_copy SET device=?1", [[7; 32]])?;
+    Replica::open(&db, &pins)?;
+    db.execute("UPDATE sync_restored_copy SET device=?1", [pin.stored.local])?;
+    replica.image.pin = successor()?.0;
+    replica.persist(Change::Evidence)?;
+    Replica::open(&db, &pins)?;
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM sync_restored_copy", [], |r| r.get::<_,i64>(0))?, 0);
+    Ok(())
+}
