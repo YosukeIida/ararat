@@ -189,6 +189,10 @@ fn recover(rotate: bool) {
         }
     }
     assert!(relay.trip.get().is_none());
+    assert!(plan.can_cancel(&reopen(), &keys));
+    relay.trip.set(Some((action, "429")));
+    assert_eq!(advance().err().unwrap(), StoreError::http(429));
+    assert!(plan.can_cancel(&reopen(), &keys));
     relay.trip.set(Some((action, "lose")));
     for _ in 0..16 {
         match advance() {
@@ -222,7 +226,7 @@ fn recover(rotate: bool) {
             .iter()
             .filter(|r| r.0 == "switch")
             .count(),
-        2 * usize::from(rotate)
+        3 * usize::from(rotate)
     );
     assert_eq!(
         done.install(

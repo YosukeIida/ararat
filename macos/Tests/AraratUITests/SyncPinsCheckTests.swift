@@ -10,7 +10,10 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
         if failRecoveryRead { throw CoreError.Store(message: "Keychain is locked.") }
         return try recoverySlot?.recoveryRead()
     }
-    func recoverySave(expected: Data?, next: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+    func recoverySave(expected: Data?, next: Data) throws {
+        guard let recoverySlot else { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+        try recoverySlot.recoverySave(expected: expected, next: next)
+    }
     func recoveryInstall(expected: Data, credentials: Data, backup: String) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
     func recoveryClear(expected: Data) throws { try recoverySlot?.recoveryClear(expected: expected) }
     static let lock = NSLock()

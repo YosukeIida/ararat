@@ -15,6 +15,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var limit: SyncSendLimit?
     var rotation: SyncReplicaRotation = .idle
     var recoverySteps: [Result<SyncReplicaRecoveryStep, CoreError>] = []
+    var removedDuringRecovery = false
     var recoveryCalls = 0
     var recoveryRetries = 0
     var cancellable = true
@@ -22,16 +23,33 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     override func canCancelReplicaRotation(bytes: Data) throws -> Bool { cancellable }
     override func advanceReplicaRecovery(approval: SyncInitialApproval?, platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
         recoveryCalls += 1
+        if removedDuringRecovery { try platform.recoveryClear(expected: Data([9])) }
         return try recoverySteps.removeFirst().get()
     }
     override func retryReplicaRecovery(platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
         recoveryRetries += 1
         return try advanceReplicaRecovery(approval: nil, platform: platform)
     }
-    override func cancelReplicaRecovery(platform: SyncPlatform) throws {
-        try platform.recoveryClear(expected: Data([9]))
+    var stallCancellation = false
+    var cancellationCalls = 0
+    var cancelStep: SyncReplicaRecoveryStep = .cancelled
+    override func cancelReplicaRecovery(platform: SyncPlatform) throws -> SyncReplicaRecoveryStep {
+        cancellationCalls += 1
+        if stallCancellation {
+            guard !Thread.isMainThread else { throw CoreError.Store(message: "Main thread blocked") }
+            Thread.sleep(forTimeInterval: 0.1)
+            throw CoreError.Store(message: "Relay unavailable")
+        }
+        if cancelStep == .cancelled || cancelStep == .installed { try platform.recoveryClear(expected: Data([9])) }
+        return cancelStep
     }
     var rotationError: CoreError?
+    var prepareError: CoreError?
+    var backupChanged = false
+    override func replicaBackupMatches(path: String) throws -> Bool {
+        if backupChanged { return false }
+        return try super.replicaBackupMatches(path: path)
+    }
     var preparedAfter: Int?
     var steps: [Bool] = []
     var replacementError: CoreError?
@@ -48,6 +66,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         SyncReplicaRotationReview(predecessor: Data([9]), lost: lost, candidates: lost)
     }
     override func prepareReplicaRotation(bytes: Data, review: SyncReplicaRotationReview, keep: [Data], platform: SyncPlatform) throws {
+        if let prepareError { throw prepareError }
         preparedAfter = polls.count
         rotation = .pending(lost: review.lost)
     }
@@ -2027,7 +2046,7 @@ func rotationResumesAndKeepsNoticeUntilDisplayed() async throws {
     #expect(try second.advanceRotation() == .unseen(hash: Data([8])))
     let third = make()
     third.tick()
-    #expect(try third.showPhrase() == "fixture")
+    #expect(try third.showPhrase().words == "fixture")
     try third.phraseSeen(Data([7]))
     store.rotationError = .Store(message: "Disk full")
     #expect(throws: CoreError.self) { try third.phraseSeen(Data([8])) }
@@ -2191,8 +2210,9 @@ func recoveryRefusalAndReviewSurviveRestart() async throws {
     try second.resumeRecovery()
     try await waitUntil { model.status.recovery == .review }
     #expect(model.status.rotationLimit == nil)
+    #expect(model.status.recoveryAction == .reviewDevices)
     #expect(model.status.canCancelRecovery)
-    try second.cancelRecovery()
+    try await second.cancelRecovery()
     try await waitUntil { model.status.recovery == .cancelled }
     #expect(try slot.read() == original)
     #expect(try slot.recoveryRead() == nil)
@@ -2214,7 +2234,7 @@ func confirmedRecoveryBlocksCancellation() async throws {
     sync.tick()
     try await waitUntil { model.status.recovery == .review }
     #expect(!model.status.canCancelRecovery)
-    #expect(throws: CoreError.self) { try sync.cancelRecovery() }
+    await #expect(throws: CoreError.self) { try await sync.cancelRecovery() }
     try sync.resumeRecovery()
     try await waitUntil { model.status.recovery == .installed }
 }
@@ -2254,6 +2274,103 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
     #expect(model.status.error == nil && store.recoveryCalls == 2)
 }
 
+@Test @MainActor
+func recoveryCancellationWaitsOffMainThreadAndCanRetry() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.recoverySteps = [.success(.review)]
+    store.stallCancellation = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.canCancelRecovery }
+    await #expect(throws: CoreError.self) { try await sync.cancelRecovery() }
+    try await waitUntil { model.status.error == "Relay unavailable" }
+    #expect(try slot.recoveryRead() == Data([9]))
+    #expect(model.status.canCancelRecovery)
+    store.stallCancellation = false
+    try await sync.cancelRecovery()
+    try await waitUntil { model.status.recovery == .cancelled }
+    #expect(try slot.recoveryRead() == nil)
+}
+
+@Test @MainActor
+func recoveryRemovedAfterAdmissionOffersRejoin() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.removedDuringRecovery = true
+    store.recoverySteps = [.success(.review)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.canRejoin }
+    #expect(!model.status.recovery.blocksSync)
+    #expect(try slot.recoveryRead() == nil)
+}
+
+private final class AdmittedRecovery: SyncReplicaRecoveryProtocol, @unchecked Sendable {
+    var lost: [Data]?
+    var previewError: CoreError?
+    var admitted = true
+    var devices: [SyncDeviceStatus] = []
+    func preview(backup: String, choices: String, lost: [Data], platform: SyncPlatform) throws -> SyncReplicaRecoveryReview {
+        if let previewError { throw previewError }
+        let initial = SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: try "{\"choices\":\(SyncSettingsChoices().json())}")
+        return SyncReplicaRecoveryReview(devices: devices, removals: lost, initial: initial)
+    }
+    func confirm(workspace: WorkspaceStore, approval: SyncInitialApproval, selection: SyncReplicaRecoverySelection,
+                 platform: SyncPlatform) throws {
+        lost = selection.lost
+        if admitted { throw CoreError.Store(message: "Finish the pending recovery first") }
+        try platform.recoverySave(expected: Data([9]), next: Data([10]))
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func recoveryRestartOnlyAfterUncertainResult(rotate: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.retired = true
+    store.cancellable = false
+    let message = "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+    store.recoverySteps = [.success(.pending), .failure(.Store(message: message)), .success(.installed)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let action = AdmittedRecovery()
+    sync.tick()
+    #expect(throws: CoreError.self) { _ = try sync.beginRecovery { action } }
+    sync.tick()
+    try await waitUntil { model.status.error == message }
+    #expect(throws: CoreError.self) {
+        _ = try sync.beginRecovery { throw CoreError.Store(message: "Invalid English recovery phrase") }
+    }
+    _ = try sync.beginRecovery { action }
+    sync.closePreview()
+    #expect(model.status.recovery == .pending && model.status.error == message)
+    #expect(try slot.recoveryRead() == Data([9]))
+    _ = try sync.beginRecovery { action }
+    let lost = rotate ? [Data(count: 32)] : []
+    let review = try sync.reviewRecovery(lost: lost)
+    try sync.reviewRecoveryMerge(keep: [])
+    #expect(throws: CoreError.self) { try sync.approvePreview(review.initial, choices: "{}") }
+    #expect(action.lost == lost)
+    #expect(try slot.recoveryRead() == Data([9]))
+    try sync.resumeRecovery()
+    try await waitUntil { model.status.recovery == .installed }
+}
+
 @Test(arguments: [false, true]) @MainActor
 func recoveryAfterUnlock(limited: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -2271,6 +2388,8 @@ func recoveryAfterUnlock(limited: Bool) async throws {
     defer { model.detach() }
     sync.tick()
     try await waitUntil { model.status.error == "Keychain is locked." }
+    #expect(model.status.recovery.blocksSync && model.status.operationMessage == nil)
+    #expect(model.status.recoveryAction == nil && !model.status.canCancelRecovery)
     platform.failRecoveryRead = false
     sync.tick()
     if limited {
@@ -2395,4 +2514,261 @@ func installedPairingRejectsCancellationAndClearsInterruptedMarker(state: String
     #expect(source.contains("Button(\"Cancel\", role: .cancel, action: cancel).keyboardShortcut(.defaultAction)"))
     #expect(source.contains(".onExitCommand(perform: cancel)"))
     #expect(source.contains("ScrollView {") && source.contains("}\n            HStack {\n                Spacer()\n                Button(\"Cancel\""))
+}
+
+@Test @MainActor
+func recoveryCardWaitsForCancelAndOffersRetryAfterRestart() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.recoverySteps = [.success(.review), .failure(.Store(message: "Relay unavailable"))]
+    store.stallCancellation = true
+    func open() -> SyncSettingsModel {
+        let model = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
+        model.attach()
+        model.sync.tick()
+        return model
+    }
+    let first = open()
+    try await waitUntil { first.status.recoveryAction == .reviewDevices }
+    first.cancelRecovery()
+    #expect(first.busy)
+    first.cancelRecovery()
+    try await waitUntil { !first.busy }
+    #expect(first.error == "Relay unavailable" && first.status.canCancelRecovery)
+    #expect(store.cancellationCalls == 1)
+    first.detach()
+    let second = open()
+    defer { second.detach() }
+    try await waitUntil { second.status.recoveryAction == .resume }
+    #expect(second.status.canCancelRecovery)
+    store.stallCancellation = false
+    second.cancelRecovery()
+    try await waitUntil { !second.busy && second.status.recovery == .cancelled }
+    #expect(try slot.recoveryRead() == nil)
+}
+
+@Test(arguments: [SyncReplicaRecoveryStep.pending, .installed, .needsApproval(initial:
+    SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}"))]) @MainActor
+func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.recoverySteps = [.success(.review), .success(.installed)]
+    store.cancelStep = step
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.canCancelRecovery }
+    model.cancelRecovery()
+    try await waitUntil { !model.busy }
+    if case .needsApproval = step {
+        #expect(model.status.recoveryAction == .reviewMerge)
+    } else {
+        if step == .pending { sync.tick() }
+        try await waitUntil { model.status.recovery == .installed }
+    }
+}
+
+@Test(arguments: ["wrong", "cancel", "joined", "removed", "new", "late"]) @MainActor
+func newPhraseFromRecoveryCard(outcome: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.retired = true
+    store.cancellable = false
+    let message = "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+    store.recoverySteps = [.failure(.Store(message: message)), .success(outcome == "removed" ? .review : .installed)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var announcements: [String] = []
+    model.announceOperation = { announcements.append($0) }
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.offerNewPhrase }
+    model.rootMode = .newPhrase
+    let action = AdmittedRecovery()
+    let pending = "Finish the pending recovery first"
+    if outcome == "joined" { action.previewError = .Store(message: pending) }
+    if outcome == "removed" {
+        action.previewError = .Store(message: "Signed roster no longer admits this device")
+        store.removedDuringRecovery = true
+    }
+    action.admitted = outcome != "new"
+    model.run { sync in
+        _ = try sync.beginRecovery {
+            if outcome == "wrong" { throw CoreError.Store(message: "Invalid English recovery phrase") }
+            return action
+        }
+    }
+    try await waitUntil { !model.busy }
+    if outcome == "removed" {
+        #expect(model.status.canRejoin && model.status.error == "Signed roster no longer admits this device")
+        #expect(try slot.recoveryRead() == nil)
+        return
+    }
+    if outcome == "cancel" {
+        model.reviewLater()
+        model.rootMode = nil
+        try await waitUntil { !model.busy }
+    }
+    if outcome == "new" || outcome == "late" {
+        model.run { try $0.reviewRecoveryMerge(keep: []) }
+        try await waitUntil { !model.busy }
+        try #require(model.preview != nil)
+        model.rootMode = nil
+        model.approvePreview()
+        try await waitUntil { !model.busy }
+    }
+    #expect(model.rootMode == nil && model.preview == nil)
+    #expect(model.error != pending && !announcements.contains(pending))
+    if outcome == "joined" || outcome == "late" {
+        #expect(model.status.operationMessage == "This Mac has already joined the sync group. Resume recovery to finish setup.")
+        #expect(!model.status.offerNewPhrase && !model.status.canCancelRecovery)
+    }
+    if outcome == "new" {
+        try #require(try slot.recoveryRead() == Data([10]))
+        sync.tick()
+    } else {
+        #expect(model.status.recoveryAction == .resume)
+        #expect(try slot.recoveryRead() == Data([9]))
+        if outcome == "wrong" || outcome == "cancel" { return }
+        model.run { try $0.resumeRecovery() }
+    }
+    try await waitUntil { model.status.recovery == .installed }
+}
+
+@Test(arguments: ["cancelled", "installed"]) @MainActor
+func recoveryFormAfterPreviousOperation(_ prior: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.recoverySteps = [.success(prior == "installed" ? .installed : .review)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    if prior == "cancelled" { try await sync.cancelRecovery() }
+    else { try slot.remove(.replicaRecovery) }
+    try await waitUntil { model.status.recovery == .installed || model.status.recovery == .cancelled }
+    store.retired = true
+    model.rootMode = .recovery
+    model.run { _ = try $0.beginRecovery { throw CoreError.Store(message: "Invalid English recovery phrase") } }
+    try await waitUntil { !model.busy }
+    #expect(model.error == "Invalid English recovery phrase" && model.rootMode == .recovery)
+}
+
+@Test(arguments: [true, false]) @MainActor
+func recoveryApprovalChecksDeviceListAndLocalChanges(rosterChanged: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    store.retired = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    let action = AdmittedRecovery()
+    _ = try sync.beginRecovery { action }
+    try sync.reviewRecoveryMerge(keep: [])
+    try await waitUntil { model.preview != nil }
+    if rosterChanged {
+        action.devices = [SyncDeviceStatus(id: Data([1]), revision: 1, own: false, joinedWithPhrase: false)]
+        model.refreshPreview(SyncSettingsChoices())
+    } else {
+        store.backupChanged = true
+        model.approvePreview()
+    }
+    try await waitUntil { !model.busy }
+    #expect(action.lost == nil)
+    if rosterChanged {
+        #expect(model.preview == nil && model.status.recoverySelection == nil)
+        #expect(model.error == "Devices changed. Review the list again before continuing.")
+    } else {
+        #expect(model.preview != nil)
+        #expect(model.reviewNotice == "This Mac or the sync group changed during your review. Check the updated merge before you approve it.")
+    }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func recoveryAndRotationAnnounceBackgroundErrorsOnce(recovery: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    platform.recoverySlot = slot
+    store.recordPolls = true
+    let offline = CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    if recovery {
+        try slot.recoverySave(expected: nil, next: Data([9]))
+        store.recoverySteps = [.success(.pending), .failure(offline)]
+    } else { store.rotation = .pending(lost: [Data([1])]) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var said: [String] = []
+    model.announceOperation = { said.append($0) }
+    model.attach()
+    defer { model.detach() }
+    sync.tick(force: true)
+    if recovery { sync.tick(force: true) }
+    else { store.rotationError = offline; try? sync.runRotation() }
+    try await waitUntil { model.status.error == "Relay request failed" }
+    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    #expect(said.filter { $0 == SyncSettingsPane.statusMessage("Relay request failed") }.count == 1)
+}
+
+@Test @MainActor
+func rotationPreparationNetworkFailureLeavesTheRosterAlone() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let review = try sync.reviewRotation(lost: [])
+    store.prepareError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    model.run { try $0.confirmRotation(review, keep: []) }
+    try await waitUntil { !model.busy }
+    #expect(model.error == "Relay request failed" && model.status.rotation == .idle)
+}
+
+@Test(arguments: ["done", "unchecked", "escape", "close", "quit", "changed"]) @MainActor
+func phraseNoticeFollowsTheDisplayedHash(exit: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.rotation = .unseen(hash: Data([8]))
+    let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
+    let sync = make()
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    model.phrase = try sync.showPhrase()
+    #expect(store.rotation == .unseen(hash: Data([8])))
+    switch exit {
+    case "escape": model.phrase = nil
+    case "close": model.detach()
+    case "quit":
+        let next = make()
+        next.tick()
+        #expect(try next.showPhrase().notice == Data([8]))
+    case "changed":
+        store.rotation = .unseen(hash: Data([7]))
+        sync.tick(force: true)
+        model.finishPhrase(saved: true)
+    default: model.finishPhrase(saved: exit == "done")
+    }
+    try await waitUntil { !model.busy }
+    let expected: SyncReplicaRotation = exit == "done" ? .idle : .unseen(hash: Data([exit == "changed" ? 7 : 8]))
+    #expect(store.rotation == expected)
+    if exit == "changed" { #expect(model.status.rotation == expected) }
 }
