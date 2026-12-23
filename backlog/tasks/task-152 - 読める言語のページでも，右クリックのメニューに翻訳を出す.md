@@ -1,9 +1,10 @@
 ---
 id: TASK-152
 title: 読める言語のページでも，右クリックのメニューに翻訳を出す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T13:49:15Z'
+updated_date: '2026-12-23T17:35:32Z'
 labels: []
 dependencies: []
 priority: medium
@@ -29,3 +30,11 @@ ordinal: 158000
 - [ ] #5 言語を判定できないページ，notranslate のページ，対応する言語が無いページ，プライベートウィンドウで未導入の言語では出ない
 - [ ] #6 読めない言語のページでの URL 欄，右クリック，コマンドバーの動作は変わらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24: 実装と審査（68，72）が済み，fix/page-menu-translation（505ed7ca）で統合を依頼．Swift の全試験は失敗 0．AC は統合の後，design の VM の確認で印を付ける．
+
+2026-12-24: develop に統合（33bbe8b6）．統合した木で Swift の全試験: XCTest 8，Swift Testing 423 + 1064，失敗 0，skip 1．審査 68 と 72 で受理．残り: VM で画面を確認する（右クリックからの翻訳，提案を止めたサイト，読めない言語のページ，拡張機能の管理）．
+<!-- SECTION:NOTES:END -->
