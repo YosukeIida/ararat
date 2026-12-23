@@ -285,7 +285,7 @@ import Testing
         ("Expected fixed-width lowercase hex", "sync record"),
         ("Local sync clock is ahead of relay time", "date and time"),
         ("Snapshot clock is ahead of relay time", "date and time"),
-        ("Relay returned HTTP 409", "409"), ("Relay returned HTTP 500", "500"),
+        ("Relay returned HTTP 409", "It can take up to 30 minutes."), ("Relay returned HTTP 500", "500"),
         ("Relay is reclaiming snapshot storage", "reclaiming"), ("Invalid relay origin", "origin"),
         ("Relay returned HTTP 507", "quota"), ("Relay returned HTTP 429", "retry"),
         ("Relay returned HTTP 401", "could not verify"), ("Relay returned HTTP 403", "refused"),

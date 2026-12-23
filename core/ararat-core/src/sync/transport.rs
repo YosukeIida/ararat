@@ -516,6 +516,7 @@ impl<'a> Client<'a> {
         let (response, signed_at) = self.exchange(Method::Post, &path, encode(&body), cap, Some(auth), None)?;
         match response.status {
             200 => Ok((decode(&response.body, cap)?, signed_at.unwrap())),
+            409 if recovery.is_some() => Err(super::Error::http_retry(409, response.lease_wait().filter(|t| *t > 0))),
             507 => {
                 eprintln!("Sync rotation {action} returned HTTP 507");
                 Err(super::Error::http_retry(507, response.delay(507)))
@@ -1494,6 +1495,9 @@ impl<'a> Client<'a> {
                 return Err(invalid(
                     "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
                 ));
+            }
+            if response.status == 409 && target.starts_with("/v2/recovery/") {
+                return Err(super::Error::http_retry(409, response.lease_wait().filter(|t| *t > 0)));
             }
             if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
                 return Err(invalid(SNAPSHOT_CLEANUP));
