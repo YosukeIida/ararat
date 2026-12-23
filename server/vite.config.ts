@@ -19,9 +19,10 @@ const canonicalPath: Plugin = {
 
 export default defineConfig(({ mode }) => ({
   plugins: [canonicalPath, cloudflare({
-    persistState: false,
+    persistState: (mode === "rehearsal-old-local" || mode === "rehearsal-local") && process.env.REHEARSAL_PERSIST
+      ? { path: process.env.REHEARSAL_PERSIST } : false,
     remoteBindings: mode === "staging-probe" || mode === "measure-probe" || mode === "rehearsal-probe",
-    inspectorPort: mode === "http-test" || mode === "checkpoint-test" ? false : undefined,
+    inspectorPort: mode.startsWith("rehearsal-") || mode === "http-test" || mode === "checkpoint-test" ? false : undefined,
   })],
   server: { host: "127.0.0.1", port: Number(process.env.ARARAT_SYNC_TEST_PORT ?? 8787), strictPort: true },
 }));
