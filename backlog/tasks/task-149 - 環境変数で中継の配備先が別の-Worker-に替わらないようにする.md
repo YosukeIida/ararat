@@ -4,9 +4,9 @@ title: 環境変数で中継の配備先が別の Worker に替わらないよ�
 status: To Do
 assignee: []
 created_date: '2026-12-23T11:18:09Z'
+updated_date: '2026-12-23T11:18:46Z'
 labels: []
-dependencies:
-  - TASK-127
+dependencies: []
 priority: high
 ordinal: 155000
 ---
@@ -14,7 +14,11 @@ ordinal: 155000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-cf 1.1.0 は，環境変数 CLOUDFLARE_CI_OVERRIDE_WORKER_NAME があると，構成の名前を捨てて，その名前の Worker に配備する．手順 2 で照合する worker.config.json には置き換える前の名前が残り，気付けるのは画面の警告 1 行だけ．本番の配備で別の Worker を書き換えることも，別の構成の配備で本番の Worker を書き換えることも起き得る．決定 312．Preview の条件で，本番と計測用の配備の前に入れる．
+**Preview の条件**（決定 312）．順序: TASK-127 の置き換えの手順の統合の後，TASK-127 の計測の配備と本番の配備の前．
+
+cf 1.1.0 は，環境変数 CLOUDFLARE_CI_OVERRIDE_WORKER_NAME があると，構成の名前を捨てて，その名前の Worker に配備する．
+手順 2 で照合する worker.config.json には置き換える前の名前が残り，気付けるのは画面の警告 1 行だけ．
+本番の配備で別の Worker を書き換えることも，別の構成の配備で本番の Worker を書き換えることも起き得る．
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
