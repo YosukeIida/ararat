@@ -2796,6 +2796,33 @@ func newPhraseFromRecoveryCard(outcome: String) async throws {
         store.removedDuringRecovery = true
     }
     action.admitted = outcome != "new"
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    defer { withExtendedLifetime(host) {} }
+    if outcome == "new" {
+        let expected = "The sync server didn’t accept this recovery phrase. Your edits stay on this Mac. If the phrase was changed on another Mac, enter the new one. If the phrase is correct, check this Mac’s date and time, then try again."
+        let normal = "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac."
+        for pairing in [false, true] {
+            #expect(SyncSettingsPane.statusMessage("Relay returned HTTP 401", pairing: pairing) == normal)
+        }
+        announcements.removeAll()
+        model.run { sync in
+            _ = try sync.beginRecovery { throw CoreError.Store(message: "Recovery phrase rejected") }
+        }
+        try await waitUntil { !model.busy }
+        #expect(model.rootMode == .newPhrase)
+        #expect(announcements == [expected])
+        #expect(model.status.operationMessage == message)
+        host.frame = NSRect(x: 0, y: 0, width: 700, height: 1600)
+        host.layoutSubtreeIfNeeded()
+        func errors(_ view: NSView) -> [String] {
+            if let marker = view as? SettingsMarkerView, marker.identifier?.rawValue == "sync-error" {
+                return [marker.text ?? ""]
+            }
+            return view.subviews.flatMap(errors)
+        }
+        #expect(errors(host) == [expected])
+        #expect(try slot.recoveryRead() == Data([9]))
+    }
     model.run { sync in
         _ = try sync.beginRecovery {
             if outcome == "wrong" { throw CoreError.Store(message: "Invalid English recovery phrase") }
@@ -3252,4 +3279,36 @@ func oldRelayStopsUntilRetry(operation: String, code: Int) async throws {
         try await waitUntil { model.status.membershipAvailable }
         #expect(store.sent == [1])
     }
+}
+
+@Test(arguments: ["refused", "failed", "closed"]) @MainActor
+func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let model = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
+    let window = SettingsWindow(contentRect: NSRect(x: -20000, y: -20000, width: 700, height: 900),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentViewController = NSHostingController(rootView: SyncSettingsPane(model: model))
+    defer { window.contentViewController = nil }
+    func field(_ view: NSView?) -> NSSecureTextField? {
+        (view as? NSSecureTextField) ?? view?.subviews.lazy.compactMap { field($0) }.first
+    }
+    model.rootMode = .newPhrase
+    try await waitUntil { field(window.contentView) != nil }
+    let input = try #require(field(window.contentView))
+    window.makeFirstResponder(input)
+    input.currentEditor()?.insertText("not a phrase")
+    window.makeFirstResponder(nil)
+    let message = outcome == "failed" ? "Relay request failed" : "Recovery phrase rejected"
+    model.run { _ in throw CoreError.Store(message: message) }
+    try await waitUntil { !model.busy }
+    #expect(input.stringValue == "not a phrase")
+    if outcome == "closed" { window.close() }
+    if outcome == "failed" {
+        try await waitUntil { field(window.contentView) == nil }
+        model.rootMode = .recovery
+    }
+    let expected = outcome == "refused" ? "not a phrase" : ""
+    try await waitUntil { field(window.contentView)?.stringValue == expected }
 }

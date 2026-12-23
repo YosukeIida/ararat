@@ -6963,6 +6963,15 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
     let backup = dir.join("rejoin").display().to_string();
     let prior = other.pins.lock().unwrap().clone();
     let joined = if phrase {
+        if copy.is_none() && !another {
+            let refused = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
+                origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+            }, other.clone());
+            assert!(matches!(refused, Err(CoreError::Store { message }) if message == "Recovery phrase rejected"));
+            assert!(tabs(&b).contains(&local));
+            assert!(*other.pins.lock().unwrap() == prior);
+            assert!(other.recovery_read().unwrap().is_none());
+        }
         b.initial_sync_backup(backup.clone()).unwrap();
         let action = start_replica_recovery(current.recovery_phrase().unwrap(), SyncDeployment {
             origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
