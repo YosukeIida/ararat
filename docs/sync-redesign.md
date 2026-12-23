@@ -194,7 +194,7 @@ When sync stops because of a clock conflict or missing proofs, show the heading,
 | Confirm, n ≥ 1 | Discard and Match |
 | Cancel | Cancel |
 
-Ask once to replace the restored Mac and reset its state only when the copy predates the verified signed collection boundary. A 409 or network failure alone does not qualify. Normal replacement preserves edits at or above the boundary. Never reset a copy automatically, even after 30 days away. Keep the restored copy heading and show both device IDs in their usual places. Use only reads before confirmation. Cancel changes nothing. Ask again if the unsent edit count, copy revision or roster changes.
+Ask once to replace the restored Mac and reset its state only when the copy predates the verified signed collection boundary. A 409 or network failure alone does not qualify. Normal replacement preserves edits at or above the boundary. Show “This copy will keep its unsent edits. If you still use the original Mac, it will stop syncing until you pair it again.” Never reset a copy automatically, even after 30 days away. Keep the restored copy heading and show both device IDs in their usual places. Use only reads before confirmation. Cancel changes nothing. Ask again if the unsent edit count, copy revision or roster changes.
 
 Keep a SQLite backup before replacement. Reject rollback or divergence from any independent pin and check the history chain if that pin is at or above the boundary. After admission, resume the same operation ID on restart. Discard unsent edits in the transaction that installs the current state and pin. Preserve local-only data and show the usual reset completion notice.
 
