@@ -1,0 +1,33 @@
+---
+id: TASK-153
+title: server/ のパッケージマネージャを npm から pnpm に切り替える
+status: To Do
+assignee: []
+created_date: '2026-12-23T14:11:12Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 159000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+2026-12-23，オーナーの指示．中継サーバーの開発で npm コマンドを使わず，pnpm を使う．
+
+Node は残す（cf は Bun のランタイムに対応していない）．パッケージの取得元は npm registry のまま変わらない．中継サーバーのコードと本番の動作は変えない．
+
+時期: 本番デプロイと Preview の公開の後．それより前に入れると，デプロイの手順の確認をやり直すことになるため．Preview の条件にはしない．
+
+採らなかった方法: Bun（Node が残り，ランタイムが 2 つになる），Vite+（内部で pnpm 等を呼び，Node の管理が Nix の devshell と重なる），Void（Node 24.22 以上と設定の移行が要り，この Worker には利点が少ない）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 nix/flake.nix の devshell に pnpm があり，package.json の packageManager で版を固定する
+- [ ] #2 pnpm-lock.yaml は pnpm import で package-lock.json から作り，直接の依存と workerd，miniflare の版が変わっていない．package-lock.json は削除する
+- [ ] #3 インストール時スクリプトは，必要なパッケージ（workerd，esbuild など）だけを許可する
+- [ ] #4 server/README.md，README.ja.md，docs，scripts に npm と npx のコマンドが残っていない．node_modules を直接参照する rehearsal.mjs と fixture の手順も動く
+- [ ] #5 pnpm install --frozen-lockfile の後，中継サーバーの試験が失敗 0 件．各 mode の cf deploy --dry-run の Worker の設定が切り替え前と同じで，デプロイ前の環境変数の検査も効く
+- [ ] #6 server/.gitignore の /.wrangler/ を削除する．cf が読む WRANGLER_ で始まる環境変数の検査は残す
+<!-- AC:END -->
