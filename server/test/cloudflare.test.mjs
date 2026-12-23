@@ -85,11 +85,35 @@ test("load totals include alarms and reject missing or overlapping samples", asy
   }
 });
 
+test("all rehearsal actions reject deployment overrides before running", async () => {
+  const { plan } = await import("../scripts/rehearsal.mjs");
+  const args = ["ararat-sync-rehearsal", "000102030405060708090a0b0c0d0e0f"];
+  for (const key of ["CLOUDFLARE_CI_OVERRIDE_WORKER_NAME", "WRANGLER_CI_OVERRIDE_NAME",
+    "CLOUDFLARE_ENV", "WRANGLER_API_ENVIRONMENT", "CLOUDFLARE_COMPLIANCE_REGION",
+    "CLOUDFLARE_API_BASE_URL", "CF_API_BASE_URL"]) {
+    const previous = process.env[key];
+    try {
+      for (const value of ["override-check", ""]) {
+        process.env[key] = value;
+        for (const action of ["dry-run", "deploy", "dry-run-old", "deploy-old", "run", "delete", "local", "smoke"]) {
+          assert.throws(() => plan([action, ...args]), { message: "Unset " + key });
+        }
+        for (const action of ["before", "after", "replace-local"]) {
+          assert.throws(() => plan([action, ...args, "temp"]), { message: "Unset " + key });
+        }
+      }
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  }
+});
+
 test("only the private rehearsal Worker can receive a rehearsal", async () => {
   const { plan } = await import("../scripts/rehearsal.mjs");
   const name = "ararat-sync-rehearsal";
   const generation = "000102030405060708090a0b0c0d0e0f";
-  for (const action of ["dry-run", "deploy", "run", "delete", "local", "smoke"]) {
+  for (const action of ["dry-run", "deploy", "dry-run-old", "deploy-old", "run", "delete", "local", "smoke"]) {
     for (const invalid of ["ararat-sync-measure",
       name + ".example", name + "@example.com", name + "/", name + "\n", "--mode", "https://" + name + ".invalid"]) {
       assert.throws(() => plan([action, invalid, generation]), /Expected ararat-sync-rehearsal/);
@@ -98,17 +122,35 @@ test("only the private rehearsal Worker can receive a rehearsal", async () => {
     assert.throws(() => plan([action, name, generation + "/"]));
     assert.equal(plan([action, name, generation]).worker.name, name);
   }
+  for (const action of ["before", "after", "replace-local"]) {
+    assert.throws(() => plan([action, name, generation]));
+    assert.throws(() => plan([action, name, generation, "temp", "extra"]));
+    assert.equal(plan([action, name, generation, "temp"]).worker.name, name);
+  }
+  assert.throws(() => plan(["before", name, Buffer.from("RnDk0yCloqEok7QnDsFYqg", "base64url").toString("hex"), "temp"]));
+  assert.deepEqual(plan(["deploy-old", name, generation]).args, ["deploy", "--mode", "rehearsal-old"]);
+  assert.deepEqual(plan(["dry-run-old", name, generation]).args, ["deploy", "--mode", "rehearsal-old", "--dry-run"]);
   assert.throws(() => plan(["ararat-production", name, generation]));
   assert.deepEqual(plan(["delete", name, generation]).args, ["workers", "delete", name]);
   assert.deepEqual(plan(["deploy", name, generation]).args, ["deploy", "--mode", "rehearsal"]);
   for (const invalid of ["ararat-sync", "ararat-sync-staging"]) {
+    for (const action of ["before", "after", "replace-local", "dry-run-old", "deploy-old", "deploy", "delete"]) {
+      assert.throws(() => plan([action, invalid, generation, "temp"]), /Expected ararat-sync-rehearsal/);
+    }
     process.env.REHEARSAL_WORKER = invalid;
     process.env.REHEARSAL_HEX = generation;
-    for (const mode of ["rehearsal", "rehearsal-local", "rehearsal-probe"]) assert.throws(() => worker(mode));
+    for (const mode of ["rehearsal", "rehearsal-old", "rehearsal-old-local", "rehearsal-local", "rehearsal-probe"]) assert.throws(() => worker(mode));
   }
   process.env.REHEARSAL_WORKER = name;
   process.env.ARARAT_SYNC_HTTP_PORT = "19749";
   const relay = worker("rehearsal");
+  const old = worker("rehearsal-old");
+  assert.equal(old.entrypoint, "../.scratch/rehearsal-9505107e/server/src/worker.ts");
+  assert.equal(old.name, relay.name);
+  assert.deepEqual(old.domains, []);
+  for (const key of ["DEPLOYMENT_GENERATION", "OPERATOR_PUBLIC_KEY", "ORIGIN"]) {
+    assert.equal(old.env[key].value, relay.env[key].value);
+  }
   const probe = worker("rehearsal-probe");
   assert.equal(relay.name, name);
   assert.equal(relay.entrypoint, "./src/worker.ts");
