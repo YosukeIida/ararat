@@ -128,7 +128,7 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
         case recover
     }
 
-    private var retryTime: String? {
+    fileprivate var retryTime: String? {
         guard let retryAt else { return nil }
         let sameDay = Calendar.current.isDate(received, inSameDayAs: retryAt)
         return retryAt.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened)
@@ -339,6 +339,58 @@ public struct WorkspaceSyncStatus: Sendable {
     public var pending: SyncPending?
     fileprivate var showsPending: Bool { active && !setupAvailable && !publishing && reset == nil }
     public var deployment: SyncDeployment?
+    package static let devicesChanged = "Devices changed. Review the list again before continuing."
+    package static func knownStatusMessage(_ error: String, rotating: Bool = false) -> String? {
+        switch error {
+        case "Rotation review does not match verified roster":
+            WorkspaceSyncStatus.devicesChanged
+        case WorkspaceSyncStatus.historyConflict:
+            "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
+        case "Invalid collection floor":
+            "This Mac can’t send edits because the sync server reported an older state. Your edits stay on this Mac. Ararat may be able to send them after 30 days. To sync sooner, set up another Mac with your recovery phrase and remove this Mac there."
+        case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
+            WorkspaceSyncStatus.otherMac
+        case "This sync incarnation is fenced", "Writer fenced":
+            WorkspaceSyncStatus.restored
+        case "Unsupported sync envelope version", "Relay returned HTTP 426":
+            "Sync is paused. Update Ararat to continue."
+        case "Finish syncing before showing the recovery phrase":
+            "The recovery phrase changed again. Sync this Mac before showing it."
+        case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
+        case "Relay returned HTTP 429": "The sync server is busy. Please retry later."
+        case "Recovery phrase rejected":
+            "The sync server didn’t accept this recovery phrase. Your edits stay on this Mac. If the phrase was changed on another Mac, enter the new one. If the phrase is correct, check this Mac’s date and time, then try again."
+        case "Relay returned HTTP 401":
+            "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac."
+        case "Relay returned HTTP 403":
+            "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
+        case "Signed roster no longer admits this device":
+            "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."
+        case "Writer sequence rejected":
+            "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
+        case "Writer replaced":
+            "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
+        case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
+            "The workspace changed. Choose Review Later, then open Review Workspace Merge and check your answers."
+        case "Invalid schema-1 item membership", "Invalid record reference or membership clock at author's cut":
+            "These tabs or link rules cannot be combined. Review your choices or undo the last change to the workspace, then try again."
+        case "Expected fixed-width lowercase hex":
+            "Ararat could not read a sync record. Update Ararat on both Macs and try again."
+        case "Relay request failed":
+            "Can’t reach the sync server. Check your internet connection and try syncing again."
+        case "Invalid invitation or eight-digit code":
+            "Enter the eight-digit code shown on the other Mac."
+        case "Pairing authentication failed",
+             "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.":
+            "Check the code. Update Ararat on both Macs, create a new invitation and enter its eight-digit code."
+        case "Invalid English recovery phrase", "Recovery requires 24 words":
+            "Check all 24 words of your recovery phrase and enter them in order."
+        case "Local sync clock is ahead of relay time", "Snapshot clock is ahead of relay time":
+            "Check the date and time on both Macs and try syncing again."
+        default: nil
+        }
+    }
+
     package static let historyConflict = "Sync stopped because the history conflicts with this Mac. Edits are saved here."
     package static let keysMissing = "This Mac doesn’t have the sync keys for this data. This can happen after you move to a new Mac. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group, or join with a recovery phrase."
     package var previousDevice: Data?
@@ -353,8 +405,9 @@ public struct WorkspaceSyncStatus: Sendable {
     public var epoch: UInt64 = 1
     public var pinsPresent: Bool?
     public var error: String? {
-        didSet { failureKind = .other }
+        didSet { failureKind = .other; reviewReplacementAgain = false }
     }
+    package fileprivate(set) var reviewReplacementAgain = false
     package private(set) var failureKind: SyncFailureKind = .other
 
     mutating func recordFailure(_ error: Error, resetting: Bool = false) {
@@ -436,12 +489,13 @@ public struct WorkspaceSyncStatus: Sendable {
     }
 
     package var retriesAutomatically: Bool {
+        guard restoredWriter == nil else { return false }
         switch failureKind {
         case .interruptedReset: return true
         case .relayBusy: return active || retryInitialPreview
         case .temporaryNetwork, .temporaryDatabase:
             return active && !waitingForLease && retryAt == nil && dailyLimit == nil &&
-                pending?.paused != true && restoredWriter == nil
+                pending?.paused != true
         case .other:
             return active && (error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
                 error == "Relay returned HTTP 409")
@@ -1909,8 +1963,22 @@ public final class WorkspaceSync: @unchecked Sendable {
     private static let log = Logger(subsystem: "net.iodine2.ararat", category: "sync")
 
     private func replacementFailure(_ error: Error) -> Error {
-        guard case let CoreError.Store(reason) = error else { return error }
-        let press = "then click \(status.replacing ? "Resume Replacement" : "Review Replacement…") here and pair it."
+        guard let failure = error as? CoreError, let reason = failure.storeMessage else { return error }
+        if case let .Sync(_, .relayBusy(seconds)) = failure {
+            let message: String
+            if let seconds, seconds > 60, let time = SyncRotationLimit(retryAfter: seconds).retryTime {
+                message = "This sync group can’t replace more Macs today. Your edits stay on this Mac. Try again after \(time)."
+            } else {
+                message = "The sync server is busy. Try again in a minute."
+            }
+            return CoreError.Sync(message: message, kind: .relayBusy(retryAfter: seconds))
+        }
+        let button = status.replacing ? "Resume Replacement" : "Review Replacement…"
+        if reason.hasPrefix("store failed: ") {
+            return invalid(reason.dropFirst("store failed: ".count).replacingOccurrences(of: "click Retry", with: "click \(button)")
+                .replacingOccurrences(of: "Retry will", with: "\(button) will"))
+        }
+        let press = "then click \(button) here and pair it."
         let kept = "Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, " + press
         let message: String
         switch reason {
@@ -1918,9 +1986,12 @@ public final class WorkspaceSync: @unchecked Sendable {
             message = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. " + kept
         case "The copy has a pending rotation handoff":
             message = "This copy of your data was made while the recovery phrase was changing, so this Mac can’t resume sync with it. " + kept
-        case "Replacement head changed", "Missing replacement rotation proofs", "Unknown roster revision":
+        case "Invalid reset root", "Stale sync writer", "Stale reset confirmation",
+             "The local or remote inputs need a new preview approval",
+             "Replacement head changed", "Missing replacement rotation proofs", "Unknown roster revision":
             message = "The sync group changed. Try again."
-        case "Invalid replacement rotation", "Invalid replacement history",
+        case "Sync stopped pending reset", "Conflicting sync history",
+             "Invalid replacement rotation", "Invalid replacement history",
              "Replacement continuity check failed", "Invalid item order",
              "Conflicting rotation history", "Conflicting replacement history",
              "Collection boundary conflicts with pin", "Invalid sync signature",
@@ -1929,9 +2000,24 @@ public final class WorkspaceSync: @unchecked Sendable {
              "Replacement does not follow the approved roster.",
              "Bootstrap did not reach the advertised roster":
             message = "Ararat couldn’t verify this Mac’s sync data. " + kept
-        default: return error
+        case "database or disk is full", "Review the edits on the replaced Mac again.", "Finish the pending recovery first":
+            return error
+        default:
+            if WorkspaceSyncStatus.knownStatusMessage(reason) != nil || reason.hasPrefix("Relay returned HTTP ") ||
+                reason.hasPrefix("Sync is busy. Retry in ") { return error }
+            if case let .Sync(_, kind) = failure {
+                switch kind {
+                case .groupBusy, .historyLimit, .temporaryNetwork, .temporaryDatabase, .relayLimit: return error
+                default: break
+                }
+            }
+            Self.log.notice("sync_replacement_stopped reason=\(reason, privacy: .private)")
+            let fallback = "Ararat couldn’t finish replacing this Mac. Your spaces, tabs and unsent edits stay on this Mac."
+            if case let .Sync(_, kind) = failure { return CoreError.Sync(message: fallback, kind: kind) }
+            return invalid(fallback)
         }
         Self.log.notice("sync_replacement_stopped reason=\(reason, privacy: .public)")
+        if case let .Sync(_, kind) = failure { return CoreError.Sync(message: message, kind: kind) }
         return invalid(message)
     }
 
@@ -1941,11 +2027,11 @@ public final class WorkspaceSync: @unchecked Sendable {
               !slot.hasSaved(.replicaRecovery), !slot.hasSaved(.rejoin) else {
             throw invalid("No restored writer to replace.")
         }
+        if saved.replacement != nil && status.replacementReason == nil { throw invalid("Finish replacing this Mac first.") }
         let review: Replacement
         defer { emit(.status(status)) }
         do {
             if let approved = saved.replacement {
-                guard status.replacementReason != nil else { throw invalid("Finish replacing this Mac first.") }
                 review = Replacement(try store.refreshReplicaReplacement(credentials: saved.credentials, review: approved.review, platform: platform))
                 refreshedReplacement = review
             } else {
@@ -2012,15 +2098,18 @@ public final class WorkspaceSync: @unchecked Sendable {
             nextSync = .now
             pace.retry(at: nextSync)
         } catch {
+            var reviewAgain = false
             if (try? store.replicaRetired()) == true {
                 markRetired()
             } else if case CoreError.Sync(let message, .reviewRequired) = error,
                       message == "Stale reset confirmation" || message == "Review the edits on the replaced Mac again." {
                 status.replacing = false
                 status.replacementReason = Replacement.tooOld
+                reviewAgain = true
             }
-            let error = replacementFailure(error)
+            let error = saved.replacement == nil ? error : replacementFailure(error)
             status.recordFailure(error)
+            status.reviewReplacementAgain = reviewAgain
             throw error
         }
     }

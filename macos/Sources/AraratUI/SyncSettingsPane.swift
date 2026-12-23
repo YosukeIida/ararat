@@ -152,7 +152,7 @@ final class SyncSettingsModel: ObservableObject {
                 }
                 if let error = status.error, error != self.status.error, error != status.operationMessage,
                    status.rotationLimit == nil, status.changingGroup {
-                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true))
+                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true, rotating: status.rotating))
                 }
                 if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
                     status.canRejoin && !self.status.canRejoin {
@@ -222,7 +222,7 @@ final class SyncSettingsModel: ObservableObject {
 
     func operationMessage(_ message: String) -> String {
         SyncSettingsPane.statusMessage(message, pairing: status.resumingPairing || pairing,
-            groupChange: status.active || status.changingGroup || rootMode == .recovery || rootMode == .newPhrase || status.recoverySelection != nil)
+            groupChange: status.active || status.changingGroup || rootMode == .recovery || rootMode == .newPhrase || status.recoverySelection != nil, rotating: status.rotating)
     }
 
     func cancelRecovery() {
@@ -370,7 +370,7 @@ struct SyncConnectionStatus: View {
                 "The sync server is busy. Ararat will retry automatically."
             case _ where status.retriesAutomatically && error == "Relay request failed":
                 "Can’t reach the sync server. Ararat will retry automatically."
-            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup)
+            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup, rotating: status.rotating)
             }
             Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
                 .background { SettingsMarker(id: "sync-error", text: reason) }
@@ -1052,7 +1052,7 @@ struct SyncSettingsPane: View {
         case "Pairing authentication failed", "Invalid invitation or eight-digit code":
             return "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
         default:
-            guard let detail = knownStatusMessage(reason) else { return "Pairing failed. Create a new invitation and try again." }
+            guard let detail = WorkspaceSyncStatus.knownStatusMessage(reason) else { return "Pairing failed. Create a new invitation and try again." }
             return reason == status.error ? "Pairing failed." : "Pairing failed. " + detail
         }
     }
@@ -1064,7 +1064,7 @@ struct SyncSettingsPane: View {
         return "An earlier recovery added this Mac to the group, but it can’t be finished here. Your edits stay on this Mac. On another Mac, remove the earlier entry (\(SyncDeviceList.shortID(id))) under Devices, then pair this Mac again. If you don’t have another Mac, join with your recovery phrase and select the earlier entry as lost."
     }
 
-    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false) -> String {
+    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false) -> String {
         if error == "Sync group is full" { return fullInvitation }
         if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }
         if let notice = earlierRecovery(error) { return notice }
@@ -1075,58 +1075,7 @@ struct SyncSettingsPane: View {
         if error == "Finish the pending recovery first" || groupChange && (error == "Relay returned HTTP 409" || error == "Sync server returned HTTP 409") {
             return SyncRotationLimit(retryAfter: nil).groupBusyMessage
         }
-        return knownStatusMessage(error) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
-    }
-
-    nonisolated private static func knownStatusMessage(_ error: String) -> String? {
-        switch error {
-        case "Rotation review does not match verified roster":
-            WorkspaceSyncStatus.devicesChanged
-        case WorkspaceSyncStatus.historyConflict:
-            "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click Retry here."
-        case "Invalid collection floor":
-            "This Mac can’t send edits because the sync server reported an older state. Your edits stay on this Mac. Ararat may be able to send them after 30 days. To sync sooner, set up another Mac with your recovery phrase and remove this Mac there."
-        case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
-            WorkspaceSyncStatus.otherMac
-        case "This sync incarnation is fenced", "Writer fenced":
-            WorkspaceSyncStatus.restored
-        case "Unsupported sync envelope version", "Relay returned HTTP 426":
-            "Sync is paused. Update Ararat to continue."
-        case "Finish syncing before showing the recovery phrase":
-            "The recovery phrase changed again. Sync this Mac before showing it."
-        case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
-        case "Relay returned HTTP 429": "The sync server is busy. Please retry later."
-        case "Recovery phrase rejected":
-            "The sync server didn’t accept this recovery phrase. Your edits stay on this Mac. If the phrase was changed on another Mac, enter the new one. If the phrase is correct, check this Mac’s date and time, then try again."
-        case "Relay returned HTTP 401":
-            "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac."
-        case "Relay returned HTTP 403":
-            "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
-        case "Signed roster no longer admits this device":
-            "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."
-        case "Writer sequence rejected":
-            "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
-        case "Writer replaced":
-            "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
-        case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
-            "The workspace changed. Choose Review Later, then open Review Workspace Merge and check your answers."
-        case "Invalid schema-1 item membership", "Invalid record reference or membership clock at author's cut":
-            "These tabs or link rules cannot be combined. Review your choices or undo the last change to the workspace, then try again."
-        case "Expected fixed-width lowercase hex":
-            "Ararat could not read a sync record. Update Ararat on both Macs and try again."
-        case "Relay request failed":
-            "Can’t reach the sync server. Check your internet connection and try syncing again."
-        case "Invalid invitation or eight-digit code":
-            "Enter the eight-digit code shown on the other Mac."
-        case "Pairing authentication failed",
-             "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.":
-            "Check the code. Update Ararat on both Macs, create a new invitation and enter its eight-digit code."
-        case "Invalid English recovery phrase", "Recovery requires 24 words":
-            "Check all 24 words of your recovery phrase and enter them in order."
-        case "Local sync clock is ahead of relay time", "Snapshot clock is ahead of relay time":
-            "Check the date and time on both Macs and try syncing again."
-        default: nil
-        }
+        return WorkspaceSyncStatus.knownStatusMessage(error, rotating: rotating) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
     }
 
     private func qrCode(_ value: String) -> NSImage? {

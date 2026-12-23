@@ -136,7 +136,6 @@ extension WorkspaceSyncStatus {
         }
     }
 
-    static let devicesChanged = "Devices changed. Review the list again before continuing."
 
     var operationMessage: String? {
         switch recovery {
@@ -151,7 +150,7 @@ extension WorkspaceSyncStatus {
         default: break
         }
         if restoredWriter != nil {
-            if error == "Stale reset confirmation" || error == "Review the edits on the replaced Mac again." {
+            if reviewReplacementAgain {
                 return "This copy or the sync group changed. Review the replacement again."
             }
             if replacing { return "Replacing this Mac in Devices…" }
