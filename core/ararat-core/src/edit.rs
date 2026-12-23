@@ -781,8 +781,8 @@ impl Workspace {
             return Err(EditError(format!("item {id} is not a folder")));
         }
         let (root, _) = self.list_for(id).ok_or_else(|| EditError("folder has no space".into()))?;
-        let source_today = self.spaces.iter().find(|space| space.owns_root(root))
-            .ok_or_else(|| EditError("folder has no space".into()))?.today.clone();
+        let space = self.spaces.iter().find(|space| space.owns_root(root))
+            .ok_or_else(|| EditError("folder has no space".into()))?;
         let outline = self.outline_entries(root);
         let start = outline.iter().position(|(_, item, _)| item.id == id).unwrap() + 1;
         let depth = outline[start - 1].0;
@@ -800,12 +800,47 @@ impl Workspace {
             }
         }
         let mut cleanup = Vec::new();
-        for id in &descendants {
+        let mut closing = Vec::new();
+        for (offset, id) in descendants.iter().enumerate() {
             let Some(mut item) = next.items.get(id).cloned() else { continue };
             if !folders.contains(id) && item.membership.parent.as_ref().is_some_and(|parent| folders.contains(parent)) {
                 item.membership.previous_parent = item.membership.parent.take();
-                if let Some(info) = &mut item.archive { info.source_today = Some(source_today.clone()); }
+                if matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
+                    let position = start + offset;
+                    let depth = outline[position].0;
+                    closing.push(item.clone());
+                    closing.extend(outline[position + 1..].iter().take_while(|(d, _, _)| *d > depth)
+                        .filter_map(|(_, member, _)| next.items.get(&member.id))
+                        .filter(|member| matches!(member.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).cloned());
+                    item.lifecycle = Lifecycle::Archived;
+                    item.lifecycle_changed_at = changed_at;
+                    item.archive = Some(crate::model::ArchiveInfo {
+                        profile: space.profile.clone(), source: "tabs".into(), group: None, source_today: Some(space.today.clone()),
+                    });
+                } else if let Some(info) = &mut item.archive {
+                    info.source_today = Some(space.today.clone());
+                }
                 cleanup.push(Op::Put(Record::Item(item)));
+            }
+        }
+        if !closing.is_empty() {
+            let changing: HashSet<_> = closing.iter().map(|item| item.id.clone()).collect();
+            let closed: Vec<_> = closing.into_iter().map(|mut item| {
+                item.lifecycle = Lifecycle::Archived;
+                item.lifecycle_changed_at = changed_at;
+                Op::Put(Record::Item(item))
+            }).collect();
+            cleanup.extend(next.history_purge_ops(&closed));
+            let mut windows: Vec<_> = next.windows.values().cloned().collect();
+            windows.sort_by(|a, b| a.id.cmp(&b.id));
+            for mut state in windows {
+                let before = state.clone();
+                if state.selected.as_ref().is_some_and(|id| changing.contains(id)) { state.selected = None; }
+                state.history.retain(|id| !changing.contains(id));
+                if state != before {
+                    state.changed_at = changed_at;
+                    cleanup.push(Op::Put(Record::Window(state)));
+                }
             }
         }
         for folder in descendants.iter().rev().map(String::as_str).chain(std::iter::once(id)).filter(|id| folders.contains(*id)) {
@@ -813,6 +848,7 @@ impl Workspace {
             if next.folder_collapsed.contains_key(folder) { cleanup.push(Op::Delete(crate::model::Kind::FolderState, folder.into())); }
         }
         ops.extend(next.commit_edit(cleanup));
+        next.check_tree().map_err(EditError)?;
         *self = next;
         Ok(ops)
     }
