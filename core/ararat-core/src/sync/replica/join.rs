@@ -292,12 +292,13 @@ impl<'a> Creator<'a> {
     pub fn approved_join(
         store: &Store,
         client: &'a Client<'a>,
-        epoch: &Epoch,
+        epoch: &'a Epoch,
         content: &Digest,
         download: &mut JoinDownload,
     ) -> Result<Self> {
-        let joined = Self::load_join(store, client, epoch, content, download, true)?;
-        store.release_removed_recovery(epoch)?;
+        let mut joined = Self::load_join(store, client, epoch, content, download, true)?;
+        let (_, roster) = joined.pairing.as_mut().ok_or_else(StoreError::join_changed)?;
+        *roster = Some(epoch.roster());
         Ok(joined)
     }
 
@@ -838,7 +839,7 @@ impl<'a> Creator<'a> {
             state,
         )?;
         Ok(Self {
-            pairing: anchor.map(|pin| (digest(&encode(&pin.value(target))), installing)),
+            pairing: anchor.map(|pin| (digest(&encode(&pin.value(target))), None)),
             map: candidate.map().clone(),
             pin: candidate.pin,
             directory,

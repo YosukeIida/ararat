@@ -34,7 +34,7 @@ pub(in crate::sync) fn creator_head(epoch: &Epoch, seed: &Digest) -> Result<Valu
 }
 
 pub struct Creator<'a> {
-    pub(super) pairing: Option<(Digest, bool)>,
+    pub(super) pairing: Option<(Digest, Option<&'a Roster>)>,
     pub(super) pin: StatePin,
     pub(super) directory: Directory,
     pub(super) map: Map,
@@ -149,7 +149,7 @@ impl<'a> Creator<'a> {
         } else {
             invalid("The local or remote inputs need a new preview approval")
         };
-        if matches!(self.pairing, Some((_, false))) {
+        if matches!(self.pairing, Some((_, None))) {
             return Err(changed());
         }
         if !preview.ready() || preview.approved_content != approval {
@@ -207,6 +207,9 @@ impl<'a> Creator<'a> {
             let local = storage::load(tx)?;
             if installed(tx)? != prior || store.sync_enabled() || version(&local)? != baseline {
                 return Err(changed());
+            }
+            if let Some((_, Some(roster))) = self.pairing {
+                Replica::release_removed_recovery(tx, prior, roster)?;
             }
             if prior {
                 retired(tx, pins)?;

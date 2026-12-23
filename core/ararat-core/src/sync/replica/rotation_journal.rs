@@ -12,6 +12,7 @@ pub(super) enum Phase {
     Renew,
     CancelFreeze,
     Abort(Group),
+    RejectedAdd,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -102,8 +103,7 @@ impl Record {
         Self::recovery(db, false)
     }
 
-    pub(super) fn release_removed(&mut self, writer: &impl Writer, roster: &Roster) -> Result<()> {
-        if !self.pending() { return Ok(()); }
+    pub(super) fn removed_by(&self, roster: &Roster) -> Result<bool> {
         for (index, admission) in roster.revisions.iter().enumerate().skip(1) {
             for (id, member) in &admission.members {
                 if roster.admission_revision(id) != Some(index as u64 + 1)
@@ -111,17 +111,15 @@ impl Record {
                     continue;
                 }
                 let Ok(job) = self.job(&member.sign) else { continue };
-                if job.approval.is_some() && matches!(job.phase, Phase::Check | Phase::Committed)
+                if job.approval.is_some() && matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Committed)
                     && job.revision == index as u64 && job.tip == roster.revision(job.revision)?.hash
                     && job.seal == member.seal
                     && digest(binary(&tuple::<7>(&job.body)?[0])?) == admission.hash {
-                    self.clear(writer, RotationStep::Review)?;
-                    self.0 = None;
-                    return Ok(());
+                    return Ok(true);
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     pub fn job(&self, signer: &Device) -> Result<Job> {
@@ -406,6 +404,19 @@ impl Replica<'_> {
             return Err(invalid("Rotation differs from verified roster"));
         }
         Ok(Some((digest(raw), (own && next.epoch == roster.tip().epoch).then_some(next.hash))))
+    }
+
+    pub(in crate::sync::replica) fn release_removed_recovery(
+        tx: &Transaction<'_>, rejoin: bool, roster: &Roster,
+    ) -> Result<()> {
+        let record = Record::recovery(tx, rejoin)?;
+        if record.pending() {
+            if !record.removed_by(roster)? {
+                return Err(invalid("Finish the pending recovery first"));
+            }
+            record.delete(tx)?;
+        }
+        Ok(())
     }
 
     pub(in crate::sync::replica) fn check_rotation(tx: &Transaction<'_>, expected: Option<Digest>) -> Result<()> {

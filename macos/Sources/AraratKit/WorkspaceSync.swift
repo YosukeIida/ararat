@@ -150,15 +150,16 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
 
 public struct WorkspaceSyncStatus: Sendable {
     public enum Recovery: Sendable, Equatable {
-        case idle, pending, review, needsApproval(SyncInitialPreview), installed, cancelled
+        case idle, unavailable, pending, review, needsApproval(SyncInitialPreview), installed, cancelled
 
         public var blocksSync: Bool {
             switch self {
-            case .pending, .review, .needsApproval: true
+            case .unavailable, .pending, .review, .needsApproval: true
             default: false
             }
         }
     }
+    package static let alreadyJoined = "This Mac has already joined the sync group. Resume recovery to finish setup."
     public fileprivate(set) var recovery: Recovery = .idle
     public fileprivate(set) var recoverySelection: SyncReplicaRecoverySelection?
     public fileprivate(set) var reviewedDeviceIDs: [Data] = []
@@ -929,7 +930,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private var recoveryChecked = false
-    private var recoveryAction: SyncReplicaRecovery?
+    private var recoveryAction: (any SyncReplicaRecoveryProtocol)?
     private var recoverySelection: SyncReplicaRecoverySelection?
     private var recoveryBackup: String?
     private var recoveryReview: SyncReplicaRecoveryReview?
@@ -962,7 +963,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         } catch {
             recoveryChecked = false
-            status.recovery = .pending
+            if !status.recovery.blocksSync { status.recovery = .unavailable }
             status.recordFailure(error)
             publishRecovery()
             return true
@@ -974,7 +975,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func publishRecovery() {
-        status.canCancelRecovery = status.recovery.blocksSync && (try? store.canCancelReplicaRecovery(platform: platform)) == true
+        status.canCancelRecovery = status.recovery != .unavailable && status.recovery.blocksSync && (try? store.canCancelReplicaRecovery(platform: platform)) == true
         emit(.status(status))
     }
 
@@ -990,7 +991,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func resumeRecovery() throws { try resumeRecovery(nil) }
 
-    private func resumeRecovery(_ approval: SyncInitialApproval?) throws {
+    private func resumeRecovery(_ approval: SyncInitialApproval?, cancel: Bool = false) throws {
         if !recoveryChecked || !status.recovery.blocksSync {
             guard try platform.recoveryRead() != nil else { throw invalid("Recovery changed.") }
             status.rotationLimit = try slot.recoveryRecord()?.limit
@@ -1008,11 +1009,25 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             status.canCancelRecovery = false
             emit(.status(status))
-            let step = try retry ? store.retryReplicaRecovery(platform: platform)
-                : store.advanceReplicaRecovery(approval: approval, platform: platform)
+            let step: SyncReplicaRecoveryStep
+            if cancel { step = try store.cancelReplicaRecovery(platform: platform) }
+            else if retry { step = try store.retryReplicaRecovery(platform: platform) }
+            else { step = try store.advanceReplicaRecovery(approval: approval, platform: platform) }
             switch step {
             case .pending: break
-            case .review: status.recovery = .review
+            case .cancelled:
+                closePreview()
+                status = WorkspaceSyncStatus()
+                status.recovery = .cancelled
+            case .review:
+                if try platform.recoveryRead() == nil {
+                    closePreview()
+                    status = WorkspaceSyncStatus()
+                    markRetired()
+                    status.error = "Signed roster no longer admits this device"
+                } else {
+                    status.recovery = .review
+                }
             case .needsApproval(let initial): status.recovery = .needsApproval(initial)
             case .installed:
                 status = WorkspaceSyncStatus()
@@ -1030,25 +1045,36 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    public func cancelRecovery() throws {
-        guard status.canCancelRecovery, try store.canCancelReplicaRecovery(platform: platform) else { throw invalid("Resume recovery to check.") }
-        try store.cancelReplicaRecovery(platform: platform)
-        closePreview()
-        status = WorkspaceSyncStatus()
-        status.recovery = .cancelled
-        publishRecovery()
+    public func cancelRecovery() async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            perform({ try $0.cancelOnQueue() }, complete: { continuation.resume(with: $0) })
+        }
+    }
+
+    private func cancelOnQueue() throws {
+        if case .needsApproval = status.recovery { throw invalid(WorkspaceSyncStatus.alreadyJoined) }
+        guard status.canCancelRecovery, try store.canCancelReplicaRecovery(platform: platform) else {
+            publishRecovery()
+            throw invalid(status.error == WorkspaceSyncStatus.alreadyJoined ? WorkspaceSyncStatus.alreadyJoined : "Resume recovery to check.")
+        }
+        try resumeRecovery(nil, cancel: true)
     }
 
     public func beginRecovery(phrase: String, deployment: SyncDeployment) throws -> SyncReplicaRecoveryReview {
+        try beginRecovery { try startReplicaRecovery(phrase: phrase, deployment: deployment, platform: platform) }
+    }
+
+    func beginRecovery(_ start: () throws -> any SyncReplicaRecoveryProtocol) throws -> SyncReplicaRecoveryReview {
         guard pair == nil, !slot.hasSaved(.pairing), !slot.hasSaved(.rejoin),
               try store.replicaRetired() || (!store.replicaActive() && !slot.activated),
-              try platform.recoveryRead() == nil || status.recovery == .review else {
+              try platform.recoveryRead() == nil || status.recovery == .review ||
+                (status.recovery == .pending && status.error != nil && status.rotationLimit == nil && !status.canCancelRecovery) else {
             throw invalid("Finish the previous change first.")
         }
         closePreview()
         let started = beginFirstFetch(.recovery)
         defer { endFirstFetch(started) }
-        recoveryAction = try startReplicaRecovery(phrase: phrase, deployment: deployment, platform: platform)
+        recoveryAction = try start()
         do { return try reviewRecovery(lost: []) }
         catch { closePreview(); throw error }
     }
@@ -1061,9 +1087,32 @@ public final class WorkspaceSync: @unchecked Sendable {
         return path
     }
 
+    private func checkPreviousRecovery(_ error: Error) throws {
+        guard status.recovery.blocksSync, let message = (error as? CoreError)?.storeMessage else { return }
+        switch message {
+        case "Finish the pending recovery first":
+            closePreview()
+            status.recovery = .pending
+            status.error = WorkspaceSyncStatus.alreadyJoined
+            publishRecovery()
+            throw error
+        case "Signed roster no longer admits this device":
+            closePreview()
+            try resumeRecovery()
+            throw error
+        default: return
+        }
+    }
+
     public func reviewRecovery(lost: [Data], choices: String = "{}") throws -> SyncReplicaRecoveryReview {
         guard let recoveryAction else { throw invalid("Recovery changed.") }
-        let review = try recoveryAction.preview(backup: currentRecoveryBackup(), choices: choices, lost: lost, platform: platform)
+        let review: SyncReplicaRecoveryReview
+        do {
+            review = try recoveryAction.preview(backup: currentRecoveryBackup(), choices: choices, lost: lost, platform: platform)
+        } catch {
+            try checkPreviousRecovery(error)
+            throw error
+        }
         if let previous = recoveryReview, previous.devices != review.devices {
             closePreview()
             throw invalid("Devices changed. Review the list again before continuing.")
@@ -1116,6 +1165,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             do {
                 try action.confirm(workspace: store, approval: approval, selection: selection, platform: platform)
             } catch {
+                try checkPreviousRecovery(error)
                 if try platform.recoveryRead() != nil {
                     closePreview()
                     status = WorkspaceSyncStatus()
@@ -1887,8 +1937,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         do {
             try store.prepareReplicaRotation(bytes: bytes, review: review, keep: keep, platform: platform)
         } catch {
-            status.rotationLost = review.lost
-            status.rotation = .review
+            let reason = (error as? CoreError)?.storeMessage
+            if reason == "The roster changed. Review the devices again." || reason == "Rotation review does not match verified roster" {
+                status.rotationLost = review.lost
+                status.rotation = .review
+            }
             throw error
         }
         status.rotation = .pending(lost: review.lost)
@@ -1959,12 +2012,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    public func showPhrase() throws -> String {
+    public func showPhrase() throws -> (words: String, notice: Data?) {
         try requireNoRecovery()
         let notice: Data?
         if case let .unseen(hash) = status.rotation { notice = hash } else { notice = nil }
         do {
-            return try store.replicaPhrase(bytes: savedGroup.credentials, notice: notice, platform: platform)
+            return (try store.replicaPhrase(bytes: savedGroup.credentials, notice: notice, platform: platform), notice)
         } catch let error as CoreError where error.storeMessage == "The initial group changed. Review the workspace again." {
             throw invalid("Finish syncing before showing the recovery phrase")
         }
@@ -1972,6 +2025,12 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func phraseSeen(_ hash: Data) throws {
         guard status.rotation == .unseen(hash: hash) else { return }
+        let current = try store.replicaRotationStatus(bytes: savedGroup.credentials)
+        guard current == status.rotation else {
+            status.rotation = current
+            emit(.status(status))
+            return
+        }
         try store.replicaPhraseSeen(hash: hash)
         status.rotation = .idle
         emit(.status(status))

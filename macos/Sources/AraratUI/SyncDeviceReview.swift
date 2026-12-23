@@ -114,6 +114,18 @@ extension SyncRemoval {
 extension WorkspaceSyncStatus {
     var deviceList: SyncDeviceList { SyncDeviceList(devices.map(\.id)) }
 
+    enum RecoveryAction { case reviewDevices, reviewMerge, retry, resume }
+
+    var recoveryAction: RecoveryAction? {
+        switch recovery {
+        case .review: return .reviewDevices
+        case .needsApproval: return .reviewMerge
+        case .pending where rotationLimit != nil: return .retry
+        case .pending where error != nil: return .resume
+        default: return nil
+        }
+    }
+
     var offerNewPhrase: Bool {
         recovery == .pending && rotationLimit == nil && !canCancelRecovery &&
             error == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
@@ -123,7 +135,7 @@ extension WorkspaceSyncStatus {
         switch recovery {
         case .pending:
             if let rotationLimit { return rotationLimit.message(for: .recover) }
-            if offerNewPhrase { return error }
+            if offerNewPhrase || error == Self.alreadyJoined { return error }
             return "Recovering this Mac…"
         case .review:
             return "Review the sync group again. Enter your recovery phrase to check the device list."

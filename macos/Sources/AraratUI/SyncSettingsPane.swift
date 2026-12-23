@@ -127,7 +127,7 @@ final class SyncSettingsModel: ObservableObject {
     @Published var invite: WorkspaceSyncInvite?
     @Published var pairApproval: String?
     @Published var pairing = false
-    @Published var phrase: String?
+    @Published var phrase: (words: String, notice: Data?)?
     @Published var rootMode: RootMode?
 
     enum RootMode: Hashable { case create, pairing, recovery, newPhrase }
@@ -143,7 +143,7 @@ final class SyncSettingsModel: ObservableObject {
             guard let self else { return }
             switch event {
             case .status(let status):
-                if status.recoverySelection == nil && (status.canSetUp || status.recovery == .pending) {
+                if status.recoverySelection == nil && (self.status.recoverySelection != nil || status.canSetUp || status.recovery == .pending) {
                     self.preview = nil
                 }
                 if let message = status.operationMessage, message != self.status.operationMessage {
@@ -151,7 +151,12 @@ final class SyncSettingsModel: ObservableObject {
                 } else if self.status.operationMessage != nil && status.operationMessage == nil {
                     self.announceOperation(status.connectionStatus)
                 }
-                if status.recovery == .installed || status.recovery == .cancelled || status.canRejoin && !self.status.canRejoin {
+                if let error = status.error, error != self.status.error, error != status.operationMessage,
+                   status.rotationLimit == nil, status.recovery.blocksSync || status.rotating {
+                    self.announceOperation(SyncSettingsPane.statusMessage(error))
+                }
+                if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
+                    status.canRejoin && !self.status.canRejoin {
                     self.rootMode = nil
                 }
                 self.status = status
@@ -200,12 +205,27 @@ final class SyncSettingsModel: ObservableObject {
             self.running = false
             switch result {
             case .success(let value): accept(value)
-            case .failure(let error):
-                let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
-                self.error = message
-                if self.rootMode == .newPhrase { self.rootMode = nil }
-                if message != self.status.error { self.announceOperation(SyncSettingsPane.statusMessage(message)) }
+            case .failure(let error): self.failed(error)
             }
+        }
+    }
+
+    private func failed(_ error: Error) {
+        let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        if rootMode == .newPhrase || message == "Finish the pending recovery first" { rootMode = nil }
+        if message == "Finish the pending recovery first" { return }
+        self.error = message
+        if message != status.error { announceOperation(SyncSettingsPane.statusMessage(message)) }
+    }
+
+    func cancelRecovery() {
+        guard !busy, status.canCancelRecovery else { return }
+        running = true
+        error = nil
+        Task {
+            defer { running = false }
+            do { try await sync.cancelRecovery() }
+            catch { failed(error) }
         }
     }
 
@@ -241,6 +261,12 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
+    func finishPhrase(saved: Bool) {
+        guard saved, !busy, let phrase else { return }
+        self.phrase = nil
+        if let hash = phrase.notice { run { try $0.phraseSeen(hash) } }
+    }
+
     func approvePairing() {
         run({ try $0.approvePairing() }) {
             if self.status.approvalNotice == nil { self.pairApproval = nil }
@@ -267,8 +293,9 @@ final class SyncSettingsModel: ObservableObject {
     func approvePreview() {
         guard let preview else { return }
         let choices = choices
+        reviewNotice = nil
         run({ try $0.approvePreview(preview, choices: choices.json()) }) {
-            if self.preview == preview { self.preview = nil }
+            if self.preview == preview && self.reviewNotice == nil { self.preview = nil }
         }
     }
 }
@@ -466,7 +493,7 @@ struct SyncSettingsPane: View {
                     }
                 }
             }
-            if model.status.resumingPairing && !model.status.setupAvailable {}
+            if model.status.recovery == .unavailable || model.status.resumingPairing && !model.status.setupAvailable {}
             else if let preview = model.preview { previewCard(preview) }
             else if model.rootMode == .recovery || model.rootMode == .newPhrase { recoverySetup }
             else if model.status.recovery.blocksSync || model.status.rotating || model.status.rotation == .review || model.status.restoredWriter != nil { operations }
@@ -525,16 +552,12 @@ struct SyncSettingsPane: View {
                 Text("Recovery phrase").font(.title2)
                 Text("Store these 24 words somewhere you can access if you lose every synced Mac.")
                 if let phrase = model.phrase {
-                    Text(phrase).font(.system(.body, design: .monospaced)).textSelection(.disabled)
+                    Text(phrase.words).font(.system(.body, design: .monospaced)).textSelection(.disabled)
                         .accessibilityIdentifier("sync-recovery-words")
-                        .onAppear {
-                            if case .unseen(let hash) = model.status.rotation {
-                                model.run { try $0.phraseSeen(hash) }
-                            }
-                        }
                 }
                 Toggle("I saved all 24 words in order", isOn: $phraseStored)
-                Button("Done") { model.phrase = nil }.disabled(!phraseStored).keyboardShortcut(.defaultAction)
+                Button("Done") { model.finishPhrase(saved: phraseStored) }
+                    .disabled(!phraseStored || model.busy).keyboardShortcut(.defaultAction)
             }
             .padding(24).frame(width: 480)
             .onDisappear { phraseStored = false }
@@ -585,7 +608,7 @@ struct SyncSettingsPane: View {
                 }
                 Button("Pair with another Mac") { model.rootMode = .pairing }
                     .id("sync-join")
-                Button("Join with a recovery phrase") { model.rootMode = .recovery }
+                Button("Join with a recovery phrase") { clearRecovery(); model.rootMode = .recovery }
                 Text("Use this if you can’t pair with a Mac that’s already in the group.")
                 if model.status.canRejoin && model.status.error == "Signed roster no longer admits this device" {
                     Text("Use the group’s current recovery phrase. It changed when this Mac was removed.")
@@ -785,14 +808,16 @@ struct SyncSettingsPane: View {
         if status.recovery.blocksSync {
             card("Set up sync") {
                 if let message = status.operationMessage { Text(verbatim: message) }
-                if status.recovery == .review {
+                switch status.recoveryAction {
+                case .reviewDevices:
                     Button("Review Devices") { clearRecovery(); model.rootMode = .recovery }
-                } else if case .needsApproval = status.recovery {
+                case .reviewMerge:
                     Button("Review Workspace Merge") { model.run { try $0.resumePreview() } }
-                } else if status.rotationLimit != nil || status.error != nil {
-                    Button(status.rotationLimit == nil ? "Resume Recovery" : "Try Again…") {
+                case .resume, .retry:
+                    Button(status.recoveryAction == .resume ? "Resume Recovery" : "Try Again…") {
                         model.run { try $0.resumeRecovery() }
                     }
+                case nil: EmptyView()
                 }
                 if status.offerNewPhrase {
                     Text("If the recovery phrase was changed on another Mac, enter the new one.")
@@ -802,7 +827,7 @@ struct SyncSettingsPane: View {
                     }
                 }
                 if status.canCancelRecovery {
-                    Button("Cancel Recovery") { model.run { try $0.cancelRecovery() } }
+                    Button("Cancel Recovery", action: model.cancelRecovery)
                 }
             }
         } else if let writer = status.restoredWriter {
@@ -960,12 +985,12 @@ struct SyncSettingsPane: View {
                         }
                     }
                 }
-                .disabled(words.isEmpty)
+                .disabled(words.isEmpty).keyboardShortcut(.defaultAction)
             }
             Button("Cancel", role: .cancel) {
                 if recoveryList != nil { model.reviewLater() }
                 clearRecovery()
-            }.keyboardShortcut(.defaultAction)
+            }.keyboardShortcut(.cancelAction)
         }
     }
 

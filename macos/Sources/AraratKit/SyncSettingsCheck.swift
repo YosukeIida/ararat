@@ -435,17 +435,17 @@ public enum SyncSettingsCheck {
             Thread.sleep(forTimeInterval: 60 - now.truncatingRemainder(dividingBy: 60))
             let source = open(first)
             let review = try source.reviewRotation(lost: lost)
-            let phrase = try source.showPhrase()
+            let phrase = try source.showPhrase().words
             let keep = review.candidates.filter { !lost.contains($0) }
             try source.confirmRotation(review, keep: keep)
             try source.advanceRotation(cancel: true)
             let after = try source.reviewRotation(lost: lost)
-            try expect(try source.showPhrase() == phrase && after == review, "Cancel changed the phrase or devices.")
+            try expect(try source.showPhrase().words == phrase && after == review, "Cancel changed the phrase or devices.")
             try source.confirmRotation(after, keep: keep)
             let restarted = open(first)
             for _ in 0..<128 {
                 if case .unseen(let hash) = try restarted.advanceRotation() {
-                    let next = try restarted.showPhrase()
+                    let next = try restarted.showPhrase().words
                     try expect(next != phrase, "The recovery phrase did not change.")
                     try restarted.phraseSeen(hash)
                     return next

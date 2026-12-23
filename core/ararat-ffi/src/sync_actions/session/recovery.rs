@@ -16,6 +16,8 @@ struct Pending {
     approval: Device,
     credentials: Option<Credentials>,
     removed: Option<Device>,
+    #[serde(default)]
+    cancelling: bool,
 }
 
 impl Pending {
@@ -79,6 +81,7 @@ pub enum SyncReplicaRecoveryStep {
     Review,
     NeedsApproval { initial: SyncInitialPreview },
     Installed,
+    Cancelled,
 }
 
 #[uniffi::export]
@@ -129,6 +132,35 @@ pub fn start_replica_recovery(
 }
 
 impl SyncReplicaRecovery {
+    fn read<'a>(&self, client: &'a Client<'a>, candidate: &RecoveryCandidate) -> Result<CandidateV2<'a>, CoreError> {
+        let result = CandidateV2::read(
+            client, &self.offer, &self.keys, &candidate.operator, &mut self.download.lock().unwrap(),
+        );
+        if self.expected.lock().unwrap().is_some() {
+            let bootstrap;
+            let epoch = match &result {
+                Ok(current) => current.epoch(),
+                Err(StoreError(_, StoreFailure::Http(403, _))) => {
+                    let reply = client.replica_bootstrap(client.time()?, &candidate.operator)?;
+                    bootstrap = self.offer.verify_roster(candidate.generation, &reply.revisions)?;
+                    if reply.tip != bootstrap.roster_tip() || reply.epoch != bootstrap.epoch() {
+                        return Err(invalid("Recovery lookup and signed bootstrap disagree"));
+                    }
+                    &bootstrap
+                }
+                Err(_) => return result.map_err(CoreError::rotation),
+            };
+            let device = self.keys.candidate()?;
+            if device.admitted(epoch.roster())? {
+                return Err(invalid("Finish the pending recovery first"));
+            }
+            if epoch.roster().admission_revision(&device.id).is_some() {
+                return Err(invalid("Signed roster no longer admits this device"));
+            }
+        }
+        result.map_err(CoreError::rotation)
+    }
+
     fn candidate(&self) -> Result<RecoveryCandidate, CoreError> {
         Ok(RecoveryCandidate {
             origin: self.deployment.origin.clone(),
@@ -160,14 +192,7 @@ impl SyncReplicaRecovery {
             candidate.generation,
             self.keys.signing.clone(),
         )?;
-        let current = CandidateV2::read(
-            &client,
-            &self.offer,
-            &self.keys,
-            &candidate.operator,
-            &mut self.download.lock().unwrap(),
-        )
-        .map_err(CoreError::rotation)?;
+        let current = self.read(&client, &candidate)?;
         let roster = current.epoch().roster();
         let devices = roster
             .active_devices()
@@ -215,14 +240,7 @@ impl SyncReplicaRecovery {
             candidate.generation,
             self.keys.signing.clone(),
         )?;
-        let current = CandidateV2::read(
-            &client,
-            &self.offer,
-            &self.keys,
-            &candidate.operator,
-            &mut self.download.lock().unwrap(),
-        )
-        .map_err(CoreError::rotation)?;
+        let current = self.read(&client, &candidate)?;
         let approval_hash = sync_fixed(approval.approval)?;
         let plan = current.plan(
             &self.offer,
@@ -242,6 +260,7 @@ impl SyncReplicaRecovery {
             approval: approval_hash,
             credentials: None,
             removed: None,
+            cancelling: false,
         };
         let next = Zeroizing::new(encode(&saved)?);
         current
@@ -280,23 +299,18 @@ impl WorkspaceStore {
     }
 
     pub fn retry_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(None, None, true, platform)
+        self.resume_recovery(None, None, true, false, platform)
     }
 
     pub fn preview_recovered_merge(&self, backup: String, choices: String, platform: Arc<dyn SyncPlatform>) -> Result<SyncInitialPreview, CoreError> {
-        match self.resume_recovery(None, Some((backup, choices)), false, platform)? {
+        match self.resume_recovery(None, Some((backup, choices)), false, false, platform)? {
             SyncReplicaRecoveryStep::NeedsApproval { initial } => Ok(initial),
             _ => Err(invalid("Recovery changed.")),
         }
     }
 
-    pub fn cancel_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
-        self.admit(true)?;
-        let Some(bytes) = platform.recovery_read()?.map(Zeroizing::new) else { return Ok(()) };
-        let pending = decode(&bytes)?;
-        if pending.credentials.is_some() { return Err(invalid("Recovery already confirmed.")); }
-        pending.plan.cancel(&self.store, &pending.keys())?;
-        platform.recovery_clear(bytes.to_vec())
+    pub fn cancel_replica_recovery(&self, platform: Arc<dyn SyncPlatform>) -> Result<SyncReplicaRecoveryStep, CoreError> {
+        self.resume_recovery(None, None, false, true, platform)
     }
 
     pub fn advance_replica_recovery(
@@ -304,14 +318,14 @@ impl WorkspaceStore {
         approval: Option<SyncInitialApproval>,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncReplicaRecoveryStep, CoreError> {
-        self.resume_recovery(approval, None, false, platform)
+        self.resume_recovery(approval, None, false, false, platform)
     }
 }
 
 impl WorkspaceStore {
     fn resume_recovery(
         &self, approval: Option<SyncInitialApproval>, preview: Option<(String, String)>,
-        retry: bool, platform: Arc<dyn SyncPlatform>,
+        retry: bool, cancel: bool, platform: Arc<dyn SyncPlatform>,
     ) -> Result<SyncReplicaRecoveryStep, CoreError> {
         self.admit(true)?;
         let mut bytes = Zeroizing::new(
@@ -320,6 +334,15 @@ impl WorkspaceStore {
                 .ok_or_else(|| invalid("Missing recovery plan."))?,
         );
         let mut p = decode(&bytes)?;
+        if cancel {
+            if p.credentials.is_some() || !p.plan.can_cancel(&self.store, &p.keys()) {
+                return Err(invalid("Confirm recovery status before cancelling"));
+            }
+            if !p.cancelling {
+                bytes = update(&bytes, platform.as_ref(), |saved| saved.cancelling = true)?;
+                p.cancelling = true;
+            }
+        }
         let c = &p.candidate;
         let keys = p.keys();
         if preview.is_some() && (p.credentials.is_none() || self.store.replica_active() && !self.store.replica_retired()?) {
@@ -339,12 +362,13 @@ impl WorkspaceStore {
                 platform.recovery_clear(bytes.to_vec())?;
                 return Ok(SyncReplicaRecoveryStep::Review);
             }
-            if retry && p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
+            let cancelling = p.cancelling;
+            let mut discard = cancelling;
+            if retry && !cancelling && p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
                 match p.plan.retry(&self.store, &client, &keys, &c.operator, Path::new(&p.backup), &parse_json(&p.choices)?) {
                     Ok(()) => return Ok(SyncReplicaRecoveryStep::Pending),
                     Err(StoreError(_, StoreFailure::JoinChanged | StoreFailure::Http(401 | 404 | 409, _))) => {
-                        p.plan.cancel(&self.store, &keys)?;
-                        return Ok(SyncReplicaRecoveryStep::Review);
+                        discard = true;
                     }
                     Err(error) => return Err(CoreError::rotation(error)),
                 }
@@ -358,6 +382,7 @@ impl WorkspaceStore {
                     &keys,
                     &c.operator,
                     Path::new(&p.backup),
+                    discard,
                     |fingerprint| {
                         removed = Some(update(&bytes, platform.as_ref(), |saved| saved.removed = Some(fingerprint))?);
                         Ok(())
@@ -369,6 +394,9 @@ impl WorkspaceStore {
                 RecoveryStep::Review => {
                     if let Some(saved) = removed {
                         platform.recovery_clear(saved.to_vec())?;
+                    } else if cancelling {
+                        platform.recovery_clear(bytes.to_vec())?;
+                        return Ok(SyncReplicaRecoveryStep::Cancelled);
                     } else if p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
                         let result = p.plan.refresh(
                             &self.store, &client, &keys, &c.operator, Path::new(&p.backup),

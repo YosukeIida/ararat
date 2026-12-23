@@ -966,7 +966,7 @@ impl RecoveryCandidate {
         if self.origin != origin || self.generation != generation || self.operator != operator
             || self.group != group || self.genesis != genesis
         {
-            return Err(invalid("This Mac is still joining another sync group. Enter that group’s recovery phrase to finish, or reset sync on this Mac to start over."));
+            return Err(invalid("This Mac is still joining another sync group. Enter that group’s recovery phrase to finish."));
         }
         Ok(())
     }
