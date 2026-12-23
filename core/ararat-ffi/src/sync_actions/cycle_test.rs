@@ -1,3 +1,5 @@
+#[path = "../../../ararat-core/tests/fixtures/test_folder.rs"]
+mod test_folder;
 #[path = "../../../ararat-core/tests/sync_support/http_origin.rs"]
 mod http_origin;
 use http_origin::loopback;
@@ -587,12 +589,34 @@ impl Peer {
     }
 }
 
+#[test]
+fn workspace_folders_follow_the_test_thread() {
+    for fail in [false, true] {
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let first = test_folder::create();
+            let second = test_folder::create();
+            let path = first.join("a.sqlite");
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE sample(value)").unwrap();
+            drop(db);
+            send.send([first, second]).unwrap();
+            let reopened = rusqlite::Connection::open(path).unwrap();
+            reopened.execute_batch("INSERT INTO sample VALUES (1)").unwrap();
+            assert!(!fail, "intentional failure");
+        });
+        let dirs = receive.recv().unwrap();
+        assert_eq!(worker.join().is_err(), fail);
+        for dir in dirs {
+            assert_eq!(dir.exists(), fail, "{}", dir.display());
+            if fail { std::fs::remove_dir_all(dir).unwrap(); }
+        }
+    }
+}
+
 fn populated_workspace(tabs: usize) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf) {
     advance(61_000);
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
-    std::fs::create_dir_all(&root).unwrap();
-    let dir = root.join(format!("review-{}-{}", std::process::id(), getrandom::u64().unwrap()));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = test_folder::create();
     let mac = Arc::new(Mac::default());
     let ws = open(&dir.join("a.sqlite"), mac.clone());
     {
@@ -1454,7 +1478,7 @@ fn publication_lost_checkpoint_release() {
 #[test]
 #[ignore]
 fn receiving_a_folder_deletion_excludes_tab_moves_until_signing() {
-    let (ws, mac, group, mut peer, dir) = setup(1);
+    let (ws, mac, group, mut peer, _) = setup(1);
     let cycle = || {
         advance(61_000);
         run_credential_sync(
@@ -1524,8 +1548,6 @@ fn receiving_a_folder_deletion_excludes_tab_moves_until_signing() {
         !checks.is_empty() && checks.iter().all(|locked| *locked),
         "{checks:?}"
     );
-    drop(ws);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -4533,11 +4555,11 @@ type RosterReply = Box<dyn Fn(&SyncHttpRequest) -> (u16, Value) + Send + Sync>;
 fn roster_store(
     mac: &Arc<Mac>, genesis: &Genesis, epoch: &Epoch, keys: &DeviceKeys,
     pinned: &Value, members: Vec<(Device, [u8; 16])>,
-) -> (Arc<WorkspaceStore>, Vec<u8>, PathBuf) {
+) -> (Arc<WorkspaceStore>, Vec<u8>) {
     use ararat_core::sync::{
         catchup::continuity::{Directory, Map}, crypto::digest, merge::State, pins::StatePin, replica::Replica,
     };
-    let path = std::env::temp_dir().join(format!("roster-{}.sqlite", getrandom::u64().unwrap()));
+    let path = test_folder::create().join("roster.sqlite");
     let store = open(&path, mac.clone());
     store.register_regular_profiles(vec!["Default".into()]).unwrap();
     drop(store);
@@ -4553,7 +4575,7 @@ fn roster_store(
         "signing": *keys.signing, "sealing": *keys.sealing, "content": *genesis.secrets.content,
         "recovery": *genesis.secrets.content, "epoch": epoch.epoch()
     })).unwrap();
-    (store, credentials, path)
+    (store, credentials)
 }
 
 #[test]
@@ -4625,7 +4647,7 @@ fn rotation_and_removal_while_away() {
             (401, Value::Null)
         }));
         let members = vec![(founder, [1; 16]), (public_key(&peer.signing), [2; 16])];
-        let (store, credentials, path) = roster_store(&mac, &genesis, &epoch, keys, &pinned, members);
+        let (store, credentials) = roster_store(&mac, &genesis, &epoch, keys, &pinned, members);
         let before = store.replica_pending().unwrap().edits;
         let cycle = store.run_replica_sync(credentials, mac.clone(), true, false);
         assert_eq!((before, store.replica_pending().unwrap().edits), (1, 1));
@@ -4651,7 +4673,6 @@ fn rotation_and_removal_while_away() {
                 });
             }
         }
-        std::fs::remove_file(path).unwrap();
     }
 }
 
@@ -4698,7 +4719,7 @@ fn roster_transition_failure_keeps_the_pin_and_edits() {
     }) };
     let mac = Arc::new(Mac::default());
     *mac.reply.lock().unwrap() = Some(relay(unsigned, 200));
-    let (store, credentials, path) = roster_store(&mac, &genesis, &first, &genesis.keys, &pinned, vec![(founder, [1; 16])]);
+    let (store, credentials) = roster_store(&mac, &genesis, &first, &genesis.keys, &pinned, vec![(founder, [1; 16])]);
     let anchor = mac.pin_read().unwrap();
     let run = || store.run_replica_sync(credentials.clone(), mac.clone(), false, false);
     assert!(matches!(run(), Err(CoreError::Sync { message, .. }) if message == "Invalid sync signature"));
@@ -4711,7 +4732,6 @@ fn roster_transition_failure_keeps_the_pin_and_edits() {
     assert!(matches!(run(), Ok(_) | Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
     assert_ne!(mac.pin_read().unwrap(), anchor);
     assert_eq!(store.replica_pending().unwrap().edits, 1);
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

@@ -1,3 +1,6 @@
+#[path = "../../ararat-core/tests/fixtures/test_folder.rs"]
+mod test_folder;
+
 use ararat_ffi::*;
 
 fn reopen(path: &str) -> std::sync::Arc<WorkspaceStore> {
@@ -23,7 +26,7 @@ fn check_empty(store: &WorkspaceStore, window: &str, space_id: &str, row_id: &st
 }
 
 fn fixture(case: &str) -> (String, std::sync::Arc<WorkspaceStore>) {
-    let path = std::env::temp_dir().join(format!("ararat-relaunch-{case}-{}.sqlite", std::process::id()))
+    let path = test_folder::create().join(format!("{case}.sqlite"))
         .to_string_lossy().into_owned();
     let store = reopen(&path);
     store.import_arc_sidebar("window".into(), include_str!("matrix-seed.json").into(), None, None, None, None, None).unwrap();

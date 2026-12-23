@@ -493,9 +493,11 @@ fn little() -> serde_json::Value {
 fn finishes(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction>) -> u64 {
     let (tx, rx) = std::sync::mpsc::channel();
     let (a, mac, group) = (a.clone(), mac.clone(), group.clone());
-    std::thread::spawn(move || tx.send(drain(&a, &mac, &group)));
-    rx.recv_timeout(std::time::Duration::from_secs(40))
-        .expect("sync panicked or did not return")
+    let worker = std::thread::spawn(move || tx.send(drain(&a, &mac, &group)).unwrap());
+    let result = rx.recv_timeout(std::time::Duration::from_secs(40))
+        .expect("sync panicked or did not return");
+    worker.join().unwrap();
+    result
 }
 
 fn hold(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction>) {
