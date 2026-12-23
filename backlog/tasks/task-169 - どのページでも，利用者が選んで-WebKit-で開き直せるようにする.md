@@ -4,6 +4,7 @@ title: どのページでも，利用者が選んで WebKit で開き直せる�
 status: To Do
 assignee: []
 created_date: '2026-12-23T23:57:50Z'
+updated_date: '2026-12-23T23:58:36Z'
 labels: []
 dependencies:
   - TASK-168
@@ -28,4 +29,6 @@ DRM のサイトだけを WebKit で開く対応の後に，一覧に無いペ�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-24: owner の提案した順番の 2 段目．TASK-168 を使った結果を見てから，範囲を決める．
+
+2026-12-24: TASK-168 が描画を Chromium のままにする方式に変わった．この task はページごと WebKit で描画する別の仕組みになるので，168 の結果を見て，必要かどうかから決める．
 <!-- SECTION:NOTES:END -->

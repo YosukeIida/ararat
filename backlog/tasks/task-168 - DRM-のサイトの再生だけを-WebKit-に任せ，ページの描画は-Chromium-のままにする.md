@@ -1,0 +1,33 @@
+---
+id: TASK-168
+title: DRM のサイトの再生だけを WebKit に任せ，ページの描画は Chromium のままにする
+status: To Do
+assignee: []
+created_date: '2026-12-23T23:57:49Z'
+updated_date: '2026-12-23T23:58:36Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 174000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netflix は再生を拒否する見込みが高い．署名には費用と会社が要る．ページ，ログイン，拡張機能は Chromium のままにし，決めた DRM のサイトの動画と音声の復号と再生だけを，非表示の WKWebView（FairPlay）に任せる（Compass の方式）．Preview の公開後に始める．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 一覧に無いサイトは，今までどおり Chromium で開く
+- [ ] #2 Netflix，Spotify，Disney+ の再生，一時停止，シークが，Chromium のページの中でできる（owner の実機とアカウントで確認）
+- [ ] #3 DRM のサイトでも，拡張機能と Chromium のログインが使える
+- [ ] #4 復号の鍵の取得は，サイト自身のコードと Apple の FairPlay が行い，Ararat は鍵も復号した中身も保存しない
+- [ ] #5 再生できないときは，利用者に分かる形で知らせる
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24: owner の希望は，描画を Chromium のままにすること．design も到達点として賛成．最初の段階は，Compass（BSD-3-Clause）の実装を Ararat のエンジンに載せる試作で，Spotify と Netflix の再生と，Chromium 本体の変更の量を確かめる．量が多すぎる，または再生できない時は止め，タブごと WebKit に替える方式（Cra，Bay，Ardia）にするかを owner に聞く．注意: 対象のサイトに Safari を名乗る．Apple の非公開 API を使う．Compass の記録では，試験中に Disney+ のアカウントが一時的に止められた．試作は，普段使うアカウントで行うかを owner に聞いてから行う．調査: knowledge の oss-arc-like-browsers-drm-playback-methods.md．docs/architecture.md の DRM の項も更新する．
+<!-- SECTION:NOTES:END -->
