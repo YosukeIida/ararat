@@ -1,0 +1,28 @@
+---
+id: TASK-140
+title: 中断した復旧の記録が残った Mac が，どの場合も画面の操作で抜けられるようにする
+status: To Do
+assignee: []
+created_date: '2026-12-23T02:41:33Z'
+labels: []
+dependencies:
+  - TASK-118
+priority: low
+ordinal: 146000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Stable の条件（決定 264）．審査 45（reports/syncrecover-review-45.md の 3 と 4）で見つかった，前からある狭い行き止まり 2 つ．どちらも編集は消えない．
+1. （先に行う）復旧の途中で DB だけを古い時点へ戻すと，再開が「Invalid sync signature」になり，「Enter New Phrase…」が出ない．フレーズを入れ直せれば復旧する．最初に，ボタンを出す条件の直しだけで済むかと，Cancel Recovery で抜けられるかを調べる（45 では確認していない）．
+2. 復旧が中断した記録が残ったまま Keychain を失うと，別のグループには参加できない．「Unknown roster revision」か「Finish the pending recovery first」が出続ける．元のグループには戻れる．記録に元のグループが書かれていないため．本番の中継では，中継の世代を変えたときにしか起きない．
+注意: 保存の形を変えて SCHEMA_VERSION を上げるなら，storage.rs の reset の上限を 11 までに固定する直しを一緒に入れる．入れないと，今の版の DB の同期が初期化される（決定 254）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 2 つの場合とも，画面の操作だけで抜けられる
+- [ ] #2 手元のタブと未送信の編集が残る
+- [ ] #3 画面に内部の英語のエラーが出ない
+<!-- AC:END -->
