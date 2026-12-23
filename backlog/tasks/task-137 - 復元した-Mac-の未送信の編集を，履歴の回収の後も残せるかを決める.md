@@ -4,7 +4,7 @@ title: 復元した Mac の未送信の編集を，履歴の回収の後も残�
 status: To Do
 assignee: []
 created_date: '2026-12-22T22:45:40Z'
-updated_date: '2026-12-23T02:25:54Z'
+updated_date: '2026-12-23T02:47:05Z'
 labels: []
 dependencies: []
 priority: medium
@@ -32,4 +32,6 @@ Stable の条件（調べて決めるまで．実装するかは結果を見て�
 直すかをこの task で決めること（決定 246）: 復元した Mac での削除が残らないこと．マージの質問で，この Mac とほかの Mac のどちらが新しいかが出ないこと．止まっている間に外されたことに，自分では気付かないこと．
 
 Mac が 1 台だけのグループ（2026-12-23，決定 260，reports/syncbusy-review-2-45.md）: 自分の確認だけで回収の位置が進むので，多くの場合，未送信の編集を破棄する確認になる．別の Mac から外して編集を残す手順（246）も使えない．
+
+自分が鍵を交代した後に DB だけを戻した場合も，未送信の編集は残らない（決定 266）．残すには，Keychain の pin に「どの世代から照合が続いているか」が要る（reports/syncrecover-review-46.md）．保存の形が変わるので，SCHEMA_VERSION を上げるなら storage.rs の reset の上限を 11 までに固定する直しも要る（決定 254）．
 <!-- SECTION:NOTES:END -->
