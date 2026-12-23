@@ -212,7 +212,7 @@ final class SyncSettingsModel: ObservableObject {
     private func failed(_ error: Error) {
         if error is WorkspaceSync.ReplacementRequired { return }
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
-        if rootMode == .newPhrase || message == "Finish the pending recovery first" { rootMode = nil }
+        if (rootMode == .newPhrase && message != "Recovery phrase rejected") || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
         self.error = message
         if message != status.error { announceOperation(operationMessage(message)) }
@@ -560,6 +560,10 @@ struct SyncSettingsPane: View {
             if recoveryList != nil { clearRecovery() }
             pairingCode = ""
             words = ""
+        }
+        .onChange(of: model.rootMode) { words = "" }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            if $0.object is SettingsWindow { words = "" }
         }
         .onChange(of: model.preview != nil) {
             if model.preview != nil && model.status.recoverySelection != nil { clearRecovery() }
@@ -1012,8 +1016,8 @@ struct SyncSettingsPane: View {
                 Button("Continue") {
                     withDeployment { deployment in
                         let input = words
-                        words = ""
                         model.run({ try $0.beginRecovery(phrase: input, deployment: deployment) }) {
+                            words = ""
                             recoveryList = SyncDeviceList($0.devices.map(\.id))
                         }
                     }
@@ -1083,6 +1087,8 @@ struct SyncSettingsPane: View {
             "The recovery phrase changed again. Sync this Mac before showing it."
         case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
         case "Relay returned HTTP 429": "The sync server is busy. Please retry later."
+        case "Recovery phrase rejected":
+            "The sync server didn’t accept this recovery phrase. Your edits stay on this Mac. If the phrase was changed on another Mac, enter the new one. If the phrase is correct, check this Mac’s date and time, then try again."
         case "Relay returned HTTP 401":
             "The sync server could not verify this Mac. Your edits stay on this Mac. Try again in five minutes. If this continues, check Devices on another Mac."
         case "Relay returned HTTP 403":

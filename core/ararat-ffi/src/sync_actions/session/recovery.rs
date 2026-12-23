@@ -114,7 +114,10 @@ pub fn start_replica_recovery(
     )?;
     let offer = client
         .lookup_replica_recovery(&phrase, client.time()?)
-        .map_err(CoreError::rotation)?;
+        .map_err(|error| match error.1 {
+            StoreFailure::Http(401, _) => invalid("Recovery phrase rejected"),
+            _ => CoreError::rotation(error),
+        })?;
     if let Some(p) = old {
         p.candidate.check_group(
             &deployment.origin,
