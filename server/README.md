@@ -48,6 +48,70 @@ After saving the results or abandoning the run, design checks the account and Wo
 
 The staging table sums Worker and Durable Object CPU milliseconds including alarm invocations. The fixture uses synthetic data and a shared in-memory reference state. It does not measure two Macs or their local stores.
 
+## Rehearse a release on one private Worker
+
+Design runs this check from `server/` in the repository's Node 22 shell. Use curl 7.84 or later for `cf-ray`. Pin the release commit and use synthetic data. The driver accepts only `ararat-sync-rehearsal`. It uses `src/worker.ts`, a dedicated pair of rate-limit namespaces (7 and 8), and a remote Service Binding to a fixed internal origin. It exposes no public URL. Keep the existing production and staging Workers out of this test.
+
+1. Check the build locally. The short test takes about 140 seconds after compilation. The full local test takes another 30 minutes. Both inject one HTTP 500 on the first slot request. Expect `synthetic-ray` and then `outcome=recovered`.
+
+   Run these commands at the commit to deploy. During review, record the printed server/src tree ID in the deployment approval. Before deployment, set REVIEWED_TREE from that approval. Stop if the ID differs or the working tree contains unreviewed changes.
+
+```sh
+commit=$(git rev-parse --verify HEAD) || exit 1
+tree=$(git rev-parse "$commit:server/src") || exit 1
+printf '%s %s\n' "$commit" "$tree"
+test "$tree" = "${REVIEWED_TREE:?}" || exit 1
+test -z "$(git status --porcelain -- src)" || exit 1
+npm ci
+npm test
+worker=ararat-sync-rehearsal
+gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
+node scripts/rehearsal.mjs smoke "$worker" "$gen"
+node scripts/rehearsal.mjs local "$worker" "$gen"
+```
+
+2. After authorization, check the account and confirm the dedicated name is available. Use the scoped account ID and API token described under Private staging. Check the remaining daily quota for the account and run one test at a time. Generate a new generation for every deployment. Keep it unchanged from the dry run through cleanup. The [deployment mode](https://developers.cloudflare.com/cf/projects/) must select `ararat-sync-rehearsal` with no domains, workers.dev or preview URLs. Check the dry run before deploying.
+
+   In the target Cloudflare account, open Workers & Pages → Overview and check that the list has no `ararat-sync-rehearsal`. Check requests since 00:00 UTC in Workers & Pages. Under Durable Objects, open Metrics for each namespace and total its requests and SQL rows written across the account. Allow about 1,400 requests per run. Request counts alone cannot predict rows written. Defer the run if other traffic leaves too little room under the [Workers](https://developers.cloudflare.com/workers/platform/pricing/) or [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) limits.
+
+```sh
+gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
+mkdir -p ../.scratch
+log="../.scratch/rehearsal-$gen.log"
+node scripts/rehearsal.mjs dry-run "$worker" "$gen"
+node scripts/rehearsal.mjs deploy "$worker" "$gen"
+```
+
+3. Run once against the empty generation. Record the deployed Worker version ID and the exit status. If either creation request may have reached the Worker, start the next attempt with a fresh deployment and generation.
+
+   In a second terminal, start the following command from `server/` for the same account. Wait for the connection before running the test in the first terminal. Stop the stream with Ctrl+C after the run.
+
+```sh
+./node_modules/.bin/cf observability tail --worker ararat-sync-rehearsal >"../.scratch/relay-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
+```
+
+```sh
+node scripts/rehearsal.mjs run "$worker" "$gen" >"$log" 2>&1
+result=$?
+printf 'exit=%s log=%s\n' "$result" "$log"
+grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phrase recovery|collection|recovery=|test result' "$log"
+```
+
+4. Require exit 0, two passing Rust tests and all five messages.
+   - `converged commits=240` means the two v2 writers agree on all 240 edits and the revision advanced exactly 240 times after each committed every 15 seconds for 30 minutes on the same Worker as the v1 replay.
+   - `rotation, removal and phrase recovery verified` confirms removal, rejection of the old phrase and recovery of the content key with the new phrase against the signed roster.
+   - `new Mac joined after collection` confirms that after rotation and one deletion, a newly invited Mac has all the remaining rows. Check for `collection floor=244` in the full run. The test polls the ACK floor every five seconds for up to 120 seconds before inviting it. The test waits 61 seconds before the two recoveries to stay within the source limit of 120 requests per minute. Other Macs send no requests during recovery.
+   - `recovery=add epoch=2 members=3 first_sync=ok` confirms that another Mac read the group, joined, installed its state and completed its first sync.
+   - `recovery=recover-rotate epoch=3 members=3 first_sync=ok` confirms that a new Mac joined while removing the previous one and rotating keys. Both recovered Macs must have the same remaining rows as the invited Mac. Passing this test alone does not authorize production deployment.
+
+   Save both logs before deletion. In Workers & Pages → Overview → ararat-sync-rehearsal → [Observability](https://developers.cloudflare.com/workers/observability/logs/workers-logs/), check the Worker and Relay Durable Object events for the test interval and save details of any missing events. Match HTTP 408 and all 5xx responses by Unix milliseconds, request kind, `cf-ray` when present and response body in hex. For disconnects and ten-second timeouts, match the time, kind and reason. During the 30-minute sync the client retries disconnects, timeouts and HTTP 408, 500, 502, 503 and 504 responses at two-second intervals up to three times, then fails. Investigate recovered errors too. If the remote test converges with `request_errors=0`, record “no reproduction in 30 minutes”.
+
+5. After saving evidence, even on failure, check the account and name again and confirm [deletion](https://developers.cloudflare.com/api/tooling/workers/delete/) of the dedicated Worker and its test data.
+
+```sh
+node scripts/rehearsal.mjs delete "$worker" "$gen"
+```
+
 ## Private staging
 
 The `staging` mode uses a separate generation, script name and synthetic operator verifier. The signed origin `https://ararat-sync-staging.invalid` is an internal Service Binding URL. The config disables workers.dev and preview URLs and defines no routes or custom domains. The `staging-probe` mode connects the local loopback server to the deployed staging Worker through a remote Service Binding. The probe is for local development. The fixture signing seeds are public test values.
