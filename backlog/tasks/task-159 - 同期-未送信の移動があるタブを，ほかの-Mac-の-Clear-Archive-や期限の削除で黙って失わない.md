@@ -36,4 +36,6 @@ ordinal: 165000
 2026-12-24（決定 364）: 案 Y は 1 件ずつの表示でよく，URL の文字はいつも出す．見出しは「Tab deleted on another Mac」，本文は「“{title}” was deleted on another Mac before your change was sent.」．多数の時の一覧とまとめて開く操作は無く，「Dismiss All」で残りの題名と URL も消える（制限）．
 
 2026-12-24（決定 381）: 確認することを足す．Arc の取り込み直しで，大きすぎて送れない移動が別のプロファイルへ起きた後に，元のプロファイルを消すと，移したタブが消えるか．試験で直接作った DB では消える（reports/syncbusy-review-2-76.md の p76_profile）．
+
+2026-12-24（決定 406）: 確認することを足す．プロファイルの食い違いが 2 段重なり，間の項目が Archive 済みで，親の Space がこの Mac に無い時，項目がどこにも表示されない．記録には残る．操作だけでは作れていない（reports/syncbusy-review-2-78.md）．届く操作が見つかれば直す．
 <!-- SECTION:NOTES:END -->
