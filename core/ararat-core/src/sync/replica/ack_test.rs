@@ -1329,10 +1329,10 @@ fn restored_ack_must_be_local_current_and_strictly_ahead() -> Result<()> {
         Replica::open(&db, &pins)?;
     }
     replica.image.contact.pending = Some(([7; 32], Contact { relay: NOW, wall: NOW, reading: None }));
-    replica.inspect_copy_proof(&future)?;
+    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
     replica.image.contact.pending = None;
     replica.image.attempt = Some(vec![0]);
-    replica.inspect_copy_proof(&future)?;
+    assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
     replica.image.attempt = None;
     assert_eq!(replica.inspect_copy_proof(&future), Err(invalid("Restored sync writer")));
     assert!(matches!(Replica::open(&db, &pins), Err(e) if e == invalid("Restored sync writer")));

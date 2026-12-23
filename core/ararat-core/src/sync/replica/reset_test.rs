@@ -1351,6 +1351,37 @@ impl Transport for Attempt {
 }
 
 #[test]
+fn receipt_matches_own_commit_with_or_without_saved_attempt() -> Result<()> {
+    for keep in [true, false] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.image.pin.ancestors.insert(1, initial().2.hash());
+        mac.image.pin.stored.signed = encode(&successor()?.1);
+        mac.persist(Change::Evidence)?;
+        mac.queue(vec![edit("sent")], vec![])?;
+        let relay = Attempt {
+            pages: pages(1, successor()?.1),
+            released: Cell::new(false),
+            times: Cell::new(0),
+        };
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+        assert!(mac.sync(&client, &READ, &READ, NOW, 128, &Workspace::default()).is_err());
+        let raw = mac.image.attempt.clone().unwrap();
+        let commit = decode(&raw, LOG_LIMIT)?;
+        let [proof, _] = tuple(&commit)?;
+        mac.record_receipt(&array([uint(3), bytes(request_digest(&raw)?)]))?;
+        if !keep { mac.image.attempt = None; }
+        mac.save()?;
+        let mut resumed = Replica::open(&db, &pins)?;
+        assert!(resumed.image.matches_commit(proof)?);
+        resumed.inspect_copy_proof(proof)?;
+        resumed.apply_receipt(&ItemKeys::new(&READ, [42; 16], 1), &commit)?;
+        assert_eq!(Replica::open(&db, &pins)?.pending(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn expired_attempt_releases_its_ticket_before_reconciliation() -> Result<()> {
     let (db, pins) = setup()?;
     let mut mac = Replica::open(&db, &pins)?;

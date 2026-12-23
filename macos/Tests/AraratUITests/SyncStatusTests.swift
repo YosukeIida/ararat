@@ -53,7 +53,18 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var preparedAfter: Int?
     var steps: [Bool] = []
     var replacementError: CoreError?
+    var newReset: SyncCopyReset?
+    var confirmations: [SyncReplacementReview] = []
+    override func refreshReplicaReplacement(credentials: Data, review: SyncReplacementReview, platform: SyncPlatform) throws -> SyncReplacementReview {
+        guard let newReset else {
+            return try super.refreshReplicaReplacement(credentials: credentials, review: review, platform: platform)
+        }
+        var refreshed = review
+        refreshed.reset = newReset
+        return refreshed
+    }
     override func replaceReplicaWriter(credentials: Data, review: SyncReplacementReview, platform: SyncPlatform) throws -> Data {
+        confirmations.append(review)
         if let replacementError { throw replacementError }
         return try super.replaceReplicaWriter(credentials: credentials, review: review, platform: platform)
     }
@@ -1366,6 +1377,7 @@ func staleConfirmationClearsReviewWhenAlreadyCurrent() async throws {
 func failedPollRequiresExplicitRetryOrReview() async throws {
     for (canRetry, result, error) in [
         (true, SyncReplicaProgress.current, CoreError.Sync(message: "Unexpected error", kind: .other) as CoreError?),
+        (true, .current, .Sync(message: "Writer sequence rejected", kind: .other)),
         (false, .current, .Sync(message: "Conflicting history", kind: .reviewRequired))
     ] {
         let (path, platform, store, slot) = try statusParts()
@@ -1385,6 +1397,9 @@ func failedPollRequiresExplicitRetryOrReview() async throws {
         for second in stride(from: 15, through: 900, by: 15) { sync.tick(edited: second % 60 == 0, now: start + .seconds(second)) }
         #expect(store.polls.count == 1)
         #expect(model.status.canRetry == canRetry)
+        if model.status.error == "Writer sequence rejected" {
+            #expect(syncErrorText(model.status) == "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again.")
+        }
         sync.retry()
         #expect(store.polls.count == (canRetry ? 2 : 1))
     }
@@ -2106,6 +2121,38 @@ func rotationRefusalSurvivesRestartWithoutRetry() async throws {
 }
 
 @Test @MainActor
+func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    store.recordPolls = true
+    store.pollError = .Store(message: "Restored sync writer")
+    sync.tick()
+    try await waitUntil { model.status.restoredWriter != nil }
+    #expect(model.status.operationMessage == "This Mac appears to be a restored copy. Review the replacement to sync again.")
+    let old = try #require(model.status.restoredWriter?.device)
+    let keep = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
+        candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
+    #expect(!keep.discards && keep.detail.hasPrefix("This copy will keep its unsent edits."))
+    store.replacementError = .Sync(message: "Stale reset confirmation", kind: .reviewRequired)
+    #expect(throws: CoreError.self) { try sync.confirmReplacement(keep) }
+    try await waitUntil { model.status.operationMessage == "This copy or the sync group changed. Review the replacement again." }
+    #expect(!model.status.replacing)
+    store.newReset = SyncCopyReset(revision: 4, edits: 2, pinPresent: false)
+    let discard = try sync.reviewReplacement()
+    #expect(discard.discards && discard.title == "Discard 2 local edits and match the sync group?")
+    #expect(discard.discardWarning == "The discarded edits can’t be recovered.")
+    #expect(throws: CoreError.self) { try sync.confirmReplacement(keep) }
+    #expect(store.confirmations.count == 1 && store.confirmations.first?.reset == nil)
+    store.replacementError = .Store(message: "Relay request failed")
+    #expect(throws: CoreError.self) { try sync.confirmReplacement(discard) }
+    #expect(store.confirmations.count == 2 && store.confirmations.last?.reset?.edits == 2)
+}
+
+@Test @MainActor
 func confirmedReplacementFencesOrdinarySyncAcrossRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
@@ -2334,6 +2381,7 @@ func recoveryRemovedAfterAdmissionOffersRejoin() async throws {
 private final class AdmittedRecovery: SyncReplicaRecoveryProtocol, @unchecked Sendable {
     var lost: [Data]?
     var previewError: CoreError?
+    var confirmationError: CoreError?
     var admitted = true
     var devices: [SyncDeviceStatus] = []
     func preview(backup: String, choices: String, lost: [Data], platform: SyncPlatform) throws -> SyncReplicaRecoveryReview {
@@ -2344,6 +2392,7 @@ private final class AdmittedRecovery: SyncReplicaRecoveryProtocol, @unchecked Se
     func confirm(workspace: WorkspaceStore, approval: SyncInitialApproval, selection: SyncReplicaRecoverySelection,
                  platform: SyncPlatform) throws {
         lost = selection.lost
+        if let confirmationError { throw confirmationError }
         if admitted { throw CoreError.Store(message: "Finish the pending recovery first") }
         try platform.recoverySave(expected: Data([9]), next: Data([10]))
     }
@@ -2589,14 +2638,14 @@ func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async thro
     }
 }
 
-@Test(arguments: ["wrong", "cancel", "joined", "removed", "new", "late"]) @MainActor
+@Test(arguments: ["wrong", "cancel", "joined", "removed", "new", "late", "abort"]) @MainActor
 func newPhraseFromRecoveryCard(outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.retired = true
-    store.cancellable = false
+    store.cancellable = outcome == "abort"
     let message = "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
     store.recoverySteps = [.failure(.Store(message: message)), .success(outcome == "removed" ? .review : .installed)]
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -2610,6 +2659,7 @@ func newPhraseFromRecoveryCard(outcome: String) async throws {
     model.rootMode = .newPhrase
     let action = AdmittedRecovery()
     let pending = "Finish the pending recovery first"
+    if outcome == "abort" { action.confirmationError = .Store(message: message) }
     if outcome == "joined" { action.previewError = .Store(message: pending) }
     if outcome == "removed" {
         action.previewError = .Store(message: "Signed roster no longer admits this device")
@@ -2633,7 +2683,7 @@ func newPhraseFromRecoveryCard(outcome: String) async throws {
         model.rootMode = nil
         try await waitUntil { !model.busy }
     }
-    if outcome == "new" || outcome == "late" {
+    if outcome == "new" || outcome == "late" || outcome == "abort" {
         model.run { try $0.reviewRecoveryMerge(keep: []) }
         try await waitUntil { !model.busy }
         try #require(model.preview != nil)
@@ -2643,6 +2693,13 @@ func newPhraseFromRecoveryCard(outcome: String) async throws {
     }
     #expect(model.rootMode == nil && model.preview == nil)
     #expect(model.error != pending && !announcements.contains(pending))
+    if outcome == "abort" {
+        #expect(model.status.operationMessage == message)
+        #expect(model.status.offerNewPhrase && model.status.canCancelRecovery)
+        #expect(!announcements.contains(WorkspaceSyncStatus.alreadyJoined))
+        #expect(try slot.recoveryRead() == Data([9]))
+        return
+    }
     if outcome == "joined" || outcome == "late" {
         #expect(model.status.operationMessage == "This Mac has already joined the sync group. Resume recovery to finish setup.")
         #expect(!model.status.offerNewPhrase && !model.status.canCancelRecovery)

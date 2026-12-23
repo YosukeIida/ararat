@@ -711,6 +711,7 @@ fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
 #[derive(Default)]
 struct LocalState {
     interrupt_commit: Cell<bool>,
+    lose_commit_reply: Cell<bool>,
     expiry_refusal: Cell<Option<Value>>,
     time_reads: Cell<u32>,
     fail_time: Cell<bool>,
@@ -882,6 +883,9 @@ impl Transport for LocalState {
                     return Ok(retry(409, Value::Null));
                 }
                 commits.push(self.substitute.take().unwrap_or(value));
+                if self.lose_commit_reply.take() {
+                    return Err(StoreError::new("reply lost".into()));
+                }
                 array([uint(rev + 1), bytes(request_digest(&r.body).unwrap())])
             }
             _ => panic!(),
@@ -1492,7 +1496,7 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
     first.queue(vec![edit("fork")], vec![]).unwrap();
     assert_eq!(run(&mut first, &relay, A).unwrap(), Progress::Current);
     let original = relay.commits.borrow()[0].clone();
-    for expected in ["Receipt fork", "Unrecognized local commit", "Restored sync writer"] {
+    for (expected, pending) in [("Receipt fork", false), ("Restored sync writer", true), ("Restored sync writer", false)] {
         let local = Connection::open_in_memory().unwrap();
         let saved = MemoryPins::default();
         start(&local, &saved, A);
@@ -1500,7 +1504,7 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
         mac.queue(vec![edit("original")], vec![]).unwrap();
         if expected == "Receipt fork" {
             relay.substitute.replace(relay.commits.borrow_mut().pop());
-        } else if expected == "Unrecognized local commit" {
+        } else if pending {
             let offline = LocalState::default();
             offline.interrupt_commit.set(true);
             assert_eq!(run(&mut mac, &offline, A).unwrap_err().0, "offline");
@@ -1520,6 +1524,24 @@ fn receipt_fork_and_unrecognized_local_commit_preserve_queue() {
         assert_eq!(Replica::open(&local, &saved).unwrap().pending(), 1);
     }
 }
+#[test]
+fn accepted_attempt_after_lost_reply_is_consumed_once() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    relay.lose_commit_reply.set(true);
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue(vec![edit("accepted")], vec![]).unwrap();
+    assert_eq!(run(&mut mac, &relay, A).unwrap_err().0, "reply lost");
+    relay.restarts.set(0);
+    let mut resumed = Replica::open(&db, &pins).unwrap();
+    assert_eq!(run(&mut resumed, &relay, A).unwrap(), Progress::Current);
+    assert_eq!(Replica::open(&db, &pins).unwrap().pending(), 0);
+    assert_eq!(relay.commits.borrow().len(), 1);
+}
+
 #[test]
 fn current_or_unsigned_local_commit_is_not_copy_evidence() {
     let relay = LocalState::default();
@@ -1546,6 +1568,42 @@ fn current_or_unsigned_local_commit_is_not_copy_evidence() {
     assert_eq!(run(&mut restored, &relay, A).unwrap_err().0, "State continuity check failed");
     assert_eq!(Replica::open(&local, &saved).unwrap().pending(), 1);
 }
+#[test]
+fn slot_conflict_rechecks_once_and_keeps_the_edit() {
+    #[derive(Default)]
+    struct Conflict {
+        relay: LocalState,
+        sends: Cell<usize>,
+        pages: Cell<usize>,
+    }
+    impl Transport for Conflict {
+        fn execute(&self, r: Request) -> Result<Response, StoreError> {
+            if r.url.ends_with("/slot") {
+                self.sends.set(self.sends.get() + 1);
+                return Ok(retry(409, Value::Null));
+            }
+            if r.url.ends_with("/page") {
+                self.pages.set(self.pages.get() + 1);
+            }
+            self.relay.execute(r)
+        }
+    }
+    let db = Connection::open_in_memory().unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue(vec![edit("queued")], vec![]).unwrap();
+    let conflict = Conflict::default();
+    assert_eq!(run(&mut mac, &conflict, A).unwrap_err().0, "Writer sequence rejected");
+    assert_eq!((conflict.pages.get(), conflict.sends.get()), (2, 2));
+    let mut resumed = Replica::open(&db, &pins).unwrap();
+    assert_eq!(resumed.pending(), 1);
+    conflict.relay.restarts.set(1);
+    assert_eq!(run(&mut resumed, &conflict.relay, A).unwrap(), Progress::Current);
+    assert_eq!(resumed.pending(), 0);
+    assert_eq!(conflict.relay.commits.borrow().len(), 1);
+}
+
 #[test]
 fn stale_pin_after_open_sends_nothing() {
     let db = Connection::open_in_memory().unwrap();
