@@ -5953,6 +5953,313 @@ fn settle_copy(store: &WorkspaceStore, mac: &Arc<Mac>, keys: &mut Vec<u8>) {
     panic!("sync did not converge");
 }
 
+#[test]
+#[ignore]
+fn copy_before_own_rotation() { own_rotation_copy(true, false); }
+
+#[test]
+#[ignore]
+fn copy_after_own_rotation_keeps_the_notice() {
+    let (a, mac, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    settle_copy(&a, &mac, &mut ka);
+    remove_and_switch(&a, &mac, &restore_replica_group(ka.clone(), mac.clone()).unwrap(), &[]);
+    settle_copy(&a, &mac, &mut ka);
+    let unseen = |c: &WorkspaceStore, k: &Vec<u8>| match c.replica_rotation_status(k.clone()).unwrap() {
+        SyncReplicaRotation::Unseen { hash } => Some(hash),
+        _ => None,
+    };
+    let hash = unseen(&a, &ka).unwrap();
+    a.store.flush().unwrap();
+    let path = dir.join("copy.sqlite");
+    rusqlite::Connection::open(dir.join("a.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let copy = Arc::new(Mac::default());
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let restored = open(&path, copy.clone());
+    let approved = restored.review_replica_replacement(ka.clone(), copy.clone()).unwrap();
+    let new = restored.replace_replica_writer(ka, approved, copy.clone()).unwrap();
+    assert_eq!(unseen(&restored, &new), Some(hash));
+}
+
+#[test]
+#[ignore]
+fn copy_after_own_rotation_drops_an_old_notice() {
+    let (a, mac, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let joined = admit(&a, &mac, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&joined, &other).unwrap();
+    let mut kb = joined.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &mac, &mut ka);
+    let switch = |w: &Arc<WorkspaceStore>, m: &Arc<Mac>, k: &Vec<u8>| {
+        remove_and_switch(w, m, &restore_replica_group(k.clone(), m.clone()).unwrap(), &[]);
+    };
+    switch(&a, &mac, &ka);
+    settle_copy(&a, &mac, &mut ka);
+    settle_copy(&b, &other, &mut kb);
+    a.store.flush().unwrap();
+    let path = dir.join("copy.sqlite");
+    rusqlite::Connection::open(dir.join("a.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let copy = Arc::new(Mac::default());
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let restored = open(&path, copy.clone());
+    let approved = restored.review_replica_replacement(ka.clone(), copy.clone()).unwrap();
+    let mut admitted = false;
+    *copy.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        admitted |= url.ends_with("/membership");
+        admitted && url.ends_with("/page")
+    }));
+    assert!(restored.replace_replica_writer(ka.clone(), approved.clone(), copy.clone()).is_err());
+    copy.before.lock().unwrap().take();
+    settle_copy(&b, &other, &mut kb);
+    switch(&b, &other, &kb);
+    settle_copy(&b, &other, &mut kb);
+    let mut new = restored.replace_replica_writer(ka, approved, copy.clone()).unwrap();
+    settle_copy(&restored, &copy, &mut new);
+    assert!(matches!(restored.replica_rotation_status(new.clone()).unwrap(), SyncReplicaRotation::Idle));
+    restored.replica_phrase(new, None, copy).unwrap();
+}
+
+type Moment = Box<dyn FnMut() + Send>;
+struct ChangedPage { copy: Arc<Mac>, starts: Arc<AtomicUsize>, tails: Arc<Mutex<Vec<u64>>> }
+impl ChangedPage {
+    fn arm(&self, passed: usize, refusals: usize, after_admission: bool, change: Moment) {
+        self.starts.store(0, SeqCst);
+        self.tails.lock().unwrap().clear();
+        let (starts, tails, left, admitted, change) = (self.starts.clone(), self.tails.clone(), AtomicUsize::new(refusals),
+            std::sync::atomic::AtomicBool::new(!after_admission), Mutex::new(change));
+        *self.copy.reply.lock().unwrap() = Some(Box::new(move |q| {
+            let ask = decode(&q.body, LOG_LIMIT).ok();
+            let after = ask.as_ref().and_then(|v| v.as_array()?.first()?.as_integer()).map(|n| u64::try_from(n).unwrap());
+            if q.url.ends_with("/page") && admitted.load(SeqCst) {
+                if ask == Some(array([text("start")])) { starts.fetch_add(1, SeqCst); }
+                if let Some(after) = after {
+                    let mut tails = tails.lock().unwrap();
+                    tails.push(after);
+                    let refusing = tails.len() > passed;
+                    drop(tails);
+                    if refusing && left.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
+                        change.lock().unwrap()();
+                        return (409, Value::Null);
+                    }
+                }
+            }
+            let (status, body, _) = send(&q.method, &q.url, q.headers.clone().into_iter().collect(), &q.body);
+            if q.url.ends_with("/membership") && status == 200 { admitted.store(true, SeqCst); }
+            (status, decode(&body, 8 * LOG_LIMIT).unwrap())
+        }));
+    }
+    fn count(&self) -> (usize, usize) { (self.starts.load(SeqCst), self.tails.lock().unwrap().len()) }
+}
+
+type Synced = Arc<Mutex<(Arc<WorkspaceStore>, Arc<Mac>, Vec<u8>)>>;
+fn settle_all(macs: &[Synced]) {
+    for _ in 0..2 {
+        for mac in macs {
+            let mut mac = mac.lock().unwrap();
+            let (store, platform, mut keys) = mac.clone();
+            settle_copy(&store, &platform, &mut keys);
+            mac.2 = keys;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore]
+fn copy_reads_a_changed_boundary_once() {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joined = admit(&a, &mac, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&joined, &other).unwrap();
+    let (c, idle) = second(&dir, "c");
+    let third = admit(&a, &mac, &group, &c, &idle, dir.join("backup-c").display().to_string());
+    install(&third, &idle).unwrap();
+    let macs: [Synced; 3] = [(a.clone(), mac.clone(), group.credential_bytes().unwrap()), (b.clone(), other.clone(), joined.1.credential_bytes().unwrap()),
+        (c, idle, third.1.credential_bytes().unwrap())]
+        .map(|m| Arc::new(Mutex::new(m)));
+    settle_all(&macs);
+    let keys = macs[1].lock().unwrap().2.clone();
+    b.store.flush().unwrap();
+    let path = dir.join("copy.sqlite");
+    rusqlite::Connection::open(dir.join("b.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let copy = Arc::new(Mac::default());
+    let restored = open(&path, copy.clone());
+    let before = tabs(&restored);
+    restored.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let unsent = tabs(&restored).into_iter().find(|id| !before.contains(id)).unwrap();
+    let review = || restored.review_replica_replacement(keys.clone(), copy.clone());
+    let submit = |r| restored.replace_replica_writer(keys.clone(), r, copy.clone());
+    let keep = review().unwrap();
+    assert!(keep.reset.is_none());
+
+    let advance_boundary = {
+        let (a, macs) = (a.clone(), macs.clone());
+        move |url: &str| {
+            a.create_tab("w".into(), url.into()).unwrap();
+            settle_all(&macs);
+            settle_all(&macs);
+        }
+    };
+    advance_boundary("https://collected.test");
+    let edit_after_boundary = |url: &str| {
+        a.create_tab("w".into(), url.into()).unwrap();
+        let (store, platform, mut keys) = macs[0].lock().unwrap().clone();
+        settle_copy(&store, &platform, &mut keys);
+    };
+    edit_after_boundary("https://later.test");
+    let floor = collection_floor(&mac, &group);
+    let page = ChangedPage { copy: copy.clone(), starts: Default::default(), tails: Default::default() };
+
+    page.arm(0, 2, false, Box::new(|| ()));
+    assert!(review().err().unwrap().to_string().ends_with("Relay returned HTTP 409"));
+    assert_eq!(page.count(), (2, 2));
+
+    page.arm(0, 1, false, Box::new({
+        let advance_boundary = advance_boundary.clone();
+        move || advance_boundary("https://moved.test")
+    }));
+    edit_after_boundary("https://newest.test");
+    let moved = review();
+    let tails = page.tails.lock().unwrap().clone();
+    copy.reply.lock().unwrap().take();
+    edit_after_boundary("https://last.test");
+    let current = collection_floor(&mac, &group);
+    assert!(floor < current);
+    assert_eq!(page.starts.load(SeqCst), 2);
+    assert!(tails[0] == floor && tails[1..].iter().all(|&after| after >= current), "{tails:?} {current}");
+    assert_eq!(moved.unwrap().reset.unwrap().edits, 1);
+
+    settle_all(&macs[..2]);
+    edit_after_boundary("https://after-pin.test");
+    *copy.pins.lock().unwrap() = other.pins.lock().unwrap().clone();
+    let refused = |approved, message: &str| {
+        let error = submit(approved);
+        assert!(matches!(&error, Err(CoreError::Sync { message: m, kind: crate::SyncFailureKind::ReviewRequired }) if m == message), "{error:?}");
+        assert_eq!(page.starts.load(SeqCst), 2);
+        assert!(tabs(&restored).contains(&unsent));
+        copy.reply.lock().unwrap().take();
+    };
+    let lose_pin = || -> Moment { let copy = copy.clone(); Box::new(move || { copy.pins.lock().unwrap().take(); }) };
+    page.arm(1, 1, false, Box::new(|| ()));
+    refused(keep, "Stale reset confirmation");
+    let mut older = review().unwrap();
+    older.reset.as_mut().unwrap().revision -= 1;
+    page.arm(1, 1, false, Box::new(|| ()));
+    refused(older, "Stale reset confirmation");
+    let fewer = review().unwrap();
+    restored.create_tab("w".into(), "https://another.test".into()).unwrap();
+    page.arm(1, 1, false, Box::new(|| ()));
+    refused(fewer, "Stale reset confirmation");
+    let approved = review().unwrap();
+    assert!(approved.reset.as_ref().unwrap().pin_present);
+    page.arm(1, 1, false, lose_pin());
+    refused(approved.clone(), "Stale reset confirmation");
+    *copy.pins.lock().unwrap() = other.pins.lock().unwrap().clone();
+    assert!(at_group(&macs[0]).replica_devices().unwrap().iter().any(|d| d.id == approved.old_device));
+    page.arm(1, 1, true, lose_pin());
+    refused(approved.clone(), "Review the edits on the replaced Mac again.");
+
+    *copy.pins.lock().unwrap() = other.pins.lock().unwrap().clone();
+    let approved = restored.refresh_replica_replacement(keys.clone(), approved, copy.clone()).unwrap();
+    page.arm(1, 1, false, Box::new(|| ()));
+    let mut new = submit(approved).unwrap();
+    assert_eq!(page.starts.load(SeqCst), 2);
+    copy.reply.lock().unwrap().take();
+    settle_copy(&restored, &copy, &mut new);
+    settle_all(&macs[..1]);
+    assert!(!tabs(&restored).contains(&unsent));
+    split_test::same_contents(&a, &restored);
+}
+
+fn at_group(mac: &Synced) -> Arc<SyncGroupAction> {
+    let mac = mac.lock().unwrap();
+    restore_replica_group(mac.2.clone(), mac.1.clone()).unwrap()
+}
+
+#[test]
+#[ignore]
+fn copy_during_own_rotation() { own_rotation_copy(false, false); }
+
+#[test]
+#[ignore]
+fn copy_during_own_rotation_collected() { own_rotation_copy(false, true); }
+
+fn own_rotation_copy(before: bool, collected: bool) {
+    let (a, mac, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let joined = admit(&a, &mac, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&joined, &other).unwrap();
+    let mut kb = joined.1.credential_bytes().unwrap();
+    for _ in 0..2 {
+        settle_copy(&b, &other, &mut kb);
+        settle_copy(&a, &mac, &mut ka);
+    }
+    let path = dir.join("copy.sqlite");
+    let snapshot = || {
+        a.store.flush().unwrap();
+        rusqlite::Connection::open(dir.join("a.sqlite")).unwrap()
+            .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    };
+    if before { snapshot(); }
+    remove_and_switch(&a, &mac, &restore_replica_group(ka.clone(), mac.clone()).unwrap(), &[]);
+    advance(61_000);
+    let step = a.run_replica_sync(ka.clone(), mac.clone(), true, true).unwrap();
+    let SyncReplicaProgress::Rotated { credentials } = step.progress else { panic!("rotation was not installed") };
+    ka = credentials;
+    if !before { snapshot(); }
+    a.create_tab("w".into(), "https://live.test".into()).unwrap();
+    settle_copy(&a, &mac, &mut ka);
+    for _ in 0..if collected { 5 } else { 0 } {
+        settle_copy(&b, &other, &mut kb);
+        settle_copy(&a, &mac, &mut ka);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    let copy = Arc::new(Mac::default());
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let restored = open(&path, copy.clone());
+    restored.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let old = sync_credential_device(ka.clone()).unwrap();
+    let approved = (!collected).then(|| restored.review_replica_replacement(ka.clone(), copy.clone()).unwrap());
+    let replace = || match &approved {
+        Some(approved) => restored.replace_replica_writer(ka.clone(), approved.clone(), copy.clone()).map(|_| ()),
+        None => restored.review_replica_replacement(ka.clone(), copy.clone()).map(|_| ()),
+    };
+    let error = if before { "store failed: Invalid prior content key" } else { "store failed: The copy has a pending rotation handoff" };
+    for _ in 0..2 {
+        assert_eq!(replace().err().unwrap().to_string(), error);
+        assert_eq!(restored.replica_pending().unwrap().edits, 1);
+    }
+    assert!(copy.log.lock().unwrap().iter().all(|r| !r.2.ends_with("/membership")));
+    settle_copy(&b, &other, &mut kb);
+    remove_and_switch(&b, &other, &restore_replica_group(kb.clone(), other.clone()).unwrap(),
+        &[old.try_into().unwrap()]);
+    settle_copy(&b, &other, &mut kb);
+    assert!(replace().is_err());
+    assert!(restored.replica_retired().unwrap());
+    let group = restore_replica_group(kb.clone(), other.clone()).unwrap();
+    let joined = admit(&b, &other, &group, &restored, &copy, dir.join("backup-again").display().to_string());
+    install(&joined, &copy).unwrap();
+    ka = joined.1.credential_bytes().unwrap();
+    drop(restored);
+    let restored = open(&path, copy.clone());
+    for _ in 0..2 {
+        settle_copy(&restored, &copy, &mut ka);
+        settle_copy(&b, &other, &mut kb);
+    }
+    for url in ["https://unsent.test", "https://live.test"] {
+        let found = b.store.replica_local().unwrap().items.values()
+            .filter(|i| matches!(&i.kind, ararat_core::model::ItemKind::Tab { url: u, .. } if u.trim_end_matches('/') == url)).count();
+        assert_eq!(found, 1, "{url}");
+    }
+    split_test::same_contents(&restored, &b);
+}
+
 fn rotated_copy(case: &str) {
     let (a, mac, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
@@ -6015,6 +6322,12 @@ fn rotated_copy(case: &str) {
         }
         settle_copy(&a, &mac, &mut ka);
     }
+    if case == "old_lost" {
+        copy.omit_rotation.store(true, SeqCst);
+        assert!(restored.review_replica_replacement(keys.clone(), copy.clone()).is_err());
+        assert!(!copy.omit_rotation.load(SeqCst));
+        assert!(tabs(&restored).contains(&created));
+    }
     let review = || restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
     let mut approved = review();
     if case == "twice" {
@@ -6054,7 +6367,9 @@ fn rotated_copy(case: &str) {
     }
     drop(restored);
     let restored = open(&path, copy.clone());
+    let epoch = restored.saved_epoch().unwrap();
     let mut new = restored.replace_replica_writer(keys, approved.clone(), copy.clone()).unwrap();
+    assert!(restored.saved_epoch().unwrap() > epoch);
     assert_eq!(sync_credential_device(new.clone()).unwrap(), approved.new_device);
     for _ in 0..2 {
         settle_copy(&restored, &copy, &mut new);

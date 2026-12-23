@@ -1345,3 +1345,18 @@ fn restored_ack_must_be_local_current_and_strictly_ahead() -> Result<()> {
     assert_eq!(db.query_row("SELECT COUNT(*) FROM sync_restored_copy", [], |r| r.get::<_,i64>(0))?, 0);
     Ok(())
 }
+
+#[test]
+fn replacement_checks_keep_a_changed_roster_apart_from_bad_data() {
+    use super::transitions::{continuity_error, replacement_error};
+    for (convert, bad) in [
+        (continuity_error as fn(VerifyError) -> crate::sync::Error, "Replacement continuity check failed"),
+        (replacement_error, "Invalid replacement rotation"),
+    ] {
+        for wrap in [VerifyError::InvalidProof, VerifyError::InvalidMembership] {
+            assert_eq!(convert(wrap(invalid("Unknown roster revision"))).0, "Unknown roster revision");
+            assert_eq!(convert(wrap(invalid("Invalid membership proof"))).0, bad);
+        }
+        assert_eq!(convert(VerifyError::Fork).0, bad);
+    }
+}
