@@ -65,6 +65,11 @@ impl WorkspaceStore {
             RecoverySelection { lost: &lost, keep: &keep }, &candidates))?)
     }
 
+    pub fn can_cancel_replica_rotation(&self, bytes: Vec<u8>) -> Result<bool, CoreError> {
+        let keys = Credentials::read(bytes)?.device_keys();
+        Ok(self.store.with_replica(|r| r.can_cancel_rotation(&keys))?)
+    }
+
     pub fn replica_rotation_status(&self, bytes: Vec<u8>) -> Result<SyncReplicaRotation, CoreError> {
         let keys = Credentials::read(bytes)?.device_keys();
         Ok(self.store.with_replica(|r| status(r, &keys))?)

@@ -27,6 +27,7 @@ impl Pages {
 
     pub(super) fn staged(db: &Connection, start: u64) -> Result<(Self, Option<Value>)> {
         let mut pages = Self::default();
+        let mut base = start;
         let mut q = db.prepare("SELECT slot,data FROM sync_pages ORDER BY slot=-1,slot")?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
@@ -36,11 +37,21 @@ impl Pages {
                 continue;
             }
             let saved = decode(&row.get::<_, Vec<u8>>(1)?, 2 * LOG_LIMIT)?;
-            let done = pages.append(start, &saved, 128)?;
+            if pages.cursor.is_none()
+                && let Some(first) = list(&tuple::<6>(&saved)?[1])?.first()
+            {
+                base = start.min(natural(&tuple::<2>(first)?[0])? - 1);
+            }
+            let done = pages.append(base, &saved, 128)?;
             if done != (n == -1) {
                 return Err(invalid("Invalid staged completion"));
             }
             if done {
+                if base < start {
+                    if pages.head <= start { return Err(invalid("Stale staged membership")); }
+                    pages.proofs.drain(..(start - base) as usize);
+                    pages.rows.retain(|_, (revision, _)| *revision > start);
+                }
                 return Ok((pages, Some(tuple::<6>(&saved)?[0].clone())));
             }
         }
@@ -69,6 +80,24 @@ impl Pages {
             parent = Some(signed.clone());
         }
         Err(invalid("Missing membership proof"))
+    }
+
+    fn before_membership(mut self, scope: &Value, start: u64) -> Result<Option<(Self, Value)>> {
+        let (count, Some(parent)) = self.boundary(scope, 0)? else { return Ok(None) };
+        self.head = start + count as u64;
+        self.proofs.truncate(count);
+        for raw in &self.proofs {
+            let proof = decode(raw, LOG_LIMIT)?;
+            let [batch, _] = tuple(&tuple::<2>(&proof)?[0])?;
+            for write in list(&tuple::<6>(batch)?[5])? {
+                let id = fixed::<32>(&tuple::<2>(write)?[0])?;
+                if self.rows.get(&id).is_some_and(|(revision, _)| *revision > self.head) {
+                    return Ok(None);
+                }
+            }
+        }
+        self.rows.retain(|_, (revision, _)| *revision <= self.head);
+        Ok(Some((self, parent)))
     }
 
     pub(super) fn missing_proofs(&self, start: u64, reply: &Value) -> Result<bool> {
@@ -273,8 +302,23 @@ impl Replica<'_> {
                 let scope = &tuple::<7>(&tuple::<2>(head)?[0])?[0];
                 let pinned = self.image.pin.manifest()?.scope;
                 if *scope != pinned {
-                    self.admission = Some(pages.last_admission()?);
+                    let last = pages.last_admission()?;
+                    let manifest = decode(&last, LOG_LIMIT)?;
+                    let consistent = *scope == tuple::<7>(&tuple::<2>(&manifest)?[0])?[0];
+                    self.admission = Some(last);
                     self.db.execute("INSERT INTO sync_pages VALUES(-1,?1)", [encode(&reply)])?;
+                    if consistent {
+                        let apply = || -> Result<()> {
+                            if let Some((prefix, parent)) = pages.before_membership(&pinned, start)? {
+                                self.complete(&s.keys, prefix, &parent)?;
+                            }
+                            Ok(())
+                        };
+                        if let Err(error) = apply() {
+                            self.db.execute("DELETE FROM sync_pages WHERE slot >= -1", [])?;
+                            return Err(error);
+                        }
+                    }
                     return Ok(Some(Progress::NewBase));
                 }
                 self.db.execute("DELETE FROM sync_pages", [])?;
@@ -318,7 +362,6 @@ impl Replica<'_> {
         let start = self.image.revision()?;
         let (mut pages, head) = Pages::staged(self.db, start)?;
         let head = head.ok_or_else(|| invalid("Missing staged head"))?;
-        self.db.execute("DELETE FROM sync_pages WHERE slot >= -1", [])?;
         let pin = &self.image.pin;
         let requested = decode(signed, LOG_LIMIT)?;
         let fields = tuple::<7>(&tuple::<2>(&requested)?[0])?;
@@ -329,6 +372,12 @@ impl Replica<'_> {
             .filter(|&n| n > 0 && n <= pages.proofs.len())
             .ok_or_else(|| invalid("Invalid membership revision"))?;
         let complete = fields[0] == tuple::<7>(&tuple::<2>(&head)?[0])?[0];
+        if complete && natural(&tuple::<6>(&fields[0])?[4])? > roster.revisions.len() as u64 {
+            return Err(crate::storage::StoreError::network());
+        }
+        if complete || signed == pages.last_admission()? {
+            self.db.execute("DELETE FROM sync_pages WHERE slot >= -1", [])?;
+        }
         let (proofs, target) = if complete {
             (&pages.proofs[..], &head)
         } else {

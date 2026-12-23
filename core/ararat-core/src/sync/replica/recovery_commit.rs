@@ -112,7 +112,7 @@ impl RecoveryCandidate<'_> {
         backup: &Path,
         choices: &Choices,
     ) -> Result<()> {
-        self.stage_with(plan, store, keys, offer, backup, choices, || Ok(()))
+        self.stage_with(plan, store, keys, offer, backup, choices, |_| Ok(()))
     }
 
     pub fn stage_with(
@@ -123,7 +123,7 @@ impl RecoveryCandidate<'_> {
         offer: &RecoveryOffer,
         backup: &Path,
         choices: &Choices,
-        save: impl FnOnce() -> Result<()>,
+        save: impl FnOnce(RecoveryPlan) -> Result<()>,
     ) -> Result<()> {
         let preview = self.preview(backup, choices)?;
         let checked = self.plan(
@@ -170,6 +170,7 @@ impl RecoveryCandidate<'_> {
                 prior.check_rejoin(epoch.group(), parent.revision, plan.parent, plan.device)?;
             }
             let mut record = Record::recovery(db, old.is_some())?;
+            record.release_removed(&pending, epoch.roster())?;
             if record.pending() {
                 let previous = record.job(&keys.candidate()?.sign)?;
                 if previous.phase != Phase::Check
@@ -181,7 +182,7 @@ impl RecoveryCandidate<'_> {
                     return Err(invalid("Finish the pending recovery first"));
                 }
             }
-            save()?;
+            save(checked)?;
             if plan.lost.is_empty() {
                 let admission = keys.admit(&AdmissionTarget::current(epoch), None)?;
                 let proposal = Proposal::add(epoch, &offer.secrets, admission, None)?;
@@ -287,6 +288,25 @@ impl RecoveryCandidate<'_> {
     }
 }
 
+enum Confirmation {
+    Unchanged,
+    NotJoined,
+    Removed,
+    Joined(Recovered),
+}
+
+impl Store {
+    pub(in crate::sync::replica) fn release_removed_recovery(&self, epoch: &Epoch) -> Result<()> {
+        self.with_replica_connection(|db, pins| {
+            schema(db)?;
+            let mut record = Record::recovery(db, creator::retired(db, pins)?.is_some())?;
+            record.release_removed(&Pending(db, pins), epoch.roster())?;
+            if record.pending() { return Err(invalid("Finish the pending recovery first")); }
+            Ok(())
+        })
+    }
+}
+
 impl RecoveryPlan {
     fn selection(&self) -> RecoverySelection<'_> {
         RecoverySelection {
@@ -312,9 +332,31 @@ impl RecoveryPlan {
         keys: &DeviceKeys,
         operator: &Device,
         job: &Job,
-    ) -> Result<Option<Recovered>> {
+        resuming: bool,
+    ) -> Result<Confirmation> {
         let (group, old_epoch, revision, hash) = self.auth.scope();
-        let bootstrap = client.replica_bootstrap(client.time()?, operator)?;
+        let uncertain = || invalid("Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.");
+        let check_failure = |error: StoreError| match error.1 {
+            Http(401 | 403 | 404 | 409, _) => uncertain(),
+            _ => error,
+        };
+        let bootstrap = match client.replica_bootstrap(client.time()?, operator) {
+            Err(StoreError(_, Http(401, _))) if resuming && job.phase == Phase::Check => {
+                let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
+                    .map_err(check_failure)?;
+                if offer.group != group || offer.genesis != self.genesis {
+                    return Err(uncertain());
+                }
+                let current = client.begin_replica_recovery(&offer, keys.candidate()?, operator, client.time()?)
+                    .map_err(check_failure)?;
+                if current.roster().revision(revision)?.hash != hash
+                    || current.roster().admission_revision(&self.device).is_some() {
+                    return Err(uncertain());
+                }
+                return Ok(if current.roster_tip() == hash { Confirmation::Unchanged } else { Confirmation::NotJoined });
+            }
+            result => result.map_err(check_failure)?,
+        };
         let roster = Roster::verify(&bootstrap.revisions, group, self.generation, self.genesis)?;
         let tip = roster.tip();
         if tip.hash != bootstrap.tip
@@ -324,17 +366,24 @@ impl RecoveryPlan {
             return Err(invalid("Unexpected recovery roster"));
         }
         if tip.hash == hash {
-            return Ok(None);
+            return Ok(Confirmation::Unchanged);
+        }
+        if job.phase == Phase::Check && roster.admission_revision(&self.device).is_none() {
+            return Ok(Confirmation::NotJoined);
         }
         let [entry, _, _, _, _, head, _] = tuple(&job.body)?;
         let entry = digest(binary(entry)?);
-        if roster.revision(revision + 1)?.hash != entry || !keys.candidate()?.admitted(&roster)? {
+        if roster.admission_hash(&self.device) != Some(entry)
+            || roster.revision(revision + 1)?.hash != entry {
             return Err(StoreError::join_changed());
         }
         let rotated = !self.lost.is_empty();
         let next = tip.epoch;
         if roster.revision(revision + 1)?.epoch != old_epoch + u64::from(rotated) {
             return Err(StoreError::join_changed());
+        }
+        if !keys.candidate()?.admitted(&roster)? {
+            return Ok(Confirmation::Removed);
         }
         let delivery = bootstrap
             .handoff
@@ -347,7 +396,7 @@ impl RecoveryPlan {
         if secrets.verifiers(group, next) != tip.verifiers[..4] {
             return Err(invalid("Invalid recovery handoff"));
         }
-        Ok(Some(Recovered {
+        Ok(Confirmation::Joined(Recovered {
             epoch: Epoch::from_roster(Arc::new(roster), next, &secrets.content)?,
             secrets,
             device: self.device,
@@ -357,7 +406,79 @@ impl RecoveryPlan {
         }))
     }
 
+    pub fn refresh(
+        &self, store: &Store, client: &Client<'_>, keys: &DeviceKeys,
+        operator: &Device, backup: &Path, choices: &Choices,
+        save: impl FnOnce(RecoveryPlan, Digest) -> Result<()>,
+    ) -> Result<bool> {
+        self.check(client, keys)?;
+        if self.check_cancel(store, keys, false)? || !store.replica_backup_matches(backup)? {
+            return Ok(false);
+        }
+        let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)?;
+        if offer.authorization().scope() != self.auth.scope() || offer.genesis != self.genesis {
+            return Ok(false);
+        }
+        let current = RecoveryCandidate::read(client, &offer, keys, operator, &mut JoinDownload::default())?;
+        if current.current.pin.hash() == self.parent
+            || current.current.review_at(backup, choices, self.parent)?.0.approved_content != self.approval {
+            return Ok(false);
+        }
+        let approval = current.preview(backup, choices)?.approved_content;
+        let next = current.plan(&offer, keys, self.selection(), &self.reviewed, approval)?;
+        current.stage_with(&next, store, keys, &offer, backup, choices, |checked| save(checked, approval))?;
+        Ok(true)
+    }
+
+    pub fn retry(
+        &self, store: &Store, client: &Client<'_>, keys: &DeviceKeys,
+        operator: &Device, backup: &Path, choices: &Choices,
+    ) -> Result<()> {
+        self.check(client, keys)?;
+        let offer = client.lookup_at("v2", zeroize::Zeroizing::new(self.auth.entropy), client.time()?)?;
+        if offer.authorization().scope() != self.auth.scope() || offer.genesis != self.genesis {
+            return Err(StoreError::join_changed());
+        }
+        if self.check_cancel(store, keys, false)? {
+            let bootstrap = client.replica_bootstrap(client.time()?, operator)?;
+            let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
+            if epoch.roster_tip() != bootstrap.tip || epoch.epoch() != bootstrap.epoch
+                || !store.replica_backup_matches(backup)? {
+                return Err(StoreError::join_changed());
+            }
+            return Ok(());
+        }
+        let current = RecoveryCandidate::read(client, &offer, keys, operator, &mut JoinDownload::default())?;
+        if current.current.pin.hash() != self.parent || !store.replica_backup_matches(backup)?
+            || current.preview(backup, choices)?.approved_content != self.approval {
+            return Err(StoreError::join_changed());
+        }
+        current.stage(self, store, keys, &offer, backup, choices)
+    }
+
+    pub fn finish_removal(&self, store: &Store, keys: &DeviceKeys, expected: Digest) -> Result<()> {
+        store.with_replica_connection(|db, pins| {
+            schema(db)?;
+            let record = Record::recovery(db, creator::retired(db, pins)?.is_some())?;
+            if let Some(current) = record.fingerprint() {
+                if current != expected || keys.candidate()?.id != self.device {
+                    return Err(invalid("Recovery confirmation changed"));
+                }
+                record.clear(&Pending(db, pins), RotationStep::Review)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn cancel(&self, store: &Store, keys: &DeviceKeys) -> Result<()> {
+        self.check_cancel(store, keys, true).map(|_| ())
+    }
+
+    pub fn can_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
+        self.check_cancel(store, keys, false).is_ok()
+    }
+
+    fn check_cancel(&self, store: &Store, keys: &DeviceKeys, clear: bool) -> Result<bool> {
         store.with_replica_connection(|db, pins| {
             schema(db)?;
             let record = Record::recovery(db, creator::retired(db, pins)?.is_some())?;
@@ -369,9 +490,9 @@ impl RecoveryPlan {
                     || !matches!(job.phase, Phase::Freeze | Phase::Writing | Phase::Upload) {
                     return Err(invalid("Confirm recovery status before cancelling"));
                 }
-                record.clear(&Pending(db, pins), RotationStep::Review)?;
+                if clear { record.clear(&Pending(db, pins), RotationStep::Review)?; }
             }
-            Ok(())
+            Ok(record.pending())
         })
     }
 
@@ -382,6 +503,18 @@ impl RecoveryPlan {
         keys: &DeviceKeys,
         operator: &Device,
         backup: &Path,
+    ) -> Result<RecoveryStep> {
+        self.advance_with(store, client, keys, operator, backup, |_| Ok(()))
+    }
+
+    pub fn advance_with(
+        &self,
+        store: &Store,
+        client: &Client<'_>,
+        keys: &DeviceKeys,
+        operator: &Device,
+        backup: &Path,
+        removed: impl FnOnce(Digest) -> Result<()>,
     ) -> Result<RecoveryStep> {
         self.check(client, keys)?;
         store.with_replica_connection(|db, pins| {
@@ -414,13 +547,26 @@ impl RecoveryPlan {
             }
             let now = client.time()?;
             let auth = Some(&self.auth);
+            let retire = |record: &Record| {
+                removed(record.fingerprint().ok_or_else(|| invalid("Missing recovery journal"))?)?;
+                record.clear(&pending, RotationStep::Review)?;
+                Ok(RecoveryStep::Review)
+            };
             if matches!(job.phase, Phase::Check | Phase::Committed) {
-                if let Some(done) = self.confirmed(client, keys, operator, &job)? {
-                    if job.phase != Phase::Committed {
-                        job.phase = Phase::Committed;
-                        record.save(&pending, &keys.signing, &job, false)?;
+                match self.confirmed(client, keys, operator, &job, true)? {
+                    Confirmation::Removed => return retire(&record),
+                    Confirmation::NotJoined => {
+                        record.clear(&pending, RotationStep::Review)?;
+                        return Ok(RecoveryStep::Review);
                     }
-                    return Ok(RecoveryStep::Joined(done));
+                    Confirmation::Unchanged => (),
+                    Confirmation::Joined(done) => {
+                        if job.phase != Phase::Committed {
+                            job.phase = Phase::Committed;
+                            record.save(&pending, &keys.signing, &job, false)?;
+                        }
+                        return Ok(RecoveryStep::Joined(done));
+                    }
                 }
                 if job.phase == Phase::Committed {
                     return Err(invalid("Missing confirmed recovery"));
@@ -499,12 +645,11 @@ impl RecoveryPlan {
                     record.save(&pending, &keys.signing, &job, false)?;
                     Err(error)
                 }
-                Err(StoreError(_, Http(401 | 409, _))) => {
-                    match self.confirmed(client, keys, operator, &job) {
-                        Ok(Some(_)) => return Ok(RecoveryStep::Pending),
-                        Ok(None) => {}
-                        Err(StoreError(_, Http(401, _))) => return Ok(RecoveryStep::Review),
-                        Err(error) => return Err(error),
+                Err(StoreError(_, Http(400 | 401 | 409, _))) => {
+                    match self.confirmed(client, keys, operator, &job, false)? {
+                        Confirmation::Joined(_) => return Ok(RecoveryStep::Pending),
+                        Confirmation::Removed => return retire(&record),
+                        Confirmation::Unchanged | Confirmation::NotJoined => {}
                     }
                     record.clear(&pending, RotationStep::Review)?;
                     Ok(RecoveryStep::Review)

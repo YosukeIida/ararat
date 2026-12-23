@@ -237,6 +237,9 @@ impl Replica<'_> {
         let parent = self.image.pin.manifest()?;
         let [_, _, _, epoch, revision, _] = tuple(&parent.scope)?;
         let epoch = natural(epoch)?;
+        if roster.revisions.len() as u64 <= natural(revision)? && self.membership_staged()? {
+            return Err(StoreError::network());
+        }
         if roster.revisions.len() as u64 <= natural(revision)? || roster.tip().epoch != epoch {
             return Ok(false);
         }
@@ -293,7 +296,9 @@ impl<'a> Creator<'a> {
         content: &Digest,
         download: &mut JoinDownload,
     ) -> Result<Self> {
-        Self::load_join(store, client, epoch, content, download, true)
+        let joined = Self::load_join(store, client, epoch, content, download, true)?;
+        store.release_removed_recovery(epoch)?;
+        Ok(joined)
     }
 
     fn load_join(

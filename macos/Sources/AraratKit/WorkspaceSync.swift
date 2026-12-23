@@ -149,6 +149,21 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
 }
 
 public struct WorkspaceSyncStatus: Sendable {
+    public enum Recovery: Sendable, Equatable {
+        case idle, pending, review, needsApproval(SyncInitialPreview), installed, cancelled
+
+        public var blocksSync: Bool {
+            switch self {
+            case .pending, .review, .needsApproval: true
+            default: false
+            }
+        }
+    }
+    public fileprivate(set) var recovery: Recovery = .idle
+    public fileprivate(set) var canCancelRecovery = false
+    public fileprivate(set) var advancingRotation = false
+    public fileprivate(set) var canCancelRotation = false
+    public fileprivate(set) var rotationLost: [Data] = []
     public fileprivate(set) var rotationLimit: SyncRotationLimit?
     public fileprivate(set) var reset: SyncReset?
     public fileprivate(set) var candidateReset: SyncReset?
@@ -730,7 +745,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func checkDisabled() {
-        guard !status.resumingPairing, !store.replicaActive(), !SyncCredentialItem.enrollment.contains(where: slot.hasSaved) else { return }
+        guard recoveryChecked || (try? platform.recoveryRead() == nil) == true,
+              !status.recovery.blocksSync, !slot.hasSaved(.replicaRecovery), !status.resumingPairing, !store.replicaActive(), !SyncCredentialItem.enrollment.contains(where: slot.hasSaved) else { return }
         guard !status.canSetUp else { return }
         let previous = status
         status = WorkspaceSyncStatus()
@@ -907,7 +923,209 @@ public final class WorkspaceSync: @unchecked Sendable {
         return directory.appendingPathComponent(UUID().uuidString + ".sqlite").path
     }
 
+    private var recoveryChecked = false
+    private var recoveryAction: SyncReplicaRecovery?
+    private var recoverySelection: SyncReplicaRecoverySelection?
+    private var recoveryBackup: String?
+    private var recoveryReview: SyncReplicaRecoveryReview?
+    private var recoveryProfiles: [String] = []
+
+    private func requireNoRecovery() throws {
+        guard recoveryAction == nil, !status.recovery.blocksSync, try platform.recoveryRead() == nil else {
+            throw invalid("Finish recovery first.")
+        }
+    }
+
+    private func recoveryTick() -> Bool {
+        guard !recoveryChecked || slot.contains(.replicaRecovery) || status.recovery.blocksSync else { return false }
+        do {
+            guard try platform.recoveryRead() != nil else {
+                recoveryChecked = true
+                if status.recovery.blocksSync {
+                    status = WorkspaceSyncStatus()
+                    emit(.status(status))
+                }
+                return slot.hasSaved(.replicaRecovery)
+            }
+            recoveryChecked = true
+            if !status.recovery.blocksSync {
+                status = WorkspaceSyncStatus()
+                status.recovery = .pending
+                status.rotationLimit = try slot.recoveryRecord()?.limit
+                publishRecovery()
+            }
+            if status.recovery == .pending && status.rotationLimit == nil && status.error == nil {
+                try resumeRecovery()
+            }
+        } catch {
+            if !status.recovery.blocksSync || status.error == nil {
+                status.recovery = .pending
+                status.recordFailure(error)
+                publishRecovery()
+            }
+        }
+        return true
+    }
+
+    private func publishRecovery() {
+        status.canCancelRecovery = status.recovery.blocksSync && (try? store.canCancelReplicaRecovery(platform: platform)) == true
+        emit(.status(status))
+    }
+
+    private func recoveryFailure(_ error: Error) throws {
+        status.recordFailure(error)
+        defer { publishRecovery() }
+        if case CoreError.Sync(_, .relayLimit(let seconds)) = error {
+            let limit = SyncRotationLimit(retryAfter: seconds)
+            status.rotationLimit = limit
+            try slot.saveRecoveryLimit(limit)
+        }
+    }
+
+    public func resumeRecovery() throws { try resumeRecovery(nil) }
+
+    private func resumeRecovery(_ approval: SyncInitialApproval?) throws {
+        guard try platform.recoveryRead() != nil else { throw invalid("Recovery changed.") }
+        let before = store.syncInstallCount()
+        defer { if store.syncInstallCount() != before { installed() } }
+        status.error = nil
+        status.recovery = .pending
+        do {
+            let retry = status.rotationLimit != nil
+            if retry {
+                try slot.saveRecoveryLimit(nil)
+                status.rotationLimit = nil
+            }
+            status.canCancelRecovery = false
+            emit(.status(status))
+            let step = try retry ? store.retryReplicaRecovery(platform: platform)
+                : store.advanceReplicaRecovery(approval: approval, platform: platform)
+            switch step {
+            case .pending: break
+            case .review: status.recovery = .review
+            case .needsApproval(let initial): status.recovery = .needsApproval(initial)
+            case .installed:
+                status = WorkspaceSyncStatus()
+                status.recovery = .installed
+                resumed = true
+                nextSync = .now
+                group = nil
+                closePreview()
+                status.rotation = try store.replicaRotationStatus(bytes: savedGroup.credentials)
+            }
+            publishRecovery()
+        } catch {
+            try recoveryFailure(error)
+            throw error
+        }
+    }
+
+    public func cancelRecovery() throws {
+        guard status.canCancelRecovery, try store.canCancelReplicaRecovery(platform: platform) else { throw invalid("Resume recovery to check.") }
+        try store.cancelReplicaRecovery(platform: platform)
+        closePreview()
+        status = WorkspaceSyncStatus()
+        status.recovery = .cancelled
+        publishRecovery()
+    }
+
+    public func beginRecovery(phrase: String, deployment: SyncDeployment) throws -> SyncReplicaRecoveryReview {
+        guard pair == nil, !slot.hasSaved(.pairing), !slot.hasSaved(.rejoin),
+              try store.replicaRetired() || (!store.replicaActive() && !slot.activated),
+              try platform.recoveryRead() == nil || status.recovery == .review else {
+            throw invalid("Finish the previous change first.")
+        }
+        closePreview()
+        let started = beginFirstFetch(.recovery)
+        defer { endFirstFetch(started) }
+        recoveryAction = try startReplicaRecovery(phrase: phrase, deployment: deployment, platform: platform)
+        do { return try reviewRecovery(lost: []) }
+        catch { closePreview(); throw error }
+    }
+
+    private func currentRecoveryBackup() throws -> String {
+        if let path = recoveryBackup, try store.replicaBackupMatches(path: path) { return path }
+        let path = try nextBackup()
+        try store.initialSyncBackup(path: path)
+        recoveryBackup = path
+        return path
+    }
+
+    public func reviewRecovery(lost: [Data], choices: String = "{}") throws -> SyncReplicaRecoveryReview {
+        guard let recoveryAction else { throw invalid("Recovery changed.") }
+        let review = try recoveryAction.preview(backup: currentRecoveryBackup(), choices: choices, lost: lost, platform: platform)
+        if let previous = recoveryReview, previous.devices != review.devices {
+            closePreview()
+            throw invalid("Devices changed. Review the list again before continuing.")
+        }
+        recoveryReview = review
+        recoverySelection = SyncReplicaRecoverySelection(lost: lost, keep: [], reviewed: review.removals)
+        return review
+    }
+
+    public func reviewRecoveryMerge(keep: [Data]) throws {
+        guard let review = recoveryReview, var selection = recoverySelection else { throw invalid("Recovery changed.") }
+        selection.keep = keep
+        recoverySelection = selection
+        showPreview(review.initial, answers: nil)
+    }
+
+    private func refreshRecovery(choices: String, answers: Data?) throws {
+        let initial: SyncInitialPreview
+        if let selection = recoverySelection {
+            let next = try reviewRecovery(lost: selection.lost, choices: choices)
+            guard next.removals == selection.reviewed else {
+                closePreview()
+                throw invalid("Devices changed. Review the list again before continuing.")
+            }
+            recoverySelection = selection
+            initial = next.initial
+        } else {
+            initial = try store.previewRecoveredMerge(backup: currentRecoveryBackup(), choices: choices, platform: platform)
+        }
+        showPreview(initial, answers: answers)
+    }
+
+    private static func recoveryDirectories(_ choices: String) throws -> [String] {
+        struct Bindings: Decodable { var directories: [String: String]? }
+        return Array((try JSONDecoder().decode(Bindings.self, from: Data(choices.utf8)).directories ?? [:]).values)
+    }
+
+    private func approveRecovery(_ preview: SyncInitialPreview, choices: String) throws {
+        guard preview.readiness, let path = recoveryBackup,
+              case .preview(let shown, _, _) = pendingPreview, shown == preview else { throw invalid("Recovery changed.") }
+        guard try store.replicaBackupMatches(path: path) else {
+            reviewChanged = true
+            return try refreshRecovery(choices: choices, answers: nil)
+        }
+        let names = try Self.recoveryDirectories(choices)
+        try checkProfiles(names, existing: recoveryProfiles)
+        recoveryProfiles = names
+        let approval = SyncInitialApproval(backup: path, approval: preview.approval, choices: choices, creator: false)
+        if let action = recoveryAction, let selection = recoverySelection {
+            do {
+                try action.confirm(workspace: store, approval: approval, selection: selection, platform: platform)
+            } catch {
+                if try platform.recoveryRead() != nil {
+                    closePreview()
+                    status = WorkspaceSyncStatus()
+                    status.recovery = .pending
+                    try recoveryFailure(error)
+                }
+                throw error
+            }
+            closePreview()
+            status = WorkspaceSyncStatus()
+            status.recovery = .pending
+            publishRecovery()
+        } else {
+            closePreview()
+            try resumeRecovery(approval)
+        }
+    }
+
     public func retry() {
+        guard !status.recovery.blocksSync else { return }
         guard status.failureKind != .reviewRequired, status.error != nil || ContinuousClock.now >= pace.writesAfter else { return }
         if status.resumingPairing && (!store.replicaActive() || slot.hasSaved(.rejoin)) && slot.activated && !slot.hasSaved(.pairing) {
             guard ContinuousClock.now >= pace.retryAfter else { return }
@@ -937,8 +1155,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
+        guard !recoveryTick() else { return }
         expirePairing()
-        guard !slot.hasSaved(.replicaRecovery) else { return }
         if status.expireWait(at: Date()) { emit(.status(status)) }
         guard pace.ready(at: now) else { return }
         let heartbeat = now >= nextPair
@@ -1072,6 +1290,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         if resumed {
             status.rotation = try store.replicaRotationStatus(bytes: saved.credentials)
             status.rotationLimit = status.rotating ? saved.rotationLimit : nil
+            if case .pending(let lost) = status.rotation {
+                status.rotationLost = lost
+                status.canCancelRotation = try store.canCancelReplicaRotation(bytes: saved.credentials)
+            }
             _ = try store.scheduleReplica(bytes: saved.credentials, platform: platform, resumed: true)
             resumed = false
         }
@@ -1183,6 +1405,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func preflight() throws -> String { try store.initialSyncPreflight() }
 
     public func prepareCreate(deployment: SyncDeployment, choices: String) throws -> Data {
+        try requireNoRecovery()
         _ = try slot.read()
         guard !store.replicaActive() && !slot.activated && !slot.hasSaved(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let path = try nextBackup()
@@ -1195,6 +1418,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func importProof(_ proof: Data, deployment: SyncDeployment, choices: String) throws -> SyncInitialPreview {
+        try requireNoRecovery()
         guard let genesis else { throw invalid("Prepare a provisioning request first.") }
         return try preparePreview(genesis.confirmReplicaProvision(operatorKey: deployment.operator, proof: proof, platform: platform),
                                   choices: choices)
@@ -1224,11 +1448,26 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func resumePreview() throws {
+        if case .needsApproval(let initial) = status.recovery {
+            reviewChanged = true
+            let choices = try Self.recoveredChoices(initial)
+            recoveryProfiles = try Self.recoveryDirectories(choices)
+            return try refreshRecovery(choices: choices, answers: nil)
+        }
         let draft = try SyncReviewDraft.read(backup: savedGroup.backup)
         try refreshPreview(choices: draft?.choices ?? "{}", answers: draft?.answers)
     }
 
+    private static func recoveredChoices(_ initial: SyncInitialPreview) throws -> String {
+        let json = try JSONSerialization.jsonObject(with: Data(initial.previewJson.utf8)) as? [String: Any]
+        let data = try JSONSerialization.data(withJSONObject: json?["choices"] ?? [:])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     public func refreshPreview(choices: String, answers: Data?) throws {
+        if recoveryAction != nil || status.recovery.blocksSync {
+            return try refreshRecovery(choices: choices, answers: answers)
+        }
         try advanceJoin(.preview(choices, answers))
     }
 
@@ -1348,6 +1587,10 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func closePreview() {
+        recoveryAction = nil
+        recoverySelection = nil
+        recoveryReview = nil
+        recoveryBackup = nil
         joinChanges = 0
         joinRetry = .now
         reviewChanged = false
@@ -1372,6 +1615,9 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func approvePreview(_ preview: SyncInitialPreview, choices: String) throws {
         reviewChanged = false
+        if recoveryAction != nil || status.recovery.blocksSync {
+            return try approveRecovery(preview, choices: choices)
+        }
         try advanceJoin(.install(preview, choices))
     }
 
@@ -1553,7 +1799,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func syncBeforeRotation() throws -> Data {
-        guard !slot.hasSaved(.replicaRecovery), !slot.hasSaved(.rejoin), !status.canRejoin,
+        try requireNoRecovery()
+        guard !slot.hasSaved(.rejoin), !status.canRejoin,
               pair == nil, store.replicaActive(), status.restoredWriter == nil, !status.rotating, status.resetReview == nil else {
             throw invalid("Finish syncing before changing the group.")
         }
@@ -1580,12 +1827,41 @@ public final class WorkspaceSync: @unchecked Sendable {
         let bytes = try syncBeforeRotation()
         try store.prepareReplicaRotation(bytes: bytes, review: review, keep: keep, platform: platform)
         status.rotation = .pending(lost: review.lost)
+        status.rotationLost = review.lost
+        status.canCancelRotation = true
+    }
+
+    public func runRotation() throws {
+        status.canCancelRotation = false
+        status.advancingRotation = true
+        status.error = nil
+        emit(.status(status))
+        defer {
+            if status.rotationLimit != nil || status.error != nil || !status.rotating {
+                status.advancingRotation = false
+                emit(.status(status))
+            }
+        }
+        if case .pending = try advanceRotation() {
+            queue.async { [weak self] in
+                guard let self, self.status.advancingRotation, self.status.rotating else { return }
+                try? self.runRotation()
+            }
+        } else {
+            status.advancingRotation = false
+        }
     }
 
     @discardableResult public func advanceRotation(cancel: Bool = false) throws -> SyncReplicaRotation {
+        try requireNoRecovery()
         defer { emit(.status(status)) }
         do {
             var saved = try savedGroup
+            if cancel { status.advancingRotation = false }
+            if cancel, !(try store.canCancelReplicaRotation(bytes: saved.credentials)) {
+                throw invalid("Resume to check.")
+            }
+            defer { status.canCancelRotation = status.rotating && (try? store.canCancelReplicaRotation(bytes: saved.credentials)) == true }
             if saved.rotationLimit != nil {
                 saved.rotationLimit = nil
                 try slot.save(JSONEncoder().encode(saved))
@@ -1617,6 +1893,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func showPhrase() throws -> String {
+        try requireNoRecovery()
         let notice: Data?
         if case let .unseen(hash) = status.rotation { notice = hash } else { notice = nil }
         return try store.replicaPhrase(bytes: savedGroup.credentials, notice: notice, platform: platform)
@@ -1630,6 +1907,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func invite() throws -> WorkspaceSyncInvite {
+        try requireNoRecovery()
         try requirePairingWriter()
         self.group = nil
         return try invite(using: requireGroup())
@@ -1662,6 +1940,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func joinPair(deployment: SyncDeployment, link: String, code: String) throws {
+        try requireNoRecovery()
         _ = try slot.read()
         let retired = try store.replicaRetired()
         guard (retired || (!store.replicaActive() && !slot.activated)), !slot.hasSaved(.pairing),

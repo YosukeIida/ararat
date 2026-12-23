@@ -309,13 +309,20 @@ struct SyncResetKeys {
     }
 }
 
-private struct RecoveryRecord: Codable {
+struct RecoveryRecord: Codable {
+    var limit: SyncRotationLimit?
     let previous: Data?
     let plan: Data
 }
 
 extension SyncCredentialSlot {
-    fileprivate func recoveryRecord() throws -> RecoveryRecord? {
+    func saveRecoveryLimit(_ limit: SyncRotationLimit?) throws {
+        guard var record = try recoveryRecord() else { throw CoreError.Store(message: "Recovery changed.") }
+        record.limit = limit
+        try save(JSONEncoder().encode(record), as: .replicaRecovery)
+    }
+
+    func recoveryRecord() throws -> RecoveryRecord? {
         try read(.replicaRecovery).map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) }
     }
 

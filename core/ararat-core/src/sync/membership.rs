@@ -538,7 +538,7 @@ pub struct RecoveryAuthorization {
     epoch: u64,
     revision: u64,
     tip: Digest,
-    entropy: [u8; 32],
+    pub(super) entropy: [u8; 32],
 }
 
 impl RecoveryOffer {

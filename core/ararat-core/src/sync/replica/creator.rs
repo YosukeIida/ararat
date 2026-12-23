@@ -143,7 +143,8 @@ impl<'a> Creator<'a> {
         self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, change: Change<'_>,
     ) -> Result<()> {
         let (mut preview, baseline) = self.review(backup, choices)?;
-        let changed = || if self.pairing.is_some() {
+        let recovering = matches!(change, Change::Recover);
+        let changed = || if self.pairing.is_some() || recovering {
             storage::StoreError::join_changed()
         } else {
             invalid("The local or remote inputs need a new preview approval")
@@ -174,7 +175,6 @@ impl<'a> Creator<'a> {
             independent = Some(pins.read()?);
             true
         } else { false };
-        let recovering = matches!(change, Change::Recover);
         replica.image.contact.installed = Some(replica.contact(seconds));
         let mut pending = preview.local_only.clone();
         let edit = crypto::random()?;

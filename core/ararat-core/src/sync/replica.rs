@@ -334,8 +334,10 @@ fn activate(
     if prior.is_none() {
         tx.execute("DELETE FROM sync_pace", [])?;
     }
-    if prior.is_none() || !matches!(refresh, journal::Refresh::None) {
+    if prior.is_none() || matches!(refresh, journal::Refresh::Reset) {
         tx.execute("DELETE FROM sync_pages", [])?;
+    } else if !matches!(refresh, journal::Refresh::None) {
+        tx.execute("DELETE FROM sync_pages WHERE NOT EXISTS (SELECT 1 FROM sync_pages WHERE slot=-1)", [])?;
     }
     tx.commit()?;
     Ok(())
