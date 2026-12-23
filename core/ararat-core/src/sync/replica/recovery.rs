@@ -82,7 +82,7 @@ impl crate::sync::membership::RecoveryAuthorization {
         let bootstrap = match client.replica_bootstrap(now, operator) {
             Ok(reply) => reply,
             Err(StoreError(_, StoreFailure::Http(401 | 403, _))) if changed => return Err(StoreError::join_changed()),
-            Err(StoreError(_, StoreFailure::Http(401 | 403, _))) if previous.is_none() => return Ok(()),
+            Err(StoreError(_, StoreFailure::Http(401 | 403, _))) => return Ok(()),
             Err(error) => return Err(error),
         };
         let epoch = offer.verify_roster(generation, &bootstrap.revisions)?;

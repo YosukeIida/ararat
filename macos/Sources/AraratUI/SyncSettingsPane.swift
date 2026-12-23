@@ -151,8 +151,8 @@ final class SyncSettingsModel: ObservableObject {
                     self.announceOperation(status.connectionStatus)
                 }
                 if let error = status.error, error != self.status.error, error != status.operationMessage,
-                   status.rotationLimit == nil, status.recovery.blocksSync || status.rotating {
-                    self.announceOperation(SyncSettingsPane.statusMessage(error))
+                   status.rotationLimit == nil, status.changingGroup {
+                    self.announceOperation(SyncSettingsPane.statusMessage(error, groupChange: true))
                 }
                 if (status.recovery == .installed || status.recovery == .cancelled) && self.status.recovery != status.recovery ||
                     status.canRejoin && !self.status.canRejoin {
@@ -214,9 +214,13 @@ final class SyncSettingsModel: ObservableObject {
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
         if rootMode == .newPhrase || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
-        let shown = SyncSettingsPane.recoveryMessage(message) ?? message
-        self.error = shown
-        if shown != status.error { announceOperation(SyncSettingsPane.statusMessage(shown)) }
+        self.error = message
+        if message != status.error { announceOperation(operationMessage(message)) }
+    }
+
+    func operationMessage(_ message: String) -> String {
+        SyncSettingsPane.statusMessage(message, pairing: status.resumingPairing || pairing,
+            groupChange: status.active || status.changingGroup || rootMode == .recovery || rootMode == .newPhrase || status.recoverySelection != nil)
     }
 
     func cancelRecovery() {
@@ -309,6 +313,10 @@ final class SyncSettingsModel: ObservableObject {
     }
 }
 
+extension WorkspaceSyncStatus {
+    var changingGroup: Bool { recovery.blocksSync || rotating || replacing }
+}
+
 struct SyncConnectionStatus: View {
     let status: WorkspaceSyncStatus
 
@@ -360,7 +368,7 @@ struct SyncConnectionStatus: View {
                 "The sync server is busy. Ararat will retry automatically."
             case _ where status.retriesAutomatically && error == "Relay request failed":
                 "Can’t reach the sync server. Ararat will retry automatically."
-            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing)
+            default: SyncSettingsPane.statusMessage(error, pairing: status.resumingPairing, groupChange: status.changingGroup)
             }
             Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
                 .background { SettingsMarker(id: "sync-error", text: reason) }
@@ -463,7 +471,7 @@ struct SyncSettingsPane: View {
                     Text(verbatim: review.message)
                     Text(verbatim: review.choice.detail)
                     Button(review.choice.button) { confirmation = review }
-                    if let error = model.error { Text(verbatim: error) }
+                    if let error = model.error { Text(verbatim: model.operationMessage(error)) }
                 }
             } else {
                 statusCard
@@ -585,8 +593,9 @@ struct SyncSettingsPane: View {
             }
             if model.busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
             if let error = model.error, error != model.status.error, model.status.rotationLimit == nil {
-                Text(Self.statusMessage(error, pairing: model.status.resumingPairing || model.pairing)).foregroundStyle(.primary).textSelection(.enabled)
-                    .background { SettingsMarker(id: "sync-error", text: Self.statusMessage(error, pairing: model.status.resumingPairing || model.pairing)) }
+                let message = model.operationMessage(error)
+                Text(message).foregroundStyle(.primary).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-error", text: message) }
             }
             if Self.earlierRecovery(model.error ?? model.status.error) != nil {
                 Button("Join with a recovery phrase") {
@@ -1048,7 +1057,7 @@ struct SyncSettingsPane: View {
         return "An earlier recovery added this Mac to the group, but it can’t be finished here. Your edits stay on this Mac. On another Mac, remove the earlier entry (\(SyncDeviceList.shortID(id))) under Devices, then pair this Mac again. If you don’t have another Mac, join with your recovery phrase and select the earlier entry as lost."
     }
 
-    nonisolated static func statusMessage(_ error: String, pairing: Bool = false) -> String {
+    nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false) -> String {
         if error == "Sync group is full" { return fullInvitation }
         if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }
         if let notice = earlierRecovery(error) { return notice }
@@ -1056,15 +1065,10 @@ struct SyncSettingsPane: View {
                        "Collection floor below pairing anchor", "Unexpected CBOR tuple length", "Sponsor pin mismatch"].contains(error) {
             return "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac."
         }
-        return recoveryMessage(error) ?? knownStatusMessage(error) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
-    }
-
-    nonisolated static func recoveryMessage(_ error: String) -> String? {
-        switch error {
-        case "Finish the pending recovery first", "Relay returned HTTP 409", "Sync server returned HTTP 409":
-            SyncRotationLimit(retryAfter: nil).groupBusyMessage
-        default: nil
+        if error == "Finish the pending recovery first" || groupChange && (error == "Relay returned HTTP 409" || error == "Sync server returned HTTP 409") {
+            return SyncRotationLimit(retryAfter: nil).groupBusyMessage
         }
+        return knownStatusMessage(error) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
     }
 
     nonisolated private static func knownStatusMessage(_ error: String) -> String? {

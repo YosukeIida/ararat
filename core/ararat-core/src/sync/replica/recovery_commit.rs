@@ -173,9 +173,9 @@ impl RecoveryCandidate<'_> {
                 prior.check_rejoin(epoch.group(), parent.revision, plan.parent, plan.device)?;
             }
             let mut record = Record::recovery(db, old.is_some())?;
-            let replacing = record.pending() && (missing_plan || record.job(&keys.candidate()?.sign).is_err())
-                && record.verify_orphan(epoch.roster(), client.fresh_time()?, &plan.lost)?;
-            if record.pending() && missing_plan && !replacing {
+            let orphan = record.pending() && (missing_plan || record.job(&keys.candidate()?.sign).is_err());
+            let replacing = orphan && record.verify_orphan(epoch.roster(), client.fresh_time()?, &plan.lost)?;
+            if orphan && !replacing {
                 record.discard_orphan(&pending)?;
             }
             if !replacing && record.pending() && !record.removed_by(epoch.roster())? {
@@ -305,6 +305,13 @@ fn uncertain() -> StoreError {
     invalid("Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.")
 }
 
+fn check_failure(error: StoreError) -> StoreError {
+    match error.1 {
+        Http(401 | 403 | 404, _) => uncertain(),
+        _ => error,
+    }
+}
+
 enum Cancellation {
     Active,
     Refreshable,
@@ -346,10 +353,6 @@ impl RecoveryPlan {
         resuming: bool,
     ) -> Result<Confirmation> {
         let (group, old_epoch, revision, hash) = self.auth.scope();
-        let check_failure = |error: StoreError| match error.1 {
-            Http(401 | 403 | 404 | 409, _) => uncertain(),
-            _ => error,
-        };
         let bootstrap = match client.replica_bootstrap(client.time()?, operator) {
             Err(StoreError(_, Http(401, _))) if resuming && matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) => {
                 let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
@@ -558,11 +561,13 @@ impl RecoveryPlan {
             let candidate = keys.candidate()?;
             let mut job = match record.job(&candidate.sign) {
                 Err(error) if !self.lost.is_empty() => {
-                    let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)?;
+                    let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
+                        .map_err(check_failure)?;
                     if offer.genesis != self.genesis || offer.authorization().scope() != self.auth.scope() {
                         return Err(uncertain());
                     }
-                    let epoch = client.begin_replica_recovery(&offer, candidate, operator, client.time()?)?;
+                    let epoch = client.begin_replica_recovery(&offer, candidate, operator, client.time()?)
+                        .map_err(check_failure)?;
                     if record.verify_orphan(epoch.roster(), client.fresh_time()?, &self.lost)? {
                         return Ok(RecoveryStep::Review);
                     }
