@@ -625,8 +625,10 @@ struct SyncSettingsPane: View {
                     .id("sync-create")
                 }
                 Button("Pair with another Mac") { model.rootMode = .pairing }
+                    .background { SettingsMarker(id: "sync-join", text: "Pair with another Mac") }
                     .id("sync-join")
                 Button("Join with a recovery phrase") { clearRecovery(); model.rootMode = .recovery }
+                    .background { SettingsMarker(id: "sync-phrase", text: "Join with a recovery phrase") }
                 Text("Use this if you can’t pair with a Mac that’s already in the group.")
                 if model.status.canRejoin && model.status.error == "Signed roster no longer admits this device" {
                     Text("Use the group’s current recovery phrase. It changed when this Mac was removed.")
@@ -725,6 +727,7 @@ struct SyncSettingsPane: View {
 
     private var deviceCard: some View {
         card("Devices") {
+            if let notice = model.status.movedNotice { Text(verbatim: notice) }
             if case .unseen = model.status.rotation, let message = model.status.operationMessage {
                 Text(verbatim: message)
             }
@@ -868,6 +871,7 @@ struct SyncSettingsPane: View {
             }
         } else if status.rotating || status.rotation == .review {
             card("Devices") {
+            if let notice = model.status.movedNotice { Text(verbatim: notice) }
                 if let message = status.operationMessage { Text(verbatim: message) }
                 if status.rotation == .review {
                     Button("Review Devices") { reviewRotation(status.rotationLost) }
@@ -976,7 +980,8 @@ struct SyncSettingsPane: View {
                     }
                 } else {
                     Text("Which Macs did you lose?").bold()
-                    Text("Select the Macs you lost. If you still have them all, leave the list unchecked.")
+                    let full = devices.ids.count >= 8
+                    Text(full ? Self.fullRecovery : "Select the Macs you lost. If you still have them all, leave the list unchecked.")
                     SyncDeviceChoices(devices: devices, ids: devices.ids, keeping: false, selected: $lost)
                     if !lost.isEmpty {
                         Text("The selected Macs will be removed from the sync group. Your recovery phrase will change.")
@@ -989,7 +994,7 @@ struct SyncSettingsPane: View {
                             if removal.related.isEmpty { try sync.reviewRecoveryMerge(keep: []) }
                             return removal
                         }) { if !$0.related.isEmpty { relatedReview = $0 } }
-                    }
+                    }.disabled(full && devices.ids.allSatisfy { !lost.contains($0) })
                 }
             } else {
                 deploymentFields
@@ -1021,9 +1026,13 @@ struct SyncSettingsPane: View {
         keep = []
         model.rootMode = nil
     }
+    nonisolated static let fullRecovery = "This group already has 8 Macs. Select a Mac you no longer use, then continue."
+    nonisolated static let fullInvitation = "This group already has 8 Macs. Remove one under Devices, then create a new invitation."
+
     nonisolated static func invitationMessage(_ status: WorkspaceSyncStatus) -> String? {
         guard let reason = status.invitationFailure else { return status.invitationNotice }
         switch reason {
+        case "Sync group is full": return fullInvitation
         case "Pairing authentication failed", "Invalid invitation or eight-digit code":
             return "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
         default:
@@ -1040,6 +1049,8 @@ struct SyncSettingsPane: View {
     }
 
     nonisolated static func statusMessage(_ error: String, pairing: Bool = false) -> String {
+        if error == "Sync group is full" { return fullInvitation }
+        if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }
         if let notice = earlierRecovery(error) { return notice }
         if pairing && ["Invalid pinned deletion evidence", "Pairing anchor below collection floor",
                        "Collection floor below pairing anchor", "Unexpected CBOR tuple length", "Sponsor pin mismatch"].contains(error) {

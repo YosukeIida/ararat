@@ -328,8 +328,11 @@ public struct WorkspaceSyncStatus: Sendable {
     public var pending: SyncPending?
     fileprivate var showsPending: Bool { active && !setupAvailable && !publishing && reset == nil }
     public var deployment: SyncDeployment?
+    package static let keysMissing = "This Mac doesn’t have the sync keys for this data. This can happen after you move to a new Mac. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group, or join with a recovery phrase."
+    package var previousDevice: Data?
     public var devices: [SyncDeviceStatus] = [] {
         didSet {
+            if let previousDevice, !devices.contains(where: { $0.id == previousDevice }) { self.previousDevice = nil }
             if Set(oldValue.map(\.id)) != Set(devices.map(\.id)) { invitationNotice = nil }
         }
     }
@@ -858,6 +861,16 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
+    private func keysMissing() throws -> Bool {
+        try store.replicaActive() && slot.read(.group) == nil && slot.read(.rejoin) == nil
+            && platform.pinRead() == nil && store.missingKeyWriter() != nil
+    }
+
+    private func canRejoinGroup() throws -> Bool {
+        if try keysMissing() { return true }
+        return try status.error != WorkspaceSyncStatus.keysMissing && store.replicaRetired()
+    }
+
     private func invalid(_ message: String) -> CoreError { .Store(message: message) }
 
     private func message(_ error: Error) -> String {
@@ -1033,6 +1046,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             status.canCancelRecovery = false
             emit(.status(status))
+            let previous = try !cancel && keysMissing() ? store.missingKeyWriter() : nil
             let step: SyncReplicaRecoveryStep
             if cancel { step = try store.cancelReplicaRecovery(platform: platform) }
             else if retry { step = try store.retryReplicaRecovery(platform: platform) }
@@ -1055,6 +1069,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             case .needsApproval(let initial): status.recovery = .needsApproval(initial)
             case .installed:
                 status = WorkspaceSyncStatus()
+                status.previousDevice = previous
                 status.recovery = .installed
                 resumed = true
                 nextSync = .now
@@ -1090,7 +1105,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     func beginRecovery(_ start: () throws -> any SyncReplicaRecoveryProtocol) throws -> SyncReplicaRecoveryReview {
         guard pair == nil, !slot.hasSaved(.pairing), !slot.hasSaved(.rejoin),
-              try store.replicaRetired() || (!store.replicaActive() && !slot.activated),
+              try canRejoinGroup() || (!store.replicaActive() && !slot.activated),
               try platform.recoveryRead() == nil || status.recovery == .review || status.offerNewPhrase ||
                 (status.recovery == .pending && status.error != nil && status.rotationLimit == nil && !status.canCancelRecovery) else {
             throw invalid("Finish the previous change first.")
@@ -1192,6 +1207,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         let approval = SyncInitialApproval(backup: path, approval: preview.approval, choices: choices, creator: false)
         if let action = recoveryAction, let selection = recoverySelection {
             do {
+                guard try !store.replicaActive() || canRejoinGroup() else { throw invalid("Recovery changed.") }
                 try action.confirm(workspace: store, approval: approval, selection: selection, platform: platform)
             } catch {
                 if case CoreError.Sync(_, .joinChanged) = error, try platform.recoveryRead() == nil {
@@ -1295,6 +1311,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         if store.replicaActive() {
             if status.canRejoin || status.restoredWriter != nil { return }
             let installedGroup = try? savedGroup
+            if installedGroup == nil, (try? keysMissing()) == true {
+                markRetired()
+                status.error = WorkspaceSyncStatus.keysMissing
+                emit(.status(status))
+                return
+            }
             if !status.active, !force, let saved = installedGroup, !saved.creator, saved.replacement == nil,
                let pending = try? store.pendingReplicaInstallation(),
                pending == (try? store.replicaWriterIdentity(bytes: saved.credentials).device), (try? platform.pinRead() == nil) == true {
@@ -1797,9 +1819,11 @@ public final class WorkspaceSync: @unchecked Sendable {
                 if creator { emit(.phraseCreated) }
             }
         }
+        let previous = try slot.hasSaved(.rejoin) && slot.read(.group) == nil ? store.missingKeyWriter() : nil
         try group.installReplica(workspace: store, backup: backup, approval: preview.approval,
                                  choices: choices, platform: platform)
         try finishRejoin()
+        status.previousDevice = previous
     }
 
     public struct CopyReset: Sendable, Codable, Equatable {
@@ -2089,6 +2113,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     func invite(using group: SyncGroupAction) throws -> WorkspaceSyncInvite {
+        guard status.devices.count < 8 else { throw invalid("Sync group is full") }
         let deadline = ContinuousClock.now.advanced(by: invitationLifetime)
         let invite = try group.createInvitation(platform: platform)
         pair = .sponsorWait(group, invite)
@@ -2117,7 +2142,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func joinPair(deployment: SyncDeployment, link: String, code: String) throws {
         try requireNoRecovery()
         _ = try slot.read()
-        let retired = try store.replicaRetired()
+        let retired = try canRejoinGroup()
         guard (retired || (!store.replicaActive() && !slot.activated)), !slot.hasSaved(.pairing),
               !slot.hasSaved(.rejoin), !slot.hasSaved(.replicaRecovery) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let id = link.hasPrefix("ararat-sync:") ? String(link.dropFirst("ararat-sync:".count)) : link
@@ -2144,7 +2169,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 return try finishCancellation(interrupted)
             }
             let pending = try store.replicaActive() ? store.pendingReplicaInstallation() : nil
-            let rejoining = pending == nil && (slot.hasSaved(.rejoin) || data != nil) && (try? store.replicaRetired()) == true
+            let rejoining = pending == nil && (slot.hasSaved(.rejoin) || data != nil) && (try? canRejoinGroup()) == true
             guard try rejoining || (platform.pinRead() == nil && (!store.replicaActive() || pending != nil)) else {
                 throw invalid("This Mac has already installed sync.")
             }
@@ -2186,7 +2211,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             case .admitted: rejoining = slot.hasSaved(.rejoin)
             case .pending: rejoining = true
             }
-            if try !rejoining || !store.replicaRetired() {
+            if try !rejoining || !canRejoinGroup() {
                 try slot.remove(.pairing)
                 status = WorkspaceSyncStatus()
                 nextSync = .now
@@ -2200,7 +2225,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         case .admitted(let credentials):
             try store.cancelReplicaPairing(pairing: nil, group: credentials)
         }
-        let destination: SyncCredentialItem = try store.replicaRetired() ? .rejoin : .group
+        let destination: SyncCredentialItem = try canRejoinGroup() ? .rejoin : .group
         if let data = try slot.read(destination) {
             let saved = try JSONDecoder().decode(SavedGroup.self, from: data)
             try SyncReviewDraft.discard(backup: saved.backup)
@@ -2251,6 +2276,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         switch pair {
         case .sponsorConfirm(let group, let invite, let channel, let candidate, let code):
             if expirePairing() { return }
+            guard status.devices.count < 8 else { return interruptPairing(invalid("Sync group is full")) }
             do { try requirePairingWriter() }
             catch {
                 status.approvalNotice = "This Mac isn’t up to date yet. Click Approve Pairing again when Connection shows Up to date."
@@ -2307,6 +2333,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         case .sponsorCandidate(let group, let invite, let channel):
             if let payload = try group.pairingInbox(rendezvous: invite.rendezvous, ordinal: 3, platform: platform) {
+                guard status.devices.count < 8 else { throw invalid("Sync group is full") }
                 let candidate = try channel.candidate(payload: payload, now: group.relaySeconds(platform: platform))
                 let code = try syncCandidateCode(candidate: candidate)
                 pair = .sponsorConfirm(group, invite, channel, candidate, code)

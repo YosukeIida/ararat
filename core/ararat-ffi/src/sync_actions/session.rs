@@ -466,6 +466,10 @@ impl WorkspaceStore {
         Ok(SyncReplicaPending { sealed: counts.sealed, edits: counts.edits, items: counts.items })
     }
 
+    pub fn missing_key_writer(&self) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.store.missing_key_writer()?.map(|id| id.to_vec()))
+    }
+
     pub fn pending_replica_installation(&self) -> Result<Option<Vec<u8>>, CoreError> {
         Ok(self.store.pending_replica_installation()?.map(|device| device.to_vec()))
     }

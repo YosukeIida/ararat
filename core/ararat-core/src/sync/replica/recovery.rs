@@ -8,6 +8,7 @@ use std::path::Path;
 pub struct RecoveryCandidate<'a> {
     pub(in crate::sync::replica) current: Creator<'a>,
     pub(in crate::sync::replica) epoch: Epoch,
+    pub(in crate::sync::replica) entries: Vec<Vec<u8>>,
 }
 
 impl<'a> RecoveryCandidate<'a> {
@@ -18,8 +19,8 @@ impl<'a> RecoveryCandidate<'a> {
         operator: &Device,
         download: &mut JoinDownload,
     ) -> Result<Self> {
-        let epoch =
-            client.begin_replica_recovery(offer, keys.candidate()?, operator, client.time()?)?;
+        let (epoch, entries) =
+            client.replica_recovery_roster(offer, keys.candidate()?, operator, client.time()?)?;
         for retry in 0..3 {
             match Creator::read_current(
                 client,
@@ -33,7 +34,7 @@ impl<'a> RecoveryCandidate<'a> {
             ) {
                 Ok(current) => {
                     download.restart_pages();
-                    return Ok(Self { current, epoch });
+                    return Ok(Self { current, epoch, entries });
                 }
                 Err(error) if error == StoreError::http(409) && retry < 2 => {
                     download.restart_pages()

@@ -300,6 +300,7 @@ impl SyncDeviceAction {
         if epoch.roster_tip() != bootstrap.tip {
             return Err(invalid("Bootstrap does not end at the verified roster."));
         }
+        workspace.store.remember_missing_keys(epoch.roster(), &bootstrap.revisions)?;
         Ok(Arc::new(SyncGroupAction {
             download: Mutex::new(Some(Default::default())),
             epoch: Arc::new(epoch),
@@ -879,6 +880,9 @@ impl SyncSponsorChannel {
     pub fn admit_replica(&self, workspace: Arc<WorkspaceStore>, payload: Vec<u8>, group: Arc<SyncGroupAction>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
         let platform = Platform(platform);
         let client = group.client(&platform)?;
+        if group.replica_devices()?.len() >= ararat_core::sync::wire::MAX_MEMBERS {
+            return Err(invalid("Sync group is full"));
+        }
         let proposal = self.state.lock().unwrap().admit(&payload, &group.epoch, &group.secrets, &group.device.keys, client.time()?)?;
         let floors = self.floors.lock().unwrap().take().ok_or_else(|| invalid("Missing pairing offer"))?;
         let mut may_have_joined = false;

@@ -181,3 +181,10 @@ extension WorkspaceSync.Replacement {
             : "It has \(n) local edits that haven’t been sent. To sync again, discard them and match this Mac to the sync group."
     }
 }
+
+extension WorkspaceSyncStatus {
+    var movedNotice: String? {
+        guard let id = previousDevice, devices.contains(where: { $0.id == id && !$0.own }) else { return nil }
+        return "If you no longer use your previous Mac (\(SyncDeviceList.shortID(id))), remove it under Devices."
+    }
+}

@@ -163,11 +163,13 @@ impl RecoveryCandidate<'_> {
             expires: 0,
         };
         let parent = self.current.pin.manifest()?;
+        if missing_plan { store.remember_missing_keys(epoch.roster(), &self.entries)?; }
         store.with_replica_connection(|db, pins| {
             schema(db)?;
             let pending = Pending(db, pins);
             let old = creator::retired(db, pins)?;
             if let Some(prior) = &old {
+                if pins.read()?.is_none() { prior.check_previous_group(epoch.roster())?; }
                 prior.check_rejoin(epoch.group(), parent.revision, plan.parent, plan.device)?;
             }
             let mut record = Record::recovery(db, old.is_some())?;
