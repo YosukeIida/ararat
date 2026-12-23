@@ -4,6 +4,7 @@ title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear A
 status: To Do
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
+updated_date: '2026-12-23T18:03:17Z'
 labels: []
 dependencies: []
 priority: high
@@ -24,3 +25,9 @@ ordinal: 165000
 - [ ] #4 移動の無いタブは，Clear Archive と期限で今までどおり消える
 - [ ] #5 共有する記録の形と中継を変えない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24（決定 358，359）: 大きすぎる保留が無くても，移動した Mac がオフラインなだけで起きる（develop でも同じ）．案 X（新しい ID で作り直す）と案 Y（知らせる）は，記録の形と中継を変えずに後から入れられる見込み．X は，2 台が同じタブを移していると二重になる．本体は Stable の条件のまま．Y が決定 359 の条件を満たせば，知らせだけを Preview に入れる．
+<!-- SECTION:NOTES:END -->
