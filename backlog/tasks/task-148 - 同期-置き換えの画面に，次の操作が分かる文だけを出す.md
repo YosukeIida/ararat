@@ -1,0 +1,32 @@
+---
+id: TASK-148
+title: '同期: 置き換えの画面に，次の操作が分かる文だけを出す'
+status: To Do
+assignee: []
+created_date: '2026-12-23T09:28:02Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 154000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+**Preview の条件**（決定 299，303）．
+
+1. 復元した写しを置き換える画面に，内部の英語のエラーがそのまま出る場合がある（Invalid reset root など）．
+2. 置き換えは 1 グループで 1 日（UTC）2 回まで．3 回目は「The sync server is busy. Ararat will retry automatically.」と出るが，再試行は起きない．Resume Replacement を押せば進む．VM で確認した（決定 303）．データの問題は無い．
+3. 止まった Mac の文が「click Retry here」なのに，ボタンが Resume の場合がある．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 置き換えの画面に，内部の英語のエラーが出ない．ディスクの空き不足，HTTP，通信の失敗の文は今のまま
+- [ ] #2 ほかの Mac で外せば抜けられる種類だけに，外す案内が付く
+- [ ] #3 復元した写しがある間は，自動で再試行すると書かず，ボタンを押せる
+- [ ] #4 3 回目の置き換えの応答に，UTC の翌日 0 時までの Retry-After が付き，画面に再開できる時刻が端末の時間帯で出る．回数の上限は変えない
+- [ ] #5 上限の後，翌日にボタンで完了し，未送信の編集が残る
+- [ ] #6 0.0.9 の Mac の動作が，応答のヘッダーが増えても変わらない
+- [ ] #7 止まった Mac の文のボタン名が，画面のボタンと一致する
+<!-- AC:END -->
