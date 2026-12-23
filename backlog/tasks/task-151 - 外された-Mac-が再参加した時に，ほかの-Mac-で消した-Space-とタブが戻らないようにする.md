@@ -1,0 +1,29 @@
+---
+id: TASK-151
+title: 外された Mac が再参加した時に，ほかの Mac で消した Space とタブが戻らないようにする
+status: To Do
+assignee: []
+created_date: '2026-12-23T13:01:43Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 157000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+**Stable の条件**（決定 326）．Preview では既知の問題として載せる．
+
+削除を受け取る前にグループから外された Mac が再参加すると，未送信の編集が無くても，ほかの Mac で消した Space とタブが，全部の Mac に開いた状態で戻る．元のタブは Archive に残り，同じ URL の新しいタブが増える．削除の記録が残っている間でも起きる．develop でも同じで，TASK-142 で変わったものではない．
+
+根拠: reports/syncrecover-review-65.md，決定 315 の 4．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 削除の記録が残っている間は，外された Mac で変えていない Space，フォルダ，タブが，再参加で戻らず，同じ URL のタブも増えない
+- [ ] #2 外された Mac の未送信の編集（新しいタブ，Archive から戻したタブ，名前の変更）は失われない．消えた Space のタブは Archive に入る
+- [ ] #3 削除の記録が回収された後は今の動作のままとし，文書に 1 文で書く
+- [ ] #4 ペアリングとフレーズの両方の再参加で，全部の Mac の内容が一致する
+<!-- AC:END -->
