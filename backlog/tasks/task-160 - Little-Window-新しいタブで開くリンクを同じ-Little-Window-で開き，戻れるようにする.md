@@ -20,7 +20,13 @@ owner の決定（2026-12-24）．target=_blank のリンクは本体のタブ�
 <!-- AC:BEGIN -->
 - [ ] #1 Little Window で，元のページと連携しない target=_blank のリンクを押すと，同じ Little Window で開き，Back で元のページに戻れる
 - [ ] #2 バーに Back と Forward があり，履歴が無い時は無効になる．キーボードと VoiceOver で使える
-- [ ] #3 window.open，rel=opener，フォームの送信（target=_blank）は別の Little Window で開き，opener と送信内容が失われない
-- [ ] #4 ⌘クリックは本体のタブに開き，本体がそのタブの Space に切り替わる．プロファイルが違う時と，そのプロファイルの Space が無い時も，何も開かないまま本体だけが手前に出ることは無い
+- [ ] #3 window.open，rel=opener，フォームの送信（target=_blank），iframe の中の _blank のリンクは別の Little Window で開き，opener と送信内容が失われない
+- [ ] #4 ⌘クリックは，バーの Open in が示す既定の行き先の Space にタブを開き，本体がその Space に切り替わる．プロファイルが違っても同じ．そのプロファイルの Space が無い時は，そのプロファイルの新しい Little Window で開く
 - [ ] #5 設計書と調査の文が，新しい動作に変わっている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24（決定 374）: 計画は reports/littlelinks-plan.md．engine の作り直しが要る（engine 125〜235 行，Swift 110〜185 行の見積もり）．実装は Preview の公開の後．
+<!-- SECTION:NOTES:END -->
