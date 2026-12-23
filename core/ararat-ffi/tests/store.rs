@@ -525,7 +525,7 @@ fn a_second_import_merges_records_and_matches_reopening() {
 }
 
 #[test]
-fn a_stored_cycle_is_repaired_only_in_the_snapshot() {
+fn a_stored_cycle_is_repaired_once_on_open() {
     let path = fresh_db("cycle");
     let mut workspace = import::arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0;
     workspace.items.get_mut("folder-docs").unwrap().membership.parent = Some("tab-spec".into());
@@ -541,8 +541,12 @@ fn a_stored_cycle_is_repaired_only_in_the_snapshot() {
     assert_eq!(store.snapshot("test".into()), snapshot);
     store.flush().unwrap();
     drop(store);
-    assert_eq!(records(&path), before);
+    let repaired = records(&path);
+    assert_ne!(repaired, before);
+    workspace.repair_tree();
+    workspace.check_tree().unwrap();
     assert_eq!(Store::open(&path).unwrap().1, workspace);
+    assert_eq!(records(&path), repaired);
 }
 
 #[test]
