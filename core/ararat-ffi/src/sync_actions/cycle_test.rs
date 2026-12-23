@@ -4791,16 +4791,17 @@ fn page_limit_stays_in_the_group() {
 fn page_busy_still_blocks_the_origin() {
     let (a, mac, _dir, group) = creator();
     let keys = group.credential_bytes().unwrap();
-    for (seconds, html, lag, daily) in [
-        (60, false, 0, false), (300, true, 0, false),
-        (179, false, 0, false), (421, false, 0, false),
-        (178, false, 2000, true), (422, false, 2000, true),
+    for (route, seconds, html, lag, daily) in [
+        ("bootstrap", 300, false, 0, false),
+        ("page", 60, false, 0, false), ("page", 300, true, 0, false),
+        ("page", 179, false, 0, false), ("page", 421, false, 0, false),
+        ("page", 178, false, 2000, true), ("page", 422, false, 2000, true),
     ] {
         let midnight = (NOW.load(SeqCst) / 86_400_000 + 1) * 86_400_000;
         NOW.store(midnight - 300_000, SeqCst);
         let body = if html { b"<html>busy</html>".to_vec() } else { encode(&array([uint(429), uint(seconds)])) };
         mac.page_limit.lock().unwrap().replace(lag);
-        mac.throttle.lock().unwrap().replace(("page", SyncHttpResponse { status: 429, retry_after: Some(seconds), body }));
+        mac.throttle.lock().unwrap().replace((route, SyncHttpResponse { status: 429, retry_after: Some(seconds), body }));
         let result = a.run_replica_sync(keys.clone(), mac.clone(), false, false);
         if daily {
             assert!(matches!(result.unwrap().limit, Some(SyncSendLimit::Pages { reset }) if reset == midnight / 1000));
@@ -5713,6 +5714,89 @@ fn pending_restore(receive: bool, expire: bool) {
 #[test]
 #[ignore]
 fn replica_replacement_after_lost_reply() { replace_copy(true, false); }
+
+#[test]
+#[ignore]
+fn daily_replacement_rejoin() { replacement_limit(true); }
+
+#[test]
+#[ignore]
+fn daily_replacement_sync() { replacement_limit(false); }
+
+fn replacement_limit(rejoin: bool) {
+    let (a, mac, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &mac, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &mac, &mut keys);
+    let mut source = dir.join("a.sqlite");
+    let mut live = (a, mac);
+    for n in 1..=3 {
+        let path = dir.join(format!("restored{n}.sqlite"));
+        rusqlite::Connection::open(&source).unwrap().execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+        let copy = Arc::new(Mac::default());
+        *copy.relay.lock().unwrap() = live.1.relay_clock();
+        let restored = open(&path, copy.clone());
+        let before = tabs(&restored);
+        restored.create_tab("w".into(), format!("https://pending-{n}.test")).unwrap();
+        let item = tabs(&restored).into_iter().find(|id| !before.contains(id)).unwrap();
+        let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+        assert!(review.reset.is_none());
+        if n < 3 {
+            keys = restored.replace_replica_writer(keys, review, copy.clone()).unwrap();
+            settle_copy(&restored, &copy, &mut keys);
+            settle_copy(&b, &other, &mut kb);
+            live = (restored, copy);
+            source = path;
+            continue;
+        }
+        let day = || NOW.load(SeqCst) / 86_400_000;
+        let today = day();
+        let retry = || restored.replace_replica_writer(keys.clone(), review.clone(), copy.clone()).unwrap_err();
+        let busy = |error| matches!(error, CoreError::Sync {
+            kind: crate::SyncFailureKind::RelayBusy { retry_after: Some(61..=86400) }, ..
+        });
+        assert!(busy(retry()));
+        assert!(!tabs(&b).contains(&item));
+        advance(61_000);
+        if rejoin {
+            let start = copy.log.lock().unwrap().len();
+            let check = restored.review_replica_replacement(keys.clone(), copy.clone());
+            eprintln!("review after one minute: {:?}, requests {}", check.as_ref().map(|_| ()), copy.log.lock().unwrap().len() - start);
+            let current = restore_replica_group(kb.clone(), other.clone()).unwrap();
+            remove_and_switch(&b, &other, &current, &[sync_fixed(review.old_device.clone()).unwrap()]);
+            settle_copy(&b, &other, &mut kb);
+            let error = retry();
+            eprintln!("resume after removal: {error}");
+            assert!(restored.replica_retired().unwrap(), "{error}");
+            assert!(error.to_string().contains("Signed roster no longer admits this device"));
+            let current = restore_replica_group(kb.clone(), other.clone()).unwrap();
+            let peer = admit(&b, &other, &current, &restored, &copy, dir.join("again").display().to_string());
+            install(&peer, &copy).unwrap();
+            let mut new = peer.1.credential_bytes().unwrap();
+            settle_copy(&restored, &copy, &mut new);
+            settle_copy(&b, &other, &mut kb);
+            assert!(tabs(&b).contains(&item));
+            check.unwrap();
+        } else {
+            assert!(busy(retry()));
+            live.0.create_tab("w".into(), "https://sent.test".into()).unwrap();
+            b.create_tab("w".into(), "https://received.test".into()).unwrap();
+            for _ in 0..2 {
+                settle_copy(&live.0, &live.1, &mut keys);
+                settle_copy(&b, &other, &mut kb);
+            }
+            assert_eq!(tabs(&b).len(), before.len() + 2);
+            split_test::same_contents(&b, &live.0);
+            assert_eq!(restored.replica_pending().unwrap().edits, 1);
+        }
+        assert_eq!(day(), today);
+        return;
+    }
+}
 
 #[test]
 #[ignore]

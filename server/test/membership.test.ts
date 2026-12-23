@@ -49,6 +49,27 @@ test("the pair reservation binds the sponsor, joiner key, role and ordinal to on
   expect(await result(await append(incoming, 1n, log))).toEqual([1n, incoming.id, 1n, log.chain]);
 });
 
+test("the third replacement can resume at UTC midnight", async () => {
+  await paced(async advance => {
+    const initial = await started();
+    let { author, statement, tip } = initial;
+    for (const seed of [95, 96, 97]) {
+      const next = await identity(fill(32, seed));
+      const change = await addition(statement, tip, author, next, null, null);
+      const replace = () => send("POST", groupPath + "/membership", author, change.body);
+      if (seed === 97) {
+        const refused = await replace();
+        await result(refused, 429);
+        expect(refused.headers.get("Retry-After")).toBe("43200");
+        advance(43200);
+      }
+      await result(await replace());
+      author = next;
+      ({ statement, tip } = change);
+    }
+  });
+});
+
 test("replacement must use the stored final head and old keys only receive their capped bootstrap", async () => {
   const initial = await started();
   await result(await claim(initial.author, initial.tip));

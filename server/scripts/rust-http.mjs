@@ -25,6 +25,7 @@ const tests = cycle ? [
   "whole_backup_pending_commit_then_edit", "whole_backup_pending_ack_then_rotation",
   "whole_backup_before_ack", "whole_backup_after_ack", "whole_backup_before_commit", "whole_backup_after_commit",
   "whole_backup_before_rotation", "whole_backup_after_rotation", "whole_backup_collected", "whole_backup_random",
+  "daily_replacement_rejoin", "daily_replacement_sync",
   "copy_resume_accepted_none",
   "copy_resume_accepted_same",
   "copy_resume_accepted_live",
