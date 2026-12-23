@@ -194,6 +194,26 @@ When sync stops because of a clock conflict or missing proofs, show the heading,
 | Confirm, n ≥ 1 | Discard and Match |
 | Cancel | Cancel |
 
+Ask once to replace the restored Mac and reset its state only when the copy predates the verified signed collection boundary. A 409 or network failure alone does not qualify. Normal replacement preserves edits at or above the boundary. Never reset a copy automatically, even after 30 days away. Keep the restored copy heading and show both device IDs in their usual places. Use only reads before confirmation. Cancel changes nothing. Ask again if the unsent edit count, copy revision or roster changes.
+
+Keep a SQLite backup before replacement. Reject rollback or divergence from any independent pin and check the history chain if that pin is at or above the boundary. After admission, resume the same operation ID on restart. Discard unsent edits in the transaction that installs the current state and pin. Preserve local-only data and show the usual reset completion notice.
+
+| Location | Text |
+|---|---|
+| Reason | This copy of your data is too old to catch up with the sync group. |
+| n = 0 | To sync again, match this Mac to the sync group. |
+| n = 1 | It has 1 local edit that hasn’t been sent. To sync again, discard it and match this Mac to the sync group. |
+| n ≥ 2 | It has n local edits that haven’t been sent. To sync again, discard them and match this Mac to the sync group. |
+| Button | Match Sync Group… |
+| Confirmation title, n = 0 | Match this Mac to the sync group? |
+| Confirmation title, n = 1 | Discard 1 local edit and match the sync group? |
+| Confirmation title, n ≥ 2 | Discard n local edits and match the sync group? |
+| Confirmation body | This Mac will show the group’s current spaces and tabs, and will replace its earlier entry in Devices. |
+| Add for n ≥ 1 | The discarded edits can’t be recovered. |
+| Add if the independent pin is missing | This Mac’s own record of its last sync is missing, so Ararat can’t tell whether the sync server is hiding newer changes. |
+| Confirm, n = 0 / n ≥ 1 | Match / Discard and Match |
+| Cancel | Cancel |
+
 Only “Match” or “Discard and Match” in the dialog triggers the reset and notification below. As after expiry, trust the latest signed state for this one reset only. “Cancel” changes nothing. Accept confirmation only if the stop reason, unsent edit count from `pending()` and review generation still match those captured when the dialog opened. Use the pin generation for the review. Preserve the review generation across saves that only dismiss a match or lost restore notice. If the review has changed, keep the edits and refresh the review.
 
 For additions within one epoch, verify the signed chain from the pinned roster revision and hash to the latest roster. Check that this Mac retains its incarnation. Derive each new incarnation from the first 16 bytes of the hash of its admission entry. Verify the boundary manifest under the roster at that revision and check the head scope and signer against the latest roster. Verifying membership alone never authorizes discard. If the epoch changed or any incarnation was replaced while this Mac was away, follow the usual catch-up procedure while proofs remain available. If proofs are missing despite a retained boundary, ask for confirmation with the missing proofs reason. If the signed collection boundary passed the pin, apply the absence checks above. A confirmation from before rotation does not authorize discarding edits after rotation. Check the signed roster, collection boundary, reason, pending count and review generation again. Cancel keeps the edits.

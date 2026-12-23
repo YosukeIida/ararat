@@ -194,6 +194,26 @@ pinが回収位置と同じかそれより後なら，30日以上不在でも§3
 | 確定，n ≥ 1 | Discard and Match（破棄して合わせる） |
 | 取り消し | Cancel（キャンセル） |
 
+復元したMacの写しが署名を検証した回収位置より古い場合に限り，置換と再設定を一度に確認する．409や通信障害だけではこの操作を提示しない．回収位置以降の写しは通常の置換で編集を残す．不在が30日以上でも自動実行しない．見出しと新旧の端末IDの表示位置は通常の置換と同じにする．確認前は読み取りだけを行い，キャンセルしても何も変更しない．確定時に未送信の編集の件数，写しの位置，名簿が変わっていれば確認し直す．
+
+置換の前にSQLiteの控えを残す．独立したpinがあれば，それより古い状態と分岐を拒否し，pinが回収位置以降なら履歴の連鎖も照合する．受理後に中断したら同じ操作IDで再開する．現在の状態とpinの導入と同じトランザクションで未送信の編集を破棄する．ローカル専用のデータを残し，通常の再設定と同じ完了通知を出す．
+
+| 箇所 | 表示 |
+|---|---|
+| 理由 | This copy of your data is too old to catch up with the sync group.（このデータのコピーは古すぎるため，同期グループの変更を取り込めません．） |
+| n = 0 | To sync again, match this Mac to the sync group.（同期を再開するには，このMacを同期グループに合わせてください．） |
+| n = 1 | It has 1 local edit that hasn’t been sent. To sync again, discard it and match this Mac to the sync group.（このMacには未送信の編集が1件あります．同期を再開するには，その編集を破棄してこのMacを同期グループに合わせてください．） |
+| n ≥ 2 | It has n local edits that haven’t been sent. To sync again, discard them and match this Mac to the sync group.（このMacには未送信の編集がn件あります．同期を再開するには，それらの編集を破棄してこのMacを同期グループに合わせてください．） |
+| ボタン | Match Sync Group…（同期グループに合わせる…） |
+| 確認の題，n = 0 | Match this Mac to the sync group?（このMacを同期グループに合わせますか？） |
+| 確認の題，n = 1 | Discard 1 local edit and match the sync group?（未送信の編集を1件破棄して同期グループに合わせますか？） |
+| 確認の題，n ≥ 2 | Discard n local edits and match the sync group?（未送信の編集をn件破棄して同期グループに合わせますか？） |
+| 確認の本文 | This Mac will show the group’s current spaces and tabs, and will replace its earlier entry in Devices.（このMacに同期グループの現在のスペースとタブを表示し，デバイス一覧にあるこのMacの以前の登録を置き換えます．） |
+| 本文に足す文，n ≥ 1 | The discarded edits can’t be recovered.（破棄した編集は復元できません．） |
+| 独立の pin が無いとき，本文に足す文 | This Mac’s own record of its last sync is missing, so Ararat can’t tell whether the sync server is hiding newer changes.（このMacに前回の同期の記録がないため，同期サーバーが新しい変更を隠していてもAraratは検出できません．） |
+| 確定，n = 0 / n ≥ 1 | Match / Discard and Match（合わせる / 破棄して合わせる） |
+| 取り消し | Cancel（キャンセル） |
+
 確認画面で「Match」または「Discard and Match」を選んだときだけ，期限後と同じくこの1回に限り署名付きの最新の状態を信じ，次の手順で再設定して通知する．「Cancel」では何も変更しない．確認画面を開いたときの停止理由，未送信の編集件数（pending()），確認用の世代が確定時にも一致する場合だけ受け付ける．確認にはpinの世代を使う．一致の通知や失った復元の通知を閉じただけなら，保存後も確認用の世代を維持する．一致しなければ編集を保持し，現在の状態を表示する．
 
 同じepochで端末が増えた場合は，pinした名簿のrevisionとハッシュから最新の名簿まで署名の連鎖を検証する．このMacの端末世代が変わっていないことを確認し，新しい端末の世代IDは各端末を追加した名簿のハッシュの先頭16バイトとする．回収位置のマニフェストはその時点の名簿で検証し，先頭のscopeと署名者は最新の名簿で照合する．名簿の検証だけでは編集を破棄しない．不在中にepochが変わった場合や，いずれかの端末世代が置き換わった場合も，証明が残っていれば通常の手順で追い付く．回収位置がpin以前でも証明が欠けていれば，証明の欠落を理由に確認を求める．署名付きの回収位置がpinを越えた場合は，上記の不在期間の判定を適用する．交代前の確認で交代後の編集を破棄しない．署名済みの名簿，回収位置，停止理由，未送信の編集件数，確認用の世代を再確認する．Cancelでは編集を保持する．
