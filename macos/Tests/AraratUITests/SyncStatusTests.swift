@@ -84,6 +84,12 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var pendingInstallation: Data?
     override func pendingReplicaInstallation() throws -> Data? { pendingInstallation }
     var retired = false
+    var retiredByRemoval = false
+    override func replicaWriterIdentity(bytes: Data) throws -> SyncRestoredWriter {
+        var writer = try super.replicaWriterIdentity(bytes: bytes)
+        if retiredByRemoval { writer.removed = true }
+        return writer
+    }
     override func replicaRetired() throws -> Bool { retired }
     override func replicaRotationStatus(bytes: Data) throws -> SyncReplicaRotation { rotation }
     override func reviewReplicaRotation(bytes: Data, lost: [Data], platform: SyncPlatform) throws -> SyncReplicaRotationReview {
@@ -1505,7 +1511,7 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
     sync.tick(now: start + .seconds(301))
     try await waitUntil { model.status.error != nil || model.status.resetReview != nil }
     #expect(model.status.pending?.queued == 2)
-    #expect(!model.status.canRetry && !model.status.membershipAvailable)
+    #expect(model.status.canRetry == fork && !model.status.membershipAvailable)
     #expect(model.status.matched == nil)
     #expect(model.status.dailyLimitMessage == nil)
     if fork {
@@ -3087,8 +3093,8 @@ func recoveryAndRotationAnnounceBackgroundErrorsOnce(recovery: Bool) async throw
     #expect(said.filter { $0 == SyncSettingsPane.statusMessage("Relay request failed") }.count == 1)
 }
 
-@Test @MainActor
-func rosterChangeOnlyAppearsOnceDuringRemoval() async throws {
+@Test(arguments: ["The roster changed. Review the devices again.", "Rotation review does not match verified roster"]) @MainActor
+func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
@@ -3098,10 +3104,11 @@ func rosterChangeOnlyAppearsOnceDuringRemoval() async throws {
     model.announceOperation = { spoken.append($0) }
     model.attach()
     defer { model.detach() }
-    let reason = "The roster changed. Review the devices again."
+    let fallback = reason.hasPrefix("Rotation review") ? WorkspaceSyncStatus.devicesChanged : reason
     model.run { _ in throw CoreError.Store(message: reason) }
     try await waitUntil { !model.busy }
-    #expect(model.error == reason && spoken == [reason])
+    #expect(model.error == reason && spoken == [fallback])
+    #expect(model.operationMessage(reason) == fallback)
     let lost = [Data([1])]
     let review = try sync.reviewRotation(lost: lost)
     store.prepareError = .Store(message: reason)
@@ -3477,4 +3484,99 @@ func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     }
     let expected = outcome == "refused" ? "not a phrase" : ""
     try await waitUntil { field(window.contentView)?.stringValue == expected }
+}
+
+@Test @MainActor
+func stoppedHistoryRetry() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let original = "Sync stopped because the history conflicts with this Mac. Edits are saved here."
+    store.pollError = .Sync(message: original, kind: .reviewRequired)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    try await waitUntil { model.status.error == original }
+    #expect(model.status.canRetry)
+    #expect(syncErrorText(model.status) == "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click Retry here.")
+    for minute in 1...10 { sync.tick(edited: true, now: start + .seconds(60 * minute)) }
+    #expect(store.polls.count == 1)
+    model.run { $0.retry() }
+    model.run { $0.retry() }
+    try await waitUntil { !model.busy }
+    #expect(store.polls.count == 2 && model.status.canRetry)
+    #expect(model.status.error == original && !model.status.canRejoin)
+    store.retired = true
+    store.pollError = .Sync(message: "Signed roster no longer admits this device", kind: .reviewRequired)
+    model.run { $0.retry() }
+    try await waitUntil { !model.busy }
+    #expect(model.status.canRejoin && !model.status.canRetry)
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    host.frame = NSRect(x: 0, y: 0, width: 700, height: 1400)
+    host.layoutSubtreeIfNeeded()
+    func shown(_ id: String, in view: NSView) -> String? {
+        if let marker = view as? SettingsMarkerView, marker.identifier?.rawValue == id { return marker.text }
+        return view.subviews.compactMap { shown(id, in: $0) }.first
+    }
+    #expect(shown("sync-join", in: host) != nil && shown("sync-phrase", in: host) != nil)
+}
+
+@Test @MainActor
+func signedRosterDepartureFloorMessage() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Invalid collection floor", kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == "Invalid collection floor" }
+    #expect(syncErrorText(model.status) == "This Mac can’t send edits because the sync server reported an older state. Your edits stay on this Mac. Ararat may be able to send them after 30 days. To sync sooner, set up another Mac with your recovery phrase and remove this Mac there.")
+}
+
+@Test(arguments: ["removed", "replaced", "fork", "copy", "off"]) @MainActor
+func connectionHeadingAfterRelaunch(_ state: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let stopped = "Sync can’t continue on this Mac"
+    let expected: String
+    store.recordPolls = true
+    switch state {
+    case "off":
+        store.turnOff()
+        try slot.remove(.group)
+        expected = "Sync is off"
+    case "copy":
+        store.pollError = .Store(message: "Restored sync writer")
+        expected = WorkspaceSyncStatus.restored
+    case "fork":
+        store.pollError = .Sync(message: WorkspaceSyncStatus.historyConflict, kind: .reviewRequired)
+        expected = stopped
+    default:
+        store.retiredByRemoval = state == "removed"
+        store.beforePoll = { [weak store] in store?.retired = true }
+        let message = state == "removed" ? "Signed roster no longer admits this device" : "Writer replaced"
+        store.pollError = .Sync(message: message, kind: .reviewRequired)
+        expected = stopped
+    }
+    for _ in 0..<2 {
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        sync.tick()
+        try await waitUntil { model.status.canSetUp || model.status.restoredWriter != nil || model.status.error != nil }
+        #expect(model.status.connectionStatus == expected)
+        #expect(model.status.canRetry == (state == "fork"))
+        #expect(!model.status.retriesAutomatically)
+        if state == "removed" || state == "replaced" {
+            #expect(model.status.error == store.pollError?.storeMessage)
+            #expect(store.polls.count == 1)
+        }
+    }
 }

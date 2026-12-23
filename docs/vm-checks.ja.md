@@ -64,6 +64,8 @@
 
 ## チェックの実行
 
+`bundle-app.sh` は梱包だけで Swift をビルドしないため，先に `swift build -c release --package-path macos` を実行する．省略すると，前の版のまま署名まで通る．
+
 ホストのシェルで`ARARAT_VM_STORAGE`をエクスポートし，`macos/scripts/vm-unit.sh start <unit>`を実行する．スクリプトは`$ARARAT_VM_STORAGE/.ararat-<unit>.vm-unit`にリースを作ってから，同じボリューム上に`ararat-base`のクローン`ararat-<unit>`を作成する．記録済みの識別子を設定し，`~/ararat-vm-share`を共有して起動する．`lume`のログイン後にディスプレイの事前確認を実行する．`start`が成功したら，`ARARAT_TEST_VM=ararat-<unit>`を指定してランナーを実行する．スイートは起動直後のクローンを使う．
 
 事前確認を単独で実行する場合はVM名とストレージを指定する．`--`の後にホスト側のコマンドを渡すと，事前確認を通過した場合に実行する．

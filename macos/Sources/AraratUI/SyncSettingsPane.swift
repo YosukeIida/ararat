@@ -214,7 +214,8 @@ final class SyncSettingsModel: ObservableObject {
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
         if (rootMode == .newPhrase && message != "Recovery phrase rejected") || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
-        if message == "The roster changed. Review the devices again.", status.operationMessage == WorkspaceSyncStatus.devicesChanged { return }
+        if status.operationMessage == WorkspaceSyncStatus.devicesChanged,
+           message == "The roster changed. Review the devices again." || message == "Rotation review does not match verified roster" { return }
         self.error = message
         if message != status.error { announceOperation(operationMessage(message)) }
     }
@@ -1079,6 +1080,12 @@ struct SyncSettingsPane: View {
 
     nonisolated private static func knownStatusMessage(_ error: String) -> String? {
         switch error {
+        case "Rotation review does not match verified roster":
+            WorkspaceSyncStatus.devicesChanged
+        case WorkspaceSyncStatus.historyConflict:
+            "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click Retry here."
+        case "Invalid collection floor":
+            "This Mac can’t send edits because the sync server reported an older state. Your edits stay on this Mac. Ararat may be able to send them after 30 days. To sync sooner, set up another Mac with your recovery phrase and remove this Mac there."
         case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
             WorkspaceSyncStatus.otherMac
         case "This sync incarnation is fenced", "Writer fenced":

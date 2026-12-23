@@ -339,6 +339,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var pending: SyncPending?
     fileprivate var showsPending: Bool { active && !setupAvailable && !publishing && reset == nil }
     public var deployment: SyncDeployment?
+    package static let historyConflict = "Sync stopped because the history conflicts with this Mac. Edits are saved here."
     package static let keysMissing = "This Mac doesn’t have the sync keys for this data. This can happen after you move to a new Mac. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group, or join with a recovery phrase."
     package var previousDevice: Data?
     package var phraseChanged = false
@@ -358,7 +359,7 @@ public struct WorkspaceSyncStatus: Sendable {
 
     mutating func recordFailure(_ error: Error, resetting: Bool = false) {
         self.error = (error as? CoreError)?.storeMessage ?? error.localizedDescription
-        if self.error == "Signed roster no longer admits this device" || self.error == "Writer replaced" {
+        if rosterDeparture {
             rotation = .idle
             rotationLimit = nil
         }
@@ -405,9 +406,12 @@ public struct WorkspaceSyncStatus: Sendable {
         stalled = count >= 3 && previous.since.duration(to: now) >= .seconds(30)
     }
 
+    private var rosterDeparture: Bool {
+        error == "Signed roster no longer admits this device" || error == "Writer replaced"
+    }
+
     public var authorizationRefused: Bool {
-        error == "Relay returned HTTP 401" || error == "Relay returned HTTP 403" ||
-            error == "Signed roster no longer admits this device" || error == "Writer replaced"
+        error == "Relay returned HTTP 401" || error == "Relay returned HTTP 403" || rosterDeparture
     }
 
     public var rejected: Bool {
@@ -419,7 +423,7 @@ public struct WorkspaceSyncStatus: Sendable {
 
     fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
-        guard failureKind != .reviewRequired else { return false }
+        if failureKind == .reviewRequired { return active && error == Self.historyConflict && receiveStarted == nil }
         if case .relayBusy = failureKind, retriesAutomatically { return false }
         if error != nil && (resumingPairing || active && failureKind == .other) {
             return receiveStarted == nil && retryAt == nil
@@ -447,7 +451,7 @@ public struct WorkspaceSyncStatus: Sendable {
 
     public var connectionStatus: String {
         if resetReview != nil { return "Sync stopped on this Mac" }
-        if reset != nil || failureKind == .reviewRequired { return "Sync can’t continue on this Mac" }
+        if reset != nil || failureKind == .reviewRequired || rosterDeparture { return "Sync can’t continue on this Mac" }
         if restoredWriter?.removed == true && error == nil { return progress }
         if sendingStopped { return "Sending stopped" }
         if receiving {
@@ -1247,7 +1251,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func retry() {
         guard !status.recovery.blocksSync else { return }
-        guard status.failureKind != .reviewRequired, status.error != nil || ContinuousClock.now >= pace.writesAfter else { return }
+        guard status.failureKind != .reviewRequired || status.canRetry, status.error != nil || ContinuousClock.now >= pace.writesAfter else { return }
         if status.resumingPairing && (!store.replicaActive() || slot.hasSaved(.rejoin)) && slot.activated && !slot.hasSaved(.pairing) {
             guard ContinuousClock.now >= pace.retryAfter else { return }
             pace.retry(at: .now)
