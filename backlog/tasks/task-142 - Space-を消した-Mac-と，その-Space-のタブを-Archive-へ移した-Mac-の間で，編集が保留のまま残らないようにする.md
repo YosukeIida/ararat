@@ -4,6 +4,7 @@ title: Space を消した Mac と，その Space のタブを Archive へ移し�
 status: To Do
 assignee: []
 created_date: '2026-12-23T04:10:12Z'
+updated_date: '2026-12-23T10:13:12Z'
 labels: []
 dependencies:
   - TASK-118
@@ -35,3 +36,9 @@ ordinal: 148000
 - [ ] #5 本当に検証に通らない編集は，これまでどおり保留になる
 - [ ] #6 乱数の試験が，受信の前の Archive への移動，固定への移動，Space の間の移動を含み，直す前の版で失敗する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23（審査 62 と決定 308）: 差し戻し 2 点．(1) Archive から戻す編集と Space の削除の競合で，後から参加した Mac だけ Today になる → 送る側で Archive のまま送る．削除を知った後に戻す操作は効くこと．(2) 受信していないタブが 450 件以上の Space の削除が上限超過 → 削除より前の編集として分けて送る．削除と同時に別の Space へ移したタブが Archive に入ることは受け入れる（Preview の既知の問題に載せる）．前の版のグループの移行は作らない．Preview の公開の後に共有の記録の形を変える時は，移行が要る．
+<!-- SECTION:NOTES:END -->
