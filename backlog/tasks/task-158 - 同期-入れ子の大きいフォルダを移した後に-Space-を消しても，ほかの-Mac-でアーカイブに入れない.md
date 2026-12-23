@@ -4,9 +4,10 @@ title: '同期: 入れ子の大きいフォルダを移した後に Space を消
 status: To Do
 assignee: []
 created_date: '2026-12-23T17:22:04Z'
+updated_date: '2026-12-23T17:29:17Z'
 labels: []
 dependencies: []
-priority: medium
+priority: high
 ordinal: 164000
 ---
 
@@ -23,3 +24,9 @@ ordinal: 164000
 - [ ] #3 フォルダを小さくするか消すと，再起動の後でも進み，後から参加した Mac も含めて一致する
 - [ ] #4 保留がアーカイブの保存期間を越えて続いても，フォルダとタブがどの Mac からも消えない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24（決定 350，352，調査 73 の途中）: 入れ子の場面で，保留が 1 年を越えると，期限の削除で元の Mac を含む全部の Mac からタブが消える（試験で 500 個）．元の Mac が先に同期した時も 128 個消す．利用者の操作は要らない．直下の場面では消えない．Stable の前に必ず直す．Preview の前に繰り上げる条件は決定 352．
+<!-- SECTION:NOTES:END -->
