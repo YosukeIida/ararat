@@ -4,6 +4,7 @@ title: '同期の小さい不具合: 仮置きの写しの置換と，外れた�
 status: To Do
 assignee: []
 created_date: '2026-12-22T17:39:45Z'
+updated_date: '2026-12-23T03:16:19Z'
 labels: []
 dependencies: []
 priority: low
@@ -22,4 +23,11 @@ ordinal: 139000
 <!-- AC:BEGIN -->
 - [ ] #1 pin の保存に失敗した瞬間の写しで開いた Mac も，確認の後に置換できる
 - [ ] #2 import で作った復元が期限で外れたときも，今ある通知が出る
+- [ ] #3 写しの置換の途中で先頭が変わったときの文が，置換の画面にある操作を案内する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+3（決定 269，reports/syncbusy-review-2-48.md の 5）: 写しの置換の途中でグループの先頭が変わり続けると，ペアリング用の「The workspace changed. Choose Review Later, …」が出る．置換の画面にはそのボタンが無い．もう一度押せば進む．前からある．
+<!-- SECTION:NOTES:END -->
