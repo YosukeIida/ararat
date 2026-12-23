@@ -5,7 +5,11 @@ import Testing
 
 final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     var recoverySlot: (any SyncCredentialSlot)?
-    func recoveryRead() throws -> Data? { try recoverySlot?.recoveryRead() }
+    var failRecoveryRead = false
+    func recoveryRead() throws -> Data? {
+        if failRecoveryRead { throw CoreError.Store(message: "Keychain is locked.") }
+        return try recoverySlot?.recoveryRead()
+    }
     func recoverySave(expected: Data?, next: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
     func recoveryInstall(expected: Data, credentials: Data, backup: String) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
     func recoveryClear(expected: Data) throws { try recoverySlot?.recoveryClear(expected: expected) }
