@@ -1,5 +1,9 @@
+mod recovery;
+pub use recovery::*;
 pub(super) mod rotation;
 pub use rotation::*;
+mod replica_rotation;
+pub use replica_rotation::*;
 mod reenrollment;
 pub use reenrollment::*;
 use super::*;
@@ -25,8 +29,6 @@ pub struct SyncDeviceStatus {
     pub id: Vec<u8>,
     pub revision: u64,
     pub own: bool,
-    pub acknowledged: bool,
-    pub ack_expected: bool,
     pub joined_with_phrase: bool,
 }
 
@@ -82,7 +84,6 @@ fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
 pub enum SyncResetReason {
     ClockConflict,
     MissingProofs,
-    MembershipChanged,
 }
 
 #[derive(uniffi::Record, Clone, PartialEq)]
@@ -98,7 +99,6 @@ impl From<Review> for SyncResetReview {
             reason: match review.reason {
                 StopReason::ClockConflict => SyncResetReason::ClockConflict,
                 StopReason::MissingProofs => SyncResetReason::MissingProofs,
-                StopReason::MembershipChanged => SyncResetReason::MembershipChanged,
             },
             edits: review.edits as u64,
             generation: review.generation,
@@ -109,10 +109,9 @@ impl From<Review> for SyncResetReview {
 #[derive(uniffi::Enum)]
 pub enum SyncReplicaProgress {
     Current,
+    Rotated { credentials: Vec<u8> },
     Wait { retry_at_seconds: u64, relay_now_seconds: u64 },
-    NewBase,
     Review { review: SyncResetReview },
-    DeviceChange,
 }
 
 #[derive(uniffi::Enum)]
@@ -172,6 +171,16 @@ impl Transport for ReplicaTransport {
 }
 
 impl Credentials {
+    fn rotated(&self, replica: &Replica<'_>, epoch: u64, keys: &EpochSecrets) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
+        let next = Self {
+            origin: self.origin.clone(), generation: self.generation, group: self.group,
+            genesis: self.genesis, operator: self.operator, signing: self.signing, sealing: self.sealing,
+            content: *keys.content, recovery: *keys.recovery, epoch,
+        };
+        let credentials = serde_json::to_vec(&next).map_err(|_| StoreError::new("Cannot encode sync credentials.".into()))?;
+        Ok((replica.devices(epoch)?, SyncReplicaProgress::Rotated { credentials }))
+    }
+
     fn sync_replica(
         &self,
         replica: &mut Replica<'_>,
@@ -180,12 +189,25 @@ impl Credentials {
         mut periodic: bool,
         flush: bool,
     ) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
+        if replica.replaced_by().is_some() { return Err(StoreError("Writer replaced".into(), StoreFailure::SyncReview)); }
+        if replica.retired() { return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview)); }
         if replica.review().is_some() || replica.forked() {
             return Err(StoreError::new("Sync stopped pending review".into()));
         }
+        if let Some((epoch, keys)) = replica.pending_handoff(&self.sealing, self.genesis)? {
+            if self.epoch < epoch {
+                return self.rotated(replica, epoch, &keys);
+            }
+            if self.epoch != epoch || self.content != *keys.content || self.recovery != *keys.recovery {
+                return Err(StoreError::new("Saved rotation credentials do not match.".into()));
+            }
+            replica.confirm_handoff()?;
+        }
         replica.devices(self.epoch)?;
         let now = || client.time();
-        let mut verified = None;
+        let mut verified: Option<Epoch> = None;
+        let mut rotation: Option<(Vec<u8>, EpochSecrets)> = None;
+        let mut restarts = 0;
         let mut sample = None;
         let progress = loop {
             let local = replica.local_workspace()?;
@@ -198,21 +220,49 @@ impl Credentials {
                 }
             }
             periodic &= poll.ack.is_none();
-            let refused = matches!(&poll.sync, Err(e) if *e == StoreError::http(401));
-            if verified.is_none() && (refused || matches!(poll.sync, Ok(Progress::ResetRoster | Progress::NewBase))) {
+            let mut sync = poll.sync;
+            let following = verified.is_some();
+            if matches!(sync, Ok(Progress::NewBase)) && let Some((handoff, keys)) = rotation.take() {
+                let epoch = verified.as_ref().unwrap();
+                sync = match replica.follow_rotation(client, epoch, &self.content, &keys, handoff) {
+                    Ok(true) => return self.rotated(replica, epoch.epoch(), &keys),
+                    Ok(false) => Err(StoreError::http(409)),
+                    Err(error) => Err(error),
+                };
+            }
+            let refused = matches!(&sync, Err(StoreError(_, StoreFailure::Http(401 | 403, _))));
+            let retry = following && matches!(&sync, Err(StoreError(_, StoreFailure::Http(401 | 409, _))));
+            if retry || verified.is_none() && (refused || matches!(sync, Ok(Progress::ResetRoster | Progress::NewBase))) {
                 let bootstrap = client.replica_bootstrap(now()?, &self.operator)?;
-                if refused && bootstrap.epoch == self.epoch { return Err(poll.sync.unwrap_err()) }
                 let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
+                if replica.confirm_replacement(&roster)? {
+                    return Err(StoreError("Writer replaced".into(), StoreFailure::SyncReview));
+                }
+                if replica.confirm_removal(&roster)? {
+                    return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview));
+                }
+                if retry {
+                    let prior = verified.as_ref().unwrap();
+                    let revision = prior.revision() as usize;
+                    if bootstrap.epoch < prior.epoch() || bootstrap.revisions.len() <= revision
+                        || ararat_core::sync::crypto::digest(&bootstrap.revisions[revision - 1]) != prior.roster_tip()
+                    {
+                        return Err(sync.unwrap_err());
+                    }
+                    if restarts >= 2 { return Err(StoreError::network()); }
+                    restarts += 1;
+                }
+                if refused && bootstrap.epoch == self.epoch { return Err(sync.unwrap_err()) }
                 let mut content = Zeroizing::new(self.content);
                 if bootstrap.epoch != self.epoch {
                     let device = ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(&self.signing));
-                    if !roster.active_devices().iter().any(|(id, _)| *id == device) {
-                        return Err(StoreError::new("Signed roster no longer admits this device".into()));
-                    }
                     let handoff = bootstrap.handoff.ok_or_else(|| StoreError::new("Missing epoch handoff".into()))?;
                     let keys = roster.open_handoff(bootstrap.epoch, &device, &self.sealing, &handoff)?;
                     *content = keys[1];
                     read = epoch_key(&content, self.group, bootstrap.epoch, "relay");
+                    rotation = Some((handoff, EpochSecrets {
+                        content: Zeroizing::new(keys[1]), recovery: Zeroizing::new(keys[0]),
+                    }));
                 }
                 let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &content)?;
                 if bootstrap.epoch < self.epoch || epoch.roster_tip() != bootstrap.tip {
@@ -222,7 +272,7 @@ impl Credentials {
                 verified = Some(epoch);
                 continue;
             }
-            match poll.sync? {
+            match sync? {
                 Progress::Current => break SyncReplicaProgress::Current,
                 Progress::Wait(retry_at_seconds) => break SyncReplicaProgress::Wait {
                     retry_at_seconds, relay_now_seconds: now()?,
@@ -230,13 +280,12 @@ impl Credentials {
                 Progress::ResetRoster => return Err(StoreError::new("Roster changed during reset".into())),
                 Progress::NewBase => {
                     let Some(epoch) = &verified else { unreachable!() };
-                    if !replica.admission_pending() { break SyncReplicaProgress::NewBase }
-                    match replica.follow_admission(client, epoch.roster(), &self.content, &read, now()?) {
-                        Ok(true) => verified = None,
-                        Ok(false) => break SyncReplicaProgress::NewBase,
-                        Err(e) if e.0 == "Invalid roster transition" => break SyncReplicaProgress::DeviceChange,
-                        Err(e) => return Err(e),
+                    if !replica.admission_pending()
+                        || !replica.follow_admission(client, epoch.roster(), &self.content, &read, now()?)?
+                    {
+                        return Err(StoreError::http(409));
                     }
+                    verified = None;
                 }
             }
         };
@@ -249,8 +298,28 @@ impl Credentials {
     }
 }
 
+impl WorkspaceStore {
+    fn refresh_replica_workspace(&self, replica: &Replica<'_>) -> SyncResult<bool> {
+        let mut workspace = self.workspace.lock().unwrap();
+        self.store.flush()?;
+        let current = replica.local_workspace()?;
+        let installed = **workspace != current;
+        if installed {
+            self.install_received(&mut workspace, current);
+        }
+        Ok(installed)
+    }
+}
+
 #[uniffi::export]
 impl WorkspaceStore {
+    pub fn restore_replica_join(&self, bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
+        if self.replica_active() && !self.store.replica_retired()? {
+            return Err(invalid("The workspace already joined."));
+        }
+        restore_replica(bytes, platform, Some(self))
+    }
+
     pub fn schedule_replica(
         &self,
         bytes: Vec<u8>,
@@ -260,7 +329,7 @@ impl WorkspaceStore {
         let credentials = Credentials::read(bytes)?;
         let transport = ReplicaTransport(Platform(platform));
         Ok(self.store.with_replica(|replica| {
-            if replica.review().is_some() || replica.forked() { return Ok(None) }
+            if replica.retired() || replica.review().is_some() || replica.forked() { return Ok(None) }
             if !resumed && !replica.has_sendable_edits() { return Ok(None) }
             let client = Client::new(&transport, &credentials.origin, credentials.group,
                 credentials.generation, Zeroizing::new(credentials.signing))?;
@@ -316,13 +385,7 @@ impl WorkspaceStore {
                 Receive::Full(replica) => replica,
             };
             let result = credentials.sync_replica(replica, &client, read.clone(), periodic, flush);
-            let mut workspace = self.workspace.lock().unwrap();
-            self.store.flush()?;
-            let current = replica.local_workspace()?;
-            let installed = **workspace != current;
-            if installed {
-                self.install_received(&mut workspace, current);
-            }
+            let installed = self.refresh_replica_workspace(replica)?;
             if replica.forked() {
                 return Err(StoreError("Sync stopped because the history conflicts with this Mac. Edits are saved here.".into(), StoreFailure::SyncReview));
             }
@@ -414,6 +477,14 @@ impl WorkspaceStore {
         Ok(self.store.cancel_replica_pairing(device)?)
     }
 
+    pub fn replica_installed(&self, bytes: Vec<u8>) -> Result<bool, CoreError> {
+        Ok(self.store.replica_installed(sync_fixed(sync_credential_device(bytes)?)?)?)
+    }
+
+    pub fn replica_retired(&self) -> Result<bool, CoreError> {
+        Ok(self.store.replica_retired()?)
+    }
+
     pub fn replica_active(&self) -> bool {
         self.store.replica_active()
     }
@@ -475,21 +546,7 @@ impl SyncGroupAction {
     }
 
     pub fn replica_devices(&self) -> Result<Vec<SyncDeviceStatus>, CoreError> {
-        Ok(self.devices(self.device.keys.candidate()?.id, &[]))
-    }
-
-    pub fn device_status(
-        &self,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Vec<SyncDeviceStatus>, CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        let id = self.device.keys.candidate()?.id;
-        let epoch = &self.epoch;
-        let seconds = client.time()?;
-        let seed = epoch_key(&self.secrets.content, epoch.group(), epoch.epoch(), "relay");
-        let acknowledgments = client.verified_acks(epoch, seconds, &seed)?;
-        Ok(self.devices(id, &acknowledgments))
+        Ok(self.devices(self.device.keys.candidate()?.id))
     }
 
     pub fn ack_epoch(&self, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
@@ -587,7 +644,7 @@ impl SyncGroupAction {
 }
 
 impl SyncGroupAction {
-    fn devices(&self, id: Device, acknowledgments: &[Device]) -> Vec<SyncDeviceStatus> {
+    fn devices(&self, id: Device) -> Vec<SyncDeviceStatus> {
         let epoch = &self.epoch;
         epoch
             .roster()
@@ -597,8 +654,6 @@ impl SyncGroupAction {
                 id: member.to_vec(),
                 revision,
                 own: member == id,
-                acknowledged: acknowledgments.contains(&member),
-                ack_expected: epoch.expects_acknowledgment(&member),
                 joined_with_phrase: epoch.roster().admitted_by_recovery(&member),
             })
             .collect()
@@ -706,28 +761,44 @@ impl Credentials {
 
 #[uniffi::export]
 pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
+    restore_replica(bytes, platform, None)
+}
+
+fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Option<&WorkspaceStore>) -> Result<Arc<SyncGroupAction>, CoreError> {
     let credentials = Credentials::read(bytes)?;
     let adapter = ReplicaTransport(Platform(platform));
     let client = Client::new(&adapter, &credentials.origin, credentials.group,
         credentials.generation, Zeroizing::new(credentials.signing))?;
     let bootstrap = client.replica_bootstrap(client.time()?, &credentials.operator)?;
     let roster = Roster::verify(&bootstrap.revisions, credentials.group, credentials.generation, credentials.genesis)?;
-    if bootstrap.epoch != credentials.epoch || !roster.active_devices().iter().any(|(id,_)| *id == ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(&credentials.signing))) {
-        return Err(invalid("The initial group changed. Review the workspace again."));
-    }
-    let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &credentials.content)?;
-    if epoch.roster_tip() != bootstrap.tip {
+    let keys = credentials.device_keys();
+    let local = keys.candidate()?.id;
+    let revisions = bootstrap.revisions.len() as u64;
+    let secrets = if let Some(workspace) = joining {
+        if bootstrap.epoch < credentials.epoch {
+            return Err(invalid("The relay returned an older epoch."));
+        }
+        let (target, _) = workspace.store.sync_paired_pin(local)?;
+        if !target.still_admitted(&keys, &roster)? {
+            return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
+        }
+        target.open_handoff(&keys, &roster, bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing admission handoff"))?)?
+    } else {
+        if bootstrap.epoch != credentials.epoch || !roster.active_devices().iter().any(|(id,_)| *id == local) {
+            return Err(invalid("The initial group changed. Review the workspace again."));
+        }
+        EpochSecrets {
+            content: Zeroizing::new(credentials.content), recovery: Zeroizing::new(credentials.recovery),
+        }
+    };
+    let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &secrets.content)?;
+    if epoch.roster_tip() != bootstrap.tip || epoch.revision() != revisions {
         return Err(invalid("Bootstrap does not match the signed roster."));
     }
     Ok(Arc::new(SyncGroupAction {
-        download: Mutex::new(Some(Default::default())),
+        download: Mutex::new(Some(joining.and_then(|w| w.receive.lock().unwrap().join.take()).unwrap_or_default())),
         origin: credentials.origin.clone(), operator: credentials.operator, epoch: Arc::new(epoch),
-        secrets: EpochSecrets {
-            content: Zeroizing::new(credentials.content), recovery: Zeroizing::new(credentials.recovery),
-        },
-        device: Arc::new(SyncDeviceAction { keys: DeviceKeys {
-            signing: Zeroizing::new(credentials.signing), sealing: Zeroizing::new(credentials.sealing),
-        }}),
+        secrets, device: Arc::new(SyncDeviceAction { keys }),
     }))
 }
 
@@ -840,7 +911,7 @@ pub fn run_credential_sync(
             sealing: Zeroizing::new(credentials.sealing),
         }}),
     });
-    let devices = group.devices(group.device.keys.candidate()?.id, &result.acknowledgments);
+    let devices = group.devices(group.device.keys.candidate()?.id);
     Ok(SyncReceipt {
         group, devices, history_resume: result.history_resume, wait: result.wait, daily_limit: result.daily_limit,
         waiting_for_lease: result.waiting_for_lease, heads_changed: result.heads_changed,
@@ -1004,8 +1075,6 @@ impl SyncRecoveryAction {
                 id: id.to_vec(),
                 revision,
                 own: false,
-                acknowledged: false,
-                ack_expected: false,
                 joined_with_phrase: self.group.epoch.roster().admitted_by_recovery(&id),
             })
             .collect()

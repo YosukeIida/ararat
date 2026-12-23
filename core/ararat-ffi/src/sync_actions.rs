@@ -339,8 +339,21 @@ impl SyncGroupAction {
             };
             let paced = self.client(platform)?.with_relay_clock(&clock);
             let join = if installing { Creator::approved_join } else { Creator::join };
-            run(join(&workspace.store, &paced, &self.epoch, &self.secrets.content, &mut cache)?)
+            match join(&workspace.store, &paced, &self.epoch, &self.secrets.content, &mut cache) {
+                Err(e) if e.1 == StoreFailure::GroupKeyChanged => {
+                    let next = workspace.restore_replica_join(self.credential_bytes()?, platform.0.clone())?;
+                    if next.epoch.epoch() > self.epoch.epoch() {
+                        return Err(StoreError::join_changed().into());
+                    }
+                    Err(e.into())
+                }
+                result => run(result?),
+            }
         })();
+        if matches!(result, Err(CoreError::Sync { kind: SyncFailureKind::JoinChanged, .. })) {
+            cache.restart_pages();
+            workspace.receive.lock().unwrap().join = Some(std::mem::take(&mut cache));
+        }
         let keep = match &result {
             Ok(_) => !installing,
             Err(CoreError::Sync {kind: SyncFailureKind::RelayBusy {..} | SyncFailureKind::TemporaryNetwork | SyncFailureKind::JoinPending, ..}) => true,
@@ -350,7 +363,7 @@ impl SyncGroupAction {
         result
     }
 
-    fn client<'a>(&self, platform: &'a Platform) -> SyncResult<Client<'a>> {
+    fn client<'a>(&self, platform: &'a dyn ararat_core::sync::transport::Transport) -> SyncResult<Client<'a>> {
         Client::new(
             platform,
             &self.origin,

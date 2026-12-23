@@ -20,9 +20,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 mod base;
+mod transitions;
+pub use transitions::VerifiedRotation;
+use transitions::RotationDownload;
+pub(crate) use poll::PollCache;
 mod creator;
 mod join;
-pub use join::JoinDownload;
+pub use join::{JoinDownload, RecoveryCandidate};
 pub use creator::Creator;
 pub(super) use creator::creator_head;
 mod journal;
@@ -40,7 +44,7 @@ thread_local! {
 mod reset;
 mod retention;
 pub(crate) mod rotation;
-pub use rotation::{RotationBase, RotationPayload, RotationStatus, RotationStep};
+pub use rotation::{RecoveryPlan, RecoveryStep, Recovered, RotationBase, RotationPayload, RotationStatus, RotationStep};
 mod send;
 pub(super) use send::import_conflict;
 pub use pace::{Limit, SendStatus};
@@ -166,6 +170,12 @@ impl Intent {
 #[derive(Serialize, Deserialize)]
 struct Image {
     pin: StatePin,
+    #[serde(default)]
+    replaced_by: Option<Device>,
+    #[serde(default)]
+    removed: bool,
+    #[serde(default)]
+    inherited_ack: Vec<(Device, Group)>,
     ack_limit: u64,
     contact: Contacts,
     recovery: Recovery,
@@ -174,6 +184,8 @@ struct Image {
     restore_offset: u64,
     #[serde(default)]
     review_generation: Option<u64>,
+    #[serde(default)]
+    rotation_review: Option<Digest>,
     directory: Directory,
     #[serde(skip)]
     map: Map,
@@ -182,6 +194,10 @@ struct Image {
     queue: VecDeque<Intent>,
     attempt: Option<Vec<u8>>,
     receipt: Option<(u64, Digest)>,
+    #[serde(default)]
+    handoff: Option<(crypto::HandoffScope, Digest, Vec<u8>)>,
+    #[serde(default)]
+    rotation_install: Option<(Digest, Option<Digest>)>,
     imported: i64,
     expiry_retry: u64,
 }
@@ -197,6 +213,7 @@ pub struct Replica<'a> {
     #[cfg(test)]
     local_time: Option<(u64, super::clock::Reading)>,
     admission: Option<Vec<u8>>,
+    rotation_download: RotationDownload,
     first_page: Option<(u64, Result<Reply>)>,
     plan_send: bool,
     next_send: Option<u64>,
@@ -226,6 +243,7 @@ fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS sync_replica(
  slot INTEGER PRIMARY KEY, image BLOB NOT NULL, anchor BLOB NOT NULL, prior BLOB);
  CREATE TABLE IF NOT EXISTS sync_rows(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS sync_retirement(slot INTEGER PRIMARY KEY, device BLOB NOT NULL, proof BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_removals(slot INTEGER PRIMARY KEY, count INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_rotation_notice(device BLOB PRIMARY KEY, hash BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_rotation(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
@@ -470,6 +488,10 @@ impl<'a> Replica<'a> {
             notices: vec![],
             restore_offset: 0,
             review_generation: None,
+            rotation_review: None,
+            replaced_by: None,
+            removed: false,
+            inherited_ack: vec![],
             ack_limit: pin.manifest()?.revision,
             pin,
             directory,
@@ -478,6 +500,8 @@ impl<'a> Replica<'a> {
             queue: VecDeque::new(),
             attempt: None,
             receipt: None,
+            handoff: None,
+            rotation_install: None,
             imported: 0,
             expiry_retry: 0,
         };
@@ -494,12 +518,17 @@ impl<'a> Replica<'a> {
             #[cfg(test)]
             local_time: None,
             admission: None,
+            rotation_download: Default::default(),
             first_page: None,
             plan_send: false,
             next_send: None,
         })
     }
     pub fn open(db: &'a Connection, pins: &'a dyn PinStorage) -> Result<Self> {
+        Self::load_writer(db, pins, false)
+    }
+
+    fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool) -> Result<Self> {
         schema(db)?;
         let tx = db.unchecked_transaction()?;
         let (slot, raw, anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
@@ -512,7 +541,7 @@ impl<'a> Replica<'a> {
         if slot == 1 {
             activate(db, pins, &image, &anchor, prior, refresh)?;
         }
-        if pins.read()?.as_ref() != Some(&anchor) {
+        if !restoring && pins.read()?.as_ref() != Some(&anchor) {
             return Err(invalid("Restored sync writer"));
         }
         let mut replica = Self {
@@ -527,6 +556,7 @@ impl<'a> Replica<'a> {
             #[cfg(test)]
             local_time: None,
             admission: None,
+            rotation_download: Default::default(),
             first_page: None,
             plan_send: false,
             next_send: None,
@@ -549,7 +579,11 @@ impl<'a> Replica<'a> {
         self.persist_checked(change, |_| Ok(()))
     }
 
-    fn persist_checked(&mut self, mut change: Change, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
+    fn persist_checked(&mut self, change: Change, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
+        self.persist_anchored(change, None, check)
+    }
+
+    fn persist_anchored(&mut self, mut change: Change, replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
         let old = self.anchor.take();
         if matches!(change, Change::Receive { .. }) {
             self.import_pending()?;
@@ -587,11 +621,18 @@ impl<'a> Replica<'a> {
                 r.get(0)
             })
             .optional()?;
-        if prior != old || self.pins.read()? != prior {
+        if prior != old {
             return Err(invalid("Stale sync writer"));
         }
-        if matches!(change, Change::Install) {
-            tx.execute_batch("DELETE FROM sync_rotation; DELETE FROM sync_rotation_notice;")?;
+        if replacement.is_some() {
+            tx.execute("UPDATE sync_pace SET reservation=NULL,schedule=NULL", [])?;
+        }
+        if matches!(change, Change::Install) || replacement.is_some() && !matches!(change, Change::Recover) {
+            tx.execute_batch("DELETE FROM sync_rotation WHERE slot>=-1; DELETE FROM sync_rotation_notice;")?;
+        }
+        let prior = replacement.unwrap_or(prior);
+        if self.pins.read()? != prior {
+            return Err(invalid("Stale sync writer"));
         }
         if matches!(change, Change::Reset) {
             if !captured(&tx, self.image.imported)?.is_empty() {

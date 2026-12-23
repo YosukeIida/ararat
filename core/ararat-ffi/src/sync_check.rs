@@ -134,6 +134,10 @@ mod tests {
     struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<SyncHttpResponse>>, Mutex<std::sync::Weak<WorkspaceStore>>, Arc<crate::SyncRelayClock>, std::sync::atomic::AtomicU64);
 
     impl SyncPlatform for Slot {
+        fn recovery_read(&self) -> Result<Option<Vec<u8>>, CoreError> { unreachable!() }
+        fn recovery_save(&self, _: Option<Vec<u8>>, _: Vec<u8>) -> Result<(), CoreError> { unreachable!() }
+        fn recovery_install(&self, _: Vec<u8>, _: Vec<u8>, _: String) -> Result<(), CoreError> { unreachable!() }
+        fn recovery_clear(&self, _: Vec<u8>) -> Result<(), CoreError> { unreachable!() }
         fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.4.clone() }
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
         fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
@@ -683,6 +687,10 @@ mod tests {
     }
 
     impl SyncPlatform for Cycling {
+        fn recovery_read(&self) -> Result<Option<Vec<u8>>, CoreError> { unreachable!() }
+        fn recovery_save(&self, _: Option<Vec<u8>>, _: Vec<u8>) -> Result<(), CoreError> { unreachable!() }
+        fn recovery_install(&self, _: Vec<u8>, _: Vec<u8>, _: String) -> Result<(), CoreError> { unreachable!() }
+        fn recovery_clear(&self, _: Vec<u8>) -> Result<(), CoreError> { unreachable!() }
         fn relay_clock(&self) -> Arc<crate::SyncRelayClock> { self.pins.relay_clock() }
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
         fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
@@ -1667,6 +1675,13 @@ fn sync_retry_uses_the_failure_source() {
         assert!(matches!(CoreError::from(error), CoreError::Sync { kind: SyncFailureKind::TemporaryNetwork, .. }));
     }
     assert!(matches!(CoreError::from(StoreError::http(429)), CoreError::Sync { kind: SyncFailureKind::RelayBusy { retry_after: None }, .. }));
+    for delay in [None, Some(1), Some(300), Some(86400)] {
+        let error = StoreError::http_retry(507, delay);
+        assert!(matches!(CoreError::rotation(error), CoreError::Sync {
+            kind: SyncFailureKind::RelayLimit { retry_after }, ..
+        } if retry_after == delay));
+    }
+    assert!(matches!(CoreError::from(StoreError::http(507)), CoreError::Store { message } if message == "Relay returned HTTP 507"));
     for status in [401, 403, 409, 426, 507, 524] {
         assert!(matches!(CoreError::from(StoreError::http(status)), CoreError::Store { .. }));
     }

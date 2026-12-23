@@ -351,8 +351,7 @@ extension SyncResetReview {
         let confirm: String
     }
 
-    var choice: Choice? {
-        guard reason != .membershipChanged else { return nil }
+    var choice: Choice {
         if edits == 0 {
             return Choice(detail: "To continue, match your other Macs.", title: "Match your other Macs?",
                           body: nil, confirm: "Match")
@@ -395,15 +394,9 @@ struct SyncSettingsPane: View {
             if let review = model.status.resetReview {
                 card(review.heading) {
                     Text(verbatim: review.message)
-                    if let choice = review.choice {
-                        Text(verbatim: choice.detail)
-                        Button(choice.button) { confirmation = review }
-                    }
+                    Text(verbatim: review.choice.detail)
+                    Button(review.choice.button) { confirmation = review }
                     if let error = model.error { Text(verbatim: error) }
-                }
-            } else if model.status.pausedForDeviceChange {
-                card("Connection") {
-                    Text("Sync is paused. This Mac needs to catch up after a device change. Your edits are kept on this Mac.")
                 }
             } else {
                 statusCard
@@ -461,7 +454,7 @@ struct SyncSettingsPane: View {
                     }.textSelection(.enabled)
                 }
             }
-            else if model.status.canSetUp && !model.status.receiving {
+            else if (model.status.canSetUp || model.status.canRejoin) && !model.status.receiving {
                 if model.status.updateNotice {
                     card("Sync was turned off by this update.") {
                         Text("This version of Ararat uses a new sync format. Your tabs, spaces and Archive on this Mac are unchanged.")
@@ -473,17 +466,15 @@ struct SyncSettingsPane: View {
             }
             if model.pairing || model.status.resumingPairing { pairingCard }
         }
-        .alert(confirmation?.choice?.title ?? "", isPresented: Binding(
+        .alert(confirmation?.choice.title ?? "", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { review in
-            if let choice = review.choice {
-                Button(choice.confirm, role: review.edits == 0 ? nil : .destructive) {
-                    model.run { try $0.confirmReset(review) }
-                }
-                Button(choice.cancel, role: .cancel) {}
+            Button(review.choice.confirm, role: review.edits == 0 ? nil : .destructive) {
+                model.run { try $0.confirmReset(review) }
             }
+            Button(review.choice.cancel, role: .cancel) {}
         } message: { review in
-            if let body = review.choice?.body { Text(verbatim: body) }
+            if let body = review.choice.body { Text(verbatim: body) }
         }
         .background { SettingsMarker(id: "sync-settings") }
         .onAppear { model.attach() }
@@ -534,16 +525,18 @@ struct SyncSettingsPane: View {
     private var setupCard: some View {
         card("Set up sync", marker: "sync-setup") {
             if model.rootMode == nil {
-                let create = "Create a sync group"
-                Button(create) {
-                    model.rootMode = .create
-                    model.choices = SyncSettingsChoices()
-                    model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
-                        model.oversized = $0
+                if !model.status.canRejoin {
+                    let create = "Create a sync group"
+                    Button(create) {
+                        model.rootMode = .create
+                        model.choices = SyncSettingsChoices()
+                        model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
+                            model.oversized = $0
+                        }
                     }
+                    .background { SettingsMarker(id: "sync-create", text: create) }
+                    .id("sync-create")
                 }
-                .background { SettingsMarker(id: "sync-create", text: create) }
-                .id("sync-create")
                 Button("Pair with another Mac") { model.rootMode = .pairing }
                     .id("sync-join")
             }
@@ -636,14 +629,6 @@ struct SyncSettingsPane: View {
                     deviceLabel(device)
                     Spacer()
                     if device.own { Text("This Mac").foregroundStyle(.secondary) }
-                }
-            }
-            if model.status.devices.contains(where: \.ackExpected) {
-                DisclosureGroup("Survivor acknowledgments") {
-                    ForEach(model.status.devices.filter(\.ackExpected), id: \.id) { device in
-                        Label(deviceName(device.id), systemImage: device.acknowledged ? "checkmark.circle" : "clock")
-                    }
-                    Text("A Mac can still hold earlier data until it verifies the new epoch.")
                 }
             }
             HStack {
@@ -760,7 +745,9 @@ struct SyncSettingsPane: View {
         case "Relay returned HTTP 403":
             "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
         case "Signed roster no longer admits this device":
-            "The signed roster confirms that this Mac was removed. Its local workspace is retained."
+            "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."
+        case "Writer replaced":
+            "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
         case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
             "The workspace changed. Choose Review Later, then open Review Workspace Merge and check your answers."
         case "Invalid schema-1 item membership", "Invalid record reference or membership clock at author's cut":

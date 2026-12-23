@@ -31,6 +31,7 @@ pub fn command_bar_pasted_text(text: String) -> String {
 pub enum SyncFailureKind {
     TemporaryNetwork,
     RelayBusy { retry_after: Option<u64> },
+    RelayLimit { retry_after: Option<u64> },
     TemporaryDatabase,
     InterruptedReset,
     InterruptedAdmission,
@@ -92,6 +93,14 @@ impl From<StoreError> for CoreError {
 }
 
 impl CoreError {
+    pub fn rotation(error: StoreError) -> Self {
+        if let ararat_core::storage::StoreFailure::Http(507, retry_after) = error.1 {
+            Self::Sync { message: error.0, kind: SyncFailureKind::RelayLimit { retry_after } }
+        } else {
+            error.into()
+        }
+    }
+
     fn interrupted_reset(error: StoreError) -> Self {
         Self::Sync { message: error.0, kind: SyncFailureKind::InterruptedReset }
     }
@@ -244,6 +253,10 @@ impl SyncRelayClock {
 
 #[uniffi::export(foreign)]
 pub trait SyncPlatform: Send + Sync {
+    fn recovery_read(&self) -> Result<Option<Vec<u8>>, CoreError>;
+    fn recovery_save(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError>;
+    fn recovery_install(&self, expected: Vec<u8>, credentials: Vec<u8>, backup: String) -> Result<(), CoreError>;
+    fn recovery_clear(&self, expected: Vec<u8>) -> Result<(), CoreError>;
     fn relay_clock(&self) -> Arc<SyncRelayClock>;
     fn allocate_profiles(&self, count: u64, registered: Vec<String>, existing: Vec<String>) -> Result<Vec<String>, CoreError>;
     fn remove_legacy_sync(&self, backup: Option<String>) -> bool;
@@ -474,10 +487,9 @@ impl WorkspaceStore {
                 return Err(error.into());
             }
         };
-        let (staged, acknowledgments, heads_changed, mut notice, needs_author, can_send) = if let Some(staged) = staged {
+        let (staged, heads_changed, mut notice, needs_author, can_send) = if let Some(staged) = staged {
             let mut staged = if send { self.store.maintain_checkpoint(&catchup, &client, staged, None)? } else { staged };
             let heads_changed = staged.state().heads() != previous_heads;
-            let acknowledgments = std::mem::take(&mut staged.acknowledgments);
             let notice = staged.notice.take();
             let needs_author = staged.needs_active_author();
             let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
@@ -491,10 +503,10 @@ impl WorkspaceStore {
                     StoreError::new(format!("Could not set up {count} synced {noun}. {reason}"))
                 })
             })?;
-            (Some(staged), acknowledgments, heads_changed, notice, needs_author, true)
+            (Some(staged), heads_changed, notice, needs_author, true)
         } else {
-            let (acks, current) = catchup.paused_writer(&client, pins, &self.store)?;
-            (None, acks, false, None, false, current)
+            let current = catchup.paused_writer(&client, pins, &self.store)?;
+            (None, false, None, false, current)
         };
         let relay_millis = relay_now()?;
         let sealed = {
@@ -556,7 +568,7 @@ impl WorkspaceStore {
         let waiting_for_lease = network.waiting_for_lease.get();
         if probe { receive.next_limits = Some((scope, now.saturating_add(3600))); }
         receive.revisions = bootstrap.revisions;
-        Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, acknowledgments, notice, wait, history_resume, daily_limit,
+        Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, notice, wait, history_resume, daily_limit,
             waiting_for_lease, heads_changed, storage_full })
     }
 

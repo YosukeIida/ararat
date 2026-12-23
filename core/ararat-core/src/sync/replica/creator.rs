@@ -108,11 +108,15 @@ impl<'a> Creator<'a> {
     }
 
     fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest)> {
+        self.review_at(backup, choices, self.pin.hash())
+    }
+
+    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest)> {
         let local = read_backup(backup)?;
         let baseline = version(&local)?;
         let mut preview = initial::replica_preview(self.group, &local, choices, &self.state)?;
         preview.approved_content = digest(&pack(&(
-            self.pin.hash(),
+            head,
             self.pairing.map(|(anchor, _)| anchor),
             backup,
             baseline,
@@ -131,6 +135,12 @@ impl<'a> Creator<'a> {
         backup: &Path,
         choices: &Choices,
         approval: Digest,
+    ) -> Result<()> {
+        self.install_as(store, backup, choices, approval, Change::Install)
+    }
+
+    pub(super) fn install_as(
+        self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, change: Change<'_>,
     ) -> Result<()> {
         let (mut preview, baseline) = self.review(backup, choices)?;
         let changed = || if self.pairing.is_some() {
@@ -155,6 +165,16 @@ impl<'a> Creator<'a> {
         store.flush()?;
         let mut replica =
             Replica::new_install(db, pins, self.pin, self.directory, self.map, self.state)?;
+        let mut independent = None;
+        let prior = if installed(db)? {
+            let old = retired(db, pins)?.ok_or_else(changed)?;
+            if self.pairing.is_none() && !matches!(change, Change::Recover) { return Err(changed()); }
+            old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
+            replica.anchor = Some(db.query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| r.get(0))?);
+            independent = Some(pins.read()?);
+            true
+        } else { false };
+        let recovering = matches!(change, Change::Recover);
         replica.image.contact.installed = Some(replica.contact(seconds));
         let mut pending = preview.local_only.clone();
         let edit = crypto::random()?;
@@ -183,10 +203,21 @@ impl<'a> Creator<'a> {
             });
         }
         let state = replica.state().clone();
-        let result = replica.persist_checked(Change::Install, |tx| {
+        let result = replica.persist_anchored(change, independent.clone(), |tx| {
             let local = storage::load(tx)?;
-            if installed(tx)? || store.sync_enabled() || version(&local)? != baseline {
+            if installed(tx)? != prior || store.sync_enabled() || version(&local)? != baseline {
                 return Err(changed());
+            }
+            if prior {
+                retired(tx, pins)?;
+                if independent != Some(pins.read()?) { return Err(changed()); }
+                tx.execute("DELETE FROM sync_retirement", [])?;
+                tx.execute_batch("DELETE FROM sync_rows; DELETE FROM sync_removals; DELETE FROM sync_pages;
+                    DELETE FROM sync_pace; DELETE FROM sync_local_key; DELETE FROM sync_outbox WHERE status='state';
+                    DELETE FROM sync_rotation_notice; DELETE FROM sync_pair_anchor;")?;
+                if recovering {
+                    tx.execute_batch("DELETE FROM sync_rotation WHERE slot>=-1; UPDATE sync_rotation SET slot=-3-slot;")?;
+                }
             }
             super::super::store::apply_mapping(tx, &local, &preview, &pending, &state, seconds.saturating_mul(1000))
         });
@@ -197,10 +228,93 @@ impl<'a> Creator<'a> {
     }
 }
 
+pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<Image>> {
+    if !installed(db)? {
+        if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
+        return Ok(None);
+    }
+    let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
+        "SELECT image, anchor FROM sync_replica WHERE slot=0 AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=1)",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let saved = pins.read()?;
+    let (mut image, ..) = Image::load(db, &raw, &anchor)?;
+    if saved.as_ref() == Some(&anchor) && (image.removed || image.replaced_by.is_some()) {
+        return Ok(Some(image));
+    }
+    let proof: Option<Vec<u8>> = db.query_row("SELECT proof FROM sync_retirement WHERE slot=1 AND device=?1", [image.pin.stored.local], |r| r.get(0)).optional()?;
+    let Some(proof) = proof else { return Err(invalid("Recovery already installed")); };
+    let (genesis, entries): (Device, Vec<Vec<u8>>) = unpack(&proof)?;
+    let manifest = image.pin.manifest()?;
+    let scope = tuple::<6>(&manifest.scope)?;
+    let roster = Roster::verify(&entries, fixed(&scope[2])?, fixed(&scope[1])?, genesis)?;
+    image.check_authority(&roster)?;
+    if let Some(raw) = saved {
+        let (_, pin, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
+        if pin.local != image.pin.stored.local { return Err(invalid("Different independent writer")); }
+        let previous = std::mem::replace(&mut image.pin.stored, pin);
+        image.check_authority(&roster)?;
+        if manifest.revision > image.revision()? { image.pin.stored = previous; }
+    }
+    image.replaced_by = Some(roster.replacement_for(image.pin.stored.local)
+        .ok_or_else(|| invalid("Missing signed replacement"))?);
+    Ok(Some(image))
+}
+
+impl Image {
+    pub(super) fn check_rejoin(&self, group: Group, revision: u64, hash: Digest, local: Device) -> Result<()> {
+        let prior = self.pin.manifest()?;
+        if self.pin.stored.local == local || (fixed::<16>(&tuple::<6>(&prior.scope)?[2])? == group
+            && (revision < prior.revision || revision == prior.revision && hash != self.pin.hash())) {
+            return Err(invalid("New admission conflicts with the previous pin"));
+        }
+        Ok(())
+    }
+}
+
 impl Store {
+    pub fn remember_replacement(&self, epoch: &Epoch, entries: &[Vec<u8>], old: Device, new: Device) -> Result<()> {
+        self.with_replica_connection(|db, pins| {
+            let writer = Replica::load_writer(db, pins, true)?;
+            if writer.image.pin.stored.local == new { return Ok(()); }
+            if writer.image.pin.stored.local != old || epoch.roster().replacement_for(old) != Some(new) {
+                return Err(invalid("Missing signed replacement"));
+            }
+            writer.check_pinned_roster(epoch.roster())?;
+            let proof = pack(&(epoch.roster().genesis_key, entries))?;
+            db.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![old, proof])?;
+            Ok(())
+        })
+    }
+
+    pub fn replica_installed(&self, device: Device) -> Result<bool> {
+        self.with_replica(|r| Ok(!r.retired() && r.image.pin.stored.local == device))
+    }
+
+    pub fn replica_retired(&self) -> Result<bool> {
+        if !self.replica_active() { return Ok(false); }
+        self.with_replica_connection(|db, pins| {
+            if let Ok(r) = Replica::open(db, pins) {
+                if r.retired() { return Ok(true); }
+                if !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement WHERE device=?1)", [r.image.pin.stored.local], |r| r.get::<_,bool>(0))? { return Ok(false); }
+            }
+            Ok(retired(db, pins)?.is_some())
+        })
+    }
+
     pub fn cancel_replica_pairing(&self, device: Device) -> Result<()> {
         let _connection = self.replica_db.try_lock().map_err(|_| invalid("A sync operation is already in progress"))?;
         let pins = self.pins.clone().ok_or_else(|| invalid("Independent sync pins are required"))?;
+        let retired = self.replica_active() && _connection.as_ref()
+            .is_some_and(|db| retired(db, pins.as_ref()).is_ok_and(|old| old.is_some()));
+        if retired {
+            return self.sync_transaction(move |tx| {
+                let prior = self::retired(tx, pins.as_ref())?.ok_or_else(|| invalid("Missing retired writer"))?;
+                if prior.pin.stored.local == device { return Err(invalid("Cannot cancel installed device")); }
+                tx.execute("DELETE FROM sync_pair_anchor WHERE device=?1", [device])?;
+                Ok(())
+            });
+        }
         self.sync_transaction(move |tx| {
             if pins.read()?.is_some() {
                 return Err(invalid("This Mac has already installed sync."));

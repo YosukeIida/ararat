@@ -1,7 +1,7 @@
 use super::*;
 
 impl StatePin {
-    fn manifest_hash(&self, revision: u64) -> Result<Digest> {
+    pub(super) fn manifest_hash(&self, revision: u64) -> Result<Digest> {
         if revision == self.manifest()?.revision {
             return Ok(self.hash());
         }
@@ -45,14 +45,16 @@ impl StatePin {
 }
 
 impl Replica<'_> {
-    fn check_ack(&self, ack: &Value) -> Result<(u64, u64)> {
+    fn check_ack(&self, pin: &StatePin, ack: &Value) -> Result<(u64, u64)> {
         let [value, signature] = tuple(ack)?;
         let [scope, incarnation, revision, hash, time] = tuple(value)?;
-        let pin = &self.image.pin;
-        let (key, local) = pin.member(pin.stored.local)?;
+        let current = pin.member(pin.stored.local)?;
+        let inc = fixed::<16>(incarnation)?;
+        let (key, local) = self.image.inherited_ack.iter().copied()
+            .find(|(_, prior)| *prior == inc).unwrap_or(current);
         let revision = natural(revision)?;
         if revision > self.image.ack_limit
-            || fixed::<16>(incarnation)? != local
+            || inc != local
             || tuple::<6>(scope)?[..3] != tuple::<6>(&pin.manifest()?.scope)?[..3]
             || (revision >= pin.floor && pin.manifest_hash(revision)? != fixed::<32>(hash)?)
         {
@@ -65,23 +67,27 @@ impl Replica<'_> {
         )?;
         Ok((revision, natural(time)?))
     }
-    pub(super) fn receipt_time(&mut self, row: &Value, posted: bool) -> Result<()> {
-        if row.is_null() && !posted {
-            return Ok(());
-        }
+    pub(super) fn check_receipt(&self, pin: &StatePin, row: &Value, posted: bool) -> Result<(Digest, u64)> {
         let [highest, report, accepted] = tuple(row)?;
-        let (position, _) = self.check_ack(highest)?;
+        let (position, _) = self.check_ack(pin, highest)?;
         if posted && position != self.image.ack_limit {
             return Err(invalid("Unexpected ACK receipt"));
         }
-        let (reported, time) = self.check_ack(report)?;
+        let (reported, time) = self.check_ack(pin, report)?;
         let accepted = natural(accepted)?;
         if reported > position || accepted > time || time - accepted > 120 {
             return Err(invalid("Invalid accepted contact"));
         }
+        Ok((digest(&encode(report)), accepted))
+    }
+    pub(super) fn receipt_time(&mut self, row: &Value, posted: bool) -> Result<()> {
+        if row.is_null() && !posted {
+            return Ok(());
+        }
+        let (hash, accepted) = self.check_receipt(&self.image.pin, row, posted)?;
         let contacts = &mut self.image.contact;
         if let Some((id, sample)) = &contacts.pending
-            && *id == digest(&encode(report))
+            && *id == hash
         {
             if contacts
                 .confirmed

@@ -16,6 +16,8 @@ pub(super) enum Phase {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Job {
+    #[serde(default)]
+    pub approval: Option<Digest>,
     pub tip: Digest,
     pub revision: u64,
     pub seal: Device,
@@ -30,11 +32,26 @@ pub(super) struct Job {
 }
 
 #[derive(Default)]
-pub(super) struct Record(Option<Vec<u8>>);
+pub(super) struct Record(Option<Vec<u8>>, bool);
 
-fn current(db: &Connection) -> Result<Option<Vec<u8>>> {
+impl Record {
+    pub(super) fn recovery(db: &Connection, rejoin: bool) -> Result<Self> {
+        Ok(Self(current(db, rejoin)?, rejoin))
+    }
+
+    fn delete(&self, tx: &Transaction<'_>) -> Result<()> {
+        tx.execute("DELETE FROM sync_rotation WHERE (slot < -1) = ?1", [self.1])?;
+        Ok(())
+    }
+
+    fn slot(&self, n: i64) -> i64 {
+        if self.1 { -3 - n } else { n }
+    }
+}
+
+fn current(db: &Connection, rejoin: bool) -> Result<Option<Vec<u8>>> {
     Ok(db
-        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| {
+        .query_row("SELECT data FROM sync_rotation WHERE slot=?1", [if rejoin { -2 } else { -1 }], |r| {
             r.get(0)
         })
         .optional()?)
@@ -45,9 +62,40 @@ thread_local! {
     pub(super) static LOCKS: std::cell::RefCell<Vec<std::time::Duration>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+pub(super) trait Writer {
+    fn transaction(&self) -> Result<Transaction<'_>>;
+}
+
+impl Writer for Replica<'_> {
+    fn transaction(&self) -> Result<Transaction<'_>> {
+        let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
+        if self.anchor.is_none()
+            || self.pins.read()? != self.anchor
+            || tx.query_row(
+                "SELECT anchor FROM sync_replica ORDER BY slot DESC LIMIT 1",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )? != *self.anchor.as_ref().unwrap()
+        {
+            return Err(invalid("Stale rotation writer"));
+        }
+        Ok(tx)
+    }
+}
+
 impl Record {
+    pub fn finish_recovery(&self, replica: &Replica<'_>, notice: Option<Digest>) -> Result<()> {
+        let raw = self.0.as_deref().ok_or_else(|| invalid("Missing recovery journal"))?;
+        let tx = replica.transaction()?;
+        Replica::rotation_installed(&tx, replica.image.pin.stored.local, Some((digest(raw), notice)))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn pending(&self) -> bool { self.0.is_some() }
+
     pub fn load(db: &Connection) -> Result<Self> {
-        Ok(Self(current(db)?))
+        Self::recovery(db, false)
     }
 
     pub fn job(&self, signer: &Device) -> Result<Job> {
@@ -66,30 +114,17 @@ impl Record {
         unpack(data)
     }
 
-    fn transaction<'a>(&self, replica: &'a Replica<'_>) -> Result<Transaction<'a>> {
-        let tx = Transaction::new_unchecked(replica.db, TransactionBehavior::Immediate)?;
-        if current(&tx)? != self.0
-            || replica.anchor.is_none()
-            || replica.pins.read()? != replica.anchor
-            || tx.query_row(
-                "SELECT anchor FROM sync_replica ORDER BY slot DESC LIMIT 1",
-                [],
-                |r| r.get::<_, Vec<u8>>(0),
-            )? != *replica.anchor.as_ref().unwrap()
-        {
-            return Err(invalid("Stale rotation writer"));
-        }
-        Ok(tx)
-    }
-
     fn write(
         &self,
-        replica: &Replica<'_>,
+        replica: &impl Writer,
         f: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
         #[cfg(test)]
         let start = std::time::Instant::now();
-        let tx = self.transaction(replica)?;
+        let tx = replica.transaction()?;
+        if current(&tx, self.1)? != self.0 {
+            return Err(invalid("Stale rotation writer"));
+        }
         f(&tx)?;
         tx.commit()?;
         #[cfg(test)]
@@ -99,7 +134,7 @@ impl Record {
 
     pub fn stage(
         &mut self,
-        replica: &Replica<'_>,
+        replica: &impl Writer,
         signing: &Digest,
         job: &mut Job,
         chunks: &[Vec<u8>],
@@ -110,7 +145,7 @@ impl Record {
             self.write(replica, |tx| {
                 tx.execute(
                     "INSERT INTO sync_rotation VALUES(?1,?2)",
-                    params![i as i64, chunk],
+                    params![self.slot(i as i64), chunk],
                 )?;
                 Ok(())
             })?;
@@ -121,7 +156,7 @@ impl Record {
 
     pub fn save(
         &mut self,
-        replica: &Replica<'_>,
+        replica: &impl Writer,
         signing: &Digest,
         job: &Job,
         clear: bool,
@@ -135,9 +170,9 @@ impl Record {
         raw.extend(data);
         self.write(replica, |tx| {
             if clear {
-                tx.execute("DELETE FROM sync_rotation", [])?;
+                self.delete(tx)?;
             }
-            tx.execute("INSERT OR REPLACE INTO sync_rotation VALUES(-1,?1)", [&raw])?;
+            tx.execute("INSERT OR REPLACE INTO sync_rotation VALUES(?1,?2)", params![self.slot(-1), &raw])?;
             Ok(())
         })?;
         self.0 = Some(raw);
@@ -146,7 +181,7 @@ impl Record {
 
     pub fn verified(
         &mut self,
-        replica: &Replica<'_>,
+        replica: &impl Writer,
         signing: &Digest,
         job: &mut Job,
         outcome: RotationStep,
@@ -160,19 +195,19 @@ impl Record {
         Ok(outcome)
     }
 
-    pub fn clear(&self, replica: &Replica<'_>, outcome: RotationStep) -> Step {
+    pub fn clear(&self, replica: &impl Writer, outcome: RotationStep) -> Step {
         self.write(replica, |tx| {
-            tx.execute("DELETE FROM sync_rotation", [])?;
+            self.delete(tx)?;
             Ok(())
         })?;
         Ok(outcome)
     }
 }
 
-pub(super) fn chunk(db: &Connection, n: usize, expected: &Value) -> Result<Vec<u8>> {
+pub(super) fn chunk(db: &Connection, n: usize, expected: &Value, rejoin: bool) -> Result<Vec<u8>> {
     let raw: Vec<u8> = db.query_row(
         "SELECT data FROM sync_rotation WHERE slot=?1",
-        [n as i64],
+        [if rejoin { -3 - n as i64 } else { n as i64 }],
         |r| r.get(0),
     )?;
     if entry(n, &raw) != *expected {
@@ -193,6 +228,7 @@ impl Job {
         let roster = epoch.roster();
         let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
         let job = Job {
+            approval: None,
             tip: epoch.roster_tip(),
             revision: epoch.revision(),
             seal: roster
@@ -277,7 +313,7 @@ impl Job {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RotationStatus {
-    Pending,
+    Pending(Vec<Device>),
     Committed(Digest),
     Superseded(Digest),
     Unseen(Digest),
@@ -308,7 +344,7 @@ impl Record {
         Ok(Some(match job.phase {
             Phase::Committed => RotationStatus::Committed(hash()?),
             Phase::Superseded => RotationStatus::Superseded(hash()?),
-            _ => RotationStatus::Pending,
+            _ => RotationStatus::Pending(job.lost),
         }))
     }
 }
@@ -318,27 +354,68 @@ impl Replica<'_> {
         Record::load(self.db)?.status(self, keys)
     }
 
-    pub fn rotation_installed(&self, keys: &DeviceKeys, hash: Digest) -> Result<()> {
+    pub(in crate::sync::replica) fn resolve_rotation(&self, roster: &Roster) -> Result<Option<(Digest, Option<Digest>)>> {
         let record = Record::load(self.db)?;
-        let notify = match record.status(self, keys)? {
-            Some(RotationStatus::Committed(h)) if h == hash => true,
-            Some(RotationStatus::Superseded(h)) if h == hash => false,
-            _ => {
-                return Err(invalid(
-                    "Rotation installation does not match verified switch",
-                ));
-            }
+        let Some(raw) = &record.0 else { return Ok(None) };
+        let local = self.image.pin.stored.local;
+        let signer = roster.tip().members.get(&local).ok_or_else(|| invalid("Missing sponsor"))?;
+        let job = record.job(&signer.sign)?;
+        let prior = roster.revision(job.revision)?;
+        let next = roster.revision(job.revision.checked_add(1).ok_or_else(|| invalid("Invalid rotation revision"))?)?;
+        let own = match job.phase {
+            Phase::Freeze | Phase::CancelFreeze => false,
+            Phase::Abort(_) if tuple::<2>(&job.body).is_ok() => false,
+            _ => digest(binary(&tuple::<7>(&job.body)?[0])?) == next.hash,
         };
-        record.write(self, |tx| {
-            tx.execute("DELETE FROM sync_rotation", [])?;
-            if notify {
+        if prior.hash != job.tip || signer.seal != job.seal
+            || (matches!(job.phase, Phase::Committed | Phase::Superseded) && !own)
+            || (job.phase == Phase::Superseded && next.epoch == roster.tip().epoch)
+        {
+            return Err(invalid("Rotation differs from verified roster"));
+        }
+        Ok(Some((digest(raw), (own && next.epoch == roster.tip().epoch).then_some(next.hash))))
+    }
+
+    pub(in crate::sync::replica) fn check_rotation(tx: &Transaction<'_>, expected: Option<Digest>) -> Result<()> {
+        if current(tx, false)?.as_deref().map(digest) != expected {
+            return Err(invalid("Stale rotation writer"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::sync::replica) fn rotation_installed(tx: &Transaction<'_>, local: Device, expected: Option<(Digest, Option<Digest>)>) -> Result<()> {
+        Self::check_rotation(tx, expected.map(|v| v.0))?;
+        tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [local])?;
+        if let Some((_, notice)) = expected {
+            tx.execute("DELETE FROM sync_rotation WHERE slot>=-1", [])?;
+            if let Some(hash) = notice {
                 tx.execute(
                     "INSERT OR REPLACE INTO sync_rotation_notice VALUES(?1,?2)",
-                    params![self.image.pin.stored.local, hash],
+                    params![local, hash],
                 )?;
             }
-            Ok(())
-        })
+        }
+        Ok(())
+    }
+
+    pub fn check_rotation_phrase(
+        &self, keys: &DeviceKeys, epoch: &Epoch, secrets: &EpochSecrets, notice: Option<Digest>,
+    ) -> Result<()> {
+        self.ensure_running()?;
+        self.check_sponsor(epoch, keys.candidate()?.id)?;
+        let roster = epoch.roster();
+        let current = roster.revisions.iter().find(|r| r.epoch == epoch.epoch()).map(|r| r.hash);
+        let allowed = match self.rotation_status(keys)? {
+            None => notice.is_none(),
+            Some(RotationStatus::Unseen(hash)) => current == Some(hash) && notice == current,
+            _ => false,
+        };
+        if !allowed || self.image.handoff.is_some() || epoch.roster_tip() != roster.tip().hash
+            || secrets.verifiers(epoch.group(), epoch.epoch()) != roster.tip().verifiers[..4]
+        {
+            return Err(invalid("Finish syncing before showing the recovery phrase"));
+        }
+        Ok(())
     }
 
     pub fn rotation_phrase_seen(&self, hash: Digest) -> Result<()> {

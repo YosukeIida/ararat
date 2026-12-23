@@ -235,6 +235,14 @@ impl Roster {
         Ok(encode(&array([statement, signer, bytes(signature)])))
     }
 
+    pub(super) fn replacement_for(&self, old: Device) -> Option<Device> {
+        self.admissions.iter().find_map(|(&id, &(revision, sponsor))| {
+            (sponsor == Some(old)
+                && self.revision(revision).ok()?.replacement.is_some_and(|(writer, _)| writer == old))
+                .then_some(id)
+        })
+    }
+
     pub(super) fn permits_reenrollment(&self, old: Device, new: Device, approval: Digest) -> bool {
         if old == new
             || self.tip().members.contains_key(&old)

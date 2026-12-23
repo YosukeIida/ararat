@@ -45,8 +45,8 @@ impl Contacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopReason {
     ClockConflict,
+    #[serde(alias = "MembershipChanged")]
     MissingProofs,
-    MembershipChanged,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Review {
@@ -58,7 +58,7 @@ pub struct Review {
 pub(super) enum Recovery {
     Normal,
     Stopped(StopReason, u64),
-    Matching { floor: u64, edits: usize },
+    Matching { floor: u64, edits: usize, #[serde(default)] confirmed: bool },
     Fork(Vec<Vec<u8>>),
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,7 +296,7 @@ impl Replica<'_> {
             return Ok(());
         }
         self.import_pending()?;
-        if review.reason == StopReason::MembershipChanged || self.review() != Some(review) {
+        if self.review() != Some(review) {
             return Err(crate::storage::StoreError::stale_reset());
         }
         let Recovery::Stopped(_, floor) = self.image.recovery else {
@@ -305,10 +305,40 @@ impl Replica<'_> {
         self.image.recovery = Recovery::Matching {
             floor,
             edits: review.edits,
+            confirmed: true,
         };
         self.save()
     }
+    pub fn replaced_by(&self) -> Option<Device> {
+        self.image.replaced_by
+    }
+
+    pub fn retired(&self) -> bool {
+        self.image.removed || self.replaced_by().is_some()
+    }
+
+    pub fn confirm_removal(&mut self, roster: &Roster) -> Result<bool> {
+        if !self.confirms_removal(roster)? { return Ok(false); }
+        if !self.image.removed {
+            self.image.removed = true;
+            self.save()?;
+        }
+        Ok(true)
+    }
+
+    pub fn confirm_replacement(&mut self, roster: &Roster) -> Result<bool> {
+        let Some(new) = roster.replacement_for(self.image.pin.stored.local) else {
+            return Ok(false);
+        };
+        self.set_reset_roster(roster)?;
+        self.image.replaced_by = Some(new);
+        self.save()?;
+        Ok(true)
+    }
+
     pub(super) fn ensure_running(&self) -> Result<()> {
+        if self.image.removed { return Err(invalid("Signed roster no longer admits this device")); }
+        if self.replaced_by().is_some() { return Err(invalid("Writer replaced")); }
         match self.image.recovery {
             Recovery::Normal => Ok(()),
             Recovery::Fork(_) => Err(invalid("Conflicting sync history")),
@@ -338,6 +368,10 @@ impl Replica<'_> {
     }
     pub(super) fn stop(&mut self, reason: StopReason, floor: u64) -> Result<()> {
         self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
+        let epoch = natural(&tuple::<6>(&self.image.pin.manifest()?.scope)?[3])?;
+        self.image.rotation_review = self.reset_roster.as_ref()
+            .filter(|roster| roster.tip().epoch != epoch)
+            .map(|roster| roster.tip().hash);
         self.image.recovery = Recovery::Stopped(reason, floor);
         self.save()?;
         self.ensure_running()
@@ -444,9 +478,14 @@ impl Replica<'_> {
 }
 
 impl Replica<'_> {
-    pub fn set_reset_roster(&mut self, roster: &Roster) -> Result<()> {
-        self.reset_roster = None;
-        let pin = &self.image.pin;
+    pub(super) fn check_pinned_roster(&self, roster: &Roster) -> Result<()> {
+        self.image.check_authority(roster)
+    }
+}
+
+impl Image {
+    pub(super) fn check_authority(&self, roster: &Roster) -> Result<()> {
+        let pin = &self.pin;
         let prior = pin.manifest()?;
         let [_, generation, group, epoch, number, hash] = tuple(&prior.scope)?;
         let number = natural(number)?;
@@ -464,11 +503,21 @@ impl Replica<'_> {
         {
             return Err(invalid("Roster does not extend pinned authority"));
         }
-        if !roster.tip().members.contains_key(&pin.stored.local)
-            && !roster.revisions[number as usize..].iter().any(|r| {
-                r.replacement
-                    .is_some_and(|(old, _)| old == pin.stored.local)
-            })
+        Ok(())
+    }
+
+}
+
+impl Replica<'_> {
+    pub fn confirms_removal(&self, roster: &Roster) -> Result<bool> {
+        self.check_pinned_roster(roster)?;
+        let local = self.image.pin.stored.local;
+        Ok(!roster.tip().members.contains_key(&local) && roster.replacement_for(local).is_none())
+    }
+
+    pub fn set_reset_roster(&mut self, roster: &Roster) -> Result<()> {
+        self.reset_roster = None;
+        if self.confirms_removal(roster)?
         {
             return Err(invalid("Unauthorized state writer"));
         }
@@ -533,12 +582,23 @@ impl Replica<'_> {
             self.image.pin.collect(boundary)?;
             self.db
                 .execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
-            self.image.recovery = Recovery::Normal;
+            if self.image.rotation_review != Some(roster.tip().hash) {
+                self.image.recovery = Recovery::Normal;
+                self.image.rotation_review = None;
+            }
             self.persist(Change::Evidence)?;
             return Ok(Some(Progress::NewBase));
         }
-        self.stop(StopReason::MembershipChanged, floor)
-            .map(|_| None)
+        if !roster.tip().members.contains_key(&self.image.pin.stored.local) {
+            self.image.replaced_by = Some(roster.replacement_for(self.image.pin.stored.local)
+                .ok_or_else(|| invalid("Unauthorized state writer"))?);
+            self.save()?;
+            return Err(invalid("Writer replaced"));
+        }
+        if rotated {
+            return Ok(Some(Progress::NewBase));
+        }
+        Ok(None)
     }
     fn needs_roster(&self, signed: &Value) -> Result<bool> {
         Ok(self.reset_roster.is_none()
@@ -557,7 +617,8 @@ impl Replica<'_> {
             let number = natural(&fields[4])?;
             let revision = roster.revision(number)?;
             let old = tuple::<6>(&prior.scope)?;
-            if fields[..4] != old[..4]
+            if fields[..3] != old[..3]
+                || natural(&fields[3])? != revision.epoch
                 || number < natural(&old[4])?
                 || revision.hash != fixed::<32>(&fields[5])?
                 || latest && number != roster.revisions.len() as u64
@@ -602,7 +663,11 @@ impl Replica<'_> {
                     found = natural(next)? > natural(seq)? || pos == old;
                 }
             }
-            conflict |= !found;
+            if tuple::<6>(&manifest.scope)?[3] == tuple::<6>(&prior.scope)?[3]
+                || candidate.member(fixed(id)?).is_ok()
+            {
+                conflict |= !found;
+            }
         }
         if let Some((n, h)) = self.image.receipt {
             conflict |= manifest.revision < n || manifest.revision == n && hash != h;
@@ -613,6 +678,22 @@ impl Replica<'_> {
         }
         Ok((manifest, candidate))
     }
+    pub(super) fn check_reset_cut(&mut self, signed: &Value, head: &Value, floor: u64) -> Result<()> {
+        let (boundary, _) = self.check_head(signed, false)?;
+        if boundary.revision != floor {
+            return Err(invalid("Invalid reset boundary"));
+        }
+        let (current, _) = self.check_head(head, true)?;
+        if current.revision < floor
+            || current.revision == floor && head != signed
+            || floor.checked_add(1) == Some(current.revision) && current.parent != Some(hash_value("manifest", signed))
+        {
+            self.conflict(vec![encode(signed), encode(head)])?;
+            return Err(invalid("Conflicting reset history"));
+        }
+        Ok(())
+    }
+
     pub(super) fn rejected_page(
         &mut self,
         s: &Session<'_>,
@@ -653,24 +734,45 @@ impl Replica<'_> {
         if let Some(progress) = self.release_attempt(s)? {
             return Ok(Some(progress));
         }
-        let start = floor.max(self.image.revision()?.saturating_add(1));
-        let reply = match s.post(
-            self.db,
-            "page",
-            encode(&array([uint(start), uint(1), Value::Bool(false)])),
-        )? {
+        match self.read_current(s, floor, sample) {
+            Err(error) if error == crate::sync::Error::http(409) => {
+                self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
+                self.read_current(s, floor, sample)
+            }
+            result => result,
+        }
+    }
+
+    fn read_current(&mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>) -> Result<Option<Progress>> {
+        let base = self.image.directory.base;
+        let request = array([text("start")]);
+        let reply = match s.post(self.db, "page", encode(&request))? {
             Reply::Data(v) => v,
             Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
             Reply::Conflict => return Ok(Some(Progress::NewBase)),
         };
-        let [head, _, _, cursor, _, _] = tuple(&reply)?;
-        let base = self.image.directory.base;
-        if fixed::<32>(&tuple::<4>(cursor)?[0])? != base {
+        let [head, boundary, identity, bitmap] = tuple(&reply)?;
+        if fixed::<32>(identity)? != base {
             return Ok(Some(Progress::NewBase));
+        }
+        let [through, signed] = tuple(boundary)?;
+        let through = natural(through)?;
+        if through < floor {
+            return Err(invalid("Invalid reset boundary"));
         }
         if self.needs_roster(head)? {
             return Ok(Some(Progress::ResetRoster));
         }
+        if through <= self.image.revision()? {
+            self.image.pin.clone().collect(boundary)?;
+        } else {
+            if self.needs_roster(signed)? {
+                return Ok(Some(Progress::ResetRoster));
+            }
+            self.check_reset_cut(signed, head, through)?;
+        }
+        let floor = through;
+        let bitmap = binary(bitmap)?.to_vec();
         let (manifest, pin) = self.check_head(head, true)?;
         if manifest.revision < floor {
             return Err(invalid("Reset below collection boundary"));
@@ -679,19 +781,15 @@ impl Replica<'_> {
             self.image.recovery = Recovery::Matching {
                 floor,
                 edits: self.pending(),
+                confirmed: false,
             };
             self.save()?;
         }
-        let mut after = (0, [255; 32]);
-        let mut rows = BTreeMap::new();
+        let mut pages = receive::Pages::default();
+        pages.cursor = Some(array([bytes(base), uint(manifest.revision), uint(0), bytes([255; 32])]));
         let mut page = 0;
-        loop {
-            let cursor = array([
-                bytes(base),
-                uint(manifest.revision),
-                uint(after.0),
-                bytes(after.1),
-            ]);
+        let latest = loop {
+            let cursor = pages.cursor.clone().unwrap();
             page += 1;
             let saved: Option<Vec<u8>> = self
                 .db
@@ -711,43 +809,16 @@ impl Replica<'_> {
                 )? {
                     Reply::Data(v) => v,
                     Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
-                    Reply::Conflict => return Ok(Some(Progress::NewBase)),
+                    Reply::Conflict => return Err(crate::sync::Error::http(409)),
                 }
             };
-            let [current, proofs, items, next, done, _] = tuple(&reply)?;
-            if current != head || !list(proofs)?.is_empty() {
-                self.db
-                    .execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
-                return Err(invalid("Reset head changed"));
+            let current = &tuple::<6>(&reply)?[0];
+            if saved.is_some() && current != head {
+                self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
+                return Err(crate::sync::Error::http(409));
             }
-            let [identity, n, v, k] = tuple(next)?;
-            if fixed::<32>(identity)? != base || natural(n)? != manifest.revision {
-                return Err(invalid("Invalid reset cursor"));
-            }
-            for row in list(items)? {
-                let [revision, key, raw] = tuple(row)?;
-                let pair = (natural(revision)?, fixed(key)?);
-                if pair <= after
-                    || pair.0 > manifest.revision
-                    || rows
-                        .insert(pair.1, (pair.0, binary(raw)?.to_vec()))
-                        .is_some()
-                {
-                    return Err(invalid("Invalid reset row"));
-                }
-                after = pair;
-            }
-            if done == &Value::Bool(true) {
-                if (natural(v)?, fixed::<32>(k)?) != (manifest.revision, [255; 32]) {
-                    return Err(invalid("Invalid final reset cursor"));
-                }
-                break;
-            }
-            if done != &Value::Bool(false)
-                || list(items)?.is_empty()
-                || after != (natural(v)?, fixed(k)?)
-            {
-                return Err(invalid("Invalid reset continuation"));
+            if pages.append(manifest.revision, &reply, 128)? {
+                break current.clone();
             }
             if saved.is_none() {
                 self.db.execute(
@@ -755,34 +826,52 @@ impl Replica<'_> {
                     params![-1 - page, encode(&reply)],
                 )?;
             }
-        }
+        };
         let contact = self.sample(s, sample)?;
-        self.install_current(&s.keys, floor, pin, manifest, rows, contact)?;
+        self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None)?;
         Ok(None)
     }
-    fn install_current(
+    pub(super) fn install_current(
         &mut self,
         keys: &ItemKeys,
         floor: u64,
         mut pin: StatePin,
-        manifest: Manifest,
-        rows: BTreeMap<Digest, (u64, Vec<u8>)>,
+        bitmap: Vec<u8>,
+        pages: receive::Pages,
+        latest: Value,
         contact: Contact,
+        rotation: Option<(Directory, State, (crypto::HandoffScope, Digest, Vec<u8>))>,
     ) -> Result<()> {
+        let manifest = pin.manifest()?;
         pin.floor = floor;
         pin.stored.generation = self.image.pin.generation();
-        let mut map = self.image.map.clone();
-        let mut state = self.image.state.clone();
+        let directory = rotation.as_ref().map_or(&self.image.directory, |r| &r.0);
+        pin.stored.directory = directory.digest()?;
+        let count = directory.entries.len();
+        if bitmap.len() != count.div_ceil(8) || count % 8 != 0 && bitmap[count / 8] << (count % 8) != 0 {
+            return Err(invalid("Invalid reset bitmap"));
+        }
+        let mut map = Map { bitmap: bitmap.clone(), items: BTreeMap::new() };
+        let mut state = rotation.as_ref().map_or(&self.image.state, |r| &r.1).clone();
+        state.high_water = state.high_water.max(self.image.state.high_water());
         let mut base = BTreeSet::new();
-        for (index, (id, _, _)) in self.image.directory.entries.iter().enumerate() {
+        for (index, (id, desc, deleted)) in directory.entries.iter().enumerate() {
             let mask = 128 >> (index % 8);
-            if rows.contains_key(id) {
-                map.bitmap[index / 8] |= mask;
+            if let Some((revision, _)) = pages.rows.get(id) {
+                if *revision > manifest.revision {
+                    map.bitmap[index / 8] |= mask;
+                } else if map.bitmap[index / 8] & mask == 0 {
+                    return Err(invalid("Override without reset bitmap bit"));
+                }
             } else if map.bitmap[index / 8] & mask == 0 {
-                base.insert(*id);
+                if deleted.is_none() {
+                    map.items.insert(*id, desc.clone());
+                }
+                if deleted.is_none_or(|rev| rev > floor) {
+                    base.insert(*id);
+                }
             }
         }
-        map.items.retain(|id, _| base.contains(id));
         state
             .entries
             .retain(|key, _| base.contains(&keys.name(family(key), &key.id)));
@@ -795,7 +884,7 @@ impl Replica<'_> {
                 .or_else(|_| self.image.pin.member(id))
                 .or_else(|err| self.reset_roster.as_ref().ok_or(err)?.row_member(epoch, id))
         };
-        for (id, (revision, raw)) in rows {
+        for (id, (revision, raw)) in pages.rows {
             let value = decode(&raw, LOG_LIMIT)?;
             let [desc, row] = tuple(&value)?;
             let (generation, version, _, deleted) = fields(desc)?;
@@ -821,7 +910,7 @@ impl Replica<'_> {
             if header.deleted {
                 map.items.remove(&id);
                 if revision > floor {
-                    pin.deletions.insert(id, (desc.clone(), revision));
+                    if revision <= manifest.revision { pin.deletions.insert(id, (desc.clone(), revision)); }
                     for dot in list(&tuple::<2>(body)?[1])? {
                         let [e, device, seq] = tuple(dot)?;
                         let device = fixed(device)?;
@@ -862,31 +951,37 @@ impl Replica<'_> {
         }
         pin.stored.deletion_hash =
             crate::sync::catchup::continuity::deletion_digest(&pin.deletions);
-        let candidate = verify(
-            &pin,
-            &self.image.directory,
-            Source::Pinned(map),
-            &[],
-            HeadCut {
-                revision: manifest.revision,
-                hash: pin.hash(),
-                floor,
+        let result = crate::sync::catchup::continuity::verify_epoch_with_pin(
+            &pin, directory, Source::Current(map), &pages.proofs,
+            HeadCut { revision: pages.head, hash: hash_value("manifest", &latest), floor },
+            self.reset_roster.as_ref(), None, |start| {
+                if start.bitmap != bitmap { return Err(invalid("Invalid start bitmap")); }
+                Ok(())
             },
-        )
-        .map_err(|_| invalid("Invalid reset root"))?;
-        if let Some(&clock) = clocks.last().filter(|c| **c > state.high_water()) {
-            let mut checkpoint = merge::LogState::default();
-            checkpoint.set_checkpoint(epoch, pin.hash(), clock, vec![]);
-            let entries = state.entries;
-            state = (*checkpoint).clone();
-            state.entries = entries;
+        );
+        let candidate = match result {
+            Ok((candidate, _)) => candidate,
+            Err(VerifyError::Fork | VerifyError::Rollback) => {
+                pin.verify_page_head(&latest)?;
+                self.conflict(pages.proofs)?;
+                return Err(invalid("Conflicting reset history"));
+            }
+            Err(_) => return Err(invalid("Invalid reset root")),
+        };
+        if let Some(&clock) = clocks.last() {
+            state.high_water = state.high_water.max(clock);
         }
-        state.rotate_verified(&manifest)?;
+        state.rotate_verified(&candidate.pin.manifest()?)?;
         for (kind, name, entries) in updates {
             state.replace_verified(entries, &kind, &name)?;
         }
         state.finish_verified(&State::default(), &changed)?;
         state.check_current(self.state(), &clocks)?;
+        if let Some((directory, _, handoff)) = rotation {
+            self.image.rotation_install = self.resolve_rotation(self.reset_roster.as_ref().unwrap())?;
+            self.image.directory = directory;
+            self.image.handoff = Some(handoff);
+        }
         self.image.state = state;
         self.image.map = candidate.map().clone();
         self.cache = candidate.cache;
@@ -899,6 +994,7 @@ impl Replica<'_> {
         self.image.receipt = None;
         self.reset_roster = None;
         self.image.recovery = Recovery::Normal;
+        self.image.rotation_review = None;
         self.image.contact.installed = Some(contact);
         self.image.contact.pending = None;
         self.persist(Change::Reset)

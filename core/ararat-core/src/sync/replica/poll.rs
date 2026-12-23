@@ -1,6 +1,12 @@
 use super::*;
 use crate::storage::{Store, StoreFailure};
 
+#[derive(Default)]
+pub(crate) struct PollCache {
+    anchor: Option<Vec<u8>>,
+    pub(super) rotation: RotationDownload,
+}
+
 pub enum Receive<'a, 'db> {
     Quiet(Vec<Device>, Vec<Notice>, Option<(u64, Option<Limit>)>),
     Full(&'a mut Replica<'db>),
@@ -15,7 +21,7 @@ fn eligible(db: &Connection, pins: &dyn PinStorage, previous: &[u8], clock: impl
         return Ok(None);
     }
     let (image, ids, expires, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
-    if !ids.is_empty() || expires != 0 || image.attempt.is_some() || image.receipt.is_some()
+    if !ids.is_empty() || expires != 0 || image.attempt.is_some() || image.receipt.is_some() || image.handoff.is_some() || image.replaced_by.is_some()
         || !matches!(image.recovery, Recovery::Normal)
         || image.contact.blocked_since.is_some()
         || image.anchor(&raw)? != anchor
@@ -46,7 +52,7 @@ impl Store {
         self.with_replica_connection(|db, pins| {
             let mut last = self.last_receive.lock().unwrap();
             let mut first_page = None;
-            if !periodic && let Some(anchor) = last.as_ref() {
+            if !periodic && let Some(anchor) = last.anchor.as_ref() {
                 let version = || db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0));
                 let before = version()?;
                 if let Some((image, now)) = eligible(db, pins, anchor, || client.time())? {
@@ -77,13 +83,16 @@ impl Store {
                     first_page = Some((now, reply));
                 }
             }
-            let prior = last.take();
+            let prior = last.anchor.take();
             #[cfg(feature = "test-counts")]
             FULL_RECEIVES.set(FULL_RECEIVES.get() + 1);
             let mut replica = Replica::open(db, pins)?;
             replica.first_page = first_page.filter(|_| replica.anchor == prior);
-            let result = run(Receive::Full(&mut replica))?;
-            *last = replica.anchor;
+            replica.rotation_download = std::mem::take(&mut last.rotation);
+            let result = run(Receive::Full(&mut replica));
+            last.rotation = replica.rotation_download;
+            let result = result?;
+            last.anchor = replica.anchor;
             Ok(result)
         })
     }

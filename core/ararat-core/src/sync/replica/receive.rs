@@ -49,11 +49,9 @@ impl Pages {
     pub(super) fn boundary(
         &self,
         scope: &Value,
-        start: u64,
         from: usize,
-    ) -> Result<(usize, Option<Value>, bool)> {
+    ) -> Result<(usize, Option<Value>)> {
         let mut parent = None;
-        let mut latest = 0;
         for (i, raw) in self.proofs.iter().enumerate().skip(from) {
             let proof = decode(raw, LOG_LIMIT)?;
             let [event, signed] = tuple(&proof)?;
@@ -66,18 +64,26 @@ impl Pages {
                 {
                     return Err(invalid("Invalid membership proof"));
                 }
-                return Ok((i, parent, latest > start + i as u64));
-            }
-            let [batch, _] = tuple(event)?;
-            for write in list(&tuple::<6>(batch)?[5])? {
-                let id = fixed::<32>(&tuple::<2>(write)?[0])?;
-                if let Some((revision, _)) = self.rows.get(&id) {
-                    latest = latest.max(*revision);
-                }
+                return Ok((i, parent));
             }
             parent = Some(signed.clone());
         }
         Err(invalid("Missing membership proof"))
+    }
+
+    pub(super) fn missing_proofs(&self, start: u64, reply: &Value) -> Result<bool> {
+        let [head, proofs, _, _, done, _] = tuple(reply)?;
+        let through = natural(&tuple::<7>(&tuple::<2>(head)?[0])?[1])?;
+        let proofs = list(proofs)?;
+        let mut expected = start.checked_add(self.proofs.len() as u64)
+            .ok_or_else(|| invalid("Invalid proof index"))?;
+        for proof in proofs {
+            expected = expected.checked_add(1).ok_or_else(|| invalid("Invalid proof index"))?;
+            if natural(&tuple::<2>(proof)?[0])? != expected {
+                return Ok(true);
+            }
+        }
+        Ok(expected < through && (proofs.is_empty() || *done == Value::Bool(true)))
     }
 
     pub(super) fn append(&mut self, start: u64, reply: &Value, size: u64) -> Result<bool> {
@@ -189,6 +195,15 @@ pub(super) fn parse_entry(value: &Value) -> Result<merge::Entry> {
         operation: Operation::parse(op)?,
     })
 }
+impl StatePin {
+    pub(super) fn verify_page_head(&self, head: &Value) -> Result<()> {
+        let signer = fixed(&tuple::<7>(&tuple::<2>(head)?[0])?[6])?;
+        let (key, _) = self.member(signer)?;
+        Manifest::from_signed(&key, &encode(head)).map_err(|_| crate::storage::StoreError::network())?;
+        Ok(())
+    }
+}
+
 impl Replica<'_> {
     pub(super) fn receive(
         &mut self,
@@ -246,21 +261,9 @@ impl Replica<'_> {
             let revision = natural(&fields[1])?;
             let pinned = self.image.pin.manifest()?;
             if fields[0] == pinned.scope {
-                let through = start + pages.proofs.len() as u64;
-                let proofs = list(&tuple::<6>(&reply)?[1])?;
-                let mut expected = through;
-                let mut gap = false;
-                for proof in proofs {
-                    expected = expected
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("Invalid proof index"))?;
-                    gap |= natural(&tuple::<2>(proof)?[0])? != expected;
-                }
                 if revision < start
                     || revision == start && hash_value("manifest", head) != self.image.pin.hash()
-                    || gap
-                    || expected < revision
-                        && (proofs.is_empty() || tuple::<6>(&reply)?[4] == Value::Bool(true))
+                    || pages.missing_proofs(start, &reply)?
                 {
                     self.check_head(head, false)?;
                     self.stop(StopReason::MissingProofs, self.image.pin.floor)?;
@@ -270,27 +273,8 @@ impl Replica<'_> {
                 let scope = &tuple::<7>(&tuple::<2>(head)?[0])?[0];
                 let pinned = self.image.pin.manifest()?.scope;
                 if *scope != pinned {
-                    let (count, parent, overwritten) = pages.boundary(&pinned, start, 0)?;
-                    self.admission = Some(if overwritten {
-                        pages.last_admission()?
-                    } else {
-                        let proof = decode(&pages.proofs[count], LOG_LIMIT)?;
-                        encode(&tuple::<2>(&proof)?[1])
-                    });
-                    if overwritten {
-                        self.db
-                            .execute("INSERT INTO sync_pages VALUES(-1,?1)", [encode(&reply)])?;
-                    } else {
-                        self.db.execute("DELETE FROM sync_pages", [])?;
-                        if let Some(parent) = parent {
-                            pages.head = start + count as u64;
-                            pages.proofs.truncate(count);
-                            pages
-                                .rows
-                                .retain(|_, (revision, _)| *revision <= pages.head);
-                            self.complete(&s.keys, pages, &parent)?;
-                        }
-                    }
+                    self.admission = Some(pages.last_admission()?);
+                    self.db.execute("INSERT INTO sync_pages VALUES(-1,?1)", [encode(&reply)])?;
                     return Ok(Some(Progress::NewBase));
                 }
                 self.db.execute("DELETE FROM sync_pages", [])?;
@@ -334,6 +318,7 @@ impl Replica<'_> {
         let start = self.image.revision()?;
         let (mut pages, head) = Pages::staged(self.db, start)?;
         let head = head.ok_or_else(|| invalid("Missing staged head"))?;
+        self.db.execute("DELETE FROM sync_pages WHERE slot >= -1", [])?;
         let pin = &self.image.pin;
         let requested = decode(signed, LOG_LIMIT)?;
         let fields = tuple::<7>(&tuple::<2>(&requested)?[0])?;
@@ -384,7 +369,7 @@ impl Replica<'_> {
             revision += 1;
             !authorities.contains_key(&revision)
         });
-        self.merge_pages(keys, pages, candidate, authorities)
+        self.merge_pages(keys, pages, candidate, authorities, None)
     }
     fn complete(&mut self, keys: &ItemKeys, pages: Pages, head: &Value) -> Result<()> {
         let pin = &self.image.pin;
@@ -414,19 +399,21 @@ impl Replica<'_> {
                 crate::sync::catchup::continuity::VerifyError::Fork
                 | crate::sync::catchup::continuity::VerifyError::Rollback,
             ) => {
+                pin.verify_page_head(head)?;
                 self.conflict(pages.proofs.into_iter().chain([encode(head)]).collect())?;
                 return Err(invalid("State continuity check failed"));
             }
             Err(_) => return Err(invalid("State continuity check failed")),
         };
-        self.merge_pages(keys, pages, candidate, BTreeMap::new())
+        self.merge_pages(keys, pages, candidate, BTreeMap::new(), None)
     }
-    fn merge_pages(
+    pub(super) fn merge_pages(
         &mut self,
         keys: &ItemKeys,
         pages: Pages,
         candidate: crate::sync::catchup::continuity::Candidate,
         authorities: crate::sync::catchup::continuity::Authorities,
+        replacement: Option<Option<Vec<u8>>>,
     ) -> Result<()> {
         let pin = &self.image.pin;
         let epoch = natural(&tuple::<6>(&pin.manifest()?.scope)?[3])?;
@@ -465,7 +452,7 @@ impl Replica<'_> {
                 removed += list(&batch.writes)?.len();
             }
             let slot = batch.slot(&key)?;
-            if slot.author == pin.stored.local && self.image.receipt.is_none_or(|r| r.0 != rev) {
+            if slot.author == candidate.pin.stored.local && self.image.receipt.is_none_or(|r| r.0 != rev) {
                 return Err(invalid("Unrecognized local commit"));
             }
             let dot = merge::Dot {
@@ -488,7 +475,7 @@ impl Replica<'_> {
         if latest.len() != pages.rows.len() {
             return Err(invalid("Missing or extra state rows"));
         }
-        if pages.proofs.is_empty() {
+        if pages.proofs.is_empty() && authorities.is_empty() {
             return Ok(());
         }
         let mut changed = BTreeSet::new();
@@ -587,12 +574,13 @@ impl Replica<'_> {
                 intent.expires = 0;
             }
         }
-        self.persist(Change::Receive {
+        self.persist_anchored(Change::Receive {
+            rotated: false,
             removed,
             state: &old_state,
             map: &old_map,
             released,
-        })
+        }, replacement, |_| Ok(()))
     }
 }
 
@@ -607,7 +595,7 @@ impl Image {
         Ok(expected == actual)
     }
 
-    fn update_clear_preconditions(&mut self, sent: &Intent) -> Result<()> {
+    pub(super) fn update_clear_preconditions(&mut self, sent: &Intent) -> Result<()> {
         if !self.queue.iter().any(|i| matches!(i.action, Action::Clear)) {
             return Ok(());
         }

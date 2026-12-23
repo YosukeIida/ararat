@@ -40,6 +40,10 @@ impl Image {
         seconds: u64,
         size: u64,
     ) -> Result<Session<'s>> {
+        if self.replaced_by.is_some() { return Err(invalid("Writer replaced")); }
+        if self.handoff.is_some() {
+            return Err(invalid("Save the new epoch keys before syncing"));
+        }
         let manifest = self.pin.manifest()?;
         let [_, generation, group, epoch, _, _] = tuple(&manifest.scope)?;
         let group = fixed(group)?;
@@ -561,8 +565,8 @@ impl Replica<'_> {
             {
                 return Ok(progress);
             }
-            if let Recovery::Matching { floor, edits } = self.image.recovery {
-                if self.pending() != edits {
+            if let Recovery::Matching { floor, edits, confirmed } = self.image.recovery {
+                if self.pending() != edits || !confirmed && !self.image.contact.absent(&self.sample(&s, sample)?) {
                     self.stop(StopReason::ClockConflict, floor)?;
                 }
                 if let Some(progress) = self.match_current(&s, floor, sample)? {

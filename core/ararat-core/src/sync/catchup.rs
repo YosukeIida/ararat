@@ -28,7 +28,6 @@ pub struct CatchUp<'a> {
 
 pub struct Staged {
     pub(super) history: Option<Digest>,
-    pub acknowledgments: Vec<Device>,
     pub(super) retired: bool,
     pub notice: Option<String>,
     pub(super) pins: Pins,
@@ -205,14 +204,14 @@ impl CatchUp<'_> {
 
     pub fn paused_writer(
         &self, client: &Client<'_>, mut pins: Pins, store: &Store,
-    ) -> Result<(Vec<Device>, bool)> {
+    ) -> Result<bool> {
         let target = client.heads(self.epoch.epoch(), self.relay_millis / 1000, self.read_seed)?;
-        let acks = client.check_acks(self.epoch, &target)?;
+        client.check_acks(self.epoch, &target)?;
         let own = |head: &&Head| head.dot.device == pins.device;
         let current = pins.roster_hash == target.roster && target.base == pins.base
             && target.heads.iter().find(own) == pins.heads.iter().find(own)
             && matches!(store.verified_tail(self.epoch, &mut pins, target.checkpoint, false)?, Some((_, _, false)));
-        Ok((acks, current))
+        Ok(current)
     }
 
     pub fn restart(
@@ -319,7 +318,7 @@ impl CatchUp<'_> {
         } else {
             target.checkpoint
         };
-        let acknowledgments = client.check_acks(scope, &target)?;
+        client.check_acks(scope, &target)?;
         let mut retired = use_epoch_base && target.checkpoint != target.base;
         let saved = if let Some((state, raw, known_retired)) = store
             .filter(|_| reuse && pins.generation != 0)
@@ -499,7 +498,6 @@ impl CatchUp<'_> {
             } = data;
             Ok(Staged {
                 history: journal.as_ref().and_then(|j| j.history),
-                acknowledgments,
                 retired,
                 notice: None,
                 pins,
@@ -625,7 +623,6 @@ impl CatchUp<'_> {
             confirmed_recovery: staged.confirmed_recovery,
             retired: staged.retired,
             notice: None,
-            acknowledgments: staged.acknowledgments.clone(),
         })
     }
 

@@ -6,8 +6,10 @@ pub(super) enum Change<'a> {
     Rebase(BTreeSet<Key>),
     Evidence,
     Install,
+    Recover,
     Reset,
     Receive {
+        rotated: bool,
         state: &'a State,
         map: &'a Map,
         released: BTreeSet<Key>,
@@ -27,8 +29,8 @@ impl Change<'_> {
         match self {
             Self::Rebase(keys) if keys.is_empty() => Refresh::None,
             Self::Rebase(keys) => Refresh::Keys(keys.clone()),
-            Self::Reset => Refresh::Reset,
-            Self::Install => Refresh::All,
+            Self::Reset | Self::Receive { rotated: true, .. } => Refresh::Reset,
+            Self::Install | Self::Recover => Refresh::All,
             Self::Receive { state, released, .. } => {
                 let old = state.winning();
                 let changed = current
@@ -182,12 +184,12 @@ impl Rows {
         {
             db.execute("INSERT INTO sync_removals VALUES(1,?1) ON CONFLICT(slot) DO UPDATE SET count=count+excluded.count", [removed as i64])?;
         }
-        if matches!(change, Change::Install | Change::Reset | Change::Rotate) {
+        if matches!(change, Change::Install | Change::Recover | Change::Reset | Change::Rotate | Change::Receive { rotated: true, .. }) {
             self.put(db, Row::Directory, &image.directory.entries)?;
         }
         if matches!(
             change,
-            Change::Install | Change::Reset | Change::Receive { .. }
+            Change::Install | Change::Recover | Change::Reset | Change::Receive { .. }
         ) {
             let old = match change {
                 Change::Receive { state, .. } => Some(&state.entries),

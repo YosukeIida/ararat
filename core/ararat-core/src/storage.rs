@@ -241,7 +241,7 @@ impl ClearQueue {
 }
 
 pub struct Store {
-    pub(crate) last_receive: Mutex<Option<Vec<u8>>>,
+    pub(crate) last_receive: Mutex<crate::sync::replica::PollCache>,
     pub(crate) replica_db: Mutex<Option<Connection>>,
     pub(crate) replica_active: AtomicBool,
     pub(crate) check_progress: Mutex<Option<crate::sync::catchup::CheckProgress>>,

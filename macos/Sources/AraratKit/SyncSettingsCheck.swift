@@ -6,6 +6,10 @@ public enum SyncSettingsCheck {
     public static let invitationArgument = "--ararat-check=syncinvitation"
 
     private final class TestSlot: SyncPlatform, @unchecked Sendable {
+        func recoveryRead() throws -> Data? { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+        func recoverySave(expected: Data?, next: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+        func recoveryInstall(expected: Data, credentials: Data, backup: String) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+        func recoveryClear(expected: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
         private let transport: SyncPlatformAdapter
         private let name: String
         private let lock = NSLock()

@@ -145,13 +145,11 @@ impl Epoch {
         &self.roster
     }
 
-    pub fn expects_acknowledgment(&self, device: &Device) -> bool {
-        self.epoch() > 1 && self.epoch_base_revision().1.members.contains_key(device)
-    }
-
     fn current(&self) -> &Revision {
         &self.roster.revisions[self.revision as usize - 1]
     }
+
+    pub fn rotation_hash(&self) -> Digest { self.epoch_base_revision().1.hash }
 
     pub(super) fn epoch_base_revision(&self) -> (u64, &Revision) {
         self.roster
@@ -451,7 +449,7 @@ pub(super) fn decrypt(key: &[u8; 32], nonce: &[u8; 24], msg: &[u8], aad: &[u8]) 
         .map_err(|_| invalid("Sync authentication failed"))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct HandoffScope {
     pub group: Group,
     pub epoch: u64,

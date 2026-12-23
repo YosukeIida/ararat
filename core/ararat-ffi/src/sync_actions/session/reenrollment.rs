@@ -86,6 +86,29 @@ impl WorkspaceStore {
         self.store.finish_sync_reset(manifest).map_err(CoreError::interrupted_reset)
     }
 
+    pub fn replica_writer_identity(&self, bytes: Vec<u8>) -> Result<SyncRestoredWriter, CoreError> {
+        if !self.replica_active() { return Err(invalid("No installed replica.")); }
+        Ok(SyncRestoredWriter {
+            device: sync_credential_device(bytes)?,
+            pins_survived: self.store.replica_pin_present()?,
+            removed: false,
+        })
+    }
+
+    pub fn review_replica_replacement(
+        &self, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>,
+    ) -> Result<SyncReplacementReview, CoreError> {
+        if !self.replica_active() { return Err(invalid("No installed replica.")); }
+        replacement_review(self, credentials, platform)
+    }
+
+    pub fn replace_replica_writer(
+        &self, credentials: Vec<u8>, review: SyncReplacementReview, platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Vec<u8>, CoreError> {
+        if !self.replica_active() { return Err(invalid("No installed replica.")); }
+        replace_writer(self, credentials, review, platform)?.credential_bytes()
+    }
+
     pub fn sync_restored_writer(&self) -> Result<Option<SyncRestoredWriter>, CoreError> {
         let Some(device) = self.store.sync_replacement_device()? else {
             return Ok(None);
@@ -108,8 +131,21 @@ pub fn prepare_sync_replacement(
     credentials: Vec<u8>,
     platform: Arc<dyn SyncPlatform>,
 ) -> Result<SyncReplacementReview, CoreError> {
-    let group = restore_group(credentials, platform, Some(&workspace))?;
-    let old = workspace.store.sync_check_restored_group(&group.epoch)?;
+    replacement_review(&workspace, credentials, platform)
+}
+
+fn replacement_review(
+    workspace: &WorkspaceStore, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>,
+) -> Result<SyncReplacementReview, CoreError> {
+    let (group, old) = if workspace.replica_active() {
+        let group = restore_replica_group(credentials, platform)?;
+        let old = workspace.store.check_replica_writer(&group.epoch)?;
+        (group, old)
+    } else {
+        let group = restore_group(credentials, platform, Some(workspace))?;
+        let old = workspace.store.sync_check_restored_group(&group.epoch)?;
+        (group, old)
+    };
     if group.device.keys.candidate()?.id != old {
         return Err(invalid("The restored writer's signing key is unavailable."));
     }
@@ -129,29 +165,56 @@ pub fn replace_sync_writer(
     review: SyncReplacementReview,
     platform: Arc<dyn SyncPlatform>,
 ) -> Result<Arc<SyncGroupAction>, CoreError> {
+    replace_writer(&workspace, credentials, review, platform)
+}
+
+fn replace_writer(
+    workspace: &WorkspaceStore, credentials: Vec<u8>, review: SyncReplacementReview, platform: Arc<dyn SyncPlatform>,
+) -> Result<Arc<SyncGroupAction>, CoreError> {
     let old = Credentials::read(credentials.clone())?;
     let replacement = SyncDeviceAction::restore_pairing_credential(review.candidate)?;
     let new = replacement.keys.candidate()?.id;
     let old_device = digest(&public_key(&old.signing));
-    if Some(old_device) != workspace.store.sync_replacement_device()?
+    let replica = workspace.replica_active();
+    if (!replica && Some(old_device) != workspace.store.sync_replacement_device()?)
         || review.old_device != old_device
         || review.new_device != new
     {
         return Err(invalid("Restored writer identities changed."));
     }
     let expected: Digest = sync_fixed(review.predecessor)?;
-    let adapter = Platform(platform.clone());
+    let transport = ReplicaTransport(Platform(platform.clone()));
+    let adapter: &dyn Transport = if replica { &transport } else { &transport.0 };
     let client = Client::new(
-        &adapter,
+        adapter,
         &old.origin,
         old.group,
         old.generation,
         replacement.keys.signing.clone(),
     )?;
     let now = client.time()?;
-    let already_committed = client.bootstrap(now, &old.operator).ok();
+    let bootstrap_candidate = |now| if replica {
+        client.replica_bootstrap(now, &old.operator)
+    } else {
+        client.bootstrap(now, &old.operator)
+    };
+    let already_committed = match bootstrap_candidate(now) {
+        Ok(bootstrap) => Some(bootstrap),
+        Err(StoreError(_, StoreFailure::Http(401 | 403, _))) => None,
+        Err(error) if replica => return Err(error.into()),
+        Err(_) => None,
+    };
     let bootstrap = if let Some(bootstrap) = already_committed {
         bootstrap
+    } else if replica {
+        let current = restore_replica_group(credentials, platform)?;
+        if current.epoch.roster_tip() != expected {
+            return Err(invalid("The roster changed. Review the restored writer again."));
+        }
+        let proposal = Proposal::replace(&current.epoch, &current.secrets, &current.device.keys, &replacement.keys, None)?;
+        let sent = workspace.store.submit_replica_replacement(&current.client(adapter)?, &current.epoch,
+            &current.secrets.content, &proposal, &replacement.keys.signing);
+        bootstrap_candidate(client.time()?).map_err(|error| sent.err().unwrap_or(error))?
     } else {
         let current = restore_sync_group(credentials, platform)?;
         workspace.store.sync_check_restored_group(&current.epoch)?;
@@ -160,11 +223,11 @@ pub fn replace_sync_writer(
                 "The roster changed. Review the restored writer again.",
             ));
         }
-        let current_client = current.client(&adapter)?;
+        let current_client = current.client(adapter)?;
         let clock = paced_clock(&current_client, u64::MAX, |_| Ok(()));
-        let current_client = current.client(&adapter)?.with_relay_clock(&clock);
+        let current_client = current.client(adapter)?.with_relay_clock(&clock);
         let (staged, _) =
-            current.enrollment_stage(&current_client, &workspace, Some(&old), None)?;
+            current.enrollment_stage(&current_client, workspace, Some(&old), None)?;
         let final_head = staged.state().head(&old_device);
         let proposal = Proposal::replace(
             &current.epoch,
@@ -228,8 +291,14 @@ pub fn replace_sync_writer(
         operator: old.operator,
     });
     let clock = paced_clock(&client, u64::MAX, |_| Ok(()));
-    let client = result.client(&adapter)?.with_relay_clock(&clock);
-    let (staged, _) = result.enrollment_stage(&client, &workspace, Some(&old), Some(proof))?;
+    let client = result.client(adapter)?.with_relay_clock(&clock);
+    if replica {
+        workspace.store.remember_replacement(&result.epoch, &bootstrap.revisions, old_device, new)?;
+        workspace.store.install_replica_replacement(&client, &result.epoch, &result.secrets, old_device, &old.content, handoff)?;
+        workspace.store.with_replica(|r| workspace.refresh_replica_workspace(r))?;
+        return Ok(result);
+    }
+    let (staged, _) = result.enrollment_stage(&client, workspace, Some(&old), Some(proof))?;
     workspace
         .store
         .sync_reenrollment_cut(&result.epoch, staged, new, proof)?;

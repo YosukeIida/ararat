@@ -1,7 +1,10 @@
+#[path = "recovery.rs"]
+mod recovery;
+pub use recovery::RecoveryCandidate;
 use super::super::{
     catchup::continuity::{Candidate, Deletions, deletion_digest},
     crypto::Epoch,
-    membership::Proposal,
+    membership::{AdmissionTarget, EpochSecrets, Proposal},
     pairing::PairingPin,
     roster::Roster,
 };
@@ -20,7 +23,7 @@ fn scope(epoch: &Epoch) -> Value {
     ])
 }
 
-fn fetch(
+pub(super) fn fetch(
     client: &Client<'_>,
     epoch: u64,
     read: &Digest,
@@ -28,6 +31,9 @@ fn fetch(
     body: Value,
 ) -> Result<Value> {
     let response = client.state_request(epoch, read, client.time()?, route, encode(&body))?;
+    if response.status == 429 {
+        return Err(StoreError::http_retry(429, response.busy_delay()));
+    }
     if response.status != 200 {
         return Err(super::super::Error::http(response.status));
     }
@@ -55,7 +61,9 @@ fn pairing_deletions(
             }
         }
     }
-    let through = deleted.values().fold(revision, |end, (_, rev)| end.min(rev - 1));
+    let through = deleted
+        .values()
+        .fold(revision, |end, (_, rev)| end.min(rev - 1));
     Ok((deletion_digest(&deleted), through))
 }
 
@@ -83,7 +91,11 @@ impl Replica<'_> {
         let pin = &self.image.pin;
         let revision = pin.manifest()?.revision;
         let (deletions, through) = pairing_deletions(
-            &self.image.directory, &self.image.map.bitmap, pin.deletions(), floor, revision,
+            &self.image.directory,
+            &self.image.map.bitmap,
+            pin.deletions(),
+            floor,
+            revision,
         )?;
         let anchor = PairingPin {
             revision,
@@ -142,26 +154,7 @@ impl Replica<'_> {
                 return Err(error);
             }
             let parent = self.image.pin.manifest()?;
-            let signed = Manifest {
-                scope: array([
-                    uint(2),
-                    bytes(epoch.generation()),
-                    bytes(epoch.group()),
-                    uint(epoch.epoch()),
-                    uint(epoch.revision() + 1),
-                    bytes(tip),
-                ]),
-                revision: parent
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("Revision exhausted"))?,
-                positions: parent.positions,
-                root: parent.root,
-                transition: tip,
-                parent: Some(hash),
-                signer,
-            }
-            .sign(&client.signing)?;
+            let signed = membership_head(parent, hash, epoch, tip, &client.signing)?;
             let ack = fetch(client, epoch.epoch(), &read, "ack", Value::Null)?;
             let boundary = &tuple::<2>(&ack)?[1];
             if !floors.contains(&natural(&tuple::<2>(boundary)?[0])?)
@@ -244,8 +237,10 @@ impl Replica<'_> {
 
 #[derive(Default)]
 pub struct JoinDownload {
-    identity: Option<(Group, u64, Digest, Device, PairingPin)>,
+    identity: Option<(Group, u64, Digest, Device, Option<PairingPin>)>,
+    roster: Option<Digest>,
     base: base::Download,
+    rotations: BTreeMap<Digest, base::Download>,
     pages: Pages,
     head: Option<Value>,
     tail: Vec<Vec<u8>>,
@@ -255,7 +250,7 @@ pub struct JoinDownload {
 }
 
 impl JoinDownload {
-    fn restart_pages(&mut self) {
+    pub fn restart_pages(&mut self) {
         self.pages = Pages::default();
         self.head = None;
         self.tail.clear();
@@ -298,8 +293,8 @@ impl<'a> Creator<'a> {
         for retry in 0..3 {
             match Self::read_join(store, client, epoch, content, download, installing) {
                 Ok(joined) => return Ok(joined),
-                Err(e) if installing && e == StoreError::http(409) => {
-                    *download = JoinDownload::default();
+                Err(e) if e.1 == StoreFailure::JoinChanged || installing && e == StoreError::http(409) => {
+                    download.restart_pages();
                     return Err(StoreError::join_changed());
                 }
                 Err(e) if e == StoreError::http(409) && retry < 2 => download.restart_pages(),
@@ -339,12 +334,17 @@ impl<'a> Creator<'a> {
     ) -> Result<Self> {
         let local = digest(&crypto::public_key(&client.signing));
         let (target, anchor) = store.sync_paired_pin(local)?;
-        let start = anchor.revision;
+        if store.replica_active() {
+            store.with_replica_connection(|db, pins| {
+                creator::retired(db, pins)?.ok_or_else(|| invalid("Missing retired writer"))?
+                    .check_rejoin(target.group, anchor.revision, anchor.manifest, local)
+            })?;
+        }
         let roster = epoch.roster();
         let old = roster.revision(target.revision)?;
         if target.group != epoch.group()
             || target.genesis != roster.genesis_key
-            || target.epoch != epoch.epoch()
+            || target.epoch > epoch.epoch()
             || old.hash != target.hash
             || old.epoch != target.epoch
             || target.revision.checked_add(1) != roster.admission_revision(&local)
@@ -353,20 +353,48 @@ impl<'a> Creator<'a> {
         {
             return Err(invalid("Pairing anchor does not match the admitted device"));
         }
-        let read = crypto::epoch_key(content, target.group, target.epoch, "relay");
-        let get = |route: &str, body| fetch(client, target.epoch, &read, route, body);
-        let identity = (target.group, target.epoch, epoch.base(), local, anchor);
+        Self::read_current(client, epoch, content, download, target, Some(anchor), installing, None)
+    }
+
+    pub(super) fn read_current(
+        client: &'a Client<'a>,
+        epoch: &Epoch,
+        content: &Digest,
+        download: &mut JoinDownload,
+        target: AdmissionTarget,
+        anchor: Option<PairingPin>,
+        installing: bool,
+        admitted: Option<&Value>,
+    ) -> Result<Self> {
+        let local = digest(&crypto::public_key(&client.signing));
+        let roster = epoch.roster();
+        let old = roster.revision(target.revision)?;
+        let initial_pair = epoch.epoch() == 1 && anchor.is_some();
+        let rotated = epoch.epoch() != target.epoch;
+        let read = crypto::epoch_key(content, target.group, epoch.epoch(), "relay");
+        let get = |route: &str, body| fetch(client, epoch.epoch(), &read, route, body);
+        let identity = (
+            target.group,
+            epoch.epoch(),
+            epoch.base(),
+            local,
+            anchor,
+        );
         if download.identity != Some(identity) {
             *download = JoinDownload {
                 identity: Some(identity),
                 ..Default::default()
             };
         }
+        if download.roster != Some(epoch.roster_tip()) {
+            download.restart_pages();
+            download.roster = Some(epoch.roster_tip());
+        }
         if installing && download.head.is_none() {
             return Err(StoreError::join_changed());
         }
         if download.start.is_none() {
-            download.start = Some(if target.epoch == 1 {
+            download.start = Some(if initial_pair {
                 get("ack", Value::Null)?
             } else {
                 get("page", array([text("start")])).map_err(|e| {
@@ -379,7 +407,7 @@ impl<'a> Creator<'a> {
             });
         }
         let response = download.start.as_ref().unwrap();
-        let (boundary, snapshot, bitmap) = if target.epoch == 1 {
+        let (boundary, snapshot, bitmap) = if initial_pair {
             (tuple::<2>(response)?[1].clone(), None, vec![])
         } else {
             let [head, boundary, base, bitmap] = tuple(&response)?;
@@ -395,7 +423,26 @@ impl<'a> Creator<'a> {
         };
         let [floor, boundary] = tuple(&boundary)?;
         let floor = natural(floor)?;
-        if floor < anchor.floor {
+        let (start, pinned_floor) = if let Some(pin) = anchor {
+            (pin.revision, pin.floor)
+        } else {
+            let signed = snapshot.as_ref().ok_or_else(|| invalid("Missing recovery head"))?;
+            let fields = tuple::<7>(&tuple::<2>(signed)?[0])?;
+            if fields[0] != scope(epoch) {
+                return Err(StoreError::join_changed());
+            }
+            let start = if let Some(entry) = admitted {
+                let admission = tuple::<7>(&tuple::<2>(entry)?[0])?;
+                let revision = natural(&admission[1])?;
+                if fields[1] == admission[1] && entry != signed {
+                    return Err(invalid("Conflicting recovery admission"));
+                }
+                if admission[0] == fields[0] && revision >= floor { entry } else { signed }
+            } else { signed };
+            download.signed = Some(start.clone());
+            (natural(&tuple::<7>(&tuple::<2>(start)?[0])?[1])?, floor)
+        };
+        if floor < pinned_floor {
             return Err(invalid("Collection floor below pairing anchor"));
         }
         if start < floor {
@@ -418,7 +465,7 @@ impl<'a> Creator<'a> {
             tuple::<2>(&decode(binary(raw)?, LOG_LIMIT)?)?[1].clone()
         };
         download.signed = Some(signed.clone());
-        if target.epoch != 1 {
+        if !rotated && target.epoch != 1 {
             if let Err(error) = download
                 .base
                 .fetch(epoch.base(), &bitmap, |body| get("base", body))
@@ -430,7 +477,12 @@ impl<'a> Creator<'a> {
             }
         }
         if download.head.is_none() {
-            download.head = Some(download_pages(&mut download.pages, epoch.base(), start, |body| get("page", body))?);
+            download.head = Some(download_pages(
+                &mut download.pages,
+                epoch.base(),
+                start,
+                |body| get("page", body),
+            )?);
         }
         let pages = &download.pages;
         let head = download.head.as_ref().unwrap();
@@ -454,12 +506,16 @@ impl<'a> Creator<'a> {
             }
         }
         let latest = if installing {
-            Some(check_tail(pages.head, &mut download.tail, |body| get("page", body))?)
-        } else { None };
-        let (directory, state) = if target.epoch == 1 {
+            Some(check_tail(pages.head, &mut download.tail, |body| {
+                get("page", body)
+            })?)
+        } else {
+            None
+        };
+        let (directory, state) = if rotated || target.epoch == 1 {
             (
                 Directory {
-                    base: epoch.base(),
+                    base: old.base,
                     entries: vec![],
                 },
                 State::default(),
@@ -479,10 +535,14 @@ impl<'a> Creator<'a> {
                 Ok((m.sign, admission[..16].try_into().unwrap()))
             })
             .collect::<Result<Vec<_>>>()?;
-        let sponsor = roster.revision(target.revision + 1)?.author;
+        let sponsor = if anchor.is_some() {
+            roster.revision(target.revision + 1)?.author
+        } else {
+            fixed(&tuple::<7>(&tuple::<2>(&signed)?[0])?[6])?
+        };
         let mut pin = StatePin::from_trusted(&encode(&signed), members, &directory, sponsor)?;
         let manifest = pin.manifest()?;
-        if pin.hash() != anchor.manifest
+        if anchor.is_some_and(|pinning| pin.hash() != pinning.manifest)
             || manifest.revision != start
             || manifest.scope
                 != array([
@@ -496,9 +556,77 @@ impl<'a> Creator<'a> {
         {
             return Err(invalid("Sponsor pin mismatch"));
         }
+        if anchor.is_none() {
+            let boundary = &tuple::<4>(response)?[1];
+            recovery::verify_boundary(epoch, boundary)?;
+            pin.collect(boundary)?;
+        }
         pin.stored.local = local;
         pin.own.clear();
         pin.floor = floor;
+        let first_revision = start;
+        let (directory, state, start, skip, through) = if rotated {
+            let anchor = anchor.ok_or_else(|| invalid("Missing pairing pin"))?;
+            let mut through = start;
+            if anchor.deletions != deletion_digest(&Deletions::new()) {
+                let read = &mut download.restored;
+                read.after = read.after.max(floor);
+                pairing_history(
+                    &get,
+                    roster,
+                    target.epoch,
+                    start,
+                    read,
+                    None,
+                    Some((floor, old.base, &mut download.base)),
+                )?;
+                pin.stored.deletion_hash = anchor.deletions;
+                pin = pin.with_deletions(read.entries.clone())?;
+                for (_, revision) in pin.deletions().values() {
+                    through = through.min(revision - 1);
+                }
+            }
+            let mut end = None;
+            for (i, raw) in pages.proofs.iter().enumerate() {
+                let proof = decode(raw, LOG_LIMIT)?;
+                let [event, signed] = tuple(&proof)?;
+                if list(event)?.first().and_then(Value::as_text) == Some("rotation")
+                    && natural(&tuple::<6>(&tuple::<7>(&tuple::<2>(signed)?[0])?[0])?[3])?
+                        == epoch.epoch()
+                {
+                    end = Some(i + 1);
+                    break;
+                }
+            }
+            let end = end.ok_or_else(|| invalid("Missing pairing rotation"))?;
+            let checked = Replica::check_rotations(
+                &pin,
+                &directory,
+                None,
+                None,
+                epoch,
+                content,
+                floor,
+                &pages.proofs[..end],
+                &mut download.rotations,
+                |body| get("base", body),
+            )
+            .map_err(|e| match e {
+                VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e) => e,
+                _ => invalid("Invalid pairing rotation"),
+            })?;
+            pin = checked.candidate.pin;
+            (
+                checked.directory,
+                checked.state,
+                pin.manifest()?.revision,
+                end,
+                through,
+            )
+        } else {
+            (directory, state, start, 0, start)
+        };
+        let proofs = &pages.proofs[skip..];
         let at = if let Some(snapshot) = snapshot {
             let revision = natural(&tuple::<7>(&tuple::<2>(&snapshot)?[0])?[1])?;
             let offset = revision
@@ -506,10 +634,9 @@ impl<'a> Creator<'a> {
                 .ok_or_else(|| invalid("Start before pairing pin"))?
                 as usize;
             let signed = if offset == 0 {
-                signed
+                decode(&pin.stored.signed, LOG_LIMIT)?
             } else {
-                let raw = pages
-                    .proofs
+                let raw = proofs
                     .get(offset - 1)
                     .ok_or_else(|| StoreError::http(409))?;
                 tuple::<2>(&decode(raw, LOG_LIMIT)?)?[1].clone()
@@ -521,6 +648,9 @@ impl<'a> Creator<'a> {
         } else {
             0
         };
+        if bitmap.len() != directory.entries.len().div_ceil(8) {
+            return Err(invalid("Invalid pairing bitmap"));
+        }
         let mut map = Map {
             items: BTreeMap::new(),
             bitmap: bitmap.clone(),
@@ -544,7 +674,7 @@ impl<'a> Creator<'a> {
             let value = decode(raw, LOG_LIMIT)?;
             let [descriptor, _] = tuple(&value)?;
             if fields(descriptor)?.3 {
-                if *rev > anchor.floor && *rev <= start {
+                if *rev > pinned_floor && *rev <= start {
                     if *rev <= floor {
                         return Err(invalid("Invalid pinned deletion evidence"));
                     }
@@ -555,7 +685,7 @@ impl<'a> Creator<'a> {
             }
         }
         let mut overwritten = BTreeMap::new();
-        for (i, raw) in pages.proofs.iter().enumerate().rev() {
+        for (i, raw) in proofs.iter().enumerate().rev() {
             if i + 1 == at && map.bitmap != bitmap {
                 return Err(invalid("Invalid start bitmap"));
             }
@@ -581,21 +711,34 @@ impl<'a> Creator<'a> {
         if at == 0 && map.bitmap != bitmap {
             return Err(invalid("Invalid start bitmap"));
         }
-        let evidence_at_pin = |deleted: &Deletions| {
-            pairing_deletions(&directory, &map.bitmap, deleted, anchor.floor, start)
+        let through = if rotated {
+            if !deleted.is_empty() || !overwritten.is_empty() || map.bitmap.iter().any(|b| *b != 0) {
+                return Err(invalid("Unexpected overlay at rotation"));
+            }
+            through
+        } else if let Some(anchor) = anchor {
+            let evidence_at_pin = |deleted: &Deletions| {
+                pairing_deletions(&directory, &map.bitmap, deleted, anchor.floor, start)
+            };
+            let (mut evidence, mut through) = evidence_at_pin(&deleted)?;
+            if !overwritten.is_empty() && evidence != anchor.deletions {
+                let read = &mut download.restored;
+                read.after = read.after.max(floor);
+                overwritten.retain(|id, _| !read.entries.contains_key(id));
+                pairing_history(&get, roster, target.epoch, start, read, Some(overwritten), None)?;
+                deleted.extend(read.entries.clone());
+                (evidence, through) = evidence_at_pin(&deleted)?;
+            }
+            if evidence != anchor.deletions || floor > through {
+                return Err(invalid("Invalid pinned deletion evidence"));
+            }
+            through
+        } else {
+            if !overwritten.is_empty() {
+                return Err(StoreError::http(409));
+            }
+            start
         };
-        let (mut evidence, mut through) = evidence_at_pin(&deleted)?;
-        if !overwritten.is_empty() && evidence != anchor.deletions {
-            let read = &mut download.restored;
-            read.after = read.after.max(floor);
-            overwritten.retain(|id, _| !read.entries.contains_key(id));
-            restore_deletions(&get, roster, target.epoch, start, overwritten, read)?;
-            deleted.extend(read.entries.clone());
-            (evidence, through) = evidence_at_pin(&deleted)?;
-        }
-        if evidence != anchor.deletions || floor > through {
-            return Err(invalid("Invalid pinned deletion evidence"));
-        }
         pin.stored.deletion_hash = deletion_digest(&deleted);
         let pin = pin.with_deletions(deleted)?;
         let mut current = verify(
@@ -610,16 +753,16 @@ impl<'a> Creator<'a> {
             },
         )
         .map_err(|_| invalid("Sponsor root mismatch"))?;
-        let mut from = 0;
+        let mut from = skip;
         while current.pin.manifest()?.scope != scope(epoch) {
-            let (i, parent, _) = pages.boundary(&current.pin.manifest()?.scope, start, from)?;
+            let (i, parent) = pages.boundary(&current.pin.manifest()?.scope, from)?;
             let prefix = verify(
                 &current.pin,
                 &directory,
                 Source::Cached(&current.cache),
                 &pages.proofs[from..i],
                 HeadCut {
-                    revision: start + i as u64,
+                    revision: first_revision + i as u64,
                     hash: parent.map_or_else(|| current.pin.hash(), |p| hash_value("manifest", &p)),
                     floor,
                 },
@@ -647,31 +790,48 @@ impl<'a> Creator<'a> {
             let response = get("ack", Value::Null)?;
             let [receipt, boundary] = tuple(&response)?;
             let now = natural(&tuple::<2>(boundary)?[0])?;
-            if !receipt.is_null() || now > through || candidate.pin.clone().collect(boundary).is_err()
-                || candidate.pin.deletions().values().any(|(_, rev)| *rev > floor && *rev <= now)
+            if !receipt.is_null()
+                || now > through
+                || candidate.pin.clone().collect(boundary).is_err()
+                || candidate
+                    .pin
+                    .deletions()
+                    .values()
+                    .any(|(_, rev)| *rev > floor && *rev <= now)
             {
                 return Err(StoreError::join_changed());
             }
             if download.tail.is_empty() {
-                if latest != candidate.pin.hash() { return Err(StoreError::join_changed()); }
+                if latest != candidate.pin.hash() {
+                    return Err(StoreError::join_changed());
+                }
             } else {
-                verify(&candidate.pin, &directory, Source::Cached(&candidate.cache), &download.tail,
-                    HeadCut { revision: pages.head + download.tail.len() as u64, hash: latest, floor })
-                    .map_err(|_| StoreError::join_changed())?;
+                verify(
+                    &candidate.pin,
+                    &directory,
+                    Source::Cached(&candidate.cache),
+                    &download.tail,
+                    HeadCut {
+                        revision: pages.head + download.tail.len() as u64,
+                        hash: latest,
+                        floor,
+                    },
+                )
+                .map_err(|_| StoreError::join_changed())?;
             }
         }
-        let keys = ItemKeys::new(content, target.group, target.epoch);
+        let keys = ItemKeys::new(content, target.group, epoch.epoch());
         let state = joined_state(
             &candidate,
             roster,
             &keys,
             pages,
-            anchor.floor,
+            pinned_floor,
             &directory,
             state,
         )?;
         Ok(Self {
-            pairing: Some((digest(&encode(&anchor.value(target))), installing)),
+            pairing: anchor.map(|pin| (digest(&encode(&pin.value(target))), installing)),
             map: candidate.map().clone(),
             pin: candidate.pin,
             directory,
@@ -688,21 +848,21 @@ struct DeletionRead {
     entries: Deletions,
 }
 
-fn restore_deletions(
+fn pairing_history(
     get: &impl Fn(&str, Value) -> Result<Value>,
     roster: &Roster,
     epoch: u64,
     start: u64,
-    mut missing: BTreeMap<Digest, Value>,
     read: &mut DeletionRead,
+    mut missing: Option<BTreeMap<Digest, Value>>,
+    mut prior: Option<(u64, Digest, &mut base::Download)>,
 ) -> Result<()> {
-    let mut after = read.after;
-    while after < start && !missing.is_empty() {
+    while read.after < start && missing.as_ref().is_none_or(|ids| !ids.is_empty()) {
         let page = get(
             "page",
             array([
-                uint(after),
-                uint((start - after).min(128)),
+                uint(read.after),
+                uint((start - read.after).min(128)),
                 Value::Bool(false),
             ]),
         )?;
@@ -712,35 +872,59 @@ fn restore_deletions(
         }
         for proof in proofs {
             let [index, raw] = tuple(proof)?;
-            if after >= start || natural(index)? != after + 1 {
+            if read.after >= start || natural(index)? != read.after + 1 {
                 return Err(invalid("Invalid deletion revision"));
             }
-            after += 1;
             let proof = decode(binary(raw)?, LOG_LIMIT)?;
             let [event, signed] = tuple(&proof)?;
-            let fields = tuple::<7>(&tuple::<2>(signed)?[0])?;
-            let source = natural(&tuple::<6>(&fields[0])?[3])?;
-            if source < epoch || matches!(list(event)?.first().and_then(Value::as_text), Some("membership" | "rotation")) {
+            let header = tuple::<7>(&tuple::<2>(signed)?[0])?;
+            let source = natural(&tuple::<6>(&header[0])?[3])?;
+            if source == epoch
+                && list(event)?.first().and_then(Value::as_text) == Some("rotation")
+                && let Some((floor, base, download)) = &mut prior
+            {
+                let index = &tuple::<5>(event)?[3];
+                let directory = download.prior_directory(*base, index, |body| get("base", body))?;
+                read.entries = directory
+                    .entries
+                    .into_iter()
+                    .filter_map(|(id, desc, rev)| {
+                        rev.filter(|r| *r > *floor).map(|r| (id, (desc, r)))
+                    })
+                    .collect();
+            }
+            read.after += 1;
+            if source < epoch
+                || matches!(
+                    list(event)?.first().and_then(Value::as_text),
+                    Some("membership" | "rotation")
+                )
+            {
                 continue;
             }
-            let author = fixed(&fields[6])?;
-            let key = roster.row_member(epoch, author)?.0;
+            let key = roster.row_member(epoch, fixed(&header[6])?)?.0;
             let batch = Batch::from_signed(&key, &encode(event))?;
             let manifest = Manifest::from_signed(&key, &encode(signed))?;
             manifest.verify_proof(&key, &batch, &proof)?;
-            if source != epoch || manifest.revision != after {
+            if source != epoch || manifest.revision != read.after {
                 return Err(invalid("Invalid deletion revision"));
             }
             for write in list(&batch.writes)? {
                 let [id, desc] = tuple(write)?;
                 let id = fixed(id)?;
-                if missing.get(&id) == Some(desc) {
-                    read.entries.insert(id, (desc.clone(), after));
-                    missing.remove(&id);
+                if let Some(ids) = &mut missing {
+                    if ids.get(&id) != Some(desc) {
+                        continue;
+                    }
+                    ids.remove(&id);
+                }
+                if fields(desc)?.3 {
+                    read.entries.insert(id, (desc.clone(), read.after));
+                } else {
+                    read.entries.remove(&id);
                 }
             }
         }
-        read.after = after;
     }
     Ok(())
 }
@@ -861,7 +1045,9 @@ fn check_tail(
     mut get: impl FnMut(Value) -> Result<Value>,
 ) -> Result<Digest> {
     loop {
-        let mut after = from.checked_add(proofs.len() as u64).ok_or_else(StoreError::join_changed)?;
+        let mut after = from
+            .checked_add(proofs.len() as u64)
+            .ok_or_else(StoreError::join_changed)?;
         let reply = get(array([uint(after), uint(128), Value::Bool(false)]))?;
         let [head, entries, ..] = tuple::<6>(&reply)?;
         let revision = natural(&tuple::<7>(&tuple::<2>(head)?[0])?[1])?;
@@ -883,7 +1069,7 @@ fn check_tail(
     }
 }
 
-fn download_pages(
+pub(super) fn download_pages(
     pages: &mut Pages,
     base: Digest,
     start: u64,
@@ -906,6 +1092,236 @@ fn download_pages(
         }
     };
     Ok(head)
+}
+
+fn membership_head(
+    parent: Manifest,
+    hash: Digest,
+    epoch: &Epoch,
+    tip: Digest,
+    signing: &Digest,
+) -> Result<Value> {
+    Manifest {
+        scope: array([
+            uint(2),
+            bytes(epoch.generation()),
+            bytes(epoch.group()),
+            uint(epoch.epoch()),
+            uint(epoch.revision() + 1),
+            bytes(tip),
+        ]),
+        revision: parent
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| invalid("Revision exhausted"))?,
+        positions: parent.positions,
+        root: parent.root,
+        transition: tip,
+        parent: Some(hash),
+        signer: digest(&crypto::public_key(signing)),
+    }
+    .sign(signing)
+}
+
+struct ReplacementCut {
+    pages: Pages,
+    candidate: Candidate,
+    authorities: crate::sync::catchup::continuity::Authorities,
+    prior: Option<Vec<u8>>,
+}
+
+impl Replica<'_> {
+    pub(super) fn inherit_receipt(&mut self, pin: &StatePin, row: &Value, replaced: bool) -> Result<()> {
+        if replaced {
+            self.image.inherited_ack.push(self.image.pin.member(self.image.pin.stored.local)?);
+            self.image.contact.pending = None;
+        }
+        if !row.is_null() {
+            let highest = &tuple::<3>(row)?[0];
+            let position = natural(&tuple::<5>(&tuple::<2>(highest)?[0])?[2])?;
+            self.image.ack_limit = self.image.ack_limit.max(position);
+            self.check_receipt(pin, row, false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn replacement_anchor(&self, pin: &mut StatePin) -> Result<Option<Vec<u8>>> {
+        let prior = self.pins.read()?;
+        if let Some(raw) = &prior {
+            let (_, saved, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(raw)?;
+            let signed = decode(&saved.signed, LOG_LIMIT)?;
+            let revision = natural(&tuple::<7>(&tuple::<2>(&signed)?[0])?[1])?;
+            if saved.local != self.image.pin.stored.local
+                || pin.manifest_hash(revision)? != hash_value("manifest", &signed)
+            {
+                return Err(invalid("Replacement conflicts with independent pin"));
+            }
+            pin.stored.generation = pin.stored.generation.max(saved.generation);
+        }
+        Ok(prior)
+    }
+
+    fn replacement_cut(
+        &mut self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        content: &Digest,
+        successor: Option<Device>,
+    ) -> Result<ReplacementCut> {
+        self.set_reset_roster(epoch.roster())?;
+        if !matches!(self.image.recovery, Recovery::Normal) || self.image.handoff.is_some() {
+            return Err(invalid("Finish pending sync recovery first"));
+        }
+        let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
+        let ack = fetch(client, epoch.epoch(), &read, "ack", Value::Null)?;
+        let [row, boundary] = tuple(&ack)?;
+        let start = self.image.revision()?;
+        let mut pages = Pages::default();
+        let head = loop {
+            let body = array([
+                pages.cursor.clone().unwrap_or(uint(start)),
+                uint(128),
+                Value::Bool(false),
+            ]);
+            let page = fetch(client, epoch.epoch(), &read, "page", body)?;
+            let [head, _, _, cursor, _, _] = tuple(&page)?;
+            if super::receive::position(cursor)?.0 != self.image.directory.base {
+                return Err(invalid("Replacement requires the current base"));
+            }
+            if pages.append(start, &page, 128)? {
+                break head.clone();
+            }
+        };
+        let (mut candidate, authorities) = crate::sync::catchup::continuity::verify_epoch_with_pin(
+            &self.image.pin,
+            &self.image.directory,
+            Source::Cached(&self.cache),
+            &pages.proofs,
+            HeadCut {
+                revision: pages.head,
+                hash: hash_value("manifest", &head),
+                floor: self.image.pin.floor,
+            },
+            Some(epoch.roster()),
+            successor,
+            |_| Ok(()),
+        )
+        .map_err(|_| invalid("Replacement continuity check failed"))?;
+        let pin = &mut candidate.pin;
+        if pin.manifest()?.scope != scope(epoch)
+            || pin.stored.local != digest(&crypto::public_key(&client.signing))
+        {
+            return Err(invalid("Replacement does not match the current writer"));
+        }
+        let prior = self.replacement_anchor(pin)?;
+        self.inherit_receipt(pin, row, successor.is_some())?;
+        pin.collect(boundary)?;
+        if pin.floor > self.image.ack_limit {
+            return Err(invalid("Collection passed pending work"));
+        }
+        Ok(ReplacementCut {
+            pages,
+            candidate,
+            authorities,
+            prior,
+        })
+    }
+}
+
+impl Store {
+    pub fn replica_pin_present(&self) -> Result<bool> {
+        self.with_replica_connection(|_, pins| Ok(pins.read()?.is_some()))
+    }
+
+    pub fn check_replica_writer(&self, epoch: &Epoch) -> Result<Device> {
+        self.with_replica_connection(|db, pins| {
+            let mut replica = Replica::load_writer(db, pins, true)?;
+            replica.set_reset_roster(epoch.roster())?;
+            replica.ensure_running()?;
+            Ok(replica.image.pin.stored.local)
+        })
+    }
+
+    pub fn submit_replica_replacement(
+        &self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        content: &Digest,
+        proposal: &Proposal,
+        signing: &Digest,
+    ) -> Result<()> {
+        self.with_replica_connection(|db, pins| {
+            let mut replica = Replica::load_writer(db, pins, true)?;
+            replica.ensure_running()?;
+            let ReplacementCut { candidate, .. } = replica.replacement_cut(client, epoch, content, None)?;
+            let pin = candidate.pin;
+            let head = membership_head(
+                pin.manifest()?,
+                pin.hash(),
+                epoch,
+                digest(&proposal.roster),
+                signing,
+            )?;
+            client.submit_admission(proposal, head, client.time()?)
+        })
+    }
+
+    pub fn install_replica_replacement(
+        &self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        secrets: &EpochSecrets,
+        old: Device,
+        old_content: &Digest,
+        handoff: Vec<u8>,
+    ) -> Result<()> {
+        self.with_replica_connection(|db, pins| {
+            let mut replica = Replica::load_writer(db, pins, true)?;
+            let new = digest(&crypto::public_key(&client.signing));
+            if epoch.roster().replacement_for(old) != Some(new) {
+                return Err(invalid("Missing signed replacement"));
+            }
+            let local = replica.image.pin.stored.local;
+            if local == new && pins.read()? == replica.anchor {
+                return replica.set_reset_roster(epoch.roster());
+            }
+            if local != old {
+                return Err(invalid("Restored writer changed"));
+            }
+            let content = &secrets.content;
+            if epoch.epoch() != natural(&tuple::<6>(&replica.image.pin.manifest()?.scope)?[3])? {
+                let mut last = self.last_receive.lock().unwrap();
+                replica.rotation_download = std::mem::take(&mut last.rotation);
+                let result = replica.rotate_writer(client, epoch, old_content, secrets, handoff, Some(new));
+                last.rotation = replica.rotation_download;
+                if !result? { return Err(invalid("Missing replacement rotation proofs")); }
+                return Ok(());
+            }
+            let ReplacementCut {
+                mut pages,
+                candidate,
+                authorities,
+                prior,
+            } = replica.replacement_cut(client, epoch, content, Some(new))?;
+            let mut revision = replica.image.revision()?;
+            if let (Some(attempt), Some(first)) = (&replica.image.attempt, pages.proofs.first()) {
+                let request = decode(attempt, LOG_LIMIT)?;
+                let proof = &tuple::<2>(&request)?[0];
+                if encode(proof) == *first {
+                    replica.image.receipt =
+                        Some((revision + 1, hash_value("manifest", &tuple::<2>(proof)?[1])));
+                }
+            }
+            pages.proofs.retain(|_| {
+                revision += 1;
+                !authorities.contains_key(&revision)
+            });
+            replica.image.replaced_by = None;
+            replica.image.contact.pending = None;
+            let keys = ItemKeys::new(content, epoch.group(), epoch.epoch());
+            replica.merge_pages(&keys, pages, candidate, authorities, Some(prior))
+        })
+    }
 }
 
 #[cfg(test)]

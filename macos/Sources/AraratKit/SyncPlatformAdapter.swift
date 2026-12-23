@@ -247,6 +247,7 @@ struct SyncResetKeys {
         let account: String
         let hashes: [Data?]
         let candidates: [Data?]?
+        let admissions: [Data?]?
     }
 
     private typealias Entry = (read: () throws -> Data?, remove: () throws -> Void)
@@ -270,6 +271,14 @@ struct SyncResetKeys {
         }
     }
 
+    private var admissions: [Entry] {
+        (legacy.map(\.credentials) + [current]).flatMap { slot in
+            [SyncCredentialItem.replicaRecovery, .rejoin].map { item in
+                ({ try slot.read(item) }, { try slot.remove(item) })
+            }
+        }
+    }
+
     private func fingerprint(_ entry: Entry) throws -> Data? {
         try entry.read().map { Data(SHA256.hash(data: $0)) }
     }
@@ -277,13 +286,14 @@ struct SyncResetKeys {
     func manifest() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return try encoder.encode(Manifest(account: account, hashes: entries.map(fingerprint), candidates: candidates.map(fingerprint)))
+        return try encoder.encode(Manifest(account: account, hashes: entries.map(fingerprint), candidates: candidates.map(fingerprint), admissions: admissions.map(fingerprint)))
     }
 
     func remove(_ manifest: Data) throws {
         let expected = try JSONDecoder().decode(Manifest.self, from: manifest)
-        let keys = entries + candidates
+        let keys = entries + candidates + admissions
         let hashes = expected.hashes + (expected.candidates ?? Array(repeating: nil, count: candidates.count))
+            + (expected.admissions ?? Array(repeating: nil, count: admissions.count))
         let changed = CoreError.Store(message: "The sync keys on this Mac changed.")
         guard expected.account == account, expected.hashes.count == entries.count, hashes.count == keys.count else { throw changed }
         func matches(_ index: Int) throws -> Bool {
@@ -296,5 +306,72 @@ struct SyncResetKeys {
             try keys[index].remove()
         }
         for key in keys where try key.read() != nil { throw changed }
+    }
+}
+
+private struct RecoveryRecord: Codable {
+    let previous: Data?
+    let plan: Data
+}
+
+extension SyncCredentialSlot {
+    fileprivate func recoveryRecord() throws -> RecoveryRecord? {
+        try read(.replicaRecovery).map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) }
+    }
+
+    func recoveryRead() throws -> Data? { try recoveryRecord()?.plan }
+
+    func recoverySave(expected: Data?, next: Data) throws {
+        let old = try recoveryRecord()
+        let previous = try read()
+        guard old?.plan == expected, old == nil || old?.previous == previous,
+              try read(.pairing) == nil, try read(.rejoin) == nil else {
+            throw CoreError.Store(message: "Sync credentials changed.")
+        }
+        try save(JSONEncoder().encode(RecoveryRecord(previous: previous, plan: next)), as: .replicaRecovery)
+    }
+
+    func installAdmission(_ saved: WorkspaceSync.SavedGroup) throws {
+        try save(JSONEncoder().encode(saved))
+        for item in [SyncCredentialItem.rotation, .replacement, .recoveryCandidate] { try remove(item) }
+    }
+
+    func recoveryInstall(expected: Data, credentials: Data, backup: String) throws {
+        guard let record = try recoveryRecord(), record.plan == expected else {
+            throw CoreError.Store(message: "Recovery changed.")
+        }
+        let data = try read()
+        if data != record.previous {
+            guard let data, let old = try? JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data),
+                  old.replica == true, !old.creator, old.credentials == credentials, old.backup == backup else {
+                throw CoreError.Store(message: "Sync credentials changed.")
+            }
+        }
+        try installAdmission(WorkspaceSync.SavedGroup(credentials: credentials, backup: backup, creator: false, replica: true))
+    }
+
+    func recoveryClear(expected: Data) throws {
+        guard try recoveryRead() == expected else { throw CoreError.Store(message: "Recovery changed.") }
+        try remove(.replicaRecovery)
+    }
+}
+
+extension SyncPlatformAdapter {
+    func recoveryRead() throws -> Data? {
+        try lock.withLock { try KeychainSyncCredentials(path: path).recoveryRead() }
+    }
+
+    func recoverySave(expected: Data?, next: Data) throws {
+        try lock.withLock { try KeychainSyncCredentials(path: path).recoverySave(expected: expected, next: next) }
+    }
+
+    func recoveryInstall(expected: Data, credentials: Data, backup: String) throws {
+        try lock.withLock {
+            try KeychainSyncCredentials(path: path).recoveryInstall(expected: expected, credentials: credentials, backup: backup)
+        }
+    }
+
+    func recoveryClear(expected: Data) throws {
+        try lock.withLock { try KeychainSyncCredentials(path: path).recoveryClear(expected: expected) }
     }
 }
