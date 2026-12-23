@@ -172,7 +172,8 @@ impl RecoveryCandidate<'_> {
             let mut record = Record::recovery(db, old.is_some())?;
             if record.pending() && !record.removed_by(epoch.roster())? {
                 let previous = record.job(&keys.candidate()?.sign)?;
-                if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd)
+                if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_))
+                    || matches!(previous.phase, Phase::Abort(_)) && previous.tip == job.tip
                     || previous.approval.is_none()
                     || previous.seal != job.seal
                     || epoch.roster().revision(previous.revision)?.hash != previous.tip
@@ -584,8 +585,9 @@ impl RecoveryPlan {
                     }
                     match client.abort_rotation(id, auth, now) {
                         Ok(()) => {}
-                        Err(StoreError(_, Http(401 | 409, _))) => {
+                        Err(error @ StoreError(_, Http(code @ (401 | 409), _))) => {
                             if tuple::<7>(&job.body).is_ok() {
+                                let live = code == 401 && client.fresh_time()? < job.expires;
                                 match self.confirmed(client, keys, operator, &job, true)? {
                                     Confirmation::Joined(_) => {
                                         job.phase = Phase::Committed;
@@ -597,6 +599,7 @@ impl RecoveryPlan {
                                         record.save(&pending, &keys.signing, &job, false)?;
                                         return retire(record);
                                     }
+                                    Confirmation::Unchanged if live => return Err(error),
                                     Confirmation::Unchanged | Confirmation::NotJoined => {}
                                 }
                             }

@@ -163,6 +163,11 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var recovery: Recovery = .idle
     public fileprivate(set) var recoverySelection: SyncReplicaRecoverySelection?
     public fileprivate(set) var reviewedDeviceIDs: [Data] = []
+    public var offerNewPhrase: Bool {
+        recovery == .pending && rotationLimit == nil &&
+            error == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+    }
+
     public fileprivate(set) var canCancelRecovery = false
     public fileprivate(set) var advancingRotation = false
     public fileprivate(set) var canCancelRotation = false
@@ -1067,7 +1072,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     func beginRecovery(_ start: () throws -> any SyncReplicaRecoveryProtocol) throws -> SyncReplicaRecoveryReview {
         guard pair == nil, !slot.hasSaved(.pairing), !slot.hasSaved(.rejoin),
               try store.replicaRetired() || (!store.replicaActive() && !slot.activated),
-              try platform.recoveryRead() == nil || status.recovery == .review ||
+              try platform.recoveryRead() == nil || status.recovery == .review || status.offerNewPhrase ||
                 (status.recovery == .pending && status.error != nil && status.rotationLimit == nil && !status.canCancelRecovery) else {
             throw invalid("Finish the previous change first.")
         }

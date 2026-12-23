@@ -557,7 +557,8 @@ impl Replica<'_> {
             Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
             Reply::Conflict => return Ok(Some(Progress::NewBase)),
         };
-        let boundary = &tuple::<2>(&reply)?[1];
+        let [row, boundary] = tuple(&reply)?;
+        self.inspect_copy_ack(row)?;
         let [floor, signed] = tuple(boundary)?;
         let floor = natural(floor)?;
         let retained = floor <= prior.revision;

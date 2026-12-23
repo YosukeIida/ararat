@@ -298,6 +298,18 @@ impl Replica<'_> {
                     self.stop(StopReason::MissingProofs, self.image.pin.floor)?;
                 }
             }
+            if revision > start && pages.cursor.is_none() && self.plan_send && !self.checked_copy
+                && self.image.attempt.is_none() && self.image.contact.pending.is_none()
+            {
+                match s.post(self.db, "ack", encode(&Value::Null))? {
+                    Reply::Data(value) => {
+                        self.inspect_copy_ack(&tuple::<2>(&value)?[0])?;
+                        self.checked_copy = true;
+                    }
+                    Reply::Wait(t) => return Ok(Some(Progress::Wait(t))),
+                    Reply::Conflict => return Ok(Some(Progress::NewBase)),
+                }
+            }
             if pages.append(start, &reply, s.size)? {
                 let scope = &tuple::<7>(&tuple::<2>(head)?[0])?[0];
                 let pinned = self.image.pin.manifest()?.scope;
@@ -502,6 +514,7 @@ impl Replica<'_> {
             }
             let slot = batch.slot(&key)?;
             if slot.author == candidate.pin.stored.local && self.image.receipt.is_none_or(|r| r.0 != rev) {
+                self.inspect_copy_proof(&proof)?;
                 return Err(invalid("Unrecognized local commit"));
             }
             let dot = merge::Dot {

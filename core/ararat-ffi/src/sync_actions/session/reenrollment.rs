@@ -221,7 +221,7 @@ fn replace_writer(
         }
         let proposal = Proposal::replace(&current.epoch, &current.secrets, &current.device.keys, &replacement.keys, None)?;
         let sent = workspace.store.submit_replica_replacement(&current.client(adapter)?, &current.epoch,
-            &current.secrets.content, &proposal, &replacement.keys.signing, reset);
+            &current.secrets.content, &old.content, &proposal, &replacement.keys.signing, reset);
         if sent == Err(StoreError::stale_reset()) {
             return Err(StoreError::stale_reset().into());
         }

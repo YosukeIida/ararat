@@ -4,6 +4,7 @@ use crate::storage::{Store, StoreFailure};
 #[derive(Default)]
 pub(crate) struct PollCache {
     anchor: Option<Vec<u8>>,
+    checked_copy: bool,
     pub(super) rotation: RotationDownload,
 }
 
@@ -87,11 +88,13 @@ impl Store {
             #[cfg(feature = "test-counts")]
             FULL_RECEIVES.set(FULL_RECEIVES.get() + 1);
             let mut replica = Replica::open(db, pins)?;
+            replica.checked_copy = last.checked_copy && replica.anchor == prior;
             replica.first_page = first_page.filter(|_| replica.anchor == prior);
             replica.rotation_download = std::mem::take(&mut last.rotation);
             let result = run(Receive::Full(&mut replica));
             last.rotation = replica.rotation_download;
             let result = result?;
+            last.checked_copy = replica.checked_copy;
             last.anchor = replica.anchor;
             Ok(result)
         })

@@ -27,6 +27,7 @@ pub(crate) use poll::PollCache;
 mod creator;
 mod join;
 mod old_copy;
+mod restored;
 pub use old_copy::CopyReset;
 pub use join::{JoinDownload, RecoveryCandidate};
 pub use creator::Creator;
@@ -218,6 +219,7 @@ pub struct Replica<'a> {
     rotation_download: RotationDownload,
     first_page: Option<(u64, Result<Reply>)>,
     plan_send: bool,
+    checked_copy: bool,
     next_send: Option<u64>,
 }
 fn roster_transition_error(error: VerifyError) -> super::Error {
@@ -245,6 +247,7 @@ fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS sync_replica(
  slot INTEGER PRIMARY KEY, image BLOB NOT NULL, anchor BLOB NOT NULL, prior BLOB);
  CREATE TABLE IF NOT EXISTS sync_rows(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS sync_restored_copy(slot INTEGER PRIMARY KEY, device BLOB NOT NULL, proof BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_retirement(slot INTEGER PRIMARY KEY, device BLOB NOT NULL, proof BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_removals(slot INTEGER PRIMARY KEY, count INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_rotation_notice(device BLOB PRIMARY KEY, hash BLOB NOT NULL);
@@ -525,6 +528,7 @@ impl<'a> Replica<'a> {
             rotation_download: Default::default(),
             first_page: None,
             plan_send: false,
+            checked_copy: false,
             next_send: None,
         })
     }
@@ -545,7 +549,7 @@ impl<'a> Replica<'a> {
         if slot == 1 {
             activate(db, pins, &image, &anchor, prior, refresh)?;
         }
-        if !restoring && pins.read()?.as_ref() != Some(&anchor) {
+        if !restoring && (pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)?) {
             return Err(invalid("Restored sync writer"));
         }
         let mut replica = Self {
@@ -563,6 +567,7 @@ impl<'a> Replica<'a> {
             rotation_download: Default::default(),
             first_page: None,
             plan_send: false,
+            checked_copy: false,
             next_send: None,
         };
         replica.import_pending()?;
@@ -627,6 +632,9 @@ impl<'a> Replica<'a> {
             .optional()?;
         if prior != old {
             return Err(invalid("Stale sync writer"));
+        }
+        if replacement.is_some() || matches!(change, Change::Install | Change::Recover) {
+            tx.execute("DELETE FROM sync_restored_copy", [])?;
         }
         if replacement.is_some() {
             tx.execute("UPDATE sync_pace SET reservation=NULL,schedule=NULL", [])?;

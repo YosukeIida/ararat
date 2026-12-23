@@ -213,7 +213,7 @@ final class SyncSettingsModel: ObservableObject {
     private func failed(_ error: Error) {
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
         if rootMode == .newPhrase || message == "Finish the pending recovery first" { rootMode = nil }
-        if message == "Finish the pending recovery first" { return }
+        if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
         self.error = message
         if message != status.error { announceOperation(SyncSettingsPane.statusMessage(message)) }
     }

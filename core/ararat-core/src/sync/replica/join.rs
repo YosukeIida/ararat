@@ -12,7 +12,7 @@ use super::receive::{Pages, parse_entry};
 use super::*;
 use crate::storage::{Store, StoreError, StoreFailure};
 
-fn scope(epoch: &Epoch) -> Value {
+pub(super) fn scope(epoch: &Epoch) -> Value {
     array([
         uint(2),
         bytes(epoch.generation()),
@@ -1243,7 +1243,10 @@ impl Replica<'_> {
 
 impl Store {
     pub fn replica_pin_present(&self) -> Result<bool> {
-        self.with_replica_connection(|_, pins| Ok(pins.read()?.is_some()))
+        self.with_replica_connection(|db, pins| {
+            schema(db)?;
+            Ok(pins.read()?.is_some() && !saved_image(db)?.0.restored_copy(db, pins)?)
+        })
     }
 
     pub fn check_replica_writer(&self, client: &Client<'_>, epoch: &Epoch, content: &Digest) -> Result<(Device, Option<CopyReset>)> {
@@ -1261,6 +1264,7 @@ impl Store {
         client: &Client<'_>,
         epoch: &Epoch,
         content: &Digest,
+        old_content: &Digest,
         proposal: &Proposal,
         signing: &Digest,
         approved: Option<CopyReset>,
@@ -1274,6 +1278,8 @@ impl Store {
             }
             let pin = match cut {
                 Some(cut) => cut.pin,
+                None if epoch.epoch() != natural(&tuple::<6>(&replica.image.pin.manifest()?.scope)?[3])? =>
+                    replica.rotated_replacement_pin(client, epoch, old_content, content)?,
                 None => replica.replacement_cut(client, epoch, content, None)?.candidate.pin,
             };
             let head = membership_head(

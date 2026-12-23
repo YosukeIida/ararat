@@ -346,9 +346,10 @@ pub(in crate::sync) fn verify_pairing_prefix(
     proofs: &[Vec<u8>],
     target: HeadCut,
     roster: &Roster,
+    successor: Option<Device>,
 ) -> Verification<Candidate> {
     let mut next = pin.clone();
-    let steps = chain(&mut next, proofs, target, Some(roster), None, &mut Authorities::new())?;
+    let steps = chain(&mut next, proofs, target, Some(roster), successor, &mut Authorities::new())?;
     let mut tree = Tree::default();
     for (&id, desc) in &map.items {
         tree.set(id, Some(desc))?;

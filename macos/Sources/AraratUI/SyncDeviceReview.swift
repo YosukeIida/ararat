@@ -126,11 +126,6 @@ extension WorkspaceSyncStatus {
         }
     }
 
-    var offerNewPhrase: Bool {
-        recovery == .pending && rotationLimit == nil && !canCancelRecovery &&
-            error == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
-    }
-
     var operationMessage: String? {
         switch recovery {
         case .pending:

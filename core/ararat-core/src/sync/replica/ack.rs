@@ -84,6 +84,7 @@ impl Replica<'_> {
         if row.is_null() && !posted {
             return Ok(());
         }
+        self.inspect_copy_ack(row)?;
         let (hash, accepted) = self.check_receipt(&self.image.pin, row, posted)?;
         let contacts = &mut self.image.contact;
         if let Some((id, sample)) = &contacts.pending
@@ -112,6 +113,7 @@ impl Replica<'_> {
             };
             let [row, boundary] = tuple(&value)?;
             if natural(&tuple::<2>(boundary)?[0])? > self.image.ack_limit {
+                self.inspect_copy_ack(row)?;
                 return Err(invalid("Collection passed pending operations").into());
             }
             let old = self.image.pin.floor;
@@ -120,6 +122,7 @@ impl Replica<'_> {
                 self.persist(Change::Evidence)?
             }
             self.receipt_time(row, !body.is_null())?;
+            self.checked_copy = true;
             if !body.is_null() {
                 return Ok(());
             }
@@ -129,6 +132,14 @@ impl Replica<'_> {
             let pin = &self.image.pin;
             let through = self.image.ack_limit;
             let (_, incarnation) = pin.member(pin.stored.local)?;
+            #[cfg(any(test, feature = "test-counts"))]
+            {
+                let (_, stored, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) =
+                    unpack(self.anchor.as_deref().unwrap())?;
+                assert_eq!(stored.signed, pin.stored.signed);
+                assert_eq!(stored.local, pin.stored.local);
+                assert!(through <= pin.manifest()?.revision);
+            }
             body = signed(
                 "ack",
                 &s.client.signing,

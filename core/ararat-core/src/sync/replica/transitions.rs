@@ -11,6 +11,50 @@ pub struct VerifiedRotation {
     pub state: State,
 }
 
+impl VerifiedRotation {
+    fn follow_replacement(
+        &mut self,
+        epoch: &Epoch,
+        content: &Digest,
+        floor: u64,
+        successor: Option<Device>,
+        get: impl FnMut(Value) -> Result<Value>,
+    ) -> Result<()> {
+        let start = self.candidate.pin.manifest()?.revision;
+        let mut pages = receive::Pages::default();
+        let head = join::download_pages(&mut pages, epoch.base(), start, get)?;
+        let (candidate, _) = verify_epoch_with_pin(
+            &self.candidate.pin,
+            &self.directory,
+            Source::Cached(&self.candidate.cache),
+            &pages.proofs,
+            HeadCut { revision: pages.head, hash: hash_value("manifest", &head), floor },
+            Some(epoch.roster()),
+            successor,
+            |_| Ok(()),
+        ).map_err(|_| invalid("Replacement continuity check failed"))?;
+        if candidate.pin.manifest()?.scope != join::scope(epoch) {
+            return Err(invalid("Replacement does not match the current roster"));
+        }
+        let map = candidate.map();
+        let mut live: BTreeSet<_> = map.items.keys().copied().collect();
+        for (i, (id, _, _)) in self.directory.entries.iter().enumerate() {
+            if map.bitmap[i / 8] & (128 >> (i % 8)) == 0 {
+                live.remove(id);
+            }
+        }
+        if live.iter().any(|id| !pages.rows.contains_key(id)) {
+            return Err(invalid("Missing replacement rows"));
+        }
+        self.state = join::joined_state(
+            &candidate, epoch.roster(), &ItemKeys::new(content, epoch.group(), epoch.epoch()),
+            &pages, floor, &self.directory, std::mem::take(&mut self.state),
+        )?;
+        self.candidate = candidate;
+        Ok(())
+    }
+}
+
 type Version = (Group, Group, Option<u64>);
 
 fn versions(
@@ -88,6 +132,41 @@ fn compare(
 }
 
 impl Replica<'_> {
+    pub(super) fn rotated_replacement_pin(
+        &mut self, client: &Client<'_>, epoch: &Epoch, old: &Digest, content: &Digest,
+    ) -> Result<StatePin> {
+        if !matches!(self.image.recovery, Recovery::Normal) || self.image.handoff.is_some() {
+            return Err(invalid("Finish pending sync recovery first"));
+        }
+        self.set_reset_roster(epoch.roster())?;
+        let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
+        let get = |route, body| join::fetch(client, epoch.epoch(), &read, route, body);
+        let ack = get("ack", Value::Null)?;
+        let [row, boundary] = tuple(&ack)?;
+        let floor = natural(&tuple::<2>(boundary)?[0])?;
+        let mut download = RotationDownload::default();
+        if !download.read(self.image.revision()?, epoch.epoch(), |body| get("page", body))? {
+            return Err(invalid("Missing replacement rotation proofs"));
+        }
+        let mut checked = self.verify_rotations(epoch, old, content, floor, &download.pages.proofs, |body| get("base", body))
+            .map_err(|e| match e {
+                VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e) => e,
+                _ => invalid("Invalid replacement rotation"),
+            })?;
+        checked.follow_replacement(epoch, content, floor, None, |body| get("page", body))?;
+        let mut pin = checked.candidate.pin;
+        if pin.stored.local != digest(&crypto::public_key(&client.signing)) {
+            return Err(invalid("Replacement does not match the current writer"));
+        }
+        self.replacement_anchor(&mut pin)?;
+        self.inherit_receipt(&pin, row, false)?;
+        pin.collect(boundary)?;
+        if pin.floor > self.image.ack_limit {
+            return Err(invalid("Collection passed pending work"));
+        }
+        Ok(pin)
+    }
+
     pub fn verify_rotations(
         &self,
         epoch: &Epoch,
@@ -188,11 +267,12 @@ impl Replica<'_> {
             let end = if installed.is_none() && from == 0 {
                 crate::sync::catchup::continuity::verify_pairing_prefix(
                     &pin,
-                    directory.base,
+                    start.base,
                     map,
                     &proofs[..i],
                     cut,
                     roster,
+                    successor,
                 )?
             } else {
                 verify_epoch_with_pin(
@@ -534,6 +614,9 @@ impl Replica<'_> {
             }
         };
         let proofs = download.pages.proofs;
+        if successor.is_some() && checked.candidate.pin.stored.local != local {
+            checked.follow_replacement(epoch, &secrets.content, floor, successor, |body| get("page", body))?;
+        }
         if checked.candidate.pin.stored.local != local {
             return Err(invalid("Replacement does not match rotation"));
         }
@@ -570,6 +653,9 @@ impl Replica<'_> {
             .values()
             .any(|(rev, _)| *rev > start && (!committed || *rev != start + 1))
         {
+            for raw in &proofs {
+                self.inspect_copy_proof(&decode(raw, LOG_LIMIT)?)?;
+            }
             self.conflict(proofs)?;
             return Err(invalid("Unrecognized local commit"));
         }
