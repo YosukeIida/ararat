@@ -143,6 +143,8 @@ booting the base.
 
 ## Run the checks
 
+Run `swift build -c release --package-path macos` before `bundle-app.sh`. The script only packages the app and can sign an older Swift build if you skip this step.
+
 With `ARARAT_VM_STORAGE` exported in the host shell, run
 `macos/scripts/vm-unit.sh start <unit>`. It clones `ararat-base` on the same
 volume and restores the recorded identity before booting `ararat-<unit>`

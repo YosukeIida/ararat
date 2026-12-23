@@ -143,6 +143,8 @@ WorkerとDurable ObjectのfetchごとのCPU時間，操作ごとのSQLカーソ�
 
 ## 本番
 
+Durable Object の時点を指定した復元を含め，中継の DB を過去の状態に戻さない．事故で過去の状態に戻すしかない場合は，元の世代を廃止し，新しい世代でグループを作り直してから同期を再開する．
+
 本番のWorkerを選ぶには `--mode ararat-production` を指定する．Viteのビルド時の既定値 `production` ではローカルのWorkerを使う．運用者は秘密鍵をオフラインで保管し，運用者用ツールの `keygen` が出力した公開鍵1行をデプロイ用シェルの `ARARAT_OPERATOR_PUBLIC_KEY` に設定する．公開鍵が未設定の場合と，ローカル用またはステージング用のテスト鍵を指定した場合は，設定の読み込み時に失敗する．
 
 1. Cloudflareの認証情報を使わずにdry-runを実行する．

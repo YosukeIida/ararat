@@ -143,6 +143,8 @@ The measurements show CPU milliseconds for each Worker and Durable Object fetch,
 
 ## Production
 
+Never roll back the relay database, including through Durable Object point-in-time recovery. If an incident requires restoring an earlier state, retire the affected generation and recreate the groups under a new generation before resuming sync.
+
 Only `--mode ararat-production` selects the public Worker. Vite’s default build mode (`production`) selects the local Worker. Keep the private key offline. Copy the single public line from the operator tool’s `keygen` output into `ARARAT_OPERATOR_PUBLIC_KEY` in the deployment shell. The config rejects missing keys and the local and staging fixture keys.
 
 1. Run a dry run without Cloudflare credentials.
