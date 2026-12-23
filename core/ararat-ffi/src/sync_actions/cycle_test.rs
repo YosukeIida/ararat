@@ -7274,6 +7274,54 @@ fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncG
 
 #[test]
 #[ignore]
+fn recovery_preview_superseded() { recovery_preview_conflict(false); }
+
+#[test]
+#[ignore]
+fn recovery_preview_expired() { recovery_preview_conflict(true); }
+
+fn recovery_preview_conflict(expired: bool) {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let backup = dir.join("review-backup").display().to_string();
+    b.initial_sync_backup(backup.clone()).unwrap();
+    let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
+        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    }, mac.clone()).unwrap();
+    let preview = |choices| action.preview(backup.clone(), choices, vec![], mac.clone()).unwrap();
+    let first = preview("{}".into());
+    let choices = if first.initial.readiness { "{}".into() } else { map_profile(&first.initial) };
+    let review = preview(choices.clone());
+    assert!(review.initial.readiness);
+    advance(61_000);
+    let held = if expired {
+        let keys = group.credential_bytes().unwrap();
+        let change = a.review_replica_rotation(keys.clone(), vec![], owner.clone()).unwrap();
+        a.prepare_replica_rotation(keys.clone(), change, vec![], owner.clone()).unwrap();
+        a.advance_replica_rotation(keys, false, owner.clone()).unwrap();
+        advance(11 * 60_000);
+        owner
+    } else {
+        let (c, other) = second(&dir, "other");
+        let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
+        stage_recovery(&c, &other, &group, dir.join("other-backup").display().to_string(), lost).unwrap();
+        assert!(other.log.lock().unwrap().iter().any(|r| r.2.ends_with("/prepare") && r.3 == 200));
+        other
+    };
+    assert!(held.log.lock().unwrap().iter().any(|r| r.2.ends_with("/freeze") && r.3 == 200));
+    let start = mac.log.lock().unwrap().len();
+    let result = action.confirm(b, SyncInitialApproval {
+        backup, choices, approval: review.initial.approval, creator: false,
+    }, SyncReplicaRecoverySelection { lost: vec![], keep: vec![], reviewed: review.removals }, mac.clone());
+    let log = mac.log.lock().unwrap();
+    assert!(log[start..].iter().any(|r| r.2.ends_with("/prepare") && r.3 == 409));
+    assert!(log[start..].iter().any(|r| r.2.contains("/bootstrap?") && matches!(r.3, 401 | 403)));
+    assert!(matches!(result, Err(CoreError::Sync { kind: crate::SyncFailureKind::GroupBusy { retry_after: None }, .. })), "{result:?}");
+    assert!(mac.recovery_read().unwrap().is_none());
+}
+
+#[test]
+#[ignore]
 fn recovery_conflict_during_review() {
     use crate::SyncFailureKind::{GroupBusy, JoinChanged};
     let (a, owner, dir, group) = creator();
@@ -8091,12 +8139,52 @@ fn orphan_phrase_lost_alone() { orphan_route("lost_alone", false); }
 #[ignore]
 fn orphan_phrase_lost_alone_rotated() { orphan_route("lost_alone_rotated", false); }
 
+#[test]
+#[ignore]
+fn orphan_phrase_lost_plan_remove() { orphan_route("lost_plan_remove", false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_lost_insert_remove() { orphan_route("lost_insert_remove", false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_lost_plan_change() { orphan_route("lost_plan_change", false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_lost_insert_change() { orphan_route("lost_insert_change", false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_lost_plan_before_remove() { orphan_route("lost_plan_before_remove", false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_lost_insert_before_change() { orphan_route("lost_insert_before_change", false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_lost_plan_conflict() { orphan_route("lost_plan_conflict", false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_lost_insert_corrupt() { orphan_route("lost_insert_corrupt", false); }
+
 fn orphan_route(state: &str, pair: bool) {
+    let (state, interruption) = if let Some(suffix) = state.strip_prefix("lost_plan_") {
+        ("lost_plan", suffix)
+    } else if let Some(suffix) = state.strip_prefix("lost_insert_") {
+        ("lost_insert", suffix)
+    } else { (state, "") };
     let (a, owner, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
     stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    let read_record = || rusqlite::Connection::open(&path).unwrap()
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    let before_send = interruption.starts_with("before").then(read_record);
     if state != "early" {
         mac.hold_switch.store(true, SeqCst);
         assert!(b.advance_replica_recovery(None, mac.clone()).is_err());
@@ -8125,6 +8213,10 @@ fn orphan_route(state: &str, pair: bool) {
     let mut b = open(&path, copy.clone());
     let db = rusqlite::Connection::open(&path).unwrap();
     let record = || db.query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    if let Some(data) = before_send {
+        assert_ne!(data, record());
+        db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [data]).unwrap();
+    }
     let saved = record();
     let backup = dir.join("again").display().to_string();
     let mut kb = vec![];
@@ -8173,7 +8265,46 @@ fn orphan_route(state: &str, pair: bool) {
             if state == "lost_insert" { db.execute_batch("DROP TRIGGER stop").unwrap(); }
             drop(b);
             b = open(&path, copy.clone());
-            if state != "lost_save" {
+            let mut lost = lost;
+            if interruption == "conflict" {
+                for delay in [Some(123), None] {
+                    copy.throttle.lock().unwrap().replace(("prepare", SyncHttpResponse {
+                        status: 409, retry_after: None, body: encode(&array([uint(409), delay.map(uint).unwrap_or(Value::Null)])),
+                    }));
+                    assert!(matches!(b.advance_replica_recovery(None, copy.clone()),
+                        Err(CoreError::Sync { kind: crate::SyncFailureKind::GroupBusy { retry_after }, .. }) if retry_after == delay));
+                    assert!(saved == record() && copy.recovery_read().unwrap().is_some());
+                }
+                for code in [401, 403, 404] {
+                    copy.deny_bootstrap.store(code, SeqCst);
+                    let result = b.advance_replica_recovery(None, copy.clone());
+                    copy.deny_bootstrap.store(0, SeqCst);
+                    assert!(matches!(&result, Err(CoreError::Store { message })
+                        if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."), "{code}: {:?}", result.err());
+                }
+            }
+            if interruption.ends_with("remove") || interruption == "corrupt" {
+                remove_and_switch(&a, &owner, &current(&ka), &[sync_fixed(previous.clone().unwrap()).unwrap()]);
+                lost.clear();
+            } else if interruption.ends_with("change") {
+                switch_epoch(&a, &owner, &current(&ka));
+            }
+            if !interruption.is_empty() && interruption != "conflict" {
+                settle_copy(&a, &owner, &mut ka);
+                let plan = copy.recovery_read().unwrap().unwrap();
+                if interruption == "corrupt" {
+                    let mut broken = saved.clone();
+                    broken[0] ^= 1;
+                    db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [&broken]).unwrap();
+                    assert!(stage_recovery(&b, &copy, &current(&ka), dir.join("broken").display().to_string(), lost).is_err());
+                    assert!(broken == record() && Some(plan) == copy.recovery_read().unwrap() && tabs(&b).contains(&created));
+                    return;
+                }
+                let resumed = b.advance_replica_recovery(None, copy.clone());
+                assert!(matches!(&resumed, Err(CoreError::Store { message })
+                    if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."), "{:?}", resumed.err());
+                assert_eq!(copy.recovery_read().unwrap(), Some(plan));
+            } else if state != "lost_save" {
                 assert!(matches!(b.advance_replica_recovery(None, copy.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
             }
             assert!(saved == record() && tabs(&b).contains(&created));

@@ -2371,6 +2371,42 @@ func confirmedRecoveryBlocksCancellation() async throws {
     try await waitUntil { model.status.recovery == .installed }
 }
 
+@Test(arguments: ["remove", "phrase", "poll", "activePoll"]) @MainActor
+func groupConflictAppearsOnceAndDoesNotReplacePollErrors(place: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var announced: [String] = []
+    model.announceOperation = { announced.append($0) }
+    model.attach()
+    defer { model.detach() }
+    let raw = "Relay returned HTTP 409"
+    let wait = "Another change to the sync group is still in progress. Your edits stay on this Mac. Try again in a few minutes. It can take up to 30 minutes."
+    if place == "poll" || place == "activePoll" {
+        if place == "activePoll" {
+            sync.tick()
+            try await waitUntil { model.status.active && model.status.membershipAvailable }
+        }
+        store.pollError = .Store(message: raw)
+        sync.tick(force: true)
+        try await waitUntil { model.status.error == raw }
+        #expect(model.error == nil)
+        #expect(syncErrorText(model.status) == "Sync server returned HTTP 409")
+        #expect(SyncSettingsPane.statusMessage(raw, groupChange: model.status.changingGroup) == "Sync server returned HTTP 409")
+        #expect(!announced.contains(wait))
+        return
+    }
+    try sync.confirmRotation(sync.reviewRotation(lost: place == "remove" ? [Data([3])] : []), keep: [])
+    store.rotationError = .Store(message: raw)
+    model.run { try $0.runRotation() }
+    try await waitUntil { !model.busy && model.status.error == raw && model.error != nil }
+    #expect(model.error == model.status.error)
+    #expect(SyncSettingsPane.statusMessage(raw, groupChange: model.status.changingGroup) == wait)
+    #expect(announced.filter { $0 == wait } == [wait])
+}
+
 @Test(arguments: ["Finish the pending recovery first", "Relay returned HTTP 409"]) @MainActor
 func pendingRecoveryErrorWithoutJoinedNoticeIsPresented(message: String) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -2379,12 +2415,13 @@ func pendingRecoveryErrorWithoutJoinedNoticeIsPresented(message: String) async t
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
     model.announceOperation = { announced.append($0) }
+    model.rootMode = .recovery
     model.run { _ -> Void in throw CoreError.Store(message: message) }
     try await waitUntil { !model.busy }
     let wait = "Another change to the sync group is still in progress. Your edits stay on this Mac. Try again in a few minutes. It can take up to 30 minutes."
-    #expect(model.error == wait)
+    #expect(model.error == message)
     #expect(announced == [wait])
-    #expect(SyncSettingsPane.statusMessage(message) == wait)
+    #expect(model.operationMessage(message) == wait)
     announced.removeAll()
     model.run { _ -> Void in throw CoreError.Sync(message: message, kind: .groupBusy(retryAfter: 120)) }
     try await waitUntil { !model.busy }
@@ -3067,4 +3104,38 @@ func cancelRecoveryWithChangedPhrase() async throws {
     for reason in ["The pairing invitation expired.", "This invitation expired before admission could be verified."] {
         #expect(SyncSettingsPane.statusMessage(reason, pairing: true) == reason)
     }
+}
+
+@Test @MainActor
+func groupConflictDuringReplacementOrInvitationAsksToWait() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var announced: [String] = []
+    model.announceOperation = { announced.append($0) }
+    model.attach()
+    defer { model.detach() }
+    store.recordPolls = true
+    let raw = "Relay returned HTTP 409"
+    let wait = SyncRotationLimit(retryAfter: nil).groupBusyMessage
+    sync.tick()
+    try await waitUntil { model.status.active && model.status.membershipAvailable }
+    model.run { _ -> Void in throw CoreError.Store(message: raw) }
+    try await waitUntil { model.error != nil }
+    #expect(model.operationMessage(raw) == wait)
+    #expect(announced.filter { $0 == wait }.count == 1)
+    announced.removeAll()
+    store.pollError = .Store(message: "Restored sync writer")
+    sync.tick(force: true)
+    try await waitUntil { model.status.restoredWriter != nil }
+    let old = try #require(model.status.restoredWriter?.device)
+    let review = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
+        candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
+    store.replacementError = .Store(message: raw)
+    model.run { try $0.confirmReplacement(review) }
+    try await waitUntil { !model.busy && model.status.error == raw && model.error != nil }
+    #expect(model.status.replacing)
+    #expect(SyncSettingsPane.statusMessage(raw, groupChange: model.status.changingGroup) == wait)
+    #expect(announced.filter { $0 == wait }.count == 1)
 }
