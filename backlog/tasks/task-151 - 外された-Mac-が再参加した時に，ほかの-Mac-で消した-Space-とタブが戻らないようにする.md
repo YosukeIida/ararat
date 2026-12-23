@@ -4,6 +4,7 @@ title: 外された Mac が再参加した時に，ほかの Mac で消した Sp
 status: To Do
 assignee: []
 created_date: '2026-12-23T13:01:43Z'
+updated_date: '2026-12-23T13:11:54Z'
 labels: []
 dependencies: []
 priority: medium
@@ -26,4 +27,11 @@ ordinal: 157000
 - [ ] #2 外された Mac の未送信の編集（新しいタブ，Archive から戻したタブ，名前の変更）は失われない．消えた Space のタブは Archive に入る
 - [ ] #3 削除の記録が回収された後は今の動作のままとし，文書に 1 文で書く
 - [ ] #4 ペアリングとフレーズの両方の再参加で，全部の Mac の内容が一致する
+- [ ] #5 外された Mac の未送信の「Archive から戻す」編集が，再参加で失われない．戻したタブは，古い保存期限で消えない（Space を消していない場合も）
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23（決定 328）: 再参加で，未送信の「Archive から戻す」編集が失われ，タブが古い期限のまま Archive に戻る件（審査 2-64）も，ここで直す．原因は同じく，再参加で手元の内容を加え直す処理．Preview では既知の問題として載せる．
+<!-- SECTION:NOTES:END -->
