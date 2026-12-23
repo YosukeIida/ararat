@@ -2043,12 +2043,7 @@ fn restored_copy_replacement() {
         replace_sync_writer(
             workspace,
             credentials.clone(),
-            SyncReplacementReview {
-                old_device: saved.old_device.clone(),
-                new_device: saved.new_device.clone(),
-                candidate: saved.candidate.clone(),
-                predecessor: saved.predecessor.clone(),
-            },
+            saved.clone(),
             mac.clone(),
         )
     };
@@ -5852,10 +5847,8 @@ fn replace_copy_after_sync(lost: bool, rotate: bool, synced: bool) {
     assert!(!inherited.is_null());
     let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
     let candidate = review.new_device.clone();
-    let saved = || SyncReplacementReview {
-        old_device: review.old_device.clone(), new_device: candidate.clone(),
-        candidate: review.candidate.clone(), predecessor: review.predecessor.clone(),
-    };
+    assert!(review.reset.is_none());
+    let saved = || review.clone();
     if lost {
         *copy.lose_reply.lock().unwrap() = Some("/membership".into());
         if rotate {
@@ -6616,4 +6609,133 @@ fn rejoin_removed(another: bool, phrase: bool) {
     remove_and_switch(&a, &mac, &current, &[new]);
     assert!(run().is_err());
     assert!(b.replica_retired().unwrap());
+}
+
+#[test]
+#[ignore]
+fn replica_replacement_collected() { replace_collected(false, false); }
+
+#[test]
+#[ignore]
+fn replica_replacement_at_pinned_floor() { replace_collected(false, true); }
+
+#[test]
+#[ignore]
+fn replica_replacement_changed_epoch() { replace_collected(true, false); }
+
+#[test]
+#[ignore]
+fn replica_replacement_pinned_epoch() { replace_collected(true, true); }
+
+fn replace_collected(rotate: bool, pinned: bool) {
+    let (a, mac, dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let sync = || a.run_replica_sync(keys.clone(), mac.clone(), true, true);
+    let before = tabs(&a);
+    a.create_tab("w".into(), "https://gone.test".into()).unwrap();
+    assert_eq!(sync().unwrap().pending, 0);
+    let gone = tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap();
+    let path = dir.join("old.sqlite");
+    rusqlite::Connection::open(dir.join("a.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let copy = Arc::new(Mac::default());
+    let restored = open(&path, copy.clone());
+    let review = || restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+    *copy.throttle.lock().unwrap() = Some(("page", SyncHttpResponse {
+        status: 409, retry_after: None, body: encode(&array([uint(409), Value::Null])),
+    }));
+    assert!(restored.review_replica_replacement(keys.clone(), copy.clone()).is_err());
+    let earlier = review();
+    assert!(earlier.reset.is_none());
+    a.archive_item("w".into(), gone.clone()).unwrap();
+    a.delete_archive_item("w".into(), gone.clone()).unwrap();
+    let collect = || for _ in 0..4 {
+        advance(61_000);
+        assert_eq!(sync().unwrap().pending, 0);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    collect();
+    let submit = |r| restored.replace_replica_writer(keys.clone(), r, copy.clone());
+    assert!(matches!(submit(earlier), Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
+    let zero = review();
+    let reset = zero.reset.as_ref().unwrap();
+    assert!(reset.revision < collection_floor(&mac, &group));
+    assert_eq!(reset.edits, 0);
+    assert!(!reset.pin_present);
+    restored.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    assert!(matches!(submit(zero), Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
+    assert!(copy.log.lock().unwrap().iter().all(|row| !row.2.ends_with("/membership") && !row.2.ends_with("/commit")));
+    if rotate {
+        if pinned {
+            *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+        }
+        let approved = review();
+        switch_epoch(&a, &mac, &group);
+        assert!(matches!(submit(approved), Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
+        assert!(tabs(&restored).contains(&gone));
+        assert!(copy.log.lock().unwrap().iter().all(|row| !row.2.ends_with("/membership")));
+        let updated = review();
+        assert!(updated.reset.is_some());
+        let new = submit(updated).unwrap();
+        assert_eq!(restored.run_replica_sync(new, copy.clone(), true, true).unwrap().matched, Some(1));
+        assert!(!tabs(&restored).contains(&gone));
+        assert!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/ack") && row.3 == 200).count() >= 2);
+        return;
+    }
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let saved = review();
+    assert!(saved.reset.as_ref().unwrap().pin_present);
+    assert_eq!(saved.reset.as_ref().unwrap().edits, 1);
+    if pinned {
+        let mut sent = false;
+        *copy.before.lock().unwrap() = Some(Box::new(move |_, url| {
+            sent |= url.ends_with("/membership");
+            sent && url.ends_with("/page")
+        }));
+        let mut approved = saved;
+        assert!(submit(approved.clone()).is_err());
+        copy.before.lock().unwrap().take();
+        restored.create_tab("w".into(), "https://late.test".into()).unwrap();
+        assert!(matches!(submit(approved.clone()), Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
+        approved.reset = Some(restored.review_admitted_copy(approved.old_device.clone()).unwrap());
+        assert_eq!(approved.reset.as_ref().unwrap().edits, 2);
+        let new = submit(approved).unwrap();
+        assert_eq!(restored.run_replica_sync(new, copy.clone(), true, true).unwrap().matched, Some(2));
+        assert_eq!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/membership") && row.3 == 200).count(), 1);
+        return;
+    }
+    let platform = Platform(mac.clone());
+    let client = group.client(&platform).unwrap();
+    let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let earlier = client.state_request(1, &read, client.time().unwrap(), "page", encode(&array([text("start")]))).unwrap();
+    assert_eq!(earlier.status, 200);
+    a.create_tab("w".into(), "https://current.test".into()).unwrap();
+    collect();
+    let prior = copy.pins.lock().unwrap().replace(mac.pin_read().unwrap().unwrap());
+    *copy.old_page.lock().unwrap() = Some(earlier.body);
+    let error = restored.review_replica_replacement(keys.clone(), copy.clone()).err().unwrap();
+    assert!(error.to_string().contains("independent pin"), "{error}");
+    *copy.pins.lock().unwrap() = prior;
+    let local = tabs(&restored);
+    *copy.lose_reply.lock().unwrap() = Some("/membership".into());
+    copy.refuse_pin.store(true, SeqCst);
+    let error = submit(saved.clone()).unwrap_err();
+    assert!(error.to_string().contains("Independent writer advance failed"), "{error}");
+    assert!(copy.lose_reply.lock().unwrap().is_none());
+    assert_eq!(tabs(&restored).into_iter().collect::<std::collections::BTreeSet<_>>(),
+               local.into_iter().collect());
+    drop(restored);
+    copy.refuse_pin.store(false, SeqCst);
+    let restored = open(&path, copy.clone());
+    let new = restored.replace_replica_writer(keys.clone(), saved.clone(), copy.clone()).unwrap();
+    assert_eq!(restored.replace_replica_writer(keys.clone(), saved, copy.clone()).unwrap(), new);
+    let result = restored.run_replica_sync(new, copy.clone(), true, true).unwrap();
+    assert_eq!(result.matched, Some(1));
+    assert_eq!(result.pending, 0);
+    assert!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/ack") && row.3 == 200).count() >= 2);
+    assert!(!tabs(&restored).contains(&gone));
+    assert_eq!(tabs(&restored).into_iter().collect::<std::collections::BTreeSet<_>>(),
+               tabs(&a).into_iter().collect());
+    assert_eq!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/membership") && row.3 == 200).count(), 1);
+    assert!(matches!(sync(), Err(CoreError::Sync { message, .. }) if message == "Writer replaced"));
 }

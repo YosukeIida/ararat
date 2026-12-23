@@ -21,6 +21,7 @@ const tests = cycle ? [
   "rotation_during_follow_base_2",
   "rotation_during_follow_base_3",
   "reset_after_floor_moves",
+  "replica_replacement_collected", "replica_replacement_at_pinned_floor", "replica_replacement_changed_epoch", "replica_replacement_pinned_epoch",
   "replica_replacement_sync_before_rotation",
   "rotation_during_admission_follow",
   "unchanged_admission_refusal",

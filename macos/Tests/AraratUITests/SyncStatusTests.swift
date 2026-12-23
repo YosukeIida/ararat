@@ -17,6 +17,11 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var rotationError: CoreError?
     var preparedAfter: Int?
     var steps: [Bool] = []
+    var replacementError: CoreError?
+    override func replaceReplicaWriter(credentials: Data, review: SyncReplacementReview, platform: SyncPlatform) throws -> Data {
+        if let replacementError { throw replacementError }
+        return try super.replaceReplicaWriter(credentials: credentials, review: review, platform: platform)
+    }
     var retired = false
     override func replicaRetired() throws -> Bool { retired }
     override func replicaRotationStatus(bytes: Data) throws -> SyncReplicaRotation { rotation }
@@ -2057,7 +2062,10 @@ func confirmedReplacementFencesOrdinarySyncAcrossRestart() async throws {
     let id = try syncCandidateCode(candidate: fresh.candidate())
     let new = Data(stride(from: 0, to: id.count, by: 2).map { UInt8(id.dropFirst($0).prefix(2), radix: 16)! })
     let approved = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: new,
-        candidate: fresh.pairingCredential(), predecessor: Data(repeating: 3, count: 32)))
+        candidate: fresh.pairingCredential(), predecessor: Data(repeating: 3, count: 32),
+        reset: SyncCopyReset(revision: 3, edits: 1, pinPresent: false)))
+    #expect(approved.reset?.edits == 1 && approved.reset?.pinPresent == false)
+    #expect(approved.reason == "This copy of your data is too old to catch up with the sync group.")
     var requests = 0
     platform.onRequest = { requests += 1 }
     slot.interruptSave = true
@@ -2075,11 +2083,19 @@ func confirmedReplacementFencesOrdinarySyncAcrossRestart() async throws {
     resumed.tick()
     try await waitUntil { model.status.replacing }
     #expect(model.status.replacementDevice == new && model.status.restoredWriter?.device == old)
+    #expect(model.status.replacementReason == approved.reason)
+    let persisted = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: retained)
+    #expect(persisted.backup != saved.backup && FileManager.default.fileExists(atPath: persisted.backup))
     resumed.tick(force: true)
     #expect(store.polls.count == 1)
     #expect(throws: CoreError.self) { try resumed.resumeReplacement() }
     let after = try slot.read(.group)
     #expect(after == retained)
+    store.replacementError = .Sync(message: "Stale reset confirmation", kind: .reviewRequired)
+    #expect(throws: CoreError.self) { try resumed.resumeReplacement() }
+    let stale = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.group)))
+    #expect(stale.replacement == nil && stale.credentials == saved.credentials)
+    #expect(FileManager.default.fileExists(atPath: stale.backup))
 }
 
 @Test @MainActor
