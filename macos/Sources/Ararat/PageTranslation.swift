@@ -5,6 +5,25 @@ import AraratUI
 import SwiftUI
 import Translation
 
+@MainActor
+struct TranslationLanguages {
+    var preferred: () -> [String] = { Locale.preferredLanguages }
+    var status: (Locale.Language, Locale.Language) async -> LanguageAvailability.Status = {
+        await LanguageAvailability().status(from: $0, to: $1)
+    }
+
+    func defaultTarget(source: Locale.Language, privateWindow: Bool) async -> Locale.Language? {
+        for identifier in preferred() {
+            guard !Task.isCancelled else { return nil }
+            if Runtime.readableLanguage(source, preferred: [identifier]) { continue }
+            let target = Locale.Language(identifier: identifier)
+            let result = await status(source, target)
+            if (try? PageTranslation.check(result, privateWindow: privateWindow)) != nil { return target }
+        }
+        return nil
+    }
+}
+
 struct PageTranslationText: Decodable, Equatable {
     let id: String
     let text: String
@@ -96,16 +115,6 @@ final class WindowPageTranslation {
     private var preparation: Task<Void, Never>?
 
     var isCurrentDocument: Bool { document != nil && tab?.translationDocument == document }
-
-    static func defaultTarget(source: Locale.Language, privateWindow: Bool) async -> Locale.Language? {
-        let availability = LanguageAvailability()
-        for identifier in Locale.preferredLanguages {
-            let target = Locale.Language(identifier: identifier)
-            let status = await availability.status(from: source, to: target)
-            if (try? PageTranslation.check(status, privateWindow: privateWindow)) != nil { return target }
-        }
-        return nil
-    }
 
     func restore() {
         preparation?.cancel()
@@ -236,7 +245,7 @@ extension Runtime {
         var destination: Locale.Language?
         Task { [weak self, weak presenter] in
             guard let self else { return }
-            destination = await WindowPageTranslation.defaultTarget(source: .init(identifier: source), privateWindow: self.isPrivateWindow)
+            destination = await self.translationLanguages.defaultTarget(source: .init(identifier: source), privateWindow: self.isPrivateWindow)
             if destination != nil, visible() { presenter?.controller.translationCommand = ("translate_page", "Translate Page") }
         }
         return { [weak self] command in
@@ -313,8 +322,7 @@ extension Runtime {
         guard hasUsableHost, let host, let active = host.activeItemId(),
               let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == active }),
               let document = tab.translationDocument, let source = tab.translationSourceLanguage,
-              !source.isEmpty, source != "und", !tab.translationSuppressed,
-              !Self.readableLanguage(.init(identifier: source), preferred: Locale.preferredLanguages)
+              !source.isEmpty, source != "und"
         else {
             translationOfferTask?.cancel()
             translationOfferKey = []
@@ -322,40 +330,42 @@ extension Runtime {
             sidebar.showTranslation([], status: nil)
             return
         }
-        let key = [tab.liveId, document, source, host.profileDirectory()]
+        let language = Locale.Language(identifier: source)
+        let offer = !tab.translationSuppressed && !Self.readableLanguage(language, preferred: translationLanguages.preferred())
+        let key = [tab.liveId, document, source, host.profileDirectory(), String(offer)]
         if key != translationOfferKey {
             translationOfferTask?.cancel()
             translationOfferKey = key
             translationTargets = []
-            sidebar.showTranslation([], status: nil)
-            let language = Locale.Language(identifier: source)
             let fixture = fixtureTranslation(for: tab)
             translationOfferTask = Task { [weak self] in
                 guard let self else { return }
-                var targets: [Locale.Language] = []
-                if let fixture, let target = fixture.target {
-                    targets = [target]
+                let first: Locale.Language?
+                if let target = fixture?.target {
+                    first = target
                 } else {
-                    let availability = LanguageAvailability()
-                    let supported = await availability.supportedLanguages.sorted {
-                        Self.translationLanguageName($0).localizedStandardCompare(Self.translationLanguageName($1)) == .orderedAscending
-                    }
-                    let preferred = Locale.preferredLanguages.map(Locale.Language.init(identifier:))
-                    for target in preferred + supported {
-                        guard !Task.isCancelled else { return }
-                        if targets.contains(where: { $0.languageCode == target.languageCode && $0.script == target.script }) { continue }
-                        let status = await availability.status(from: language, to: target)
-                        if (try? PageTranslation.check(status, privateWindow: self.isPrivateWindow)) != nil {
-                            if targets.isEmpty && !preferred.contains(target) { break }
-                            targets.append(target)
-                        }
+                    first = await self.translationLanguages.defaultTarget(source: language, privateWindow: self.isPrivateWindow)
+                }
+                guard let first, !Task.isCancelled, self.translationOfferKey == key, tab.translationDocument == document else { return }
+                self.translationTargets = [first]
+                self.refreshTranslationOffer()
+                guard offer, fixture?.target == nil, !Task.isCancelled else { return }
+                let supported = await LanguageAvailability().supportedLanguages.sorted {
+                    Self.translationLanguageName($0).localizedStandardCompare(Self.translationLanguageName($1)) == .orderedAscending
+                }
+                var targets = [first]
+                for target in self.translationLanguages.preferred().map(Locale.Language.init(identifier:)) + supported {
+                    guard !Task.isCancelled else { return }
+                    if targets.contains(where: { $0.languageCode == target.languageCode && $0.script == target.script }) { continue }
+                    let status = await self.translationLanguages.status(language, target)
+                    if (try? PageTranslation.check(status, privateWindow: self.isPrivateWindow)) != nil {
+                        targets.append(target)
                     }
                 }
                 guard !Task.isCancelled, self.translationOfferKey == key, tab.translationDocument == document else { return }
                 self.translationTargets = targets
                 self.refreshTranslationOffer()
             }
-            return
         }
         let visible = { [weak self, weak host, weak tab] in
             self?.hasUsableHost == true && host?.activeItemId() == active && tab?.translationDocument == document
@@ -376,7 +386,7 @@ extension Runtime {
                 _ = EngineSiteSettingsHost.shared.setSiteException(profile: host.profileDirectory(), origin: tab.url, kind: "translation", setting: .content("block"))
             }))
         }
-        sidebar.showTranslation(actions, status: translation?.progress.state.announcement)
+        sidebar.showTranslation(actions, status: translation?.progress.state.announcement, offer: offer)
     }
 
     static func translationLanguageName(_ language: Locale.Language) -> String {

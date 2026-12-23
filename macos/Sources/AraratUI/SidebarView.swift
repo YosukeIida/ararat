@@ -236,10 +236,13 @@ public final class SidebarView: NSView {
     public let translationButton = URLFieldButton(role: .translation)
     private var translationWidth: NSLayoutConstraint!
     private var translationSpacing: NSLayoutConstraint!
+    private var pageTranslationAction: (String, () -> Void)?
     private var translationActions: [(String, () -> Void)] = []
     public private(set) var translationMenu: NSMenu?
 
-    public func showTranslation(_ actions: [(String, () -> Void)], status: String?) {
+    public func showTranslation(_ actions: [(String, () -> Void)], status: String?, offer: Bool = true) {
+        pageTranslationAction = actions.first
+        let actions = offer ? actions : []
         if translationActions.isEmpty && actions.isEmpty && translationButton.isHidden { return }
         translationActions = actions
         translationButton.setAccessibilityValue(status)
@@ -257,9 +260,9 @@ public final class SidebarView: NSView {
     }
 
     public var pageTranslationItem: NSMenuItem? {
-        guard !translationButton.isHidden, let (title, perform) = translationActions.first else { return nil }
+        guard let (title, perform) = pageTranslationAction else { return nil }
         return SidebarMenuItem(title) { [weak self] in
-            guard let self, !translationButton.isHidden, translationActions.first?.0 == title else { return }
+            guard let self, pageTranslationAction?.0 == title else { return }
             perform()
         }
     }
