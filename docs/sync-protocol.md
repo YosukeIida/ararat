@@ -144,6 +144,8 @@ The macOS adapter uses a non-synchronizable, device-only data-protection Keychai
 
 Settings displays both writer IDs before replacement. Its additive preview uses a SQLite backup of the restored records. When independent pins survive, the client verifies ancestry before presenting the preview and again at the leased cut. Without pins it displays the rollback limitation. Approval begins guarded publication under the replacement identity. The backup retains the original records and unsent intents while the new anchor and publication state are saved together.
 
+In the [state protocol](sync-redesign.md), replacing a copy older than the collection boundary always verifies the chain from that boundary to the head. The range from the copy to the boundary cannot be verified. Section 1 of that document lists the copies made before or during a key rotation that cannot be replaced. Section 4 describes what happens when the relay reports a false collection floor.
+
 ## 5. Device removal and epoch transition
 
 When a removed Mac rejoins, the initial merge preview counts tabs still on that Mac as additions even if another Mac deleted them while it was away, so approving the merge can bring those tabs back.
