@@ -165,13 +165,20 @@ func littleWindowCommandBarSessionFailureClosesThePendingCommit() async throws {
 
 @Test(arguments: [true, false]) @MainActor
 func settingsManageOpensOnlyAfterShowingTheProfileSpace(succeeds: Bool) async throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let session = WorkspaceSession()
     let runtime = Runtime(windowID: "origin")
-    runtime.adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin",
-                                        card: NSView(), seedLittleWindow: true, session: session)
+    let adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin",
+                                    card: NSView(), seedLittleWindow: true, session: session)
+    let host = LittleWindowNavigationHost()
+    host.closing = false
+    runtime.host = host as? any ARWindowHostAPI
+    runtime.adapter = adapter
+    adapter.attach(try #require(runtime.host))
     let workspace = WorkspaceAdapter(windowID: "origin", session: succeeds ? session : WorkspaceSession())
     runtime.workspace = workspace
     runtime.snapshot = try session.queue.sync { try #require(session.store).snapshot(windowId: "origin") }
@@ -182,12 +189,18 @@ func settingsManageOpensOnlyAfterShowingTheProfileSpace(succeeds: Bool) async th
     let before = try #require(runtime.snapshot.spaces.first { $0.id == "named" })
     runtime.manageExtensionFromSettings(profile: "Profile 1", id: "extension-id")
     await withCheckedContinuation { done in
-        workspace.snapshot { _ in done.resume() }
+        workspace.snapshot { _ in
+            session.queue.async {
+                DispatchQueue.main.async { done.resume() }
+            }
+        }
     }
     let snapshot = try session.queue.sync { try #require(session.store).snapshot(windowId: "origin") }
     let after = try #require(snapshot.spaces.first { $0.id == "named" })
     #expect(snapshot.shownSpaceId == "named")
     #expect(after.todayCount == before.todayCount + (succeeds ? 1 : 0))
+    #expect(host.opened == (succeeds ? ["chrome://extensions/?id=extension-id"] : []))
+    #expect(host.openedProfiles == (succeeds ? ["Profile 1"] : []))
     if succeeds {
         #expect(after.today.first { $0.id == snapshot.selectedId }?.url == "chrome://extensions/?id=extension-id")
     }
