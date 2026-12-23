@@ -175,6 +175,16 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var recovery: Recovery = .idle
     public fileprivate(set) var recoverySelection: SyncReplicaRecoverySelection?
     public fileprivate(set) var reviewedDeviceIDs: [Data] = []
+    public struct Removal: Sendable, Equatable {
+        public let selection: SyncReplicaRecoverySelection
+        public let devices: [Data]
+    }
+
+    public var removal: Removal? {
+        guard let selection = recoverySelection, !selection.lost.isEmpty else { return nil }
+        return Removal(selection: selection, devices: reviewedDeviceIDs)
+    }
+
     public var offerNewPhrase: Bool {
         recovery == .pending && rotationLimit == nil &&
             error == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
@@ -1194,7 +1204,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         return Array((try JSONDecoder().decode(Bindings.self, from: Data(choices.utf8)).directories ?? [:]).values)
     }
 
-    private func approveRecovery(_ preview: SyncInitialPreview, choices: String) throws {
+    private func approveRecovery(_ preview: SyncInitialPreview, choices: String, selection: SyncReplicaRecoverySelection?) throws {
         guard preview.readiness, let path = recoveryBackup,
               case .preview(let shown, _, _) = pendingPreview, shown == preview else { throw invalid("Recovery changed.") }
         guard try store.replicaBackupMatches(path: path) else {
@@ -1205,7 +1215,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         try checkProfiles(names, existing: recoveryProfiles)
         recoveryProfiles = names
         let approval = SyncInitialApproval(backup: path, approval: preview.approval, choices: choices, creator: false)
-        if let action = recoveryAction, let selection = recoverySelection {
+        if let action = recoveryAction, let selection {
             do {
                 guard try !store.replicaActive() || canRejoinGroup() else { throw invalid("Recovery changed.") }
                 try action.confirm(workspace: store, approval: approval, selection: selection, platform: platform)
@@ -1773,10 +1783,14 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    public func approvePreview(_ preview: SyncInitialPreview, choices: String) throws {
+    public func approvePreview(_ preview: SyncInitialPreview, choices: String, removal: WorkspaceSyncStatus.Removal? = nil) throws {
+        guard removal == status.removal, recoverySelection == status.recoverySelection,
+              removal == nil || removal?.devices == recoveryReview?.devices.map(\.id) else {
+            throw invalid("Devices changed. Review the list again before continuing.")
+        }
         reviewChanged = false
         if recoveryAction != nil || status.recovery.blocksSync {
-            return try approveRecovery(preview, choices: choices)
+            return try approveRecovery(preview, choices: choices, selection: removal?.selection ?? recoverySelection)
         }
         try advanceJoin(.install(preview, choices))
     }

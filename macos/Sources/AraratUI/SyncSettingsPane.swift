@@ -214,6 +214,7 @@ final class SyncSettingsModel: ObservableObject {
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
         if (rootMode == .newPhrase && message != "Recovery phrase rejected") || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
+        if message == "The roster changed. Review the devices again.", status.operationMessage == WorkspaceSyncStatus.devicesChanged { return }
         self.error = message
         if message != status.error { announceOperation(operationMessage(message)) }
     }
@@ -303,11 +304,11 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
-    func approvePreview() {
+    func approvePreview(removal: WorkspaceSyncStatus.Removal? = nil) {
         guard let preview else { return }
         let choices = choices
         reviewNotice = nil
-        run({ try $0.approvePreview(preview, choices: choices.json()) }) {
+        run({ try $0.approvePreview(preview, choices: choices.json(), removal: removal) }) {
             if self.preview == preview && self.reviewNotice == nil { self.preview = nil }
         }
     }
@@ -729,9 +730,7 @@ struct SyncSettingsPane: View {
             model.reviewLater()
             clearRecovery()
         }, approve: {
-            if let selection = model.status.recoverySelection, !selection.lost.isEmpty {
-                let removal = SyncRemoval(devices: SyncDeviceList(model.status.reviewedDeviceIDs), lost: selection.lost, candidates: selection.reviewed)
-                keep = Set(selection.keep)
+            if let removal = model.status.removal {
                 modal = .join(removal, preview)
             } else { model.approvePreview() }
         })
@@ -911,7 +910,7 @@ struct SyncSettingsPane: View {
 
     private enum Confirmation: Identifiable {
         case rotation(SyncReplicaRotationReview)
-        case join(SyncRemoval, SyncInitialPreview)
+        case join(WorkspaceSyncStatus.Removal, SyncInitialPreview)
         case replacement(WorkspaceSync.Replacement, Bool)
         var id: Int {
             switch self { case .rotation: 0; case .join: 1; case .replacement: 2 }
@@ -953,10 +952,10 @@ struct SyncSettingsPane: View {
             SyncDeviceConfirmation(title: "Remove these devices and join the sync group?", action: "Remove Devices and Join",
                                    destructive: true, confirm: {
                 modal = nil
-                if model.preview == preview { model.approvePreview() }
+                if model.preview == preview { model.approvePreview(removal: removal) }
             }, cancel: { modal = nil }) {
                 Text("The devices listed below will stop syncing. Save the new recovery phrase when recovery finishes.")
-                SyncRemovalSummary(removal: removal, keep: keep)
+                SyncRemovalSummary(removal)
             }
         case .replacement(let review, let pins):
             SyncDeviceConfirmation(title: review.title, action: review.discards ? "Discard and Match" : review.reset == nil ? "Replace" : "Match",
