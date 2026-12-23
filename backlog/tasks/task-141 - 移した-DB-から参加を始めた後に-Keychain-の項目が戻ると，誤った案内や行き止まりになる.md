@@ -1,0 +1,33 @@
+---
+id: TASK-141
+title: 移した DB から参加を始めた後に Keychain の項目が戻ると，誤った案内や行き止まりになる
+status: To Do
+assignee: []
+created_date: '2026-12-23T03:40:34Z'
+updated_date: '2026-12-23T03:40:45Z'
+labels: []
+dependencies:
+  - TASK-118
+priority: low
+ordinal: 147000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+DB だけを移した Mac で参加を始めた後に，Keychain の項目が一部だけ残るか，後から全部戻った場合の 2 件．Stable の条件（決定 274）．どちらも編集は失われない．前から残る写しの問題ではなく，17o で入った動作．
+
+1. 参加を始めて取り消すと，名簿の証明が DB に残る．その後に pin だけが無くなると，外されていないのに「This Mac was removed from the sync group.」と出て，参加に進める．
+2. 参加の途中で項目が全部戻ると「Missing signed retirement」と出て，取り消しもやり直しもできず，同期が止まる．止めているのは Swift 側の順序で，元の鍵で同期すれば正しく続く（Rust の試験で確認）．
+
+項目は ThisDeviceOnly の data protection keychain にあり，普通の操作では戻らないと考える．**この前提は未確認．** design が VM の複製で，DB だけを移した場合と Mac 全体を戻した場合に，項目がいつ見えるかを見る．後から戻ることが見つかったら，2 は Preview の条件に上げる．
+
+根拠: reports/syncbusy-review-2-46.md の「見つけた問題」，決定 273，274．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 「外された」と出すのは，署名済みの名簿で確認できたときだけである（決定 223）
+- [ ] #2 参加の途中で項目が全部戻っても，内部の英語を出さず，取り消しかやり直しで同期に戻れる
+- [ ] #3 どちらの場合も未送信の編集が残る
+<!-- AC:END -->
