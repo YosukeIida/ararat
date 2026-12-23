@@ -103,6 +103,7 @@ pub struct Mac {
     recovery: Mutex<Option<Vec<u8>>>,
     installed: Mutex<Option<Vec<u8>>>,
     refuse_credentials: std::sync::atomic::AtomicBool,
+    refuse_clear: std::sync::atomic::AtomicBool,
     head_revision: Mutex<Option<u64>>,
     lag: AtomicU64,
     ahead: AtomicU64,
@@ -119,6 +120,7 @@ pub struct Mac {
     quota: std::sync::atomic::AtomicBool,
     roster: Mutex<Option<Vec<u8>>>,
     mask_commit: std::sync::atomic::AtomicBool,
+    deny_bootstrap: AtomicUsize,
     refuse_install: std::sync::atomic::AtomicBool,
     refuse_pin: std::sync::atomic::AtomicBool,
     hide_deletions: AtomicU64,
@@ -155,6 +157,7 @@ impl SyncPlatform for Mac {
         Ok(())
     }
     fn recovery_clear(&self, expected: Vec<u8>) -> Result<(), CoreError> {
+        if self.refuse_clear.swap(false, SeqCst) { return Err(invalid("Clear interrupted")); }
         assert!(self.recovery.lock().unwrap().take() == Some(expected));
         Ok(())
     }
@@ -193,6 +196,10 @@ impl SyncPlatform for Mac {
         })
     }
     fn request(&self, mut q: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        let denied = self.deny_bootstrap.load(SeqCst);
+        if denied != 0 && q.url.contains("/bootstrap?") {
+            return Ok(SyncHttpResponse { status: denied as u16, retry_after: None, body: encode(&array([uint(denied as u64), Value::Null])) });
+        }
         {
             let mut throttle = self.throttle.lock().unwrap();
             if let Some((route, _)) = throttle.as_ref() {
@@ -5182,6 +5189,41 @@ fn admission_with_edit(free: usize) {
     result.unwrap();
 }
 
+#[test]
+#[ignore]
+fn retained_pages_after_a_delayed_roster() {
+    let (a, mac, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let keys = peer.1.credential_bytes().unwrap();
+    b.run_replica_sync(keys.clone(), other.clone(), true, true).unwrap();
+    for name in ["c", "d"] {
+        advance(301_000);
+        let (c, third) = second(&dir, name);
+        admit(&a, &mac, &group, &c, &third, dir.join(format!("before-{name}")).display().to_string());
+        if name == "c" {
+            other.roster.lock().unwrap().take();
+            restore_replica_group(keys.clone(), other.clone()).unwrap();
+        }
+    }
+    other.replay.store(true, SeqCst);
+    let result = b.run_replica_sync(keys.clone(), other.clone(), true, false);
+    assert!(matches!(result, Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })), "{:?}", result.err());
+    assert!(!other.replay.load(SeqCst));
+    drop(b);
+    advance(301_000);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let start = other.log.lock().unwrap().len();
+    let cycle = b.run_replica_sync(keys, other.clone(), true, false).unwrap();
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert_eq!(cycle.devices.len(), 4);
+    let log = other.log.lock().unwrap();
+    let next = &log[start..];
+    let bootstrap = next.iter().position(|r| r.2.contains("/bootstrap")).unwrap();
+    assert!(!next[..bootstrap].iter().any(|r| r.2.ends_with("/page")));
+}
+
 fn head_with_another_roster(revision: u64) {
     let (a, mac, dir, group) = creator();
     let (b, other) = second(&dir, "b");
@@ -6351,7 +6393,7 @@ fn replica_rotation_actions() {
 #[test]
 #[ignore]
 fn recovery_add_after_two_unauthorized_replies() {
-    recover_through_ffi(false);
+    recover_through_ffi(false, false);
 }
 
 #[test]
@@ -6391,10 +6433,16 @@ fn rotation_notice_and_removal_priority() {
 #[test]
 #[ignore]
 fn recovery_rotation_after_two_unauthorized_replies() {
-    recover_through_ffi(true);
+    recover_through_ffi(true, false);
 }
 
-fn recover_through_ffi(rotate: bool) {
+#[test]
+#[ignore]
+fn recovery_changed_after_admission() {
+    recover_through_ffi(false, true);
+}
+
+fn recover_through_ffi(rotate: bool, changed: bool) {
     let (_a, _mac, dir, group) = creator();
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
@@ -6417,11 +6465,45 @@ fn recover_through_ffi(rotate: bool) {
     mac.refuse_credentials.store(true, SeqCst);
     assert!(confirm().is_err());
     assert!(mac.recovery_read().unwrap().is_none());
-    confirm().unwrap();
+    if rotate {
+        mac.throttle.lock().unwrap().replace(("freeze", SyncHttpResponse {
+            status: 409, retry_after: None, body: encode(&array([uint(409), Value::Null])),
+        }));
+        assert!(matches!(confirm(), Err(CoreError::Sync { kind: crate::SyncFailureKind::JoinChanged, .. })));
+        assert!(mac.recovery_read().unwrap().is_some());
+        assert_eq!(preview(choices.clone()).initial.approval, review.initial.approval);
+        let saved = mac.recovery.lock().unwrap().replace(vec![7]);
+        assert!(confirm().is_err());
+        assert_eq!(mac.recovery_read().unwrap(), Some(vec![7]));
+        *mac.recovery.lock().unwrap() = saved;
+        mac.throttle.lock().unwrap().replace(("freeze", SyncHttpResponse {
+            status: 507, retry_after: None, body: encode(&array([uint(507), Value::Null])),
+        }));
+        assert!(matches!(confirm(), Err(CoreError::Sync { kind: crate::SyncFailureKind::RelayLimit { .. }, .. })));
+        assert!(matches!(b.retry_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Pending));
+    } else {
+        confirm().unwrap();
+    }
     drop(action);
     drop(b);
     let route = if rotate { "switch" } else { "devices" };
     let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    if changed {
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+        let b = open(&path, mac.clone());
+        b.create_tab("w".into(), "https://after-admission.test/".into()).unwrap();
+        assert!(matches!(b.advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::NeedsApproval { .. }));
+        assert!(!b.can_cancel_replica_recovery(mac.clone()).unwrap());
+        let backup = dir.join("updated").display().to_string();
+        b.initial_sync_backup(backup.clone()).unwrap();
+        let updated = b.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+        assert_ne!(updated.approval, review.initial.approval);
+        let approval = SyncInitialApproval { backup, choices, approval: updated.approval, creator: false };
+        assert!(matches!(b.advance_replica_recovery(Some(approval), mac.clone()).unwrap(), SyncReplicaRecoveryStep::Installed));
+        let bytes = mac.installed.lock().unwrap().clone().unwrap();
+        assert_eq!(restore_replica_group(bytes, mac.clone()).unwrap().replica_devices().unwrap().len(), 2);
+        return;
+    }
     for delay in [Some(300), None] {
         mac.throttle.lock().unwrap().replace((route, SyncHttpResponse {
             status: 507, retry_after: delay, body: encode(&array([uint(507), delay.map(uint).unwrap_or(Value::Null)])),
@@ -6435,18 +6517,22 @@ fn recover_through_ffi(rotate: bool) {
             }
         }
         assert!(mac.throttle.lock().unwrap().is_none());
+        let reopened = open(&path, mac.clone());
+        assert!(reopened.can_cancel_replica_recovery(mac.clone()).unwrap());
+        assert!(matches!(reopened.retry_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Pending));
     }
     mac.mask_commit.store(true, SeqCst);
     for _ in 0..20 {
-        match next().unwrap() {
-            SyncReplicaRecoveryStep::Pending => continue,
-            SyncReplicaRecoveryStep::Review => break,
-            _ => panic!("expected review"),
+        match next() {
+            Ok(SyncReplicaRecoveryStep::Pending) => continue,
+            Err(CoreError::Store { message }) if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check." => break,
+            _ => panic!("expected uncertain recovery"),
         }
     }
     assert!(!mac.mask_commit.load(SeqCst));
     assert!(mac.recovery_read().unwrap().is_some());
     assert!(mac.installed.lock().unwrap().is_none());
+    assert!(!open(&path, mac.clone()).can_cancel_replica_recovery(mac.clone()).unwrap());
     assert!(open(&path, mac.clone()).cancel_replica_recovery(mac.clone()).is_err());
     mac.refuse_pin.store(!rotate, SeqCst);
     mac.interrupt_pin.store(rotate, SeqCst);
@@ -6498,7 +6584,11 @@ fn replica_rotation_refusals() {
         }
         assert!(mac.throttle.lock().unwrap().is_none());
         assert!(matches!(a.replica_rotation_status(old.clone()).unwrap(), SyncReplicaRotation::Pending { .. }));
+        assert!(a.can_cancel_replica_rotation(old.clone()).unwrap());
         assert!(matches!(step(true).unwrap(), SyncReplicaRotation::Idle));
+        let current = restore_replica_group(old.clone(), mac.clone()).unwrap();
+        assert_eq!(current.recovery_phrase().unwrap(), group.recovery_phrase().unwrap());
+        assert_eq!(current.epoch.roster_tip(), group.epoch.roster_tip());
     }
 }
 
@@ -6572,6 +6662,9 @@ fn rejoin_removed(another: bool, phrase: bool) {
         b.cancel_replica_recovery(other.clone()).unwrap();
         assert!(other.recovery_read().unwrap().is_none());
         assert!(other.pins.lock().unwrap().as_ref() == prior.as_ref());
+        let check = restore_replica_group(current.credential_bytes().unwrap(), mac.clone()).unwrap();
+        assert_eq!(check.recovery_phrase().unwrap(), current.recovery_phrase().unwrap());
+        assert_eq!(check.epoch.roster_tip(), current.epoch.roster_tip());
         confirm();
         for _ in 0..10 {
             match b.advance_replica_recovery(None, other.clone()).unwrap() {
@@ -6738,4 +6831,205 @@ fn replace_collected(rotate: bool, pinned: bool) {
                tabs(&a).into_iter().collect());
     assert_eq!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/membership") && row.3 == 200).count(), 1);
     assert!(matches!(sync(), Err(CoreError::Sync { message, .. }) if message == "Writer replaced"));
+}
+
+fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String, lost: Vec<Vec<u8>>) -> Result<(), CoreError> {
+    workspace.initial_sync_backup(backup.clone()).unwrap();
+    let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
+        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    }, mac.clone()).unwrap();
+    let preview = |choices| action.preview(backup.clone(), choices, lost.clone(), mac.clone()).unwrap();
+    let first = preview("{}".into());
+    let choices = if first.initial.readiness { "{}".into() } else { map_profile(&first.initial) };
+    let review = preview(choices.clone());
+    assert!(review.initial.readiness);
+    action.confirm(workspace.clone(), SyncInitialApproval {
+        backup, choices, approval: review.initial.approval, creator: false,
+    }, SyncReplicaRecoverySelection { lost, keep: vec![], reviewed: review.removals }, mac.clone())
+}
+
+#[test]
+#[ignore]
+fn recovery_new_head() { recovery_edit(false, false, false); }
+
+#[test]
+#[ignore]
+fn recovery_new_head_lost_reply() { recovery_edit(false, true, false); }
+
+#[test]
+#[ignore]
+fn recovery_new_content() { recovery_edit(true, false, false); }
+
+#[test]
+#[ignore]
+fn recovery_rotation_new_head() { recovery_edit(false, false, true); }
+
+#[test]
+#[ignore]
+fn recovery_rotation_new_head_lost_reply() { recovery_edit(false, true, true); }
+
+#[test]
+#[ignore]
+fn recovery_rotation_new_content() { recovery_edit(true, false, true); }
+
+fn recovery_edit(changed: bool, lose: bool, rotate: bool) {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let backup = dir.join("backup").display().to_string();
+    if rotate {
+        mac.throttle.lock().unwrap().replace(("freeze", SyncHttpResponse {
+            status: 409, retry_after: None, body: encode(&array([uint(409), Value::Null])),
+        }));
+        let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
+        assert!(matches!(stage_recovery(&b, &mac, &group, backup, lost),
+            Err(CoreError::Sync { kind: crate::SyncFailureKind::JoinChanged, .. })));
+    } else {
+        stage_recovery(&b, &mac, &group, backup, vec![]).unwrap();
+    }
+    drop(b);
+    advance(61_000);
+    if changed {
+        a.create_tab("w".into(), "https://changed.test/".into()).unwrap();
+    } else {
+        let mut w = a.workspace.lock().unwrap();
+        let mut item = w.items.values().find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).unwrap().clone();
+        let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else { unreachable!() };
+        *saved_title = Some("Updated".into());
+        let op = Op::Put(Record::Item(item));
+        w.apply(&op);
+        a.store.write_confirmed(vec![op]).unwrap();
+    }
+    a.run_replica_sync(group.credential_bytes().unwrap(), owner, true, true).unwrap();
+    let route = if rotate { "/switch" } else { "/devices" };
+    if lose { mac.lose_reply.lock().unwrap().replace(route.into()); }
+    let next = || open(&dir.join("recover.sqlite"), mac.clone()).advance_replica_recovery(None, mac.clone());
+
+    let mut interrupted = false;
+    for _ in 0..20 {
+        let result = next();
+        if lose && !interrupted && result.is_err() && mac.lose_reply.lock().unwrap().is_none() {
+            interrupted = true;
+            continue;
+        }
+        match result.unwrap() {
+            SyncReplicaRecoveryStep::Pending => continue,
+            SyncReplicaRecoveryStep::Review if changed => break,
+            SyncReplicaRecoveryStep::Installed if !changed => break,
+            _ => panic!("wrong recovery decision"),
+        }
+    }
+    let log = mac.log.lock().unwrap();
+    assert_eq!(interrupted, lose);
+    let posts = log.iter().filter(|r| r.2.ends_with(route)).map(|r| r.3).collect::<Vec<_>>();
+    if !rotate { assert!(posts.contains(&400), "{posts:?}"); }
+    assert_eq!(posts.iter().filter(|s| **s == 200).count(), usize::from(!changed));
+    assert_eq!(mac.installed.lock().unwrap().is_some(), !changed);
+    assert_eq!(mac.recovery_read().unwrap().is_some(), changed);
+}
+
+#[test]
+#[ignore]
+fn recovery_removed_add() { recovery_removed(false, false); }
+
+#[test]
+#[ignore]
+fn recovery_removed_add_lost_reply() { recovery_removed(false, true); }
+
+#[test]
+#[ignore]
+fn recovery_removed_rotate() { recovery_removed(true, false); }
+
+#[test]
+#[ignore]
+fn recovery_removed_rotate_lost_reply() { recovery_removed(true, true); }
+
+fn recovery_removed(rotate: bool, lose: bool) {
+    let (a, owner, dir, group) = creator();
+    let lost = if rotate {
+        let (old, other) = second(&dir, "old");
+        let peer = admit(&a, &owner, &group, &old, &other, dir.join("before-old").display().to_string());
+        install(&peer, &other).unwrap();
+        advance(61_000);
+        a.run_replica_sync(group.credential_bytes().unwrap(), owner.clone(), true, true).unwrap();
+        vec![peer.1.device.keys.candidate().unwrap().id.to_vec()]
+    } else { vec![] };
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let open_b = || open(&path, mac.clone());
+    let next = || open_b().advance_replica_recovery(None, mac.clone());
+    advance(61_000);
+    stage_recovery(&b, &mac, &group, dir.join("backup").display().to_string(), lost).unwrap();
+    drop(b);
+    let route = if rotate { "/switch" } else { "/devices" };
+    if lose { mac.lose_reply.lock().unwrap().replace(route.into()); }
+    for _ in 0..20 {
+        let result = next();
+        if mac.log.lock().unwrap().iter().any(|r| r.2.ends_with(route) && r.3 == 200) {
+            assert_eq!(result.is_err(), lose);
+            break;
+        }
+        assert!(matches!(result.unwrap(), SyncReplicaRecoveryStep::Pending));
+    }
+    let b = open_b();
+    b.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
+    let local = b.store.replica_local().unwrap();
+    drop(b);
+    if !lose { assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::NeedsApproval { .. })); }
+    advance(61_000);
+    let sync = |g: &SyncGroupAction| a.run_replica_sync(g.credential_bytes().unwrap(), owner.clone(), true, true).unwrap();
+    let current = match sync(&group).progress {
+        SyncReplicaProgress::Rotated { credentials } => restore_replica_group(credentials, owner.clone()).unwrap(),
+        _ => restore_replica_group(group.credential_bytes().unwrap(), owner.clone()).unwrap(),
+    };
+    sync(&current);
+    let members = current.replica_devices().unwrap();
+    assert_eq!(members.len(), 2);
+    let id = members.into_iter().find(|d| !d.own).unwrap().id;
+    remove_and_switch(&a, &owner, &current, &[id.try_into().unwrap()]);
+    let SyncReplicaProgress::Rotated { credentials } = sync(&current).progress else { panic!() };
+    let after = restore_replica_group(credentials, owner.clone()).unwrap();
+    sync(&after);
+    for status in [401, 403, 503] {
+        mac.deny_bootstrap.store(status, SeqCst);
+        assert!(next().is_err(), "bootstrap {status}");
+        mac.deny_bootstrap.store(0, SeqCst);
+        assert!(mac.recovery_read().unwrap().is_some());
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let pending = || db.query_row("SELECT EXISTS(SELECT 1 FROM sync_rotation)", [], |r| r.get::<_, bool>(0)).unwrap();
+    assert!(pending());
+    if lose {
+        db.execute_batch("CREATE TRIGGER stop_cleanup BEFORE DELETE ON sync_rotation BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+        assert!(next().is_err());
+        db.execute_batch("DROP TRIGGER stop_cleanup").unwrap();
+        let saved = mac.recovery_read().unwrap().unwrap();
+        assert!(serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["removed"].is_array());
+        mac.recovery_clear(saved).unwrap();
+        assert!(pending());
+    } else {
+        mac.refuse_clear.store(true, SeqCst);
+        assert!(next().is_err());
+        assert!(!pending());
+        assert!(mac.recovery_read().unwrap().is_some());
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Review));
+    }
+    assert!(mac.recovery_read().unwrap().is_none());
+    let b = open_b();
+    assert!(local == b.store.replica_local().unwrap());
+    assert!(!b.replica_active());
+    assert!(mac.pins.lock().unwrap().is_none());
+    advance(61_000);
+    if rotate {
+        let peer = admit(&a, &owner, &after, &b, &mac, dir.join("again").display().to_string());
+        install(&peer, &mac).unwrap();
+        assert!(!pending());
+        assert_eq!(peer.1.replica_devices().unwrap().len(), 2);
+        return;
+    }
+    stage_recovery(&b, &mac, &after, dir.join("again").display().to_string(), vec![]).unwrap();
+    drop(b);
+    assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+    assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Installed));
+    let bytes = mac.installed.lock().unwrap().clone().unwrap();
+    assert_eq!(restore_replica_group(bytes, mac.clone()).unwrap().replica_devices().unwrap().len(), 2);
 }

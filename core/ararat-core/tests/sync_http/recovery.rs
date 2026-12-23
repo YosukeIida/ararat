@@ -200,7 +200,8 @@ fn recover(rotate: bool) {
     }
     assert!(relay.trip.get().is_none());
     relay.trip.set(Some(("bootstrap?after=0", "401_twice")));
-    assert_eq!(advance().err().unwrap(), StoreError::http(401));
+    assert_eq!(advance().err().unwrap().0, "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.");
+    assert!(!plan.can_cancel(&reopen(), &keys));
     let joined = || match advance().unwrap() {
         RecoveryStep::Joined(done) => done,
         _ => panic!("missing confirmed admission"),
@@ -488,6 +489,11 @@ fn changed_merge_or_roster_requires_review() {
             .unwrap(),
         RecoveryStep::Pending
     ));
+    assert!(matches!(
+        plan.advance(&store, &client, &keys, &operator, &backup),
+        Err(StoreError(message, _)) if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+    ));
+    assert!(!plan.can_cancel(&store, &keys));
     assert!(matches!(
         plan.advance(&store, &client, &keys, &operator, &backup)
             .unwrap(),

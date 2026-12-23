@@ -2424,6 +2424,8 @@ fn admission(initial: &[&str], after: &[Option<&str>]) {
         assert_eq!(sync(&mut reader, b), Progress::NewBase);
         reader = Replica::open(&db, &pb).unwrap();
         assert_eq!(reader.pending(), 1);
+        let retained = || db.query_row("SELECT COUNT(*) FROM sync_pages WHERE slot=-1", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(retained(), 1);
         if i == 0 {
             let before = reader.state().frontiers();
             for name in initial {
@@ -2456,6 +2458,7 @@ fn admission(initial: &[&str], after: &[Option<&str>]) {
         );
         reader = Replica::open(&db, &pb).unwrap();
         assert_eq!(reader.pending(), 1);
+        assert_eq!(retained(), i64::from(i + 1 < rosters.len()));
         if overwrite && i + 1 < rosters.len() {
             assert_eq!(pb.writes.load(Ordering::SeqCst), writes);
             assert!(reader.state().frontiers().is_empty());

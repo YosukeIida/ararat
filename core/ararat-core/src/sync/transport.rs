@@ -839,15 +839,14 @@ impl<'a> Client<'a> {
     }
 
     pub fn lookup_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
-        self.lookup_at("v1", phrase, seconds)
+        self.lookup_at("v1", EpochSecrets::entropy(phrase)?, seconds)
     }
 
     pub fn lookup_replica_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
-        self.lookup_at("v2", phrase, seconds)
+        self.lookup_at("v2", EpochSecrets::entropy(phrase)?, seconds)
     }
 
-    fn lookup_at(&self, version: &str, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
-        let entropy = EpochSecrets::entropy(phrase)?;
+    pub(super) fn lookup_at(&self, version: &str, entropy: Zeroizing<[u8; 32]>, seconds: u64) -> Result<RecoveryOffer> {
         let locator = EpochSecrets::locator(&entropy);
         let seed = EpochSecrets::recovery_key(&entropy, "read");
         let path = format!("/{version}/recovery/{}", base64url(&locator));
