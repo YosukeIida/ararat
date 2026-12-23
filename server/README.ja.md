@@ -10,7 +10,23 @@ npm exec -- cf dev
 
 開発サーバーは `http://127.0.0.1:8787` で待ち受け，起動ごとに空のSQLite Durable Objectを使う．テストの前に開発サーバーを止める．Vitestはworkerd内で動く．HTTPテストは同じWorkerをローカルで起動し，Rust Coreのテストをビルドして，ループバック上で `curl` を使う．2つのSQLiteストアには合成データを使う．
 
+## 配備前の環境確認
+
+dry-run と配備の直前に，次の変数がシェルに残っていないことを確認する．構成の読み込み時に `Unset NAME` と出たら，表示された変数名で `unset NAME` を実行し，dry-run からやり直す．空の値でも停止する．
+`--prebuilt` は付けない．構成の検査を通らずに配備される．
+
+```sh
+unset CLOUDFLARE_CI_OVERRIDE_WORKER_NAME WRANGLER_CI_OVERRIDE_NAME CLOUDFLARE_ENV
+unset WRANGLER_API_ENVIRONMENT CLOUDFLARE_COMPLIANCE_REGION CLOUDFLARE_API_BASE_URL CF_API_BASE_URL
+```
+
+リポジトリのルートで `find server -maxdepth 1 -name '.env*' -print` を実行する．何か表示されたら中止し，該当するファイルのない作業ツリーを使う．CLI は構成を評価した後にもこれらのファイルを読み込むことがある．
+
+dry-run と配備の出力を保存する．どちらかに `Overriding` と出たら中止し，アカウントと Worker 名を確認する．本番の手順 2 で照合する `worker.config.json` には変更前の名前が残る．
+
 ## v2の書き込みを計測する
+
+[配備前の環境確認](#配備前の環境確認)を済ませてから配備する．
 
 `server/` で `node scripts/sync-load.mjs --devices 2 --count 120 --stagger --speed 1` を実行すると，手元のworkerd（ポート18760）で§6の送信1時間分を再現する．各端末（1〜8台）は30秒ごとに確定し，そのたびに他の全端末が前回の位置から差分を取得する．各端末は10回ごとと終了時にページを確認し，署名付きACKを送る．2台で各960回なら送信8時間分（確定1,920回，挿入200件，更新3,448件）になる．
 
@@ -49,6 +65,8 @@ node scripts/sync-load.mjs --report ../.scratch/load.json
 ステージングではアラームを含むWorkerとDurable ObjectのCPU時間をミリ秒で合計する．この負荷試験では合成データとメモリ上の共通の参照状態を使う．Mac実機2台とローカルストアの計測は別途行う．
 
 ## 非公開の専用 Worker でリリース前に同期を確認する
+
+[配備前の環境確認](#配備前の環境確認)を済ませてから配備する．
 
 design が対象の commit を固定し，repo の Node 22 環境で `server/` から実行する．`cf-ray` の取得には curl 7.84 以降を使う．試験には合成データを使う．対象は `ararat-sync-rehearsal` に限る．入口は `src/worker.ts`，レート制限の名前空間は専用の 7 と 8 である．固定の内部 URL にリモートの Service Binding で接続する．公開 URL は設けない．
 
@@ -138,6 +156,8 @@ node scripts/rehearsal.mjs after "$worker" "$gen" "$tmp" >"$tmp/after.log" 2>&1
 
 ## 非公開のステージング
 
+[配備前の環境確認](#配備前の環境確認)を済ませてから配備する．
+
 `staging` モードでは専用の世代・Worker名・合成データ用の運用者公開鍵を使う．署名に含める `https://ararat-sync-staging.invalid` はService Binding内のURLとする．workers.devとプレビューURLを無効にし，ルートとカスタムドメインを設定しない．`staging-probe` モードは，ローカルのループバックサーバーからリモートのService Bindingを通じてステージングWorkerを呼ぶ．probeはローカル開発用であり，fixtureの署名シードは公開のテスト値である．
 
 オーナーがステージングを承認し，権限を絞ったCloudflareトークンとアカウントIDをシェル環境に設定した後，designは次を実行する．
@@ -166,6 +186,8 @@ node -e 'const g = require("node:crypto").randomBytes(16); console.log(g.toStrin
 WorkerとDurable ObjectのfetchごとのCPU時間，操作ごとのSQLカーソルの読み書き行数，SQLiteの割当バイト数を出力する．対象は3aの合成データによる操作である．Workers LogsのCPU時間はミリ秒の整数で記録される．WorkerのCPU時間をWorkers Freeの10msの上限と照合する．スクリプトはサンプルが欠けた場合や取得上限で切れた場合に失敗し，Workerの異常終了や上限到達も検出する．[Workers Logsのフィールド](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 
 ## 本番
+
+[配備前の環境確認](#配備前の環境確認)を済ませてから配備する．
 
 Durable Object の時点を指定した復元を含め，中継の DB を過去の状態に戻さない．事故で過去の状態に戻すしかない場合は，元の世代を廃止し，新しい世代でグループを作り直してから同期を再開する．
 
