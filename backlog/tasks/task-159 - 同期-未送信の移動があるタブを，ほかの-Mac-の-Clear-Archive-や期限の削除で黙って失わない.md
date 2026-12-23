@@ -1,0 +1,26 @@
+---
+id: TASK-159
+title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear Archive や期限の削除で黙って失わない'
+status: To Do
+assignee: []
+created_date: '2026-12-23T17:55:09Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 165000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+**Stable の条件**（決定 356，357）．ある Mac でタブやフォルダを別の Space に移し，その移動が送れないうちに（大きすぎる，オフラインなど），ほかの Mac が元の Space を消して Clear Archive をすると，移動した側で開いているタブも全部の Mac から消え，知らせも出ない．期限の削除でも同じ．設計書の「削除が勝つ．移動だけが失われた時は知らせない」のとおりの動作だが，内容を失うので見直す．設計書の「古い put を create に変えない」「作成には新しい ID」は守る．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 移動した側の内容を新しい ID で作り直して残すか，削除を勝たせて失ったタブを知らせるかを，比べた結果とともに design が決め，設計書に書いている
+- [ ] #2 大きすぎて送れない場合，オフラインの場合，1 年の期限の場合で，移動した側のタブが黙って消えない
+- [ ] #3 全部の Mac と後から参加した Mac の内容が一致し，内容が二重にならない
+- [ ] #4 移動の無いタブは，Clear Archive と期限で今までどおり消える
+- [ ] #5 共有する記録の形と中継を変えない
+<!-- AC:END -->
