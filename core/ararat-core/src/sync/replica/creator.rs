@@ -315,6 +315,10 @@ impl Image {
 }
 
 impl Store {
+    pub fn saved_epoch(&self) -> Result<u64> {
+        self.with_replica_connection(|db, _| natural(&tuple::<6>(&saved_image(db)?.0.pin.manifest()?.scope)?[3]))
+    }
+
     pub fn missing_key_writer(&self) -> Result<Option<Device>> {
         if !self.replica_active() { return Ok(None); }
         self.with_replica_connection(|db, pins| {

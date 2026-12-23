@@ -45,6 +45,17 @@ impl Replica<'_> {
         content: &Digest,
         successor: Option<Device>,
     ) -> Result<Option<CopyCut>> {
+        self.read_copy_cut(client, epoch, content, successor, true)
+    }
+
+    fn read_copy_cut(
+        &mut self,
+        client: &Client<'_>,
+        epoch: &Epoch,
+        content: &Digest,
+        successor: Option<Device>,
+        retry: bool,
+    ) -> Result<Option<CopyCut>> {
         self.set_reset_roster(epoch.roster())?;
         let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
         let page = |body| join::fetch(client, epoch.epoch(), &read, "page", body);
@@ -57,7 +68,7 @@ impl Replica<'_> {
             return Ok(None);
         }
         if self.image.handoff.is_some() {
-            return Err(invalid("Unexpected replacement base"));
+            return Err(invalid("The copy has a pending rotation handoff"));
         }
         let boundary = self.reset_head(signed, false, successor)?;
         let mut pin = self.reset_head(head, true, successor)?;
@@ -70,9 +81,10 @@ impl Replica<'_> {
             return Err(invalid("Conflicting replacement history"));
         }
         let prior = self.pins.read()?;
+        let mut pinned = None;
         if let Some(raw) = &prior {
             let (_, saved, _): (Digest, StoredPin, Option<Value>) = unpack(raw)?;
-            let mut anchor = StatePin::from_trusted(
+            let anchor = StatePin::from_trusted(
                 &saved.signed,
                 saved.members,
                 &self.image.directory,
@@ -87,61 +99,77 @@ impl Replica<'_> {
             {
                 return Err(invalid("Replacement conflicts with independent pin"));
             }
-            if after >= floor {
-                let mut proofs = Vec::new();
-                if after < current.revision
-                    && join::check_tail(after, &mut proofs, page)? != pin.hash()
-                {
-                    return Err(invalid("Replacement head changed"));
-                }
-                let mut suffix = proofs.as_slice();
-                if natural(&tuple::<6>(&anchor.manifest()?.scope)?[3])? != epoch.epoch() {
-                    let mut end = None;
-                    for (i, raw) in proofs.iter().enumerate() {
-                        let proof = decode(raw, LOG_LIMIT)?;
-                        if list(&tuple::<2>(&proof)?[0])?
-                            .first()
-                            .and_then(Value::as_text)
-                            == Some("rotation")
-                        {
-                            end = Some(i + 1);
-                        }
-                    }
-                    let prefix;
-                    (prefix, suffix) = proofs
-                        .split_at(end.ok_or_else(|| invalid("Missing replacement rotation"))?);
-                    anchor = Self::check_rotations(
-                        &anchor,
-                        &self.image.directory,
-                        None,
-                        successor,
-                        epoch,
-                        content,
-                        floor,
-                        prefix,
-                        &mut BTreeMap::new(),
-                        |body| join::fetch(client, epoch.epoch(), &read, "base", body),
-                    )
-                    .map_err(|_| invalid("Invalid replacement rotation"))?
-                    .candidate
-                    .pin;
-                }
-                verify_history(
-                    &mut anchor,
-                    suffix,
-                    HeadCut {
-                        revision: current.revision,
-                        hash: pin.hash(),
-                        floor,
-                    },
-                    epoch.roster(),
-                    successor,
-                )
-                .map_err(|_| invalid("Replacement continuity check failed"))?;
-                pin.ancestors.extend(anchor.ancestors);
-            }
             pin.stored.generation = saved.generation;
+            pinned = (after >= floor).then(|| (after, anchor.hash()));
         }
+        let from = pinned.map_or(current.revision, |p| p.0);
+        let mut later = Vec::new();
+        if from < current.revision && join::check_tail(from, &mut later, page)? != pin.hash() {
+            return Err(invalid("Replacement head changed"));
+        }
+        let mut proofs = Vec::new();
+        if floor < from {
+            match join::check_tail(floor, &mut proofs, page) {
+                Err(e) if retry && e == StoreError::http(409) => {
+                    return self.read_copy_cut(client, epoch, content, successor, false);
+                }
+                result => result?,
+            };
+            if (proofs.len() as u64) < from - floor {
+                return Err(StoreError::join_changed());
+            }
+            proofs.truncate((from - floor) as usize);
+        }
+        proofs.append(&mut later);
+        let mut anchor = boundary.clone();
+        let mut suffix = proofs.as_slice();
+        if natural(&tuple::<6>(&anchor.manifest()?.scope)?[3])? != epoch.epoch() {
+            let mut end = None;
+            for (i, raw) in proofs.iter().enumerate() {
+                let proof = decode(raw, LOG_LIMIT)?;
+                if list(&tuple::<2>(&proof)?[0])?
+                    .first()
+                    .and_then(Value::as_text)
+                    == Some("rotation")
+                {
+                    end = Some(i + 1);
+                }
+            }
+            let prefix;
+            (prefix, suffix) = proofs
+                .split_at(end.ok_or_else(|| invalid("Missing replacement rotation"))?);
+            anchor = Self::check_rotations(
+                &anchor,
+                &self.image.directory,
+                None,
+                successor,
+                epoch,
+                content,
+                floor,
+                prefix,
+                &mut BTreeMap::new(),
+                |body| join::fetch(client, epoch.epoch(), &read, "base", body),
+            )
+            .map_err(super::transitions::replacement_error)?
+            .candidate
+            .pin;
+        }
+        verify_history(
+            &mut anchor,
+            suffix,
+            HeadCut {
+                revision: current.revision,
+                hash: pin.hash(),
+                floor,
+            },
+            epoch.roster(),
+            successor,
+        )
+        .map_err(super::transitions::continuity_error)?;
+        if let Some((revision, hash)) = pinned && anchor.manifest_hash(revision)? != hash {
+            return Err(invalid("Replacement conflicts with independent pin"));
+        }
+        pin.ancestors.extend(anchor.ancestors);
         if pin
             .ancestors
             .first_key_value()

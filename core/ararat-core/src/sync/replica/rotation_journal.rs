@@ -460,8 +460,8 @@ impl Replica<'_> {
 
     pub(in crate::sync::replica) fn rotation_installed(tx: &Transaction<'_>, local: Device, expected: Option<(Digest, Option<Digest>)>) -> Result<()> {
         Self::check_rotation(tx, expected.map(|v| v.0))?;
-        tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [local])?;
         if let Some((_, notice)) = expected {
+            tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [local])?;
             tx.execute("DELETE FROM sync_rotation WHERE slot>=-1", [])?;
             if let Some(hash) = notice {
                 tx.execute(
@@ -470,6 +470,22 @@ impl Replica<'_> {
                 )?;
             }
         }
+        Ok(())
+    }
+
+    pub(in crate::sync::replica) fn carry_rotation_notice(&self, epoch: &Epoch, new: Device) -> Result<()> {
+        self.db.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [new])?;
+        let local = self.image.pin.stored.local;
+        let Some(current) = epoch.roster().revisions.iter().find(|r| r.epoch == epoch.epoch()).map(|r| r.hash) else {
+            return Ok(());
+        };
+        let own = Record::load(self.db)?.job(&self.image.pin.member(local)?.0)
+            .and_then(|job| Ok(digest(binary(&tuple::<7>(&job.body)?[0])?) == current)).unwrap_or(false);
+        self.db.execute(
+            "INSERT OR REPLACE INTO sync_rotation_notice SELECT ?1,?2 WHERE ?3
+                OR EXISTS(SELECT 1 FROM sync_rotation_notice WHERE device=?4 AND hash=?2)",
+            params![new, current, own, local],
+        )?;
         Ok(())
     }
 

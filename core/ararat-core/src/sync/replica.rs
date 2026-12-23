@@ -640,7 +640,14 @@ impl<'a> Replica<'a> {
             tx.execute("UPDATE sync_pace SET reservation=NULL,schedule=NULL", [])?;
         }
         if matches!(change, Change::Install) || replacement.is_some() && !matches!(change, Change::Recover) {
-            tx.execute_batch("DELETE FROM sync_rotation WHERE slot>=-1; DELETE FROM sync_rotation_notice;")?;
+            tx.execute("DELETE FROM sync_rotation WHERE slot>=-1", [])?;
+            let kept = replacement.is_some().then_some(self.image.pin.stored.local);
+            tx.execute("DELETE FROM sync_rotation_notice WHERE ?1 IS NULL OR device<>?1", [kept])?;
+        }
+        if replacement.is_none() && (matches!(change, Change::Receive { rotated: true, .. })
+            || matches!(change, Change::Reset) && self.image.handoff.is_some())
+        {
+            tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [self.image.pin.stored.local])?;
         }
         let prior = replacement.unwrap_or(prior);
         if self.pins.read()? != prior {

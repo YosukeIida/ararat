@@ -32,7 +32,7 @@ impl VerifiedRotation {
             Some(epoch.roster()),
             successor,
             |_| Ok(()),
-        ).map_err(|_| invalid("Replacement continuity check failed"))?;
+        ).map_err(continuity_error)?;
         if candidate.pin.manifest()?.scope != join::scope(epoch) {
             return Err(invalid("Replacement does not match the current roster"));
         }
@@ -52,6 +52,24 @@ impl VerifiedRotation {
         )?;
         self.candidate = candidate;
         Ok(())
+    }
+}
+
+pub(super) fn replacement_error(error: VerifyError) -> crate::sync::Error {
+    match error {
+        VerifyError::InvalidProof(e) if !matches!(e.1, StoreFailure::Other) || e.0 == "Invalid prior content key" => e,
+        VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e)
+            if e.0 == "Unknown roster revision" => e,
+        VerifyError::MissingDirectory => crate::sync::Error::http(404),
+        _ => invalid("Invalid replacement rotation"),
+    }
+}
+
+pub(super) fn continuity_error(error: VerifyError) -> crate::sync::Error {
+    match error {
+        VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e)
+            if e.0 == "Unknown roster revision" => e,
+        _ => invalid("Replacement continuity check failed"),
     }
 }
 
@@ -132,12 +150,20 @@ fn compare(
 }
 
 impl Replica<'_> {
+    pub(super) fn check_replaceable(&self) -> Result<()> {
+        if !matches!(self.image.recovery, Recovery::Normal) {
+            return Err(invalid("Finish pending sync recovery first"));
+        }
+        if self.image.handoff.is_some() {
+            return Err(invalid("The copy has a pending rotation handoff"));
+        }
+        Ok(())
+    }
+
     pub(super) fn rotated_replacement_pin(
         &mut self, client: &Client<'_>, epoch: &Epoch, old: &Digest, content: &Digest,
     ) -> Result<StatePin> {
-        if !matches!(self.image.recovery, Recovery::Normal) || self.image.handoff.is_some() {
-            return Err(invalid("Finish pending sync recovery first"));
-        }
+        self.check_replaceable()?;
         self.set_reset_roster(epoch.roster())?;
         let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
         let get = |route, body| join::fetch(client, epoch.epoch(), &read, route, body);
@@ -149,10 +175,7 @@ impl Replica<'_> {
             return Err(invalid("Missing replacement rotation proofs"));
         }
         let mut checked = self.verify_rotations(epoch, old, content, floor, &download.pages.proofs, |body| get("base", body))
-            .map_err(|e| match e {
-                VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e) => e,
-                _ => invalid("Invalid replacement rotation"),
-            })?;
+            .map_err(replacement_error)?;
         checked.follow_replacement(epoch, content, floor, None, |body| get("page", body))?;
         let mut pin = checked.candidate.pin;
         if pin.stored.local != digest(&crypto::public_key(&client.signing)) {
@@ -506,6 +529,9 @@ impl Replica<'_> {
             Err(VerifyError::Fork | VerifyError::Rollback) => {
                 self.conflict(download.pages.proofs)?;
                 return Err(invalid("Conflicting rotation history"));
+            }
+            Err(e @ (VerifyError::InvalidProof(_) | VerifyError::InvalidMembership(_))) if successor.is_some() => {
+                return Err(replacement_error(e));
             }
             Err(VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e)) => {
                 return Err(e);

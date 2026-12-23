@@ -1183,9 +1183,7 @@ impl Replica<'_> {
         successor: Option<Device>,
     ) -> Result<ReplacementCut> {
         self.set_reset_roster(epoch.roster())?;
-        if !matches!(self.image.recovery, Recovery::Normal) || self.image.handoff.is_some() {
-            return Err(invalid("Finish pending sync recovery first"));
-        }
+        self.check_replaceable()?;
         let read = crypto::epoch_key(content, epoch.group(), epoch.epoch(), "relay");
         let ack = fetch(client, epoch.epoch(), &read, "ack", Value::Null)?;
         let [row, boundary] = tuple(&ack)?;
@@ -1220,7 +1218,7 @@ impl Replica<'_> {
             successor,
             |_| Ok(()),
         )
-        .map_err(|_| invalid("Replacement continuity check failed"))?;
+        .map_err(super::transitions::continuity_error)?;
         let pin = &mut candidate.pin;
         if pin.manifest()?.scope != scope(epoch)
             || pin.stored.local != digest(&crypto::public_key(&client.signing))
@@ -1317,6 +1315,7 @@ impl Store {
             if local != old {
                 return Err(invalid("Restored writer changed"));
             }
+            replica.carry_rotation_notice(epoch, new)?;
             let content = &secrets.content;
             let cut = replica.copy_cut(client, epoch, content, Some(new))?;
             if let Some(cut) = cut {

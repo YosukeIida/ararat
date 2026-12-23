@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import OSLog
 import Security
 import Synchronization
 
@@ -340,6 +341,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var deployment: SyncDeployment?
     package static let keysMissing = "This Mac doesn’t have the sync keys for this data. This can happen after you move to a new Mac. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group, or join with a recovery phrase."
     package var previousDevice: Data?
+    package var phraseChanged = false
     public var devices: [SyncDeviceStatus] = [] {
         didSet {
             if let previousDevice, !devices.contains(where: { $0.id == previousDevice }) { self.previousDevice = nil }
@@ -1900,6 +1902,35 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private var refreshedReplacement: Replacement?
 
+    private static let log = Logger(subsystem: "net.iodine2.ararat", category: "sync")
+
+    private func replacementFailure(_ error: Error) -> Error {
+        guard case let CoreError.Store(reason) = error else { return error }
+        let press = "then click \(status.replacing ? "Resume Replacement" : "Review Replacement…") here and pair it."
+        let kept = "Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, " + press
+        let message: String
+        switch reason {
+        case "Invalid prior content key":
+            message = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. " + kept
+        case "The copy has a pending rotation handoff":
+            message = "This copy of your data was made while the recovery phrase was changing, so this Mac can’t resume sync with it. " + kept
+        case "Replacement head changed", "Missing replacement rotation proofs", "Unknown roster revision":
+            message = "The sync group changed. Try again."
+        case "Invalid replacement rotation", "Invalid replacement history",
+             "Replacement continuity check failed", "Invalid item order",
+             "Conflicting rotation history", "Conflicting replacement history",
+             "Collection boundary conflicts with pin", "Invalid sync signature",
+             "Replacement conflicts with independent pin", "Invalid base chunk",
+             "The replacement was not admitted.",
+             "Replacement does not follow the approved roster.",
+             "Bootstrap did not reach the advertised roster":
+            message = "Ararat couldn’t verify this Mac’s sync data. " + kept
+        default: return error
+        }
+        Self.log.notice("sync_replacement_stopped reason=\(reason, privacy: .public)")
+        return invalid(message)
+    }
+
     public func reviewReplacement() throws -> Replacement {
         let saved = try savedGroup
         guard saved.replica == true, store.replicaActive(), status.restoredWriter != nil,
@@ -1918,6 +1949,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         } catch {
             if (try? store.replicaRetired()) == true { markRetired() }
+            let error = replacementFailure(error)
             status.recordFailure(error)
             throw error
         }
@@ -1958,6 +1990,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             emit(.status(status))
         }
         do {
+            let epoch = try? store.savedEpoch()
             saved.credentials = try store.replaceReplicaWriter(credentials: saved.credentials,
                                                                review: approved.review, platform: platform)
             saved.replacement = nil
@@ -1965,6 +1998,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             try slot.save(JSONEncoder().encode(saved))
             group = nil
             resumed = true
+            if let epoch, let current = try? store.savedEpoch() { status.phraseChanged = current > epoch }
             status.devices = []
             status.restoredWriter = nil
             status.replacementDevice = nil
@@ -1981,6 +2015,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.replacing = false
                 status.replacementReason = Replacement.tooOld
             }
+            let error = replacementFailure(error)
             status.recordFailure(error)
             throw error
         }
