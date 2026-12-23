@@ -134,6 +134,8 @@ pub struct Mac {
     refuse_pin: std::sync::atomic::AtomicBool,
     hide_deletions: AtomicU64,
     boundary: Mutex<Option<Value>>,
+    stale_boundary: Mutex<Option<Value>>,
+    reported_floor: Mutex<Option<(u64, Value)>>,
     ack_posts: AtomicUsize,
     lose_ack: std::sync::atomic::AtomicBool,
     backup_before_write: Mutex<Option<Box<dyn FnMut(&Mac, &str) + Send>>>,
@@ -335,7 +337,18 @@ impl SyncPlatform for Mac {
             eprintln!("page HTTP 429 Retry-After={retry_after:?}");
             assert_eq!(body, encode(&array([uint(429), uint(retry_after.unwrap())])));
         }
-        if q.url.ends_with("/ack") && let Some(boundary) = self.boundary.lock().unwrap().take() {
+        if status == 200 && (q.url.ends_with("/ack") || q.url.ends_with("/slot"))
+            && let Some((floor, signed)) = self.reported_floor.lock().unwrap().as_ref() {
+            let mut reply = decode(&body, 2 * LOG_LIMIT).unwrap();
+            let fields = reply.as_array_mut().unwrap();
+            if q.url.ends_with("/ack") {
+                fields[1] = array([uint(*floor), signed.clone()]);
+            } else {
+                fields[2] = uint(*floor);
+            }
+            return Ok(SyncHttpResponse { status, retry_after, body: encode(&reply) });
+        }
+        if q.url.ends_with("/ack") && let Some(boundary) = self.boundary.lock().unwrap().take().or_else(|| self.stale_boundary.lock().unwrap().clone()) {
             assert_eq!(status, 200);
             let mut ack = decode(&body, LOG_LIMIT).unwrap();
             ack.as_array_mut().unwrap()[1] = boundary;
@@ -2721,6 +2734,10 @@ fn poll(w: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction) -> bool {
 }
 
 fn collection_floor(mac: &Arc<Mac>, group: &Arc<SyncGroupAction>) -> u64 {
+    u64::try_from(collection_boundary(mac, group).as_array().unwrap()[0].as_integer().unwrap()).unwrap()
+}
+
+fn collection_boundary(mac: &Arc<Mac>, group: &Arc<SyncGroupAction>) -> Value {
     let platform = Platform(mac.clone());
     let client = group.client(&platform).unwrap();
     let epoch = group.epoch_number();
@@ -2728,7 +2745,7 @@ fn collection_floor(mac: &Arc<Mac>, group: &Arc<SyncGroupAction>) -> u64 {
     let response = client.state_request(epoch, &read, client.time().unwrap(), "ack", encode(&Value::Null)).unwrap();
     assert_eq!(response.status, 200);
     let value = decode(&response.body, 2 * LOG_LIMIT).unwrap();
-    u64::try_from(value.as_array().unwrap()[1].as_array().unwrap()[0].as_integer().unwrap()).unwrap()
+    value.as_array().unwrap()[1].clone()
 }
 
 type AdmittedPeer = (Arc<WorkspaceStore>, Arc<SyncGroupAction>, String);
@@ -4094,6 +4111,9 @@ fn fork_stops_scheduling_and_reports_conflicting_history() {
     store.create_tab("w".into(), "https://first.test/".into()).unwrap();
     assert_eq!(run().unwrap().pending, 0);
     store.create_tab("w".into(), "https://pending.test/".into()).unwrap();
+    let copy_path = _dir.join("copy.sqlite");
+    rusqlite::Connection::open(_dir.join("b.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [copy_path.to_str().unwrap()]).unwrap();
     mac.old_page.lock().unwrap().replace(page.body);
     let error = run().err().unwrap();
     assert!(error.to_string().contains("history conflicts"), "{error}");
@@ -4103,7 +4123,66 @@ fn fork_stops_scheduling_and_reports_conflicting_history() {
         assert_eq!(r.notices().len(), 1);
         Ok(())
     }).unwrap();
-    assert_eq!(store.schedule_replica(keys, mac, false).unwrap(), None);
+    use ararat_core::sync::{crypto::digest, membership::{AdmissionTarget, Proposal}};
+    let db = rusqlite::Connection::open(_dir.join("b.sqlite")).unwrap();
+    let snapshot = || {
+        let row: (Vec<u8>, Vec<u8>) = db.query_row("SELECT image,anchor FROM sync_replica WHERE slot=0",
+            [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        (row, mac.pin_read().unwrap())
+    };
+    let held = snapshot();
+    let unchanged = || {
+        assert!(run().err().unwrap().to_string().contains("history conflicts"));
+        assert!(held == snapshot());
+        assert!(!store.replica_retired().unwrap());
+        assert!(store.store.with_replica(|r| Ok(r.forked())).unwrap());
+        assert_eq!(store.replica_pending().unwrap().edits, 1);
+    };
+    mac.roster.lock().unwrap().take();
+    let boot = client.replica_bootstrap(client.time().unwrap(), &group.operator).unwrap();
+    let raw = mac.roster.lock().unwrap().take().unwrap();
+    let proof = decode(&raw, LOG_LIMIT).unwrap().as_array().unwrap()[4].clone();
+    let candidate = DeviceKeys::generate().unwrap().admit(&AdmissionTarget::current(&owner.epoch), None).unwrap();
+    let add = Proposal::add(&owner.epoch, &owner.secrets, candidate, None).unwrap();
+    let branch = vec![boot.revisions[0].clone(), add.roster];
+    let next = Epoch::verify_roster(&branch, owner.epoch.group(), GENERATION,
+        public_key(&owner.device.keys.signing), &owner.secrets.content).unwrap();
+    let foreign = Genesis::generate(loopback().into(), GENERATION).unwrap();
+    let first = foreign.epoch().unwrap();
+    let foreign_proof = array([text(loopback()), bytes(GENERATION), bytes(first.group()),
+        bytes(digest(&foreign.roster)), bytes(foreign.request.sign(&OPERATOR))]);
+    let reply = |e: &Epoch, rows: &[Vec<u8>], proof| array([uint(1), bytes(e.roster_tip()),
+        array(rows.iter().map(bytes)), Value::Null, proof]);
+    for (status, body) in [
+        (200, reply(&owner.epoch, &boot.revisions[..1], proof.clone())),
+        (200, reply(&next, &branch, proof)),
+        (200, reply(&first, &[foreign.roster], foreign_proof)),
+        (404, Value::Null),
+    ] {
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = seen.clone();
+        *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+            if q.url.ends_with("/v1/time") { return (200, array([uint(NOW.load(SeqCst)/1000), bytes(GENERATION)])); }
+            assert!(q.url.contains("/bootstrap?"));
+            called.store(true, SeqCst);
+            (status, body.clone())
+        }));
+        unchanged();
+        assert!(seen.load(SeqCst));
+    }
+    mac.reply.lock().unwrap().take();
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.contains("/bootstrap?")));
+    unchanged();
+    mac.before.lock().unwrap().take();
+    unchanged();
+    assert_eq!(store.schedule_replica(keys.clone(), mac.clone(), false).unwrap(), None);
+    let copy = Arc::new(Mac::default());
+    let restored = open(&copy_path, copy.clone());
+    let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+    restored.replace_replica_writer(keys.clone(), review, copy).unwrap();
+    assert!(run().err().unwrap().to_string().contains("Writer replaced"));
+    assert!(store.store.with_replica(|r| Ok(r.replaced_by().is_some())).unwrap());
+
 }
 
 #[test]
@@ -9515,5 +9594,211 @@ fn old_relay(route: &'static str, code: u16) {
             settle_copy(&a, &owner, &mut keys);
             assert!(tabs(&a).contains(&edit));
         }
+    }
+}
+
+#[test]
+#[ignore]
+fn stopped_a_working_pair() { stopped(0, false, false); }
+
+#[test]
+#[ignore]
+fn stopped_a_working_phrase() { stopped(0, false, true); }
+
+#[test]
+#[ignore]
+fn stopped_a_fresh_pair() { stopped(0, true, false); }
+
+#[test]
+#[ignore]
+fn stopped_a_fresh_phrase() { stopped(0, true, true); }
+
+#[test]
+#[ignore]
+fn stopped_c_working_pair() { stopped(2, false, false); }
+
+#[test]
+#[ignore]
+fn stopped_c_working_phrase() { stopped(2, false, true); }
+
+#[test]
+#[ignore]
+fn stopped_c_fresh_pair() { stopped(2, true, false); }
+
+#[test]
+#[ignore]
+fn stopped_c_fresh_phrase() { stopped(2, true, true); }
+
+fn stopped(r: usize, fresh: bool, phrase: bool) {
+    let (a, mac, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    let make = |w: &WorkspaceStore, url: &str| { w.create_tab("w".into(), url.into()).unwrap(); };
+    let before = tabs(&a); make(&a, "https://gone.test");
+    let gone = tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap();
+    for _ in 0..2 { settle_copy(&b, &other, &mut kb); settle_copy(&a, &mac, &mut ka); }
+    settle_copy(&b, &other, &mut kb);
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let sink = heads.clone();
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, body, status| {
+        if url.ends_with("/commit") && status == 200 { let raw = decode(body, 2 * LOG_LIMIT).unwrap(); sink.lock().unwrap().push(raw.as_array().unwrap()[0].as_array().unwrap()[1].clone()); }
+    }));
+    a.archive_item("w".into(), gone.clone()).unwrap();
+    a.delete_archive_item("w".into(), gone.clone()).unwrap();
+    settle_copy(&a, &mac, &mut ka);
+    let genuine = heads.lock().unwrap().last().unwrap().clone();
+    let revision = u64::try_from(genuine.as_array().unwrap()[0].as_array().unwrap()[1].as_integer().unwrap()).unwrap();
+    for url in ["https://later.test", "https://later2.test"] { make(&a, url); settle_copy(&a, &mac, &mut ka); }
+    let (c, third) = second(&dir, "c");
+    let latest = restore_replica_group(ka.clone(), mac.clone()).unwrap();
+    let joined = admit(&a, &mac, &latest, &c, &third, dir.join("before-c").display().to_string());
+    install(&joined, &third).unwrap();
+    let mut kc = joined.1.credential_bytes().unwrap();
+    if r == 0 { settle_copy(&c, &third, &mut kc); }
+    let mut seats = [(a,mac,ka),(b,other,kb),(c,third,kc)];
+    let (w,m,k) = &mut seats[r];
+    *m.reported_floor.lock().unwrap() = Some((revision, genuine));
+    make(w, "https://from-r.test");
+    settle_copy(w,m,k);
+    if r == 2 {
+        let (w,m,k) = &mut seats[0];
+        settle_copy(w,m,k);
+    }
+    let honest = seats[1].1.clone();
+    let (w,m,k) = &mut seats[r];
+    let group = restore_replica_group(k.clone(),m.clone()).unwrap();
+    assert!(collection_floor(&honest, &group) < revision);
+    switch_epoch(w,m,&group);
+    settle_copy(w,m,k);
+    m.reported_floor.lock().unwrap().take();
+    let mut urls = vec![];
+    for (i,(w,m,k)) in seats.iter_mut().enumerate() {
+        if i == r && !fresh { continue; }
+        let url = format!("https://stopped-{i}.test/");
+        make(w, &url);
+        urls.push(url);
+        advance(61_000);
+        let error = w.run_replica_sync(k.clone(),m.clone(),true,true).err().unwrap();
+        let reason = if i == r { "Invalid collection floor" } else { "history conflicts" };
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(w.replica_pending().unwrap().edits, 1);
+    }
+    let mut lost = vec![];
+    for (i,(_,_,k)) in seats.iter().enumerate() {
+        if i != r || fresh { lost.push(sync_fixed(sync_credential_device(k.clone()).unwrap()).unwrap()); }
+    }
+    let (w,m,k) = &mut seats[r];
+    let group = restore_replica_group(k.clone(),m.clone()).unwrap();
+    if fresh {
+        let (d,platform) = second(&dir,"d");
+        stage_recovery(&d,&platform,&group,dir.join("before-d").display().to_string(),
+            lost.iter().map(|id: &Device| id.to_vec()).collect()).unwrap();
+        let keys = finish_phrase_install(&d,&platform);
+        let mut all = seats.to_vec();
+        all.push((d,platform,keys));
+        rejoin_stopped(&dir, all, 3, phrase, &urls);
+    } else {
+        remove_and_switch(w,m,&group,&lost);
+        rejoin_stopped(&dir,seats.to_vec(),r,phrase,&urls);
+    }
+}
+
+fn rejoin_stopped(dir: &std::path::Path, mut seats: Vec<(Arc<WorkspaceStore>,Arc<Mac>,Vec<u8>)>,
+                  owner: usize, phrase: bool, urls: &[String]) {
+    let (w,m,k) = seats.remove(owner);
+    let mut keys = k;
+    settle_copy(&w,&m,&mut keys);
+    for (i,(db,platform,token)) in seats.iter_mut().enumerate() {
+        advance(61_000);
+        let error = db.run_replica_sync(token.clone(),platform.clone(),true,true).err().unwrap();
+        assert!(error.to_string().contains("Signed roster no longer admits this device"), "{error}");
+        assert!(db.replica_retired().unwrap());
+        let group = restore_replica_group(keys.clone(),m.clone()).unwrap();
+        let backup = dir.join(format!("again-{i}")).display().to_string();
+        *token = if phrase {
+            stage_recovery(db,platform,&group,backup,vec![]).unwrap();
+            finish_phrase_install(db,platform)
+        } else {
+            let joined = admit(&w,&m,&group,db,platform,backup);
+            install(&joined,platform).unwrap();
+            joined.1.credential_bytes().unwrap()
+        };
+        settle_copy(db,platform,token);
+        settle_copy(&w,&m,&mut keys);
+    }
+    seats.push((w,m,keys));
+    for _ in 0..2 { for (db,platform,token) in &mut seats { settle_copy(db,platform,token); } }
+    for (db,_,_) in &seats {
+        split_test::same_contents(&seats[0].0,db);
+        let local = db.store.replica_local().unwrap();
+        for expected in urls {
+            assert_eq!(local.items.values().filter(|i| matches!(&i.kind,
+                ararat_core::model::ItemKind::Tab {url,..} if url == expected)).count(),1);
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn old_boundary_before_rotation() { old_boundary(false); }
+
+#[test]
+#[ignore]
+fn old_boundary_after_rotation() { old_boundary(true); }
+
+fn old_boundary(follower: bool) {
+    let (a, mac, _, group, (b, peer, _), other) = split_test::pair();
+    let mut ka = group.credential_bytes().unwrap();
+    let mut kb = peer.credential_bytes().unwrap();
+    let ids: Vec<_> = (0..4).map(|n| {
+        let before = tabs(&a);
+        a.create_tab("w".into(), format!("https://x{n}.test")).unwrap();
+        tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap()
+    }).collect();
+    for _ in 0..2 {
+        settle_copy(&a, &mac, &mut ka);
+        settle_copy(&b, &other, &mut kb);
+    }
+    settle_copy(&a, &mac, &mut ka);
+    let old = collection_boundary(&mac, &group);
+    for (i, id) in ids.into_iter().take(3).enumerate() {
+        let (w,m,k) = if i < 2 { (&a,&mac,&mut ka) } else { (&b,&other,&mut kb) };
+        w.archive_item("w".into(), id.clone()).unwrap();
+        w.delete_archive_item("w".into(), id).unwrap();
+        settle_copy(w,m,k);
+        if i < 2 { settle_copy(&b,&other,&mut kb); }
+        if i != 1 { settle_copy(&a,&mac,&mut ka); }
+        if i == 0 { settle_copy(&b,&other,&mut kb); }
+    }
+    assert_ne!(old, collection_boundary(&mac, &group));
+    if !follower {
+        mac.boundary.lock().unwrap().replace(old.clone());
+        settle_copy(&a,&mac,&mut ka);
+        assert!(mac.boundary.lock().unwrap().is_none());
+    }
+    switch_epoch(&a,&mac,&restore_replica_group(ka.clone(),mac.clone()).unwrap());
+    settle_copy(&a,&mac,&mut ka);
+    b.create_tab("w".into(), "https://edit-b.test".into()).unwrap();
+    if follower {
+        other.stale_boundary.lock().unwrap().replace(old);
+        for _ in 0..8 {
+            advance(61_000);
+            let result = b.run_replica_sync(kb.clone(),other.clone(),true,true);
+            match result {
+                Ok(step) => if let SyncReplicaProgress::Rotated { credentials } = step.progress { kb = credentials; },
+                Err(err) if err.to_string().contains("history conflicts") => break,
+                Err(err) => panic!("{err}"),
+            }
+        }
+        other.stale_boundary.lock().unwrap().take();
+        assert!(b.store.with_replica(|r| Ok(r.forked())).unwrap());
+        assert_eq!(b.replica_pending().unwrap().edits, 1);
+    } else {
+        settle_copy(&b,&other,&mut kb);
+        settle_copy(&a,&mac,&mut ka);
+        split_test::same_contents(&a,&b);
     }
 }
