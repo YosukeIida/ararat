@@ -191,6 +191,16 @@ impl Credentials {
     ) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
         if replica.replaced_by().is_some() { return Err(StoreError("Writer replaced".into(), StoreFailure::SyncReview)); }
         if replica.retired() { return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview)); }
+        if replica.forked() {
+            let bootstrap = client.replica_bootstrap(client.time()?, &self.operator)?;
+            let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
+            if replica.confirm_replacement(&roster)? {
+                return Err(StoreError("Writer replaced".into(), StoreFailure::SyncReview));
+            }
+            if replica.confirm_removal(&roster)? {
+                return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview));
+            }
+        }
         if replica.review().is_some() || replica.forked() {
             return Err(StoreError::new("Sync stopped pending review".into()));
         }
@@ -386,7 +396,7 @@ impl WorkspaceStore {
             };
             let result = credentials.sync_replica(replica, &client, read.clone(), periodic, flush);
             let installed = self.refresh_replica_workspace(replica)?;
-            if replica.forked() {
+            if replica.forked() && !replica.retired() && replica.replaced_by().is_none() {
                 return Err(StoreError("Sync stopped because the history conflicts with this Mac. Edits are saved here.".into(), StoreFailure::SyncReview));
             }
             replica.refresh_pending()?;
