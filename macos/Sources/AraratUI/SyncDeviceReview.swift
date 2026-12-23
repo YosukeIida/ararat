@@ -84,6 +84,14 @@ struct SyncRemovalSummary: View {
     }
 }
 
+extension SyncRemovalSummary {
+    init(_ confirmed: WorkspaceSyncStatus.Removal) {
+        let selection = confirmed.selection
+        self.init(removal: SyncRemoval(devices: SyncDeviceList(confirmed.devices), lost: selection.lost,
+                                       candidates: selection.reviewed), keep: Set(selection.keep))
+    }
+}
+
 struct SyncDeviceChoices: View {
     let devices: SyncDeviceList
     let ids: [Data]
@@ -128,6 +136,8 @@ extension WorkspaceSyncStatus {
         }
     }
 
+    static let devicesChanged = "Devices changed. Review the list again before continuing."
+
     var operationMessage: String? {
         switch recovery {
         case .pending:
@@ -149,7 +159,7 @@ extension WorkspaceSyncStatus {
         }
         switch rotation {
         case .idle: return nil
-        case .review: return "Devices changed. Review the list again before continuing."
+        case .review: return Self.devicesChanged
         case .installing: return "Finishing sync on this Mac…"
         case .unseen: return "Save your new recovery phrase. Your previous phrase no longer works."
         case .pending(let lost):
