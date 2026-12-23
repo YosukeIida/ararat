@@ -4,6 +4,7 @@ title: フレーズでの復旧と端末の削除で，残すと選んだ Mac �
 status: To Do
 assignee: []
 created_date: '2026-12-23T05:10:34Z'
+updated_date: '2026-12-23T05:33:21Z'
 labels: []
 dependencies:
   - TASK-118
@@ -30,3 +31,9 @@ Join with a recovery phrase で失った Mac を選び，「Keep Mac …」に�
 - [ ] #3 空でない keep で，確認の一覧，更新をはさんだ後の選択，確定の後の名簿を確認する試験がある
 - [ ] #4 design の VM の確認で，繰り返しても残す Mac が外す一覧に出ない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-23（決定 288）: 条件は，アプリを起動してから確認の画面を初めて開いた時（初回の 3 回はすべて誤り，2 回目以降の 8 回は正しい）．印は入っていた．**フレーズでの参加では誤るのは表示だけ**で，誤った一覧のまま進めても，選んだ 1 台だけが外れ，残した 6 台は残った．シートが古い @State の keep を読むため（候補 1）と見られる．端末の削除は確定にも同じ値を使うので，実際に外れないかを初回の試験で確認する．
+<!-- SECTION:NOTES:END -->
