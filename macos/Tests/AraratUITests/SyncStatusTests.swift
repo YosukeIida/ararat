@@ -402,7 +402,11 @@ private final class StatusSlot: SyncCredentialSlot, @unchecked Sendable {
     var interruptRemoval = false
     init(_ items: [SyncCredentialItem: Data]) { self.items = items }
     func contains(_ item: SyncCredentialItem) -> Bool { lock.withLock { items[item] != nil } }
-    func read(_ item: SyncCredentialItem) throws -> Data? { lock.withLock { items[item] } }
+    var readFailure: CoreError?
+    func read(_ item: SyncCredentialItem) throws -> Data? {
+        if let readFailure { throw readFailure }
+        return lock.withLock { items[item] }
+    }
     func save(_ data: Data, as item: SyncCredentialItem) throws {
         if interruptSave { throw CoreError.Store(message: "Disk full") }
         lock.withLock { items[item] = data }
@@ -2987,5 +2991,80 @@ func cancelRecoveryWithChangedPhrase() async throws {
         try await waitUntil { !model.busy }
         #expect(model.status.offerNewPhrase)
         #expect(try slot.recoveryRead() == saved)
+    }
+}
+
+@Test(arguments: ["absent", "group", "rejoin", "pins", "locked", "denied", "damaged", "lockAfter", "pinAfter", "groupAfter"])
+@MainActor func movedKeysMustBeAbsent(_ state: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let original = try #require(try slot.read(.group))
+    let pin = try #require(try platform.pinRead())
+    if state != "pins" { try platform.removePins() }
+    if state != "group" { try slot.remove(.group) }
+    let locked = CoreError.Store(message: "Could not read sync credentials (-25308).")
+    switch state {
+    case "locked": slot.readFailure = locked
+    case "denied": slot.readFailure = .Store(message: "Could not read sync credentials (-34018).")
+    case "damaged": try slot.save(Data([1]))
+    case "rejoin": try slot.save(Data([1]), as: .rejoin)
+    default: break
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error != nil || model.status.active || model.status.setupAvailable }
+    let offered = state == "absent" || state.hasSuffix("After")
+    #expect(model.status.canRejoin == offered)
+    #expect((model.status.error == WorkspaceSyncStatus.keysMissing) == offered)
+    #expect(model.status.movedNotice == nil)
+    switch state {
+    case "absent":
+        let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+        host.frame = NSRect(x: 0, y: 0, width: 700, height: 1400)
+        host.layoutSubtreeIfNeeded()
+        func shown(_ id: String, in view: NSView) -> String? {
+            if let marker = view as? SettingsMarkerView, marker.identifier?.rawValue == id { return marker.text }
+            return view.subviews.compactMap { shown(id, in: $0) }.first
+        }
+        #expect(shown("sync-error", in: host) == WorkspaceSyncStatus.keysMissing)
+        #expect(shown("sync-join", in: host) != nil && shown("sync-phrase", in: host) != nil)
+        #expect(shown("sync-create", in: host) == nil)
+    case "lockAfter": slot.readFailure = locked
+    case "pinAfter": try platform.pinAdvance(expected: nil, next: pin)
+    case "groupAfter": try slot.save(original)
+    default: break
+    }
+    var started = false
+    #expect(throws: CoreError.self) {
+        try sync.beginRecovery { started = true; throw CoreError.Store(message: "Interrupted") }
+    }
+    #expect(started == (state == "absent"))
+    if state != "absent" {
+        let deployment = SyncDeployment(origin: "http://127.0.0.1:1", generation: Data(count: 16), operator: Data(count: 32))
+        #expect(throws: CoreError.self) {
+            try sync.joinPair(deployment: deployment, link: WorkspaceSync.base64url(Data(count: 16)), code: "00000000")
+        }
+    }
+    #expect(model.status.movedNotice == nil)
+}
+
+@Test @MainActor func movedNoticeFollowsVerifiedDevices() {
+    var status = WorkspaceSyncStatus()
+    let id = Data(repeating: 171, count: 32)
+    let device = SyncDeviceStatus(id: id, revision: 2, own: false, joinedWithPhrase: false)
+    status.previousDevice = id
+    #expect(status.movedNotice == nil)
+    status.devices = [device]
+    #expect(status.movedNotice == "If you no longer use your previous Mac (ababababab), remove it under Devices.")
+    status.devices = []
+    status.devices = [device]
+    #expect(status.movedNotice == nil)
+    #expect(SyncSettingsPane.statusMessage("Sync group is full") == "This group already has 8 Macs. Remove one under Devices, then create a new invitation.")
+    #expect(SyncSettingsPane.statusMessage("Recovery needs a free slot or an explicit removal") == "This group already has 8 Macs. Select a Mac you no longer use, then continue.")
+    for reason in ["The pairing invitation expired.", "This invitation expired before admission could be verified."] {
+        #expect(SyncSettingsPane.statusMessage(reason, pairing: true) == reason)
     }
 }

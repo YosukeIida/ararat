@@ -873,8 +873,15 @@ impl<'a> Client<'a> {
     pub fn begin_replica_recovery(
         &self, offer: &RecoveryOffer, candidate: Candidate, operator: &Device, seconds: u64,
     ) -> Result<crypto::Epoch> {
+        Ok(self.replica_recovery_roster(offer, candidate, operator, seconds)?.0)
+    }
+
+    pub(super) fn replica_recovery_roster(
+        &self, offer: &RecoveryOffer, candidate: Candidate, operator: &Device, seconds: u64,
+    ) -> Result<(crypto::Epoch, Vec<Vec<u8>>)> {
         self.register_recovery("v2", offer, candidate, None, seconds)?;
-        self.verify_recovery(offer, self.replica_bootstrap(seconds, operator)?)
+        let bootstrap = self.replica_bootstrap(seconds, operator)?;
+        Ok((self.verify_recovery(offer, &bootstrap)?, bootstrap.revisions))
     }
 
     pub fn prepare_recovery(
@@ -932,10 +939,10 @@ impl<'a> Client<'a> {
     }
 
     pub fn recovery_epoch(&self, offer: &RecoveryOffer, operator: &Device, seconds: u64) -> Result<crypto::Epoch> {
-        self.verify_recovery(offer, self.bootstrap(seconds, operator)?)
+        self.verify_recovery(offer, &self.bootstrap(seconds, operator)?)
     }
 
-    fn verify_recovery(&self, offer: &RecoveryOffer, bootstrap: Bootstrap) -> Result<crypto::Epoch> {
+    fn verify_recovery(&self, offer: &RecoveryOffer, bootstrap: &Bootstrap) -> Result<crypto::Epoch> {
         let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
         if bootstrap.tip != epoch.roster_tip() || bootstrap.epoch != epoch.epoch() {
             return Err(invalid("Recovery lookup and signed bootstrap disagree"));

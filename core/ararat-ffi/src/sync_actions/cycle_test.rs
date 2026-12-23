@@ -8622,3 +8622,177 @@ fn whole_backup_random() {
     }
     eprintln!("normal recovery cases {count}");
 }
+
+#[test]
+#[ignore]
+fn moved_pair() { moved_workspace("pair"); }
+
+#[test]
+#[ignore]
+fn moved_phrase() { moved_workspace("phrase"); }
+
+#[test]
+#[ignore]
+fn moved_cancel() { moved_workspace("cancel"); }
+
+#[test]
+#[ignore]
+fn moved_other_pair() { moved_workspace("other_pair"); }
+
+#[test]
+#[ignore]
+fn moved_other_phrase() { moved_workspace("other_phrase"); }
+
+#[test]
+#[ignore]
+fn moved_other_pin_returns() { moved_workspace("other_pin_returns"); }
+
+#[test]
+#[ignore]
+fn moved_pin_returns() { moved_workspace("pin_returns"); }
+
+#[test]
+#[ignore]
+fn moved_full() { moved_workspace("full"); }
+
+#[test]
+#[ignore]
+fn moved_removed() { moved_workspace("removed"); }
+
+fn moved_workspace(case: &str) {
+    use rusqlite::OptionalExtension;
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let current = |keys: &Vec<u8>, mac: &Arc<Mac>| restore_replica_group(keys.clone(), mac.clone()).unwrap();
+    let backup = |name: &str| dir.join(format!("before-{name}")).display().to_string();
+    if case == "full" {
+        for index in 0..6 {
+            advance(1_300_000);
+            let name = format!("mac-{index}");
+            let (p, m) = second(&dir, &name);
+            let peer = admit(&a, &owner, &current(&ka, &owner), &p, &m, backup(&name));
+            install(&peer, &m).unwrap();
+        }
+        advance(1_300_000);
+    }
+    let (b, old) = second(&dir, "original");
+    let original = admit(&a, &owner, &current(&ka, &owner), &b, &old, backup("original"));
+    install(&original, &old).unwrap();
+    let mut kb = original.1.credential_bytes().unwrap();
+    let prior = sync_credential_device(kb.clone()).unwrap();
+    settle_copy(&b, &old, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let edit = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    let path = dir.join("moved.sqlite");
+    rusqlite::Connection::open(dir.join("original.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let mac = Arc::new(Mac::default());
+    let copy = open(&path, mac.clone());
+    if case == "removed" {
+        remove_and_switch(&a, &owner, &current(&ka, &owner), &[sync_fixed(prior.clone()).unwrap()]);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    assert_eq!(copy.missing_key_writer().unwrap(), Some(prior.clone()));
+    let proof = |file: &std::path::Path| rusqlite::Connection::open(file).unwrap()
+        .query_row("SELECT proof FROM sync_retirement", [], |r| r.get::<_, Vec<u8>>(0)).optional().unwrap();
+    let other = case.starts_with("other");
+    let mut stale = Vec::new();
+    if other {
+        let adapter = Platform(owner.clone());
+        let client = group.client(&adapter).unwrap().for_replica_pair();
+        stale = client.replica_bootstrap(client.time().unwrap(), &group.operator).unwrap().revisions;
+        stale.truncate(1);
+        assert!(b.missing_key_writer().unwrap().is_none());
+        b.store.remember_missing_keys(group.epoch.roster(), &[]).unwrap();
+        assert!(proof(&dir.join("original.sqlite")).is_none());
+        assert!(copy.store.remember_missing_keys(group.epoch.roster(), &stale).is_err());
+        assert!(proof(&path).is_none());
+    }
+    let (target, sponsor, mut kt) = if other {
+        SECOND_GROUP.store(true, SeqCst);
+        let (x, y, _, g) = creator();
+        (x, y, g.credential_bytes().unwrap())
+    } else { (a.clone(), owner.clone(), ka.clone()) };
+    let now = current(&kt, &sponsor);
+    if case == "cancel" {
+        copy.initial_sync_backup(backup("cancel")).unwrap();
+        let (_, _, device, _) = pair_offer(&target, &sponsor, &now, &copy, &mac);
+        copy.cancel_replica_pairing(Some(device.pairing_credential()), None).unwrap();
+        assert!(copy.replica_active() && tabs(&copy).contains(&edit));
+        advance(700_000);
+    }
+    if case == "full" {
+        advance(3_700_000);
+        let (channel, proof, _, _) = pair_offer(&target, &sponsor, &now, &copy, &mac);
+        assert!(matches!(channel.admit_replica(target.clone(), proof, now.clone(), sponsor.clone()),
+            Err(CoreError::Store { message }) if message == "Sync group is full"));
+        advance(700_000);
+        let result = stage_recovery(&copy, &mac, &now, backup("full"), vec![]);
+        assert!(matches!(result, Err(CoreError::Store { message }) if message == "Recovery needs a free slot or an explicit removal"));
+        assert!(mac.recovery_read().unwrap().is_none() && tabs(&copy).contains(&edit));
+    }
+    let mut kc;
+    if case.ends_with("phrase") || case == "full" {
+        let lost = if case == "full" { vec![prior.clone()] } else { vec![] };
+        stage_recovery(&copy, &mac, &now, backup("new"), lost).unwrap();
+        drop(copy);
+        for _ in 0..20 {
+            match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
+                SyncReplicaRecoveryStep::Pending => (),
+                SyncReplicaRecoveryStep::Installed => break,
+                _ => panic!("unexpected recovery step"),
+            }
+        }
+        kc = mac.installed.lock().unwrap().clone().unwrap();
+    } else {
+        let joined = admit(&target, &sponsor, &now, &copy, &mac, backup("new"));
+        kc = joined.1.credential_bytes().unwrap();
+        assert!(copy.replica_retired().unwrap());
+        if other {
+            let record = proof(&path).unwrap();
+            assert_eq!(record.last(), Some(&0x80));
+            assert!(copy.store.remember_missing_keys(group.epoch.roster(), &stale).is_err());
+            assert_eq!(proof(&path).unwrap(), record);
+        }
+        if case.ends_with("pin_returns") {
+            SECOND_GROUP.store(false, SeqCst);
+            *mac.pins.lock().unwrap() = old.pins.lock().unwrap().clone();
+            assert!(!copy.replica_retired().unwrap_or(false));
+            assert!(install(&joined, &mac).is_err());
+            settle_copy(&copy, &mac, &mut kb);
+            assert!(tabs(&copy).contains(&edit));
+            return;
+        }
+        let saved = joined.2.clone();
+        drop(joined);
+        drop(copy);
+        let reopened = open(&path, mac.clone());
+        let action = reopened.restore_replica_join(kc.clone(), mac.clone()).unwrap();
+        install(&(reopened, action, saved), &mac).unwrap();
+    }
+    let copy = open(&path, mac.clone());
+    assert_ne!(sync_credential_device(kc.clone()).unwrap(), prior);
+    for _ in 0..2 {
+        settle_copy(&copy, &mac, &mut kc);
+        settle_copy(&target, &sponsor, &mut kt);
+    }
+    split_test::same_contents(&target, &copy);
+    assert_eq!(tabs(&target).iter().filter(|id| **id == edit).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+    let devices = current(&kt, &sponsor).replica_devices().unwrap();
+    assert_eq!(devices.iter().any(|d| d.id == prior), !other && !matches!(case, "removed" | "full"));
+    if case == "full" { assert_eq!(devices.len(), 8); }
+    SECOND_GROUP.store(false, SeqCst);
+    if !other { ka = kt; }
+    if !matches!(case, "removed" | "full") {
+        settle_copy(&b, &old, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+        settle_copy(&b, &old, &mut kb);
+        assert_eq!(sync_credential_device(kb).unwrap(), prior);
+        split_test::same_contents(&a, &b);
+        assert_eq!(tabs(&a).iter().filter(|id| **id == edit).count(), 1);
+    }
+}
