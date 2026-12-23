@@ -7274,6 +7274,42 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
 }
 
 fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String, lost: Vec<Vec<u8>>) -> Result<(), CoreError> {
+    stage_with_keep(workspace, mac, group, backup, lost, vec![])
+}
+
+#[test]
+#[ignore]
+fn recovery_keeps_selected_mac() {
+    let (a, owner, dir, group) = creator();
+    let (b, peer) = second(&dir, "kept");
+    let joined = admit(&a, &owner, &group, &b, &peer, dir.join("before-kept").display().to_string());
+    install(&joined, &peer).unwrap();
+    let lost = group.device.keys.candidate().unwrap().id.to_vec();
+    let keep = joined.1.device.keys.candidate().unwrap().id.to_vec();
+    let (copy, mac) = second(&dir, "recover");
+    advance(61_000);
+    stage_with_keep(&copy, &mac, &group, dir.join("before-recovery").display().to_string(),
+        vec![lost.clone()], vec![keep.clone()]).unwrap();
+    for _ in 0..30 {
+        match copy.advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => break,
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let credentials = mac.installed.lock().unwrap().clone().unwrap();
+    let current = restore_replica_group(credentials, mac).unwrap();
+    let devices = current.replica_devices().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().any(|d| d.id == keep));
+    assert!(!devices.iter().any(|d| d.id == lost));
+    let mut keys = joined.1.credential_bytes().unwrap();
+    settle_copy(&b, &peer, &mut keys);
+    assert_eq!(restore_replica_group(keys, peer).unwrap().epoch_number(), 2);
+}
+
+fn stage_with_keep(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction,
+                   backup: String, lost: Vec<Vec<u8>>, keep: Vec<Vec<u8>>) -> Result<(), CoreError> {
     workspace.initial_sync_backup(backup.clone()).unwrap();
     let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
         origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
@@ -7285,7 +7321,7 @@ fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncG
     assert!(review.initial.readiness);
     action.confirm(workspace.clone(), SyncInitialApproval {
         backup, choices, approval: review.initial.approval, creator: false,
-    }, SyncReplicaRecoverySelection { lost, keep: vec![], reviewed: review.removals }, mac.clone())
+    }, SyncReplicaRecoverySelection { lost, keep, reviewed: review.removals }, mac.clone())
 }
 
 #[test]

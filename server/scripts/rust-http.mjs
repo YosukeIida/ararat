@@ -83,6 +83,7 @@ const tests = cycle ? [
   "recovery_late_rotate_before",
   "recovery_late_rotate_after",
   "recovery_phrase_other_group",
+  "recovery_keeps_selected_mac",
   "recovery_phrase_add",
   "recovery_phrase_rotate",
   "recovery_changed_cancel_0",
