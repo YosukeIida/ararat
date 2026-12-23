@@ -414,7 +414,7 @@ export class RelayStorage {
       budget.remaining -= writes;
     }
     if (replace) {
-      requireThat(budget.replacements < 2, 429);
+      if (budget.replacements >= 2) throw new HttpError(429, untilMidnight());
       ++budget.replacements;
     }
     if (release) budget.remaining = 0;

@@ -300,7 +300,7 @@ impl Platform {
 
     fn request_raw(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<SyncHttpResponse> {
         let range = request.is_history_range();
-        let page = if request.url.ends_with("/page") || request.url.ends_with("/base") {
+        let daily = if ["/page", "/base", "/membership"].iter().any(|path| request.url.ends_with(path)) {
             request.headers.iter().find(|(key, _)| key == "Ararat-Auth-Time")
                 .and_then(|(_, value)| value.parse::<u64>().ok())
                 .map(|at| (at, self.0.clock(), std::time::Instant::now()))
@@ -326,7 +326,7 @@ impl Platform {
             reply.retry_after = reply.retry_after.filter(|delay| (1..=86400).contains(delay));
             if let Some(seconds) = reply.retry_after {
                 let now = self.0.clock();
-                if seconds > 60 && let Some((at, start, instant)) = page
+                if seconds > 60 && let Some((at, start, instant)) = daily
                     && reply.body == encode(&array([uint(429), uint(seconds)]))
                 {
                     let elapsed = match (start, &now) {

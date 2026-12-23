@@ -183,7 +183,8 @@ fn check_replacement(
         return Err(invalid("Replacement does not follow the approved roster."));
     }
     if workspace.replica_active() && workspace.store.remember_copy_removal(roster, entries, old_device, Some(new))? {
-        return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
+        let reason = if workspace.store.replica_removed()? { "Signed roster no longer admits this device" } else { "Writer replaced" };
+        return Err(StoreError(reason.into(), StoreFailure::SyncReview).into());
     }
     Ok(())
 }
