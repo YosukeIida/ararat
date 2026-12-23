@@ -1,10 +1,10 @@
 ---
 id: TASK-148
 title: '同期: 置き換えの画面に，次の操作が分かる文だけを出す'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T09:28:02Z'
-updated_date: '2026-12-23T15:37:43Z'
+updated_date: '2026-12-23T16:09:43Z'
 labels: []
 dependencies: []
 priority: high
@@ -40,4 +40,6 @@ ordinal: 154000
 2026-12-24: develop に統合した（fix/sync-replacement，審査 67 と 69）．task を Done にするのは，VM で上限の文と時刻，通常の同期の継続，除名の後の再参加を確認した後にする．
 
 2026-12-24: develop に統合（19f61e64，8cc2e2a4）．Rust 1444，npm 6+169+424，Swift 1487，失敗 0．審査 67 と 69．0.0.9 では置き換えの成否は同じで，3 回目の拒否の文だけが変わる．画面の確認は design が VM で行う．
+
+2026-12-24（VM，決定 342，962e732c）: 3 回目で「This sync group can’t replace more Macs today. … Try again after 3:59 PM.」（UTC 0 時の 1 分前の表示．切り上げは 341 の直しに含める）．その間も別の Mac の編集は送信できた．外した後は，ボタンで外されたことに気付き，同じ日にペアリングで戻れた．60 秒以下の文は試験だけで確認した．
 <!-- SECTION:NOTES:END -->
