@@ -30,4 +30,19 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-24: owner の希望は，描画を Chromium のままにすること．design も到達点として賛成．最初の段階は，Compass（BSD-3-Clause）の実装を Ararat のエンジンに載せる試作で，Spotify と Netflix の再生と，Chromium 本体の変更の量を確かめる．量が多すぎる，または再生できない時は止め，タブごと WebKit に替える方式（Cra，Bay，Ardia）にするかを owner に聞く．注意: 対象のサイトに Safari を名乗る．Apple の非公開 API を使う．Compass の記録では，試験中に Disney+ のアカウントが一時的に止められた．試作は，普段使うアカウントで行うかを owner に聞いてから行う．調査: knowledge の oss-arc-like-browsers-drm-playback-methods.md．docs/architecture.md の DRM の項も更新する．
+
+### 担当の区別（Compass の実装を commit 647cb87e で確認，2026-12-24）
+
+| 担当 | エンジン |
+| --- | --- |
+| サイトのページの読み込み，HTML・CSS・JavaScript，操作ボタンと字幕の描画 | Chromium |
+| ログイン，Cookie，拡張機能，ライセンスの取得の通信 | Chromium（サイト自身のコード） |
+| 再生位置，シーク，一時停止の状態 | Chromium の再生の処理が決め，WebKit に指示する |
+| 暗号化された動画と音声の復号，デコード，音声の出力 | 非表示の WKWebView |
+| 動画の画 | WebKit が作り，Chromium がページの video の位置と大きさに合わせて重ねる．操作ボタンはその上に出る |
+
+- WKWebView が読み込むのは，video 要素 1 つだけの内蔵ページである．Netflix などのページは，WebKit では開かない．
+- 音楽では画が無いので，WebKit の担当は復号と音声の出力だけになる．
+- TASK-169 と，Cra などの方式は，ページの描画ごと WebKit に替える別の仕組みである．この task では作らない．
+
 <!-- SECTION:NOTES:END -->
