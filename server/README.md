@@ -112,6 +112,30 @@ grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phras
 node scripts/rehearsal.mjs delete "$worker" "$gen"
 ```
 
+### Replace a Worker while a v1 removal is in progress
+
+Run from `server/` after step 1 in a full Git checkout containing `9505107e` and `v0.0.9`. Use only synthetic data. Run one command at a time and stop on any error. First run the local check. It restarts the relay on the same port and keeps the Durable Object database. Before the second block, complete the account, quota and authorization checks in step 2. Review both dry runs for the same private Worker, generation and empty domain list before deployment. Keep the same checkout and directory throughout.
+
+```sh
+worker=ararat-sync-rehearsal
+gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
+mkdir -p ../.scratch
+tmp=$(mktemp -d ../.scratch/replace.XXXXXXXX)
+node scripts/rehearsal.mjs replace-local "$worker" "$gen" "$tmp" >"$tmp/local.log" 2>&1
+
+gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
+node scripts/rehearsal.mjs dry-run-old "$worker" "$gen"
+node scripts/rehearsal.mjs dry-run "$worker" "$gen"
+node scripts/rehearsal.mjs deploy-old "$worker" "$gen"
+node scripts/rehearsal.mjs before "$worker" "$gen" "$tmp" >"$tmp/before.log" 2>&1
+node scripts/rehearsal.mjs deploy "$worker" "$gen"
+node scripts/rehearsal.mjs after "$worker" "$gen" "$tmp" >"$tmp/after.log" 2>&1
+```
+
+The old deployment uses only `server/src` from `9505107e` with the rehearsal configuration. Check for `v1 before exchanged` and `v1 removal pending`. Replace the Worker in place and start `after` promptly within the 30-minute lease. First check for `converged commits=4` in a new v2 group. The old Worker cannot serve v2. The test then waits 61 seconds to stay within the source limit of 120 requests per minute. It resumes the v1 removal before writing, checks both original Macs and adds a third. Require `v1 after exchanged`, `v1 resumed epoch=2 members=3` and exit 0. Keep the logs and follow step 5 even on failure if the Worker was deployed.
+
+Successful local and after runs remove `$tmp/rehearsal-$gen`. An interrupted run can leave synthetic keys, pins, databases, backups, the removal job and local relay state there. Keep that directory private. After inspection, delete only that run's subdirectory and use a fresh generation for another attempt. The source copies under `../.scratch/rehearsal-9505107e` and `../.scratch/rehearsal-v009` contain no Mac state.
+
 ## Private staging
 
 The `staging` mode uses a separate generation, script name and synthetic operator verifier. The signed origin `https://ararat-sync-staging.invalid` is an internal Service Binding URL. The config disables workers.dev and preview URLs and defines no routes or custom domains. The `staging-probe` mode connects the local loopback server to the deployed staging Worker through a remote Service Binding. The probe is for local development. The fixture signing seeds are public test values.
