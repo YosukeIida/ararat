@@ -1,0 +1,31 @@
+---
+id: TASK-169
+title: どのページでも，利用者が選んで WebKit で開き直せるようにする
+status: To Do
+assignee: []
+created_date: '2026-12-23T23:57:50Z'
+labels: []
+dependencies:
+  - TASK-168
+priority: low
+ordinal: 175000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+DRM のサイトだけを WebKit で開く対応の後に，一覧に無いページでも，利用者が選んで WebKit で開き直せるようにする．既定は Chromium のままにする．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 開いているページを WebKit で開き直し，Chromium に戻せる
+- [ ] #2 選んだ結果をサイトごとに覚える
+- [ ] #3 一覧にある DRM のサイトも，Chromium に戻せる
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24: owner の提案した順番の 2 段目．TASK-168 を使った結果を見てから，範囲を決める．
+<!-- SECTION:NOTES:END -->
