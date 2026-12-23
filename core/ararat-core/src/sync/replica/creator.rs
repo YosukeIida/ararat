@@ -241,6 +241,10 @@ fn pending_installation(db: &Connection) -> Result<Option<Device>> {
 }
 
 pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<Image>> {
+    retired_for(db, pins, None)
+}
+
+fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>) -> Result<Option<Image>> {
     if !installed(db)? {
         if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
         return Ok(None);
@@ -264,10 +268,17 @@ pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<I
     let local = image.pin.stored.local;
     if let Some(raw) = saved {
         let (_, pin, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
-        if pin.local != local && roster.replacement_for(local) != Some(pin.local) {
+        if pin.local != local && !roster.succeeds(pin.local, local) {
+            return Err(invalid("Different independent writer"));
+        }
+        if let Some(id) = credential && pin.local != id
+            && !((id == local && roster.replacement_for(local) == Some(pin.local))
+                || (pin.local == local && roster.replacement_for(local) == Some(id)))
+        {
             return Err(invalid("Different independent writer"));
         }
         let previous = std::mem::replace(&mut image.pin.stored, pin);
+        image.pin.member(image.pin.stored.local)?;
         image.check_authority(&roster)?;
         if manifest.revision > image.revision()? { image.pin.stored = previous; }
     }
@@ -302,14 +313,14 @@ impl Store {
         self.with_replica_connection(|db, pins| {
             let writer = Replica::load_writer(db, pins, true)?;
             let local = writer.image.pin.stored.local;
-            let restored = candidate.is_none() && roster.replacement_for(local) == Some(old);
+            let restored = candidate.is_none() && roster.succeeds(old, local);
             if !restored && roster.tip().members.contains_key(&removed) { return Ok(false); }
             if !restored && local != old && local != removed { return Err(invalid("Restored writer changed")); }
             writer.check_pinned_roster(roster)?;
             let proof = pack(&(roster.genesis_key, entries))?;
             let tx = db.unchecked_transaction()?;
             tx.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
-            retired(&tx, pins)?.ok_or_else(crate::storage::StoreError::join_changed)?;
+            retired_for(&tx, pins, Some(removed))?.ok_or_else(crate::storage::StoreError::join_changed)?;
             tx.commit()?;
             Ok(true)
         })

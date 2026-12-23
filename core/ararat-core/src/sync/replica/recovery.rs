@@ -58,12 +58,43 @@ impl<'a> RecoveryCandidate<'a> {
         unreachable!()
     }
 
+    pub fn head_hash(&self) -> Digest {
+        self.current.pin.hash()
+    }
+
     pub fn epoch(&self) -> &Epoch {
         &self.epoch
     }
 
     pub fn preview(&self, backup: &Path, choices: &Choices) -> Result<Preview> {
         self.current.preview(backup, choices)
+    }
+}
+
+impl crate::sync::membership::RecoveryAuthorization {
+    pub fn check_conflict(
+        &self, client: &Client<'_>, generation: Group, operator: &Device, previous: Option<Digest>,
+    ) -> Result<()> {
+        let now = client.time()?;
+        let offer = client.lookup_at("v2", zeroize::Zeroizing::new(self.entropy), now)?;
+        let changed = offer.authorization().scope() != self.scope();
+        let bootstrap = match client.replica_bootstrap(now, operator) {
+            Ok(reply) => reply,
+            Err(StoreError(_, StoreFailure::Http(401 | 403, _))) if changed => return Err(StoreError::join_changed()),
+            Err(StoreError(_, StoreFailure::Http(401 | 403, _))) if previous.is_none() => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let epoch = offer.verify_roster(generation, &bootstrap.revisions)?;
+        if bootstrap.tip != epoch.roster_tip() || bootstrap.epoch != epoch.epoch() {
+            return Err(invalid("Recovery lookup and signed bootstrap disagree"));
+        }
+        let read = crypto::epoch_key(&offer.secrets.content, offer.group, epoch.epoch(), "relay");
+        let page = start_page(|body| fetch(client, epoch.epoch(), &read, "page", body))?;
+        let (head, _, _) = start_fields(&page, &epoch)?;
+        if changed || previous.is_some_and(|hash| hash_value("manifest", head) != hash) {
+            return Err(StoreError::join_changed());
+        }
+        Ok(())
     }
 }
 

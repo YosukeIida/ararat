@@ -95,6 +95,8 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 extension CoreError {
     public var storeMessage: String? {
         switch self {
+        case .Sync(_, .groupBusy(let seconds)):
+            SyncRotationLimit(retryAfter: seconds).groupBusyMessage
         case .Sync(_, .historyLimit(let reset)):
             WorkspaceSyncStatus.historyMessage(resumingAt: Date(timeIntervalSince1970: Double(reset)))
                 + " You can try again then. Your edits stay on this Mac."
@@ -125,12 +127,21 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
         case recover
     }
 
+    private var retryTime: String? {
+        guard let retryAt else { return nil }
+        let sameDay = Calendar.current.isDate(received, inSameDayAs: retryAt)
+        return retryAt.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened)
+    }
+
+    package var groupBusyMessage: String {
+        let when = retryTime.map { "after \($0)." } ?? "in a few minutes. It can take up to 30 minutes."
+        return "Another change to the sync group is still in progress. Your edits stay on this Mac. Try again \(when)"
+    }
+
     public func message(for operation: Operation) -> String {
         let reason: String
         let retry: String
-        if let retryAt {
-            let sameDay = Calendar.current.isDate(received, inSameDayAs: retryAt)
-            let time = retryAt.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened)
+        if let time = retryTime {
             reason = "The sync server reached its daily limit."
             retry = "Try again after \(time)."
         } else {
@@ -159,6 +170,7 @@ public struct WorkspaceSyncStatus: Sendable {
             }
         }
     }
+    package static let changedReview = "This Mac or the sync group changed during your review. Check the updated merge before you approve it."
     package static let alreadyJoined = "This Mac has already joined the sync group. Resume recovery to finish setup."
     public fileprivate(set) var recovery: Recovery = .idle
     public fileprivate(set) var recoverySelection: SyncReplicaRecoverySelection?
@@ -414,7 +426,7 @@ public struct WorkspaceSyncStatus: Sendable {
         case .other:
             return active && (error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
                 error == "Relay returned HTTP 409")
-        case .relayLimit, .historyLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
+        case .groupBusy, .relayLimit, .historyLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
         }
     }
 
@@ -985,6 +997,13 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func recoveryFailure(_ error: Error) throws {
+        if case CoreError.Sync(_, .joinChanged) = error {
+            closePreview()
+            status.recovery = .review
+            status.error = WorkspaceSyncStatus.changedReview
+            publishRecovery()
+            throw invalid(WorkspaceSyncStatus.changedReview)
+        }
         status.recordFailure(error)
         defer { publishRecovery() }
         if case CoreError.Sync(_, .relayLimit(let seconds)) = error {
@@ -1093,6 +1112,11 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func checkPreviousRecovery(_ error: Error) throws {
+        if case CoreError.Sync(_, .joinChanged) = error {
+            if try platform.recoveryRead() != nil { try recoveryFailure(error) }
+            closePreview()
+            throw invalid(WorkspaceSyncStatus.changedReview)
+        }
         guard status.recovery.blocksSync, let message = (error as? CoreError)?.storeMessage else { return }
         switch message {
         case "Finish the pending recovery first":
@@ -1170,6 +1194,10 @@ public final class WorkspaceSync: @unchecked Sendable {
             do {
                 try action.confirm(workspace: store, approval: approval, selection: selection, platform: platform)
             } catch {
+                if case CoreError.Sync(_, .joinChanged) = error, try platform.recoveryRead() == nil {
+                    reviewChanged = true
+                    return try refreshRecovery(choices: choices, answers: nil)
+                }
                 try checkPreviousRecovery(error)
                 if try platform.recoveryRead() != nil {
                     closePreview()
@@ -1306,15 +1334,10 @@ public final class WorkspaceSync: @unchecked Sendable {
                 try tickReplica(at: now, flush: flush, periodic: !flush && !force && now >= pace.poll)
                 emit(.status(status))
             } catch {
-                if (try? store.replicaRetired()) == true {
-                    markRetired()
-                } else if message(error) == "Restored sync writer", let saved = try? savedGroup,
-                   let old = try? store.replicaWriterIdentity(bytes: saved.credentials) {
-                    fenceWriter(old, successor: nil)
+                guard replicaFailure(error) != nil else {
                     emit(.status(status))
                     return
                 }
-                status.recordFailure(error)
                 switch status.failureKind {
                 case let .relayBusy(seconds):
                     let finished = max(now, ContinuousClock.now)
@@ -1347,6 +1370,25 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         checkDisabled()
+    }
+
+    package struct ReplacementRequired: Error {}
+
+    private func replicaFailure(_ error: Error) -> Error? {
+        if (try? store.replicaRetired()) == true {
+            markRetired()
+        } else if message(error) == "Restored sync writer" {
+            do {
+                let old = try store.replicaWriterIdentity(bytes: savedGroup.credentials)
+                fenceWriter(old, successor: nil)
+                return nil
+            } catch {
+                status.recordFailure(error)
+                return error
+            }
+        }
+        status.recordFailure(error)
+        return error
     }
 
     private func tickReplica(at now: ContinuousClock.Instant, flush: Bool, periodic: Bool) throws {
@@ -1915,8 +1957,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         do {
             try tickReplica(at: .now, flush: true, periodic: false)
         } catch {
-            status.recordFailure(error)
-            throw error
+            throw replicaFailure(error) ?? ReplacementRequired()
         }
         try requirePairingWriter()
         guard status.rotation == .idle || status.rotation == .review else {
@@ -2011,9 +2052,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             return status.rotation
         } catch {
-            if (try? store.replicaRetired()) == true { markRetired() }
-            status.recordFailure(error)
-            throw error
+            if let failure = replicaFailure(error) { throw failure }
+            return status.rotation
         }
     }
 

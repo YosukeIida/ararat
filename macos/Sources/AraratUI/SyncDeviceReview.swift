@@ -9,7 +9,9 @@ struct SyncDeviceList {
         id.map { String(format: "%02x", $0) }.joined()
     }
 
-    init(_ ids: [Data], label: (Data) -> String = { "Mac " + SyncDeviceList.hex($0.prefix(5)) }) {
+    static func shortID(_ id: Data) -> String { hex(id.prefix(5)) }
+
+    init(_ ids: [Data], label: (Data) -> String = { "Mac " + SyncDeviceList.shortID($0) }) {
         self.ids = ids
         let labels = ids.map(label)
         names = Dictionary(zip(ids, zip(ids, labels).map { id, name in
@@ -19,7 +21,7 @@ struct SyncDeviceList {
         }), uniquingKeysWith: { first, _ in first })
     }
 
-    func name(_ id: Data) -> String { names[id] ?? "Mac " + Self.hex(id.prefix(5)) }
+    func name(_ id: Data) -> String { names[id] ?? "Mac " + Self.shortID(id) }
 }
 
 struct SyncRemoval {
@@ -135,7 +137,7 @@ extension WorkspaceSyncStatus {
         case .review:
             return "Review the sync group again. Enter your recovery phrase to check the device list."
         case .needsApproval:
-            return "This Mac or the sync group changed during your review. Check the updated merge before you approve it."
+            return Self.changedReview
         default: break
         }
         if restoredWriter != nil {

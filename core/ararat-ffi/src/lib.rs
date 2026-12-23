@@ -32,6 +32,7 @@ pub enum SyncFailureKind {
     TemporaryNetwork,
     RelayBusy { retry_after: Option<u64> },
     RelayLimit { retry_after: Option<u64> },
+    GroupBusy { retry_after: Option<u64> },
     TemporaryDatabase,
     InterruptedReset,
     InterruptedAdmission,

@@ -114,7 +114,6 @@ final class SyncSettingsModel: ObservableObject {
         didSet { if preview == nil { reviewNotice = nil } }
     }
     private(set) var reviewNotice: String?
-    private static let changedReview = "This Mac or the sync group changed during your review. Check the updated merge before you approve it."
     private static func announce(_ message: String) {
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
@@ -167,7 +166,7 @@ final class SyncSettingsModel: ObservableObject {
                         let choices = self.choices
                         let kept = !choices.profiles.isEmpty || !choices.directories.isEmpty ||
                             !choices.values.isEmpty || !choices.keepLocal.isEmpty
-                        let notice = Self.changedReview + (kept ? " Answers that still apply were kept." : "")
+                        let notice = WorkspaceSyncStatus.changedReview + (kept ? " Answers that still apply were kept." : "")
                         self.reviewNotice = notice
                         self.announceReview(notice)
                     }
@@ -211,11 +210,13 @@ final class SyncSettingsModel: ObservableObject {
     }
 
     private func failed(_ error: Error) {
+        if error is WorkspaceSync.ReplacementRequired { return }
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
         if rootMode == .newPhrase || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
-        self.error = message
-        if message != status.error { announceOperation(SyncSettingsPane.statusMessage(message)) }
+        let shown = SyncSettingsPane.recoveryMessage(message) ?? message
+        self.error = shown
+        if shown != status.error { announceOperation(SyncSettingsPane.statusMessage(shown)) }
     }
 
     func cancelRecovery() {
@@ -283,8 +284,16 @@ final class SyncSettingsModel: ObservableObject {
         run({ try $0.refreshPreview(choices: next.json(), answers: JSONEncoder().encode(next.answers)) })
     }
 
-    func reviewLater() {
-        run({ $0.closePreview() }) {
+    func reviewLater(restartWithPhrase: Bool = false) {
+        let cancel = restartWithPhrase && (status.resumingPairing || pairing)
+        run({ sync in
+            if cancel { try sync.cancelPairing() }
+            sync.closePreview()
+        }) {
+            if restartWithPhrase {
+                self.closePairing()
+                self.rootMode = .recovery
+            }
             self.preview = nil
             self.choices = SyncSettingsChoices()
         }
@@ -427,6 +436,7 @@ struct SyncSettingsPane: View {
     @State private var phraseStored = false
     @State private var confirmation: SyncResetReview?
     @State private var modal: Confirmation?
+    @State private var confirmPairingExit = false
     @State private var words = ""
     @State private var recoveryList: SyncDeviceList?
     @State private var lost: Set<Data> = []
@@ -577,6 +587,14 @@ struct SyncSettingsPane: View {
             if let error = model.error, error != model.status.error, model.status.rotationLimit == nil {
                 Text(Self.statusMessage(error, pairing: model.status.resumingPairing || model.pairing)).foregroundStyle(.primary).textSelection(.enabled)
                     .background { SettingsMarker(id: "sync-error", text: Self.statusMessage(error, pairing: model.status.resumingPairing || model.pairing)) }
+            }
+            if Self.earlierRecovery(model.error ?? model.status.error) != nil {
+                Button("Join with a recovery phrase") {
+                    if model.status.resumingPairing || model.pairing { confirmPairingExit = true }
+                    else { model.reviewLater(restartWithPhrase: true) }
+                }.disabled(model.busy).confirmationDialog("Cancel Pairing?", isPresented: $confirmPairingExit) {
+                    Button("Cancel Pairing", role: .destructive) { model.reviewLater(restartWithPhrase: true) }
+                }
             }
             if model.error == "Finish syncing before showing the recovery phrase" {
                 Button("Sync Now") { model.run { $0.retry() } }
@@ -845,6 +863,7 @@ struct SyncSettingsPane: View {
                             else { replacement = review }
                         }
                     }
+                    .background { SettingsMarker(id: "sync-review-replacement") }
                 }
             }
         } else if status.rotating || status.rotation == .review {
@@ -1013,12 +1032,28 @@ struct SyncSettingsPane: View {
         }
     }
 
+    nonisolated static func earlierRecovery(_ error: String?) -> String? {
+        let prefix = "Earlier recovery joined "
+        guard let error, error.hasPrefix(prefix),
+              let id = WorkspaceSync.decodeBase64url(String(error.dropFirst(prefix.count)), count: 32) else { return nil }
+        return "An earlier recovery added this Mac to the group, but it can’t be finished here. Your edits stay on this Mac. On another Mac, remove the earlier entry (\(SyncDeviceList.shortID(id))) under Devices, then pair this Mac again. If you don’t have another Mac, join with your recovery phrase and select the earlier entry as lost."
+    }
+
     nonisolated static func statusMessage(_ error: String, pairing: Bool = false) -> String {
+        if let notice = earlierRecovery(error) { return notice }
         if pairing && ["Invalid pinned deletion evidence", "Pairing anchor below collection floor",
                        "Collection floor below pairing anchor", "Unexpected CBOR tuple length", "Sponsor pin mismatch"].contains(error) {
             return "This Mac couldn’t finish pairing. Click Cancel Pairing, then create a new invitation on your other Mac."
         }
-        return knownStatusMessage(error) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
+        return recoveryMessage(error) ?? knownStatusMessage(error) ?? error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
+    }
+
+    nonisolated static func recoveryMessage(_ error: String) -> String? {
+        switch error {
+        case "Finish the pending recovery first", "Relay returned HTTP 409", "Sync server returned HTTP 409":
+            SyncRotationLimit(retryAfter: nil).groupBusyMessage
+        default: nil
+        }
     }
 
     nonisolated private static func knownStatusMessage(_ error: String) -> String? {

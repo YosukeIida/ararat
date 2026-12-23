@@ -171,10 +171,12 @@ impl RecoveryCandidate<'_> {
                 prior.check_rejoin(epoch.group(), parent.revision, plan.parent, plan.device)?;
             }
             let mut record = Record::recovery(db, old.is_some())?;
-            if record.pending() && missing_plan {
-                record.discard_orphan(&pending, epoch.roster(), client.fresh_time()?)?;
+            let replacing = record.pending() && (missing_plan || record.job(&keys.candidate()?.sign).is_err())
+                && record.verify_orphan(epoch.roster(), client.fresh_time()?, &plan.lost)?;
+            if record.pending() && missing_plan && !replacing {
+                record.discard_orphan(&pending)?;
             }
-            if record.pending() && !record.removed_by(epoch.roster())? {
+            if !replacing && record.pending() && !record.removed_by(epoch.roster())? {
                 let previous = record.job(&keys.candidate()?.sign)?;
                 if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_))
                     || matches!(previous.phase, Phase::Abort(_)) && previous.tip == job.tip
@@ -267,11 +269,7 @@ impl RecoveryCandidate<'_> {
                 Ok(lease) => lease,
                 Err(error @ StoreError(_, Http(409 | 507, _))) => {
                     record.clear(&pending, RotationStep::Review)?;
-                    return Err(if matches!(error.1, Http(409, _)) {
-                        StoreError::join_changed()
-                    } else {
-                        error
-                    });
+                    return Err(error);
                 }
                 Err(e) => return Err(e),
             };
@@ -416,6 +414,10 @@ impl RecoveryPlan {
         }))
     }
 
+    pub fn check_conflict(&self, client: &Client<'_>, operator: &Device) -> Result<()> {
+        self.auth.check_conflict(client, self.generation, operator, Some(self.parent))
+    }
+
     pub fn refresh(
         &self, store: &Store, client: &Client<'_>, keys: &DeviceKeys,
         operator: &Device, backup: &Path, choices: &Choices,
@@ -551,7 +553,21 @@ impl RecoveryPlan {
                 saved::Writer::transaction(&pending)?.rollback()?;
                 return Ok(RecoveryStep::Review);
             }
-            let mut job = record.job(&keys.candidate()?.sign)?;
+            let candidate = keys.candidate()?;
+            let mut job = match record.job(&candidate.sign) {
+                Err(error) if !self.lost.is_empty() => {
+                    let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)?;
+                    if offer.genesis != self.genesis || offer.authorization().scope() != self.auth.scope() {
+                        return Err(uncertain());
+                    }
+                    let epoch = client.begin_replica_recovery(&offer, candidate, operator, client.time()?)?;
+                    if record.verify_orphan(epoch.roster(), client.fresh_time()?, &self.lost)? {
+                        return Ok(RecoveryStep::Review);
+                    }
+                    return Err(error);
+                }
+                result => result?,
+            };
             let (_, _, revision, tip) = self.auth.scope();
             if !self.matches_confirmation(&job, keys.candidate()?.seal)? {
                 return Ok(RecoveryStep::Review);
@@ -698,7 +714,22 @@ impl RecoveryPlan {
                     match self.confirmed(client, keys, operator, &job, false)? {
                         Confirmation::Joined(_) => return Ok(RecoveryStep::Pending),
                         Confirmation::Removed => return retire(&record),
-                        Confirmation::Unchanged if id.is_none() && matches!(error.1, Http(400 | 409, _)) => {
+                        Confirmation::Unchanged if matches!(error.1, Http(409, _)) => {
+                            if id.is_some() {
+                                match review(id, &mut record, job)? {
+                                    RecoveryStep::Review => (),
+                                    other => return Ok(other),
+                                }
+                            } else {
+                                job.phase = Phase::RejectedAdd;
+                                record.save(&pending, &keys.signing, &job, false)?;
+                            }
+                            if matches!(error.1, Http(409, None)) {
+                                self.check_conflict(client, operator)?;
+                            }
+                            return Err(error);
+                        }
+                        Confirmation::Unchanged if id.is_none() && matches!(error.1, Http(400, _)) => {
                             job.phase = Phase::RejectedAdd;
                             record.save(&pending, &keys.signing, &job, false)?;
                             return Ok(RecoveryStep::Review);

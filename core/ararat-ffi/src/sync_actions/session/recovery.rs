@@ -1,6 +1,7 @@
 use super::*;
 use ararat_core::sync::{
     membership::{RecoveryOffer, RecoverySelection},
+    wire::Digest,
     replica::{
         JoinDownload, RecoveryCandidate as CandidateV2, RecoveryPlan, RecoveryStep, RotationStatus,
     },
@@ -58,6 +59,7 @@ pub struct SyncReplicaRecovery {
     keys: DeviceKeys,
     offer: RecoveryOffer,
     download: Mutex<JoinDownload>,
+    reviewed_head: Mutex<Option<Digest>>,
     expected: Mutex<Option<Zeroizing<Vec<u8>>>>,
 }
 
@@ -127,11 +129,33 @@ pub fn start_replica_recovery(
         keys,
         offer,
         download: Mutex::default(),
+        reviewed_head: Mutex::default(),
         expected: Mutex::new(expected),
     }))
 }
 
+fn recovery_error(error: StoreError) -> CoreError {
+    if let StoreFailure::Http(409, retry_after) = error.1 {
+        return CoreError::Sync {
+            message: error.0,
+            kind: crate::SyncFailureKind::GroupBusy { retry_after },
+        };
+    }
+    CoreError::rotation(error)
+}
+
 impl SyncReplicaRecovery {
+    fn conflict(&self, client: &Client<'_>, candidate: &RecoveryCandidate, error: StoreError) -> CoreError {
+        if matches!(error.1, StoreFailure::Http(409, None))
+            && let Err(reason) = self.offer.authorization().check_conflict(
+                client, candidate.generation, &candidate.operator, *self.reviewed_head.lock().unwrap(),
+            )
+        {
+            return recovery_error(reason);
+        }
+        recovery_error(error)
+    }
+
     fn read<'a>(&self, client: &'a Client<'a>, candidate: &RecoveryCandidate) -> Result<CandidateV2<'a>, CoreError> {
         let result = CandidateV2::read(
             client, &self.offer, &self.keys, &candidate.operator, &mut self.download.lock().unwrap(),
@@ -148,7 +172,7 @@ impl SyncReplicaRecovery {
                     }
                     &bootstrap
                 }
-                Err(_) => return result.map_err(CoreError::rotation),
+                Err(_) => return result.map_err(|e| self.conflict(client, candidate, e)),
             };
             let device = self.keys.candidate()?;
             if device.admitted(epoch.roster())? {
@@ -158,7 +182,7 @@ impl SyncReplicaRecovery {
                 return Err(invalid("Signed roster no longer admits this device"));
             }
         }
-        result.map_err(CoreError::rotation)
+        result.map_err(|e| self.conflict(client, candidate, e))
     }
 
     fn candidate(&self) -> Result<RecoveryCandidate, CoreError> {
@@ -213,6 +237,7 @@ impl SyncReplicaRecovery {
                 .map(|d| d.to_vec())
                 .collect()
         };
+        *self.reviewed_head.lock().unwrap() = Some(current.head_hash());
         Ok(SyncReplicaRecoveryReview {
             devices,
             removals,
@@ -287,7 +312,7 @@ impl SyncReplicaRecovery {
                     Ok(())
                 },
             )
-            .map_err(CoreError::rotation)
+            .map_err(|e| self.conflict(&client, &saved.candidate, e))
     }
 }
 
@@ -369,13 +394,21 @@ impl WorkspaceStore {
             }
             let cancelling = p.cancelling;
             let mut discard = cancelling;
+            let retry_error = |error: StoreError| {
+                if matches!(error.1, StoreFailure::Http(409, None))
+                    && let Err(reason) = p.plan.check_conflict(&client, &c.operator)
+                {
+                    return recovery_error(reason);
+                }
+                recovery_error(error)
+            };
             if retry && !cancelling && p.credentials.is_none() && p.plan.can_cancel(&self.store, &keys) {
                 match p.plan.retry(&self.store, &client, &keys, &c.operator, Path::new(&p.backup), &parse_json(&p.choices)?) {
                     Ok(()) => return Ok(SyncReplicaRecoveryStep::Pending),
-                    Err(StoreError(_, StoreFailure::JoinChanged | StoreFailure::Http(401 | 404 | 409, _))) => {
+                    Err(StoreError(_, StoreFailure::JoinChanged | StoreFailure::Http(401 | 404, _))) => {
                         discard = true;
                     }
-                    Err(error) => return Err(CoreError::rotation(error)),
+                    Err(error) => return Err(retry_error(error)),
                 }
             }
             let mut removed = None;
@@ -393,7 +426,7 @@ impl WorkspaceStore {
                         Ok(())
                     },
                 )
-                .map_err(CoreError::rotation)?
+                .map_err(recovery_error)?
             {
                 RecoveryStep::Pending => return Ok(SyncReplicaRecoveryStep::Pending),
                 RecoveryStep::Review => {
@@ -414,8 +447,8 @@ impl WorkspaceStore {
                         );
                         match result {
                             Ok(true) => return Ok(SyncReplicaRecoveryStep::Pending),
-                            Ok(false) | Err(StoreError(_, StoreFailure::JoinChanged | StoreFailure::Http(401 | 404 | 409, _))) => (),
-                            Err(error) => return Err(CoreError::rotation(error)),
+                            Ok(false) | Err(StoreError(_, StoreFailure::JoinChanged | StoreFailure::Http(401 | 404, _))) => (),
+                            Err(error) => return Err(retry_error(error)),
                         }
                     }
                     return Ok(SyncReplicaRecoveryStep::Review);

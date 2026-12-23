@@ -122,7 +122,7 @@ impl Record {
         Ok(false)
     }
 
-    fn verify_orphan(&self, roster: &Roster, seconds: u64) -> Result<()> {
+    pub(super) fn verify_orphan(&self, roster: &Roster, seconds: u64, lost: &[Device]) -> Result<bool> {
         let blocked = || invalid("Finish the pending recovery first");
         let data = self.0.as_deref().and_then(|raw| raw.get(64..)).ok_or_else(blocked)?;
         let job: Job = unpack(data)?;
@@ -139,18 +139,18 @@ impl Record {
         }
         self.job(&member.sign)?;
         match roster.admission_hash(id) {
-            Some(hash) if hash == proposed.tip().hash && !roster.tip().members.contains_key(id) => Ok(()),
-            Some(_) if roster.tip().members.contains_key(id) => Err(invalid(
-                "A previous recovery already joined the group. Check Devices on another Mac. Your edits stay on this Mac."
-            )),
+            Some(hash) if hash == proposed.tip().hash && !roster.tip().members.contains_key(id) => Ok(false),
+            Some(hash) if hash == proposed.tip().hash && lost.contains(id) => Ok(true),
+            Some(hash) if hash == proposed.tip().hash => Err(invalid(&format!(
+                "Earlier recovery joined {}", crate::sync::transport::base64url(id)
+            ))),
             None if job.phase != Phase::Committed && (job.tip != roster.tip().hash
-                || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) => Ok(()),
+                || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) => Ok(false),
             _ => Err(blocked()),
         }
     }
 
-    pub(super) fn discard_orphan(&mut self, pending: &impl Writer, roster: &Roster, seconds: u64) -> Result<()> {
-        self.verify_orphan(roster, seconds)?;
+    pub(super) fn discard_orphan(&mut self, pending: &impl Writer) -> Result<()> {
         self.clear(pending, RotationStep::Review)?;
         self.0 = None;
         Ok(())
@@ -445,7 +445,7 @@ impl Replica<'_> {
     ) -> Result<()> {
         let record = Record::recovery(tx, rejoin)?;
         if record.pending() {
-            record.verify_orphan(roster, seconds)?;
+            record.verify_orphan(roster, seconds, &[])?;
             record.delete(tx)?;
         }
         Ok(())
