@@ -244,7 +244,7 @@ fn replace_writer(
         recovery: Zeroizing::new(payload[0]),
     };
     let epoch = Arc::new(Epoch::from_roster(
-        roster,
+        roster.clone(),
         bootstrap.epoch,
         &secrets.content,
     )?);
@@ -257,20 +257,36 @@ fn replace_writer(
         .roster()
         .admission_hash(&new)
         .ok_or_else(|| invalid("Missing replacement revision."))?;
-    let result = Arc::new(SyncGroupAction {
+    let mut result = SyncGroupAction {
         download: Mutex::new(Some(Default::default())),
         epoch,
         secrets,
         device: replacement,
         origin: old.origin.clone(),
         operator: old.operator,
-    });
+    };
     let clock = paced_clock(&client, u64::MAX, |_| Ok(()));
     let client = result.client(adapter)?.with_relay_clock(&clock);
     if reset.is_none() {
         workspace.store.remember_replacement(&result.epoch, &bootstrap.revisions, old_device, new)?;
     }
     workspace.store.install_replica_replacement(&client, &result.epoch, &result.secrets, old_device, &old.content, handoff, reset)?;
-    workspace.store.with_replica(|r| workspace.refresh_replica_workspace(r))?;
-    Ok(result)
+    workspace.store.with_replica(|r| {
+        let installed = r.installed_epoch()?;
+        if installed != result.epoch.epoch() {
+            if installed > result.epoch.epoch() {
+                return Err(StoreError::join_changed());
+            }
+            result.secrets = match r.pending_handoff(&result.device.keys.sealing, old.genesis)? {
+                Some((epoch, keys)) if epoch == installed => keys,
+                None if old.epoch == installed => EpochSecrets {
+                    content: Zeroizing::new(old.content), recovery: Zeroizing::new(old.recovery),
+                },
+                _ => return Err(StoreError::join_changed()),
+            };
+            result.epoch = Arc::new(Epoch::from_roster(roster, installed, &result.secrets.content)?);
+        }
+        workspace.refresh_replica_workspace(r)
+    })?;
+    Ok(Arc::new(result))
 }

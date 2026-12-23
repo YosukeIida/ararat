@@ -122,6 +122,40 @@ impl Record {
         Ok(false)
     }
 
+    fn verify_orphan(&self, roster: &Roster, seconds: u64) -> Result<()> {
+        let blocked = || invalid("Finish the pending recovery first");
+        let data = self.0.as_deref().and_then(|raw| raw.get(64..)).ok_or_else(blocked)?;
+        let job: Job = unpack(data)?;
+        let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];
+        let parent = roster.revision(job.revision)?;
+        if parent.hash != job.tip || job.approval.is_none() {
+            return Err(blocked());
+        }
+        let proposed = roster.with_proposal(job.revision, binary(entry)?)?;
+        let (id, member) = proposed.tip().members.iter()
+            .find(|(id, _)| !parent.members.contains_key(*id)).ok_or_else(blocked)?;
+        if !proposed.admitted_by_recovery(id) || member.seal != job.seal {
+            return Err(blocked());
+        }
+        self.job(&member.sign)?;
+        match roster.admission_hash(id) {
+            Some(hash) if hash == proposed.tip().hash && !roster.tip().members.contains_key(id) => Ok(()),
+            Some(_) if roster.tip().members.contains_key(id) => Err(invalid(
+                "A previous recovery already joined the group. Check Devices on another Mac. Your edits stay on this Mac."
+            )),
+            None if job.phase != Phase::Committed && (job.tip != roster.tip().hash
+                || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) => Ok(()),
+            _ => Err(blocked()),
+        }
+    }
+
+    pub(super) fn discard_orphan(&mut self, pending: &impl Writer, roster: &Roster, seconds: u64) -> Result<()> {
+        self.verify_orphan(roster, seconds)?;
+        self.clear(pending, RotationStep::Review)?;
+        self.0 = None;
+        Ok(())
+    }
+
     pub fn job(&self, signer: &Device) -> Result<Job> {
         let raw = self
             .0
@@ -406,14 +440,12 @@ impl Replica<'_> {
         Ok(Some((digest(raw), (own && next.epoch == roster.tip().epoch).then_some(next.hash))))
     }
 
-    pub(in crate::sync::replica) fn release_removed_recovery(
-        tx: &Transaction<'_>, rejoin: bool, roster: &Roster,
+    pub(in crate::sync::replica) fn release_orphan_recovery(
+        tx: &Transaction<'_>, rejoin: bool, roster: &Roster, seconds: u64,
     ) -> Result<()> {
         let record = Record::recovery(tx, rejoin)?;
         if record.pending() {
-            if !record.removed_by(roster)? {
-                return Err(invalid("Finish the pending recovery first"));
-            }
+            record.verify_orphan(roster, seconds)?;
             record.delete(tx)?;
         }
         Ok(())

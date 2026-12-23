@@ -209,7 +209,7 @@ impl<'a> Creator<'a> {
                 return Err(changed());
             }
             if let Some((_, Some(roster))) = self.pairing {
-                Replica::release_removed_recovery(tx, prior, roster)?;
+                Replica::release_orphan_recovery(tx, prior, roster, seconds)?;
             }
             if prior {
                 retired(tx, pins)?;
@@ -261,14 +261,16 @@ pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<I
     let scope = tuple::<6>(&manifest.scope)?;
     let roster = Roster::verify(&entries, fixed(&scope[2])?, fixed(&scope[1])?, genesis)?;
     image.check_authority(&roster)?;
+    let local = image.pin.stored.local;
     if let Some(raw) = saved {
         let (_, pin, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
-        if pin.local != image.pin.stored.local { return Err(invalid("Different independent writer")); }
+        if pin.local != local && roster.replacement_for(local) != Some(pin.local) {
+            return Err(invalid("Different independent writer"));
+        }
         let previous = std::mem::replace(&mut image.pin.stored, pin);
         image.check_authority(&roster)?;
         if manifest.revision > image.revision()? { image.pin.stored = previous; }
     }
-    let local = image.pin.stored.local;
     if roster.tip().members.contains_key(&local) { return Err(invalid("Missing signed retirement")); }
     image.replaced_by = roster.replacement_for(local);
     image.removed = image.replaced_by.is_none() || image.replaced_by.is_some_and(|id| {
@@ -291,18 +293,24 @@ impl Image {
 impl Store {
     pub fn remember_copy_removal(&self, roster: &Roster, entries: &[Vec<u8>], old: Device, candidate: Option<Device>) -> Result<bool> {
         let removed = candidate.unwrap_or(old);
-        if roster.tip().members.contains_key(&removed) || roster.replacement_for(removed).is_some()
-            || roster.admission_revision(&removed).is_none() || roster.replacement_for(old) != candidate
+        if roster.admission_revision(&removed).is_none()
+            || candidate.is_some() && (roster.tip().members.contains_key(&removed)
+                || roster.replacement_for(removed).is_some() || roster.replacement_for(old) != candidate)
         {
             return Ok(false);
         }
         self.with_replica_connection(|db, pins| {
             let writer = Replica::load_writer(db, pins, true)?;
             let local = writer.image.pin.stored.local;
-            if local != old && local != removed { return Err(invalid("Restored writer changed")); }
+            let restored = candidate.is_none() && roster.replacement_for(local) == Some(old);
+            if !restored && roster.tip().members.contains_key(&removed) { return Ok(false); }
+            if !restored && local != old && local != removed { return Err(invalid("Restored writer changed")); }
             writer.check_pinned_roster(roster)?;
             let proof = pack(&(roster.genesis_key, entries))?;
-            db.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
+            let tx = db.unchecked_transaction()?;
+            tx.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
+            retired(&tx, pins)?.ok_or_else(crate::storage::StoreError::join_changed)?;
+            tx.commit()?;
             Ok(true)
         })
     }

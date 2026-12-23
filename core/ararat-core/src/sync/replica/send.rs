@@ -553,6 +553,7 @@ impl Replica<'_> {
     ) -> Result<Progress> {
         let client = s.client;
         let seconds = s.seconds;
+        let mut retried_slot = false;
         loop {
             if self.anchor.is_none() || self.pins.read()? != self.anchor {
                 return Err(invalid("Stale writer"));
@@ -762,6 +763,10 @@ impl Replica<'_> {
             }
             let reply = match reservation? {
                 Reply::Wait(t) => return Ok(Progress::Wait(t)),
+                Reply::Conflict if !retried_slot => {
+                    retried_slot = true;
+                    continue;
+                }
                 Reply::Conflict => return Err(invalid("Writer sequence rejected")),
                 Reply::Data(v) => v,
             };

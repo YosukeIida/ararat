@@ -931,7 +931,7 @@ struct SyncSettingsPane: View {
             }, cancel: { modal = nil; replacement = nil }) {
                 if review.reset != nil {
                     Text("This Mac will show the group’s current spaces and tabs, and will replace its earlier entry in Devices.")
-                    if review.discards { Text("The discarded edits can’t be recovered.") }
+                    if let warning = review.discardWarning { Text(verbatim: warning) }
                 } else { Text(verbatim: review.detail) }
                 Text("Previous device ID: \(SyncDeviceList.hex(review.oldDevice))")
                 Text("New device ID: \(SyncDeviceList.hex(review.newDevice))")
@@ -1039,6 +1039,8 @@ struct SyncSettingsPane: View {
             "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
         case "Signed roster no longer admits this device":
             "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."
+        case "Writer sequence rejected":
+            "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
         case "Writer replaced":
             "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
         case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":

@@ -683,9 +683,12 @@ impl<'a> Replica<'a> {
         crate::storage::load(self.db)
     }
 
+    pub fn installed_epoch(&self) -> Result<u64> {
+        natural(&tuple::<6>(&self.image.pin.manifest()?.scope)?[3])
+    }
+
     pub fn devices(&self, epoch: u64) -> Result<Vec<Device>> {
-        let manifest = self.image.pin.manifest()?;
-        if natural(&tuple::<6>(&manifest.scope)?[3])? != epoch {
+        if self.installed_epoch()? != epoch {
             return Err(invalid("Invalid replica epoch"));
         }
         Ok(self.image.pin.stored.members.iter().map(|(key, _)| digest(key)).collect())

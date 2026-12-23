@@ -1,10 +1,16 @@
 use super::*;
 
 impl Image {
-    fn ahead(&self, proof: &Value) -> Result<bool> {
-        if self.attempt.is_some() || self.receipt.is_some() || self.contact.pending.is_some() {
-            return Ok(false);
+    pub(super) fn matches_commit(&self, proof: &Value) -> Result<bool> {
+        if let Some(raw) = &self.attempt {
+            return Ok(tuple::<2>(&decode(raw, LOG_LIMIT)?)?[0] == *proof);
         }
+        let Some((revision, hash)) = self.receipt else { return Ok(false) };
+        Ok(self.revision()?.checked_add(1) == Some(revision)
+            && hash_value("manifest", &tuple::<2>(proof)?[1]) == hash)
+    }
+
+    fn ahead(&self, proof: &Value) -> Result<bool> {
         let local = self.pin.stored.local;
         let (key, incarnation) = self.pin.member(local)?;
         let [first, second] = tuple(proof)?;
@@ -17,6 +23,9 @@ impl Image {
             }
             (scope.clone(), fixed::<16>(writer)?, natural(position)?)
         } else {
+            if self.matches_commit(proof)? {
+                return Ok(false);
+            }
             let batch = Batch::from_signed(&key, &encode(first))?;
             let manifest = Manifest::from_signed(&key, &encode(second))?;
             manifest.verify_proof(&key, &batch, proof)?;
@@ -45,10 +54,8 @@ impl Image {
         if decode(&raw, LOG_LIMIT).and_then(|proof| self.ahead(&proof)).unwrap_or(false) {
             return Ok(true);
         }
-        if self.attempt.is_none() && self.receipt.is_none() && self.contact.pending.is_none() {
-            db.execute("DELETE FROM sync_restored_copy WHERE device=?1 AND proof=?2",
-                params![stored.local, raw])?;
-        }
+        db.execute("DELETE FROM sync_restored_copy WHERE device=?1 AND proof=?2",
+            params![stored.local, raw])?;
         Ok(false)
     }
 }

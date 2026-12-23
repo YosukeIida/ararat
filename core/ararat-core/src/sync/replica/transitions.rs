@@ -628,22 +628,18 @@ impl Replica<'_> {
             None
         };
         checked.candidate.pin.collect(boundary)?;
-        let committed = if let Some(raw) = &self.image.attempt {
-            let attempt = decode(raw, LOG_LIMIT)?;
-            let proof = &tuple::<2>(&attempt)?[0];
-            let matches = encode(proof) == proofs[0];
+        let committed = if self.image.attempt.is_some() || self.image.receipt.is_some() {
+            let proof = decode(&proofs[0], LOG_LIMIT)?;
+            let matches = self.image.matches_commit(&proof)?;
             if let Some(receipt) = self.image.receipt
                 && (!matches
-                    || receipt != (start + 1, hash_value("manifest", &tuple::<2>(proof)?[1])))
+                    || receipt != (start + 1, hash_value("manifest", &tuple::<2>(&proof)?[1])))
             {
                 self.conflict(proofs)?;
                 return Err(invalid("Receipt fork"));
             }
             matches
         } else {
-            if self.image.receipt.is_some() {
-                return Err(invalid("Missing saved commit"));
-            }
             false
         };
         if checked
@@ -653,7 +649,7 @@ impl Replica<'_> {
             .values()
             .any(|(rev, _)| *rev > start && (!committed || *rev != start + 1))
         {
-            for raw in &proofs {
+            for raw in proofs.iter().skip(usize::from(committed)) {
                 self.inspect_copy_proof(&decode(raw, LOG_LIMIT)?)?;
             }
             self.conflict(proofs)?;

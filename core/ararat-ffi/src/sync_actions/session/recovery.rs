@@ -263,6 +263,7 @@ impl SyncReplicaRecovery {
             cancelling: false,
         };
         let next = Zeroizing::new(encode(&saved)?);
+        let missing_plan = self.expected.lock().unwrap().is_none();
         current
             .stage_with(
                 &saved.plan,
@@ -271,6 +272,7 @@ impl SyncReplicaRecovery {
                 &self.offer,
                 Path::new(&saved.backup),
                 &parse_json(&saved.choices)?,
+                missing_plan,
                 |_| {
                     let mut expected = self.expected.lock().unwrap();
                     let prior = match expected.as_ref() {
@@ -335,6 +337,9 @@ impl WorkspaceStore {
         );
         let mut p = decode(&bytes)?;
         if cancel {
+            if p.credentials.is_none() && p.plan.review_before_cancel(&self.store, &p.keys()) {
+                return Ok(SyncReplicaRecoveryStep::Review);
+            }
             if p.credentials.is_some() || !p.plan.can_cancel(&self.store, &p.keys()) {
                 return Err(invalid("Confirm recovery status before cancelling"));
             }

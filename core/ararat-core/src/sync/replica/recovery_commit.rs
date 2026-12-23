@@ -112,7 +112,7 @@ impl RecoveryCandidate<'_> {
         backup: &Path,
         choices: &Choices,
     ) -> Result<()> {
-        self.stage_with(plan, store, keys, offer, backup, choices, |_| Ok(()))
+        self.stage_with(plan, store, keys, offer, backup, choices, false, |_| Ok(()))
     }
 
     pub fn stage_with(
@@ -123,6 +123,7 @@ impl RecoveryCandidate<'_> {
         offer: &RecoveryOffer,
         backup: &Path,
         choices: &Choices,
+        missing_plan: bool,
         save: impl FnOnce(RecoveryPlan) -> Result<()>,
     ) -> Result<()> {
         let preview = self.preview(backup, choices)?;
@@ -170,6 +171,9 @@ impl RecoveryCandidate<'_> {
                 prior.check_rejoin(epoch.group(), parent.revision, plan.parent, plan.device)?;
             }
             let mut record = Record::recovery(db, old.is_some())?;
+            if record.pending() && missing_plan {
+                record.discard_orphan(&pending, epoch.roster(), client.fresh_time()?)?;
+            }
             if record.pending() && !record.removed_by(epoch.roster())? {
                 let previous = record.job(&keys.candidate()?.sign)?;
                 if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_))
@@ -179,7 +183,7 @@ impl RecoveryCandidate<'_> {
                     || epoch.roster().revision(previous.revision)?.hash != previous.tip
                     || epoch.roster().admission_revision(&plan.device).is_some()
                 {
-                    return Err(invalid("Finish the pending recovery first"));
+                    return Err(uncertain());
                 }
                 if previous.tip == job.tip && previous.lost.is_empty() && plan.lost.is_empty() {
                     let head = &tuple::<7>(&previous.body)?[5];
@@ -297,6 +301,16 @@ impl RecoveryCandidate<'_> {
     }
 }
 
+fn uncertain() -> StoreError {
+    invalid("Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.")
+}
+
+enum Cancellation {
+    Active,
+    Refreshable,
+    Review,
+}
+
 enum Confirmation {
     Unchanged,
     NotJoined,
@@ -332,7 +346,6 @@ impl RecoveryPlan {
         resuming: bool,
     ) -> Result<Confirmation> {
         let (group, old_epoch, revision, hash) = self.auth.scope();
-        let uncertain = || invalid("Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.");
         let check_failure = |error: StoreError| match error.1 {
             Http(401 | 403 | 404 | 409, _) => uncertain(),
             _ => error,
@@ -409,7 +422,7 @@ impl RecoveryPlan {
         save: impl FnOnce(RecoveryPlan, Digest) -> Result<()>,
     ) -> Result<bool> {
         self.check(client, keys)?;
-        if self.check_cancel(store, keys)? || !store.replica_backup_matches(backup)? {
+        if !matches!(self.check_cancel(store, keys)?, Cancellation::Refreshable) || !store.replica_backup_matches(backup)? {
             return Ok(false);
         }
         let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)?;
@@ -423,7 +436,7 @@ impl RecoveryPlan {
         }
         let approval = current.preview(backup, choices)?.approved_content;
         let next = current.plan(&offer, keys, self.selection(), &self.reviewed, approval)?;
-        current.stage_with(&next, store, keys, &offer, backup, choices, |checked| save(checked, approval))?;
+        current.stage_with(&next, store, keys, &offer, backup, choices, false, |checked| save(checked, approval))?;
         Ok(true)
     }
 
@@ -436,7 +449,7 @@ impl RecoveryPlan {
         if offer.authorization().scope() != self.auth.scope() || offer.genesis != self.genesis {
             return Err(StoreError::join_changed());
         }
-        if self.check_cancel(store, keys)? {
+        if !matches!(self.check_cancel(store, keys)?, Cancellation::Refreshable) {
             let bootstrap = client.replica_bootstrap(client.time()?, operator)?;
             let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
             if epoch.roster_tip() != bootstrap.tip || epoch.epoch() != bootstrap.epoch
@@ -468,10 +481,26 @@ impl RecoveryPlan {
     }
 
     pub fn can_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
-        self.check_cancel(store, keys).is_ok()
+        matches!(self.check_cancel(store, keys), Ok(Cancellation::Active | Cancellation::Refreshable))
     }
 
-    fn check_cancel(&self, store: &Store, keys: &DeviceKeys) -> Result<bool> {
+    pub fn review_before_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
+        matches!(self.check_cancel(store, keys), Ok(Cancellation::Review))
+    }
+
+    fn matches_confirmation(&self, job: &Job, seal: Device) -> Result<bool> {
+        let (_, _, revision, tip) = self.auth.scope();
+        if job.tip == tip && job.revision == revision && job.approval == Some(self.approval)
+            && job.seal == seal && job.lost == self.lost && job.keep == self.keep && job.reviewed == self.reviewed {
+            return Ok(true);
+        }
+        if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) {
+            return Ok(false);
+        }
+        Err(invalid("Recovery confirmation changed"))
+    }
+
+    fn check_cancel(&self, store: &Store, keys: &DeviceKeys) -> Result<Cancellation> {
         store.with_replica_connection(|db, pins| {
             schema(db)?;
             let record = Record::recovery(db, creator::retired(db, pins)?.is_some())?;
@@ -479,13 +508,15 @@ impl RecoveryPlan {
             if candidate.id != self.device { return Err(invalid("Wrong recovery candidate")); }
             if record.pending() {
                 let job = record.job(&candidate.sign)?;
-                if job.approval != Some(self.approval) || job.tip != self.auth.scope().3
-                    || !matches!(job.phase, Phase::Freeze | Phase::Writing | Phase::Upload | Phase::RejectedAdd | Phase::Abort(_)) {
+                if !self.matches_confirmation(&job, candidate.seal)? {
+                    return Ok(Cancellation::Review);
+                }
+                if !matches!(job.phase, Phase::Freeze | Phase::Writing | Phase::Upload | Phase::RejectedAdd | Phase::Abort(_)) {
                     return Err(invalid("Confirm recovery status before cancelling"));
                 }
-                return Ok(job.phase != Phase::RejectedAdd);
+                if job.phase != Phase::RejectedAdd { return Ok(Cancellation::Active); }
             }
-            Ok(false)
+            Ok(Cancellation::Refreshable)
         })
     }
 
@@ -522,15 +553,8 @@ impl RecoveryPlan {
             }
             let mut job = record.job(&keys.candidate()?.sign)?;
             let (_, _, revision, tip) = self.auth.scope();
-            if job.tip != tip
-                || job.revision != revision
-                || job.approval != Some(self.approval)
-                || job.seal != keys.candidate()?.seal
-                || job.lost != self.lost
-                || job.keep != self.keep
-                || job.reviewed != self.reviewed
-            {
-                return Err(invalid("Recovery confirmation changed"));
+            if !self.matches_confirmation(&job, keys.candidate()?.seal)? {
+                return Ok(RecoveryStep::Review);
             }
             if job.phase == Phase::Committed && installed(db)? && !rejoin {
                 if Replica::open(db, pins)?.image.pin.stored.local != self.device {

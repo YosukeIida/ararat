@@ -298,9 +298,7 @@ impl Replica<'_> {
                     self.stop(StopReason::MissingProofs, self.image.pin.floor)?;
                 }
             }
-            if revision > start && pages.cursor.is_none() && self.plan_send && !self.checked_copy
-                && self.image.attempt.is_none() && self.image.contact.pending.is_none()
-            {
+            if revision > start && pages.cursor.is_none() && self.plan_send && !self.checked_copy {
                 match s.post(self.db, "ack", encode(&Value::Null))? {
                     Reply::Data(value) => {
                         self.inspect_copy_ack(&tuple::<2>(&value)?[0])?;
@@ -498,6 +496,7 @@ impl Replica<'_> {
                 .ok_or_else(|| invalid("Unauthorized state writer")),
             None => candidate.pin.member(writer),
         };
+        let mut committed = self.image.receipt.is_some();
         let mut removed = 0;
         let mut latest = BTreeMap::new();
         let mut state = self.state().clone();
@@ -514,8 +513,11 @@ impl Replica<'_> {
             }
             let slot = batch.slot(&key)?;
             if slot.author == candidate.pin.stored.local && self.image.receipt.is_none_or(|r| r.0 != rev) {
-                self.inspect_copy_proof(&proof)?;
-                return Err(invalid("Unrecognized local commit"));
+                if rev != self.image.revision()? + 1 || !self.image.matches_commit(&proof)? {
+                    self.inspect_copy_proof(&proof)?;
+                    return Err(invalid("Unrecognized local commit"));
+                }
+                committed = true;
             }
             let dot = merge::Dot {
                 epoch,
@@ -623,7 +625,8 @@ impl Replica<'_> {
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
         let mut released = BTreeSet::new();
-        if self.image.receipt.take().is_some() {
+        if committed {
+            self.image.receipt = None;
             self.image.attempt = None;
             if let Some(sent) = self.image.queue.pop_front() {
                 self.image.update_clear_preconditions(&sent)?;

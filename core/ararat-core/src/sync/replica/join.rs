@@ -1319,6 +1319,12 @@ impl Store {
             let content = &secrets.content;
             let cut = replica.copy_cut(client, epoch, content, Some(new))?;
             if let Some(cut) = cut {
+                let &(scope, hash) = epoch.roster().handoffs.get(&(epoch.epoch(), new))
+                    .ok_or_else(|| invalid("Missing replacement handoff"))?;
+                if digest(&handoff) != hash {
+                    return Err(invalid("Unexpected replacement handoff"));
+                }
+                replica.image.handoff = Some((scope, hash, handoff));
                 return replica.match_copy(client, epoch, content, cut, approved);
             }
             if approved.is_some() {

@@ -143,7 +143,7 @@ extension WorkspaceSyncStatus {
                 return "This copy or the sync group changed. Review the replacement again."
             }
             if replacing { return "Replacing this Mac in Devices…" }
-            return replacementReason ?? "This Mac appears to be a restored copy. Replace its earlier entry in Devices to keep syncing with your local edits."
+            return replacementReason ?? "This Mac appears to be a restored copy. Review the replacement to sync again."
         }
         switch rotation {
         case .idle: return nil
@@ -163,6 +163,7 @@ extension WorkspaceSyncStatus {
 
 extension WorkspaceSync.Replacement {
     var discards: Bool { (reset?.edits ?? 0) > 0 }
+    var discardWarning: String? { discards ? "The discarded edits can’t be recovered." : nil }
     var title: String {
         guard let n = reset?.edits else { return "Replace this Mac in Devices?" }
         if n == 0 { return "Match this Mac to the sync group?" }

@@ -448,6 +448,9 @@ impl SyncGroupAction {
         choices: String,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<(), CoreError> {
+        if self.epoch.revision() != 1 && platform.recovery_read()?.is_some() {
+            return Err(invalid("Finish the pending recovery first"));
+        }
         self.with_join(&workspace, &Platform(platform), true, |creator| {
             let mut local = workspace.workspace.lock().unwrap();
             let result = creator.install(&workspace.store, std::path::Path::new(&backup),
