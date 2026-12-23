@@ -666,6 +666,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var nextSync = ContinuousClock.now
     private var pace = SyncPace(now: .now)
     private var resumed = true
+    private var synced = false
     private var scheduledSend: ContinuousClock.Instant?
     private var sendRetry: (retry: UInt64, send: UInt64, wall: Date, clock: ContinuousClock.Instant)?
     private var nextPair = ContinuousClock.now
@@ -936,9 +937,15 @@ public final class WorkspaceSync: @unchecked Sendable {
             && platform.pinRead() == nil && store.missingKeyWriter() != nil
     }
 
+    private func retiredAfterReplacement(_ approved: Replacement?) throws -> Bool {
+        guard try store.replicaRetired() else { return false }
+        guard let approved else { return true }
+        return try store.activeReplicaReplacement() != approved.newDevice
+    }
+
     private func canRejoinGroup() throws -> Bool {
         if try keysMissing() { return true }
-        return try status.error != WorkspaceSyncStatus.keysMissing && store.replicaRetired()
+        return try status.error != WorkspaceSyncStatus.keysMissing && retiredAfterReplacement((try? savedGroup)?.replacement)
     }
 
     private func invalid(_ message: String) -> CoreError { .Store(message: message) }
@@ -1397,7 +1404,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 return
             }
             if !status.active || installedGroup?.replacement != nil,
-               let saved = installedGroup, (try? store.replicaRetired()) == true {
+               let saved = installedGroup, (try? retiredAfterReplacement(saved.replacement)) == true {
                 markRetired()
                 status.error = (try? store.replicaWriterIdentity(bytes: saved.credentials).removed) == true
                     ? "Signed roster no longer admits this device" : "Writer replaced"
@@ -1529,9 +1536,14 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             cycle = try store.runReplicaSync(bytes: credentials, platform: platform, periodic: periodic, flush: flush)
         }
-        if status.rotation == .installing {
+        if status.rotation == .installing || !synced && status.rotating {
             status.rotation = try store.replicaRotationStatus(bytes: saved.credentials)
+            if !status.rotating {
+                status.canCancelRotation = false
+                status.rotationLimit = nil
+            }
         }
+        if cycle.progress == .current { synced = true }
         status.matched = cycle.matched.map(WorkspaceSyncStatus.matchMessage)
         status.resetReview = nil
         status.pending = Self.replicaPending(cycle.pending, items: cycle.pendingItems, sealed: cycle.sealed)
@@ -2038,7 +2050,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 review = Replacement(try store.reviewReplicaReplacement(credentials: saved.credentials, platform: platform))
             }
         } catch {
-            if (try? store.replicaRetired()) == true { markRetired() }
+            if (try? retiredAfterReplacement(saved.replacement)) == true { markRetired() }
             let error = replacementFailure(error)
             status.recordFailure(error)
             throw error
@@ -2099,7 +2111,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             pace.retry(at: nextSync)
         } catch {
             var reviewAgain = false
-            if (try? store.replicaRetired()) == true {
+            if (try? retiredAfterReplacement(approved)) == true {
                 markRetired()
             } else if case CoreError.Sync(let message, .reviewRequired) = error,
                       message == "Stale reset confirmation" || message == "Review the edits on the replaced Mac again." {

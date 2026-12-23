@@ -240,11 +240,27 @@ fn pending_installation(db: &Connection) -> Result<Option<Device>> {
     raw.map(|raw| Ok(Rows::load(db, &raw)?.0.pin.stored.local)).transpose()
 }
 
-pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<Image>> {
-    retired_for(db, pins, None)
+fn save_retirement(db: &Connection, local: Device, roster: &Roster, entries: &[Vec<u8>]) -> Result<()> {
+    let previous: Option<Vec<u8>> = db.query_row(
+        "SELECT proof FROM sync_retirement WHERE slot=1 AND device=?1", [local], |r| r.get(0),
+    ).optional()?;
+    if let Some(raw) = previous {
+        let (genesis, prior): (Device, Vec<Vec<u8>>) = unpack(&raw)?;
+        if !prior.is_empty() && (genesis != roster.genesis_key || !entries.starts_with(&prior)) {
+            return Err(invalid("Roster does not extend saved retirement"));
+        }
+        if entries.len() == prior.len() { return Ok(()); }
+    }
+    let proof = pack(&(roster.genesis_key, entries))?;
+    db.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
+    Ok(())
 }
 
-fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>) -> Result<Option<Image>> {
+pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<Image>> {
+    Ok(retired_for(db, pins, None)?.map(|(image, _)| image))
+}
+
+fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>) -> Result<Option<(Image, Option<Device>)>> {
     if !installed(db)? {
         if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
         return Ok(None);
@@ -256,7 +272,7 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     let saved = pins.read()?;
     let (mut image, ..) = Image::load(db, &raw, &anchor)?;
     if saved.as_ref() == Some(&anchor) && (image.removed || image.replaced_by.is_some()) {
-        return Ok(Some(image));
+        return Ok(Some((image, None)));
     }
     let proof: Option<Vec<u8>> = db.query_row("SELECT proof FROM sync_retirement WHERE slot=1 AND device=?1", [image.pin.stored.local], |r| r.get(0)).optional()?;
     let Some(proof) = proof else { return Err(invalid("Recovery already installed")); };
@@ -264,7 +280,7 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     if entries.is_empty() {
         if saved.is_some() || credential.is_some() { return Err(invalid("Missing signed retirement")); }
         image.removed = true;
-        return Ok(Some(image));
+        return Ok(Some((image, None)));
     }
     let manifest = image.pin.manifest()?;
     let scope = tuple::<6>(&manifest.scope)?;
@@ -293,7 +309,8 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     image.removed = image.replaced_by.is_none() || image.replaced_by.is_some_and(|id| {
         !roster.tip().members.contains_key(&id) && roster.replacement_for(id).is_none()
     });
-    Ok(Some(image))
+    let active = image.replaced_by.filter(|id| roster.tip().members.contains_key(id));
+    Ok(Some((image, active)))
 }
 
 impl Image {
@@ -350,7 +367,7 @@ impl Store {
         let removed = candidate.unwrap_or(old);
         if roster.admission_revision(&removed).is_none()
             || candidate.is_some() && (roster.tip().members.contains_key(&removed)
-                || roster.replacement_for(removed).is_some() || roster.replacement_for(old) != candidate)
+                || roster.replacement_for(old) != candidate)
         {
             return Ok(false);
         }
@@ -361,9 +378,8 @@ impl Store {
             if !restored && roster.tip().members.contains_key(&removed) { return Ok(false); }
             if !restored && local != old && local != removed { return Err(invalid("Restored writer changed")); }
             writer.check_pinned_roster(roster)?;
-            let proof = pack(&(roster.genesis_key, entries))?;
             let tx = db.unchecked_transaction()?;
-            tx.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
+            save_retirement(&tx, local, roster, entries)?;
             retired_for(&tx, pins, Some(removed))?.ok_or_else(crate::storage::StoreError::join_changed)?;
             tx.commit()?;
             Ok(true)
@@ -378,14 +394,19 @@ impl Store {
                 return Err(invalid("Missing signed replacement"));
             }
             writer.check_pinned_roster(epoch.roster())?;
-            let proof = pack(&(epoch.roster().genesis_key, entries))?;
-            db.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![old, proof])?;
+            let tx = db.unchecked_transaction()?;
+            save_retirement(&tx, old, epoch.roster(), entries)?;
+            tx.commit()?;
             Ok(())
         })
     }
 
     pub fn replica_installed(&self, device: Device) -> Result<bool> {
         self.with_replica(|r| Ok(!r.retired() && r.image.pin.stored.local == device))
+    }
+
+    pub fn active_replacement(&self) -> Result<Option<Device>> {
+        self.with_replica_connection(|db, pins| Ok(retired_for(db, pins, None)?.and_then(|(_, active)| active)))
     }
 
     pub fn replica_removed(&self) -> Result<bool> {

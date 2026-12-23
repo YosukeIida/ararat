@@ -503,6 +503,10 @@ impl WorkspaceStore {
         Ok(self.store.replica_installed(sync_fixed(sync_credential_device(bytes)?)?)?)
     }
 
+    pub fn active_replica_replacement(&self) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.store.active_replacement()?.map(|id| id.to_vec()))
+    }
+
     pub fn replica_retired(&self) -> Result<bool, CoreError> {
         Ok(self.store.replica_retired()?)
     }
