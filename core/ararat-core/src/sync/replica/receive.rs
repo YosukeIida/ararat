@@ -372,11 +372,11 @@ impl Replica<'_> {
             .filter(|&n| n > 0 && n <= pages.proofs.len())
             .ok_or_else(|| invalid("Invalid membership revision"))?;
         let complete = fields[0] == tuple::<7>(&tuple::<2>(&head)?[0])?[0];
-        if complete && natural(&tuple::<6>(&fields[0])?[4])? > roster.revisions.len() as u64 {
-            return Err(crate::storage::StoreError::network());
-        }
         if complete || signed == pages.last_admission()? {
             self.db.execute("DELETE FROM sync_pages WHERE slot >= -1", [])?;
+        }
+        if complete && natural(&tuple::<6>(&fields[0])?[4])? > roster.revisions.len() as u64 {
+            return Err(crate::storage::StoreError::network());
         }
         let (proofs, target) = if complete {
             (&pages.proofs[..], &head)

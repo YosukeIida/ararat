@@ -6,10 +6,13 @@ public enum SyncSettingsCheck {
     public static let invitationArgument = "--ararat-check=syncinvitation"
 
     private final class TestSlot: SyncPlatform, @unchecked Sendable {
-        func recoveryRead() throws -> Data? { nil }
-        func recoverySave(expected: Data?, next: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
-        func recoveryInstall(expected: Data, credentials: Data, backup: String) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
-        func recoveryClear(expected: Data) throws { throw CoreError.Store(message: "Recovery unavailable in this check.") }
+        let credentials = TestCredentials()
+        func recoveryRead() throws -> Data? { try credentials.recoveryRead() }
+        func recoverySave(expected: Data?, next: Data) throws { try credentials.recoverySave(expected: expected, next: next) }
+        func recoveryInstall(expected: Data, credentials: Data, backup: String) throws {
+            try self.credentials.recoveryInstall(expected: expected, credentials: credentials, backup: backup)
+        }
+        func recoveryClear(expected: Data) throws { try credentials.recoveryClear(expected: expected) }
         private let transport: SyncPlatformAdapter
         private let name: String
         private let lock = NSLock()
@@ -108,7 +111,7 @@ public enum SyncSettingsCheck {
                 return 0
             }
             try run(root: root, checkCard: checkCard)
-            print(#"{"check":"syncsettings","ok":true,"profiles":2,"synthetic_pins":true}"#)
+            print(#"{"check":"syncsettings","ok":true,"profiles":4,"synthetic_pins":true}"#)
             return 0
         } catch CoreError.Store(let message), CoreError.Sync(let message, _) {
             FileHandle.standardError.write(Data((name + ": " + message + "\n").utf8))
@@ -416,6 +419,92 @@ public enum SyncSettingsCheck {
         try exchange(first, leftCredentials)
         try expect(first.store.snapshot(windowId: "window").spaces.contains { $0.id == "return" },
                    "The inviting workspace did not receive the paired edit.")
+        try changes(root: root, first: first, keys: leftCredentials, deployment: deployment)
+    }
+
+    private static func changes(root: URL, first: ProfileFixture, keys: Data, deployment: SyncDeployment) throws {
+        let slot = first.slot.credentials
+        try slot.installAdmission(WorkspaceSync.SavedGroup(credentials: keys, backup: first.backup, creator: true, replica: true))
+        func open(_ profile: ProfileFixture) -> WorkspaceSync {
+            let userData = URL(fileURLWithPath: profile.backup).deletingLastPathComponent().appendingPathComponent("User Data")
+            return WorkspaceSync(store: profile.store, path: profile.backup, platform: profile.slot,
+                                 slot: profile.slot.credentials, userData: userData, installed: {})
+        }
+        func change(_ lost: [Data]) throws -> String {
+            let now = Date().timeIntervalSince1970
+            Thread.sleep(forTimeInterval: 60 - now.truncatingRemainder(dividingBy: 60))
+            let source = open(first)
+            let review = try source.reviewRotation(lost: lost)
+            let phrase = try source.showPhrase()
+            let keep = review.candidates.filter { !lost.contains($0) }
+            try source.confirmRotation(review, keep: keep)
+            try source.advanceRotation(cancel: true)
+            let after = try source.reviewRotation(lost: lost)
+            try expect(try source.showPhrase() == phrase && after == review, "Cancel changed the phrase or devices.")
+            try source.confirmRotation(after, keep: keep)
+            let restarted = open(first)
+            for _ in 0..<128 {
+                if case .unseen(let hash) = try restarted.advanceRotation() {
+                    let next = try restarted.showPhrase()
+                    try expect(next != phrase, "The recovery phrase did not change.")
+                    try restarted.phraseSeen(hash)
+                    return next
+                }
+            }
+            throw CoreError.Store(message: "The confirmed change did not finish.")
+        }
+        let phrase = try change([])
+        let third = try profile(root: root, name: "recovered")
+        let join = open(third)
+        _ = try join.beginRecovery(phrase: phrase, deployment: deployment)
+        join.closePreview()
+        try expect(try third.slot.recoveryRead() == nil && !third.store.replicaActive(), "Cancelled recovery joined the group.")
+        let initial = try join.beginRecovery(phrase: phrase, deployment: deployment)
+        let choices = initial.initial.readiness ? "{}" : try profileMapping(initial.initial.previewJson) ?? "{}"
+        let review = try join.reviewRecovery(lost: [], choices: choices)
+        try expect(review.initial.readiness, "Recovery needs more answers.")
+        try expect(review.devices.count == 2, "Unexpected recovery devices.")
+        try join.reviewRecoveryMerge(keep: [])
+        try join.approvePreview(review.initial, choices: choices)
+        let resumed = open(third)
+        for _ in 0..<128 {
+            if try third.slot.recoveryRead() == nil { break }
+            try resumed.resumeRecovery()
+        }
+        try expect(try third.slot.recoveryRead() == nil && third.store.replicaActive(), "Recovery did not finish.")
+        let previous = try required(third.slot.credentials.read())
+        let directory = root.appendingPathComponent("copy")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: root.appendingPathComponent("recovered/User Data"),
+                                         to: directory.appendingPathComponent("User Data"))
+        let path = directory.appendingPathComponent("workspace.sqlite").path
+        try third.store.initialSyncBackup(path: path)
+        let copy = TestSlot(path: path, name: "copy")
+        try copy.credentials.save(previous)
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: copy)
+        let restored = ProfileFixture(store: store, slot: copy, backup: directory.appendingPathComponent("before.sqlite").path)
+        let writer = open(restored)
+        writer.retry()
+        let cancelled = try writer.reviewReplacement()
+        try expect(try copy.credentials.read() == previous, "Replacement changed credentials before approval.")
+        let approved = try writer.reviewReplacement()
+        try expect(approved.oldDevice == cancelled.oldDevice, "Replacement changed the previous identity.")
+        copy.offline = true
+        do {
+            try writer.confirmReplacement(approved)
+            throw CoreError.Store(message: "Offline replacement unexpectedly succeeded.")
+        } catch {
+            let interrupted = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: required(copy.credentials.read()))
+            guard interrupted.replacement == approved else { throw error }
+        }
+        copy.offline = false
+        try open(restored).resumeReplacement()
+        let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: required(copy.credentials.read()))
+        try expect(try store.replicaWriterIdentity(bytes: saved.credentials).device == approved.newDevice, "Replacement did not resume.")
+        _ = try change([approved.newDevice])
+        let current = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: required(slot.read()))
+        let devices = try restoreReplicaGroup(bytes: current.credentials, platform: first.slot).replicaDevices()
+        try expect(devices.count == 2 && !devices.contains { $0.id == approved.newDevice }, "Removal did not finish.")
     }
 
     private static func exchange(_ profile: ProfileFixture, _ credentials: Data) throws {
@@ -447,8 +536,12 @@ public enum SyncSettingsCheck {
         let value = try JSONSerialization.jsonObject(with: Data(preview.utf8)) as? [String: Any]
         let options = value?["mapping_options"] as? [String: [String: [[String: String]]]]
         guard let local = options?["local"]?["profiles"]?.first?["id"],
-              let shared = options?["shared"]?["profiles"]?.first?["id"] else { return nil }
-        let data = try JSONSerialization.data(withJSONObject: ["profiles": [local: shared]])
+              let profiles = options?["shared"]?["profiles"], let shared = (profiles.first { $0["label"]?.contains("Shared check") == true } ?? profiles.first)?["id"] else { return nil }
+        var directories: [String: String] = [:]
+        for profile in profiles where profile["id"] != shared {
+            if let id = profile["id"] { directories[id] = SyncProfileDirectory.newName() }
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["profiles": [local: shared], "directories": directories])
         return String(decoding: data, as: UTF8.self)
     }
 

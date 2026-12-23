@@ -1,0 +1,173 @@
+import AraratKit
+import SwiftUI
+
+struct SyncDeviceList {
+    let ids: [Data]
+    private let names: [Data: String]
+
+    static func hex(_ id: Data) -> String {
+        id.map { String(format: "%02x", $0) }.joined()
+    }
+
+    init(_ ids: [Data], label: (Data) -> String = { "Mac " + SyncDeviceList.hex($0.prefix(5)) }) {
+        self.ids = ids
+        let labels = ids.map(label)
+        names = Dictionary(zip(ids, zip(ids, labels).map { id, name in
+            guard labels.filter({ $0 == name }).count > 1 else { return name }
+            let collision = ids.contains { $0 != id && $0.prefix(4) == id.prefix(4) }
+            return name + " · " + Self.hex(collision ? id : id.prefix(4))
+        }), uniquingKeysWith: { first, _ in first })
+    }
+
+    func name(_ id: Data) -> String { names[id] ?? "Mac " + Self.hex(id.prefix(5)) }
+}
+
+struct SyncRemoval {
+    let devices: SyncDeviceList
+    let lost: [Data]
+    let candidates: [Data]
+    var related: [Data] { candidates.filter { !lost.contains($0) } }
+    func removing(_ keep: Set<Data>) -> [Data] {
+        lost + related.filter { !keep.contains($0) }
+    }
+}
+
+struct SyncDeviceConfirmation<Details: View>: View {
+    let title: String
+    let action: String
+    let destructive: Bool
+    let confirm: () -> Void
+    let cancel: () -> Void
+    @ViewBuilder let details: () -> Details
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: title).font(.title2).accessibilityAddTraits(.isHeader)
+                    details()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.defaultAction)
+                Button(action, role: destructive ? .destructive : nil, action: confirm)
+            }
+        }
+        .onExitCommand(perform: cancel)
+        .interactiveDismissDisabled()
+        .padding(24).frame(width: 510, height: 420)
+    }
+}
+
+struct SyncRemovalSummary: View {
+    let removal: SyncRemoval
+    let keep: Set<Data>
+
+    var body: some View {
+        list("Devices to remove", removal.removing(keep))
+        list("Devices to keep", removal.related.filter(keep.contains))
+    }
+
+    @ViewBuilder private func list(_ title: String, _ ids: [Data]) -> some View {
+        if !ids.isEmpty {
+            Text(title).bold()
+            ForEach(ids, id: \.self) { id in
+                Text(verbatim: removal.devices.name(id))
+                Text(verbatim: SyncDeviceList.hex(id)).font(.caption.monospaced())
+            }
+        }
+    }
+}
+
+struct SyncDeviceChoices: View {
+    let devices: SyncDeviceList
+    let ids: [Data]
+    let keeping: Bool
+    @Binding var selected: Set<Data>
+
+    var body: some View {
+        ForEach(ids, id: \.self) { id in
+            Toggle(isOn: Binding(get: { selected.contains(id) }, set: {
+                if $0 { selected.insert(id) } else { selected.remove(id) }
+            })) {
+                VStack(alignment: .leading) {
+                    Text(verbatim: (keeping ? "Keep " : "") + devices.name(id))
+                    Text(verbatim: SyncDeviceList.hex(id)).font(.caption.monospaced())
+                }
+            }
+        }
+    }
+}
+
+extension SyncRemoval {
+    var explanation: String {
+        let reason = lost.isEmpty
+            ? "These devices joined with a recovery phrase, or were added by a device that did."
+            : "These devices were added by a device you’re removing, or with a recovery phrase."
+        return reason + " They lose access unless you choose to keep them. A listed device may be one of your Macs."
+    }
+}
+
+extension WorkspaceSyncStatus {
+    var deviceList: SyncDeviceList { SyncDeviceList(devices.map(\.id)) }
+
+    var offerNewPhrase: Bool {
+        recovery == .pending && rotationLimit == nil && !canCancelRecovery &&
+            error == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+    }
+
+    var operationMessage: String? {
+        switch recovery {
+        case .pending:
+            if let rotationLimit { return rotationLimit.message(for: .recover) }
+            if offerNewPhrase { return error }
+            return "Recovering this Mac…"
+        case .review:
+            return "Review the sync group again. Enter your recovery phrase to check the device list."
+        case .needsApproval:
+            return "This Mac or the sync group changed during your review. Check the updated merge before you approve it."
+        default: break
+        }
+        if restoredWriter != nil {
+            if error == "Stale reset confirmation" || error == "Review the edits on the replaced Mac again." {
+                return "This copy or the sync group changed. Review the replacement again."
+            }
+            if replacing { return "Replacing this Mac in Devices…" }
+            return replacementReason ?? "This Mac appears to be a restored copy. Replace its earlier entry in Devices to keep syncing with your local edits."
+        }
+        switch rotation {
+        case .idle: return nil
+        case .review: return "Devices changed. Review the list again before continuing."
+        case .installing: return "Finishing sync on this Mac…"
+        case .unseen: return "Save your new recovery phrase. Your previous phrase no longer works."
+        case .pending(let lost):
+            let name = lost.first.map(deviceList.name)
+            if let rotationLimit { return rotationLimit.message(for: name.map(SyncRotationLimit.Operation.remove) ?? .changePhrase) }
+            if error != nil && !canCancelRotation {
+                return "Ararat couldn’t confirm whether the change went through. Resume to check."
+            }
+            return name.map { "Removing “\($0)”…" } ?? "Changing the recovery phrase…"
+        }
+    }
+}
+
+extension WorkspaceSync.Replacement {
+    var discards: Bool { (reset?.edits ?? 0) > 0 }
+    var title: String {
+        guard let n = reset?.edits else { return "Replace this Mac in Devices?" }
+        if n == 0 { return "Match this Mac to the sync group?" }
+        return n == 1 ? "Discard 1 local edit and match the sync group?" : "Discard \(n) local edits and match the sync group?"
+    }
+    var detail: String {
+        guard let n = reset?.edits else {
+            return "This copy will keep its unsent edits. If you still use the original Mac, it will stop syncing until you pair it again."
+        }
+        if n == 0 { return "To sync again, match this Mac to the sync group." }
+        return n == 1
+            ? "It has 1 local edit that hasn’t been sent. To sync again, discard it and match this Mac to the sync group."
+            : "It has \(n) local edits that haven’t been sent. To sync again, discard them and match this Mac to the sync group."
+    }
+}

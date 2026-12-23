@@ -1128,7 +1128,7 @@ mod tests {
     }
 
     #[test]
-    fn re_enrollment_confirms_removal_before_importing_into_a_restored_copy() {
+    fn verified_removal_before_importing_into_a_restored_copy() {
         for survived in [true, false] {
             restored_import_after_removal(survived);
         }
@@ -1170,7 +1170,7 @@ mod tests {
         let pins = slot.pin_read().unwrap();
         let path = dir.join("local.sqlite").display().to_string();
         let local = WorkspaceStore::open_pinned_browser(path.clone(), false, slot.clone()).unwrap();
-        let old = local.sync_restored_writer().unwrap().unwrap().device;
+        let old = local.store.sync_replacement_device().unwrap().unwrap();
         let credentials = bootstrap_for_restore(&slot, false);
         assert!(local.sync_reset_proof(credentials, None, slot.clone()).unwrap().is_none());
         let credentials = bootstrap_for_restore(&slot, true);
@@ -1181,16 +1181,25 @@ mod tests {
         slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
         assert!(local.sync_reset_proof(credentials, None, slot.clone()).is_err());
         let credentials = bootstrap_for_restore(&slot, false);
-        let review = crate::sync_actions::prepare_sync_replacement(local.clone(), credentials, slot.clone()).unwrap();
-        assert_eq!(review.old_device, old);
-        assert_ne!(review.new_device, old);
+        let group = crate::sync_actions::restore_sync_group(credentials, slot.clone()).unwrap();
+        assert_eq!(group.replica_devices().unwrap().iter().find(|d| d.own).unwrap().id, old);
         drop(local);
         let local = WorkspaceStore::open_pinned_browser(path, false, slot.clone()).unwrap();
         assert!(!local.sync_active());
-        assert_eq!(local.sync_restored_writer().unwrap().unwrap().device, old);
+        assert_eq!(local.store.sync_replacement_device().unwrap().unwrap(), old);
         assert_eq!(slot.pin_read().unwrap(), pins);
         drop(local);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn removed_epoch() -> Epoch {
+        let (epoch, _) = fixture_epoch().unwrap();
+        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
+        lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
+            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
+        }).unwrap());
+        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
+        next
     }
 
     fn restored_import_after_removal(survived: bool) {
@@ -1205,14 +1214,13 @@ mod tests {
         drop(store);
         if !survived { *slot.0.lock().unwrap() = None; }
         let restored = WorkspaceStore::open_pinned_browser(copy.display().to_string(), false, slot.clone()).unwrap();
-        assert_eq!(restored.sync_restored_writer().unwrap().unwrap().pins_survived, survived);
+        assert_eq!(restored.store.independent_pins().unwrap().is_some(), survived);
         let pins = slot.0.lock().unwrap().clone();
         let changed = ARC.replace("Profile 1", "Profile 8");
         assert!(arc(&restored, &changed).workspace_refusal.is_some());
 
-        let credentials = bootstrap_for_restore(&slot, true);
-        let result = crate::sync_actions::prepare_sync_replacement(restored.clone(), credentials, slot.clone());
-        assert!(matches!(result, Err(CoreError::Store { message }) if message == "Signed roster no longer admits this device"));
+        let next = removed_epoch();
+        assert!(restored.store.fence_removed_sync(next.roster(), next.roster_tip(), next.epoch()).unwrap());
         assert!(arc(&restored, &changed).workspace_refusal.is_none());
         assert!(restored.is_regular_profile_registered("Profile 8".into()));
         assert_eq!(restored.sync_writer_state().unwrap(), Some(SyncWriterState::Fenced));
@@ -1223,12 +1231,7 @@ mod tests {
 
     #[test]
     fn arc_only_verified_removal_lifts_the_profile_restriction() {
-        let (epoch, _) = fixture_epoch().unwrap();
-        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
-        lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
-            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
-        }).unwrap());
-        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
+        let next = removed_epoch();
         for restored in [true, false] {
             let path = std::env::temp_dir().join(format!("arc-remove-{restored}-{}.sqlite", std::process::id()));
             let store = WorkspaceStore::open_sync_pins_fixture(path.display().to_string(), Arc::new(Slot::default())).unwrap();

@@ -160,6 +160,8 @@ public struct WorkspaceSyncStatus: Sendable {
         }
     }
     public fileprivate(set) var recovery: Recovery = .idle
+    public fileprivate(set) var recoverySelection: SyncReplicaRecoverySelection?
+    public fileprivate(set) var reviewedDeviceIDs: [Data] = []
     public fileprivate(set) var canCancelRecovery = false
     public fileprivate(set) var advancingRotation = false
     public fileprivate(set) var canCancelRotation = false
@@ -272,8 +274,11 @@ public struct WorkspaceSyncStatus: Sendable {
         }
         return [count, detail].compactMap { $0 }.joined(separator: " ")
     }
-    fileprivate var receiveStarted: ContinuousClock.Instant?
-    public var receiving: Bool { receiveStarted.map { $0.duration(to: .now) >= .seconds(3) } ?? false }
+    fileprivate(set) var receiveStarted: ContinuousClock.Instant?
+    public var receiving: Bool { receiving(at: .now) }
+    func receiving(at now: ContinuousClock.Instant) -> Bool {
+        receiveStarted.map { $0.duration(to: now) >= .seconds(3) } ?? false
+    }
     public fileprivate(set) var resetReview: SyncResetReview?
     public fileprivate(set) var matched: String?
     fileprivate struct Restores {
@@ -532,7 +537,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         var replacement: Replacement? = nil
     }
 
-    private enum Cancellation: Codable {
+    enum Cancellation: Codable {
         case pending(Data)
         case admitted(Data)
     }
@@ -562,7 +567,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
     @MainActor private var displayed = WorkspaceSyncStatus()
     @MainActor private var restoreRead: Task<Void, Never>?
-    @MainActor private var pendingRead: Task<Void, Never>?
+    @MainActor private(set) var pendingRead: Task<Void, Never>?
     @MainActor private var progressRead: Task<Void, Never>?
     @MainActor private var pendingChanged = false
     private var status = WorkspaceSyncStatus()
@@ -585,7 +590,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
     private var pendingJoin: JoinStep?
     private var joinChanges = 0
-    private var joinRetry = ContinuousClock.now
+    private(set) var joinRetry = ContinuousClock.now
     private var reviewChanged = false
     private let restoreGroup: (@Sendable (Data, any SyncPlatform) throws -> SyncGroupAction)?
     private var visiblePairApproval: WorkspaceSyncEvent?
@@ -947,22 +952,23 @@ public final class WorkspaceSync: @unchecked Sendable {
                 }
                 return slot.hasSaved(.replicaRecovery)
             }
-            recoveryChecked = true
-            if !status.recovery.blocksSync {
+            if !recoveryChecked || !status.recovery.blocksSync {
+                let limit = try slot.recoveryRecord()?.limit
+                recoveryChecked = true
                 status = WorkspaceSyncStatus()
                 status.recovery = .pending
-                status.rotationLimit = try slot.recoveryRecord()?.limit
+                status.rotationLimit = limit
                 publishRecovery()
-            }
-            if status.recovery == .pending && status.rotationLimit == nil && status.error == nil {
-                try resumeRecovery()
             }
         } catch {
-            if !status.recovery.blocksSync || status.error == nil {
-                status.recovery = .pending
-                status.recordFailure(error)
-                publishRecovery()
-            }
+            recoveryChecked = false
+            status.recovery = .pending
+            status.recordFailure(error)
+            publishRecovery()
+            return true
+        }
+        if status.recovery == .pending && status.rotationLimit == nil && status.error == nil {
+            try? resumeRecovery()
         }
         return true
     }
@@ -985,7 +991,11 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func resumeRecovery() throws { try resumeRecovery(nil) }
 
     private func resumeRecovery(_ approval: SyncInitialApproval?) throws {
-        guard try platform.recoveryRead() != nil else { throw invalid("Recovery changed.") }
+        if !recoveryChecked || !status.recovery.blocksSync {
+            guard try platform.recoveryRead() != nil else { throw invalid("Recovery changed.") }
+            status.rotationLimit = try slot.recoveryRecord()?.limit
+            recoveryChecked = true
+        }
         let before = store.syncInstallCount()
         defer { if store.syncInstallCount() != before { installed() } }
         status.error = nil
@@ -1200,8 +1210,26 @@ public final class WorkspaceSync: @unchecked Sendable {
             } catch { pairingFailed(error); return }
         }
         if store.replicaActive() {
-            if status.restoredWriter != nil { return }
-            if let saved = try? savedGroup, let approved = saved.replacement {
+            if status.canRejoin || status.restoredWriter != nil { return }
+            let installedGroup = try? savedGroup
+            if !status.active, !force, let saved = installedGroup, !saved.creator, saved.replacement == nil,
+               let pending = try? store.pendingReplicaInstallation(),
+               pending == (try? store.replicaWriterIdentity(bytes: saved.credentials).device), (try? platform.pinRead() == nil) == true {
+                status.resumingPairing = true
+                status.setupAvailable = true
+                status.error = "The installation was interrupted. Click Retry to finish it."
+                emit(.status(status))
+                return
+            }
+            if !status.active || installedGroup?.replacement != nil,
+               let saved = installedGroup, (try? store.replicaRetired()) == true {
+                markRetired()
+                status.error = (try? store.replicaWriterIdentity(bytes: saved.credentials).removed) == true
+                    ? "Signed roster no longer admits this device" : "Writer replaced"
+                emit(.status(status))
+                return
+            }
+            if let saved = installedGroup, let approved = saved.replacement {
                 status.replacementReason = approved.reason
                 do {
                     fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
@@ -1209,7 +1237,6 @@ public final class WorkspaceSync: @unchecked Sendable {
                 emit(.status(status))
                 return
             }
-            if status.canRejoin && !force { return }
             if status.resetReview != nil && !force && !edited { return }
             guard force || status.error == nil || status.rotationLimit != nil || status.canRetryAutomatically else { return }
             guard now >= nextSync, force || flush || !status.active || due || pace.failures > 0 else { return }
@@ -1581,12 +1608,26 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func showPreview(_ preview: SyncInitialPreview, answers: Data?) {
         joinChanges = 0
         joinRetry = .now
+        if let recoverySelection, let recoveryReview {
+            status.recoverySelection = recoverySelection
+            status.reviewedDeviceIDs = recoveryReview.devices.map(\.id)
+            emit(.status(status))
+        }
         let event = WorkspaceSyncEvent.preview(preview, answers, changed: reviewChanged)
         pendingPreview = event
         emit(event)
     }
 
+    public func discardRecoveryInput() {
+        if recoveryAction != nil && pendingPreview == nil { closePreview() }
+    }
+
     public func closePreview() {
+        if status.recoverySelection != nil {
+            status.recoverySelection = nil
+            status.reviewedDeviceIDs = []
+            emit(.status(status))
+        }
         recoveryAction = nil
         recoverySelection = nil
         recoveryReview = nil
@@ -1664,13 +1705,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         try finishRejoin()
     }
 
-    public struct CopyReset: Sendable, Codable {
+    public struct CopyReset: Sendable, Codable, Equatable {
         public let revision: UInt64
         public let edits: UInt64
         public let pinPresent: Bool
     }
 
-    public struct Replacement: Sendable, Codable {
+    public struct Replacement: Sendable, Codable, Equatable {
         public let reset: CopyReset?
         fileprivate static let tooOld = "This copy of your data is too old to catch up with the sync group."
         public var reason: String? { reset == nil ? nil : Self.tooOld }
@@ -1696,6 +1737,9 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func markRetired() {
+        status.resumingPairing = false
+        status.setupAvailable = false
+        refreshedReplacement = nil
         status.canRejoin = true
         status.replacementReason = nil
         status.active = false
@@ -1706,6 +1750,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func fenceWriter(_ old: SyncRestoredWriter, successor: Data?) {
+        status.resumingPairing = false
+        status.setupAvailable = false
         status.membershipAvailable = false
         status.rotation = .idle
         status.rotationLimit = nil
@@ -1717,6 +1763,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         status.error = nil
     }
 
+    private var refreshedReplacement: Replacement?
+
     public func reviewReplacement() throws -> Replacement {
         let saved = try savedGroup
         guard saved.replica == true, store.replicaActive(), status.restoredWriter != nil,
@@ -1724,23 +1772,29 @@ public final class WorkspaceSync: @unchecked Sendable {
             throw invalid("No restored writer to replace.")
         }
         let review: Replacement
-        if let approved = saved.replacement {
-            guard status.replacementReason != nil else { throw invalid("Finish replacing this Mac first.") }
-            var refreshed = approved.review
-            refreshed.reset = try store.reviewAdmittedCopy(oldDevice: approved.oldDevice)
-            review = Replacement(refreshed)
-        } else {
-            review = Replacement(try store.reviewReplicaReplacement(credentials: saved.credentials, platform: platform))
+        defer { emit(.status(status)) }
+        do {
+            if let approved = saved.replacement {
+                guard status.replacementReason != nil else { throw invalid("Finish replacing this Mac first.") }
+                review = Replacement(try store.refreshReplicaReplacement(credentials: saved.credentials, review: approved.review, platform: platform))
+                refreshedReplacement = review
+            } else {
+                review = Replacement(try store.reviewReplicaReplacement(credentials: saved.credentials, platform: platform))
+            }
+        } catch {
+            if (try? store.replicaRetired()) == true { markRetired() }
+            status.recordFailure(error)
+            throw error
         }
         status.replacementReason = review.reason
-        emit(.status(status))
         return review
     }
 
     public func confirmReplacement(_ approved: Replacement) throws {
         var saved = try savedGroup
         guard !slot.hasSaved(.replicaRecovery), !slot.hasSaved(.rejoin),
-              saved.replica == true, saved.replacement.map({ $0.newDevice == approved.newDevice }) ?? true,
+              saved.replica == true, !status.canRejoin,
+              saved.replacement == nil || refreshedReplacement == approved,
               status.restoredWriter?.device == approved.oldDevice,
               try store.replicaWriterIdentity(bytes: saved.credentials).device == approved.oldDevice else {
             throw invalid("Restored writer identities changed.")
@@ -1750,13 +1804,14 @@ public final class WorkspaceSync: @unchecked Sendable {
         saved.backup = path
         saved.replacement = approved
         try slot.save(JSONEncoder().encode(saved))
+        refreshedReplacement = nil
         try resumeReplacement()
     }
 
     public func resumeReplacement() throws {
         var saved = try savedGroup
         guard !slot.hasSaved(.replicaRecovery), !slot.hasSaved(.rejoin),
-              store.replicaActive(), saved.replica == true, let approved = saved.replacement else {
+              !status.canRejoin, store.replicaActive(), saved.replica == true, let approved = saved.replacement else {
             throw invalid("No confirmed replacement.")
         }
         status.replacementReason = approved.reason
@@ -1784,13 +1839,11 @@ public final class WorkspaceSync: @unchecked Sendable {
             nextSync = .now
             pace.retry(at: nextSync)
         } catch {
-            if case CoreError.Sync("Stale reset confirmation", .reviewRequired) = error {
-                saved.replacement = nil
-                try slot.save(JSONEncoder().encode(saved))
-                status.replacementDevice = nil
+            if (try? store.replicaRetired()) == true {
+                markRetired()
+            } else if case CoreError.Sync(let message, .reviewRequired) = error,
+                      message == "Stale reset confirmation" || message == "Review the edits on the replaced Mac again." {
                 status.replacing = false
-                status.replacementReason = nil
-            } else if case CoreError.Sync("Review the edits on the replaced Mac again.", .reviewRequired) = error {
                 status.replacementReason = Replacement.tooOld
             }
             status.recordFailure(error)
@@ -1817,6 +1870,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         return try savedGroup.credentials
     }
 
+    public func dismissRotationReview() {
+        guard status.rotation == .review else { return }
+        status.rotation = .idle
+        emit(.status(status))
+    }
+
     public func reviewRotation(lost: [Data]) throws -> SyncReplicaRotationReview {
         defer { emit(.status(status)) }
         return try store.reviewReplicaRotation(bytes: syncBeforeRotation(), lost: lost, platform: platform)
@@ -1825,7 +1884,13 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func confirmRotation(_ review: SyncReplicaRotationReview, keep: [Data]) throws {
         defer { emit(.status(status)) }
         let bytes = try syncBeforeRotation()
-        try store.prepareReplicaRotation(bytes: bytes, review: review, keep: keep, platform: platform)
+        do {
+            try store.prepareReplicaRotation(bytes: bytes, review: review, keep: keep, platform: platform)
+        } catch {
+            status.rotationLost = review.lost
+            status.rotation = .review
+            throw error
+        }
         status.rotation = .pending(lost: review.lost)
         status.rotationLost = review.lost
         status.canCancelRotation = true
@@ -1836,20 +1901,22 @@ public final class WorkspaceSync: @unchecked Sendable {
         status.advancingRotation = true
         status.error = nil
         emit(.status(status))
-        defer {
-            if status.rotationLimit != nil || status.error != nil || !status.rotating {
-                status.advancingRotation = false
-                emit(.status(status))
+        do {
+            if case .pending = try advanceRotation() {
+                queue.async { [weak self] in
+                    guard let self, self.status.advancingRotation, self.status.rotating else { return }
+                    try? self.runRotation()
+                }
+                return
             }
-        }
-        if case .pending = try advanceRotation() {
-            queue.async { [weak self] in
-                guard let self, self.status.advancingRotation, self.status.rotating else { return }
-                try? self.runRotation()
-            }
-        } else {
+        } catch {
             status.advancingRotation = false
+            status.recordFailure(error)
+            emit(.status(status))
+            throw error
         }
+        status.advancingRotation = false
+        emit(.status(status))
     }
 
     @discardableResult public func advanceRotation(cancel: Bool = false) throws -> SyncReplicaRotation {
@@ -1896,7 +1963,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         try requireNoRecovery()
         let notice: Data?
         if case let .unseen(hash) = status.rotation { notice = hash } else { notice = nil }
-        return try store.replicaPhrase(bytes: savedGroup.credentials, notice: notice, platform: platform)
+        do {
+            return try store.replicaPhrase(bytes: savedGroup.credentials, notice: notice, platform: platform)
+        } catch let error as CoreError where error.storeMessage == "The initial group changed. Review the workspace again." {
+            throw invalid("Finish syncing before showing the recovery phrase")
+        }
     }
 
     public func phraseSeen(_ hash: Data) throws {
@@ -1964,17 +2035,31 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func cancelPairing() throws {
         if pair == nil || slot.hasSaved(.pairing) {
-            guard try platform.pinRead() == nil || store.replicaRetired() else { throw invalid("This Mac has already installed sync.") }
-            if status.resumingPairing { closePreview() }
+            let data = try slot.read(.pairing)
+            if let data, let interrupted = try? JSONDecoder().decode(Cancellation.self, from: data) {
+                return try finishCancellation(interrupted)
+            }
+            let pending = try store.replicaActive() ? store.pendingReplicaInstallation() : nil
+            let rejoining = pending == nil && (slot.hasSaved(.rejoin) || data != nil) && (try? store.replicaRetired()) == true
+            guard try rejoining || (platform.pinRead() == nil && (!store.replicaActive() || pending != nil)) else {
+                throw invalid("This Mac has already installed sync.")
+            }
             let cancellation: Cancellation
-            if let data = try slot.read(.pairing) {
-                if let interrupted = try? JSONDecoder().decode(Cancellation.self, from: data) {
-                    return try finishCancellation(interrupted)
+            if let data {
+                let device = try JSONDecoder().decode(SavedPair.self, from: data).device
+                if let pending {
+                    let candidate = try SyncDeviceAction.restorePairingCredential(bytes: device).candidate()
+                    guard try syncCandidateCode(candidate: candidate) == pending.map({ String(format: "%02x", $0) }).joined() else {
+                        throw invalid("Pending installation belongs to another device")
+                    }
                 }
-                cancellation = .pending(try JSONDecoder().decode(SavedPair.self, from: data).device)
-            } else if try slot.hasSaved(.rejoin) || (!store.replicaRetired() && slot.activated) {
+                cancellation = .pending(device)
+            } else if slot.hasSaved(.rejoin) || slot.activated {
                 let saved = try savedGroup
                 guard !saved.creator else { throw invalid("There is no pairing to cancel.") }
+                if let pending, pending != (try store.replicaWriterIdentity(bytes: saved.credentials).device) {
+                    throw invalid("Pending installation belongs to another device")
+                }
                 cancellation = .admitted(saved.credentials)
             } else {
                 status.error = nil
@@ -1983,6 +2068,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 checkDisabled()
                 return
             }
+            if status.resumingPairing { closePreview() }
             try slot.save(JSONEncoder().encode(cancellation), as: .pairing)
             return try finishCancellation(cancellation)
         }
@@ -1990,6 +2076,20 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func finishCancellation(_ cancellation: Cancellation) throws {
+        if store.replicaActive(), try store.pendingReplicaInstallation() == nil {
+            let rejoining: Bool
+            switch cancellation {
+            case .admitted: rejoining = slot.hasSaved(.rejoin)
+            case .pending: rejoining = true
+            }
+            if try !rejoining || !store.replicaRetired() {
+                try slot.remove(.pairing)
+                status = WorkspaceSyncStatus()
+                nextSync = .now
+                stopPairing()
+                return
+            }
+        }
         switch cancellation {
         case .pending(let device):
             try store.cancelReplicaPairing(pairing: device, group: nil)

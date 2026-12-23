@@ -1,7 +1,7 @@
 mod recovery;
 pub use recovery::*;
 pub(super) mod rotation;
-pub use rotation::*;
+pub(crate) use rotation::*;
 mod replica_rotation;
 pub use replica_rotation::*;
 mod reenrollment;
@@ -317,7 +317,7 @@ impl WorkspaceStore {
         if self.replica_active() && !self.store.replica_retired()? {
             return Err(invalid("The workspace already joined."));
         }
-        restore_replica(bytes, platform, Some(self), false)
+        restore_replica(bytes, platform, Some(self), None)
     }
 
     pub fn schedule_replica(
@@ -464,6 +464,10 @@ impl WorkspaceStore {
     pub fn replica_pending(&self) -> Result<SyncReplicaPending, CoreError> {
         let counts = self.store.replica_pending()?;
         Ok(SyncReplicaPending { sealed: counts.sealed, edits: counts.edits, items: counts.items })
+    }
+
+    pub fn pending_replica_installation(&self) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.store.pending_replica_installation()?.map(|device| device.to_vec()))
     }
 
     pub fn cancel_replica_pairing(&self, pairing: Option<Vec<u8>>, group: Option<Vec<u8>>) -> Result<(), CoreError> {
@@ -673,60 +677,6 @@ impl SyncGroupAction {
         paced.acquire_initial(self.epoch.roster_tip(), seconds)
     }
 
-    fn prepare_device_rotation(
-        &self, workspace: &WorkspaceStore, lost: Vec<Vec<u8>>, keep: Vec<Vec<u8>>,
-        adapter: &Platform,
-    ) -> Result<(Lease, ararat_core::sync::membership::Proposal), CoreError> {
-        use ararat_core::sync::membership::{DeviceRotation, Proposal, RecoverySelection};
-        if !workspace.sync_can_change_membership()? {
-            return Err(invalid(
-                "Membership changes require an active verified writer.",
-            ));
-        }
-        let lost = device_ids(lost)?;
-        let keep = device_ids(keep)?;
-        let client = self.client(adapter)?;
-        let mut snapshot_id = [0; 16];
-        getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
-        let clock = rotation::paced_clock(&client, u64::MAX, |_| Ok(()));
-        let reader = self.client(adapter)?.with_relay_clock(&clock);
-        let (staged, _) = self.stage(&reader, workspace, None)?;
-        let seconds = client.time()?;
-        let lease = client.acquire_rotation(self.epoch.roster_tip(), snapshot_id, seconds)?;
-        let proposal = (|| {
-            let lease_id = lease.id;
-            let candidate = self.device.keys.candidate()?;
-            let clock = rotation::paced_clock(&client, 1500, |now| client.renew_rotation(lease_id, candidate, None, now));
-            let paced = self.client(adapter)?.with_relay_clock(&clock);
-            let seed = epoch_key(&self.secrets.content, self.epoch.group(), self.epoch.epoch(), "relay");
-            let state = CatchUp {
-                epoch: &self.epoch, previous: None, read_seed: &seed,
-                relay_millis: seconds.saturating_mul(1000), recovery_approval: None,
-            }.rotation_state(&paced, staged, &lease)?;
-            let proposal = Proposal::rotate(DeviceRotation {
-                epoch: &self.epoch,
-                author: &self.device.keys,
-                selection: RecoverySelection {
-                    lost: &lost,
-                    keep: &keep,
-                },
-                lease: lease.id,
-                snapshot_id,
-                cut: &state,
-            })?;
-            workspace.store.finish_check()?;
-            Ok(proposal)
-        })();
-        let proposal = match proposal {
-            Ok(proposal) => proposal,
-            Err(error) => {
-                if let Ok(now) = client.time() { let _ = client.release_initial(lease.id, now); }
-                return Err(error);
-            }
-        };
-        Ok((lease, proposal))
-    }
-
 }
 
 #[uniffi::export]
@@ -744,73 +694,6 @@ pub fn restore_sync_group(
     bytes: Vec<u8>,
     platform: Arc<dyn SyncPlatform>,
 ) -> Result<Arc<SyncGroupAction>, CoreError> {
-    restore_group(bytes, platform, None)
-}
-
-impl Credentials {
-    fn verified_bootstrap(&self, adapter: &Platform) -> Result<(ararat_core::sync::transport::Bootstrap, Arc<Roster>), CoreError> {
-        let client = Client::new(adapter, &self.origin, self.group, self.generation, Zeroizing::new(self.signing))?;
-        let bootstrap = client.bootstrap(client.time()?, &self.operator)?;
-        let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
-        if bootstrap.epoch < self.epoch {
-            return Err(invalid("The relay returned an older epoch."));
-        }
-        Ok((bootstrap, Arc::new(roster)))
-    }
-}
-
-#[uniffi::export]
-pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
-    restore_replica(bytes, platform, None, false)
-}
-
-fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Option<&WorkspaceStore>, replacing: bool) -> Result<Arc<SyncGroupAction>, CoreError> {
-    let credentials = Credentials::read(bytes)?;
-    let adapter = ReplicaTransport(Platform(platform));
-    let client = Client::new(&adapter, &credentials.origin, credentials.group,
-        credentials.generation, Zeroizing::new(credentials.signing))?;
-    let bootstrap = client.replica_bootstrap(client.time()?, &credentials.operator)?;
-    let roster = Roster::verify(&bootstrap.revisions, credentials.group, credentials.generation, credentials.genesis)?;
-    let keys = credentials.device_keys();
-    let local = keys.candidate()?.id;
-    let revisions = bootstrap.revisions.len() as u64;
-    let secrets = if let Some(workspace) = joining {
-        if bootstrap.epoch < credentials.epoch {
-            return Err(invalid("The relay returned an older epoch."));
-        }
-        let (target, _) = workspace.store.sync_paired_pin(local)?;
-        if !target.still_admitted(&keys, &roster)? {
-            return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
-        }
-        target.open_handoff(&keys, &roster, bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing admission handoff"))?)?
-    } else if replacing && bootstrap.epoch > credentials.epoch {
-        let handoff = bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing replacement handoff"))?;
-        let keys = roster.open_handoff(bootstrap.epoch, &local, &credentials.sealing, handoff)?;
-        EpochSecrets { content: Zeroizing::new(keys[1]), recovery: Zeroizing::new(keys[0]) }
-    } else {
-        if bootstrap.epoch != credentials.epoch || !roster.active_devices().iter().any(|(id,_)| *id == local) {
-            return Err(invalid("The initial group changed. Review the workspace again."));
-        }
-        EpochSecrets {
-            content: Zeroizing::new(credentials.content), recovery: Zeroizing::new(credentials.recovery),
-        }
-    };
-    let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &secrets.content)?;
-    if epoch.roster_tip() != bootstrap.tip || epoch.revision() != revisions {
-        return Err(invalid("Bootstrap does not match the signed roster."));
-    }
-    Ok(Arc::new(SyncGroupAction {
-        download: Mutex::new(Some(joining.and_then(|w| w.receive.lock().unwrap().join.take()).unwrap_or_default())),
-        origin: credentials.origin.clone(), operator: credentials.operator, epoch: Arc::new(epoch),
-        secrets, device: Arc::new(SyncDeviceAction { keys }),
-    }))
-}
-
-fn restore_group(
-    bytes: Vec<u8>,
-    platform: Arc<dyn SyncPlatform>,
-    restored: Option<&WorkspaceStore>,
-) -> Result<Arc<SyncGroupAction>, CoreError> {
     let credentials = Credentials::read(bytes)?;
     let adapter = Platform(platform);
     let (bootstrap, roster) = credentials.verified_bootstrap(&adapter)?;
@@ -818,11 +701,6 @@ fn restore_group(
         &credentials.signing,
     ));
     if !roster.active_devices().iter().any(|(id, _)| *id == device) {
-        if let Some(workspace) = restored
-            && workspace.store.sync_restored_device()? == Some(device)
-        {
-            workspace.store.fence_removed_sync(&roster, bootstrap.tip, bootstrap.epoch)?;
-        }
         return Err(invalid("Signed roster no longer admits this device"));
     }
     let secrets = if bootstrap.epoch == credentials.epoch {
@@ -858,6 +736,70 @@ fn restore_group(
         }),
     }))
 }
+
+impl Credentials {
+    fn verified_bootstrap(&self, adapter: &Platform) -> Result<(ararat_core::sync::transport::Bootstrap, Arc<Roster>), CoreError> {
+        let client = Client::new(adapter, &self.origin, self.group, self.generation, Zeroizing::new(self.signing))?;
+        let bootstrap = client.bootstrap(client.time()?, &self.operator)?;
+        let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
+        if bootstrap.epoch < self.epoch {
+            return Err(invalid("The relay returned an older epoch."));
+        }
+        Ok((bootstrap, Arc::new(roster)))
+    }
+}
+
+#[uniffi::export]
+pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
+    restore_replica(bytes, platform, None, None)
+}
+
+fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Option<&WorkspaceStore>, replacing: Option<&WorkspaceStore>) -> Result<Arc<SyncGroupAction>, CoreError> {
+    let credentials = Credentials::read(bytes)?;
+    let adapter = ReplicaTransport(Platform(platform));
+    let client = Client::new(&adapter, &credentials.origin, credentials.group,
+        credentials.generation, Zeroizing::new(credentials.signing))?;
+    let bootstrap = client.replica_bootstrap(client.time()?, &credentials.operator)?;
+    let roster = Roster::verify(&bootstrap.revisions, credentials.group, credentials.generation, credentials.genesis)?;
+    let keys = credentials.device_keys();
+    let local = keys.candidate()?.id;
+    let revisions = bootstrap.revisions.len() as u64;
+    let secrets = if let Some(workspace) = joining {
+        if bootstrap.epoch < credentials.epoch {
+            return Err(invalid("The relay returned an older epoch."));
+        }
+        let (target, _) = workspace.store.sync_paired_pin(local)?;
+        if !target.still_admitted(&keys, &roster)? {
+            return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
+        }
+        target.open_handoff(&keys, &roster, bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing admission handoff"))?)?
+    } else if let Some(workspace) = replacing
+        && workspace.store.remember_copy_removal(&roster, &bootstrap.revisions, local, None)?
+    {
+        return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
+    } else if replacing.is_some() && bootstrap.epoch > credentials.epoch {
+        let handoff = bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing replacement handoff"))?;
+        let keys = roster.open_handoff(bootstrap.epoch, &local, &credentials.sealing, handoff)?;
+        EpochSecrets { content: Zeroizing::new(keys[1]), recovery: Zeroizing::new(keys[0]) }
+    } else {
+        if bootstrap.epoch != credentials.epoch || !roster.active_devices().iter().any(|(id,_)| *id == local) {
+            return Err(invalid("The initial group changed. Review the workspace again."));
+        }
+        EpochSecrets {
+            content: Zeroizing::new(credentials.content), recovery: Zeroizing::new(credentials.recovery),
+        }
+    };
+    let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &secrets.content)?;
+    if epoch.roster_tip() != bootstrap.tip || epoch.revision() != revisions {
+        return Err(invalid("Bootstrap does not match the signed roster."));
+    }
+    Ok(Arc::new(SyncGroupAction {
+        download: Mutex::new(Some(joining.and_then(|w| w.receive.lock().unwrap().join.take()).unwrap_or_default())),
+        origin: credentials.origin.clone(), operator: credentials.operator, epoch: Arc::new(epoch),
+        secrets, device: Arc::new(SyncDeviceAction { keys }),
+    }))
+}
+
 
 #[derive(uniffi::Record)]
 pub struct SyncDailyLimit {
@@ -1064,23 +1006,5 @@ impl SyncPairingSponsor {
             .as_bytes()
             .ok_or_else(|| invalid("Invalid pairing message."))?;
         self.start(ke1.clone(), key.clone(), now)
-    }
-}
-
-#[uniffi::export]
-impl SyncRecoveryAction {
-    pub fn recovery_devices(&self) -> Vec<SyncDeviceStatus> {
-        self.group
-            .epoch
-            .roster()
-            .active_devices()
-            .into_iter()
-            .map(|(id, revision)| SyncDeviceStatus {
-                id: id.to_vec(),
-                revision,
-                own: false,
-                joined_with_phrase: self.group.epoch.roster().admitted_by_recovery(&id),
-            })
-            .collect()
     }
 }

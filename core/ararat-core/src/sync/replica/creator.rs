@@ -228,6 +228,15 @@ impl<'a> Creator<'a> {
     }
 }
 
+fn pending_installation(db: &Connection) -> Result<Option<Device>> {
+    if !installed(db)? { return Ok(None); }
+    let raw: Option<Vec<u8>> = db.query_row(
+        "SELECT image FROM sync_replica WHERE slot=1 AND prior IS NULL AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=0)",
+        [], |row| row.get(0),
+    ).optional()?;
+    raw.map(|raw| Ok(Rows::load(db, &raw)?.0.pin.stored.local)).transpose()
+}
+
 pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<Image>> {
     if !installed(db)? {
         if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
@@ -256,8 +265,12 @@ pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<I
         image.check_authority(&roster)?;
         if manifest.revision > image.revision()? { image.pin.stored = previous; }
     }
-    image.replaced_by = Some(roster.replacement_for(image.pin.stored.local)
-        .ok_or_else(|| invalid("Missing signed replacement"))?);
+    let local = image.pin.stored.local;
+    if roster.tip().members.contains_key(&local) { return Err(invalid("Missing signed retirement")); }
+    image.replaced_by = roster.replacement_for(local);
+    image.removed = image.replaced_by.is_none() || image.replaced_by.is_some_and(|id| {
+        !roster.tip().members.contains_key(&id) && roster.replacement_for(id).is_none()
+    });
     Ok(Some(image))
 }
 
@@ -273,6 +286,24 @@ impl Image {
 }
 
 impl Store {
+    pub fn remember_copy_removal(&self, roster: &Roster, entries: &[Vec<u8>], old: Device, candidate: Option<Device>) -> Result<bool> {
+        let removed = candidate.unwrap_or(old);
+        if roster.tip().members.contains_key(&removed) || roster.replacement_for(removed).is_some()
+            || roster.admission_revision(&removed).is_none() || roster.replacement_for(old) != candidate
+        {
+            return Ok(false);
+        }
+        self.with_replica_connection(|db, pins| {
+            let writer = Replica::load_writer(db, pins, true)?;
+            let local = writer.image.pin.stored.local;
+            if local != old && local != removed { return Err(invalid("Restored writer changed")); }
+            writer.check_pinned_roster(roster)?;
+            let proof = pack(&(roster.genesis_key, entries))?;
+            db.execute("INSERT OR REPLACE INTO sync_retirement VALUES(1,?1,?2)", params![local, proof])?;
+            Ok(true)
+        })
+    }
+
     pub fn remember_replacement(&self, epoch: &Epoch, entries: &[Vec<u8>], old: Device, new: Device) -> Result<()> {
         self.with_replica_connection(|db, pins| {
             let writer = Replica::load_writer(db, pins, true)?;
@@ -291,6 +322,10 @@ impl Store {
         self.with_replica(|r| Ok(!r.retired() && r.image.pin.stored.local == device))
     }
 
+    pub fn replica_removed(&self) -> Result<bool> {
+        self.with_replica_connection(|db, pins| Ok(retired(db, pins)?.is_some_and(|image| image.removed)))
+    }
+
     pub fn replica_retired(&self) -> Result<bool> {
         if !self.replica_active() { return Ok(false); }
         self.with_replica_connection(|db, pins| {
@@ -300,6 +335,10 @@ impl Store {
             }
             Ok(retired(db, pins)?.is_some())
         })
+    }
+
+    pub fn pending_replica_installation(&self) -> Result<Option<Device>> {
+        self.with_replica_connection(|db, _| pending_installation(db))
     }
 
     pub fn cancel_replica_pairing(&self, device: Device) -> Result<()> {
@@ -320,12 +359,7 @@ impl Store {
                 return Err(invalid("This Mac has already installed sync."));
             }
             if installed(tx)? {
-                let raw: Vec<u8> = tx.query_row(
-                    "SELECT image FROM sync_replica WHERE slot=1 AND prior IS NULL AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=0)",
-                    [], |row| row.get(0),
-                )?;
-                let (image, _, _) = Rows::load(tx, &raw)?;
-                if image.pin.stored.local != device {
+                if pending_installation(tx)? != Some(device) {
                     return Err(invalid("Pending installation belongs to another device"));
                 }
                 tx.execute_batch("DELETE FROM sync_replica; DELETE FROM sync_rows;
