@@ -1,8 +1,11 @@
+#[path = "../../ararat-core/tests/fixtures/test_folder.rs"]
+mod test_folder;
+
 use ararat_ffi::*;
 
 #[test]
 fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness() {
-    let path = std::env::temp_dir().join(format!("matrix-review-{}.sqlite", std::process::id()));
+    let path = test_folder::create().join("workspace.sqlite");
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let w = "matrix-review".to_string();
@@ -86,7 +89,7 @@ fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness(
 
 #[test]
 fn an_unloaded_space_switch_loads_only_a_remembered_or_recent_row() {
-    let path = std::env::temp_dir().join(format!("matrix-review-unloaded-{}.sqlite", std::process::id()));
+    let path = test_folder::create().join("workspace.sqlite");
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let (w, fresh) = ("unloaded-history".to_string(), "unloaded-fresh".to_string());
@@ -127,7 +130,7 @@ fn an_unloaded_space_switch_loads_only_a_remembered_or_recent_row() {
 }
 #[test]
 fn showing_the_current_space_keeps_an_empty_selection_in_a_window_that_never_left() {
-    let path = std::env::temp_dir().join(format!("matrix-review-current-space-{}.sqlite", std::process::id()));
+    let path = test_folder::create().join("workspace.sqlite");
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let window = "current-space".to_string();
@@ -151,7 +154,7 @@ fn showing_the_current_space_keeps_an_empty_selection_in_a_window_that_never_lef
 
 #[test]
 fn switching_back_restores_empty_and_valid_selections_but_skips_an_archived_selection() {
-    let path = std::env::temp_dir().join(format!("matrix-review-departures-{}.sqlite", std::process::id()));
+    let path = test_folder::create().join("workspace.sqlite");
     assert!(!path.exists());
     let open = || WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let store = open();

@@ -1,6 +1,9 @@
 //! The fixture is synthetic, built from the notes on Arc's format. The importer has also read
 //! the owner's real `StorableSidebar.json` (Arc 1.171) without error.
 
+#[path = "fixtures/test_folder.rs"]
+mod test_folder;
+
 use ararat_core::import::arc_sidebar;
 use ararat_core::model::{ItemKind, Lifecycle, Orientation, Profile};
 
@@ -403,7 +406,7 @@ fn malformed_pairs_are_counted_and_skipped_without_discarding_valid_state() {
 #[test]
 fn imported_window_state_reopens_locally_without_entering_the_journal() {
     use ararat_core::{import::arc_sidebar, storage::Store};
-    let path = std::env::temp_dir().join(format!("import-windows-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let path = test_folder::create().join("workspace.sqlite");
     let (ws, _) = arc_sidebar(FIXTURE, Some(WINDOWS), None, None, None, None).unwrap();
     let (store, _) = Store::open(&path).unwrap();
     store.write(ws.to_ops());
