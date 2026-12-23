@@ -4,7 +4,7 @@ title: 配備の前に，staging で新しい同期を本番と同じ入口で�
 status: In Progress
 assignee: []
 created_date: '2026-12-22T13:23:03Z'
-updated_date: '2026-12-23T04:38:51Z'
+updated_date: '2026-12-23T04:40:03Z'
 labels: []
 dependencies: []
 priority: high
@@ -33,4 +33,6 @@ ordinal: 133000
 2026-12-23: 手元の道具ができ，審査で差し戻し 1 件（slot 以外の失敗で試験が終わり，記録が残らない）．本番と staging の構成は変更の前と同じ．直しと，交代 → 回収 → 新しい Mac の参加の追加を，07 の版の上で行う（syncbusy-review-2-13.md）．
 
 2026-12-23: 道具を develop に統合した（ce34a64f）．残り: #2（v1 のペアリング，除名，交代，復旧は道具に無い．範囲を design に確認中），#4（今の版で 30 分の local を 1 回．17r の統合の後），#6（design の実行）．照合は reports/syncrecover-review-52.md．
+
+2026-12-23（決定 280）: #2 は，0.0.9 の試験 15 件を同じ版の手元の中継でもう一度流し，配備した Worker は道具の今の範囲（作成，bootstrap，manifest，blob の送受信）で確認する．本番の今の版との間で，v1 のペアリング，除名，lease，ack の処理に差があれば，その要求だけを道具に足す．#4 は 17r と TASK-142 の統合の後に 1 回流す．
 <!-- SECTION:NOTES:END -->
