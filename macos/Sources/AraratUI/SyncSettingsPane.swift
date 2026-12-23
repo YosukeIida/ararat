@@ -740,6 +740,9 @@ struct SyncSettingsPane: View {
     private var deviceCard: some View {
         card("Devices") {
             if let notice = model.status.movedNotice { Text(verbatim: notice) }
+            if let notice = model.status.phraseNotice {
+                Text(verbatim: notice).background { SettingsMarker(id: "sync-phrase-notice") }
+            }
             if case .unseen = model.status.rotation, let message = model.status.operationMessage {
                 Text(verbatim: message)
             }

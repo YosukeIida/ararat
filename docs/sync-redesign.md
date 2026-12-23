@@ -14,6 +14,13 @@ Keep one SQLite Durable Object (DO) per deployment generation, including the loc
 
 An item here groups one logical entity including existence and all fields, generations, raw causal maxima, dependencies, clocks and unknown versions. A standalone setting or independent record has its own key. Use canonical CBOR and domain-separated hashes and signatures throughout. Derive a separate name key per epoch via HKDF. Use the full HMAC over family and stable internal ID as the 32-byte external ID. Encrypt each replacement under the epoch content key with XChaCha20-Poly1305, fresh nonce, 1 KiB padding and no compression. Bind protocol, group, epoch, author, operation ID, external ID, generation and version in AAD. Sign the ciphertext digest including header and nonce. Recompute names after decryption. Never expose the internal ID or field names. The relay sees IPs, writers, timing, size buckets and which items change together. Generation and version survive rotation, so the relay can link items across epochs and track updates. Anyone with relay data and a removed Mac’s records can learn when previously known items changed or were deleted, but cannot read the changes or the names of items created after removal.
 
+When replacing a restored copy older than the signed collection boundary, the Mac always verifies the signatures and chain from the boundary manifest to the head. If the independent pin is at or above the boundary, the chain must also pass through the pin’s hash. The range from the copy’s position to the boundary cannot be verified because its proofs have been collected. For that range the Mac checks only the boundary’s signature and that neither the copy nor the pin contradicts it. If collection advances while the Mac is fetching the proofs from the boundary and the relay returns 409, fetch the head, boundary and proofs again once and verify from the start. If the copy’s revision, unsent edit count, pin presence or need to discard then differs from what was approved, ask again without discarding anything.
+
+Two kinds of copy cannot be replaced. Sync stops and the edits stay on the Mac. In either case, remove this Mac from another Mac, use the button on the screen to check again, then pair it. Its unsent edits are kept.
+
+- A copy at or above the boundary made before a key rotation, when this Mac’s saved keys are from after the rotation. Without the old key the Mac cannot compare the copy with the rotated state.
+- A copy made during a key rotation, before the Mac installed the keys it had received.
+
 ### Storage layout
 
 A device incarnation is a registered writer identity. Replacement fences the old identity, making its writes invalid (§§3–4 of the protocol). A pin is the verified position kept independently in Keychain. A cut is the complete state at a given group revision. The signed manifest identifies that cut (§3).
@@ -148,6 +155,8 @@ The joining Mac also trusts the relay’s collection floor from F up to the star
 
 If the relay reports a floor too early within this range, the joining Mac loses the evidence of deletions at or below that floor. It keeps checking tombstones after the new floor and keeps its own commit records.
 
+If the relay reports a floor ahead of the real one and a Mac that trusts it rotates the keys, the other Macs stop syncing with a history conflict. The rotating Mac omits tombstones at or below the floor it trusts from the new base, while each receiving Mac compares tombstones using the floor it knows. The rotating Mac also stops later while the real floor remains behind the one it trusted. Sync does not resume automatically even after the relay answers correctly again. For now, removing and pairing a stopped Mac again or recovering with the phrase does not restore sync either (TASK-145). This can happen when either a newly joined Mac or an existing one rotates. Checking the boundary signature alone does not prevent it, because the relay can present a genuine manifest from a position not yet collected. Deleted tabs still do not return and unsent edits stay on each Mac. This does not happen with an honest relay. TASK-143 tracks preventing the stop.
+
 ### A restore blocking an ACK
 
 Keep verifying and pinning new revisions while a queued restore blocks the ACK. The first time this Mac observes both a pending restore and an ACK limit (ack_limit) below the verified revision, save the relay time from GET /v1/time. If the request fails, try again on the next sync. Keep one start time for this Mac’s sync state. Reports, retries, new operation IDs, additional restores, restarts and key rotations leave it unchanged. Clear it when the ACK limit catches up to the verified revision or when no restores remain pending. The next restore gets a new start time even if other edits are still queued. A daily quota pause alone is temporary.
@@ -196,7 +205,7 @@ When sync stops because of a clock conflict or missing proofs, show the heading,
 
 Ask once to replace the restored Mac and reset its state only when the copy predates the verified signed collection boundary. A 409 or network failure alone does not qualify. Normal replacement preserves edits at or above the boundary. Show “This copy will keep its unsent edits. If you still use the original Mac, it will stop syncing until you pair it again.” Never reset a copy automatically, even after 30 days away. Keep the restored copy heading and show both device IDs in their usual places. Use only reads before confirmation. Cancel changes nothing. Ask again if the unsent edit count, copy revision or roster changes.
 
-Keep a SQLite backup before replacement. Reject rollback or divergence from any independent pin and check the history chain if that pin is at or above the boundary. After admission, resume the same operation ID on restart. Discard unsent edits in the transaction that installs the current state and pin. Preserve local-only data and show the usual reset completion notice.
+Keep a SQLite backup before replacement. Reject rollback or divergence from any independent pin. §1 defines how much of the history chain is verified. After admission, resume the same operation ID on restart. Discard unsent edits in the transaction that installs the current state and pin. Preserve local-only data and show the usual reset completion notice.
 
 | Location | Text |
 |---|---|

@@ -466,6 +466,10 @@ impl WorkspaceStore {
         Ok(SyncReplicaPending { sealed: counts.sealed, edits: counts.edits, items: counts.items })
     }
 
+    pub fn saved_epoch(&self) -> Result<u64, CoreError> {
+        Ok(self.store.saved_epoch()?)
+    }
+
     pub fn missing_key_writer(&self) -> Result<Option<Vec<u8>>, CoreError> {
         Ok(self.store.missing_key_writer()?.map(|id| id.to_vec()))
     }
@@ -764,7 +768,8 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
     let client = Client::new(&adapter, &credentials.origin, credentials.group,
         credentials.generation, Zeroizing::new(credentials.signing))?;
     let bootstrap = client.replica_bootstrap(client.time()?, &credentials.operator)?;
-    let roster = Roster::verify(&bootstrap.revisions, credentials.group, credentials.generation, credentials.genesis)?;
+    let checked = |e: StoreError| if replacing.is_some() { reenrollment::unverified(e) } else { e.into() };
+    let roster = Roster::verify(&bootstrap.revisions, credentials.group, credentials.generation, credentials.genesis).map_err(checked)?;
     let keys = credentials.device_keys();
     let local = keys.candidate()?.id;
     let revisions = bootstrap.revisions.len() as u64;
@@ -783,7 +788,7 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
         return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
     } else if replacing.is_some() && bootstrap.epoch > credentials.epoch {
         let handoff = bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing replacement handoff"))?;
-        let keys = roster.open_handoff(bootstrap.epoch, &local, &credentials.sealing, handoff)?;
+        let keys = roster.open_handoff(bootstrap.epoch, &local, &credentials.sealing, handoff).map_err(checked)?;
         EpochSecrets { content: Zeroizing::new(keys[1]), recovery: Zeroizing::new(keys[0]) }
     } else {
         if bootstrap.epoch != credentials.epoch || !roster.active_devices().iter().any(|(id,_)| *id == local) {
@@ -793,9 +798,9 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
             content: Zeroizing::new(credentials.content), recovery: Zeroizing::new(credentials.recovery),
         }
     };
-    let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &secrets.content)?;
+    let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &secrets.content).map_err(checked)?;
     if epoch.roster_tip() != bootstrap.tip || epoch.revision() != revisions {
-        return Err(invalid("Bootstrap does not match the signed roster."));
+        return Err(invalid(if replacing.is_some() { "Invalid replacement history" } else { "Bootstrap does not match the signed roster." }));
     }
     Ok(Arc::new(SyncGroupAction {
         download: Mutex::new(Some(joining.and_then(|w| w.receive.lock().unwrap().join.take()).unwrap_or_default())),

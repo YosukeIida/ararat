@@ -145,6 +145,10 @@ impl WorkspaceStore {
 
 }
 
+pub(super) fn unverified(_: StoreError) -> CoreError {
+    invalid("Invalid replacement history")
+}
+
 fn replacement_review(
     workspace: &WorkspaceStore, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>,
 ) -> Result<SyncReplacementReview, CoreError> {
@@ -232,13 +236,13 @@ fn replace_writer(
         old.group,
         old.generation,
         old.genesis,
-    )?);
+    ).map_err(unverified)?);
     check_replacement(workspace, &roster, &bootstrap.revisions, old_device, new, expected)?;
     let handoff = bootstrap
         .handoff
         .ok_or_else(|| invalid("Replacement handoff is unavailable."))?;
     let payload =
-        roster.open_handoff(bootstrap.epoch, &new, &replacement.keys.sealing, &handoff)?;
+        roster.open_handoff(bootstrap.epoch, &new, &replacement.keys.sealing, &handoff).map_err(unverified)?;
     let secrets = EpochSecrets {
         content: Zeroizing::new(payload[1]),
         recovery: Zeroizing::new(payload[0]),
@@ -247,10 +251,10 @@ fn replace_writer(
         roster.clone(),
         bootstrap.epoch,
         &secrets.content,
-    )?);
+    ).map_err(unverified)?);
     if epoch.roster_tip() != bootstrap.tip {
         return Err(invalid(
-            "Replacement bootstrap does not match the verified roster.",
+            "Invalid replacement history",
         ));
     }
     epoch

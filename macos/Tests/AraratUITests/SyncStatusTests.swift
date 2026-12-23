@@ -55,6 +55,11 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var steps: [Bool] = []
     var completeReplacement = false
     var replacementError: CoreError?
+    var reviewError: CoreError?
+    override func reviewReplicaReplacement(credentials: Data, platform: SyncPlatform) throws -> SyncReplacementReview {
+        if let reviewError { throw reviewError }
+        return try super.reviewReplicaReplacement(credentials: credentials, platform: platform)
+    }
     var newReset: SyncCopyReset?
     var confirmations: [SyncReplacementReview] = []
     override func refreshReplicaReplacement(credentials: Data, review: SyncReplacementReview, platform: SyncPlatform) throws -> SyncReplacementReview {
@@ -64,6 +69,11 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         var refreshed = review
         refreshed.reset = newReset
         return refreshed
+    }
+    var epochs: (before: UInt64, after: UInt64)?
+    override func savedEpoch() throws -> UInt64 {
+        guard let epochs else { return try super.savedEpoch() }
+        return confirmations.isEmpty ? epochs.before : epochs.after
     }
     override func replaceReplicaWriter(credentials: Data, review: SyncReplacementReview, platform: SyncPlatform) throws -> Data {
         confirmations.append(review)
@@ -2239,6 +2249,76 @@ func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
     store.replacementError = .Store(message: "Relay request failed")
     #expect(throws: CoreError.self) { try sync.confirmReplacement(discard) }
     #expect(store.confirmations.count == 2 && store.confirmations.last?.reset?.edits == 2)
+}
+
+@Test @MainActor
+func failedReplacementChecksExplainHowToSyncAgain() async throws {
+    let text = "Ararat couldn’t verify this Mac’s sync data. Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, then click Resume Replacement here and pair it."
+    let phrase = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, then click Resume Replacement here and pair it."
+    let changed = "The sync group changed. Try again."
+    let changing = phrase.replacingOccurrences(of: "before the recovery phrase changed", with: "while the recovery phrase was changing")
+    for (reason, expected) in [("Invalid prior content key", phrase), ("The copy has a pending rotation handoff", changing), ("Invalid item order", text), ("Finish pending sync recovery first", "Finish pending sync recovery first"), ("Invalid replacement rotation", text), ("Invalid replacement history", text),
+                               ("Invalid sync signature", text), ("Collection boundary conflicts with pin", text), ("Invalid base chunk", text),
+                               ("Bootstrap did not reach the advertised roster", text), ("Unauthorized state writer", "Unauthorized state writer"), ("Roster does not extend pinned authority", "Roster does not extend pinned authority"),
+                               ("Replacement head changed", changed), ("Missing replacement rotation proofs", changed), ("Unknown roster revision", changed),
+                               ("Invalid saved sync state", "Invalid saved sync state"), ("Relay returned HTTP 404", "Relay returned HTTP 404")] {
+        let (path, platform, store, slot) = try statusParts()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        store.recordPolls = true
+        store.pollError = .Store(message: "Restored sync writer")
+        sync.tick()
+        try await waitUntil { model.status.restoredWriter != nil }
+        store.reviewError = .Store(message: reason)
+        #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+        try await waitUntil { model.status.error == expected.replacingOccurrences(of: "Resume Replacement", with: "Review Replacement…") }
+        #expect(!model.status.replacing)
+        store.replacementError = .Store(message: reason)
+        let old = try #require(model.status.restoredWriter?.device)
+        let review = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
+            candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
+        #expect(throws: CoreError.self) { try sync.confirmReplacement(review) }
+        try await waitUntil { model.status.error != nil }
+        #expect(model.status.error == expected && model.status.replacing)
+        store.retired = true
+        #expect(throws: CoreError.self) { try sync.resumeReplacement() }
+        try await waitUntil { model.status.canRejoin }
+        #expect(!model.status.replacing && model.status.restoredWriter == nil)
+    }
+}
+
+@Test(arguments: [(UInt64(1), UInt64(2), false, true), (1, 1, false, false), (1, 2, true, false)]) @MainActor
+func replacingACopyFromBeforeAPhraseChangeAsksToCheckThePhrase(before: UInt64, after: UInt64, unseen: Bool, shown: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    store.recordPolls = true
+    store.pollError = .Store(message: "Restored sync writer")
+    sync.tick()
+    try await waitUntil { model.status.restoredWriter != nil }
+    let old = try #require(model.status.restoredWriter?.device)
+    store.epochs = (before, after)
+    store.completeReplacement = true
+    if unseen { store.rotation = .unseen(hash: Data([8])) }
+    try sync.confirmReplacement(WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
+        candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil)))
+    store.pollError = nil
+    sync.tick(force: true)
+    try await waitUntil { model.status.restoredWriter == nil && model.status.membershipAvailable && model.status.rotation == store.rotation }
+    #expect(model.status.phraseNotice == (shown ? "The recovery phrase changed after this backup was made. Check that you have the current phrase in Sync settings." : nil))
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    host.frame = NSRect(x: 0, y: 0, width: 700, height: 1200)
+    host.layoutSubtreeIfNeeded()
+    func marked(_ view: NSView) -> Bool {
+        view.identifier?.rawValue == "sync-phrase-notice" || view.subviews.contains(where: marked)
+    }
+    #expect(marked(host) == shown)
 }
 
 @Test @MainActor

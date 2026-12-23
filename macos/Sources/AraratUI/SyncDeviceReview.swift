@@ -193,6 +193,11 @@ extension WorkspaceSync.Replacement {
 }
 
 extension WorkspaceSyncStatus {
+    var phraseNotice: String? {
+        guard phraseChanged, rotation == .idle else { return nil }
+        return "The recovery phrase changed after this backup was made. Check that you have the current phrase in Sync settings."
+    }
+
     var movedNotice: String? {
         guard let id = previousDevice, devices.contains(where: { $0.id == id && !$0.own }) else { return nil }
         return "If you no longer use your previous Mac (\(SyncDeviceList.shortID(id))), remove it under Devices."
