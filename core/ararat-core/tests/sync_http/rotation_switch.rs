@@ -77,10 +77,27 @@ enum Followup {
 }
 
 fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
+    run(remove, race, followup, loopback(), GENERATION, None);
+}
+
+#[test]
+#[ignore]
+fn rehearsal() {
+    let generation = rehearsal_generation();
+    let origin = rehearsal_origin();
+    let clock = CurlTransport(origin);
+    let time = SyncClient::new(&clock, origin, GROUP, generation, Zeroizing::new(A))
+        .unwrap().time().unwrap();
+    run(true, true, None, origin, generation, Some(time));
+}
+
+fn run(remove: bool, race: bool, followup: Option<Followup>, origin: &str, generation: Group, time: Option<u64>) {
+    let live = time.is_some();
+    let start = time.unwrap_or(NOW);
     let later = followup.is_some();
-    let relay = Relay::default();
-    relay.relay_time.set(NOW);
-    let g = Genesis::generate(loopback().into(), GENERATION).unwrap();
+    let relay = Relay { live, ..Relay::default() };
+    relay.relay_time.set(start);
+    let g = Genesis::generate(origin.into(), generation).unwrap();
     let first = g.epoch().unwrap();
     let operator = public_key(&OPERATOR);
     let peer = DeviceKeys::generate().unwrap();
@@ -88,9 +105,9 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     let client = |keys: &DeviceKeys| {
         SyncClient::new(
             &relay,
-            loopback(),
+            origin,
             first.group(),
-            GENERATION,
+            generation,
             keys.signing.clone(),
         )
         .unwrap()
@@ -98,7 +115,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     };
     let a = client(&g.keys);
     let b = client(&peer);
-    a.create_replica(&g, &operator, &g.request.sign(&OPERATOR), NOW)
+    a.create_replica(&g, &operator, &g.request.sign(&OPERATOR), start)
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store");
@@ -120,7 +137,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     Replica::install(&db, &pins, pin, dir, Map::default(), State::default()).unwrap();
     let mut mac = Replica::open(&db, &pins).unwrap();
     let invitation = [5; 16];
-    a.create_pair(invitation, NOW).unwrap();
+    a.create_pair(invitation, start).unwrap();
     b.reserve_pair(invitation, other.sign).unwrap();
     let proposal = Proposal::add(
         &first,
@@ -143,7 +160,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     let epoch = Epoch::verify_roster(
         &[g.roster.clone(), proposal.roster],
         first.group(),
-        GENERATION,
+        generation,
         signer.sign,
         &g.secrets.content,
     )
@@ -153,7 +170,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     };
     let old = read(&g.secrets.content, 1);
     let phrase = g.secrets.phrase().unwrap();
-    a.lookup_replica_recovery(&phrase, NOW).unwrap();
+    a.lookup_replica_recovery(&phrase, start).unwrap();
     let ack = |mac: &mut Replica<'_>, now| {
         let poll = mac.periodic_sync(
             &a,
@@ -166,13 +183,13 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         assert_eq!(poll.sync.unwrap(), Progress::Current);
         assert_eq!(poll.ack, Some(Ok(())));
     };
-    ack(&mut mac, NOW);
+    ack(&mut mac, start);
     let status = || {
         let (code, bytes) = http("/rotation-status", "GET", &[], &[]);
         assert_eq!(code, 200);
         decode(&bytes, 256).unwrap()
     };
-    assert_eq!(status(), array([uint(2), uint(1), uint(1)]));
+    if !live { assert_eq!(status(), array([uint(2), uint(1), uint(1)])); }
     let ids = if remove { vec![other.id] } else { vec![] };
     let prepare = |mac: &mut Replica<'_>, lost: &[Device], reviewed: &[Device]| {
         mac.prepare_rotation(
@@ -185,7 +202,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     };
     assert!(prepare(&mut mac, &[signer.id], &[]).is_err());
     assert!(prepare(&mut mac, &[other.id], &[]).is_err());
-    let now = NOW + 61;
+    let now = if live { a.time().unwrap() } else { start + 61 };
     relay.relay_time.set(now);
     let advance = |mac: &mut Replica<'_>, cancel| {
         mac.advance_rotation(
@@ -243,6 +260,11 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
             State::default(),
         )
         .unwrap();
+    }
+    if live {
+        let mut peer = Replica::open(&peer_db, &peer_pins).unwrap();
+        rehearsal::exercise(&relay, &mut mac, &mut peer, &a, &b, &g, &epoch, other.id);
+        return;
     }
     if let Some(Followup::Interrupt(case)) = followup {
         let begin = |mac: &mut Replica<'_>| prepare(mac, &[], &[]).unwrap();
@@ -646,7 +668,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         let roster = ararat_core::sync::roster::Roster::verify(
             &boot.revisions,
             first.group(),
-            GENERATION,
+            generation,
             signer.sign,
         )
         .unwrap();
@@ -660,7 +682,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         let current = Epoch::verify_roster(
             &boot.revisions,
             first.group(),
-            GENERATION,
+            generation,
             signer.sign,
             &keys.content,
         )
@@ -790,7 +812,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
     let roster = ararat_core::sync::roster::Roster::verify(
         &bootstrap.revisions,
         first.group(),
-        GENERATION,
+        generation,
         signer.sign,
     )
     .unwrap();
@@ -811,7 +833,7 @@ fn rotate(remove: bool, race: bool, followup: Option<Followup>) {
         .lookup_replica_recovery(&restored.phrase().unwrap(), now)
         .unwrap();
     let next = offer
-        .verify_roster(GENERATION, &bootstrap.revisions)
+        .verify_roster(generation, &bootstrap.revisions)
         .unwrap();
     assert_eq!(next.epoch(), 2);
     assert_eq!(
@@ -1072,24 +1094,27 @@ fn pair_after_collection(
             .unwrap()
             .is_none()
     );
-    let key = edit("changed").key;
+    let key = edit(if relay.live { "a-0" } else { "changed" }).key;
     let collected = next.roster().active_devices().len() == 1;
     let keys = DeviceKeys::generate().unwrap();
+    let origin = if relay.live { rehearsal_origin() } else { loopback() };
     let c = SyncClient::new(
         relay,
-        loopback(),
+        origin,
         next.group(),
-        GENERATION,
+        next.generation(),
         keys.signing.clone(),
     )
     .unwrap()
     .for_replica_pair();
     let mut interrupted = JoinDownload::default();
-    if collected {
+    if collected && !relay.live {
         let offer = c.lookup_replica_recovery(&secrets.phrase().unwrap(), now).unwrap();
         relay.trip.set(Some(("base", "429")));
         let error = RecoveryCandidate::read(&c, &offer, &keys, &operator, &mut interrupted).err().unwrap();
         assert_eq!(error, StoreError::http(429));
+    }
+    if collected {
         owner
             .queue(
                 vec![Operation {
@@ -1105,13 +1130,6 @@ fn pair_after_collection(
             assert_eq!(poll.sync.unwrap(), Progress::Current);
             assert_eq!(poll.ack, Some(Ok(())));
         }
-        for _ in 0..120 {
-            let (_, answer) = http("/rotation-status", "GET", &[], &[]);
-            if decode(&answer, 256).unwrap() == array([uint(1), uint(1), uint(5)]) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
     }
     let send = |owner: &mut Replica<'_>, operation: Operation| {
         owner.queue(vec![operation], vec![]).unwrap();
@@ -1120,18 +1138,42 @@ fn pair_after_collection(
             Progress::Current
         );
     };
-    if !collected {
-        send(owner, edit("overlay"));
-        send(owner, Operation { key: edit("overlay").key, verb: Verb::Delete, body: None });
-    }
-    let (pin, floors) = owner.pairing_pin(a, next, &secrets.content).unwrap();
-    assert_eq!(pin.floor, if collected { 5 } else { 1 });
+    let (pin, floors) = if relay.live {
+        let start = std::time::Instant::now();
+        loop {
+            let (pin, floors) = owner.pairing_pin(a, next, &secrets.content).unwrap();
+            if pin.floor == pin.revision {
+                eprintln!("collection floor={} waited_ms={}", pin.floor, start.elapsed().as_millis());
+                break (pin, floors);
+            }
+            assert!(start.elapsed().as_secs() < 120, "collection did not reach {}", pin.revision);
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+    } else {
+        if collected {
+            for _ in 0..120 {
+                let (_, answer) = http("/rotation-status", "GET", &[], &[]);
+                if decode(&answer, 256).unwrap() == array([uint(1), uint(1), uint(5)]) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        if !collected {
+            send(owner, edit("overlay"));
+            send(owner, Operation { key: edit("overlay").key, verb: Verb::Delete, body: None });
+        }
+        let result = owner.pairing_pin(a, next, &secrets.content).unwrap();
+        assert_eq!(result.0.floor, if collected { 5 } else { 1 });
+        result
+    };
+    let now = if relay.live { a.time().unwrap() } else { now };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("third");
     let backup = dir.path().join("backup");
     let pins = Arc::new(MemoryPins::default());
     let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
-    if collected {
+    if collected && !relay.live {
         let offer = c.lookup_replica_recovery(&secrets.phrase().unwrap(), now).unwrap();
         let monitor = Connection::open(&path).unwrap();
         let version = || monitor.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).unwrap();
@@ -1182,7 +1224,7 @@ fn pair_after_collection(
     let roster = ararat_core::sync::roster::Roster::verify(
         &boot.revisions,
         next.group(),
-        GENERATION,
+        next.generation(),
         g.keys.candidate().unwrap().sign,
     )
     .unwrap();
@@ -1192,12 +1234,32 @@ fn pair_after_collection(
     let epoch = Epoch::verify_roster(
         &boot.revisions,
         next.group(),
-        GENERATION,
+        next.generation(),
         g.keys.candidate().unwrap().sign,
         &opened.content,
     )
     .unwrap();
     store.sync_backup(backup.clone()).unwrap();
+    if relay.live {
+        let choices = ararat_core::sync::initial::Choices::default();
+        let mut download = JoinDownload::default();
+        let joined = Creator::join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+        let preview = joined.preview(&backup, &choices).unwrap();
+        drop(joined);
+        let joined = Creator::approved_join(&store, &c, &epoch, &opened.content, &mut download).unwrap();
+        joined.install(&store, &backup, &choices, preview.approved_content).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let third = Replica::open(&db, &*pins).unwrap();
+        assert!(!third.state().frontiers().contains_key(&key));
+        let mut expected = owner.state().frontiers();
+        if let Some(deleted) = expected.remove(&key) {
+            assert!(deleted.iter().all(|entry| entry.operation.body.is_none()));
+        }
+        assert_eq!(third.state().frontiers(), expected);
+        eprintln!("new Mac joined after collection");
+        rehearsal::recover(relay, &epoch, &opened, &third);
+        return;
+    }
     struct During<'a> {
         relay: &'a Relay,
         starts: Cell<u8>,
@@ -1281,9 +1343,9 @@ fn pair_after_collection(
     let client = |t| {
         SyncClient::new(
             t,
-            loopback(),
+            origin,
             next.group(),
-            GENERATION,
+            next.generation(),
             keys.signing.clone(),
         )
         .unwrap()
@@ -1314,9 +1376,9 @@ fn pair_after_collection(
         };
         let failed = SyncClient::new(
             &transport,
-            loopback(),
+            origin,
             next.group(),
-            GENERATION,
+            next.generation(),
             keys.signing.clone(),
         )
         .unwrap()
@@ -1486,3 +1548,6 @@ fn pair_after_collection(
         Some(b"false".as_slice())
     );
 }
+
+#[path = "rehearsal.rs"]
+mod rehearsal;
