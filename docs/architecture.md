@@ -99,6 +99,10 @@ command and bypasses the two General › Links switches and the meeting exemptio
 A page-initiated close dismisses its Peek. When an initial navigation becomes a
 download, the empty Peek closes and Chromium continues the download.
 
+VoiceOver identifies Peek as a dialog named “Peek”. Its 36 pt bar shows the connection state, the same shortened URL as the address field and Open as Tab (⌘O). When Peek reopens, only the focused button has a focus ring. The address stays blank for an empty URL or `about:blank`. The tooltip and VoiceOver provide the full URL. A progress line runs along the lower edge while loading.
+
+⌘F opens Find 8 pt inside the top and right edges of the focused page. The bar is 40 pt high and up to 380 pt wide. Below 300 pt of bar width, Find hides the magnifying glass and divider to leave room for the query and match count. In a 240 pt pane, 68 pt remain for the query and 64 pt for the count. A 2 pt inner border indicates focus. An empty query or no matches disables both arrows. VoiceOver announces changes to the right-aligned count and Not found.
+
 - Compositor: **C1** stays (ours). Only C1 met the tab-switch condition in the 2026-11-07 measurement; C2 costs about two refreshes per switch, which matches Ardia's finding for the shared path. C3 is not measured, because C1 meets the first condition. Neither candidate stops painting while covered: rAF drops to about 18 per second instead of 0 (an uncovered window runs 165), so occlusion is a gap of both, not a reason to choose; it goes to the unit that wires window occlusion. Background: the eight hidden tabs' counters were never written (`null`), which means their rAF never ran; the CPU samples read 0.0 %, but the `ps` pattern was not checked against the helper names, so CPU stays unverified. The first resize run under C1 dropped 24 frames and the other nine none; the cause is not known.
 
   Measured 2026-11-07 on the official build (out/Ararat, 157.0.8103.39), Mac Studio, one display at 3440×1440 and 165 Hz (one refresh 6.1 ms; the condition's 120 Hz refresh is 8.3 ms). Median / worst of each scenario's runs:

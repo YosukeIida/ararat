@@ -320,7 +320,7 @@ SMALL = dimension("LittleWindowBar","commandBarWidth")
 assert (sizes["menuInset"],sizes["menuRowRadius"])==(MENU_INSET,OPTION_RADIUS)
 assert MENU_RADIUS==MENU_INSET+OPTION_RADIUS
 assert "previewWidth * 104 / 156" in (UI/"TabSwitcher.swift").read_text()
-assert "let width = min(380, rect.width)" in (UI/"SidebarContainerView.swift").read_text()
+assert "let width = min(380, max(0, page.width - 16))" in (UI/"FindBarView.swift").read_text()
 view = (UI/"CommandBarView.swift").read_text()
 assert "border.lineWidth = 2" in view and "dark ? 0.12 : 0.08" in view
 assert "ofSize: 15, weight: .semibold" in view and "ofSize: 14, weight: .medium" in view
@@ -601,22 +601,23 @@ def findbar():
     index={"Count":1,"Next":2,"Last":3,"Previous":2,"Pressed":1,"Focus":1}.get(s)
     query={"Find":"Find in page","Single":"lantern","Zero":"basalt"}.get(s,"tide")
     count=f"{index} of 3" if index else {"Single":"1 of 1","Zero":"Not found","Pending":icon("Loading",14)}.get(s,"")
-    field=control("Enter search text",{"Find":"First","Single":"Zero","Zero":"Find"}.get(s,"Single"),query,
-        mid+"padding-left:4px;width:215px;height:30px;font-size:13px;"+("color:var(--quiet)" if s=="Find" else ""))
-    field+=box(count,mid+"width:64px;font-size:12px;color:"+("#c6242a" if s=="Zero" else "var(--quiet)"),name="Match count")
+    field=icon("Search",13)+control("Enter search text",{"Find":"First","Single":"Zero","Zero":"Find"}.get(s,"Single"),query,
+        mid+"padding-left:4px;flex:1;min-width:0;height:30px;font-size:13px;"+("color:var(--quiet)" if s=="Find" else ""))
+    field+=box(count,mid+"justify-content:flex-end;width:68px;font-variant-numeric:tabular-nums;font-size:12px;color:"+("#c6242a" if s=="Zero" else "var(--quiet)"),name="Match count")
+    field+=box("","height:18px;width:1px;background:currentColor;opacity:.28;margin:0 5px")
     prev,nxt={1:("Last","Next"),2:("Count","Last"),3:("Next","Count")}.get(index,(None,None))
     if s=="Focus":
         nxt="Pressed"
     for name,glyph,dest in [("Previous match","Up",prev),("Next match","Down",nxt),("Close find","Stop","Read")]:
-        style=center+"width:25px;height:24px;border-radius:5px;"
+        style=center+"width:28px;height:28px;border-radius:8px;"
         if (s,glyph) in (("Previous","Up"),("Pressed","Down")):
             style+="background:#0002;"
         if s=="Focus" and glyph=="Stop":
             style+="outline:3px solid var(--ring);"
-        if s=="Zero" and glyph!="Stop":
+        if s in ("Zero","Find") and glyph!="Stop":
             style+="opacity:.35;"
         field+=control(name,dest,icon(glyph,12),style,glyph=="Stop","No other match to show")
-    return box(field,mid+shadow+"width:380px;height:36px;gap:2px;padding:0 8px;background:var(--menu);border-radius:8px;z-index:3",name="Find controls")
+    return box(field,mid+shadow+"width:380px;height:40px;gap:4px;padding:0 6px;background:var(--menu);border-radius:8px;z-index:3;box-shadow:inset 0 0 0 2px var(--ring),0 4px 12px #0004",name="Find controls")
 
 def failure():
     crashed=s in crashes
@@ -792,7 +793,7 @@ def regular():
         if s in ("First","Pending"):
             locked=False
             content+=control("(by itself)",automatic[s],"",full)
-        content+=box(findbar(),"position:absolute;right:0;top:0;z-index:3",name="Find")
+        content+=box(findbar(),"position:absolute;right:8px;top:8px;z-index:3",name="Find")
     if s=="Read":
         content+=control("⌘F","Find","",full)
     if s in ("Clear","Batch","BatchProposal"):
@@ -892,7 +893,7 @@ tokens["type"] += [("Command input","20 pt regular"),("Command result","15 pt se
                    ("Find count","12 pt regular"),("Little bar","13 pt regular")]
 tokens["spacing"] += [(BAR,"Command width"),(SMALL,"Little command width"),
                       (156,"Preview width"),(104,"Preview height"),
-                      (380,"Find maximum width"),(36,"Find height"),(2,"Command stroke")]
+                      (380,"Find maximum width"),(40,"Find height"),(2,"Command stroke")]
 tokens["radius"] += [(14,"Command panel"),(10,"Command row"),(8,"Find"),(LITTLE_RADIUS,"Little toast"),
                      (MENU_RADIUS,"Little menu"),(6,"Preview"),(10,"Switch tile")]
 for key,value in sizes.items():
@@ -905,7 +906,7 @@ m.question("SQ-5", "What should a private window show with no selection?", scree
 m.question("SQ-6", "Which connection failures use Ararat’s error page?", screens=["Offline", "DNS", "Refused"], decision="Use it only for offline and the two name resolution errors. Chromium handles refusals, timeouts and resets.")
 m.question("SQ-7", "Where should users restart after an update?", screens=["Ready"], decision="Offer Restart to Update in About and keep the updater dialog. Omit the persistent restart toast.")
 m.question("SQ-8", "How should hover differ from the Return target?", screens=["Hover", "Query"], decision="Use the accent for the Return target, an 8% tint on hover and a 2 pt stroke.")
-m.question("SQ-9", "Where should Find appear?", screens=["Find", "Count"], decision="Align it with the page’s upper right corner without an inset.")
+m.question("SQ-9", "Where should Find appear?", screens=["Find", "Count"], decision="Inset it 8 pt from the top and right edges of the page.")
 m.question("SQ-10", "How should a private crash action and batch Undo be worded?", screens=["CurrentCrash", "PrivateCrash", "Batch", "BatchProposal"], decision="Use Close Tab because private tabs skip Archive. For batches with Undo, announce the visible message followed by “Undo available.”")
 m.question("SQ-11", "Which tabs can the command bar restore?", screens=["Travel", "Restore"], decision="Reopen Closed Tab restores the latest entry. Choose individual entries in Library. Keep Switch to, Go to and Move Tab to in row titles.")
 
@@ -932,7 +933,7 @@ parts("Actions","The first destination stays above eligible offers. A space or f
       "Travel Offer Translate Restore SettingsQuery",panel,BAR,2000)
 parts("Tab switcher","Control release commits the selected tile. A missing preview leaves the icon centred.",
       "Switcher Second Third",switcher,560,1000)
-parts("Find","The count stays blank until a result or the 250 ms delay. Zero matches disable both arrows.",
+parts("Find","The count stays blank until a result or the 250 ms delay. An empty query or zero matches disables both arrows.",
       "Find First Pending Count Single Zero Focus Pressed Previous",findbar,380,680)
 parts("Page recovery","Retry affects one page. Closing a loaded pin keeps the saved item. A private tab never enters Archive.",
       "Offline DNS Crash PinCrash PrivateCrash",failure,480,1450)

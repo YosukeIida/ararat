@@ -13,7 +13,7 @@
 ## 復帰と通知
 
 - SQ-6．第7節は接続失敗も挙げている．[エンジン](../../engine/ararat/ararat_tab.mm)が渡すのは ERR_INTERNET_DISCONNECTED，ERR_NAME_NOT_RESOLVED，ERR_NAME_RESOLUTION_FAILED に限る．拒否，切断，タイムアウト，証明書のエラーは Chromium が表示する．接続拒否を DNS の失敗と誤って伝えずに済む．
-- SQ-9．[ページの枠](../../macos/Sources/AraratUI/SidebarContainerView.swift)の右上に検索欄を合わせる．U20 は8 pt内側に置いていた．[FindBarView](../../macos/Sources/AraratUI/FindBarView.swift) は250 ms待って検索中の印を出す．9zzi では343 msと360 msで印を観測した．どちらも撮影後まで同じ検索が続いていたかは未確認である．
+- SQ-9．[ページの枠](../../macos/Sources/AraratUI/SidebarContainerView.swift)の上端と右端から検索欄を8 pt離し，影とフォーカス枠の余白を取る．[FindBarView](../../macos/Sources/AraratUI/FindBarView.swift) は250 ms待って検索中の印を出す．9zzi では343 msと360 msで印を観測した．どちらも撮影後まで同じ検索が続いていたかは未確認である．
 - SQ-4．[LittleWindowController](../../macos/Sources/Ararat/LittleWindowController.swift) は Copy Link に ToastPresentation.height を使う．36 ptは Little Window のほかの通知に使う．9zzo（`178f9d8f`）で macOS 27.2.1 と26.4の両方で高さ40 pt，記号14 pt，読み上げ要求を確認した．
 - SQ-10．[WorkspaceAdapter](../../macos/Sources/AraratUI/WorkspaceAdapter.swift) はプライベート窓の行をアーカイブしない．[PrivateCrash](mock/index.html#PrivateCrash) では Close Tab を使う．[BatchProposal](mock/index.html#BatchProposal) は「Tabs archived. Undo available.」，Clear は「Tabs cleared. Undo available.」の読み上げを要求する．CurrentCrash と Batch は以前の例である．比較記録にあるのは単体テストの結果で，プライベート窓のクラッシュと Undo の実画面，VoiceOver の音声は未確認である．
 - SQ-7．About と Sparkle のダイアログから再起動できる．ページには直前の操作の結果を出せるよう，U20 の Restart の常時表示は採用しない．

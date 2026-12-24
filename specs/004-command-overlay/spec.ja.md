@@ -113,7 +113,7 @@
 | SQ-6 | [Recover a page › Offline](mock/index.html#Offline)<br>[Recover a page › Name not resolved](mock/index.html#DNS)<br>[Recover a page › Connection refused](mock/index.html#Refused) | 専用画面はオフラインと2種類の名前解決エラーに限る．接続拒否，時間切れ，リセットは現在Chromiumの画面を使う．専用画面の対象だけを広げると，DNSエラーと誤表示する． | FR-005 |
 | SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | AboutのRestart to Updateと更新ダイアログを使い，U20の常設の再起動通知は出さない． | FR-008 |
 | SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | Returnの対象に強調色，ホバーに8%の塗りを使う．枠線はU20の1ptに対し現行の2ptとした． | FR-002 |
-| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | ページ内検索は8ptの余白を空けずページの右上の角にそろえる． | FR-004 |
+| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | ページ内検索はページの上端と右端から8 pt内側に置く． | FR-004 |
 | SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | Reopen Closed Tabで直近の項目を戻し，Switch to，Go to，Move Tab toを行名に残す．個別の復元はライブラリで扱う． | FR-002 |
 
 ### 2026-12-13のdesignの決定
@@ -134,7 +134,7 @@
 
 - **FR-003** 現在のタブと同じ分割のメンバーを除き，最大5件を窓の中央に並べる．短押しなら直接切り替え，150msで即座に一覧を表示する．現在のキー割り当てで両方向に循環し，Controlを離すと確定，Escで取り消す．156×104ptの画像がなければ大きなファビコンか地球の記号を使う．about:blankとabout:srcdocの確定時に画像を破棄する．
 
-- **FR-004** ページ内検索は操作中のページの右上に置く．結果が届くまで件数は空欄とする．初回を含め250ms後も検索中の場合だけスピナーを出す．結果は左寄せの件数か赤いNot foundに置き換える．0件なら両矢印を無効にする．編集，完了，閉じる操作でスピナーを止める．
+- **FR-004** 高さ40 ptの検索欄を操作中のページの上端と右端から8 pt内側に置く．結果が届くまで件数は空欄とする．初回を含め250ms後も検索中の場合だけスピナーを出す．右寄せの件数か赤いNot foundを表示し，変化をVoiceOverに通知する．入力が空か0件なら両矢印を無効にする．編集，完了，閉じる操作でスピナーを止める．
 
 - **FR-005** オフラインと2種類のDNSエラーにはホスト，エラーコード，Try Againを表示する．他の接続エラーと証明書にはブラウザの標準画面を使う．クラッシュした行に警告を付け，再読み込みを提示する．通常のTodayはアーカイブし，読み込み済みのピンとお気に入り，私用タブは閉じる．ピンとお気に入りの登録は残す．
 
