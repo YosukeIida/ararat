@@ -5285,3 +5285,153 @@ fn foreign_space_join_with_this_macs_profile() {
     drain(&b, &other, &peer.1);
     delete_imported_space(a, mac, dir, group, peer, other, id);
 }
+
+fn delete_named_profile(a: &WorkspaceStore) {
+    let v = a.store.replica_local().unwrap();
+    let directory = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    a.show_space("w".into(), "home".into()).unwrap();
+    a.live_delete_space("w".into(), "named".into()).unwrap();
+    let plan = a.preview_profile_deletion(directory.clone()).unwrap();
+    a.begin_profile_deletion(plan).unwrap();
+    a.finish_profile_deletion(directory).unwrap();
+}
+
+fn rejoin_retired(received: bool, phrase: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 2, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let b = &peer.0;
+    b.show_space("w".into(), "named".into()).unwrap();
+    let id = gone_tab(b, "keep");
+    delete_named_profile(&a);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    if received {
+        assert_eq!(drain(b, &other, &peer.1), 0);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    }
+    let old = b.store.replica_local().unwrap();
+    assert_eq!(old.item_profile_is_retired(&id), received);
+    let profile = old.archive_display_profile(&id);
+    assert!(profile.is_some());
+    remove_and_switch(&a, &mac, &group, &[peer.1.device.keys.candidate().unwrap().id]);
+    let SyncReplicaProgress::Rotated { credentials } = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap().progress else { panic!() };
+    let current = restore_replica_group(credentials, mac.clone()).unwrap();
+    assert_eq!(drain(&a, &mac, &current), 0);
+    assert!(b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, true).is_err());
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let backup = dir.join("retired").display().to_string();
+    let check = |preview: &SyncInitialPreview| {
+        let info: serde_json::Value = serde_json::from_str(&preview.preview_json).unwrap();
+        if !received {
+            assert!(!preview.readiness);
+            assert!(info["blockers"].to_string().contains("was deleted from sync"), "{info}");
+            let v = b.store.replica_local().unwrap();
+            assert_eq!(v.space_of(&id).unwrap().id, "named");
+            assert!(!v.is_archived(&id));
+        } else {
+            assert!(preview.readiness, "{info}");
+        }
+    };
+    let joined = if phrase {
+        b.initial_sync_backup(backup.clone()).unwrap();
+        let action = start_replica_recovery(current.recovery_phrase().unwrap(), SyncDeployment {
+            origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+        }, other.clone()).unwrap();
+        let ready = action.preview(backup.clone(), "{}".into(), vec![], other.clone()).unwrap().initial;
+        check(&ready);
+        if !received { return; }
+        action.confirm(b.clone(), SyncInitialApproval { backup, approval: ready.approval, choices: "{}".into(), creator: false },
+            SyncReplicaRecoverySelection { lost: vec![], keep: vec![], reviewed: vec![] }, other.clone()).unwrap();
+        for _ in 0..10 {
+            match b.advance_replica_recovery(None, other.clone()).unwrap() {
+                SyncReplicaRecoveryStep::Pending => (),
+                SyncReplicaRecoveryStep::Installed => break,
+                _ => panic!("unexpected review"),
+            }
+        }
+        let saved = other.installed.lock().unwrap().clone().unwrap();
+        restore_replica_group(saved, other.clone()).unwrap()
+    } else {
+        let j = admit(&a, &mac, &current, &b, &other, backup.clone());
+        let ready = j.1.join_replica_preview(b.clone(), backup.clone(), "{}".into(), other.clone()).unwrap();
+        check(&ready);
+        if !received { return; }
+        j.1.install_replica(b.clone(), backup, ready.approval, "{}".into(), other.clone()).unwrap();
+        j.1
+    };
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &current), 0);
+    for w in [&a, &b] {
+        let v = w.store.replica_local().unwrap();
+        assert!(v.item_profile_is_retired(&id) && v.is_archived(&id));
+        assert_eq!(v.items.values().filter(|i| matches!(&i.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://keep.test/")).count(), 1);
+    }
+    assert_eq!(b.store.replica_local().unwrap().archive_display_profile(&id), profile);
+}
+
+#[test]
+#[ignore]
+fn rejoin_after_profile_deletion() { rejoin_retired(true, false); }
+#[test]
+#[ignore]
+fn recover_after_profile_deletion() { rejoin_retired(true, true); }
+#[test]
+#[ignore]
+fn rejoin_before_profile_deletion_arrives() { rejoin_retired(false, false); }
+#[test]
+#[ignore]
+fn recover_before_profile_deletion_arrives() { rejoin_retired(false, true); }
+
+fn retired_new_space(kind: &str, sent_first: bool, reopen: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let b = &peer.0;
+    let v = b.store.replica_local().unwrap();
+    let owner = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    delete_named_profile(&a);
+    if !sent_first {
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    }
+    b.create_space_in_profile("w".into(), "Second".into(), "second".into(), owner).unwrap();
+    let watch = foreign_space_children(b, kind, "second", "second:pinned");
+    let open_tab = gone_tab(b, "open");
+    b.store.flush().unwrap();
+    let b = if reopen { open(&dir.join("b.sqlite"), other.clone()) } else { b.clone() };
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &peer.1), 0);
+    let peer = (b.clone(), peer.1.clone(), peer.2.clone());
+    converge(&a, &mac, &group, &peer, &other);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    assert_eq!(drain(&b, &other, &peer.1), 0);
+    for w in [&a, &b] {
+        let view = w.store.replica_local().unwrap();
+        assert!(!view.spaces.iter().any(|s| s.id == "second"));
+        assert_eq!(w.replica_pending().unwrap().edits, 0);
+        for id in watch.iter().chain([&open_tab]) {
+            assert!(view.items.contains_key(id), "{id}");
+            assert!(view.item_profile_is_retired(id) && view.is_archived(id), "{id}");
+            let display = view.archive_display_profile(id).unwrap();
+            assert!(view.is_regular_profile(display.directory()));
+        }
+        if !sent_first {
+            assert!(!w.store.with_replica(|r| Ok(r.state().winners().contains_key(&Key::v1("space", "second")))).unwrap());
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn retired_space_tab() { retired_new_space("tab", false, false); }
+#[test]
+#[ignore]
+fn retired_space_folder_restart() { retired_new_space("folder", false, true); }
+#[test]
+#[ignore]
+fn retired_space_split() { retired_new_space("split", false, false); }
+#[test]
+#[ignore]
+fn retired_space_sent_first() { retired_new_space("split", true, false); }
