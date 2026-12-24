@@ -61,7 +61,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
 -      params->has_rel_opener, params->started_by_ad);
 +      params->has_rel_opener, params->started_by_ad, params->ararat_command_link);
  }
-@@ -11000,2 +11001,14 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11000,2 +11001,15 @@ void RenderFrameHostImpl::CreateNewWindow(
  
 +  const bool little_window = params->window_container_type == mojom::WindowContainerType::NORMAL &&
 +      !params->features->is_split && !params->features->ararat_download_link &&
@@ -70,13 +70,14 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
 +      g_ararat_is_little_window(WebContents::FromRenderFrameHost(this));
 +  params->features->ararat_blank_link = little_window && IsInPrimaryMainFrame() &&
 +      params->features->ararat_blank_link && params->opener_suppressed &&
++      !frame_tree_node()->opener() &&
 +      !params->is_form_submission && !params->form_submission_post_data &&
 +      params->disposition == WindowOpenDisposition::kNewForegroundTab &&
 +      params->consumes_user_activation;
 +  params->features->ararat_little_popup = little_window;
 +
    // Windows opened with noopener have nothing to clone, so their namespace is
-@@ -11059,2 +11072,7 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -11059,2 +11073,7 @@ void RenderFrameHostImpl::CreateNewWindow(
  
 +  if (params->features->ararat_blank_link && new_frame_tree == frame_tree()) {
 +    std::move(callback).Run(mojom::CreateNewWindowStatus::kReuse, nullptr);
