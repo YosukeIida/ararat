@@ -4,7 +4,7 @@ title: '同期: フォルダを削除した直後の Clear Archive で，中の�
 status: To Do
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-24T06:02:59Z'
+updated_date: '2026-12-24T06:06:59Z'
 labels: []
 dependencies: []
 priority: high
@@ -29,4 +29,6 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-24（572）: 上の消失は t1vc が発見．フォルダの削除がタブをもう一度 Archive に入れ，Clear の期待値が hlc だけ引き継がれて通るため．相手の変更がある行では引き継がない．分割の形（93143）と置き場所が食い違う形（93061）は，Mac 1 台では起きず，もう一度の Clear で消えるので TASK-159 に残す．
+
+2026-12-24: B が復元したタブが消える件は db7b5aa4 でも再現（前からの物）．B が復元だけした時も，Today へ移動した時も，両方の Mac から消え，B に通知は出ない．A がフォルダの削除だけなら，両方の Archive に残る．
 <!-- SECTION:NOTES:END -->
