@@ -1072,7 +1072,7 @@ fn changes(
         if key.kind == "item"
             && let Some(archive) = after.items.get(&key.id).and_then(|i| i.archive.as_ref())
             && archive.source_today.is_some()
-            && !before.is_archived(&key.id)
+            && before.items.get(&key.id).is_none_or(|item| matches!(item.lifecycle, crate::model::Lifecycle::Open | crate::model::Lifecycle::Unloaded))
             && (old.contains_key(key) || archive.source == "littleArc" && !before.spaces.is_empty())
         {
             archived.insert(key.id.clone());
