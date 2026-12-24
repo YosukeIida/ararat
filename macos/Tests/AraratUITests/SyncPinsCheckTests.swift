@@ -142,9 +142,9 @@ private final class GroupSlot: SyncCredentialSlot {
     for _ in 0..<2 {
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
         let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: slot, installed: {})
-        #expect(!store.syncActive())
+        #expect(!store.replicaActive())
         #expect(try !store.syncUpdateNotice())
-        #expect(try store.syncWriterState() == nil)
+        #expect(try store.missingKeyWriter() == nil)
         #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
         func refusesOverwrite(_ attempt: () throws -> Void) throws {
             do {

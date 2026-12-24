@@ -2099,6 +2099,11 @@ func rotationResumesAndKeepsNoticeUntilDisplayed() async throws {
     }
 }
 
+@Test func groupBusyErrorSaysOnceWhenToTryAgain() {
+    let error = CoreError.Sync(message: "Relay returned HTTP 409", kind: .groupBusy(retryAfter: nil))
+    #expect(error.storeMessage == "Another change to the sync group is still in progress. Your edits stay on this Mac. Try again in a few minutes. It can take up to 30 minutes.")
+}
+
 @Test @MainActor
 func rotationRefusalSurvivesRestartWithoutRetry() async throws {
     let (path, platform, store, slot) = try statusParts()

@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { digest } from "../src/state";
-import { binary, base64url, decode, encode, tuple, type Value } from "../src/wire";
+import { binary, base64url, decode, encode, hash, tuple, type Bytes, type Value } from "../src/wire";
 import {
-  addition, epochSeed, fill, generation, group, groupPath, identity, paced, result, send, sign, started, type Device,
+  addition, epochSeed, fill, generation, group, groupPath, identity, paced, result, send, sign, sql, started, type Device,
 } from "./support";
 
 const domain = "ararat-sync/v2/request";
@@ -76,4 +76,57 @@ test("the third replacement can resume at UTC midnight", async () => {
       ({ statement, tip } = change);
     }
   });
+});
+
+test("a roster change with a bad signature or an altered field leaves the group unchanged", async () => {
+  const initial = await started();
+  const incoming = await identity(fill(32, 95));
+  const id = fill(16, 2);
+  await result(await send("POST", groupPath + "/pair/" + base64url(id), initial.author, encode([]), { domain, pair: id }));
+  await result(await send("POST", "/v2/pair/" + base64url(id), null, encode(["reserve", incoming.sign])));
+  const next = await addition(initial.statement, initial.tip, initial.author, incoming, id);
+  const [entry, ...rest] = tuple(decode(next.body), 5);
+  const [statement, signer, signature] = tuple(decode(entry as Bytes), 3);
+  const submit = async (raw: Bytes) => {
+    const change = { ...next, tip: await hash(raw), body: encode([raw, ...rest]) };
+    return send("POST", groupPath + "/membership", initial.author, submission(initial.head, change, initial.author).body, { domain });
+  };
+  const alter = (value: Value): Value => {
+    if (value instanceof Uint8Array) return value.map((byte, i) => i ? byte : byte ^ 1);
+    return typeof value === "bigint" ? value + 1n : value === null ? fill(32, 1) : null;
+  };
+  const changes = () => sql(db => db.exec<{ n: number }>("SELECT total_changes() AS n").one().n);
+  const before = await changes();
+  expect((await submit(encode([statement, signer, alter(signature)]))).status).toBe(401);
+  for (const [index, field] of (statement as Value[]).entries()) {
+    const altered = [...statement as Value[]];
+    altered[index] = alter(field);
+    expect([400, 401, 403], String(index)).toContain((await submit(encode([altered, signer, signature]))).status);
+  }
+  expect(await changes()).toBe(before);
+  expect(await result(await submit(entry as Bytes))).toEqual([2n, next.tip]);
+});
+
+test("a replaced Mac reads the roster only up to its own removal and cannot send", async () => {
+  const initial = await started();
+  let { author, statement, tip, head } = initial;
+  const tips = [];
+  for (const seed of [95, 96]) {
+    const incoming = await identity(fill(32, seed));
+    const next = await addition(statement, tip, author, incoming, null, null);
+    const update = submission(head, next, incoming);
+    await result(await send("POST", groupPath + "/membership", author, update.body, { domain }));
+    head = update.manifest;
+    ({ statement, tip } = next);
+    author = incoming;
+    tips.push(tip);
+  }
+  const [, seen, entries, box] = tuple(await result(
+    await send("GET", groupPath + "/bootstrap?after=0", initial.author, undefined, { domain })), 5);
+  expect(seen).toEqual(tips[0]);
+  expect(entries).toHaveLength(2);
+  expect(box).toBeNull();
+  await result(await send("GET", groupPath + "/bootstrap?after=3", initial.author, undefined, { domain }), 409);
+  await result(await send("GET", groupPath + "/epochs/1/limits", initial.author, undefined,
+    { domain, epoch: 1n, read: epochSeed }), 403);
 });

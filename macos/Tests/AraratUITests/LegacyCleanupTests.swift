@@ -116,7 +116,7 @@ func legacyResetDoesNotRestartOrRemoveKeys() async throws {
         _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
         _ = try store.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
-        try store.beginSyncReset(pins: #require(try pins.pinRead()), manifest: keys.manifest())
+        try store.beginSyncResetFixture(pins: #require(try pins.pinRead()), manifest: keys.manifest())
     }
     for stop in [true, false] {
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
@@ -128,7 +128,7 @@ func legacyResetDoesNotRestartOrRemoveKeys() async throws {
         await withCheckedContinuation { done in
             sync.perform({ $0.retry() }) { _ in done.resume() }
         }
-        #expect(try store.pendingSyncReset() != nil)
+        #expect(try store.pendingSyncResetFixture() != nil)
         #expect(try pins.pinRead() != nil)
         #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
         #expect(try Data(contentsOf: backups) == Data([7]))
@@ -260,7 +260,7 @@ func pendingResetKeepsTheCandidateWhenOnlyItsRecoveryGroupChanged() throws {
     #expect(try oldPins.pinRead() == nil)
     #expect(try old.read() == nil)
     #expect(!old.activated)
-    #expect(!store.syncActive())
+    #expect(!store.replicaActive())
     #expect(try store.syncUpdateNotice())
     let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: current, installed: {})
     let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 3, count: 16),

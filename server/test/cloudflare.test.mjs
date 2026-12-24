@@ -103,9 +103,7 @@ test("all modes and rehearsal actions reject deployment overrides before running
         for (const action of ["dry-run", "deploy", "run", "delete", "local", "smoke"]) {
           assert.throws(() => plan([action, ...args]), { message: "Unset " + key });
         }
-        for (const action of ["before", "after", "replace-local", "dry-run-old", "deploy-old"]) {
-          assert.throws(() => plan([action, ...args, "temp"]), { message: "Unset " + key });
-        }
+        assert.throws(() => plan(["unknown", ...args, "temp"]), { message: "Unset " + key });
       }
     } finally {
       if (previous === undefined) delete process.env[key];
@@ -127,17 +125,14 @@ test("only the private rehearsal Worker can receive a rehearsal", async () => {
     assert.throws(() => plan([action, name, generation + "/"]));
     assert.equal(plan([action, name, generation]).worker.name, name);
   }
-  for (const action of ["before", "after", "replace-local", "dry-run-old", "deploy-old"]) {
-    assert.throws(() => plan([action, name, generation]));
-    assert.throws(() => plan([action, name, generation, "temp", "extra"]));
-    assert.throws(() => plan([action, name, generation, "temp"]));
-  }
-  assert.throws(() => plan(["before", name, Buffer.from("RnDk0yCloqEok7QnDsFYqg", "base64url").toString("hex"), "temp"]));
+  assert.throws(() => plan(["unknown", name, generation]), /Unknown action/);
+  assert.throws(() => plan(["run", name, generation, "temp", "extra"]), /Unexpected arguments/);
+  assert.throws(() => plan(["run", name, Buffer.from("RnDk0yCloqEok7QnDsFYqg", "base64url").toString("hex"), "temp"]));
   assert.throws(() => plan(["ararat-production", name, generation]));
   assert.deepEqual(plan(["delete", name, generation]).args, ["workers", "delete", name]);
   assert.deepEqual(plan(["deploy", name, generation]).args, ["deploy", "--mode", "rehearsal"]);
   for (const invalid of ["ararat-sync", "ararat-sync-staging"]) {
-    for (const action of ["before", "after", "replace-local", "deploy", "delete"]) {
+    for (const action of ["run", "deploy", "delete"]) {
       assert.throws(() => plan([action, invalid, generation, "temp"]), /Expected ararat-sync-rehearsal/);
     }
     process.env.REHEARSAL_WORKER = invalid;

@@ -8591,3 +8591,322 @@ fn reimport_before_deletions_leave_this_mac() {
         assert_eq!(w.routing().rules[1].id, "meet");
     }
 }
+
+fn check_join_requests(log: &[(u64, String, String, u16)], delays: &[u64]) {
+    let mut waits = delays.iter();
+    let mut busy = 0;
+    for (i, request) in log.iter().enumerate() {
+        if request.3 == 429 {
+            busy += 1;
+            assert!(busy <= 3, "more than three 429 responses");
+            let seconds = waits.next().expect("missing retry delay");
+            assert!(log[i + 1].0 >= request.0 + seconds * 1000, "retried before Retry-After");
+        }
+    }
+    assert_eq!(busy, delays.len());
+}
+
+fn check_join_pages(pages: &[(Vec<u8>, u16)]) {
+    let mut received = std::collections::HashSet::new();
+    let mut retry = None;
+    for (cursor, status) in pages {
+        if let Some(previous) = retry.take() {
+            assert_eq!(cursor, previous, "resumed at a different cursor");
+        }
+        match status {
+            200 => assert!(received.insert(cursor), "read a successful page twice"),
+            429 => retry = Some(cursor),
+            _ => panic!("unexpected page status {status}"),
+        }
+    }
+    assert!(!received.is_empty() && retry.is_none());
+}
+
+fn install_large(peer: &AdmittedPeer, other: &Arc<Mac>) {
+    fn read_join<T>(delays: &std::cell::RefCell<Vec<u64>>, step: impl Fn() -> Result<T, CoreError>) -> Result<T, CoreError> {
+        for _ in 0..32 {
+            match step() {
+                Err(CoreError::Sync { kind: crate::SyncFailureKind::JoinPending, .. }) => advance(1_000),
+                Err(CoreError::Sync { kind: crate::SyncFailureKind::RelayBusy { retry_after: Some(seconds) }, .. }) => {
+                    assert_eq!(seconds, 60, "relay asked for 60 seconds");
+                    delays.borrow_mut().push(seconds);
+                    advance((seconds + 1) * 1_000);
+                }
+                result => return result,
+            }
+        }
+        panic!("Join still pending after 32 attempts");
+    }
+
+    let pages = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = pages.clone();
+    *other.hook.lock().unwrap() = Some(Box::new(move |_, url, body, status| {
+        if url.ends_with("/page") {
+            let request = decode(body, LOG_LIMIT).unwrap();
+            let cursor = &request.as_array().unwrap()[0];
+            if cursor.is_array() {
+                recorded.lock().unwrap().push((encode(cursor), status));
+            }
+        }
+    }));
+    advance(61_000);
+    let (b, paired, backup) = peer;
+    let delays = std::cell::RefCell::new(Vec::new());
+    let preview = |answers: &String| read_join(&delays, || {
+        paired.join_replica_preview(b.clone(), backup.clone(), answers.clone(), other.clone())
+    });
+    let first = preview(&"{}".into()).unwrap();
+    let (approved, answers) = approve_profiles(&first, DEFAULT_PROFILE, preview).unwrap();
+    read_join(&delays, || paired.install_replica(
+        b.clone(), backup.clone(), approved.approval.clone(), answers.clone(), other.clone(),
+    )).unwrap();
+    other.hook.lock().unwrap().take();
+    check_join_requests(&other.log.lock().unwrap(), &delays.into_inner());
+    check_join_pages(&pages.lock().unwrap());
+}
+
+fn unnamed_tabs(count: usize) {
+    let start = std::time::Instant::now();
+    let (a, mac, dir, group, backup) = prepare_creator_with_tabs(count);
+    let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
+    group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap();
+    if count == 20_000 {
+        a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), true).unwrap();
+    }
+    let before = NOW.load(SeqCst);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    if count == 20_000 {
+        eprintln!("Publication advanced the simulated clock from {before} to {} ms UTC", NOW.load(SeqCst));
+    }
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    let receiving = std::time::Instant::now();
+    if count == 20_000 {
+        install_large(&peer, &other);
+    } else {
+        install(&peer, &other).unwrap();
+    }
+    let elapsed = receiving.elapsed();
+    eprintln!("{count} tabs, publication and install {:?}, receipt and install {elapsed:?}", start.elapsed());
+    assert!(elapsed.as_secs() < 120);
+    let installed = b.store.replica_local().unwrap();
+    let ids = tabs(&a);
+    assert_eq!(ids.len(), count);
+    assert!(ids.iter().all(|id| installed.items[id].title.is_none()));
+    assert!(mac.log.lock().unwrap().iter().all(|r| !matches!(r.3, 429 | 507)));
+    assert!(other.log.lock().unwrap().iter().all(|r| r.3 != 507 && (count == 20_000 || r.3 != 429)));
+    converge(&a, &mac, &group, &peer, &other);
+    for i in 1..=3 {
+        a.rename_space("w".into(), "home".into(), format!("After {i}")).unwrap();
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        assert_eq!(home_space(&b.snapshot("w".into())).title, format!("After {i}"));
+    }
+    let at = mac.log.lock().unwrap().len();
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let log = mac.log.lock().unwrap();
+    assert!(log[at..].iter().filter(|r| r.2.ends_with("/page")).count() <= 1);
+    assert!(!log[at..].iter().any(|r| r.2.ends_with("/commit")));
+    drop(log);
+    same_workspace(&a, &b);
+}
+
+#[test]
+#[ignore]
+fn unnamed_tabs_install() { unnamed_tabs(260); }
+
+#[test]
+#[ignore]
+fn twenty_thousand_unnamed_tabs() { unnamed_tabs(20_000); }
+
+#[test]
+#[ignore]
+fn arc_small_folder_move_reaches_peer() {
+    let (a, mac, _, group, peer, other) = pair();
+    for moved in [false, true] {
+        let sidebar = crate::sync_check::tests::folder_sidebar(20, moved);
+        import_data(&a, serde_json::from_str(&sidebar).unwrap());
+        converge(&a, &mac, &group, &peer, &other);
+        let db = peer.0.store.replica_local().unwrap();
+        assert_eq!(db.children("folder-docs").len(), 20);
+        assert_eq!(db.space_of("spec-19").unwrap().id, if moved { "space-home" } else { "space-work" });
+    }
+}
+
+#[test]
+#[ignore]
+fn arc_import_on_both_macs() {
+    let (a, mac, _, group, peer, other) = pair();
+    let arc = include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
+    let b = &peer.0;
+    let import = |w: &WorkspaceStore, data: String| w.import_arc_sidebar("w".into(), data, None, None, None, None, None).unwrap();
+    assert!(import(&a, arc.into()).workspace_refusal.is_none());
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    let view = b.store.replica_local().unwrap();
+    let home = view.spaces.iter().find(|space| space.id == "space-home").unwrap();
+    let local = home.profile.directory();
+    assert_ne!(local, "Profile 1");
+    assert!(import(b, arc.into()).workspace_refusal.is_some());
+    assert_eq!(b.store.replica_local().unwrap(), view);
+    let update = arc.replace("Profile 1", local).replace("tab-mail", "accepted");
+    assert!(import(b, update).workspace_refusal.is_none());
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    assert!(a.store.replica_local().unwrap().items.contains_key("accepted"));
+}
+
+#[test]
+#[ignore]
+fn arc_before_receiving() {
+    let (a, mac, _, group, peer, other) = pair();
+    let arc = include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
+    for w in [&a, &peer.0] {
+        import_data(w, serde_json::from_str(arc).unwrap());
+        assert!(w.store.replica_local().unwrap().items.contains_key("tab-mail"));
+    }
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    converge(&a, &mac, &group, &peer, &other);
+}
+
+fn removed_import(copy: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let (b, old, _) = peer;
+    let arc = include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
+    import_data(&b, serde_json::from_str(arc).unwrap());
+    drain(&b, &other, &old);
+    drain(&a, &mac, &group);
+    let waiting = archived(&b, "https://waiting.test/");
+    drain(&b, &other, &old);
+    drain(&a, &mac, &group);
+    let mut preview = b.replica_clear_archive_preview("w".into()).unwrap();
+    preview.retain(|row| row.id == waiting);
+    assert_eq!(preview.len(), 1);
+    b.confirm_replica_clear_archive("w".into(), preview).unwrap();
+    let keys = old.credential_bytes().unwrap();
+    let (b, other) = if copy {
+        let path = dir.join("copy.sqlite");
+        b.initial_sync_backup(path.display().to_string()).unwrap();
+        let other = Arc::new(Mac::default());
+        (open(&path, other.clone()), other)
+    } else { (b, other) };
+    let check = || {
+        let before = b.store.replica_local().unwrap();
+        assert!(before.is_archived(&waiting));
+        assert!(b.store.waiting_clear().contains(&waiting));
+        assert!(b.snapshot("w".into()).archive.iter().all(|r| r.id != waiting));
+        let result = b.import_arc_sidebar("w".into(), arc.replace("Profile 1","Profile 8"), None, None, None, None, None).unwrap();
+        assert!(result.workspace_refusal.unwrap().contains("change the profile of Home"));
+        assert_eq!(before, b.store.replica_local().unwrap());
+    };
+    check();
+    remove_and_switch(&a, &mac, &group, &[old.device.keys.candidate().unwrap().id]);
+    let SyncReplicaProgress::Rotated { .. } = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap().progress else { panic!() };
+    if copy {
+        assert!(b.review_replica_replacement(keys, other.clone()).is_err());
+    } else {
+        assert!(b.run_replica_sync(keys, other.clone(), true, true).is_err());
+    }
+    assert!(b.replica_retired().unwrap());
+    check();
+    assert!(b.import_arc_sidebar("w".into(), arc.replace("tab-mail","allowed"), None, None, None, None, None).unwrap().workspace_refusal.is_none());
+    assert!(b.store.replica_local().unwrap().items.contains_key("allowed"));
+}
+
+#[test]
+#[ignore]
+fn arc_removed_original() { removed_import(false); }
+
+#[test]
+#[ignore]
+fn arc_removed_copy() { removed_import(true); }
+
+fn edit_during_removal(restore: bool, before: bool) {
+    let (a, mac, _, group, peer, other) = pair();
+    a.create_space("w".into(), "Trip".into(), "trip".into()).unwrap();
+    a.show_space("w".into(), "home".into()).unwrap();
+    let tab = gone_tab(&a, "trip");
+    let folder = || a.create_folder("w".into(), "outer".into(), "Outer".into(), "trip:pinned".into(), 0, vec![]).unwrap();
+    if restore {
+        folder();
+        a.move_item("w".into(), tab.clone(), "outer".into(), 0, false).unwrap();
+        a.archive_item("w".into(), tab.clone()).unwrap();
+    }
+    converge(&a, &mac, &group, &peer, &other);
+    if restore {
+        a.rename_tab("w".into(), tab.clone(), "Mine".into()).unwrap();
+        peer.0.delete_folder("w".into(), "outer".into()).unwrap();
+    } else {
+        folder();
+        peer.0.live_delete_space("w".into(), "trip".into()).unwrap();
+    }
+    advance(61_000);
+    drain(&peer.0, &other, &peer.1);
+    let installed = a.sync_installs.load(SeqCst);
+    let edit = |w: &WorkspaceStore, id: String| {
+        if restore {
+            w.restore_item("w".into(), id, None).unwrap();
+        } else {
+            w.move_item("w".into(), id, "outer".into(), 0, false).unwrap();
+        }
+    };
+    if before { edit(&a, tab.clone()); }
+    drain(&a, &mac, &group);
+    assert!(a.sync_installs.load(SeqCst) > installed);
+    if !before {
+        if restore { edit(&a, tab.clone()); }
+        else { assert!(a.move_item("w".into(), tab.clone(), "outer".into(), 0, false).is_err()); }
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        let db = w.store.replica_local().unwrap();
+        if restore && before {
+            assert!(db.items.contains_key(&tab) && db.is_archived(&tab));
+            assert!(w.snapshot("w".into()).archive.iter().any(|row| row.id == tab));
+        } else if restore {
+            assert_eq!(db.items[&tab].membership.parent.as_deref(), Some("trip:today"));
+            assert!(!db.is_archived(&tab));
+        } else if before {
+            assert_eq!(db.items[&tab].membership.parent.as_deref(), Some("outer"));
+            assert!(db.is_archived(&tab));
+        } else {
+            assert_eq!(db.items[&tab].membership.parent.as_deref(), Some("home:today"));
+            assert!(!db.is_archived(&tab));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn move_into_local_folder_during_space_deletion() { edit_during_removal(false, false); }
+
+#[test]
+#[ignore]
+fn restore_while_receiving_folder_deletion() { edit_during_removal(true, false); }
+
+#[test]
+#[ignore]
+fn restore_before_receiving_folder_deletion() { edit_during_removal(true, true); }
+
+#[test]
+#[ignore]
+fn move_before_receiving_space_deletion() { edit_during_removal(false, true); }
+
+#[test]
+#[ignore]
+fn restore_before_setup_requires_installed_replica() {
+    let (_, mac, dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    let pins = mac.pins.lock().unwrap().clone();
+    let local = open(&dir.join("empty.sqlite"), mac.clone());
+    assert!(!local.replica_active());
+    assert!(local.replica_writer_identity(keys.clone()).is_err());
+    assert!(local.review_replica_replacement(keys.clone(), mac.clone()).is_err());
+    let current = restore_replica_group(keys.clone(), mac.clone()).unwrap();
+    let own = current.replica_devices().unwrap().into_iter().find(|d| d.own).unwrap();
+    assert_eq!(own.id, sync_credential_device(keys).unwrap());
+    assert!(!local.replica_active());
+    assert_eq!(*mac.pins.lock().unwrap(), pins);
+}

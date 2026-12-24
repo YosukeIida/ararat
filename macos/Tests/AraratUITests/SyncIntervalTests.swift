@@ -218,8 +218,13 @@ import Testing
     #expect(limit.message(reason: .interval) == "Ararat is sending edits less often today. Edits stay on this Mac and are sent later.")
 }
 
-@Test func ordinaryWriteDelayIncludesJitter() {
-    #expect(SyncPace.writeDelay(300, lease: false, jitter: 2) == 302)
+@Test func replicaWriteDelayUsesRelayTime() {
+    let now = ContinuousClock.now
+    var pace = SyncPace(now: now)
+    pace.waitForReplica(retryAt: 1300, relayNow: 1000, at: now)
+    #expect(pace.writesAfter == now + .seconds(300))
+    pace.waitForReplica(retryAt: 999, relayNow: 1000, at: now)
+    #expect(pace.writesAfter == now)
 }
 
 @Test func reconnectRetriesEditsWithoutExtendingTheWindow() {

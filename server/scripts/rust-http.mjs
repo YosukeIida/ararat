@@ -4,12 +4,24 @@ import { createServer as createListener } from "node:net";
 import { createServer } from "vite";
 
 const [argument] = process.argv.slice(2);
-const cycle = argument === "--cycle";
+const large = argument === "--large-cycle";
+const cycle = large || argument === "--cycle";
 const checkpoint = cycle || argument === "--checkpoint";
 if (!checkpoint && argument !== "--staging") throw new Error("Unexpected scenario");
 const staging = argument === "--staging";
 const scenario = staging ? "staging" : "checkpoint";
-const tests = cycle ? [
+const tests = cycle ? large ? ["sync_actions::cycle_test::split_test::twenty_thousand_unnamed_tabs"] : [
+  "split_test::unnamed_tabs_install",
+  "split_test::move_before_receiving_space_deletion",
+  "split_test::restore_before_setup_requires_installed_replica",
+  "split_test::restore_before_receiving_folder_deletion",
+  "split_test::move_into_local_folder_during_space_deletion",
+  "split_test::restore_while_receiving_folder_deletion",
+  "split_test::arc_import_on_both_macs",
+  "split_test::arc_before_receiving",
+  "split_test::arc_removed_original",
+  "split_test::arc_removed_copy",
+  "split_test::arc_small_folder_move_reaches_peer",
   "recovery_after_base_collection",
   "removal_after_base_collection",
   "old_relay_sync_400",
@@ -728,9 +740,9 @@ const pastFailures = [
   501, 504, 505, 506, 507, 508, 509, 512, 514, 516, 518, 528, 529, 533, 534, 538, 540, 547, 550, 551, 552, 554, 556, 557, 558, 560, 561, 562, 565, 568, 569, 570, 572, 573, 577, 579, 580, 634, 40168, 40182, 40198, 40352, 40446, 40462,
 ];
 const { ARARAT_RANDOM_SEED: first, ARARAT_RANDOM_COUNT: count } = process.env;
-const custom = cycle && (first !== undefined || count !== undefined);
+const custom = cycle && !large && (first !== undefined || count !== undefined);
 const runs = custom ? [] : tests.map(test => ({ test }));
-if (cycle) {
+if (cycle && !large) {
   const past = first === "past";
   const start = BigInt(past ? "0" : first ?? "501");
   const length = past ? pastFailures.length : custom ? Number(count ?? 1) : 2;
