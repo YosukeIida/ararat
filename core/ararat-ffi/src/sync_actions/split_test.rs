@@ -5033,7 +5033,14 @@ fn random_placement() {
     let seed: u64 = std::env::var("ARARAT_RANDOM_SEED").unwrap_or_else(|_| "90640".into()).parse().unwrap();
     let mut rng = Dice(seed.wrapping_mul(7919).wrapping_add(1));
     random_pace(seed);
-    let scene = rng.gen_range(0..4);
+    let scene = rng.gen_range(0..5);
+    if scene == 4 {
+        let kind = ["tab", "folder", "split"][rng.gen_range(0..3) as usize];
+        let reverse = rng.gen_bool(0.5);
+        eprintln!("delete=both kind={kind} reverse={reverse}");
+        move_and_delete_both(kind, reverse, false);
+        return;
+    }
     if scene != 0 {
         let action = ["rename", "url", "order", "split", "folder"][rng.gen_range(0..5) as usize];
         let order = match rng.gen_range(0..3) {
@@ -6460,3 +6467,74 @@ retirement_cases!(retire_selected_delete, "selected", "delete");
 
 #[path = "initial_rule_test.rs"]
 mod initial_rule;
+
+fn move_and_delete_both(kind: &str, reverse: bool, apart: bool) {
+    let (a, mac, dir, group, peer, other, watch, _) = foreign_space_pair(kind, false, true);
+    let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
+    let v = a.store.replica_local().unwrap();
+    let profile = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    a.create_space_in_profile("w".into(), "Else".into(), "else".into(), profile).unwrap();
+    sync();
+    let top = &watch[0];
+    a.show_space("w".into(), "named".into()).unwrap();
+    a.move_item("w".into(), top.clone(), "pin-named".into(), 0, false).unwrap();
+    if apart { sync(); }
+    a.show_space("w".into(), "home".into()).unwrap();
+    let spaces = if reverse { ["named", "moving"] } else { ["moving", "named"] };
+    a.live_delete_space("w".into(), spaces[0].into()).unwrap();
+    if apart { sync(); }
+    a.live_delete_space("w".into(), spaces[1].into()).unwrap();
+    a.store.flush().unwrap();
+    if RANDOM_PACE.get().is_none() {
+        a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    }
+    sync();
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    let start = retention_row(&a, top);
+    assert!(matches!(start, (Some(_), Some(_))), "{start:?}");
+    for store in [&a, &peer.0, &late.0] {
+        let view = store.store.replica_local().unwrap();
+        assert!(view.spaces.iter().all(|s| !spaces.contains(&s.id.as_str())));
+        for id in &watch {
+            assert!(view.items.contains_key(id) && view.is_archived(id), "{id}");
+        }
+        assert_eq!(retention_row(store, top), start);
+    }
+}
+
+#[test]
+#[ignore]
+fn both_spaces_tab() { move_and_delete_both("tab", false, false); }
+#[test]
+#[ignore]
+fn both_spaces_tab_apart() { move_and_delete_both("tab", false, true); }
+#[test]
+#[ignore]
+fn both_spaces_tab_reverse() { move_and_delete_both("tab", true, false); }
+#[test]
+#[ignore]
+fn both_spaces_tab_reverse_apart() { move_and_delete_both("tab", true, true); }
+#[test]
+#[ignore]
+fn both_spaces_folder() { move_and_delete_both("folder", false, false); }
+#[test]
+#[ignore]
+fn both_spaces_folder_apart() { move_and_delete_both("folder", false, true); }
+#[test]
+#[ignore]
+fn both_spaces_folder_reverse() { move_and_delete_both("folder", true, false); }
+#[test]
+#[ignore]
+fn both_spaces_folder_reverse_apart() { move_and_delete_both("folder", true, true); }
+#[test]
+#[ignore]
+fn both_spaces_split() { move_and_delete_both("split", false, false); }
+#[test]
+#[ignore]
+fn both_spaces_split_apart() { move_and_delete_both("split", false, true); }
+#[test]
+#[ignore]
+fn both_spaces_split_reverse() { move_and_delete_both("split", true, false); }
+#[test]
+#[ignore]
+fn both_spaces_split_reverse_apart() { move_and_delete_both("split", true, true); }
