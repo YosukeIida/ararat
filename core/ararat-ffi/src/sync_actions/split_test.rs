@@ -5779,3 +5779,106 @@ fn own_separate_url() { edit_and_delete_space("url", SendOrder::Separate); }
 #[test]
 #[ignore]
 fn own_separate_folder() { edit_and_delete_space("folder", SendOrder::Separate); }
+
+fn rules_after_two_imports(deletion: bool, phrase: bool) {
+    use crate::{Destination, SpaceTarget};
+    let (a, mac, dir, group, peer, other) = pair();
+    let (c, third) = second(&dir, "c");
+    let joined = admit(&a, &mac, &group, &c, &third, dir.join("before-c").display().to_string());
+    install(&joined, &third).unwrap();
+    if deletion {
+        a.create_folder("w".into(), "brief".into(), "Brief".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(drain(&c, &third, &joined.1), 0);
+    import(&a, 2, "pin-named");
+    let view = a.store.replica_local().unwrap();
+    let profile = view.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    a.create_space_in_profile("w".into(), "Safe".into(), "safe".into(), profile.clone()).unwrap();
+    let target = |id: &str| Destination::Space(SpaceTarget::Space(id.into()));
+    for id in ["probe", "discard"] {
+        a.add_rule("w".into(), crate::Rule {
+            id: id.into(),
+            conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: format!("{id}.test") }],
+            destination: target("named"),
+            profile: crate::Profile::Named(profile.clone()),
+        }).unwrap();
+    }
+    if deletion { a.delete_folder("w".into(), "brief".into()).unwrap(); }
+    import_data(&peer.0, other_profile_import(2));
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let rule = |w: &WorkspaceStore| w.routing().rules.into_iter().find(|r| r.id == "probe").unwrap();
+    let check = |w: &WorkspaceStore| {
+        let view = w.store.replica_local().unwrap();
+        let owner = |id: &str| view.spaces.iter().find(|s| s.id == id).unwrap().profile.clone();
+        assert_ne!(owner("safe"), owner("named"));
+        assert_eq!(rule(w).destination, target("named"));
+        assert_eq!(view.routing_rules["probe"].rule.profile, owner("safe"));
+        let answer = w.route("https://probe.test/".into());
+        assert_eq!(answer.rule_id.as_deref(), Some("probe"));
+        assert_eq!(answer.destination, target("safe"));
+    };
+    check(&a);
+    if !phrase {
+        assert_eq!(drain(&c, &third, &joined.1), 0);
+        check(&c);
+    }
+    let (d, fourth) = second(&dir, "d");
+    let backup = dir.join("before-d").display().to_string();
+    if phrase {
+        advance(61_000);
+        stage_recovery(&d, &fourth, &group, backup, vec![]).unwrap();
+        finish_phrase_install(&d, &fourth);
+        check(&d);
+        return;
+    }
+    let invited = admit(&a, &mac, &group, &d, &fourth, backup);
+    install(&invited, &fourth).unwrap();
+    check(&d);
+    let send = || {
+        advance(61_000);
+        assert_eq!(drain(&c, &third, &joined.1), 0);
+        assert_eq!(drain(&d, &fourth, &invited.1), 0);
+    };
+    let mut edit = rule(&c);
+    edit.conditions[0].text = "edited.test".into();
+    c.edit_rule("w".into(), edit.clone()).unwrap();
+    send();
+    assert_eq!(rule(&d).conditions, edit.conditions);
+    assert_eq!(rule(&d).destination, target("named"));
+    assert_eq!(d.route("https://edited.test/".into()).destination, target("safe"));
+    c.move_rule("w".into(), "probe".into(), 1).unwrap();
+    send();
+    assert_eq!(d.routing().rules[1].id, "probe");
+    assert_eq!(rule(&d).destination, target("named"));
+    c.delete_rule("w".into(), "discard".into()).unwrap();
+    send();
+    assert!(!d.routing().rules.iter().any(|r| r.id == "discard"));
+    edit.destination = target("safe");
+    c.edit_rule("w".into(), edit.clone()).unwrap();
+    send();
+    assert_eq!(rule(&d).destination, target("safe"));
+    edit.destination = target("named");
+    assert!(c.edit_rule("w".into(), edit).is_err());
+}
+
+#[test]
+#[ignore]
+fn rule_target_two_imports() { rules_after_two_imports(false, false); }
+
+#[test]
+#[ignore]
+fn rule_target_two_imports_with_delete() { rules_after_two_imports(true, false); }
+
+#[test]
+#[ignore]
+fn rule_target_phrase() { rules_after_two_imports(false, true); }
+
+#[test]
+#[ignore]
+fn rule_target_phrase_with_delete() { rules_after_two_imports(true, true); }
