@@ -99,9 +99,9 @@ func littleWindowBarLaysOutTheBoardsBand() throws {
     #expect((frames["profile"]?.minX ?? 0) >= 80)
     let profile = try #require(frames["profile"])
     let copy = try #require(frames["copy"])
-    let regionCentre = (90 + copy.minX) / 2
+    let regionCentre = (LittleWindowMetrics.addressInset + copy.minX) / 2
     let group = try #require(frames["glyph"]).union(try #require(frames["address"]))
-    #expect(abs(group.midX - regionCentre) <= 1)
+    #expect(abs(group.minX - max(profile.maxX + 16, regionCentre - group.width / 2)) <= 1)
     #expect(abs((frames["chevron"]?.maxX ?? 0) - (640 - LittleWindowMetrics.trailingInset)) <= 1)
     #expect((frames["open"]?.maxX ?? 0) <= (frames["chevron"]?.minX ?? 0))
     #expect((frames["copy"]?.maxX ?? 0) <= (frames["open"]?.minX ?? 0))
@@ -128,14 +128,131 @@ func littleWindowBarLaysOutTheBoardsBand() throws {
     bar.layoutSubtreeIfNeeded()
     let longProfileFrames = bar.checkButtonFrames
     let longProfile = try #require(longProfileFrames["profile"])
-    let longProfileCopy = try #require(longProfileFrames["copy"])
     let longProfileAddress = try #require(longProfileFrames["address"])
     let shiftedGroup = try #require(longProfileFrames["glyph"]).union(longProfileAddress)
-    #expect(shiftedGroup.minX > regionCentre)
     #expect(abs(shiftedGroup.minX - (longProfile.maxX + 16)) <= 1)
-    #expect(shiftedGroup.maxX <= longProfileCopy.minX - 16)
-    #expect(longProfileAddress.width > 0)
+    #expect(longProfileAddress.width >= 72)
     #expect(longProfileAddress.width < address.intrinsicContentSize.width)
+}
+
+@Test @MainActor
+func littleWindowAddressUsesTheAvailableWidthAndAppearsOnce() throws {
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 48))
+    let bar = LittleWindowBarView(frame: .zero)
+    root.addSubview(bar)
+    NSLayoutConstraint.activate([
+        bar.leadingAnchor.constraint(equalTo: root.leadingAnchor), bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+        bar.topAnchor.constraint(equalTo: root.topAnchor), bar.heightAnchor.constraint(equalToConstant: 48),
+    ])
+    var model = LittleWindowBarModel()
+    model.profileName = "Default"
+    model.pageURL = "https://accounts.example.com/path"
+    model.spaces = [.init(id: "work", title: "Work")]
+    let address = try #require(bar.subviews.compactMap { $0 as? NSTextField }.first)
+    for offer in [false, true] {
+        model.passwordOfferTitle = offer ? "Save Password…" : nil
+        bar.model = model
+        for width: CGFloat in [640, 480, 400, 320, 240, 640] {
+            root.frame.size.width = width
+            root.layoutSubtreeIfNeeded()
+            let frames = bar.checkButtonFrames
+            let profile = try #require(frames["profile"])
+            let glyph = try #require(frames["glyph"])
+            let end = offer ? bar.checkPasswordOfferButton.frame.minX : bar.checkCopyFrame.minX
+            if width == 640 {
+                let space = end - profile.maxX - 32 - (address.frame.minX - glyph.minX)
+                #expect(address.frame.width >= min(space, address.intrinsicContentSize.width) - 1)
+                #expect(address.frame.width > 100)
+            }
+            let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in" })
+            #expect(open.isHidden == (width < 640))
+            let buttons = bar.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+                .sorted { $0.frame.minX < $1.frame.minX }
+            for (left, right) in zip(buttons, buttons.dropFirst()) {
+                #expect(left.frame.maxX <= right.frame.minX)
+            }
+            #expect(buttons.allSatisfy { bar.bounds.contains($0.frame) && !$0.frame.isEmpty })
+            #expect(!bar.backButton.isHidden && !bar.forwardButton.isHidden && !bar.addressButton.isHidden)
+            #expect(bar.checkPasswordOfferButton.isHidden == !offer)
+            #expect(address.frame.width >= (width == 240 && offer ? 40 : 72))
+            if width == 400 && !offer {
+                #expect(profile.width <= 28)
+                #expect(buttons.contains { $0.toolTip == "Extensions" })
+            }
+            if width == 480 {
+                #expect(profile.width > 28)
+                #expect(buttons.contains { $0.toolTip == "Copy Link" })
+            }
+            if width <= 320 {
+                #expect(!buttons.contains { $0.toolTip == "Copy Link" || $0.toolTip == "Extensions" })
+                #expect(profile.width <= 28)
+            }
+            if width == 240 {
+                #expect(bar.addressButton.toolTip?.contains("HTTPS") == true)
+                #expect(bar.addressButton.accessibilityLabel()?.contains("HTTPS") == true)
+            }
+            let font = try #require(address.font)
+            let host = address.stringValue
+            let usable = address.cell?.drawingRect(forBounds: address.bounds).width ?? 0
+            let displayed = (0...host.count).reversed().compactMap { length -> String? in
+                let text = String(host.prefix(length)) + (length < host.count ? "…" : "")
+                return (text as NSString).size(withAttributes: [.font: font]).width <= usable ? text : nil
+            }.first ?? ""
+            #expect(!displayed.isEmpty)
+            print("Little Window measured=\(displayed) usable=\(usable)")
+            print("Little Window width=\(width) password=\(offer) address=\(address.frame.width) profile=\(profile.width)")
+        }
+    }
+    let children = NSAccessibility.unignoredChildren(from: bar.accessibilityChildren() ?? [])
+    let parts = children.compactMap { $0 as? any NSAccessibilityProtocol }.filter {
+        $0.accessibilityRole() == .image || $0.accessibilityRole() == .staticText
+            || $0.accessibilityLabel()?.hasPrefix("Address") == true
+    }
+    #expect(parts.count == 1)
+    #expect(parts.first?.accessibilityRole() == .button)
+}
+
+@Test @MainActor
+func littleWindowKeepsTheDestinationWhenOnlyTheKeyHintNeedsToHide() throws {
+    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 640, height: 48))
+    var model = LittleWindowBarModel()
+    model.profileName = "Personal"
+    model.pageURL = "https://accounts.example.com/"
+    model.spaces = [.init(id: "read", title: "Reading List"), .init(id: "work", title: "Work")]
+    let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in" })
+    let arrow = try #require(bar.subviews.first { $0.accessibilityLabel()?.hasPrefix("Choose a space") == true })
+    let labels = open.subviews.compactMap { $0 as? NSTextField }
+    let caps = try #require(labels.first { $0.stringValue == "⌘O" })
+    for offer in [false, true, false] {
+        model.passwordOfferTitle = offer ? "Save Password…" : nil
+        bar.model = model
+        bar.layoutSubtreeIfNeeded()
+        let text = try #require(labels.first { $0.stringValue == "Open in Reading List" })
+        #expect(!open.isHidden && !text.isHidden && open.bounds.contains(text.frame))
+        #expect(caps.isHidden == offer)
+        if !offer { #expect(text.frame.maxX <= caps.frame.minX && open.bounds.contains(caps.frame)) }
+        let frames = bar.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }.map(\.frame)
+            .sorted { $0.minX < $1.minX }
+        for (left, right) in zip(frames, frames.dropFirst()) { #expect(left.maxX <= right.minX) }
+        #expect(try #require(bar.checkButtonFrames["address"]).width >= 72)
+        #expect(arrow.toolTip == "Choose a space. ⌘O opens in Reading List")
+        #expect(arrow.accessibilityLabel() == arrow.toolTip)
+    }
+    model.defaultSpaceID = "work"
+    bar.model = model
+    #expect(arrow.toolTip == "Choose a space. ⌘O opens in Work")
+    #expect(arrow.accessibilityLabel() == arrow.toolTip)
+    model.spaces = []
+    bar.model = model
+    #expect(arrow.toolTip == "Choose a space")
+    #expect(arrow.accessibilityLabel() == arrow.toolTip)
+    for (url, suffix) in [("about:blank", ""), ("chrome://settings", ""), ("http://example.org/", ", HTTP"),
+                          ("https://example.org/", ", HTTPS")] {
+        model.pageURL = url
+        bar.model = model
+        #expect(bar.addressButton.accessibilityLabel() == "Address, \(model.addressText)\(suffix)")
+        #expect(bar.addressButton.toolTip == "Edit Address (⌘L)\(suffix)")
+    }
 }
 
 @Test @MainActor
@@ -156,13 +273,13 @@ func littleWindowBarRoutesOnlyItsDragAreasToTheBar() throws {
     model.pageURL = "https://example.com/page"
     bar.model = model
     root.layoutSubtreeIfNeeded()
-    for name in ["address", "glyph", "profile", "copy", "extensions", "open", "chevron"] {
+    for name in ["address", "glyph", "profile", "back", "forward", "copy", "extensions", "open", "chevron"] {
         let frame = try #require(bar.checkButtonFrames[name])
         #expect(!frame.isEmpty)
         let point = bar.convert(NSPoint(x: frame.midX, y: frame.midY), to: root)
         let target = try #require(root.hitTest(point))
         if name == "address" || name == "glyph" {
-            #expect(target === bar)
+            #expect(target === bar.addressButton)
         } else {
             #expect(target is NSControl)
             #expect(target !== bar)
@@ -261,4 +378,47 @@ func littleWindowCommandBarSitsInsideTheWindow() {
     let presenter = CommandBarPresenter(parent: parent, visible: false, bindings: [], highlight: .systemBlue,
                                         width: LittleWindowMetrics.commandBarWidth)
     #expect(presenter.panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+}
+
+@Test @MainActor
+func littleWindowAddressAndHistoryAtMinimumWidth() throws {
+    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 480, height: 48))
+    var model = LittleWindowBarModel()
+    model.profileName = String(repeating: "Work", count: 10)
+    model.pageURL = "http://example.test/path"
+    model.spaces = [.init(id: "work", title: model.profileName)]
+    model.passwordOfferTitle = "Save Password…"
+    bar.model = model
+    bar.layoutSubtreeIfNeeded()
+    #expect(model.addressSymbol == "globe")
+    #expect(bar.addressButton.accessibilityRole() == .button)
+    #expect(bar.addressButton.accessibilityLabel()?.contains("example.test") == true)
+    let frames = bar.checkButtonFrames
+    #expect(try #require(frames["address"]).width > 0)
+    #expect(try #require(frames["forward"]).maxX <= #require(frames["profile"]).minX)
+    #expect(try #require(frames["profile"]).maxX <= bar.addressButton.frame.minX)
+    #expect(bar.addressButton.frame.maxX <= bar.checkPasswordOfferButton.frame.minX)
+    #expect(!bar.backButton.isEnabled && !bar.forwardButton.isEnabled)
+    model.pageURL = "https://example.test/"
+    model.updateHistory(active: "page", tabs: [["live_id": "page", "canGoBack": true]])
+    bar.model = model
+    #expect(model.addressSymbol == "lock")
+    #expect(bar.backButton.isEnabled && !bar.forwardButton.isEnabled)
+    #expect(bar.backButton.accessibilityRole() == .button)
+    #expect(bar.forwardButton.accessibilityRole() == .button)
+    #expect(bar.backButton.accessibilityLabel() == "Back")
+    #expect(bar.forwardButton.accessibilityLabel() == "Forward")
+    var steps: [Bool] = []
+    bar.onHistory = { steps.append($0) }
+    #expect(bar.backButton.accessibilityPerformPress())
+    model.updateHistory(active: "page", tabs: [["live_id": "page", "canGoForward": true]])
+    bar.model = model
+    #expect(bar.forwardButton.accessibilityPerformPress())
+    #expect(steps == [false, true])
+    bar.historyEnabled = false
+    #expect(!bar.forwardButton.isEnabled)
+    #expect(!bar.forwardButton.accessibilityPerformPress())
+    #expect(steps == [false, true])
+    bar.historyEnabled = true
+    #expect(bar.forwardButton.isEnabled)
 }
