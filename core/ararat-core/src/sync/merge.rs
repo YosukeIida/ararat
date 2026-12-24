@@ -1111,6 +1111,43 @@ impl records::ItemBody {
     }
 }
 
+#[test]
+fn rule_destination_checks_depend_on_the_edit_and_the_target_kind() {
+    let mut refs = References::default();
+    refs.profiles.extend(["mine".into(), "other".into()]);
+    refs.spaces.insert("work".into(), records::SpaceBody {
+        order: "V".into(), title: "Work".into(), profile: "other".into(),
+        icon: None, look: None, pinned: "p".into(), today: "t".into(), favorites: "f".into(),
+    });
+    let rule = |profile: &str, destination| Body::RoutingRule(records::RuleBody {
+        profile: profile.into(), order: "V".into(), conditions: vec![], destination,
+    });
+    let space = |id: &str| Target::Space { id: id.into() };
+    let current = rule("mine", space("work"));
+    let different = rule("mine", Target::MostRecent);
+    let rebound = rule("other", space("work"));
+    assert!(!refs.accepts("r", &current, None));
+    assert!(!refs.accepts("r", &current, Some(&different)));
+    assert!(!refs.accepts("r", &current, Some(&rebound)));
+    assert!(refs.accepts("r", &current, Some(&current)));
+    for check in [ReferenceCheck::Author, ReferenceCheck::Received, ReferenceCheck::Current] {
+        let accepts = |body: &Body| refs.check_reference("r", body, None, check);
+        assert_eq!(accepts(&current), check != ReferenceCheck::Author);
+        assert!(accepts(&rule("mine", space("missing"))));
+        assert!(!accepts(&rule("missing", space("work"))));
+        assert!(!accepts(&rule("mine", Target::LittleWindow { profile: "work".into() })));
+        assert!(accepts(&rule("mine", Target::LittleWindow { profile: "other".into() })));
+    }
+}
+
+impl records::RuleBody {
+    pub(super) fn keeps_space(&self, former: Option<&Body>) -> bool {
+        matches!(self.destination, Target::Space { .. })
+            && matches!(former, Some(Body::RoutingRule(old))
+                if old.profile == self.profile && old.destination == self.destination)
+    }
+}
+
 impl References {
     pub(super) fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
         let mut refs = Self::default();
@@ -1266,9 +1303,10 @@ impl References {
                     )
             }
             Body::RoutingRule(rule) => {
+                let selecting = check == ReferenceCheck::Author && !rule.keeps_space(former);
                 (self.profiles.contains(&rule.profile)
                     || allow_missing && self.retired.contains(&rule.profile))
-                    && self.target(&rule.destination, Some(&rule.profile))
+                    && self.target(&rule.destination, selecting.then_some(&rule.profile))
             }
             Body::RoutingDefault(target) => self.target(target, None),
             Body::LastSelected(_) => allow_missing || self.items.contains_key(id),

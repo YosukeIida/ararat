@@ -725,8 +725,13 @@ impl<'a> Rebase<'a> {
                 Some(Body::RoutingRule(mut rule))
                     if !self.refs.target(&rule.destination, Some(&rule.profile)) =>
                 {
-                    rule.destination = records::Target::MostRecent;
-                    edit.after = Some(serde_json::to_vec(&rule)?);
+                    let shared = self.shared(&edit.key)
+                        .map(|raw| records::parse(&edit.key, raw))
+                        .transpose()?.flatten();
+                    if !rule.keeps_space(shared.as_ref()) {
+                        rule.destination = records::Target::MostRecent;
+                        edit.after = Some(serde_json::to_vec(&rule)?);
+                    }
                     false
                 }
                 _ => false,
