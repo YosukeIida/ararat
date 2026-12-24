@@ -4,7 +4,7 @@ title: 文字の上の右クリックでも，ページの翻訳を選べるよ�
 status: Review
 assignee: []
 created_date: '2026-12-24T02:36:02Z'
-updated_date: '2026-12-24T21:08:36Z'
+updated_date: '2026-12-24T22:39:42Z'
 labels:
   - unit:text-menu-translate
 dependencies:
@@ -36,4 +36,6 @@ TASK-152 で，何も無い所の右クリックには Translate to … が出�
 2026-12-25: 実装が完了（904d9508）．親が差分を読み，問題なし．残りは engine の build と VM（手順は reports/text-menu-translate.txt）
 
 2026-12-25: 検証の子が Swift の翻訳の試験 21 件を流し，全部合格．残りは engine の build と VM
+
+2026-12-25: VM でメニューの表示条件は合格．翻訳の実行は，VM が外に届かず言語を取得できないため未実施．アプリ内の画面試験は right-click did not select body text で 2 回止まった（試験の右クリックで単語が選ばれない．手の操作では出る）．試験を直す
 <!-- SECTION:NOTES:END -->

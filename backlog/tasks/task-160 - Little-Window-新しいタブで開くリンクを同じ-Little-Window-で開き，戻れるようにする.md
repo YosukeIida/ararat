@@ -4,7 +4,7 @@ title: 'Little Window: 新しいタブで開くリンクを同じ Little Window 
 status: Review
 assignee: []
 created_date: '2026-12-23T18:33:05Z'
-updated_date: '2026-12-24T21:04:36Z'
+updated_date: '2026-12-24T22:39:42Z'
 labels:
   - unit:little-window-links
 dependencies: []
@@ -48,4 +48,6 @@ owner の決定（2026-12-24）．target=_blank のリンクは本体のタブ�
 VM で見る: リンク先の window.opener が無いこと，本体のタブを全部閉じた後の⌘クリック
 
 2026-12-25: 親の直しを Codex が確認し，統合を止める指摘は無し（reports/review-160-fix.txt）．Swift 34 件が合格．残りは engine の build と VM．積んだ事: 試験用の偽の host は，Browser を作る待ちの間に窓を閉じた時を試せない
+
+2026-12-25: macOS 27 の VM で，手順の表の全部と，opener が渡らないこと，本体にタブが無い時の⌘クリックが合格．残りは次の Preview の後の統合
 <!-- SECTION:NOTES:END -->

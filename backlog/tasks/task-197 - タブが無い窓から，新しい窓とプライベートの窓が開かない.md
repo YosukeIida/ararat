@@ -1,10 +1,10 @@
 ---
 id: TASK-197
 title: タブが無い窓から，新しい窓とプライベートの窓が開かない
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-updated_date: '2026-12-24T21:14:14Z'
+updated_date: '2026-12-24T22:39:42Z'
 labels:
   - unit:empty-window-new-window
 dependencies: []
@@ -43,4 +43,6 @@ ordinal: 203000
 2026-12-25: engine の build で patch がコンパイルできなかった（C++ のファイルで NSWindow を使っていた）．新しい子（Codex）に直しを渡した（envelopes/pstack/empty-window-build-fix.md，branch pstack/empty-window-build-fix/work）
 
 2026-12-25: patch のコンパイルエラーを直した（9833d830）．検証の子が Swift 19 件を流して合格．残りは engine の build と VM
+
+2026-12-25: VM で新しい窓とプライベートの窓は合格．Delete Browsing Data，Downloads，Extensions はタブが選ばれず本文が空のまま．検査 empty は phase 21 で時間切れ．新しい子（Codex）が直している
 <!-- SECTION:NOTES:END -->
