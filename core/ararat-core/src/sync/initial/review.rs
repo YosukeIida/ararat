@@ -468,7 +468,10 @@ impl Preview {
                     continue;
                 }
                 "retired_profile" => {
-                    let name = local.label(key);
+                    let name = self.retired_profile_labels.get(&key.id)
+                        .map(String::as_str)
+                        .or_else(|| local.get("profile_name", &key.id)["name"].as_str())
+                        .unwrap_or("Profile");
                     let survivor = local.rows.iter().any(|(other, row)| {
                         other.kind == "space"
                             && row["profile"] != key.id
