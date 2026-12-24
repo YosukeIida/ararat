@@ -4,7 +4,7 @@ title: '同期: フォルダを削除した直後の Clear Archive で，中の�
 status: To Do
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-24T06:19:54Z'
+updated_date: '2026-12-24T06:32:48Z'
 labels: []
 dependencies: []
 priority: high
@@ -33,4 +33,6 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 2026-12-24: B が復元したタブが消える件は db7b5aa4 でも再現（前からの物）．B が復元だけした時も，Today へ移動した時も，両方の Mac から消え，B に通知は出ない．A がフォルダの削除だけなら，両方の Archive に残る．
 
 2026-12-24（575，576）: Preview から外した．2 回目の版でも，普通の Clear の退行が 1 件残ったため（delayed_clear_renamed_after_split: 1,500 件の Archive が分けて送られ，最後のタブの名前を変えて Clear すると残る）．差分と報告は残してある．Preview の後に，この試験を最初の合格の条件にして再開する．既知の問題には，残る件と消える件の両方を書いた．
+
+2026-12-24: 途中の差分は refs/orch/clearleft-1（基点 refs/orch/clearlock-1 = f4a26253）．core 1,282 件成功，1 件失敗．次の案は ararat チームの reports/clearleft-1.md．
 <!-- SECTION:NOTES:END -->
