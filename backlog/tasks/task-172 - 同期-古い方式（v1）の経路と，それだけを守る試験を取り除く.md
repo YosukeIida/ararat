@@ -1,0 +1,25 @@
+---
+id: TASK-172
+title: '同期: 古い方式（v1）の経路と，それだけを守る試験を取り除く'
+status: To Do
+assignee: []
+created_date: '2026-12-24T02:03:42Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 178000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+本番のグループは 0 件で，docs/sync-redesign.md:7 は互換の処理を作らないと決めている．それでも server/src/routes.ts と streams.ts，core/ararat-core/src/sync/transport.rs などに旧方式の経路が残り，試験も二重に流れている．owner の決定（2026-12-24）: 旧方式の試験は外してよい．前提が変わった試験は見直す．Preview の後に統合する．/v1/time と，署名の名前（ararat-sync/v1/...）は新しい方式も使うので，使い道を確かめて残す．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 新しい方式が使わない旧方式の経路を，中継とアプリから消している
+- [ ] #2 旧方式だけを守る試験を消し，消した試験と理由を commit log に書いている
+- [ ] #3 新しい方式の全試験が通り，消す前と後の試験の時間を記録している
+- [ ] #4 旧方式の記録に基づく TASK-069，076，079 が今も起きるかを確かめ，起きない物は閉じる案を出している
+<!-- AC:END -->
