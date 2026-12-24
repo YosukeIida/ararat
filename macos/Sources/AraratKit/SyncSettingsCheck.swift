@@ -18,7 +18,7 @@ public enum SyncSettingsCheck {
         private let lock = NSLock()
         private var pins: Data?
         var offline = false
-        var missingInvitation = false
+        var missingOnce: String?
         private var limitNext = false
         private var limitedAt: ContinuousClock.Instant?
         private(set) var retryDelay: Duration?
@@ -48,7 +48,8 @@ public enum SyncSettingsCheck {
                 throw CoreError.Store(message: "Unexpected sync endpoint.")
             }
             if offline { throw CoreError.Store(message: "Offline") }
-            if missingInvitation && request.url.contains("/v2/pair/") {
+            if let path = missingOnce, request.url.contains(path) {
+                missingOnce = nil
                 return SyncHttpResponse(retryAfter: nil, status: 404, body: Data())
             }
             if limitNext {
@@ -262,8 +263,7 @@ public enum SyncSettingsCheck {
         }
         try expect(!third.status.canRetry && !third.status.setupAvailable, "An unconfirmed admission offered a retry or preview.")
         try third.call { sync in
-            local.slot.missingInvitation = true
-            defer { local.slot.missingInvitation = false }
+            local.slot.missingOnce = "/v2/pair/"
             sync.retry()
         }
         try expect(third.status.error?.contains("Cancel Pairing") == true && !third.status.canRetry,
@@ -415,6 +415,7 @@ public enum SyncSettingsCheck {
         do {
             let restarted = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
                                           slot: credentialSlot, installed: {})
+            second.slot.missingOnce = "/bootstrap?"
             restarted.start()
             storedPair = try withExtendedLifetime(restarted) {
                 guard credentialSlot.completedPair.wait(timeout: .now() + 45) == .success,
