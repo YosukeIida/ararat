@@ -1,12 +1,17 @@
 ---
 id: TASK-198
 title: 65 件以上の Clear Archive で，分割のペインが Today に戻る
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:42:34Z'
-labels: []
+updated_date: '2026-12-24T23:42:29Z'
+labels:
+  - unit:clear-large-split
 dependencies:
   - TASK-194
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/clear-large-split.md
 priority: medium
 ordinal: 204000
 ---
@@ -25,3 +30,9 @@ Archive に 62〜63 件のタブと 2 ペインの分割を 1 つ置き，まと
 <!-- AC:BEGIN -->
 - [ ] #1 65 件，66 件，129 件の Clear Archive で，消した分割のペインがどの Mac でも戻らない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）．削除を変えるので，後で別の子がレビューする
+<!-- SECTION:NOTES:END -->

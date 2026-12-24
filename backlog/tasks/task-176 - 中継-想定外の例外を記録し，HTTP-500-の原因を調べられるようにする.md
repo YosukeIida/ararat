@@ -1,16 +1,17 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T20:42:34Z'
+updated_date: '2026-12-24T23:42:29Z'
 labels:
   - unit:relay-error-log
+  - unit:relay-error-analytics
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/relay-error-log.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/relay-error-analytics.md
 priority: medium
 ordinal: 182000
 ---
@@ -54,4 +55,6 @@ fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の -
 - docs（sync-operator の英語版と日本語版）に，保存先，保存期間，SQL API での読み方，必要な token の権限（Account Analytics Read），強制終了では記録が残らないことを書く．
 - 未確認: 保存された行に，渡した値と時刻以外の利用者を特定できる項目が付かないこと．計測用の Worker で実物の行を見て確かめる．計測用と本番の配備は，どちらも準備ができた時点で owner の承認を取る．
 次: 親が上の内容で直しの子を出す．owner の回答待ちは解消した
+
+2026-12-25: Analytics Engine に替える実装を子（Codex）に渡した．配備はしない
 <!-- SECTION:NOTES:END -->

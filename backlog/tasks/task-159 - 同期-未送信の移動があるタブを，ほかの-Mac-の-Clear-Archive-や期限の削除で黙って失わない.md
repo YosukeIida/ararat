@@ -1,12 +1,16 @@
 ---
 id: TASK-159
 title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear Archive や期限の削除で黙って失わない'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-24T06:58:53Z'
-labels: []
+updated_date: '2026-12-24T23:42:29Z'
+labels:
+  - unit:pending-move-design
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pending-move-design.md
 priority: high
 ordinal: 165000
 ---
@@ -79,4 +83,6 @@ ordinal: 165000
 2026-12-24（567，種 93061）: Clear の後に項目が Archive に残る原因が分かった．別の Mac の編集と，フォルダか Space の削除が重なり，タブの置き場所が手元と共有側で違う時，Archive に入れた変更を送る前に Clear すると，自分の Clear が「内容が変わった」と判定されて外れる．db7b5aa4 でも決まった手順で残る．消失は無く，もう一度 Clear すれば消える．前に書いた「Space の削除の直後の Clear」も，1 つの順では同じ原因．
 
 2026-12-24（572）: **原因の分からない失敗**，乱数の種 93210．Clear したタブが 1 件 Archive に残った．直した版で 4 回，前の版で 2 回，さらに 20 回流して再現しない．記録の順は TASK-185 のフォルダの削除の形と同じ．残った項目が一覧に見えるか，次の Clear で消えるかは未確認．消失ではない．185 を直した後にもう一度流す．
+
+2026-12-25: 方法を決めるための比較を子（Claude）に渡した．実装はまだ
 <!-- SECTION:NOTES:END -->
