@@ -461,3 +461,90 @@ func littleWindowButtonsClearPointerColorWhenHidden() throws {
     #expect(!save.isHovered && !save.isPressed)
     #expect(open.layer?.backgroundColor == plain)
 }
+
+@Test @MainActor
+func littleWindowSymbolsContrastWithTheirBackground() throws {
+    func luminance(_ color: NSColor) -> CGFloat {
+        func linear(_ c: CGFloat) -> CGFloat {
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent)
+            + 0.0722 * linear(color.blueComponent)
+    }
+
+    let frame = NSRect(x: 0, y: 0, width: 800, height: 48)
+    for name in [NSAppearance.Name.aqua, .darkAqua] {
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: name)
+        let bar = LittleWindowBarView(frame: frame)
+        window.contentView = bar
+        var model = LittleWindowBarModel()
+        model.pageURL = "https://example.org/"
+        model.spaces = [.init(id: "work", title: "Work")]
+        model.updateHistory(active: "page", tabs: [["live_id": "page", "canGoBack": true, "canGoForward": true]])
+        bar.model = model
+        bar.layoutSubtreeIfNeeded()
+        let buttons = bar.subviews.compactMap { $0 as? LittleWindowBarButton }
+        for label in ["Back", "Forward", "Copy Link", "Extensions", "Choose a space"] {
+            let button = try #require(buttons.first { $0.accessibilityLabel()?.hasPrefix(label) == true })
+            #expect(button.isEnabled && !button.isHidden)
+            let rect = button.frame
+            let image = try #require(bar.bitmapImageRepForCachingDisplay(in: rect))
+            bar.cacheDisplay(in: rect, to: image)
+            let w = image.pixelsWide, h = image.pixelsHigh
+            func pixel(_ x: Int, _ y: Int) throws -> CGFloat {
+                let color = try #require(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                return luminance(color)
+            }
+            let background = try pixel(1, h / 2)
+            var ratio: CGFloat = 1
+            for y in h / 5 ..< h * 4 / 5 {
+                for x in w / 5 ..< w * 4 / 5 {
+                    let ink = try pixel(x, y)
+                    ratio = max(ratio, (max(ink, background) + 0.05) / (min(ink, background) + 0.05))
+                }
+            }
+            print(name.rawValue, label, ratio)
+            #expect(ratio >= 3, "\(name.rawValue) \(label)")
+        }
+    }
+}
+
+@Test @MainActor
+func littleWindowAppearanceStaysLocalToTheBar() throws {
+    for name in [NSAppearance.Name.aqua, .darkAqua] {
+        let root = NSView()
+        root.appearance = NSAppearance(named: name)
+        root.addSubview(LittleWindowBarView())
+        let privateBar = PrivatePopupBarView()
+        root.addSubview(privateBar)
+        #expect(privateBar.effectiveAppearance.name == name)
+        let mask = try #require(privateBar.subviews.compactMap { $0 as? NSImageView }.first)
+        #expect(mask.contentTintColor == LittleWindowMetrics.barSecondaryText)
+        #expect(privateBar.layer?.backgroundColor == LittleWindowMetrics.barBackground.cgColor)
+        #expect(root.effectiveAppearance.name == name)
+        for search in [false, true] {
+            let panel = LittleWindowMenuPanel(width: LittleWindowMetrics.menuWidth, rows: [], showsSearch: search)
+            let popover = NSPopover()
+            popover.appearance = panel.appearance
+            #expect(panel.effectiveAppearance.name == .darkAqua)
+            #expect(popover.appearance?.name == .darkAqua)
+        }
+    }
+}
+
+@Test @MainActor
+func littleWindowDisabledIconsHaveNoFill() throws {
+    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 800, height: 48))
+    var model = LittleWindowBarModel()
+    model.updateHistory(active: "page", tabs: [["live_id": "page", "canGoBack": true, "canGoForward": false]])
+    bar.model = model
+    #expect(bar.backButton.isEnabled && !bar.forwardButton.isEnabled)
+    #expect(try #require(bar.backButton.layer?.backgroundColor).alpha == 0)
+    #expect(try #require(bar.forwardButton.layer?.backgroundColor).alpha == 0)
+    let open = LittleWindowBarButton(style: .text, symbol: nil, title: "Open in Work", caps: "⌘O")
+    open.isEnabled = false
+    #expect(open.layer?.backgroundColor == LittleWindowMetrics.disabledFill.cgColor)
+}
