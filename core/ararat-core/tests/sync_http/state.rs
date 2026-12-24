@@ -4071,7 +4071,10 @@ mod restore_notices {
     fn large_clear_keeps_deleted_panes_off_both_macs_after_restart() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = Store::open(&dir.path().join("preview")).unwrap();
-        for (count, offset) in [(65, 62), (66, 63), (129, 0), (129, 62), (129, 63), (129, 126)] {
+        for (count, offset) in [
+            (65, 0), (65, 62), (66, 0), (66, 62), (66, 63),
+            (129, 0), (129, 62), (129, 63), (129, 126),
+        ] {
             let (mut ws, template) = archive_fixture();
             let left = tab(&mut ws, "https://left.test", "Left");
             let right = tab(&mut ws, "https://right.test", "Right");
@@ -4091,6 +4094,7 @@ mod restore_notices {
             assert_eq!(ids.len(), count);
             assert_eq!(ids[offset], split);
             let p = Pair::new(&ws);
+            let start = p.relay.commits.borrow().len();
             let mut writer = Replica::open(&p.a, &p.pa).unwrap();
             writer.clear_archive(&ids).unwrap();
             p.relay.lose_commit_reply.set(true);
@@ -4100,6 +4104,14 @@ mod restore_notices {
             p.relay.restarts.set(0);
             p.sync(true, NOW + 3, &ws);
             p.sync(false, NOW + 4, &ws);
+            let mut written = std::collections::HashSet::new();
+            for commit in &p.relay.commits.borrow()[start..] {
+                assert!(encode(commit).len() <= LOG_LIMIT);
+                for write in commit_fields(commit)[5].as_array().unwrap() {
+                    assert!(written.insert(tuple::<2>(write)[0].as_bytes().unwrap().clone()));
+                }
+            }
+            assert_eq!(written.len(), count);
             for mac in [Replica::open(&p.a, &p.pa).unwrap(), Replica::open(&p.b, &p.pb).unwrap()] {
                 let view = mac.workspace(&ws).unwrap();
                 for id in &ids {
