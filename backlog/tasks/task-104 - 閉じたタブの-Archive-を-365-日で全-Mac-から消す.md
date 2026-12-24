@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-24T17:02:31Z'
+updated_date: '2026-12-24T17:02:44Z'
 labels: []
 dependencies:
   - TASK-101
@@ -105,4 +105,6 @@ ordinal: 110000
 - core の関数はあるが，呼ぶのは試験だけ．
 - v0.0.11-preview.1 の変更点には「7 日前に帯を出す」と書いてあり，事実と違う．
 - 次の Preview に入れる．最も早い削除は約 1 年後なので，今消えるタブは無い．
+
+2026-12-25: #3 は未完のまま，どの席にも渡っていなかった．Settings の行，7 日前の帯，消した後の通知の 3 つとも画面に無い（021802a4 の macos/Sources に文言が無く，archive_retention と archive_removals を呼ぶのは試験だけ）．design の決定（624）: 次の Preview に入れる．文言は docs/sync-redesign.md:328〜331 のまま．順番は空の分割の直しと TASK-190 の後．審査では，製品の画面から core の関数が呼ばれていることを見る．時計を進めた VM での画面の確認は design．
 <!-- SECTION:NOTES:END -->
