@@ -82,7 +82,7 @@ impl Image {
             })
         })
     }
-    fn destination_repair(&self, local: &Workspace, id: &str, item: &records::ItemBody) -> Result<Option<DestinationRepair>> {
+    fn destination_repair(&self, local: &Workspace, id: &str, item: &records::ItemBody, inherited_restore_parent: bool) -> Result<Option<DestinationRepair>> {
         let mut visited = BTreeSet::from([id.to_owned()]);
         let mut top = item.clone();
         let mut child = id.to_owned();
@@ -112,6 +112,18 @@ impl Image {
                         || self.queue.iter().flat_map(|intent| &intent.ops).any(|op|
                             op.key == key && matches!(op.verb, Verb::Create | Verb::Restore)) {
                         break;
+                    }
+                }
+                return Ok(Some(DestinationRepair::Archive));
+            }
+            if inherited_restore_parent && entry.is_none() && !local.items.contains_key(parent) {
+                for (key, row) in rows {
+                    if key.kind == "space" && key.schema == 1
+                        && let Some(raw) = &row.operation.body
+                        && let Some(records::Body::Space(space)) = records::parse(key, raw)?
+                        && [&space.today, &space.pinned, &space.favorites].contains(&parent)
+                    {
+                        return Ok(None);
                     }
                 }
                 return Ok(Some(DestinationRepair::Archive));
@@ -672,17 +684,23 @@ impl Replica<'_> {
             if op.key.kind != "item" { continue; }
             let Some(raw) = op.body.as_deref() else { continue };
             let Some(records::Body::Item(mut item)) = records::parse(&op.key, raw)? else { continue };
-            if accepted && (item.state != records::ItemState::Live || !self.image.state.winning().get(&op.key)
-                .and_then(|e| e.operation.body.as_deref()).map(|raw| records::parse(&op.key, raw)).transpose()?.flatten()
-                .is_some_and(|body| matches!(body, records::Body::Item(former) if former.state == records::ItemState::Archived))) { continue; }
-            let Some(repair) = self.image.destination_repair(local, &op.key.id, &item)? else { continue };
+            let shared = self.image.state.winning().get(&op.key).and_then(|entry| entry.operation.body.as_deref());
+            let former = shared.map(|raw| serde_json::from_slice::<records::ItemBody>(raw)).transpose().map_err(Error::from)?;
+            let restoring = item.state == records::ItemState::Live
+                && former.as_ref().is_some_and(|row| row.state == records::ItemState::Archived);
+            if accepted && !restoring { continue; }
+            let edit = records::Edit::between(op.key.clone(), before.clone(), op.body.clone())?;
+            let Some(merged) = edit.reapply(shared).map_err(records::ApplyError::error)? else { continue };
+            let destination: records::ItemBody = serde_json::from_slice(&merged).map_err(Error::from)?;
+            let inherited_restore_parent = restoring && former.as_ref().is_some_and(|row| row.membership.parent == destination.membership.parent);
+            let Some(repair) = self.image.destination_repair(local, &op.key.id, &destination, inherited_restore_parent)? else { continue };
             if accepted && !matches!(repair, DestinationRepair::Archive) { continue; }
             if let DestinationRepair::Reattach(child) = repair {
                 if child != op.key.id {
                     ancestors.insert(Key::v1("item", &child));
                 } else {
                     let mut workspace = self.workspace(local)?;
-                    for action in records::reflect(local, &workspace, &op.key, Some(raw), &BTreeSet::new(), 0)? {
+                    for action in records::reflect(local, &workspace, &op.key, Some(&merged), &BTreeSet::new(), 0)? {
                         workspace.apply(&action);
                     }
                     self.image.state.repair_replica(&mut workspace)?;
@@ -694,10 +712,8 @@ impl Replica<'_> {
                 continue;
             }
             let Some(saved) = local.items.get(&op.key.id) else { continue };
-            let shared = self.image.state.winning().get(&op.key).and_then(|e| e.operation.body.as_deref());
             let mut keep = false;
-            if let Some(raw) = shared {
-                let Some(records::Body::Item(former)) = records::parse(&op.key, raw)? else { continue };
+            if let Some(former) = former {
                 if item.profile != former.profile { continue; }
                 let prior = before.as_deref().map(|bytes| records::parse(&op.key, bytes)).transpose()?.flatten();
                 let removed_space = |row: &records::ItemBody| row.membership.parent.as_ref().and_then(|p| removed.get(p));

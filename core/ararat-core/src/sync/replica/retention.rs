@@ -103,7 +103,7 @@ impl Replica<'_> {
                 && let Some(raw) = &entry.operation.body
             {
                 let body: ItemBody = serde_json::from_slice(raw)?;
-                if let Some(marker) = body.retention {
+                if body.state == records::ItemState::Archived && let Some(marker) = body.retention {
                     markers.insert(key.id.as_str(), marker);
                 }
             }
