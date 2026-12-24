@@ -772,6 +772,12 @@ public func beginArchiveDeleteSheet(_ alert: NSAlert, for window: NSWindow, comp
     if let list, let cancel {
         alert.window.makeFirstResponder(cancel)
         list.isSelectable = true
+        if NSApp.isFullKeyboardAccessEnabled, let confirm = alert.buttons.first, confirm !== cancel {
+            alert.window.autorecalculatesKeyViewLoop = false
+            cancel.nextKeyView = confirm
+            confirm.nextKeyView = list
+            list.nextKeyView = cancel
+        }
         list.cancelButton = cancel
         navigation.cancel = cancel
         navigation.nextResponder = cancel.nextResponder
@@ -816,9 +822,19 @@ private final class ArchiveConfirmationTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-           (event.modifierFlags.contains(.shift) ? previousValidKeyView : nextValidKeyView) == nil,
-           let cancelButton, window?.makeFirstResponder(cancelButton) == true { return }
+        if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty, let window {
+            let backwards = event.modifierFlags.contains(.shift)
+            if NSApp.isFullKeyboardAccessEnabled {
+                if backwards {
+                    window.selectKeyView(preceding: self)
+                } else {
+                    window.selectKeyView(following: self)
+                }
+                return
+            }
+            if (backwards ? previousValidKeyView : nextValidKeyView) == nil,
+               let cancelButton, window.makeFirstResponder(cancelButton) { return }
+        }
         super.keyDown(with: event)
     }
 
