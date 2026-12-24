@@ -1,10 +1,10 @@
 ---
 id: TASK-152
 title: 読める言語のページでも，右クリックのメニューに翻訳を出す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-23T13:49:15Z'
-updated_date: '2026-12-24T02:36:03Z'
+updated_date: '2026-12-24T20:23:13Z'
 labels: []
 dependencies: []
 priority: medium
@@ -39,4 +39,8 @@ ordinal: 158000
 2026-12-24: develop に統合（33bbe8b6）．統合した木で Swift の全試験: XCTest 8，Swift Testing 423 + 1064，失敗 0，skip 1．審査 68 と 72 で受理．残り: VM で画面を確認する（右クリックからの翻訳，提案を止めたサイト，読めない言語のページ，拡張機能の管理）．
 
 2026-12-24 VM（v13，優先する言語 en-US・ja-JP）: 英語のページの右クリックに Translate to Japanese が出て，URL 欄の提案は出ない．フランス語のページは URL 欄にも右クリックにも出る．Never offer for this site の後は URL 欄から消え，右クリックには残る（#4）．notranslate のページと，数字だけのページには出ない．翻訳の実行と Show Original は，VM に言語のデータと外部接続が無いため未確認．文字の上の右クリックに出ない件は TASK-173．
+
+残りは画面の確認だけ．画面の確認をまとめる task で見る
+
+実装済み．レビューの子は動いていない．残りは VM での画面の確認で，TASK-195 でまとめて行う（未着手）
 <!-- SECTION:NOTES:END -->

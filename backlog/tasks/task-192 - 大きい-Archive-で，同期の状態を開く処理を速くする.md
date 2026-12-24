@@ -4,7 +4,9 @@ title: 大きい Archive で，同期の状態を開く処理を速くする
 status: To Do
 assignee: []
 created_date: '2026-12-24T18:25:50Z'
-labels: []
+updated_date: '2026-12-24T19:38:24Z'
+labels:
+  - unit:sync-open-cost
 dependencies: []
 priority: medium
 ordinal: 198000

@@ -1,11 +1,16 @@
 ---
 id: TASK-193
 title: '同期: 消えた Space の中のタブの置き場所を，全部の Mac でそろえる'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T19:06:16Z'
-labels: []
+updated_date: '2026-12-24T20:05:07Z'
+labels:
+  - unit:sync-removed-space
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/sync-removed-space.md
 priority: high
 ordinal: 199000
 ---
@@ -21,7 +26,6 @@ ordinal: 199000
 - 見つけたのは乱数の 1097353．固定の試験で再現する．
 - 直し: 送る側は，消えた Space の中に開いたままの行を書かない．受ける側の直し方は，フォルダの削除への影響を調べてから決める（修復は編集を書かない決まりを守る）．
 - 限界: 公開済みの Preview の Mac 自身の見え方は，更新するまで直らない．
-
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -31,3 +35,15 @@ ordinal: 199000
 - [ ] #3 そろえたタブの復元，削除，Clear Archive が普通に動き，戻したタブはまた Archive に入らない．設計書のとおり，1 年の期限は付かない
 - [ ] #4 Preview の Mac と混ざっても，行の書き直しが往復せず，同期が止まらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+実装の子（t1x5，Codex）に渡した．次は親が中継の試験を流し，別の子がレビューする
+
+中継の試験で既存の 8 件と新しい 1 件が失敗．別プロファイルのフォルダを消すと，Today に見えているタブが Archive に移る副作用がある．全部の結果が出てから同じ子に直しを頼む
+
+中継の固定試験は 434 件成功，11 件失敗．6 件は操作が重ならない場合の退行．消す Mac が残ったタブの行き先も同じ送信で書く案を，同じ子に確かめさせている（envelopes/pstack/sync-removed-space-2.md）
+
+親の再起動で子が代わった．続きを新しい子（Codex）に渡した（sync-removed-space-3.md）．次は親が中継の試験を流し，別の子がレビューする
+<!-- SECTION:NOTES:END -->

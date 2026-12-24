@@ -1,9 +1,10 @@
 ---
 id: TASK-172
 title: '同期: 古い方式（v1）の経路と，それだけを守る試験を取り除く'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T02:03:42Z'
+updated_date: '2026-12-24T19:38:22Z'
 labels: []
 dependencies: []
 priority: medium
@@ -23,3 +24,9 @@ ordinal: 178000
 - [ ] #3 新しい方式の全試験が通り，消す前と後の試験の時間を記録している
 - [ ] #4 旧方式の記録に基づく TASK-069，076，079 が今も起きるかを確かめ，起きない物は閉じる案を出している
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+実装と審査が済み．同期の組の task で統合する
+<!-- SECTION:NOTES:END -->

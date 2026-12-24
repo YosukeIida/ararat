@@ -1,10 +1,10 @@
 ---
 id: TASK-161
 title: Peek と ⌘F の検索欄の見た目と状態の表示を直す
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-23T18:33:06Z'
-updated_date: '2026-12-24T14:46:31Z'
+updated_date: '2026-12-24T20:23:13Z'
 labels: []
 dependencies: []
 priority: medium
@@ -35,4 +35,8 @@ owner の決定（2026-12-24）．いまの画面: ~/.config/herdr-agent-team/ar
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-24: develop 982bf646 に統合した．実画面は macOS 27 の明るい外観と，プライベートの窓（暗い外観）で確認した（#1，#3，#5，#6，#7）．#5 は AX の名前での確認で，VoiceOver の音声は聞いていない．#9 は色の計算での確認（reports/peekfind-1.md）で，コントラストを上げる設定は見ていない．残り: #2 の tooltip と VoiceOver，#4 の実画面，#8 の VoiceOver の通知．
+
+残りは画面の確認だけ．画面の確認をまとめる task で見る
+
+実装済み．レビューの子は動いていない．残りは VM での画面の確認で，TASK-195 でまとめて行う（未着手）
 <!-- SECTION:NOTES:END -->

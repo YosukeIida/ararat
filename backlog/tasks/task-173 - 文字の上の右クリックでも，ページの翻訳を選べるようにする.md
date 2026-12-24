@@ -4,8 +4,11 @@ title: 文字の上の右クリックでも，ページの翻訳を選べるよ�
 status: To Do
 assignee: []
 created_date: '2026-12-24T02:36:02Z'
-labels: []
-dependencies: []
+updated_date: '2026-12-24T20:23:59Z'
+labels:
+  - unit:text-menu-translate
+dependencies:
+  - TASK-191
 priority: medium
 ordinal: 179000
 ---

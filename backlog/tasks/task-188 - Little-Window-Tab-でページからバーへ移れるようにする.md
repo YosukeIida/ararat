@@ -4,8 +4,11 @@ title: 'Little Window: Tab でページからバーへ移れるようにする'
 status: To Do
 assignee: []
 created_date: '2026-12-24T13:02:48Z'
-labels: []
-dependencies: []
+updated_date: '2026-12-24T20:23:59Z'
+labels:
+  - unit:little-window-tab-key
+dependencies:
+  - TASK-160
 priority: low
 ordinal: 194000
 ---

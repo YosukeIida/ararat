@@ -1,0 +1,29 @@
+---
+id: TASK-197
+title: タブが無い窓から，新しい窓とプライベートの窓が開かない
+status: To Do
+assignee: []
+created_date: '2026-12-24T20:28:49Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 203000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+タブが 1 つも無い窓が前面の時，File > New Window，New Incognito Window，⇧⌘N が何も起こさない．タブがあれば両方開く．
+
+確認済み
+- 77519318（今の develop と製品の部分は同じ）の macOS 27 の VM，新しいプロファイルで 4 回以上再現．
+
+未確認
+- 原因と，公開済みの版でも起きるか．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 タブが無い窓が前面でも，メニューとキーの両方で，通常の窓とプライベートの窓が開く
+- [ ] #2 タブがある時の動作は変わらない
+<!-- AC:END -->

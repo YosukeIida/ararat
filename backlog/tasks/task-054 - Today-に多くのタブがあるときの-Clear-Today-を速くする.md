@@ -4,8 +4,12 @@ title: Today に多くのタブがあるときの Clear Today を速くする
 status: To Do
 assignee: []
 created_date: '2026-12-16T20:25:47Z'
-labels: []
-dependencies: []
+updated_date: '2026-12-24T20:23:59Z'
+labels:
+  - unit:clear-today-speed
+dependencies:
+  - TASK-047
+  - TASK-055
 ordinal: 60000
 ---
 

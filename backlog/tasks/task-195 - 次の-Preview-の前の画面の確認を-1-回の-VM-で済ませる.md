@@ -1,0 +1,33 @@
+---
+id: TASK-195
+title: 次の Preview の前の画面の確認を 1 回の VM で済ませる
+status: To Do
+assignee: []
+created_date: '2026-12-24T19:38:20Z'
+updated_date: '2026-12-24T20:23:59Z'
+labels:
+  - unit:preview-screens
+dependencies:
+  - TASK-190
+  - TASK-191
+  - TASK-194
+priority: high
+ordinal: 201000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+問題: 画面の確認だけが残った項目が，104，118，152，156，161，170 に分かれている
+なぜ: VM は 1 台ずつなので，task ごとに見ると何度も起動し直す
+終わり: 下の画面を，次の Preview に入れる版の VM で全部見て，結果を元の task に書いている
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 161: Peek のアドレスの tooltip と VoiceOver，⌘O とホバーと押下の表示，検索欄の件数の VoiceOver の通知
+- [ ] #2 170: アドレスを VoiceOver がボタンとして読み，押して入力欄を開ける
+- [ ] #3 152: 右クリックからの翻訳の実行と Show Original
+- [ ] #4 156 と 118: 再試行の時刻の表示と，118 の #15 の画面
+- [ ] #5 コントラストを上げる設定，長い名前，暗い外観，幅の狭い分割
+<!-- AC:END -->

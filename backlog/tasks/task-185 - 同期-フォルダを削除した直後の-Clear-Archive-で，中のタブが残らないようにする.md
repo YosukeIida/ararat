@@ -1,10 +1,10 @@
 ---
 id: TASK-185
 title: '同期: フォルダを削除した直後の Clear Archive で，中のタブが残らないようにする'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-24T13:03:06Z'
+updated_date: '2026-12-24T19:38:22Z'
 labels: []
 dependencies: []
 priority: high
@@ -56,4 +56,6 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 固定した試験は refs/orch/kept-1094326 の clear_unsent_pane_after_peer_deletes_its_space と clear_pane_after_peer_clears_its_split（今の版では失敗する）．直しと一緒に入れる．
 
 2026-12-24（604）: 直し方を決めた（reports/clear185-plan.md，syncrecover-review-107.md）．確認した項目か，その上の分割とフォルダに，確認の時に未受信だった他端末の書き込みがあれば残す．自分の後の編集があっても残す．それ以外は消す．内容の一致と欄ごとの例外は無くす．B が分割を戻して入れ直した時に中のタブが消える件（#8）は 0.0.11 の Preview にもある．既存の空の分割の行は片付けない: 見えず，害が無く，自動の削除は相手の未送信のペインと競合するため（#6 の後半を外した）．
+
+実装と審査が済み．同期の組の task で統合する
 <!-- SECTION:NOTES:END -->

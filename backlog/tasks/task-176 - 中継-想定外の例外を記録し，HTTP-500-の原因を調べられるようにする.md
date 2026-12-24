@@ -1,11 +1,16 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-labels: []
+updated_date: '2026-12-24T20:23:12Z'
+labels:
+  - unit:relay-error-log
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/relay-error-log.md
 priority: medium
 ordinal: 182000
 ---
@@ -21,3 +26,15 @@ server/src/wire.ts の failure() は，HttpError 以外の例外を 500 にし�
 - [ ] #1 HttpError でない例外の名前と文を，要求の種類と一緒にログへ残す．本文，鍵，グループ ID，端末 ID は残さない
 - [ ] #2 本番でもこのログを読める設定にするかを決め，理由を docs に書く
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+実装の子（Codex）に渡した．基点は 172 を含む refs/orch/m104
+
+実装済み（fdeb805d．発生場所の記録を追加）．本番の Workers Logs を有効にする設定を含む．配備は owner の承認の後
+
+fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の --checkpoint）．--cycle は同期の組の全試験で流す
+
+親が差分を読み，問題なし．レビューの子は使わない．残りは同期の組の後の統合と，owner の承認の後の配備
+<!-- SECTION:NOTES:END -->

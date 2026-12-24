@@ -1,11 +1,16 @@
 ---
 id: TASK-097
 title: キーボードナビゲーションが入のとき，Clear Archive の確認の Tab の輪を一覧も通して回す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-18T09:13:35Z'
-labels: []
+updated_date: '2026-12-24T20:24:19Z'
+labels:
+  - unit:clear-archive-tab-loop
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/clear-archive-tab-loop.md
 ordinal: 103000
 ---
 
@@ -21,3 +26,9 @@ design の前面の VM（focusring-design-2.md）: キーボードナビゲー�
 - [ ] #2 入のとき Shift-Tab で逆回りに何周でも回る
 - [ ] #3 切のときの輪，枠，TASK-088 の位置の動きは変わらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+実装の子（Codex）に渡した．統合は次の Preview の後
+<!-- SECTION:NOTES:END -->

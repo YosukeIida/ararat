@@ -1,10 +1,10 @@
 ---
 id: TASK-170
 title: 'Little Window: アドレスをクリックして入力できるようにする'
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-24T00:22:27Z'
-updated_date: '2026-12-24T14:46:31Z'
+updated_date: '2026-12-24T20:23:13Z'
 labels: []
 dependencies: []
 priority: high
@@ -31,4 +31,8 @@ owner の指摘（2026-12-24）．Arc の Little Arc は，アドレスのクリ
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-24: develop 982bf646 に統合した．実画面は macOS 27 の明るい外観で確認した．#6 の根拠は，PrivatePopupBarView が押せないラベルのままで，差分も無いこと（コードでの確認．gate の項目ではない）．残り: #4 の VoiceOver．ページからバーへの Tab の移動は TASK-188．
+
+残りは画面の確認だけ．画面の確認をまとめる task で見る
+
+実装済み．レビューの子は動いていない．残りは VM での画面の確認で，TASK-195 でまとめて行う（未着手）
 <!-- SECTION:NOTES:END -->

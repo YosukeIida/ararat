@@ -1,11 +1,16 @@
 ---
 id: TASK-160
 title: 'Little Window: 新しいタブで開くリンクを同じ Little Window で開き，戻れるようにする'
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-23T18:33:05Z'
-labels: []
+updated_date: '2026-12-24T20:28:50Z'
+labels:
+  - unit:little-window-links
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/little-window-links.md
 priority: high
 ordinal: 166000
 ---
@@ -29,4 +34,8 @@ owner の決定（2026-12-24）．target=_blank のリンクは本体のタブ�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-24（決定 374）: 計画は reports/littlelinks-plan.md．engine の作り直しが要る（engine 125〜235 行，Swift 110〜185 行の見積もり）．実装は Preview の公開の後．
+
+実装の子（Codex）に渡した．基点は 179 の branch．親が engine を build して VM で確かめる．統合は次の Preview の後
+
+2026-12-25: 実装の子が完了（8be12e13）．親が差分を読み，問題なし．残りは engine の build と，VM での手の確認（手順は reports/little-window-links.txt）
 <!-- SECTION:NOTES:END -->

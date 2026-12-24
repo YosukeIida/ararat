@@ -4,8 +4,11 @@ title: server/ のパッケージマネージャを npm から pnpm に切り替
 status: To Do
 assignee: []
 created_date: '2026-12-23T14:11:12Z'
+updated_date: '2026-12-24T20:24:00Z'
 labels: []
-dependencies: []
+dependencies:
+  - TASK-186
+  - TASK-194
 priority: low
 ordinal: 159000
 ---

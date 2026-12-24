@@ -4,7 +4,9 @@ title: 同期中のタブ選択の書き込みを 16 ms 以内にする
 status: To Do
 assignee: []
 created_date: '2026-12-17T16:43:08Z'
-labels: []
+updated_date: '2026-12-24T19:38:24Z'
+labels:
+  - unit:sync-open-cost
 dependencies:
   - TASK-074
 priority: medium

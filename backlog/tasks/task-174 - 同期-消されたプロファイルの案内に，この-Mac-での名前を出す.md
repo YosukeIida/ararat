@@ -1,11 +1,16 @@
 ---
 id: TASK-174
 title: '同期: 消されたプロファイルの案内に，この Mac での名前を出す'
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-24T02:54:57Z'
-labels: []
+updated_date: '2026-12-24T20:23:12Z'
+labels:
+  - unit:profile-notice-name
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/profile-notice-name.md
 priority: medium
 ordinal: 180000
 ---
@@ -21,3 +26,15 @@ ordinal: 180000
 - [ ] #1 retired_profile の 2 つの文に，Settings → Profiles に出る名前と同じ名前が出る
 - [ ] #2 同じ名前のプロファイルが 2 つある時も，どちらかが分かる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+実装の子（Codex）に渡した．統合は次の Preview の後
+
+実装済み（62afd42b）．親が中継と Swift の試験を流している．統合は Preview の後
+
+62afd42b で中継 3 件，Swift 92 件（1 件ずつ実行）が合格．画面は TASK-195 で見る
+
+親が差分を読み，触った範囲の試験が合格（Rust 20，Swift 191）．レビューの子は使わない．残りは次の Preview の後の統合だけ
+<!-- SECTION:NOTES:END -->

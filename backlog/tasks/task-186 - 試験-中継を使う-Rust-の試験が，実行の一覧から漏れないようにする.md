@@ -4,8 +4,11 @@ title: '試験: 中継を使う Rust の試験が，実行の一覧から漏れ�
 status: To Do
 assignee: []
 created_date: '2026-12-24T07:04:16Z'
-labels: []
-dependencies: []
+updated_date: '2026-12-24T20:24:00Z'
+labels:
+  - unit:relay-test-list
+dependencies:
+  - TASK-194
 priority: medium
 ordinal: 192000
 ---

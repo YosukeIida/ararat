@@ -1,10 +1,10 @@
 ---
 id: TASK-081
 title: 更新前のデータを戻しても，同期を設定し直せるようにする
-status: In Progress
+status: To Do
 assignee: []
 created_date: '2026-12-17T16:09:21Z'
-updated_date: '2026-12-18T05:09:41Z'
+updated_date: '2026-12-24T19:38:22Z'
 labels: []
 dependencies: []
 priority: medium
@@ -53,4 +53,6 @@ design の VM 手順 3（削除が先に届く順）で合格: B1 をオフラ�
 訂正: 2026-12-18 にこのタスクへ書いた「design の VM 手順 1〜3」の 2 件は，フォルダの Clear Archive（TASK-083）と TASK-067 の結果である（design が 081 と呼んだ）．このタスク（同期の設定し直し）の VM は，版 8 のビルドが要り，まだ行っていない．
 
 最初の更新が develop に入った（4b0e95cd）．版 8 のビルドでの確認（syncagain）が残るので In Progress のまま．
+
+2026-12-25: 今は子に渡していないので To Do に戻した．残りは受け入れ条件のとおり
 <!-- SECTION:NOTES:END -->

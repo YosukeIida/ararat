@@ -4,8 +4,11 @@ title: プロファイルのスペースがないときも，Little Window を�
 status: To Do
 assignee: []
 created_date: '2026-12-16T21:31:14Z'
-labels: []
-dependencies: []
+updated_date: '2026-12-24T20:23:59Z'
+labels:
+  - unit:local-archive-paths
+dependencies:
+  - TASK-194
 ordinal: 61000
 ---
 

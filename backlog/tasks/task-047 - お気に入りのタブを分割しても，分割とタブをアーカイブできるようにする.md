@@ -4,8 +4,11 @@ title: お気に入りのタブを分割しても，分割とタブをアーカ�
 status: To Do
 assignee: []
 created_date: '2026-12-16T14:42:29Z'
-labels: []
-dependencies: []
+updated_date: '2026-12-24T20:23:59Z'
+labels:
+  - unit:local-archive-paths
+dependencies:
+  - TASK-194
 type: bug
 ordinal: 53000
 ---
