@@ -754,6 +754,9 @@ pub(crate) fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op], journaled: b
                 Op::Put(record) => (record.kind(), record.id(), Some(record.body())),
                 Op::Delete(kind, id) => (*kind, id.clone(), None),
             };
+            if kind == Kind::Item && body.is_none() {
+                delete.execute(params![Kind::RepairedToday.as_str(), id])?;
+            }
             if kind == Kind::ProfileBinding && let Some(body) = &body {
                 let conflicts: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE
                     (kind='profile_binding' AND ((id=?1 AND body<>?2) OR (id<>?1 AND body=?2)))
@@ -765,10 +768,17 @@ pub(crate) fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op], journaled: b
                 Some(body) => put.execute(params![kind.as_str(), id, body])?,
                 None => delete.execute(params![kind.as_str(), id])?,
             };
-            if journaled && !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion | Kind::ProfileBinding | Kind::RetiredProfile) {
+            if journaled && !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::RepairedToday | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion | Kind::ProfileBinding | Kind::RetiredProfile) {
                 journal.execute(params![kind.as_str(), id, body])?;
             }
         }
+    }
+    if journaled && ops.iter().any(|op| matches!(op, Op::Put(Record::Item(_))))
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind='repaired_today')", [], |row| row.get::<_,bool>(0))?
+    {
+        let mut view = load(tx)?;
+        let deletes = view.prune_today_protection();
+        if !deletes.is_empty() { write_ops(tx, &deletes, false)?; }
     }
     Ok(())
 }

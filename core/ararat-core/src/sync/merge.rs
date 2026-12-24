@@ -1090,9 +1090,20 @@ pub(super) fn validate_initial(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ReferenceCheck {
+    Author,
+    Received,
+    Current,
+}
+
 impl records::ItemBody {
     pub(super) fn accepts_child(&self, child: &Self) -> bool {
-        self.profile == child.profile && matches!(
+        self.profile == child.profile && self.accepts_kind(child)
+    }
+
+    fn accepts_kind(&self, child: &Self) -> bool {
+        matches!(
             (&self.kind, &child.kind),
             (ItemBodyKind::Folder, _)
                 | (ItemBodyKind::Split { .. }, ItemBodyKind::Split { .. } | ItemBodyKind::Tab { .. })
@@ -1178,7 +1189,7 @@ impl References {
     }
 
     pub(super) fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
-        self.valid_path(id, item, true, false)
+        self.valid_path(id, item, true, ReferenceCheck::Author)
     }
 
     fn valid_path(
@@ -1186,24 +1197,25 @@ impl References {
         id: &str,
         item: &records::ItemBody,
         allow_space: bool,
-        allow_missing: bool,
+        check: ReferenceCheck,
     ) -> bool {
+        let repair = check != ReferenceCheck::Author && allow_space;
         let mut top = item;
         let mut visited = BTreeSet::from([id]);
         let mut parent = item.membership.parent.as_deref();
         while let Some(id) = parent {
             if !visited.insert(id) {
-                return false;
+                return repair && self.items.get(id).is_some_and(|above| above.accepts_kind(top));
             }
             if let Some(space) = self.roots.get(id).and_then(|root| self.spaces.get(root)) {
                 return allow_space
-                    && space.profile == item.profile
+                    && (repair || space.profile == item.profile)
                     && (space.favorites != id || matches!(top.kind, ItemBodyKind::Tab { .. }));
             }
             let Some(ancestor) = self.items.get(id) else {
-                return allow_missing;
+                return check == ReferenceCheck::Current;
             };
-            if !ancestor.accepts_child(top) {
+            if !(ancestor.accepts_child(top) || repair && ancestor.accepts_kind(top)) {
                 return false;
             }
             top = ancestor;
@@ -1214,7 +1226,7 @@ impl References {
     }
 
     pub(super) fn accepts(&self, id: &str, body: &Body, former: Option<&Body>) -> bool {
-        self.check_reference(id, body, former, false)
+        self.check_reference(id, body, former, ReferenceCheck::Author)
     }
 
     fn check_reference(
@@ -1222,8 +1234,9 @@ impl References {
         id: &str,
         body: &Body,
         former: Option<&Body>,
-        allow_missing: bool,
+        check: ReferenceCheck,
     ) -> bool {
+        let allow_missing = check == ReferenceCheck::Current;
         let available = |profile: &str| {
             if self.retired.contains(profile) {
                 allow_missing
@@ -1249,7 +1262,7 @@ impl References {
                         id,
                         item,
                         !ownership_changed || available(&item.profile),
-                        allow_missing,
+                        check,
                     )
             }
             Body::RoutingRule(rule) => {
@@ -1413,15 +1426,19 @@ impl State {
         refs.validate(&changed, &old, clock)?;
         self.required_keys(prior, &refs)
     }
+    pub(super) fn check_sent(&self, prior: &State, clock: Clock) -> Result<()> {
+        self.check_rows(prior, &BTreeSet::from([clock]), ReferenceCheck::Author)
+    }
+
     pub(super) fn check_received(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
-        self.check_rows(prior, clocks, true)
+        self.check_rows(prior, clocks, ReferenceCheck::Received)
     }
 
     pub(super) fn check_current(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
-        self.check_rows(prior, clocks, false)
+        self.check_rows(prior, clocks, ReferenceCheck::Current)
     }
 
-    fn check_rows(&self, prior: &State, clocks: &BTreeSet<Clock>, proofs: bool) -> Result<()> {
+    fn check_rows(&self, prior: &State, clocks: &BTreeSet<Clock>, check: ReferenceCheck) -> Result<()> {
         let resulting = self
             .winning()
             .iter()
@@ -1453,7 +1470,7 @@ impl State {
                     device: wire::unhex(&hlc.node)?,
                 };
                 let retained = matches!(&former,Some(Body::Item(old)) if old.same_placement(item) && old.membership.hlc==*hlc);
-                let invalid_clock = if proofs {
+                let invalid_clock = if check != ReferenceCheck::Current {
                     !retained && (movement > entry.clock || !clocks.contains(&movement))
                 } else {
                     movement > entry.clock
@@ -1462,9 +1479,10 @@ impl State {
                     return Err(invalid("Unverified membership clock"));
                 }
             }
-            if !refs.check_reference(&key.id, &body, former.as_ref(), !proofs)
-                && (clocks.len() == 1
-                    || !self.winning().iter().any(|(key, entry)| {
+            if !refs.check_reference(&key.id, &body, former.as_ref(), check)
+                && !(check == ReferenceCheck::Received && clocks.len() > 1
+                    && refs.check_reference(&key.id, &body, former.as_ref(), ReferenceCheck::Current)
+                    && self.winning().iter().any(|(key, entry)| {
                         entry.operation.verb == Verb::Delete
                             && prior.winning().get(key) != Some(entry)
                     }))

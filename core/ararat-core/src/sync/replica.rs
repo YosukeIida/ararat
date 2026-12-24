@@ -321,7 +321,12 @@ fn activate(
             }
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
-            crate::storage::write_ops(&tx, &image.state.repair_replica(&mut workspace)?, false)?;
+            let mut repairs = image.state.repair_replica(&mut workspace)?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_millis() as u64;
+            let protected = workspace.protect_repaired_today(&repairs, now);
+            repairs.extend(protected);
+            crate::storage::write_ops(&tx, &repairs, false)?;
         }
     }
     let saved = pins.read()?;

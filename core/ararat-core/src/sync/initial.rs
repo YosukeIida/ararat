@@ -1647,9 +1647,11 @@ pub(super) fn replica_preview(
     choices: &Choices,
     state: &super::merge::State,
 ) -> Result<Preview> {
+    let mut repaired = local.clone();
+    repaired.repair_tree();
     preview_state(
         group,
-        local,
+        &repaired,
         state,
         choices,
         None,

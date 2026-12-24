@@ -849,10 +849,10 @@ impl WorkspaceStore {
             ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
         }
         for op in &ops { next.apply(op); }
-        if next.check_tree().is_err() {
-            ops.extend(next.repair_tree());
-            next.check_tree().map_err(|message| CoreError::Import { message })?;
-        }
+        let repairs = next.repair_tree();
+        ops.extend(next.protect_repaired_today(&repairs, now));
+        ops.extend(repairs);
+        next.check_tree().map_err(|message| CoreError::Import { message })?;
         let mut changed = imported.spaces.iter().filter_map(|space| {
             let old = workspace.spaces.iter().find(|old| old.id == space.id)?;
             (next.logical_profile_id(old.profile.directory()) != next.logical_profile_id(space.profile.directory()))

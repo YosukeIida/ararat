@@ -24,7 +24,7 @@ type BuildResult<T> = std::result::Result<T, BuildError>;
 
 enum DestinationRepair {
     Archive,
-    MissingFolder(String),
+    Reattach(String),
 }
 
 struct Prepared {
@@ -86,7 +86,9 @@ impl Image {
             let entry = rows.get(&Key::v1("item", parent));
             if let Some(raw) = entry.and_then(|e| e.operation.body.as_deref()) {
                 let Some(records::Body::Item(above)) = records::parse(&Key::v1("item", parent), raw)? else { break };
-                if !above.accepts_child(&top) { break; }
+                if !above.accepts_child(&top) {
+                    return Ok((child != id).then_some(DestinationRepair::Reattach(child)));
+                }
                 child = parent.clone();
                 top = above;
                 continue;
@@ -94,7 +96,10 @@ impl Image {
             if let Some(root) = local.items.get(parent)
                 && matches!(root.kind, crate::model::ItemKind::Container)
             {
-                if entry.is_some() || root.profile_id.is_some_and(|p| hex(&p.0) != item.profile) { break; }
+                if entry.is_some() { break; }
+                if root.profile_id.is_some_and(|p| hex(&p.0) != item.profile) {
+                    return Ok((child != id).then_some(DestinationRepair::Reattach(child)));
+                }
                 if let Some(space) = local.spaces.iter().find(|s| s.owns_root(parent))
                     && rows.get(&Key::v1("space", &space.id)).is_none_or(|entry| entry.operation.verb != Verb::Delete) { break; }
                 return Ok(Some(DestinationRepair::Archive));
@@ -103,7 +108,7 @@ impl Image {
                 return Ok(Some(DestinationRepair::Archive));
             }
             if entry.is_some() || child != id && !local.items.contains_key(parent) {
-                return Ok(Some(DestinationRepair::MissingFolder(child)));
+                return Ok(Some(DestinationRepair::Reattach(child)));
             }
             break;
         }
@@ -260,7 +265,7 @@ impl Image {
         let required = next
             .check_changes(&self.state, clock)
             .map_err(BuildError::Validation)?;
-        next.check_received(&self.state, &BTreeSet::from([clock]))
+        next.check_sent(&self.state, clock)
             .map_err(BuildError::Validation)?;
         let history = BTreeMap::from([(dot, (clock, deps))]);
         let target_ids = targets
@@ -606,7 +611,7 @@ impl Replica<'_> {
                 .is_some_and(|body| matches!(body, records::Body::Item(former) if former.state == records::ItemState::Archived))) { continue; }
             let Some(repair) = self.image.destination_repair(local, &op.key.id, &item)? else { continue };
             if accepted && !matches!(repair, DestinationRepair::Archive) { continue; }
-            if let DestinationRepair::MissingFolder(child) = repair {
+            if let DestinationRepair::Reattach(child) = repair {
                 if child != op.key.id {
                     ancestors.insert(Key::v1("item", &child));
                 } else {

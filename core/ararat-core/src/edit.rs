@@ -602,6 +602,7 @@ impl Workspace {
         ops.push(Op::Put(Record::Item(item)));
         for op in &ops { self.apply(op); }
         if entering_today { ops.extend(self.stamp_selection(&id, now)); }
+        ops.extend(self.prune_today_protection());
         ops.extend(self.commit_edit(folder_ops));
         Ok(ops)
     }
@@ -1966,7 +1967,7 @@ impl Workspace {
                 if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) {
                     continue;
                 }
-                let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).max()
+                let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).chain(view.repaired_today.get(&item.id)).max()
                     .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
                 let expiry = last + threshold + 1;
                 first = first.min(expiry);
@@ -2002,7 +2003,7 @@ impl Workspace {
                 if matches!(item.kind, ItemKind::Tab { .. }) && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
                 {
                     if self.is_archived(&item.id) { continue; }
-                    match self.ancestors(&item.id).filter_map(|item| self.last_selected.get(&item.id)).max() {
+                    match self.ancestors(&item.id).filter_map(|item| self.last_selected.get(&item.id)).chain(self.repaired_today.get(&item.id)).max() {
                         None => ops.push(Op::Put(Record::LastSelected { item: item.id.clone(), at: now })),
                         Some(at) if !protected.contains(&item.id) && now.saturating_sub(*at) > threshold => { expired.insert(item.id.as_str(), *stamp.get_or_insert_with(|| self.lifecycle_time())); }
                         _ => {},
@@ -2045,6 +2046,31 @@ impl Workspace {
 }
 
 impl Workspace {
+    pub fn protect_repaired_today(&mut self, repairs: &[Op], now: u64) -> Vec<Op> {
+        let mut ops = self.prune_today_protection();
+        let changed: std::collections::HashSet<_> = repairs.iter().filter_map(|op| match op {
+            Op::Put(Record::Item(row)) => Some(&row.id),
+            _ => None,
+        }).collect();
+        if changed.is_empty() { return ops; }
+        for (id, item) in &self.items {
+            if !matches!(item.kind, ItemKind::Tab { .. }) || self.repaired_today.contains_key(id)
+                || !self.ancestors(id).any(|row| changed.contains(&row.id))
+                || !self.list_for(id).is_some_and(|(_, today)| today) || self.is_archived(id) { continue; }
+            self.repaired_today.insert(id.clone(), now);
+            ops.push(Op::Put(Record::RepairedToday { item: id.clone(), at: now }));
+        }
+        ops
+    }
+
+    pub(crate) fn prune_today_protection(&mut self) -> Vec<Op> {
+        let deletes: Vec<_> = self.repaired_today.keys()
+            .filter(|id| !self.list_for(id).is_some_and(|(_, today)| today) || self.is_archived(id))
+            .map(|id| Op::Delete(Kind::RepairedToday, id.clone())).collect();
+        for op in &deletes { self.apply(op); }
+        deletes
+    }
+
     pub fn stamp_selection(&mut self, id: &str, now: u64) -> Vec<Op> {
         self.selection_stamps(id, now, false)
     }
