@@ -708,19 +708,37 @@ impl Workspace {
         Ok(ops)
     }
 
-    pub(crate) fn recreate_sync_page(&mut self, mut page: crate::model::Item, windows: &[Id], now: u64) -> Result<Option<Vec<Op>>, EditError> {
+    pub(crate) fn sync_page_destination(&self, page: &Item, windows: &[Id]) -> Option<&crate::model::Space> {
         let owner = page.profile_id;
-        let profile = self.placement_profile(&page);
+        let profile = self.placement_profile(page);
         let shown = windows.iter().find_map(|window| self.shown_space(window))
             .and_then(|id| self.spaces.iter().find(|space| space.id == id)).map(|space| space.today.as_str());
-        let destination = self.fallback_today(&page, owner, profile.as_ref(), shown).or_else(|| {
+        self.fallback_today(page, owner, profile.as_ref(), shown).or_else(|| {
             if !owner.is_some_and(|id| self.retired_profiles.contains(&id)) { return None; }
             self.spaces.iter().filter_map(|space| {
                 let id = self.logical_profile_id(space.profile.directory())?;
-                self.destination_space(&page, &space.today, Some(id), Some(&space.profile), true).map(|_| (id, space))
+                self.destination_space(page, &space.today, Some(id), Some(&space.profile), true).map(|_| (id, space))
             }).min_by_key(|(id, _)| *id).map(|(_, space)| space)
-        });
-        let Some(space) = destination else { return Ok(None); };
+        })
+    }
+
+    pub(crate) fn archive_sync_page(&mut self, mut page: Item, profile: Profile, now: u64) -> Op {
+        page.id = self.fresh_id();
+        page.lifecycle = Lifecycle::Archived;
+        page.lifecycle_changed_at = now;
+        page.archive = Some(crate::model::ArchiveInfo { profile, source: "tabs".into(), group: None, source_today: None });
+        if !page.membership.parent.as_ref().and_then(|id| self.items.get(id))
+            .is_some_and(|parent| matches!(parent.kind, ItemKind::Container))
+        {
+            page.membership.previous_parent = page.membership.parent.take();
+        }
+        let op = Op::Put(Record::Item(page));
+        self.apply(&op);
+        op
+    }
+
+    pub(crate) fn recreate_sync_page(&mut self, mut page: crate::model::Item, windows: &[Id], now: u64) -> Result<Option<Vec<Op>>, EditError> {
+        let Some(space) = self.sync_page_destination(&page, windows) else { return Ok(None); };
         let space_id = space.id.clone();
         let today = space.today.clone();
         page.profile_id = self.logical_profile_id(space.profile.directory());

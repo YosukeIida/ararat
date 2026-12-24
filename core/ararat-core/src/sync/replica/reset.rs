@@ -92,7 +92,7 @@ fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>>
 }
 
 impl Notice {
-    fn restore(key: Key, item: Option<records::ItemBody>, reason: RestoreLoss) -> Self {
+    pub(super) fn restore(key: Key, item: Option<records::ItemBody>, reason: RestoreLoss) -> Self {
         let (title, url) = match item {
             Some(records::ItemBody {
                 title,
