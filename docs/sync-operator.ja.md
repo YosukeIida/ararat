@@ -51,13 +51,40 @@ Ararat で **Export public provisioning request…** を選び，書き出した
 
 ## 中継のエラーを調べる
 
-Cloudflare のダッシュボードで `ararat-sync` Worker の **Observability** を開く．報告された時刻の前後で `event = "sync-relay-error"` を抽出する．ログには HTTP メソッド，経路のテンプレート，例外の型，診断情報が入る．中継は既知の SQLite エラーコードを記録し，自由形式の例外メッセージは省略する．JSON パーサー，ランタイムのバインディング，依存ライブラリの例外メッセージには入力値が入ることがある．このログに要求本文，鍵，ID，実際の URL は含まれない．
+Cloudflareがコンソールの記録にグループIDを含む要求URLを付加する場合があるため，本番ではWorkers Logsを無効にする．中継は想定外の例外と明示的な`HttpError(500)`を，要求ごとに1件，Workers Analytics Engineの`ararat_sync_errors`に記録する．[保存期間は3か月](https://developers.cloudflare.com/analytics/analytics-engine/limits/)である．書き込みに失敗しても応答は変わらない．例外処理の前に強制終了すると記録は残らない．サンプリングで個別の障害を確認できない場合もある．
 
-本番の設定では，障害の発生後に調査できるよう Workers Logs を有効にする．呼び出しログには要求 URL やヘッダーが入るため，無効のままにする．まれな障害も記録できるよう，サンプリング率は 100% にする．[Workers Logs の設定と呼び出しログの項目](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+対象のアカウントIDを`CLOUDFLARE_ACCOUNT_ID`に，そのアカウントの**Account Analytics Read**権限を持つトークンを`ANALYTICS_READ_TOKEN`に設定する．[SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/)で取得した`timestamp`を障害の発生時刻と照合する．過去の障害を調べる場合は検索期間を指定する．
 
-`locations` がある場合は，先頭の `関数名 (ファイル名:行:列)` を使って，対応する Worker のビルドで発生箇所を確認する．
+```sh
+curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/analytics_engine/sql" \
+  -H "Authorization: Bearer $ANALYTICS_READ_TOKEN" \
+  --data "SELECT * FROM ararat_sync_errors ORDER BY timestamp DESC LIMIT 50"
+```
 
-Workers Logs の保存期間は最大 7 日間である．Cloudflare はアカウント全体で取り込みと保存のデータ量を計測する．有料プランでは，それぞれの利用枠を超えた分に料金がかかる場合がある．[Workers Logs の上限](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits)・[Cloudflare Observability の料金](https://developers.cloudflare.com/observability/pricing/)
+`index1`は固定値`sync-relay-error`である．`blob1`から`blob4`には順にメソッド，経路のテンプレート，例外の型，診断情報が入る．既知のSQLiteコードと`Invalid URL`以外の文は`Exception message omitted`に置換する．`blob5`のJSONには再試行の可否（`retryable`），過負荷（`overloaded`），Durable Objectのリセット（`durableObjectReset`）が真偽値で入る．各属性が明示的に`true`の場合だけ真になる．`blob6`から`blob8`に発生位置がある場合は，先頭の`関数名 (ファイル名:行:列)`を配備したビルドと照合する．
+
+### 本番配備前に保存行を確認する
+
+1. 計測用Workerの配備についてownerの承認を得る．`server/`で[配備環境を確認](../server/README.md#check-the-deployment-environment)し，`ararat-sync-measure`が未使用であることを確認する．計測用アカウントと，配備とリモートバインディングの権限を持つトークンを使う．workers.dev，プレビューURL，独自ドメインは無効のままにする．
+2. 今回の確認に限り，`cloudflare.config.ts`の`observability.enabled`を`false`に，`RETIREMENT_NOTICES`を`bindings.text(measure ? '{"invalid":"A"}' : "{}")`に変更する．不正な証明により認証前に明示的な500が発生する．配備前にdry runでWorker名が`ararat-sync-measure`，`ERRORS`の接続先が`ararat_sync_errors_measure`であることを確認する．
+
+```sh
+export MEASURE_ORIGIN=https://ararat-sync-measure.invalid
+npm exec -- cf deploy --dry-run --mode measure
+npm exec -- cf deploy --mode measure
+npm exec -- vite --mode measure-probe --port 18760
+```
+
+3. 別の端末でUTC時刻を記録し，試験用の要求を1回送信する．HTTP 500が返り，`Retry-After`がないことを確認する．
+
+```sh
+curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' \
+  -H 'Ararat-Auth-Device: probe-device' --data 'probe-body' \
+  http://127.0.0.1:18760/v2/groups/AAAAAAAAAAAAAAAAAAAAAA/epochs/123/commit
+```
+
+4. 上記のSQLを`SELECT * FROM ararat_sync_errors_measure ORDER BY timestamp DESC LIMIT 50`に変更し，取り込み後に実行する．新しい行は1件で，`POST`，`/v2/groups/:group/epochs/:epoch/commit`，`HttpError`，`Exception message omitted`が入り，真偽値はすべて偽になる．`dataset`，`timestamp`，`_sample_interval`，インデックス，未使用の列，追加のメタデータを含む全列を確認する．行の欠落や重複がある場合，または実際のURL，グループID，エポック番号，IP，ヘッダー，本文，鍵など利用者の特定につながる値がある場合は本番配備を中止する．
+5. 成否にかかわらずローカルのプローブを停止し，アカウントを確認して`npm exec -- cf workers delete ararat-sync-measure`で計測用Workerを削除する．一時的な設定変更だけを元に戻す．試験の行は3か月間残るものとして扱う．本番配備には別途ownerの承認を得る．
 
 ## Macを使う方へ　同期の制限
 

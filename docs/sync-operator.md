@@ -51,13 +51,40 @@ Check the retirement action and all four fields before entering the confirmation
 
 ## Investigate relay errors
 
-In the Cloudflare dashboard, open the `ararat-sync` Worker's **Observability** page. Filter for `event = "sync-relay-error"` around the reported time. Each entry gives the HTTP method, route template, exception type, and a safe diagnostic. The relay records recognized SQLite codes and omits free-form exception text. JSON parsers, runtime bindings, and dependencies can include input values in their exception messages. The event contains no request body, keys, IDs, or literal URL.
+Production disables Workers Logs because Cloudflare can attach the request URL, including the group ID, to console entries. The relay writes one point per unexpected exception or explicit `HttpError(500)` to the Workers Analytics Engine dataset `ararat_sync_errors`. [Cloudflare retains points for three months](https://developers.cloudflare.com/analytics/analytics-engine/limits/). A failed write leaves the response unchanged. Forced termination before error handling leaves no point. Sampling can also hide individual failures.
 
-The production configuration enables Workers Logs so operators can look up failures after they happen. It keeps invocation logs disabled because they include request URLs and headers. The relay sets the sampling rate to 100% so it does not deliberately sample out rare failures. See [Workers Logs configuration and invocation data](https://developers.cloudflare.com/workers/observability/logs/workers-logs/).
+Set `CLOUDFLARE_ACCOUNT_ID` and use a token with **Account Analytics Read** for that account as `ANALYTICS_READ_TOKEN`. Query the [SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/) and compare `timestamp` with the incident time. Adjust the time range for older incidents.
 
-When `locations` is present, use the first `function (file:line:column)` entry to locate the error in the matching Worker build.
+```sh
+curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/analytics_engine/sql" \
+  -H "Authorization: Bearer $ANALYTICS_READ_TOKEN" \
+  --data "SELECT * FROM ararat_sync_errors ORDER BY timestamp DESC LIMIT 50"
+```
 
-Workers Logs has a seven-day retention limit. Cloudflare measures ingestion and storage by data volume across the account. On Paid plans, usage beyond the included allowances can incur charges. See [Workers Logs limits](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits) and [Cloudflare Observability pricing](https://developers.cloudflare.com/observability/pricing/).
+`index1` is always `sync-relay-error`. In order, `blob1` through `blob4` give the method, route template, exception type and diagnostic. The relay replaces free text with `Exception message omitted` unless it recognizes a SQLite code or `Invalid URL`. Read the JSON booleans in `blob5` for retry eligibility (`retryable`), overload (`overloaded`) and Durable Object reset (`durableObjectReset`). Only explicit `true` sets a flag. Match the first available frame in `blob6` through `blob8` to the deployed build using `function (file:line:column)`.
+
+### Verify stored fields before production deployment
+
+1. Obtain owner approval for the private measurement deployment. In `server/`, [check the deployment environment](../server/README.md#check-the-deployment-environment) and confirm that `ararat-sync-measure` is unused. Use the measurement account and deployment credentials with remote binding access. Keep workers.dev, preview URLs and domains disabled.
+2. For this check only, set `observability.enabled` to `false` in `cloudflare.config.ts` and set `RETIREMENT_NOTICES` to `bindings.text(measure ? '{"invalid":"A"}' : "{}")`. This malformed proof triggers an explicit 500 before authentication. Check the dry run for `ararat-sync-measure` and `ERRORS` bound to `ararat_sync_errors_measure` before deploying.
+
+```sh
+export MEASURE_ORIGIN=https://ararat-sync-measure.invalid
+npm exec -- cf deploy --dry-run --mode measure
+npm exec -- cf deploy --mode measure
+npm exec -- vite --mode measure-probe --port 18760
+```
+
+3. In another terminal, note the UTC time and send one synthetic request. Expect HTTP 500 without `Retry-After`.
+
+```sh
+curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' \
+  -H 'Ararat-Auth-Device: probe-device' --data 'probe-body' \
+  http://127.0.0.1:18760/v2/groups/AAAAAAAAAAAAAAAAAAAAAA/epochs/123/commit
+```
+
+4. Run the SQL command above with `SELECT * FROM ararat_sync_errors_measure ORDER BY timestamp DESC LIMIT 50`. Allow time for ingestion. Expect one new row with `POST`, `/v2/groups/:group/epochs/:epoch/commit`, `HttpError`, `Exception message omitted` and three false flags. Check every column, including `dataset`, `timestamp`, `_sample_interval`, the index, unused fields and any extra metadata. Stop production rollout if the row is missing, duplicated, or contains a literal URL, group, epoch value, IP, header, body, key or other identifying data.
+5. Even if the check fails, stop the local probe, verify the account and remove the temporary Worker with `npm exec -- cf workers delete ararat-sync-measure`. Undo only the temporary config edits. Treat test rows as retained for three months. Obtain separate owner approval before production deployment.
 
 ## Sync limits for Mac owners
 
