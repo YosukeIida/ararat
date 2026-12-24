@@ -279,8 +279,7 @@ fn schema(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
 }
-fn pending_keys(tx: &Connection, image: &Image) -> Result<BTreeSet<Key>> {
-    let incoming = captured(tx, image.imported)?;
+fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> Result<BTreeSet<Key>> {
     let mut pending: BTreeSet<_> = image
         .queue
         .iter()
@@ -291,6 +290,41 @@ fn pending_keys(tx: &Connection, image: &Image) -> Result<BTreeSet<Key>> {
         .collect();
     pending.extend(super::store::local_keys(tx)?);
     Ok(pending)
+}
+
+fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
+    if key.kind == "item"
+        && let Some(raw) = raw
+        && let Some(records::Body::Item(item)) = records::parse(key, raw)?
+    {
+        return Ok(Some(item));
+    }
+    Ok(None)
+}
+
+impl Image {
+    fn repair_pending(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
+        let mut reattach = BTreeSet::new();
+        for intent in self.queue.iter().chain(incoming.iter().map(|(_, intent)| intent)) {
+            if intent.plan == Plan::Archive || !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.key.kind != "item" { continue; }
+                let Some(parent) = view.items.get(&op.key.id).and_then(|item| item.membership.parent.as_ref()) else { continue };
+                if view.items.contains_key(parent)
+                    || !self.state.winning().get(&Key::v1("item", parent)).is_some_and(|e| e.operation.verb == Verb::Delete)
+                {
+                    continue;
+                }
+                if let Some(next) = item_body(&op.key, op.body.as_deref())?
+                    && next.membership.parent.as_ref() == Some(parent)
+                    && item_body(&op.key, before.as_deref())?.and_then(|old| old.membership.parent) != next.membership.parent
+                {
+                    reattach.insert(op.key.clone());
+                }
+            }
+        }
+        self.state.repair_replica(view, &reattach)
+    }
 }
 
 fn reflected_ops(image: &Image, local: &Workspace, pending: &BTreeSet<Key>, refresh: &journal::Refresh) -> Result<Vec<crate::model::Op>> {
@@ -350,7 +384,8 @@ fn activate(
             [image.imported],
         )?;
         if !matches!(refresh, journal::Refresh::None) {
-            let mut pending = pending_keys(&tx, image)?;
+            let incoming = captured(&tx, image.imported)?;
+            let mut pending = pending_keys(&tx, image, &incoming)?;
             if let Some(pages) = &image.open_pages {
                 for id in pages.keys() {
                     pending.remove(&Key::v1("item", id));
@@ -371,7 +406,7 @@ fn activate(
             let ops = reflected_ops(image, &local, &pending, &refresh)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
-            let mut repairs = image.state.repair_replica(&mut workspace)?;
+            let mut repairs = image.repair_pending(&mut workspace, &incoming)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, now);

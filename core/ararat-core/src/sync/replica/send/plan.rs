@@ -451,7 +451,7 @@ impl Image {
                 (deleted_parent || row.is_none() && !local.items.contains_key(parent)).then_some(item.id.clone())
             })
             .collect::<BTreeSet<_>>();
-        self.state.repair_replica(&mut view)?;
+        self.repair_pending(&mut view, &[])?;
         let repaired = records::project(&view)?;
         for i in (0..all.ops.len()).rev() {
             let op = &mut all.ops[i];
