@@ -5089,3 +5089,199 @@ fn invalid_direct_profile_parent_stays_held() {
         assert_eq!(status.pending.edits, 1);
     }
 }
+
+fn foreign_space_children(b: &WorkspaceStore, kind: &str, space: &str, parent: &str) -> Vec<String> {
+    b.show_space("w".into(), space.into()).unwrap();
+    let one = gone_tab(b, "one");
+    match kind {
+        "tab" => { b.move_item("w".into(), one.clone(), parent.into(), 0, false).unwrap(); vec![one] }
+        "split" => {
+            let two = gone_tab(b, "two");
+            let split = b.make_split("w".into(), one.clone(), two.clone(), crate::SplitSide::Right).unwrap().split;
+            b.move_item("w".into(), split.clone(), parent.into(), 0, false).unwrap();
+            vec![split, one, two]
+        }
+        _ => { b.create_folder("w".into(), "sub".into(), "Sub".into(), parent.into(), 0, vec![one.clone()]).unwrap(); vec!["sub".into(), one] }
+    }
+}
+
+fn removed_foreign_space(kind: &str, by_peer: bool, expire: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 2, "pin-named");
+    a.show_space("w".into(), "named".into()).unwrap();
+    a.create_space("w".into(), "Moving".into(), "moving".into()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    let watch = foreign_space_children(&peer.0, kind, "moving", if kind == "split" || kind == "tab" && !by_peer { "moving:today" } else { "moving:pinned" });
+    advance(61_000);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    {
+        let mut live = a.workspace.lock().unwrap();
+        let mut moved = live.spaces.iter().find(|s| s.id == "moving").unwrap().clone();
+        moved.profile = live.spaces.iter().find(|s| s.id == "default").unwrap().profile.clone();
+        let op = Op::Put(Record::Space(moved));
+        live.apply(&op);
+        a.store.write_confirmed(vec![op]).unwrap();
+    }
+    let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
+    sync();
+    let check = |w: &WorkspaceStore| {
+        let v = w.store.replica_local().unwrap();
+        v.check_tree().unwrap();
+        assert_eq!(v.items[&watch[0]].membership.parent.as_deref(), Some("today-named"));
+        for id in &watch {
+            assert!(!v.is_archived(id));
+            assert_eq!(v.space_of(id).unwrap().id, "named");
+            assert_eq!(v.items[id].profile_id, v.items["today-named"].profile_id);
+        }
+    };
+    check(&a);
+    check(&peer.0);
+    peer.0.show_space("w".into(), "moving".into()).unwrap();
+    let control = gone_tab(&peer.0, "control");
+    sync();
+    let (writer, reader) = if by_peer { (&peer.0, &a) } else { (&a, &peer.0) };
+    let floor = collection_floor(&mac, &group);
+    writer.show_space("w".into(), "home".into()).unwrap();
+    writer.live_delete_space("w".into(), "moving".into()).unwrap();
+    check(writer);
+    sync();
+    for w in [writer, reader] {
+        check(w);
+        assert!(w.store.replica_local().unwrap().is_archived(&control));
+    }
+    if expire {
+        advance_364_days(&a, &mac, &group, &peer, &other);
+        advance(2 * 86_400_000);
+        sync();
+    } else {
+        for space in ["default", "named"] {
+            reader.show_space("w".into(), space.into()).unwrap();
+            let list = reader.replica_clear_archive_preview("w".into()).unwrap();
+            if space == "default" { assert!(list.iter().any(|i| i.id == control)); }
+            assert!(!list.iter().any(|i| watch.contains(&i.id)));
+            if !list.is_empty() { reader.confirm_replica_clear_archive("w".into(), list).unwrap(); }
+            sync();
+        }
+    }
+    assert!(collection_floor(&mac, &group) > floor);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for w in [writer, reader, &late.0] {
+        check(w);
+        assert!(!w.store.replica_local().unwrap().items.contains_key(&control));
+    }
+}
+
+#[test]
+#[ignore]
+fn removed_foreign_space_tab_local() { removed_foreign_space("tab", false, false); }
+
+#[test]
+#[ignore]
+fn removed_foreign_space_tab_expire() { removed_foreign_space("tab", false, true); }
+
+#[test]
+#[ignore]
+fn removed_foreign_space_tab_peer() { removed_foreign_space("tab", true, false); }
+
+#[test]
+#[ignore]
+fn removed_foreign_space_folder_local() { removed_foreign_space("folder", false, false); }
+
+#[test]
+#[ignore]
+fn removed_foreign_space_folder_peer() { removed_foreign_space("folder", true, false); }
+
+#[test]
+#[ignore]
+fn removed_foreign_space_folder_expire() { removed_foreign_space("folder", true, true); }
+
+#[test]
+#[ignore]
+fn removed_foreign_space_split_local() { removed_foreign_space("split", false, false); }
+
+#[test]
+#[ignore]
+fn removed_foreign_space_split_peer() { removed_foreign_space("split", true, false); }
+
+fn delete_imported_space(a: Arc<WorkspaceStore>, mac: Arc<Mac>, dir: PathBuf, group: Arc<SyncGroupAction>, peer: AdmittedPeer, other: Arc<Mac>, id: String) {
+    let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
+    let check = |w: &WorkspaceStore| {
+        let v = w.store.replica_local().unwrap();
+        assert!(!v.is_archived(&id));
+        assert_eq!(v.space_of(&id).unwrap().id, "second");
+        assert_eq!(v.items[&id].profile_id, v.items["second:today"].profile_id);
+    };
+    sync();
+    check(&a);
+    check(&peer.0);
+    a.show_space("w".into(), "home".into()).unwrap();
+    a.live_delete_space("w".into(), "named".into()).unwrap();
+    sync();
+    check(&a);
+    check(&peer.0);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    check(&late.0);
+}
+
+fn other_profile_import(n: usize) -> serde_json::Value {
+    let mut data = named(n, "pin-named", &[]);
+    for space in data["sidebar"]["containers"][1]["spaces"].as_array_mut().unwrap() {
+        if space["id"] == "named" { space["profile"] = serde_json::json!({"default": true}); }
+    }
+    data
+}
+
+#[test] #[ignore]
+fn foreign_space_two_imports() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 2, "pin-named");
+    let p1 = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    a.show_space("w".into(), "named".into()).unwrap();
+    let id = gone_tab(&a, "mine");
+    a.create_space_in_profile("w".into(), "Second".into(), "second".into(), p1).unwrap();
+    import_data(&peer.0, other_profile_import(2));
+    advance(61_000);
+    drain(&a, &mac, &group);
+    drain(&peer.0, &other, &peer.1);
+    delete_imported_space(a, mac, dir, group, peer, other, id);
+}
+
+#[test] #[ignore]
+fn foreign_space_join_with_this_macs_profile() {
+    let (a, mac, dir, group) = creator();
+    import(&a, 2, "pin-named");
+    let p1 = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    a.create_space_in_profile("w".into(), "Second".into(), "second".into(), p1).unwrap();
+    a.show_space("w".into(), "named".into()).unwrap();
+    advance(61_000);
+    drain(&a, &mac, &group);
+    let (b, other) = second(&dir, "b");
+    import_data(&b, other_profile_import(2));
+    let peer = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    advance(61_000);
+    let view = |answers: String| peer.1.join_replica_preview(b.clone(), peer.2.clone(), answers, other.clone()).unwrap();
+    let first = view("{}".into());
+    let mut answers: String = if first.readiness { "{}".into() } else { map_profile(&first) };
+    let mut approved = view(answers.clone());
+    let mut chose_local_profile = false;
+    for _ in 0..4 {
+        if approved.readiness { break; }
+        let info: serde_json::Value = serde_json::from_str(&approved.preview_json).unwrap();
+        let mut choices = info["choices"].clone();
+        for q in info["questions"].as_array().unwrap() {
+            chose_local_profile |= q["field"] == "profile" && q["key"]["id"] == "named";
+            choices["values"].as_array_mut().unwrap().push(serde_json::json!({"key": q["key"], "field": q["field"],
+                "choice": if q["field"] == "profile" { "Local" } else { "Remote" }}));
+        }
+        answers = choices.to_string();
+        approved = view(answers.clone());
+    }
+    assert!(chose_local_profile);
+    assert!(approved.readiness, "{}", approved.preview_json);
+    peer.1.install_replica(b.clone(), peer.2.clone(), approved.approval, answers, other.clone()).unwrap();
+    let id = gone_tab(&a, "mine");
+    advance(61_000);
+    drain(&a, &mac, &group);
+    drain(&b, &other, &peer.1);
+    delete_imported_space(a, mac, dir, group, peer, other, id);
+}

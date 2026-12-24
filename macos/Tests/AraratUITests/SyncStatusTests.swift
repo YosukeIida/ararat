@@ -3715,7 +3715,7 @@ func oldRelayStopsUntilRetry(operation: String, code: Int) async throws {
     }
 }
 
-@Test(arguments: ["refused", "failed", "closed"]) @MainActor
+@Test(.serialized, arguments: ["refused", "failed", "closed"]) @MainActor
 func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
@@ -3731,9 +3731,11 @@ func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     model.rootMode = .newPhrase
     try await waitUntil { field(window.contentView) != nil }
     let input = try #require(field(window.contentView))
-    window.makeFirstResponder(input)
-    input.currentEditor()?.insertText("not a phrase")
-    window.makeFirstResponder(nil)
+    try #require(window.makeFirstResponder(input))
+    let editor = try #require(input.currentEditor())
+    editor.insertText("not a phrase")
+    try #require(window.makeFirstResponder(nil))
+    try #require(input.stringValue == "not a phrase")
     let message = outcome == "failed" ? "Relay request failed" : "Recovery phrase rejected"
     model.run { _ in throw CoreError.Store(message: message) }
     try await waitUntil { !model.busy }
