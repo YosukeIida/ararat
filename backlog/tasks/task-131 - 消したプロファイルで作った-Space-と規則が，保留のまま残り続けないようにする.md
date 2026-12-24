@@ -1,10 +1,10 @@
 ---
 id: TASK-131
 title: 消したプロファイルで作った Space と規則が，保留のまま残り続けないようにする
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-22T15:10:27Z'
-updated_date: '2026-12-24T23:46:07Z'
+updated_date: '2026-12-24T23:57:25Z'
 labels:
   - unit:removed-space-notice
 dependencies:
@@ -46,4 +46,6 @@ ordinal: 137000
 2026-12-25: 今は子に渡していないので To Do に戻した．残りは受け入れ条件のとおり
 
 2026-12-25: 残りの #5 を子（Codex）に渡した．基点は同期の組（8e872fb8）
+
+2026-12-25: 実装が完了（0356922f）．親が差分を読み，問題なし．検証の子が Swift の試験を流している．残りは，中継の試験（乱数の後），日本語の設計書への追記，TASK-174 と合わせた時の表示の確認
 <!-- SECTION:NOTES:END -->
