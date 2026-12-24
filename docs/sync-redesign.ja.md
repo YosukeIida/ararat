@@ -325,8 +325,8 @@ Archiveへの移動が記録されるまで，画面でArchiveに表示されて
 同期中のMacには次の英文を表示する．同期を使っていないMacではいずれも表示せず，期限による削除もしない．
 
 - Settings › Syncの見出しを「Archived tabs」，値を「Kept for 1 year」，補足を「Tabs you archive from now on are removed from all your Macs after 1 year. Tabs already in Archive are kept.」とする．
-- 同期中の各Macは共有した起点に365日を加えてグループ共通の期限を計算する．期限の7日前からArchiveの一覧の上に帯を表示する．表示には各Macの時計を使ってよい．上限のため期限を過ぎても残っているタブも件数に含める．「n tabs will be removed from Archive within 7 days. Restore a tab to keep it.」とし，1件なら「1 tab will be removed from Archive within 7 days. Restore a tab to keep it.」とする．
-- 削除を検証した後，次にArchiveを開いたときに各Macで1回だけ「n tabs archived more than a year ago were removed.」と表示する．各Macは前回の通知以降に検証した期限切れバッチの削除だけを重複なく数える．Macが同期を再開して状態を入れ直すと，途中のバッチは検証しない．その間の削除は件数に含めない．0件の表示は省く．通知を表示してからその件数だけを引き，表示中に増えた分は次回に残す．
+- 同期中の各Macは共有した起点に365日を加えてグループ共通の期限を計算する．期限の7日前からArchiveの一覧の上に帯を表示する．表示には各Macの時計を使ってよい．上限のため期限を過ぎても残っているタブも件数に含める．「n tabs will be removed from Archive within 7 days. Restore a tab to keep it.」とし，1件なら「1 tab will be removed from Archive within 7 days. Restore a tab to keep it.」とする．この文は表示中のプロファイルの分に使う．ほかのプロファイルの分は，Spaceがない場合も含めて，1件なら「1 tab in another profile will be removed from Archive within 7 days. Open or create a space in that profile to restore it.」，複数なら「n tabs in other profiles will be removed from Archive within 7 days. Open or create a space in those profiles to restore them.」と表示する．同じ帯で表示中の分を上に，ほかの分を下に置く．0件の行は省く．
+- 削除を検証した後，次にArchiveを開いたときに各Macで1回だけ「n tabs archived more than a year ago were removed.」と表示する．1件の場合は「1 tab archived more than a year ago was removed.」と表示する．各Macは前回の通知以降に検証した期限切れバッチの削除だけを重複なく数える．Macが同期を再開して状態を入れ直すと，途中のバッチは検証しない．その間の削除は件数に含めない．0件の表示は省く．通知を表示してからその件数だけを引き，表示中に増えた分は次回に残す．
 
 Archiveからの復元が送信待ちの間にほかのMacから削除を受信した場合は，削除を優先する．移動を送信する前に，ほかのMacでClear Archiveまたは保存期限の満了によりタブが削除された場合も同様に扱う．同じSpace内で別のフォルダに移したタブも対象とする．フォルダごとの移動や保留中の移動も含め，受信直前の手元の状態から移動先，題名，URLを取得する．受信したMacは削除の適用と同じトランザクションで，失ったタブごとに§4の通知を1件保存する．Settings › Syncには§4に従い，保存期間の満了とClear Archiveを区別せずに同じ削除の通知を表示する．期限切れバッチを検証した場合に限り，期限切れの削除件数も加算する．復元や移動の確定後に削除を受信した場合，名前の変更だけを失った場合，移動先のSpaceも削除された場合，自分で削除した場合は通知しない．分割ビューやフォルダを復元した場合も，中のタブごとに通知する．分割ビューやフォルダ自体は件数に含めない．
 

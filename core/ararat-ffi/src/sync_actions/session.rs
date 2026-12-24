@@ -17,6 +17,14 @@ use ararat_core::{
 };
 use zeroize::Zeroize;
 
+#[derive(uniffi::Record)]
+pub struct SyncArchiveExpiry {
+    pub within_week: u64,
+    pub other_profiles: u64,
+    pub next_warning_ms: Option<u64>,
+    pub removed: u64,
+}
+
 #[derive(uniffi::Record, Clone)]
 pub struct SyncDeployment {
     pub origin: String,
@@ -440,6 +448,53 @@ impl WorkspaceStore {
         })?)
     }
 
+    pub fn replica_archive_expiry(&self, window_id: String, now_ms: u64) -> Result<Option<SyncArchiveExpiry>, CoreError> {
+        if !self.replica_active() { return Ok(None) }
+        Ok(self.store.with_replica(|replica| {
+            if replica.retired() || replica.replaced_by().is_some() { return Ok(None) }
+            let mut view = replica.local_workspace()?;
+            let retention = replica.archive_retention(&view, now_ms)?;
+            let clearing = self.store.waiting_clear();
+            view.repair_tree();
+            let profile = view.shown_space(&window_id)
+                .and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
+            let mut within_week = 0;
+            let mut other_profiles = 0;
+            let mut next_warning_ms = None;
+            let mut tree = None;
+            for row in view.archive_except(&clearing) {
+                let count = if view.archive_visible_in(&row.id, profile) { &mut within_week } else { &mut other_profiles };
+                let mut add = |item: &crate::Item| {
+                    if clearing.contains(&item.id) { return }
+                    let Some(deadline) = retention.deadlines.get(&item.id) else { return };
+                    let warning = deadline.saturating_sub(7 * 86_400_000);
+                    if warning <= now_ms {
+                        *count += 1;
+                    } else {
+                        next_warning_ms = Some(next_warning_ms.map_or(warning, |next: u64| next.min(warning)));
+                    }
+                };
+                if matches!(row.kind, crate::ItemKind::Split { .. }) {
+                    for member in tree.get_or_insert_with(|| crate::SidebarTree::new(&view)).archived_members(&row.id) {
+                        add(member);
+                    }
+                } else {
+                    add(row);
+                }
+            }
+            Ok(Some(SyncArchiveExpiry {
+                within_week,
+                other_profiles,
+                next_warning_ms,
+                removed: replica.archive_removals()? as u64,
+            }))
+        })?)
+    }
+
+    pub fn dismiss_archive_removals(&self, shown: u64) -> Result<(), CoreError> {
+        Ok(self.store.with_replica(|replica| replica.dismiss_archive_removals(shown as usize))?)
+    }
+
     pub fn replica_restore_notice(&self) -> Result<Option<SyncRestoreNotice>, CoreError> {
         let (first, notices) = self.store.replica_notices()?;
         Ok(restore_notice(first, &notices))
@@ -454,6 +509,10 @@ impl WorkspaceStore {
 
     pub fn dismiss_replica_match(&self) -> Result<(), CoreError> {
         Ok(self.store.with_replica(|replica| replica.dismiss_match())?)
+    }
+
+    pub fn archive_install_count(&self) -> u64 {
+        self.archive_installs.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn sync_install_count(&self) -> u64 {

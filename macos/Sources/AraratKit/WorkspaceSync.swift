@@ -196,6 +196,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var rotationLimit: SyncRotationLimit?
     public fileprivate(set) var reset: SyncReset?
     public fileprivate(set) var candidateReset: SyncReset?
+    package var showsArchiveExpiry: Bool { active && !setupAvailable && !rosterDeparture && restoredWriter == nil }
     public var active = false
     public var publishing = false
     public var reviewingPublication = false
@@ -749,6 +750,47 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
+    @MainActor private var archiveObservers: [UUID: @MainActor (Bool) -> Void] = [:]
+    @MainActor private var archiveRevision: UInt64 = 0
+
+    @MainActor package func observeArchive(id: UUID, _ receive: (@MainActor (Bool) -> Void)?) {
+        archiveObservers[id] = receive
+        receive?(displayed.showsArchiveExpiry)
+    }
+
+    private typealias ArchiveReader = @MainActor @Sendable (SyncArchiveExpiry?) -> Bool
+    private let waitingArchives = Mutex<Set<UUID>>([])
+    @MainActor private var archiveReaders: [(id: UUID, window: String, show: ArchiveReader)] = []
+
+    package func cancelArchiveRead(id: UUID) {
+        _ = waitingArchives.withLock { $0.remove(id) }
+    }
+
+    @MainActor package func readArchiveExpiry(id: UUID, window: String, _ show: @escaping @MainActor @Sendable (SyncArchiveExpiry?) -> Bool) {
+        guard waitingArchives.withLock({ $0.insert(id).inserted }) else { return }
+        archiveReaders.append((id, window, show))
+        if archiveReaders.count == 1 { readNextArchiveExpiry() }
+    }
+
+    @MainActor private func readNextArchiveExpiry() {
+        let reader = archiveReaders[0]
+        perform({ sync in
+            guard sync.waitingArchives.withLock({ $0.remove(reader.id) != nil }),
+                  sync.status.showsArchiveExpiry else { return nil as SyncArchiveExpiry? }
+            return try sync.store.replicaArchiveExpiry(windowId: reader.window, nowMs: UInt64(Date.now.timeIntervalSince1970 * 1000))
+        }) { [self] result in
+            let expiry = try? result.get()
+            if reader.show(expiry), let shown = expiry?.removed, shown > 0 {
+                queue.async {
+                    do { try self.store.dismissArchiveRemovals(shown: shown) }
+                    catch { FileHandle.standardError.write(Data("ararat: could not dismiss Archive removals\n".utf8)) }
+                }
+            }
+            archiveReaders.removeFirst()
+            if !archiveReaders.isEmpty { readNextArchiveExpiry() }
+        }
+    }
+
     @MainActor private func refreshRestoreNotice() {
         restoreRead?.cancel()
         restoreRead = Task {
@@ -865,7 +907,13 @@ public final class WorkspaceSync: @unchecked Sendable {
             } else {
                 next.restores = displayed.restores
             }
+            let revision = store.archiveInstallCount()
+            let archiveChanged = next.showsArchiveExpiry != displayed.showsArchiveExpiry || revision != archiveRevision
             displayed = next
+            archiveRevision = revision
+            if archiveChanged {
+                for receive in archiveObservers.values { receive(next.showsArchiveExpiry) }
+            }
             refreshDisplayedPending()
             if changed {
                 watchProgress()

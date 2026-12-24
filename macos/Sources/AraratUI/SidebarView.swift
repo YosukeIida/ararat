@@ -795,6 +795,14 @@ public final class SidebarView: NSView {
         tooltip.capture(in: library)
     }
 
+    private weak var archiveSync: WorkspaceSync?
+    private var archiveWindow = ""
+
+    public func setArchiveSync(_ sync: WorkspaceSync?, windowID: String) {
+        archiveSync = sync
+        archiveWindow = windowID
+    }
+
     public func setLibraryOpen(_ open: Bool, scrolling: Bool = false, downloads: Bool = false) {
         // A private workspace has no Library archive page.
         if privateWindow && open { return }
@@ -808,6 +816,7 @@ public final class SidebarView: NSView {
             libraryLookSpaceID = snapshotSpace?.id
         }
         libraryOpen = open
+        library.setOpen(open, sync: archiveSync, windowID: archiveWindow)
         refreshDownloadMark()
         libraryNeedsFocus = open
         if open && library.superview == nil { addSubview(library, positioned: .below, relativeTo: libraryButton) }
@@ -2042,6 +2051,12 @@ public final class SidebarView: NSView {
         }
         if previous?.snapshot.archive != snapshot.archive || previous?.snapshot.spacelessArchives != snapshot.spacelessArchives {
             updateLibrary()
+        }
+        if libraryOpen, let previous {
+            func profile(_ view: WorkspaceSnapshot) -> String? {
+                view.spaces.first { $0.id == view.shownSpaceId }?.profileKey
+            }
+            if profile(previous.snapshot) != profile(snapshot) { library.archiveProfileChanged() }
         }
         if previous == nil { tooltip.capture(in: self) }
         if listChanged || selectionChanged { showPendingPinHint() }

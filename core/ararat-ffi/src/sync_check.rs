@@ -90,7 +90,8 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), join_download: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(),
+        archive_installs: Default::default(), join_download: Default::default(), sync_page_changes: Default::default() }))
     }
 
     pub fn begin_sync_reset_fixture(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<(), CoreError> {

@@ -495,6 +495,13 @@ struct SyncSettingsPane: View {
                         .accessibilityHint(Text(verbatim: matched))
                 }
             }
+            if model.status.showsArchiveExpiry {
+                card("Archived tabs", disableWhenBusy: false) {
+                    Text("Kept for 1 year")
+                    Text("Tabs you archive from now on are removed from all your Macs after 1 year. Tabs already in Archive are kept.")
+                        .foregroundStyle(.secondary)
+                }
+            }
             if model.status.restoreReadFailed {
                 if let message = model.status.restoreReadMessage {
                     Text(verbatim: message).textSelection(.enabled)
