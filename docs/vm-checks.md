@@ -1007,6 +1007,46 @@ The check waits 0.2 seconds during menu tracking before each capture. Verify tha
 `command_bar_ime` are true and `failed_conditions` is empty. A successful capture
 alone does not verify which menu is visible.
 
+## Little Window keyboard navigation
+
+Use a disposable VM. Serve this HTML and a second page containing only
+`<p>Empty</p>` over loopback. Use the same profile and window size on the
+TASK-160 build and the candidate. Record the focus order with Keyboard
+navigation off in both builds. Also compare the main window and Peek with
+the setting on. These sequences should match across builds.
+
+```html
+<input value="First">
+<iframe srcdoc="<input value='Inner 1'><input value='Inner 2'>"></iframe>
+<input value="Trap" onkeydown="if(event.key==='Tab'){event.preventDefault();this.value='Handled'}">
+<input value="Last">
+```
+
+Turn on **System Settings > Keyboard > Keyboard navigation**. Open the first
+page in a new Little Window. Use physical Tab and Shift-Tab presses.
+
+1. Click Last and press Tab. The focus ring moves to Profile when both
+   history buttons are disabled. Continue through Address, Copy Link,
+   Extensions, Open in, and Choose a space. The next Tab puts the caret
+   in First. Type a character to verify that the page receives input.
+2. From First, press Shift-Tab. Expect Choose a space, the other buttons
+   in reverse order, then Last. Reverse direction halfway through the bar
+   and check that each press moves one stop.
+3. Navigate to the second page. Back now precedes Profile. With no page
+   controls, leaving the bar focuses the page. The next press reenters
+   the bar at the corresponding end. Repeat backwards. Go back and check
+   that Forward replaces Back. Resize a page-created narrow popup and
+   verify that hidden controls never receive the ring.
+4. From First, Tab visits Inner 1, Inner 2, then Trap. From Trap, either
+   direction changes its value to Handled and keeps the caret there.
+   Click Inner 2 and verify Shift-Tab visits Inner 1 and First before
+   entering the bar.
+
+Blink sends `TakeFocus` after it exhausts the page. The native bar selects
+each responder explicitly because AppKit key view order alone failed in
+the Clear Archive VM check. The main window still passes traversal to
+Chromium Views, which has no Tab route to the AppKit sidebar.
+
 ## Little Window profile switching
 
 In `screen-little-window@windows`, `profile_switch` checks that one Little Window
