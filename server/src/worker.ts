@@ -1,5 +1,5 @@
-import { bodyLimit, deployment, proof, recoveryReadProof, route, type Env } from "./routes";
-import { HttpError, base64url, binary, boundedBody, cbor, decode, equal, failure, id, now, raw, requireThat, tuple, validSignature } from "./wire";
+import { bodyLimit, deployment, proof, recoveryReadProof, requestFailure, route, type Env } from "./routes";
+import { HttpError, base64url, binary, boundedBody, cbor, decode, equal, id, now, raw, requireThat, tuple, validSignature } from "./wire";
 
 export { Relay } from "./relay";
 
@@ -39,7 +39,7 @@ export default {
       });
       return await env.RELAY.getByName("v2/" + scope.key).fetch(forwarded);
     } catch (error) {
-      return failure(error);
+      return requestFailure(error, request);
     }
   },
 } satisfies ExportedHandler<Env>;

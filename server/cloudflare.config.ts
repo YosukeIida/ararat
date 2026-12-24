@@ -82,7 +82,10 @@ export default defineConfig(({ mode }) => {
       compatibilityDate,
       workersDev: false,
       previewUrls: false,
-      observability: { enabled: staging || measure || !!rehearsal, logs: { invocationLogs: staging || measure || !!rehearsal, headSamplingRate: 1 } },
+      observability: {
+        enabled: production || staging || measure || !!rehearsal,
+        logs: { invocationLogs: staging || measure || !!rehearsal, headSamplingRate: 1 },
+      },
       env: {
         DEPLOYMENT_GENERATION: bindings.text(generation),
         ORIGIN: bindings.text(origin),

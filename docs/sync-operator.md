@@ -49,6 +49,14 @@ First verify and export the last usable workspace. Retain each Mac's local copy.
 
 Check the retirement action and all four fields before entering the confirmation line. The tool also prints one JSON object. Its key is the group ID and its value is the entire CBOR proof, both in unpadded base64url. Merge this entry into the Worker's `RETIREMENT_NOTICES`. Preserve earlier notices. Publishing the notice fences the matching generation. Signing alone changes no deployment. Follow the [retirement procedure](sync-protocol.md#deployment-retirement-and-replacement).
 
+## Investigate relay errors
+
+In the Cloudflare dashboard, open the `ararat-sync` Worker's **Observability** page. Filter for `event = "sync-relay-error"` around the reported time. Each entry gives the HTTP method, route template, exception type, and a safe diagnostic. The relay records recognized SQLite codes and omits free-form exception text. JSON parsers, runtime bindings, and dependencies can include input values in their exception messages. The event contains no request body, keys, IDs, or literal URL.
+
+The production configuration enables Workers Logs so operators can look up failures after they happen. It keeps invocation logs disabled because they include request URLs and headers. The relay sets the sampling rate to 100% so it does not deliberately sample out rare failures. See [Workers Logs configuration and invocation data](https://developers.cloudflare.com/workers/observability/logs/workers-logs/).
+
+Workers Logs has a seven-day retention limit. Cloudflare measures ingestion and storage by data volume across the account. On Paid plans, usage beyond the included allowances can incur charges. See [Workers Logs limits](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits) and [Cloudflare Observability pricing](https://developers.cloudflare.com/observability/pricing/).
+
 ## Sync limits for Mac owners
 
 Before removing a Mac or replacing its sync key, wait for **Up to date** in Settings › Sync on each Mac you plan to keep. **Remove…** creates a new checkpoint as part of key rotation. **Confirm Writer Replacement** can leave the latest checkpoint signed by the old key. In that case, even if all Macs were up to date, sending pauses on all Macs until one verifies the history and publishes a new checkpoint. Leave Ararat open and online on a remaining Mac. Finishing **Review Workspace Merge** on the restored Mac also lets sending resume. Avoid further edits until the key is replaced so Ararat can reuse the latest verified checkpoint. Edits stay on each Mac and sync resumes afterwards.

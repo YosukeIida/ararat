@@ -1,6 +1,6 @@
 import type { Relay } from "./relay";
 import {
-  base64url, chunkBytes, controlBytes, decimal, hash, id, logBytes, now, requireThat, validSignature,
+  HttpError, base64url, chunkBytes, controlBytes, decimal, failure, hash, id, logBytes, now, requireThat, validSignature,
   type Bytes,
 } from "./wire";
 
@@ -93,6 +93,17 @@ export function route(request: Request, origin: string): Route {
   const limits = /^epochs\/([0-9]+)\/limits$/.exec(rest);
   requireThat(limits && method === "GET" && !url.search, 404);
   return { ...scope, kind: "limits", epoch: decimal(limits[1], 1n) };
+}
+
+export function requestFailure(error: unknown, request: Request): Response {
+  if (error instanceof HttpError) return failure(error);
+  let target: Route;
+  try {
+    target = route(request, new URL(request.url).origin);
+  } catch {
+    return failure(error, request);
+  }
+  return failure(error, request, target.kind);
 }
 
 export interface Proof {

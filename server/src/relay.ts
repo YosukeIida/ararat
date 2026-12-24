@@ -6,12 +6,12 @@ import { genesis } from "./objects";
 import { page } from "./pages";
 import { mailbox, newInvite } from "./pairing";
 import {
-  authenticate, bodyLimit, deployment, epochRead, fresh, proof, recoveryReadProof, route, type Env, type Route,
+  authenticate, bodyLimit, deployment, epochRead, fresh, proof, recoveryReadProof, requestFailure, route, type Env, type Route,
 } from "./routes";
 import { checkCommit, checkTicket, digest, parseCommit, requestDigest, type Admission } from "./state";
 import { bind, bytes, matches, metaSlot, randomId, RelayStorage, schema, stateSchema, type GroupRow } from "./storage";
 import {
-  HttpError, base64url, binary, boundedBody, cbor, decode, encode, equal, failure,
+  HttpError, base64url, binary, boundedBody, cbor, decode, encode, equal,
   hash, now, requireThat, tuple, uint, validSignature, type Bytes, type Value,
 } from "./wire";
 
@@ -66,7 +66,7 @@ export class Relay extends DurableObject<Env> {
       operation = target.kind;
       response = await this.handle(db, request, target, scope);
     } catch (error) {
-      response = failure(error);
+      response = requestFailure(error, request);
     }
     report(response.status);
     return response;

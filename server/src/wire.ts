@@ -1,4 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
+import type { Route } from "./routes";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 export type Value = null | boolean | bigint | string | Bytes | Value[];
@@ -170,9 +171,51 @@ export function raw(bytes: Bytes, status = 200): Response {
   });
 }
 
-export function failure(error: unknown): Response {
-  const full = error instanceof Error && /\bSQLITE_FULL\b/.test(error.message);
+const groupPath = "/v2/groups/:group";
+const epochPath = groupPath + "/epochs/:epoch";
+const httpMethods = new Set(["GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"]);
+const routeShapes: Record<Route["kind"], string> = {
+  time: "/v1/time",
+  retired: "/v1/retired/:group",
+  create: "/v2/groups",
+  recovery: "/v2/recovery/:locator",
+  prepare: "/v2/recovery/:locator/prepare",
+  recover: "/v2/recovery/:locator/devices",
+  pair: "/v2/pair/:pair",
+  "pair-create": groupPath + "/pair/:pair",
+  bootstrap: groupPath + "/bootstrap",
+  membership: groupPath + "/membership",
+  freeze: groupPath + "/freeze",
+  upload: groupPath + "/upload",
+  renew: groupPath + "/renew",
+  abort: groupPath + "/abort",
+  switch: groupPath + "/switch",
+  slot: epochPath + "/slot",
+  commit: epochPath + "/commit",
+  release: epochPath + "/release",
+  page: epochPath + "/page",
+  "state-ack": epochPath + "/ack",
+  base: epochPath + "/base",
+  limits: epochPath + "/limits",
+};
+
+export function failure(error: unknown, request?: Request, kind?: Route["kind"]): Response {
+  const message = error instanceof Error ? error.message : "";
+  const full = /\bSQLITE_FULL\b/.test(message);
   const status = error instanceof HttpError ? error.status : full ? 507 : 500;
+
+  if (request && !(error instanceof HttpError)) {
+    const name = [TypeError, SyntaxError, RangeError, ReferenceError, URIError, DOMException, Error]
+      .find(type => error instanceof type)?.name ?? "NonError";
+    const sqlite = /\bSQLITE_(?:BUSY|LOCKED|CONSTRAINT|CORRUPT|ERROR|IOERR|READONLY|MISUSE)\b(?=\s*(?:\(extended:|$))/.exec(message)?.[0];
+    console.error({
+      event: "sync-relay-error",
+      method: httpMethods.has(request.method) ? request.method : "other",
+      route: kind ? routeShapes[kind] : "unknown",
+      name,
+      message: full ? "SQLITE_FULL" : sqlite ?? (message === "Invalid URL" ? "Invalid URL" : "Exception message omitted"),
+    });
+  }
 
   const retry = error instanceof HttpError ? error.retry : null;
   const response = cbor([BigInt(status), retry], status);

@@ -49,6 +49,14 @@ Ararat で **Export public provisioning request…** を選び，書き出した
 
 操作名が廃止を示す `retire` であることと4項目の値を確認してから，確認行を全文入力する．標準出力にはグループ ID をキー，CBOR ファイル全体を値とする JSON オブジェクトが出る．キーと値はどちらもパディングなしの base64url である．Worker の `RETIREMENT_NOTICES` には過去の通知を残し，今回の項目を追加する．署名の時点では中継サーバーの設定は変わらない．通知を公開すると該当する世代の同期が停止する．以降は[同期プロトコルの廃止手順](sync-protocol.ja.md#デプロイ廃止置き換え)に従う．
 
+## 中継のエラーを調べる
+
+Cloudflare のダッシュボードで `ararat-sync` Worker の **Observability** を開く．報告された時刻の前後で `event = "sync-relay-error"` を抽出する．ログには HTTP メソッド，経路のテンプレート，例外の型，診断情報が入る．中継は既知の SQLite エラーコードを記録し，自由形式の例外メッセージは省略する．JSON パーサー，ランタイムのバインディング，依存ライブラリの例外メッセージには入力値が入ることがある．このログに要求本文，鍵，ID，実際の URL は含まれない．
+
+本番の設定では，障害の発生後に調査できるよう Workers Logs を有効にする．呼び出しログには要求 URL やヘッダーが入るため，無効のままにする．まれな障害も記録できるよう，サンプリング率は 100% にする．[Workers Logs の設定と呼び出しログの項目](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+
+Workers Logs の保存期間は最大 7 日間である．Cloudflare はアカウント全体で取り込みと保存のデータ量を計測する．有料プランでは，それぞれの利用枠を超えた分に料金がかかる場合がある．[Workers Logs の上限](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits)・[Cloudflare Observability の料金](https://developers.cloudflare.com/observability/pricing/)
+
 ## Macを使う方へ　同期の制限
 
 Macを外すときや同期用の鍵を交換するときは，先に残す各Macの Settings › Sync で「Up to date」と表示されるまで待ってください．「Remove…」では鍵の交代と同時に新しいチェックポイントを作ります．「Confirm Writer Replacement」では，直近のチェックポイントに古い鍵の署名が残ることがあります．この場合，全台が「Up to date」でも，残った1台が履歴を検証して新しいチェックポイントを公開するまで，全台の送信が止まります．残すMacの少なくとも1台で，ネットワークに接続したままAraratを開いておいてください．復元したMacで「Review Workspace Merge」を終えても，送信は再開します．確認済みの最新のチェックポイントを再利用できるよう，鍵の交換が終わるまで編集を控えてください．編集は各Macに残り，その後に送信が再開します．
