@@ -34,6 +34,7 @@ fn shared(record: &Record) -> bool {
             space: _,
             collapsed: _,
         }
+        | Record::RepairedToday { item: _, at: _ }
         | Record::Window(_)
         | Record::LastClosedWindow(_)
         | Record::LittleWindow(_)

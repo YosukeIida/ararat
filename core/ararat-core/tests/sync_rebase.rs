@@ -653,10 +653,7 @@ fn a_rule_whose_missing_space_appears_in_another_profile_can_still_be_edited() {
     for mac in &world.macs {
         let rule = &mac.workspace.routing_rules["mine"].rule;
         assert_eq!(rule.conditions[0].text, "later.test");
-        assert_eq!(
-            rule.destination,
-            Destination::Space(SpaceTarget::MostRecent)
-        );
+        assert_eq!(rule.destination, trip);
     }
 }
 

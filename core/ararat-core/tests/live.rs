@@ -732,6 +732,7 @@ fn open_issues_one_command_and_the_map_lands_when_the_command_is_sent() {
 fn open_marks_an_unloaded_row_open_in_the_same_transaction() {
     let mut ws = workspace();
     ws.items.get_mut("a").unwrap().lifecycle = Lifecycle::Unloaded;
+    let original = ws.to_ops();
     let mut live = Live::new();
     let (ops, command) = live.open(&mut ws, "a", "https://a.example/").unwrap();
     assert_eq!(command.kind, CommandKind::Open);
@@ -742,6 +743,8 @@ fn open_marks_an_unloaded_row_open_in_the_same_transaction() {
     let path = std::env::temp_dir().join(format!("ararat-live-open-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let (store, _) = Store::open(&path).unwrap();
+    store.write(original);
+    store.flush().unwrap();
     store.write(ops);
     store.flush().unwrap();
     drop(store);
@@ -1112,6 +1115,7 @@ fn a_restart_snapshot_reconciles_the_architecture_five_two_cases() {
 #[test]
 fn close_of_a_pinned_item_unloads_keeps_the_row_and_persists() {
     let mut ws = workspace();
+    let original = ws.to_ops();
     let mut live = Live::new();
     let (_, open_command) = live.open(&mut ws, "pinned", "https://pinned.example").unwrap();
     live.command_sent(&open_command);
@@ -1129,6 +1133,8 @@ fn close_of_a_pinned_item_unloads_keeps_the_row_and_persists() {
     let path = std::env::temp_dir().join(format!("ararat-live-close-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let (store, _) = Store::open(&path).unwrap();
+    store.write(original);
+    store.flush().unwrap();
     store.write(ops);
     store.flush().unwrap();
     drop(store);

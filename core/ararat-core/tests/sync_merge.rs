@@ -1264,7 +1264,7 @@ fn space_deletion_preserves_a_concurrent_tab_in_either_order() {
 }
 
 #[test]
-fn space_deletion_uses_another_today_in_the_same_profile_in_either_order() {
+fn space_deletion_archives_a_concurrent_tab_even_with_another_today_in_either_order() {
     let (epoch, genesis, _, _) = fixture();
     let (_, bindings) = store(&temporary("lost-space"), &A, &epoch, &genesis, "Default");
     let mut base = initial(&epoch);
@@ -1286,6 +1286,7 @@ fn space_deletion_uses_another_today_in_the_same_profile_in_either_order() {
         15,
     );
     apply(&mut base, &epoch, &seed, 100);
+    let before = base.workspace(&bindings).unwrap();
     let left = seal(
         &base,
         &epoch,
@@ -1310,12 +1311,16 @@ fn space_deletion_uses_another_today_in_the_same_profile_in_either_order() {
         for event in pair {
             apply(&mut state, &epoch, event, 100);
         }
-        let view = state.workspace(&bindings).unwrap();
+        let unknown = state.workspace(&bindings).unwrap();
+        assert_eq!(unknown.items["new"].membership.parent.as_deref(), Some("other:today"));
+        let view = state.workspace(&before).unwrap();
         assert_eq!(view.spaces.len(), 1);
-        assert_eq!(
-            view.items["new"].membership.parent.as_deref(),
-            Some("other:today")
-        );
+        assert!(view.is_archived("new"));
+        let archived = &view.items["new"];
+        assert_eq!(archived.profile_id, Some(PROFILE));
+        assert_eq!(archived.membership.parent, None);
+        assert_eq!(archived.membership.previous_parent.as_deref(), Some("place:today"));
+        assert_eq!(archived.lifecycle_changed_at, 21);
         results.push((state.frontiers(), view));
     }
     assert_eq!(results[0], results[1]);

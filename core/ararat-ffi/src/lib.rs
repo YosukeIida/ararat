@@ -849,6 +849,10 @@ impl WorkspaceStore {
             ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
         }
         for op in &ops { next.apply(op); }
+        let repairs = next.repair_tree();
+        ops.extend(next.protect_repaired_today(&repairs, now));
+        ops.extend(repairs);
+        next.check_tree().map_err(|message| CoreError::Import { message })?;
         let mut changed = imported.spaces.iter().filter_map(|space| {
             let old = workspace.spaces.iter().find(|old| old.id == space.id)?;
             (next.logical_profile_id(old.profile.directory()) != next.logical_profile_id(space.profile.directory()))
@@ -4140,3 +4144,6 @@ impl WorkspaceStore {
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 }
+
+#[cfg(test)]
+mod folder_test;

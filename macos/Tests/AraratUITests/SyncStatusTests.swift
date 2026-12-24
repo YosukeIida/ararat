@@ -1256,14 +1256,17 @@ func replicaSchedulesEditsAndWake() async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     sync.tick()
     sync.changeActivity(true, wake: true)
-    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    let editTime = try await withCheckedThrowingContinuation { done in
+        sync.perform({ _ in ContinuousClock.now }) { done.resume(with: $0) }
+    }
     #expect(store.schedules == [true, true])
     _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
-    sync.workspaceChanged()
-    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    sync.tick(edited: true, now: editTime)
     #expect(store.schedules == [true, true, false])
     #expect(store.polls == [true, false])
-    sync.tick(now: .now + .seconds(4))
+    sync.tick(now: editTime + .seconds(2))
+    #expect(store.polls == [true, false])
+    sync.tick(now: editTime + .seconds(4))
     #expect(store.polls == [true, false, false])
 }
 
@@ -1548,7 +1551,9 @@ func lostRestoresStayLocalUntilOpeningSucceeds() async throws {
     host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
     host.layoutSubtreeIfNeeded()
     #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
-    #expect(notice.message == "“Notes” was deleted on another Mac before your restore was sent.")
+    #expect(notice.heading == "Tab deleted on another Mac")
+    #expect(notice.message == "“Notes” was deleted on another Mac before your change was sent.")
+    #expect(notice.selectableURL == notice.url)
     #expect(store.dismissed.isEmpty)
     var finish: ((Bool) -> Void)?
     var opened: [String] = []
@@ -1564,6 +1569,7 @@ func lostRestoresStayLocalUntilOpeningSucceeds() async throws {
     try await waitUntil { model.status.restoreNotice?.count == 499 && !model.busy }
     #expect(store.dismissed == [1])
     let next = try #require(model.status.restoreNotice)
+    #expect(next.heading == "Restore not completed")
     #expect(next.message == "“Next” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.")
     #expect(next.openableURL == nil)
     model.openRestore(notice, using: open)
@@ -1749,7 +1755,13 @@ func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
     let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
     let pane = try String(contentsOf: sources.appendingPathComponent("AraratUI/SyncSettingsPane.swift"), encoding: .utf8)
-    #expect(pane.contains("card(\"Restore not completed\")"))
+    #expect(pane.contains("card(notice.heading)"))
+    let address = try #require(pane.components(separatedBy: "if let url = notice.selectableURL {").last?.components(separatedBy: "}").first)
+    #expect(address.contains("Text(verbatim: url)"))
+    #expect(address.contains(".lineLimit(1)"))
+    #expect(address.contains(".truncationMode(.middle)"))
+    #expect(address.contains(".help(Text(verbatim: url))"))
+    #expect(address.contains(".accessibilityLabel(Text(verbatim: url))"))
     #expect(pane.contains(".accessibilityHint(Text(verbatim: matched))"))
     #expect(pane.contains(".accessibilityHint(Text(verbatim: notice.message))"))
     let app = try String(contentsOf: sources.appendingPathComponent("Ararat/main.swift"), encoding: .utf8)
@@ -1759,15 +1771,17 @@ func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
     #expect(action.contains("openExternalSpace((url, true)"))
 }
 
-@Test func unavailableRestoreURLIsShownOnce() {
+@Test func restoreURLRemainsSelectableEvenWhenItCanOpen() {
     let url = "file:///local"
     var notice = SyncRestoreNotice(first: 0, count: 1, title: "Local", url: url, reason: .remoteDeletion)
-    #expect(notice.selectableURL(canOpen: true) == url)
+    #expect(notice.selectableURL == url)
     notice.title = url
-    #expect(notice.selectableURL(canOpen: true) == nil)
-    notice.url = "https://example.test/"
-    #expect(notice.selectableURL(canOpen: true) == nil)
-    #expect(notice.selectableURL(canOpen: false) == notice.url)
+    #expect(notice.selectableURL == url)
+    notice.url = "https://example.test/" + String(repeating: "long/", count: 100) + "end"
+    #expect(notice.openableURL != nil)
+    #expect(notice.selectableURL == notice.url)
+    notice.url = nil
+    #expect(notice.selectableURL == nil)
 }
 
 @Test(arguments: ["normal", "review", "fork", "offline"]) @MainActor
@@ -1833,7 +1847,11 @@ func previewUsesTheRelayDelay() async throws {
         model.attach()
         defer { model.detach() }
         sync.tick()
+        let start = ContinuousClock.now
+        let before = Date()
         sync.retry()
+        let after = Date()
+        let finish = ContinuousClock.now
         try await waitUntil { model.status.retryAt != nil }
         #expect(syncErrorText(model.status) == "The sync server is busy. Ararat will retry automatically.")
         #expect(!model.status.canRetry)
@@ -1849,16 +1867,16 @@ func previewUsesTheRelayDelay() async throws {
         #expect(manual.canRetry)
         #expect(syncErrorText(manual) == "The sync server is busy. Please retry later.")
         let deadline = try #require(model.status.retryAt)
-        #expect(abs(deadline.timeIntervalSinceNow - Double(delay)) < 4)
-        let start = ContinuousClock.now
+        #expect(deadline.timeIntervalSince(before) >= Double(delay))
+        #expect(deadline.timeIntervalSince(after) < Double(delay) + 4)
         platform.retryAfter = nil
         platform.millis += delay * 1000 - 1000
         sync.tick(now: start + .seconds(Double(delay) - 1))
         #expect(requests == 1)
         platform.millis += 5000
-        sync.tick(now: start + .seconds(Double(delay) + 4))
+        sync.tick(now: finish + .seconds(Double(delay) + 4))
         #expect(requests == 2)
-        sync.tick(now: start + .seconds(310 + Double(delay)))
+        sync.tick(now: finish + .seconds(310 + Double(delay)))
         #expect(requests == 3)
     }
 }
@@ -3720,9 +3738,11 @@ func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     model.rootMode = .newPhrase
     try await waitUntil { field(window.contentView) != nil }
     let input = try #require(field(window.contentView))
-    window.makeFirstResponder(input)
-    input.currentEditor()?.insertText("not a phrase")
-    window.makeFirstResponder(nil)
+    try #require(window.makeFirstResponder(input))
+    let editor = try #require(input.currentEditor())
+    editor.insertText("not a phrase")
+    try #require(window.makeFirstResponder(nil))
+    try #require(input.stringValue == "not a phrase")
     let message = outcome == "failed" ? "Relay request failed" : "Recovery phrase rejected"
     model.run { _ in throw CoreError.Store(message: message) }
     try await waitUntil { !model.busy }
@@ -3772,6 +3792,29 @@ func stoppedHistoryRetry() async throws {
         return view.subviews.compactMap { shown(id, in: $0) }.first
     }
     #expect(shown("sync-join", in: host) != nil && shown("sync-phrase", in: host) != nil)
+}
+
+@Test @MainActor
+func invalidProposedTransitionRetry() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Invalid proposed transition", kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == "Invalid proposed transition" && !model.status.receiving }
+    let message = syncErrorText(model.status)
+    try #require(model.status.canRetry && !model.status.rotating)
+    try #require(!model.status.recovery.blocksSync && model.status.restoredWriter == nil)
+    try #require(!model.busy && !model.status.receiving)
+    store.pollError = nil
+    model.run { $0.retry() }
+    try await waitUntil { !model.busy && model.status.error == nil }
+    #expect(store.polls.count == 2)
+    #expect(message == "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again.")
 }
 
 @Test @MainActor

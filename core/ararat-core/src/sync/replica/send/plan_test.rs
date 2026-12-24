@@ -253,3 +253,40 @@ fn reverting_an_edit_inherits_the_latest_local_body() -> Result<()> {
     assert_eq!(merged.local, source.local);
     Ok(())
 }
+
+#[test]
+fn deletion_waits_for_held_items_below_shared_folders() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut local = Workspace::default();
+    local.profile_bindings.insert("Default".into(), crate::model::ProfileId([1; 16]));
+    local.create_space("w", "Gone", "gone").unwrap();
+    let root = local.spaces.iter().find(|s| s.id == "gone").unwrap().pinned.clone();
+    for id in ["near", "middle", "far", "archived", "below", "one", "two", "orphan"] {
+        local.create_folder(id, id, &root, 0, &[]).unwrap();
+    }
+    let parents = BTreeMap::from([("middle", "near"), ("far", "middle"), ("below", "archived"), ("one", "two"), ("two", "one"), ("orphan", "missing")]);
+    let device = [3; 32];
+    let mut ops = Vec::new();
+    for (key, mut body) in records::project(&local)? {
+        if key.kind == "item" {
+            let mut item: records::ItemBody = serde_json::from_slice(&body)?;
+            if let Some(&parent) = parents.get(key.id.as_str()) { item.membership.parent = Some(parent.into()); }
+            if key.id == "archived" {
+                item.state = records::ItemState::Archived;
+                item.archived_at = Some(1);
+            }
+            body = serde_json::to_vec(&item)?;
+        }
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    mac.image.state.merge_verified(crate::sync::merge::Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 }, &[], Clock { millis: 1, counter: 0, device }, ops)?;
+    mac.queue(vec![Operation { key: Key::v1("space", "gone"), verb: Verb::Delete, body: None }], vec![])?;
+    let deletion = mac.image.queue[0].clone();
+    for (id, waits) in [("near", true), ("middle", true), ("far", true), ("below", false), ("one", false), ("orphan", false), ("absent", false)] {
+        assert_eq!(mac.waits_for(&deletion, &BTreeSet::from([id.into()]), &local)?, waits, "{id}");
+    }
+    Ok(())
+}

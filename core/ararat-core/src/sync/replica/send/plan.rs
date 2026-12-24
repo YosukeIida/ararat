@@ -16,7 +16,7 @@ impl Intent {
     fn part(&self, indices: &[usize]) -> Result<Self> {
         let mut part = Self {
             id: crypto::random()?,
-            plan: Plan::Packed,
+            plan: if self.plan == Plan::Archive { Plan::Archive } else { Plan::Packed },
             history: BTreeMap::new(),
             edits: BTreeMap::new(),
             references: self.references.clone(),
@@ -39,7 +39,12 @@ impl Replica<'_> {
         keys: &ItemKeys,
         p: &Prepared,
         local: &Workspace,
+        now: u64,
     ) -> Result<()> {
+        if let Some(archive) = self.archive_before_deletion(&self.image.queue[0], now, local)? {
+            self.image.queue.push_front(archive);
+            return self.save();
+        }
         let parts = self.parts(&self.image.queue[0], keys, p, local)?;
         self.image.queue.pop_front();
         for part in parts.into_iter().rev() {
@@ -129,6 +134,48 @@ impl Replica<'_> {
             parts.push(intent.part(&indices)?);
         }
         Ok(parts)
+    }
+
+    fn waits_for(&self, intent: &Intent, blocked: &BTreeSet<String>, local: &Workspace) -> Result<bool> {
+        if blocked.is_empty() { return Ok(false); }
+        if intent.depends_on(blocked, local)? { return Ok(true); }
+        let removed = self.image.removed_roots(intent)?;
+        if removed.is_empty() { return Ok(false); }
+        let rows = self.image.state.winning();
+        for id in blocked {
+            let mut key = Key::v1("item", id);
+            let mut seen = BTreeSet::new();
+            while seen.insert(key.id.clone())
+                && let Some(raw) = rows.get(&key).and_then(|e| e.operation.body.as_deref())
+                && let Some(records::Body::Item(item)) = records::parse(&key, raw)?
+                && item.state == records::ItemState::Live
+                && let Some(parent) = item.membership.parent
+            {
+                if removed.contains_key(&parent) { return Ok(true); }
+                key = Key::v1("item", &parent);
+            }
+        }
+        Ok(false)
+    }
+
+    fn archive_before_deletion(&self, deletion: &Intent, now: u64, local: &Workspace) -> Result<Option<Intent>> {
+        let mut archive = deletion.part(&[])?;
+        archive.plan = Plan::Archive;
+        let mut visible = None;
+        for (key, before, item, index) in self.image.unseen_items(deletion, now.saturating_mul(1000))? {
+            let body = if item.state == records::ItemState::Live {
+                if visible.is_none() { visible = Some(records::project(&self.workspace(local)?)?); }
+                visible.as_mut().unwrap().remove(&key).ok_or_else(|| invalid("Missing repaired item"))?
+            } else { serde_json::to_vec(&item)? };
+            for (&id, indices) in &deletion.edits {
+                if indices.contains(&index) {
+                    archive.edits.entry(id).or_default().insert(archive.ops.len());
+                }
+            }
+            archive.before.push(Some(before));
+            archive.ops.push(Operation { key, verb: Verb::Put, body: Some(body) });
+        }
+        Ok((!archive.ops.is_empty()).then_some(archive))
     }
 
     pub(super) fn pack(
@@ -241,10 +288,57 @@ fn same_value(local: &Workspace, key: &Key, old: &[u8], new: &[u8]) -> Result<bo
 }
 
 impl Image {
+    pub(super) fn removed_roots(&self, intent: &Intent) -> Result<BTreeMap<String, (usize, String)>> {
+        let rows = self.state.winning();
+        let mut removed = BTreeMap::new();
+        for (i, op) in intent.ops.iter().enumerate() {
+            if op.key.kind != "space" || op.verb != Verb::Delete { continue; }
+            let Some(raw) = rows.get(&op.key).and_then(|e| e.operation.body.as_deref()) else { continue };
+            if let Some(records::Body::Space(space)) = records::parse(&op.key, raw)? {
+                removed.extend([space.pinned, space.today, space.favorites].map(|root| (root, (i, space.profile.clone()))));
+            }
+        }
+        Ok(removed)
+    }
+
+    pub(super) fn archived_with(removed: &BTreeMap<String, (usize, String)>, key: &Key, raw: &[u8], millis: u64) -> Result<Option<(records::ItemBody, usize)>> {
+        if removed.is_empty() { return Ok(None); }
+        let Some(records::Body::Item(mut item)) = records::parse(key, raw)? else { return Ok(None) };
+        if item.state != records::ItemState::Live { return Ok(None); }
+        let Some(&(index, ref profile)) = item.membership.parent.as_ref().and_then(|p| removed.get(p)) else { return Ok(None) };
+        if item.profile != *profile { return Ok(Some((item, index))); }
+        item.state = records::ItemState::Archived;
+        item.archived_at = Some(millis);
+        Ok(Some((item, index)))
+    }
+
+    pub(super) fn unseen_items(&self, intent: &Intent, millis: u64) -> Result<Vec<(Key, Vec<u8>, records::ItemBody, usize)>> {
+        let removed = self.removed_roots(intent)?;
+        if removed.is_empty() { return Ok(Vec::new()); }
+        let edited: BTreeSet<_> = intent.ops.iter().map(|op| &op.key).collect();
+        let mut found = Vec::new();
+        for (key, entry) in self.state.winning() {
+            if key.kind != "item" || edited.contains(key) { continue; }
+            let Some(raw) = &entry.operation.body else { continue };
+            if let Some((item, index)) = Self::archived_with(&removed, key, raw, millis)? {
+                found.push((key.clone(), raw.clone(), item, index));
+            }
+        }
+        Ok(found)
+    }
+
+    pub(super) fn still_there(key: &Key, before: Option<&[u8]>, current: Option<&[u8]>) -> Result<bool> {
+        let (Some(before), Some(current)) = (before, current) else { return Ok(false) };
+        let (Some(records::Body::Item(before)), Some(records::Body::Item(current))) =
+            (records::parse(key, before)?, records::parse(key, current)?) else { return Ok(false) };
+        Ok(current.state == records::ItemState::Live && current.membership.parent == before.membership.parent)
+    }
+
     fn rebase_held(
         &mut self,
         local: &Workspace,
-    ) -> Result<(BTreeSet<Key>, BTreeMap<String, String>)> {
+    ) -> Result<(BTreeSet<Key>, BTreeMap<String, Vec<String>>)> {
+        self.queue.retain(|intent| intent.plan != Plan::Archive);
         let mut view = self.state.workspace(local)?;
         let mut removed = BTreeSet::new();
         let Some(head) = self.queue.front() else {
@@ -315,6 +409,18 @@ impl Image {
             } else if current.is_some() {
                 op.verb = Verb::Put;
             }
+            if matches!(key.kind.as_str(), "space" | "routing_rule")
+                && let Some(raw) = &op.body
+                && let Some(
+                    records::Body::Space(records::SpaceBody { profile, .. })
+                    | records::Body::RoutingRule(records::RuleBody { profile, .. }),
+                ) = records::parse(key, raw)?
+                && self.state.winning().contains_key(&Key::v1("profile_deletion", &profile))
+            {
+                removed.insert(key.clone());
+                op.body = None;
+                op.verb = Verb::Delete;
+            }
             sources.push(origins);
             for action in
                 records::reflect(local, &view, key, op.body.as_deref(), &BTreeSet::new(), 0)?
@@ -335,7 +441,7 @@ impl Image {
                 .then_some(item.id.clone())
             })
             .collect::<BTreeSet<_>>();
-        view.repair_tree();
+        self.state.repair_replica(&mut view)?;
         let repaired = records::project(&view)?;
         for i in (0..all.ops.len()).rev() {
             let op = &mut all.ops[i];
@@ -349,7 +455,7 @@ impl Image {
                 item.retention = current.retention;
                 op.body = Some(serde_json::to_vec(&item)?);
             }
-            if op.body == all.before[i] {
+            if removed.contains(&op.key) || op.body == all.before[i] {
                 removed.insert(op.key.clone());
                 all.remove_op(i);
                 sources.remove(i);
@@ -358,7 +464,7 @@ impl Image {
         let mut ordered = VecDeque::new();
         let mut free = Vec::new();
         let groups = all.grouping(&view, false)?;
-        let parents = groups.departures.values().collect::<BTreeSet<_>>();
+        let parents = groups.departures.values().flatten().collect::<BTreeSet<_>>();
         for unit in groups.units {
             let origins = unit
                 .iter()
@@ -461,12 +567,12 @@ impl Replica<'_> {
         let mut blocked = BTreeSet::new();
         let mut index = 0;
         while let Some(intent) = self.image.queue.get(index) {
-            if intent.depends_on(&blocked, local)? {
+            if self.waits_for(intent, &blocked, local)? {
                 let mut waiting = Vec::new();
                 let mut free = Vec::new();
                 for unit in intent.grouping(local, false)?.units {
                     let part = intent.part(&unit)?;
-                    if part.depends_on(&blocked, local)? {
+                    if self.waits_for(&part, &blocked, local)? {
                         part.block(&mut blocked, &departures)?;
                         waiting.extend(unit);
                     } else {
@@ -509,6 +615,10 @@ impl Replica<'_> {
                     Some((Plan::Validation, parts))
                 }
                 Ok(Some(p)) if !p.fits(&self.image.pin, 0)? => {
+                    if let Some(archive) = self.archive_before_deletion(intent, now, local)? {
+                        self.image.queue.insert(index, archive);
+                        continue;
+                    }
                     Some((Plan::Oversized, self.parts(intent, &s.keys, &p, local)?))
                 }
                 _ => None,
@@ -602,12 +712,12 @@ impl Intent {
     fn block(
         &self,
         blocked: &mut BTreeSet<String>,
-        departures: &BTreeMap<String, String>,
+        departures: &BTreeMap<String, Vec<String>>,
     ) -> Result<()> {
         for op in &self.ops {
             blocked.insert(op.key.id.clone());
-            if let Some(parent) = departures.get(&op.key.id) {
-                blocked.insert(parent.clone());
+            if let Some(parents) = departures.get(&op.key.id) {
+                blocked.extend(parents.iter().cloned());
             }
             if let Some(raw) = &op.body
                 && let Some(records::Body::Space(space)) = records::parse(&op.key, raw)?

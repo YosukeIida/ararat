@@ -300,6 +300,7 @@ pub struct Workspace {
     // The workspace's own preferences (D5), one record that syncs.
     pub settings: Settings,
     pub archive_after: HashMap<Profile, ArchiveAfter>,
+    pub repaired_today: HashMap<Id, u64>,
     pub last_selected: HashMap<Id, u64>,
     pub windows: HashMap<Id, WindowState>,
     pub last_closed_window_frame: Option<LittleWindowFrame>,
@@ -341,6 +342,7 @@ pub enum Kind {
     LittleWindowDevice,
     DownloadDevice,
     ArchiveAfter,
+    RepairedToday,
     LastSelected,
     FolderState,
     SectionState,
@@ -368,6 +370,7 @@ impl Kind {
             Kind::LittleWindowDevice => "little_window_device",
             Kind::DownloadDevice => "download_device",
             Kind::ArchiveAfter => "archive_after",
+            Kind::RepairedToday => "repaired_today",
             Kind::LastSelected => "last_selected",
             Kind::FolderState => "folder_state",
             Kind::SectionState => "section_state",
@@ -382,7 +385,7 @@ impl Kind {
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::ProfileDeletion, Kind::ProfileBinding, Kind::RetiredProfile, Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
+        [Kind::ProfileDeletion, Kind::ProfileBinding, Kind::RetiredProfile, Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::RepairedToday, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
     }
 }
 
@@ -396,6 +399,7 @@ pub enum Record {
     SectionState { space: Id, collapsed: bool },
     Settings(Settings),
     ArchiveAfter { profile: Profile, value: ArchiveAfter },
+    RepairedToday { item: Id, at: u64 },
     LastSelected { item: Id, at: u64 },
     Space(Space),
     Item(Item),
@@ -422,6 +426,7 @@ impl Record {
             Record::ArchiveAfter { .. } => Kind::ArchiveAfter,
             Record::LastSelected { .. } => Kind::LastSelected,
             Record::FolderState { .. } => Kind::FolderState,
+            Record::RepairedToday { .. } => Kind::RepairedToday,
             Record::SectionState { .. } => Kind::SectionState,
             Record::Settings(_) => Kind::Settings,
             Record::Space(_) => Kind::Space,
@@ -449,6 +454,7 @@ impl Record {
             Record::ArchiveAfter { profile, .. } => profile_id(profile),
             Record::LastSelected { item, .. } => item.clone(),
             Record::FolderState { item, .. } => item.clone(),
+            Record::RepairedToday { item, .. } => item.clone(),
             Record::SectionState { space, .. } => space.clone(),
             Record::Settings(_) => "workspace".into(),
             Record::Space(s) => s.id.clone(),
@@ -477,6 +483,7 @@ impl Record {
             Record::ArchiveAfter { value, .. } => serde_json::to_string(value),
             Record::LastSelected { at, .. } => serde_json::to_string(at),
             Record::FolderState { collapsed, .. } => serde_json::to_string(collapsed),
+            Record::RepairedToday { at, .. } => serde_json::to_string(at),
             Record::SectionState { collapsed, .. } => serde_json::to_string(collapsed),
             Record::Settings(settings) => serde_json::to_string(settings),
             Record::Space(s) => serde_json::to_string(s),
@@ -509,6 +516,7 @@ impl Record {
             Kind::RetiredProfile => Record::RetiredProfile(serde_json::from_str(id)?),
             Kind::KeyBinding => Record::KeyBinding { command: id.into(), key: serde_json::from_str(body)? },
             Kind::FolderState => Record::FolderState { item: id.into(), collapsed: serde_json::from_str(body)? },
+            Kind::RepairedToday => Record::RepairedToday { item: id.into(), at: serde_json::from_str(body)? },
             Kind::SectionState => Record::SectionState { space: id.into(), collapsed: serde_json::from_str(body)? },
             Kind::Settings => Record::Settings(serde_json::from_str(body)?),
             Kind::LastSelected => Record::LastSelected { item: id.into(), at: serde_json::from_str(body)? },
@@ -744,6 +752,8 @@ impl Workspace {
             Op::Delete(Kind::KeyBinding, id) => { self.key_binding_overrides.remove(id); },
             Op::Put(Record::FolderState { item, collapsed }) => { self.folder_collapsed.insert(item.clone(), *collapsed); },
             Op::Delete(Kind::FolderState, id) => { self.folder_collapsed.remove(id); },
+            Op::Put(Record::RepairedToday { item, at }) => { self.repaired_today.insert(item.clone(), *at); }
+            Op::Delete(Kind::RepairedToday, id) => { self.repaired_today.remove(id); }
             Op::Put(Record::SectionState { space, collapsed }) => { self.section_collapsed.insert(space.clone(), *collapsed); },
             Op::Delete(Kind::SectionState, id) => { self.section_collapsed.remove(id); },
             Op::Put(Record::Settings(settings)) => { self.settings = settings.clone(); },
@@ -775,6 +785,7 @@ impl Workspace {
             Op::Delete(Kind::Space, id) => self.spaces.retain(|s| &s.id != id),
             Op::Delete(Kind::Item, id) => {
                 self.items.remove(id);
+                self.repaired_today.remove(id);
             }
             Op::Put(Record::RoutingRule { order, rule }) => {
                 self.routing_rules.insert(rule.id.clone(), crate::routing::StoredRule { order: order.clone(), rule: rule.clone() });
@@ -1150,6 +1161,7 @@ fn classify_every_workspace_field_for_sync() {
         key_binding_overrides: _,
         folder_collapsed: _,
         section_collapsed: _,
+        repaired_today: _,
         settings: _,
         archive_after: _,
         last_selected: _,

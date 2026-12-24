@@ -174,7 +174,7 @@ extension SyncSendLimit {
         case .validation:
             return "Ararat couldn’t validate an edit. It stays on this Mac. Other edits still sync."
         case .oversized:
-            return "An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. Other edits still sync."
+            return "An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. If you deleted the space it was in, that space stays on your other Macs until the edit syncs. Other edits still sync."
         }
         guard Double(reset) > now.timeIntervalSince1970 else { return nil }
         return SyncDailyLimit(reset: reset).message(now: now, zone: zone, locale: locale, reason: reason)

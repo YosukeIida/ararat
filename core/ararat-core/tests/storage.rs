@@ -498,3 +498,76 @@ fn current_workspace_reopens_while_another_connection_commits() {
         }
     });
 }
+
+const REPAIR_DB: &str = "ARARAT_REPAIR_DB";
+const REPAIR_STOP: &str = "ARARAT_REPAIR_STOP";
+
+struct QuitPins(bool);
+
+impl ararat_core::sync::pins::PinStorage for QuitPins {
+    fn remove_legacy_sync(&self, _: Option<String>) -> bool {
+        println!("ready");
+        if self.0 { std::process::abort(); }
+        true
+    }
+    fn read(&self) -> Result<Option<Vec<u8>>, StoreError> { Ok(None) }
+    fn compare_and_set(&self, _: Option<&[u8]>, _: &[u8]) -> Result<(), StoreError> { Ok(()) }
+}
+
+#[test]
+fn legacy_repair_child() {
+    let Ok(path) = std::env::var(REPAIR_DB) else { return };
+    println!("ready");
+    let _ = Store::open_pinned(PathBuf::from(path).as_path(), None,
+        std::sync::Arc::new(QuitPins(std::env::var(REPAIR_STOP).unwrap() == "between")));
+}
+
+#[test]
+fn quitting_while_an_old_broken_tree_is_repaired_loses_nothing() {
+    let slow = |on: &str| format!("CREATE TRIGGER slow BEFORE {on} BEGIN SELECT count(*) FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 100000000000) SELECT x FROM n); END;");
+    let path = fresh_db("legacy-repair");
+    for (stop, trigger, upgraded) in [
+        ("clearing", slow("DELETE ON sync_configuration"), false),
+        ("between", String::new(), true),
+        ("repairing", slow("INSERT ON records"), true),
+    ] {
+        fresh_db("legacy-repair");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("fixtures/legacy-tree/0.0.9-unsent-stay.sql")).unwrap();
+        db.execute_batch(&trigger).unwrap();
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let state = |db: &Connection| (
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(),
+            db.query_row("SELECT count(*) FROM sync_configuration", [], |r| r.get::<_, i64>(0)).unwrap(),
+            db.prepare("SELECT kind, id, body FROM records ORDER BY 1, 2").unwrap()
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).unwrap()
+                .map(Result::unwrap).collect::<Vec<_>>());
+        let before = state(&db);
+        drop(db);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["legacy_repair_child", "--exact", "--nocapture"])
+            .env(REPAIR_DB, &path).env(REPAIR_STOP, stop)
+            .stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut out = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+        for _ in 0..if stop == "clearing" { 1 } else { 2 } { assert!(out.any(|line| line.unwrap().ends_with("ready"))); }
+        if stop != "between" {
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(child.try_wait().unwrap().is_none(), "{stop}: the child was not inside the write");
+            child.kill().unwrap();
+        }
+        assert!(!child.wait().unwrap().success());
+
+        let db = Connection::open(&path).unwrap();
+        let stopped = state(&db);
+        assert_eq!(stopped.2, before.2, "{stop}");
+        assert_eq!((stopped.0 > before.0, stopped.1), if upgraded { (true, 0) } else { (false, 1) }, "{stop}");
+        db.execute_batch("DROP TRIGGER IF EXISTS slow").unwrap();
+        drop(db);
+        let (store, view) = Store::open(&path).unwrap();
+        drop(store);
+        view.check_tree().unwrap();
+        let (_, stored) = Store::open(&path).unwrap();
+        stored.check_tree().unwrap();
+        assert_eq!(stored.items.len(), before.2.iter().filter(|(kind, ..)| kind == "item").count(), "{stop}");
+    }
+}

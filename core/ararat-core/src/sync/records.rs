@@ -332,7 +332,7 @@ fn project_space(space: Space, bindings: &Workspace) -> Option<SpaceBody> {
     })
 }
 
-fn project_item(item: Item, workspace: &Workspace) -> Option<ItemBody> {
+pub(super) fn project_item(item: Item, workspace: &Workspace) -> Option<ItemBody> {
     let kind = match item.kind {
         ItemKind::Container => return None,
         ItemKind::Folder => ItemBodyKind::Folder,

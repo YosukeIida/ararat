@@ -352,7 +352,7 @@ import Testing
     #expect(message(.capacity(reset: 86400)) == "Sync storage is full. Edits stay on this Mac. Ararat tries again after 9:00 AM tomorrow.")
     #expect(message(.interval(reset: 86400)) == "Ararat is sending edits less often today. Edits stay on this Mac and are sent after 9:00 AM tomorrow.")
     #expect(message(.validation) == "Ararat couldn’t validate an edit. It stays on this Mac. Other edits still sync.")
-    #expect(message(.oversized) == "An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. Other edits still sync.")
+    #expect(message(.oversized) == "An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. If you deleted the space it was in, that space stays on your other Macs until the edit syncs. Other edits still sync.")
 }
 
 @Test func resetReviewUsesSectionFourCopy() throws {

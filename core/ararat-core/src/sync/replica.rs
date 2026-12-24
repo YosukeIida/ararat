@@ -91,18 +91,19 @@ enum Plan {
     Oversized,
     Dependent,
     Validation,
+    Archive,
 }
 
 impl Plan {
     fn sendable(&self) -> bool {
-        matches!(self, Self::Open | Self::Packed)
+        matches!(self, Self::Open | Self::Packed | Self::Archive)
     }
 
     fn held(&self) -> Option<Limit> {
         match self {
             Self::Oversized => Some(Limit::Oversized),
             Self::Validation => Some(Limit::Validation),
-            Self::Packed | Self::Open | Self::Dependent => None,
+            Self::Packed | Self::Open | Self::Dependent | Self::Archive => None,
         }
     }
 }
@@ -310,6 +311,19 @@ fn activate(
             let mut ops = image
                 .state
                 .materialization_of(&local, &local, &pending, changed, true)?;
+            if let Some(keys) = changed {
+                let winning = image.state.winning();
+                let spaces = local.spaces.iter().map(|s| (Key::v1("space", &s.id), &s.profile));
+                let rules = local.routing_rules.values().map(|r| (Key::v1("routing_rule", &r.rule.id), &r.rule.profile));
+                for (key, profile) in spaces.chain(rules) {
+                    if keys.contains(&key) && !pending.contains(&key) && !winning.contains_key(&key)
+                        && let Some(owner) = local.logical_profile_id(profile.directory())
+                        && winning.contains_key(&Key::v1("profile_deletion", &hex(&owner.0)))
+                    {
+                        ops.extend(records::deletion(&local, &key));
+                    }
+                }
+            }
             if matches!(refresh, journal::Refresh::Reset) {
                 let winning = image.state.winning();
                 for key in records::project(&local)?.keys() {
@@ -320,7 +334,12 @@ fn activate(
             }
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
-            crate::storage::write_ops(&tx, &workspace.repair_tree(), false)?;
+            let mut repairs = image.state.repair_replica(&mut workspace)?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_millis() as u64;
+            let protected = workspace.protect_repaired_today(&repairs, now);
+            repairs.extend(protected);
+            crate::storage::write_ops(&tx, &repairs, false)?;
         }
     }
     let saved = pins.read()?;
@@ -600,7 +619,8 @@ impl<'a> Replica<'a> {
         let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
         if let Change::Receive { state, released, .. } = &mut change {
             self.image.import_pending(&tx)?;
-            self.image.notify_deleted_restores(state)?;
+            retention::keep_folder_exemptions(&mut self.image.queue, state)?;
+            self.image.notify_deleted_tabs(state, &tx)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
         }
         if self.image.queue.is_empty() && self.image.attempt.is_none() {
@@ -1071,7 +1091,7 @@ fn changes(
         if key.kind == "item"
             && let Some(archive) = after.items.get(&key.id).and_then(|i| i.archive.as_ref())
             && archive.source_today.is_some()
-            && !before.is_archived(&key.id)
+            && before.items.get(&key.id).is_none_or(|item| matches!(item.lifecycle, crate::model::Lifecycle::Open | crate::model::Lifecycle::Unloaded))
             && (old.contains_key(key) || archive.source == "littleArc" && !before.spaces.is_empty())
         {
             archived.insert(key.id.clone());

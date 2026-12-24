@@ -121,7 +121,7 @@ impl Notice {
 }
 
 impl Image {
-    pub(super) fn notify_deleted_restores(&mut self, old: &State) -> Result<()> {
+    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection) -> Result<()> {
         let mut deleted = old.winning().iter().filter(|(key, entry)| {
             key.kind == "item"
                 && entry.operation.body.is_some()
@@ -131,14 +131,28 @@ impl Image {
             return Ok(());
         }
         let mut edits = BTreeMap::new();
+        let mut moved = BTreeSet::new();
         for intent in &self.queue {
             for (op, before) in intent.ops.iter().zip(&intent.before) {
                 if op.key.kind == "item" {
+                    if matches!(intent.action, Action::Edit | Action::Capture { .. })
+                        && op.verb == Verb::Put
+                        && let Some(prior) = item_body(&op.key, before.as_deref())?
+                        && let Some(next) = item_body(&op.key, op.body.as_deref())?
+                        && prior.membership.parent != next.membership.parent
+                    {
+                        moved.insert(op.key.id.as_str());
+                    }
                     edits.entry(op.key.id.as_str()).or_insert_with(Vec::new).push((op, before));
                 }
             }
         }
-        for (key, _) in deleted {
+        let local = if !moved.is_empty() && db.table_exists(None, "records")? {
+            Some(crate::storage::load(db)?)
+        } else {
+            None
+        };
+        'deleted: for (key, _) in deleted {
             let mut current = key.clone();
             let mut seen = BTreeSet::new();
             let mut tab = None;
@@ -180,10 +194,22 @@ impl Image {
                         tab,
                         RestoreLoss::RemoteDeletion,
                     ));
-                    break;
+                    continue 'deleted;
                 }
                 let Some(id) = parent else { break };
                 current = Key::v1("item", &id);
+            }
+            if let Some(local) = &local
+                && let Some(item) = local.items.get(&key.id)
+                && matches!(item.kind, crate::model::ItemKind::Tab { .. })
+                && !local.is_archived(&key.id)
+                && local.ancestors(&key.id).any(|ancestor| moved.contains(ancestor.id.as_str()))
+                && let Some(space) = local.space_of(&key.id)
+                && self.state.winning().get(&Key::v1("space", &space.id))
+                    .is_none_or(|entry| entry.operation.verb != Verb::Delete)
+                && let Some(body) = records::project_item(item.clone(), local)
+            {
+                self.notices.push(Notice::restore(key.clone(), Some(body), RestoreLoss::RemoteDeletion));
             }
         }
         Ok(())
@@ -756,16 +782,17 @@ impl Replica<'_> {
         if let Some(progress) = self.release_attempt(s)? {
             return Ok(Some(progress));
         }
-        match self.read_current(s, floor, sample) {
-            Err(error) if error == crate::sync::Error::http(409) => {
+        let mut invalid_saved = false;
+        match self.read_current(s, floor, sample, &mut invalid_saved) {
+            Err(error) if invalid_saved || error == crate::sync::Error::http(409) => {
                 self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
-                self.read_current(s, floor, sample)
+                self.read_current(s, floor, sample, &mut false)
             }
             result => result,
         }
     }
 
-    fn read_current(&mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>) -> Result<Option<Progress>> {
+    fn read_current(&mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>, invalid_saved: &mut bool) -> Result<Option<Progress>> {
         let base = self.image.directory.base;
         let request = array([text("start")]);
         let reply = match s.post(self.db, "page", encode(&request))? {
@@ -810,6 +837,7 @@ impl Replica<'_> {
         let mut pages = receive::Pages::default();
         pages.cursor = Some(array([bytes(base), uint(manifest.revision), uint(0), bytes([255; 32])]));
         let mut page = 0;
+        let mut reused = false;
         let latest = loop {
             let cursor = pages.cursor.clone().unwrap();
             page += 1;
@@ -839,10 +867,11 @@ impl Replica<'_> {
                 self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
                 return Err(crate::sync::Error::http(409));
             }
-            if pages.append(manifest.revision, &reply, 128)? {
+            reused |= saved.is_some();
+            if pages.append(manifest.revision, &reply, 128).inspect_err(|_| *invalid_saved = reused)? {
                 break current.clone();
             }
-            if saved.is_none() {
+            if saved.is_none() && current == head {
                 self.db.execute(
                     "INSERT INTO sync_pages VALUES(?1,?2)",
                     params![-1 - page, encode(&reply)],
@@ -850,7 +879,8 @@ impl Replica<'_> {
             }
         };
         let contact = self.sample(s, sample)?;
-        self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None, None)?;
+        self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None, None)
+            .inspect_err(|_| *invalid_saved = reused && matches!(self.image.recovery, Recovery::Matching { .. }))?;
         Ok(None)
     }
     pub(super) fn install_current(

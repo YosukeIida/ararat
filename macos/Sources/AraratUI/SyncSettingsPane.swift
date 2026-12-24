@@ -128,6 +128,7 @@ final class SyncSettingsModel: ObservableObject {
     @Published var pairing = false
     @Published var phrase: (words: String, notice: Data?)?
     @Published var rootMode: RootMode?
+    fileprivate weak var windowAnchor: NSView?
 
     enum RootMode: Hashable { case create, pairing, recovery, newPhrase }
     private var auth: LAContext?
@@ -382,15 +383,22 @@ struct SyncConnectionStatus: View {
 }
 
 extension SyncRestoreNotice {
+    var heading: String {
+        switch reason {
+        case .remoteDeletion: "Tab deleted on another Mac"
+        case .retryDeadline: "Restore not completed"
+        }
+    }
+
     var message: String {
         switch reason {
-        case .remoteDeletion: "“\(title)” was deleted on another Mac before your restore was sent."
+        case .remoteDeletion: "“\(title)” was deleted on another Mac before your change was sent."
         case .retryDeadline: "“\(title)” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days."
         }
     }
 
-    func selectableURL(canOpen: Bool) -> String? {
-        guard let url, !url.isEmpty, title != url, !canOpen || openableURL == nil else { return nil }
+    var selectableURL: String? {
+        guard let url, !url.isEmpty else { return nil }
         return url
     }
 
@@ -436,6 +444,12 @@ extension SyncResetReview {
 
 struct SyncSettingsPane: View {
 
+
+    private struct WindowAnchor: NSViewRepresentable {
+        let model: SyncSettingsModel
+        func makeNSView(context: Context) -> NSView { NSView() }
+        func updateNSView(_ view: NSView, context: Context) { model.windowAnchor = view }
+    }
 
     @StateObject private var model: SyncSettingsModel
     @State private var origin = "https://ararat-sync.iodine2.net"
@@ -490,11 +504,16 @@ struct SyncSettingsPane: View {
                     Text(verbatim: message).textSelection(.enabled)
                 }
             } else if let notice = model.status.restoreNotice {
-                card("Restore not completed") {
+                card(notice.heading) {
                     if notice.count > 1 { Text("1 of \(notice.count)") }
                     Text(verbatim: notice.message).textSelection(.enabled)
-                    if let url = notice.selectableURL(canOpen: openTab != nil) {
-                        Text(verbatim: url).textSelection(.enabled)
+                    if let url = notice.selectableURL {
+                        Text(verbatim: url)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .help(Text(verbatim: url))
+                            .accessibilityLabel(Text(verbatim: url))
                     }
                     if let error = model.status.restoreError {
                         Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
@@ -508,7 +527,7 @@ struct SyncSettingsPane: View {
                             .accessibilityHint(Text(verbatim: notice.message))
                         if notice.count > 1 {
                             Button("Dismiss All") { model.dismissRestore(notice, all: true) }
-                                .accessibilityHint("Dismisses all restore notices.")
+                                .accessibilityHint("Dismisses all tab notices, including their titles and URLs.")
                         }
                     }
                 }
@@ -556,6 +575,7 @@ struct SyncSettingsPane: View {
             if let body = review.choice.body { Text(verbatim: body) }
         }
         .background { SettingsMarker(id: "sync-settings") }
+        .background { WindowAnchor(model: model).allowsHitTesting(false) }
         .onAppear { model.attach() }
         .onDisappear {
             model.detach()
@@ -565,7 +585,7 @@ struct SyncSettingsPane: View {
         }
         .onChange(of: model.rootMode) { words = "" }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
-            if $0.object is SettingsWindow { words = "" }
+            if let window = model.windowAnchor?.window, $0.object as? NSWindow === window { words = "" }
         }
         .onChange(of: model.preview != nil) {
             if model.preview != nil && model.status.recoverySelection != nil { clearRecovery() }

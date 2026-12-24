@@ -479,10 +479,14 @@ impl Preview {
                                         .is_null()
                             })
                     });
+                    if !survivor {
+                        blockers.push(format!("“{name}” was deleted from sync. To keep it on this Mac, choose Review Later. To join, first create a space in another profile, then open this review again."));
+                        continue;
+                    }
                     let mut message = format!(
                         "{name} was deleted from sync. Choose Review Later to keep your local data."
                     );
-                    if survivor && local.get("profile_deletion", &key.id).is_null() {
+                    if local.get("profile_deletion", &key.id).is_null() {
                         message.push_str(&format!("\n\nOnly if you also want to delete {name} on this Mac: this permanently removes its passwords, history, cookies, extensions, settings and link rules. In Settings → Spaces, use Delete Space for each of its spaces. In Settings → Profiles, choose Delete Profile for {name}. Restore its tabs from Archive to the profile you want, then choose Review Workspace Merge in Sync."));
                     }
                     blockers.push(message);

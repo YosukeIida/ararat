@@ -165,14 +165,16 @@ Measure elapsed time from that saved time using the relay clock. Stop retrying t
 
 Before discarding a restore, read the tab name and saved URL from local state. Save them in a notice in the same transaction as the discard. Record whether the 23-day retry period elapsed or another Mac deleted the tab. Keep the notice only on this Mac across restarts until the user dismisses it. Include renames made after the restore. Use the name the user gave the tab. If none is available, use the saved page title or, failing that, the URL. Ignore empty names and names consisting only of whitespace. Read the latest saved image without loading sync rows, activating a pending installation or writing a pin. Reading notices need not wait for a network request.
 
-In Settings › Sync, show the oldest restore notice in its own card beside the reset notification. Keep it available offline, when sync stops and during a device change. Use the following text.
+In Settings › Sync, show the oldest notice about a restore or move in its own card beside the reset notification. Keep it available offline, when sync stops and during a device change. Use the following text.
 
-- Remote deletion — “{title}” was deleted on another Mac before your restore was sent.
+- Remote deletion — “{title}” was deleted on another Mac before your change was sent.
 - Retry deadline — “{title}” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.
 
 “OK” dismisses only the displayed notice. For a valid HTTP or HTTPS URL with a host, also offer “Open in New Tab”. Only this button opens the saved URL. Create an ordinary tab with a fresh ID and dismiss the notice only after the tab has been saved and opened. Keep the notice on failure. With two or more notices, show “1 of {n}” and “Dismiss All”. Dismiss only the notices included in that count, without confirmation. Keep any later arrivals. After dismissal, show the next notice and the remaining count. “Discard and Match” produces only the reset notification and preserves existing restore notices.
 
-Use “Restore not completed” as the heading. Keep “Sync” for a completed reset. If “Open in New Tab” is unavailable, show the saved URL as selectable text. If the URL already serves as the title, make the message selectable and show the URL only once. On click, choose an available regular window or open one. Show “Couldn’t open the tab. Try again.” on failure. Show errors from opening or dismissing in the notice card even while sync is paused.
+Even with 500 notices, show one at a time starting with “1 of 500”. There is no list or option to open all tabs at once. “Dismiss All” also removes the titles and URLs of the dismissed notices.
+
+Use “Tab deleted on another Mac” for a remote deletion and “Restore not completed” for the 23-day retry deadline. Keep “Sync” for a completed reset. Always show the saved URL as selectable text. Truncate long URLs in the middle and provide the full URL in the tooltip and VoiceOver label. On click, choose an available regular window or open one. Show “Couldn’t open the tab. Try again.” on failure. Show errors from opening or dismissing in the notice card even while sync is paused.
 
 ### Return after absence
 
@@ -251,7 +253,8 @@ Keeping the positions in the manifest gives a newly paired Mac the same bounds a
 
 Use the destination eligibility rules for Today and relay-time expiry rules for timer-only entries in protocol §§6–7.
 
-- Keep membership, owner and archive state together in item_place. Move descendants changing profiles atomically. Repair a concurrent new child using the full eligible path. Break folder cycles by move HLC and ID. Try a valid previous parent, source Today, eligible Today in the same profile, then Archive. A concurrent space deletion cannot erase a new tab. Keep deleted-profile rescue and binding rules. Derive inherited archive after tree repair and before split collapse. Repair writes no synthetic edits.
+- Keep membership, owner and archive state together in item_place. Move descendants changing profiles atomically. Repair a concurrent new child using the full eligible path. Break folder cycles by move HLC and ID. Try a valid previous parent, source Today, eligible Today in the same profile, then Archive. If a concurrent Space deletion removes the destination, keep the new or moved subtree in the same profile’s Archive before considering any Today fallback. If a concurrent Space deletion removes the destination of a restore, keep the item in Archive with its original display time and no retention deadline. Keep deleted-profile rescue and binding rules. Derive inherited archive after tree repair and before split collapse. Repair writes no synthetic edits.
+- If a move out of a folder is held, wait for the move before sending the change that archives that folder or any enclosing folder. Continue sending unrelated edits.
 - Order equal fractional keys by ID. When key_between lacks a strict interval, check both bounds, reassign the affected run and insert. Split a run only when it exceeds a limit, as described in §6. Hold an indivisible move that exceeds a limit and show the reason.
 - Freeze confirmed Clear Archive IDs using fresh relay time for timer-only entries. Recheck eligibility before each bounded batch, preserving renewals, restores and later additions. Persist progress and operation IDs. Resume after conflict, crash or quota reset.
 
@@ -306,7 +309,7 @@ Let `directoryEntries` be the new directory in ordinal order. Each element is [e
 
 The deletion deadline for each newly archived tab is 365 × 24 hours after the start defined below. The owner’s consent covers only new entries while sync is enabled. Never backfill a start time for tabs already in Archive, including those imported or present at first sync. The existing archived_at comes from the originating Mac and remains for display.
 
-When a user action or the periodic task records a move to Archive, store the relay UTC start in the encrypted placement with the archive operation. Use the same clock correction as for activity in protocol §§6–7, including the first sample after reboot if necessary. Panes newly archived with a split use its start. Preserve independent entries and their exemptions.
+When a user action or the periodic task records a move to Archive, store the relay UTC start in the encrypted placement with the archive operation. Use the same clock correction as for activity in protocol §§6–7, including the first sample after reboot if necessary. Panes newly archived with a split use its start. Preserve independent entries and their exemptions. When deleting a folder detaches a tab or split that inherited its archive state, record the deletion time as its archive time. Start retention then only if the nearest archived ancestor had a retention start. Otherwise, keep the exemption. Keep the original times for items already archived in their own right.
 
 Until a move is recorded, exclude the tab from deadlines, the seven-day count and expiry deletions even if it appears in Archive. If two Macs archive the same tab, count 365 days from the move that wins the merge. A later move recorded by a Mac returning after a long absence can delay deletion.
 
@@ -322,7 +325,7 @@ On Macs with sync enabled, show the following English text. With sync off, omit 
 - Every syncing Mac computes the same deadline from the shared start plus 365 days. Each Mac may use its own clock to show a banner above the Archive list starting seven days before that deadline. Include overdue tabs still waiting because of a limit. Use “n tabs will be removed from Archive within 7 days. Restore a tab to keep it.” For one tab use “1 tab will be removed from Archive within 7 days. Restore a tab to keep it.”
 - On the next opening of Archive after verified removal, show “n tabs archived more than a year ago were removed.” once per Mac. Count distinct removals since the previous notice. Hide zero counts. Each Mac counts only removals in expiry batches it verifies. If a reset skips batches while catching up after an absence, omit those removals. After displaying the notice, subtract only the displayed count. Keep removals received during display for the next notice.
 
-If a deletion arrives while a restore from Archive is still unsent, the deletion wins. The receiving Mac saves one notice per lost tab under §4 in the same transaction that applies the deletion. Show each notice in Settings › Sync as specified in §4, without attributing the deletion to expiry or Clear Archive. Only a verified expiry batch also increments the removal count. Omit the notice if the restore already committed or if only other edits such as renames or moves were lost. For a restored split or folder, count only the lost tabs inside it.
+If a deletion arrives while a restore from Archive is still unsent, the deletion wins. Apply the same rule when Clear Archive or expiry on another Mac deletes a tab before its move is sent, even if the move only changed folders within the same Space. Include held moves and moves of entire folders. Read the destination, title and URL from local state before applying the deletion. The receiving Mac saves one notice per lost tab under §4 in the same transaction that applies the deletion. Show each notice in Settings › Sync as specified in §4, without attributing the deletion to expiry or Clear Archive. Only a verified expiry batch also increments the removal count. Omit the notice if the restore or move already committed, only a rename was lost, the destination Space was also deleted, or the user deleted the tab locally. For a restored split or folder, count only the lost tabs inside it.
 
 Any authorized Mac can send a signed expiry batch after catching up. Changing senders leaves the deadline unchanged. If all Macs are offline, deletion waits until one can send. Suspend expiry during a reset, a fork or a pause after a device change. Before each batch verify the parent and fetch relay UTC from /time even if the signing sample is still valid. Skip entries without a fresh sample, outside the agreed scope, restored, renewed, selected or no longer due. Include the relevant path and placement versions in the read set. Recheck changed dependencies before retrying. Delete only eligible tabs, never an entire container by association.
 
@@ -453,7 +456,7 @@ When showing a retry time, use “Next send at {time}.” if edits are queued, s
 For validation failures, oversized edits, full storage and reduced send frequency respectively, show these messages. Replace {time} with the local phrase above or “later” if the time is unknown.
 
 - “Ararat couldn’t validate an edit. It stays on this Mac. Other edits still sync.”
-- “An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. Other edits still sync.”
+- “An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. If you deleted the space it was in, that space stays on your other Macs until the edit syncs. Other edits still sync.”
 - “Sync storage is full. Edits stay on this Mac. Ararat tries again {time}.”
 - “Ararat is sending edits less often today. Edits stay on this Mac and are sent {time}.”
 

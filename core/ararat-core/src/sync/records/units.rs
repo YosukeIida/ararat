@@ -6,7 +6,7 @@ pub(in crate::sync) fn units(edits: &[Edit], view: &Workspace) -> Result<Vec<Vec
 
 pub(in crate::sync) struct Grouping {
     pub units: Vec<Vec<usize>>,
-    pub departures: BTreeMap<String, String>,
+    pub departures: BTreeMap<String, Vec<String>>,
 }
 
 pub(in crate::sync) fn ordered_units(
@@ -23,6 +23,7 @@ pub(in crate::sync) fn ordered_units(
     let mut targets = Vec::new();
     let mut items = BTreeMap::new();
     let mut splits = BTreeSet::new();
+    let mut archiving = BTreeMap::new();
     let mut changing_spaces = BTreeSet::new();
     let mut changing = BTreeMap::new();
     let mut old_positions = BTreeSet::new();
@@ -68,7 +69,14 @@ pub(in crate::sync) fn ordered_units(
                 }
                 owners.push((i, space.profile.clone()));
             }
-            Some(Body::Item(item)) => owners.push((i, item.profile.clone())),
+            Some(Body::Item(item)) => {
+                if item.kind == ItemBodyKind::Folder && item.state == ItemState::Archived
+                    && matches!(&before, Some(Body::Item(old)) if old.state == ItemState::Live)
+                {
+                    archiving.insert(id, i);
+                }
+                owners.push((i, item.profile.clone()));
+            }
             Some(Body::RoutingRule(rule)) => {
                 owners.push((i, rule.profile.clone()));
                 targets.push((i, rule.destination.clone()));
@@ -164,6 +172,7 @@ pub(in crate::sync) fn ordered_units(
         }
         if edit.key.kind == "item" || (edit.key.kind == "last_selected" && !items.contains_key(id))
         {
+            let mut stays_archived = false;
             for (old, map) in [(false, &parents), (true, &former)] {
                 let mut cursor = id;
                 let mut seen = BTreeSet::new();
@@ -174,6 +183,13 @@ pub(in crate::sync) fn ordered_units(
                 }) {
                     if !seen.insert(parent) {
                         break;
+                    }
+                    stays_archived |= !old && archiving.contains_key(parent);
+                    if old && !delete && !stays_archived && edit.key.kind == "item"
+                        && former.get(id) != parents.get(id)
+                        && let Some(&j) = archiving.get(parent)
+                    {
+                        outgoing.push((i, j));
                     }
                     if splits.contains(parent)
                         || matches!(
@@ -217,7 +233,8 @@ pub(in crate::sync) fn ordered_units(
     let mut departures = BTreeMap::new();
     for (child, parent) in outgoing {
         links[parent].push(child);
-        departures.insert(edits[child].key.id.clone(), edits[parent].key.id.clone());
+        departures.entry(edits[child].key.id.clone()).or_insert_with(Vec::new)
+            .push(edits[parent].key.id.clone());
     }
     placements.sort_unstable();
     let mut starts = Vec::new();

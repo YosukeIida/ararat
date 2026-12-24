@@ -602,6 +602,7 @@ impl Workspace {
         ops.push(Op::Put(Record::Item(item)));
         for op in &ops { self.apply(op); }
         if entering_today { ops.extend(self.stamp_selection(&id, now)); }
+        ops.extend(self.prune_today_protection());
         ops.extend(self.commit_edit(folder_ops));
         Ok(ops)
     }
@@ -778,8 +779,8 @@ impl Workspace {
             return Err(EditError(format!("item {id} is not a folder")));
         }
         let (root, _) = self.list_for(id).ok_or_else(|| EditError("folder has no space".into()))?;
-        let source_today = self.spaces.iter().find(|space| space.owns_root(root))
-            .ok_or_else(|| EditError("folder has no space".into()))?.today.clone();
+        let space = self.spaces.iter().find(|space| space.owns_root(root))
+            .ok_or_else(|| EditError("folder has no space".into()))?;
         let outline = self.outline_entries(root);
         let start = outline.iter().position(|(_, item, _)| item.id == id).unwrap() + 1;
         let depth = outline[start - 1].0;
@@ -797,12 +798,47 @@ impl Workspace {
             }
         }
         let mut cleanup = Vec::new();
-        for id in &descendants {
+        let mut closing = Vec::new();
+        for (offset, id) in descendants.iter().enumerate() {
             let Some(mut item) = next.items.get(id).cloned() else { continue };
             if !folders.contains(id) && item.membership.parent.as_ref().is_some_and(|parent| folders.contains(parent)) {
                 item.membership.previous_parent = item.membership.parent.take();
-                if let Some(info) = &mut item.archive { info.source_today = Some(source_today.clone()); }
+                if matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
+                    let position = start + offset;
+                    let depth = outline[position].0;
+                    closing.push(item.clone());
+                    closing.extend(outline[position + 1..].iter().take_while(|(d, _, _)| *d > depth)
+                        .filter_map(|(_, member, _)| next.items.get(&member.id))
+                        .filter(|member| matches!(member.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).cloned());
+                    item.lifecycle = Lifecycle::Archived;
+                    item.lifecycle_changed_at = changed_at;
+                    item.archive = Some(crate::model::ArchiveInfo {
+                        profile: space.profile.clone(), source: "tabs".into(), group: None, source_today: Some(space.today.clone()),
+                    });
+                } else if let Some(info) = &mut item.archive {
+                    info.source_today = Some(space.today.clone());
+                }
                 cleanup.push(Op::Put(Record::Item(item)));
+            }
+        }
+        if !closing.is_empty() {
+            let changing: HashSet<_> = closing.iter().map(|item| item.id.clone()).collect();
+            let closed: Vec<_> = closing.into_iter().map(|mut item| {
+                item.lifecycle = Lifecycle::Archived;
+                item.lifecycle_changed_at = changed_at;
+                Op::Put(Record::Item(item))
+            }).collect();
+            cleanup.extend(next.history_purge_ops(&closed));
+            let mut windows: Vec<_> = next.windows.values().cloned().collect();
+            windows.sort_by(|a, b| a.id.cmp(&b.id));
+            for mut state in windows {
+                let before = state.clone();
+                if state.selected.as_ref().is_some_and(|id| changing.contains(id)) { state.selected = None; }
+                state.history.retain(|id| !changing.contains(id));
+                if state != before {
+                    state.changed_at = changed_at;
+                    cleanup.push(Op::Put(Record::Window(state)));
+                }
             }
         }
         for folder in descendants.iter().rev().map(String::as_str).chain(std::iter::once(id)).filter(|id| folders.contains(*id)) {
@@ -810,6 +846,7 @@ impl Workspace {
             if next.folder_collapsed.contains_key(folder) { cleanup.push(Op::Delete(crate::model::Kind::FolderState, folder.into())); }
         }
         ops.extend(next.commit_edit(cleanup));
+        next.check_tree().map_err(EditError)?;
         *self = next;
         Ok(ops)
     }
@@ -1930,7 +1967,7 @@ impl Workspace {
                 if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) {
                     continue;
                 }
-                let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).max()
+                let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).chain(view.repaired_today.get(&item.id)).max()
                     .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
                 let expiry = last + threshold + 1;
                 first = first.min(expiry);
@@ -1966,7 +2003,7 @@ impl Workspace {
                 if matches!(item.kind, ItemKind::Tab { .. }) && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
                 {
                     if self.is_archived(&item.id) { continue; }
-                    match self.ancestors(&item.id).filter_map(|item| self.last_selected.get(&item.id)).max() {
+                    match self.ancestors(&item.id).filter_map(|item| self.last_selected.get(&item.id)).chain(self.repaired_today.get(&item.id)).max() {
                         None => ops.push(Op::Put(Record::LastSelected { item: item.id.clone(), at: now })),
                         Some(at) if !protected.contains(&item.id) && now.saturating_sub(*at) > threshold => { expired.insert(item.id.as_str(), *stamp.get_or_insert_with(|| self.lifecycle_time())); }
                         _ => {},
@@ -2009,6 +2046,31 @@ impl Workspace {
 }
 
 impl Workspace {
+    pub fn protect_repaired_today(&mut self, repairs: &[Op], now: u64) -> Vec<Op> {
+        let mut ops = self.prune_today_protection();
+        let changed: std::collections::HashSet<_> = repairs.iter().filter_map(|op| match op {
+            Op::Put(Record::Item(row)) => Some(&row.id),
+            _ => None,
+        }).collect();
+        if changed.is_empty() { return ops; }
+        for (id, item) in &self.items {
+            if !matches!(item.kind, ItemKind::Tab { .. }) || self.repaired_today.contains_key(id)
+                || !self.ancestors(id).any(|row| changed.contains(&row.id))
+                || !self.list_for(id).is_some_and(|(_, today)| today) || self.is_archived(id) { continue; }
+            self.repaired_today.insert(id.clone(), now);
+            ops.push(Op::Put(Record::RepairedToday { item: id.clone(), at: now }));
+        }
+        ops
+    }
+
+    pub(crate) fn prune_today_protection(&mut self) -> Vec<Op> {
+        let deletes: Vec<_> = self.repaired_today.keys()
+            .filter(|id| !self.list_for(id).is_some_and(|(_, today)| today) || self.is_archived(id))
+            .map(|id| Op::Delete(Kind::RepairedToday, id.clone())).collect();
+        for op in &deletes { self.apply(op); }
+        deletes
+    }
+
     pub fn stamp_selection(&mut self, id: &str, now: u64) -> Vec<Op> {
         self.selection_stamps(id, now, false)
     }

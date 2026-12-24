@@ -419,7 +419,7 @@ fn local_only(op: &Op) -> bool {
     };
     match kind {
         Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice
-        | Kind::DownloadDevice | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge
+        | Kind::DownloadDevice | Kind::RepairedToday | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge
         | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion => true,
         Kind::ProfileBinding | Kind::RetiredProfile | Kind::KeyBinding | Kind::Space
         | Kind::Item | Kind::ArchiveAfter | Kind::LastSelected | Kind::Settings

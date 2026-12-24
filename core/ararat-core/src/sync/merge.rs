@@ -343,9 +343,40 @@ impl State {
         for op in &ops {
             projected.apply(op);
         }
-        projected.repair_tree();
+        self.repair_replica(&mut projected)?;
         projected.collapse_splits();
         Ok(projected)
+    }
+
+    pub(super) fn repair_replica(&self, view: &mut Workspace) -> Result<Vec<Op>> {
+        use crate::model::{ArchiveInfo, ItemKind, Lifecycle, Record};
+        let roots: BTreeSet<_> = view.spaces.iter().flat_map(|s| [&s.today, &s.pinned].into_iter().chain(&s.favorites)).collect();
+        let mut ops = Vec::new();
+        for item in view.items.values() {
+            let Some(parent) = &item.membership.parent else { continue };
+            if item.lifecycle == Lifecycle::Closed || roots.contains(parent) { continue; }
+            if item.lifecycle == Lifecycle::Archived
+                && item.archive.as_ref().and_then(|info| info.source_today.as_ref()).is_some_and(|today| !roots.contains(today))
+            {
+                continue;
+            }
+            match view.items.get(parent) {
+                Some(container) if matches!(container.kind, ItemKind::Container) => {}
+                None if item.lifecycle == Lifecycle::Archived => {}
+                _ => continue,
+            }
+            let mut archived = item.clone();
+            if item.lifecycle != Lifecycle::Archived {
+                let Some(profile) = view.placement_profile(item) else { continue };
+                archived.lifecycle = Lifecycle::Archived;
+                archived.archive = Some(ArchiveInfo { profile, source: "tabs".into(), group: None, source_today: None });
+            }
+            archived.membership.previous_parent = archived.membership.parent.take();
+            ops.push(Op::Put(Record::Item(archived)));
+        }
+        for op in &ops { view.apply(op); }
+        ops.extend(view.repair_tree());
+        Ok(ops)
     }
 
     pub(super) fn materialization(
@@ -1059,6 +1090,64 @@ pub(super) fn validate_initial(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ReferenceCheck {
+    Author,
+    Received,
+    Current,
+}
+
+impl records::ItemBody {
+    pub(super) fn accepts_child(&self, child: &Self) -> bool {
+        self.profile == child.profile && self.accepts_kind(child)
+    }
+
+    fn accepts_kind(&self, child: &Self) -> bool {
+        matches!(
+            (&self.kind, &child.kind),
+            (ItemBodyKind::Folder, _)
+                | (ItemBodyKind::Split { .. }, ItemBodyKind::Split { .. } | ItemBodyKind::Tab { .. })
+        )
+    }
+}
+
+#[test]
+fn rule_destination_checks_depend_on_the_edit_and_the_target_kind() {
+    let mut refs = References::default();
+    refs.profiles.extend(["mine".into(), "other".into()]);
+    refs.spaces.insert("work".into(), records::SpaceBody {
+        order: "V".into(), title: "Work".into(), profile: "other".into(),
+        icon: None, look: None, pinned: "p".into(), today: "t".into(), favorites: "f".into(),
+    });
+    let rule = |profile: &str, destination| Body::RoutingRule(records::RuleBody {
+        profile: profile.into(), order: "V".into(), conditions: vec![], destination,
+    });
+    let space = |id: &str| Target::Space { id: id.into() };
+    let current = rule("mine", space("work"));
+    let different = rule("mine", Target::MostRecent);
+    let rebound = rule("other", space("work"));
+    assert!(!refs.accepts("r", &current, None));
+    assert!(!refs.accepts("r", &current, Some(&different)));
+    assert!(!refs.accepts("r", &current, Some(&rebound)));
+    assert!(refs.accepts("r", &current, Some(&current)));
+    for check in [ReferenceCheck::Author, ReferenceCheck::Received, ReferenceCheck::Current] {
+        let accepts = |body: &Body| refs.check_reference("r", body, None, check);
+        assert_eq!(accepts(&current), check != ReferenceCheck::Author);
+        assert!(accepts(&rule("mine", space("missing"))));
+        assert!(!accepts(&rule("missing", space("work"))));
+        assert!(!accepts(&rule("mine", Target::LittleWindow { profile: "work".into() })));
+        assert!(accepts(&rule("mine", Target::LittleWindow { profile: "other".into() })));
+    }
+}
+
+impl records::RuleBody {
+    pub(super) fn keeps_space(&self, former: Option<&Body>) -> bool {
+        matches!(self.destination, Target::Space { .. })
+            && matches!(former, Some(Body::RoutingRule(old))
+                if old.profile == self.profile && old.destination == self.destination)
+    }
+}
+
 impl References {
     pub(super) fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
         let mut refs = Self::default();
@@ -1137,7 +1226,7 @@ impl References {
     }
 
     pub(super) fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
-        self.valid_path(id, item, true, false)
+        self.valid_path(id, item, true, ReferenceCheck::Author)
     }
 
     fn valid_path(
@@ -1145,34 +1234,25 @@ impl References {
         id: &str,
         item: &records::ItemBody,
         allow_space: bool,
-        allow_missing: bool,
+        check: ReferenceCheck,
     ) -> bool {
+        let repair = check != ReferenceCheck::Author && allow_space;
         let mut top = item;
         let mut visited = BTreeSet::from([id]);
         let mut parent = item.membership.parent.as_deref();
         while let Some(id) = parent {
             if !visited.insert(id) {
-                return false;
+                return repair && self.items.get(id).is_some_and(|above| above.accepts_kind(top));
             }
             if let Some(space) = self.roots.get(id).and_then(|root| self.spaces.get(root)) {
                 return allow_space
-                    && space.profile == item.profile
+                    && (repair || space.profile == item.profile)
                     && (space.favorites != id || matches!(top.kind, ItemBodyKind::Tab { .. }));
             }
             let Some(ancestor) = self.items.get(id) else {
-                return allow_missing;
+                return check == ReferenceCheck::Current;
             };
-            if ancestor.profile != item.profile {
-                return false;
-            }
-            if !matches!(
-                (&ancestor.kind, &top.kind),
-                (ItemBodyKind::Folder, _)
-                    | (
-                        ItemBodyKind::Split { .. },
-                        ItemBodyKind::Split { .. } | ItemBodyKind::Tab { .. }
-                    )
-            ) {
+            if !(ancestor.accepts_child(top) || repair && ancestor.accepts_kind(top)) {
                 return false;
             }
             top = ancestor;
@@ -1183,7 +1263,7 @@ impl References {
     }
 
     pub(super) fn accepts(&self, id: &str, body: &Body, former: Option<&Body>) -> bool {
-        self.check_reference(id, body, former, false)
+        self.check_reference(id, body, former, ReferenceCheck::Author)
     }
 
     fn check_reference(
@@ -1191,8 +1271,9 @@ impl References {
         id: &str,
         body: &Body,
         former: Option<&Body>,
-        allow_missing: bool,
+        check: ReferenceCheck,
     ) -> bool {
+        let allow_missing = check == ReferenceCheck::Current;
         let available = |profile: &str| {
             if self.retired.contains(profile) {
                 allow_missing
@@ -1218,13 +1299,14 @@ impl References {
                         id,
                         item,
                         !ownership_changed || available(&item.profile),
-                        allow_missing,
+                        check,
                     )
             }
             Body::RoutingRule(rule) => {
+                let selecting = check == ReferenceCheck::Author && !rule.keeps_space(former);
                 (self.profiles.contains(&rule.profile)
                     || allow_missing && self.retired.contains(&rule.profile))
-                    && self.target(&rule.destination, Some(&rule.profile))
+                    && self.target(&rule.destination, selecting.then_some(&rule.profile))
             }
             Body::RoutingDefault(target) => self.target(target, None),
             Body::LastSelected(_) => allow_missing || self.items.contains_key(id),
@@ -1382,15 +1464,19 @@ impl State {
         refs.validate(&changed, &old, clock)?;
         self.required_keys(prior, &refs)
     }
+    pub(super) fn check_sent(&self, prior: &State, clock: Clock) -> Result<()> {
+        self.check_rows(prior, &BTreeSet::from([clock]), ReferenceCheck::Author)
+    }
+
     pub(super) fn check_received(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
-        self.check_rows(prior, clocks, true)
+        self.check_rows(prior, clocks, ReferenceCheck::Received)
     }
 
     pub(super) fn check_current(&self, prior: &State, clocks: &BTreeSet<Clock>) -> Result<()> {
-        self.check_rows(prior, clocks, false)
+        self.check_rows(prior, clocks, ReferenceCheck::Current)
     }
 
-    fn check_rows(&self, prior: &State, clocks: &BTreeSet<Clock>, proofs: bool) -> Result<()> {
+    fn check_rows(&self, prior: &State, clocks: &BTreeSet<Clock>, check: ReferenceCheck) -> Result<()> {
         let resulting = self
             .winning()
             .iter()
@@ -1422,7 +1508,7 @@ impl State {
                     device: wire::unhex(&hlc.node)?,
                 };
                 let retained = matches!(&former,Some(Body::Item(old)) if old.same_placement(item) && old.membership.hlc==*hlc);
-                let invalid_clock = if proofs {
+                let invalid_clock = if check != ReferenceCheck::Current {
                     !retained && (movement > entry.clock || !clocks.contains(&movement))
                 } else {
                     movement > entry.clock
@@ -1431,9 +1517,10 @@ impl State {
                     return Err(invalid("Unverified membership clock"));
                 }
             }
-            if !refs.check_reference(&key.id, &body, former.as_ref(), !proofs)
-                && (clocks.len() == 1
-                    || !self.winning().iter().any(|(key, entry)| {
+            if !refs.check_reference(&key.id, &body, former.as_ref(), check)
+                && !(check == ReferenceCheck::Received && clocks.len() > 1
+                    && refs.check_reference(&key.id, &body, former.as_ref(), ReferenceCheck::Current)
+                    && self.winning().iter().any(|(key, entry)| {
                         entry.operation.verb == Verb::Delete
                             && prior.winning().get(key) != Some(entry)
                     }))
@@ -1445,6 +1532,13 @@ impl State {
     }
     fn required_keys(&self, prior: &State, refs: &References) -> Result<BTreeSet<Key>> {
         let mut keys = BTreeSet::new();
+        let require_profile = |keys: &mut BTreeSet<Key>, profile: &str| {
+            let deletion = Key::v1("profile_deletion", profile);
+            if !prior.winning().contains_key(&deletion) {
+                keys.insert(Key::v1("profile_name", profile));
+            }
+            keys.insert(deletion);
+        };
         for (key, entry) in self.winning() {
             if prior.winning().get(key) == Some(entry) {
                 continue;
@@ -1478,8 +1572,7 @@ impl State {
                 _ => None,
             };
             if let Some(profile) = profile {
-                keys.insert(Key::v1("profile_name", profile));
-                keys.insert(Key::v1("profile_deletion", profile));
+                require_profile(&mut keys, profile);
             }
             let dest = match &body {
                 Body::RoutingRule(rule) => Some(&rule.destination),
@@ -1490,9 +1583,7 @@ impl State {
                 Some(Target::Space { id }) => {
                     keys.insert(Key::v1("space", id));
                 }
-                Some(Target::LittleWindow { profile }) => {
-                    keys.insert(Key::v1("profile_name", profile));
-                }
+                Some(Target::LittleWindow { profile }) => require_profile(&mut keys, profile),
                 _ => {}
             }
         }
