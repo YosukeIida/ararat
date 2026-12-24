@@ -1145,6 +1145,21 @@ that the list starts at the top and **Cancel** has focus.
   on exit. Scroll the list partway down and repeat the cycles. Check that its
   scroll position stays fixed when focus enters and leaves. Cancel the sheet.
 
+If a stop is missing, inspect the local key monitor in `beginArchiveDeleteSheet`.
+On macOS 27, assigning three `nextKeyView` links after `beginSheetModal` still
+left focus on the list after Tab and skipped it on Shift-Tab from **Cancel**.
+Calling `keyDown` directly with a test responder bypasses application dispatch.
+
+1. Check that the monitor receives key code 48 and that `event.window` is the
+   sheet. If the monitor never runs, trace the key through the host application's
+   `sendEvent` before it reaches AppKit.
+2. Check `NSApp.isFullKeyboardAccessEnabled` at the key press. With navigation
+   on, expect `true`. Compare the sheet's `firstResponder` with the three stops.
+3. Compare the target with `firstResponder` immediately after
+   `makeFirstResponder` and again on the next run loop turn. If focus changes
+   twice, trace the second call. If the list moves, check whether
+   `adjustScroll` runs after `enteringByTab` resets.
+
 ## Restore permission bubble capture
 
 Run `keyboard-screen-default` or the `screen-keyboard-mainscope` extra to reproduce phase 232.
