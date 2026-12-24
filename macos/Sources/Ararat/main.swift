@@ -550,6 +550,11 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     privateBar?.update(url: (host.tabs() as? [any ARTabAPI])?.first?.url)
   }
 
+  func windowHost(_ host: any ARWindowHostAPI, openLittleLink url: String,
+                  navigate: @escaping (any ARWindowHostAPI, String?) -> String?) {
+    littleWindow?.openLink(url, navigate: navigate)
+  }
+
   func isLittleWindow(forWindowHost host: any ARWindowHostAPI) -> Bool { littleWindow != nil }
   func windowHost(_ host: any ARWindowHostAPI, savedFaviconsChangedForProfile profile: String, changedHosts: Set<String>) {
     littleWindow?.savedFaviconsChanged(profile: profile, hosts: changedHosts)

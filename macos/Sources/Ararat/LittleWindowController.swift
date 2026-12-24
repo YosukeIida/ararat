@@ -493,6 +493,61 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         popup.host?.removeExtension(id) { _, _ in }
     }
 
+    func openLink(_ url: String, navigate: @escaping (any ARWindowHostAPI, String?) -> String?) {
+        guard !opening, profileSwitch == .idle, let source = popup.host,
+              !source.isClosing(), !source.isClosingAll() else { return }
+        guard let space = model.destination else { _ = navigate(source, nil); return }
+        guard let owner = origin?.root ?? origin ?? Launcher.runtime else { return }
+        let target: Runtime
+        if let origin, origin.hasUsableHost { target = origin }
+        else if let existing = Runtime.externalWindow(windows: owner.windowTree, space: space.id, profile: profileName) {
+            target = existing
+        } else {
+            guard owner.host?.isClosingAll() != true else { return }
+            do { target = try owner.openRegularWindow(space: space.id) }
+            catch { owner.report(error); return }
+        }
+        guard let workspace = target.workspace, let engine = target.adapter else { return }
+        let deadline = DispatchTime.now() + 10
+        target.switchWorkspaceSpace(space.id, selectRow: false) { [weak self] generation in
+            guard let self, let generation else { return }
+            func currentHost() -> (any ARWindowHostAPI)? {
+                guard target.selectionGeneration == generation, target.hasUsableHost,
+                      target.snapshot.shownSpaceId == space.id, let host = target.host,
+                      host.profileDirectory() == self.profileName, self.profileSwitch == .idle,
+                      !source.isClosing(), !source.isClosingAll() else { return nil }
+                return host
+            }
+            func openWhenReady() {
+                guard let host = currentHost() else { return }
+                guard host.hasBrowser(forProfile: self.profileName) else {
+                    guard DispatchTime.now() < deadline else { self.showToast("Couldn’t open link in " + space.title); return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { openWhenReady() }
+                    return
+                }
+                engine.beginTabHandoff()
+                workspace.createTab(url: url, expectedSpace: space.id) { result in
+                    guard case .success(let created) = result, let row = created.id else {
+                        engine.endTabHandoff(replayKeySelection: false)
+                        if case .failure(let error) = result, !(error is CancellationError) { target.report(error) }
+                        return
+                    }
+                    if currentHost() != nil, let live = navigate(host, row) {
+                        engine.awaitTabHandoff(item: row, live: live)
+                        host.window().makeKeyAndOrderFront(nil)
+                    } else {
+                        workspace.discardProvisionalTab(id: row) { result in
+                            engine.endTabHandoff(replayKeySelection: false)
+                            if case .failure(let error) = result { target.report(error) }
+                            if currentHost() != nil { target.switchWorkspaceSpace(space.id) }
+                        }
+                    }
+                }
+            }
+            openWhenReady()
+        }
+    }
+
     /// Open in <space>: the page moves into that space as a Today tab with its contents (the
     /// §4.6 handoff, not a reload) and the Little Window closes.
     func performOpenIn(spaceID: String? = nil) {
