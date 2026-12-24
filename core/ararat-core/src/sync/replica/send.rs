@@ -127,12 +127,39 @@ impl Image {
         Ok(None)
     }
 
+    pub(super) fn empty_splits(&self, local: &Workspace, deleted: &HashSet<String>, skip: Option<Group>) -> Result<Vec<String>> {
+        if !local.items.values().any(|i| matches!(i.kind, crate::model::ItemKind::Split { .. })) {
+            return Ok(Vec::new());
+        }
+        let mut shared = BTreeMap::new();
+        for (key, entry) in self.state.winning() {
+            if key.kind != "item" { continue; }
+            let Some(raw) = &entry.operation.body else { continue };
+            let item: records::ItemBody = serde_json::from_slice(raw)?;
+            shared.insert(key.id.clone(), (matches!(item.kind, records::ItemBodyKind::Split { .. }), item.membership.parent));
+        }
+        let mut pending = HashSet::new();
+        for intent in &self.queue {
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.verb == Verb::Delete && Some(intent.id) == skip { continue; }
+                if family(&op.key) != "item" { continue; }
+                pending.insert(op.key.id.clone());
+                if op.key.kind == "item" {
+                    for raw in before.iter().chain(&op.body) {
+                        pending.extend(serde_json::from_slice::<records::ItemBody>(raw)?.membership.parent);
+                    }
+                }
+            }
+        }
+        Ok(local.empty_splits(deleted, Some(&shared), &pending))
+    }
+
     fn operations(
         &self,
         keys: &ItemKeys,
         intent: &Intent,
         now: u64,
-        view: Option<&Workspace>,
+        view: Option<(&Workspace, Option<&Workspace>)>,
     ) -> BuildResult<(Clock, Vec<Operation>)> {
         let mut ops = vec![];
         let clock = self.state.high_water().advance(
@@ -144,7 +171,7 @@ impl Image {
         for (op, before) in intent.ops.iter().zip(&intent.before) {
             let current = self.state.winning().get(&op.key);
             let raw = current.and_then(|e| e.operation.body.as_deref());
-            if let Some(view) = &view {
+            if let Some((_, Some(view))) = view {
                 if !view.is_archived(&op.key.id) || raw.is_none() {
                     continue;
                 }
@@ -174,6 +201,16 @@ impl Image {
             }
             ops.extend(records::expand(&updated, raw).map_err(BuildError::Validation)?);
         }
+        if let Some((local, _)) = view && !ops.is_empty() {
+            let deleted: HashSet<_> = ops.iter().filter(|op| op.key.kind == "item" && op.verb == Verb::Delete)
+                .map(|op| op.key.id.clone()).collect();
+            for id in self.empty_splits(local, &deleted, Some(intent.id))? {
+                let key = Key::v1("item", &id);
+                let raw = self.state.winning()[&key].operation.body.as_deref();
+                let op = Operation { key, verb: Verb::Delete, body: None };
+                ops.extend(records::expand(&op, raw).map_err(BuildError::Validation)?);
+            }
+        }
         for (key, before, item, _) in self.unseen_items(intent, clock.millis)? {
             let updated = Operation { key, verb: Verb::Put, body: Some(serde_json::to_vec(&item).map_err(Error::from)?) };
             ops.extend(records::expand(&updated, Some(&before)).map_err(BuildError::Validation)?);
@@ -187,7 +224,7 @@ impl Image {
         parent: &Manifest,
         intent: &Intent,
         now: u64,
-        view: Option<&Workspace>,
+        view: Option<(&Workspace, Option<&Workspace>)>,
     ) -> BuildResult<Option<Prepared>> {
         let (clock, ops) = self.operations(keys, intent, now, view)?;
         if ops.is_empty() {
@@ -619,7 +656,9 @@ impl Replica<'_> {
             None
         };
         let parent = self.image.pin.manifest()?;
-        let build = |edit| self.image.build(&s.keys, Some(&s.client.signing), &parent, edit, now, view.as_ref());
+        let check = intent.check_splits() && !matches!(intent.action, Action::EmptySplits);
+        let stored = if check && self.db.table_exists(None, "records").map_err(Error::from)? { Some(self.local_workspace()?) } else { None };
+        let build = |edit| self.image.build(&s.keys, Some(&s.client.signing), &parent, edit, now, check.then_some((stored.as_ref().unwrap_or(local), view.as_ref())));
         let result = build(intent);
         let accepted = matches!(result, Ok(Some(_)));
         if !matches!(intent.action, Action::Edit) || !matches!(result, Ok(Some(_)) | Err(BuildError::Validation(_))) {
@@ -846,7 +885,7 @@ impl Replica<'_> {
                 .image
                 .queue
                 .front()
-                .is_some_and(|i| matches!(i.action, Action::Expire(_)))
+                .is_some_and(|i| matches!(i.action, Action::Expire(_) | Action::EmptySplits))
             {
                 self.image.queue.pop_front();
                 self.save()?;
@@ -967,7 +1006,7 @@ impl Replica<'_> {
                         .image
                         .queue
                         .front()
-                        .is_none_or(|i| i.id != p.slot.operation || !matches!(i.action, Action::Edit) || i.deletes_space() || i.plan == Plan::Archive)
+                        .is_none_or(|i| i.id != p.slot.operation || !matches!(i.action, Action::Edit) || i.check_splits() || i.deletes_space() || i.plan == Plan::Archive)
                     || hash_value("manifest", parent) != self.image.pin.hash()
                 {
                     if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
@@ -1016,15 +1055,16 @@ impl Replica<'_> {
             if number(issued)? > signing_time {
                 signing_time = client.fresh_time()?;
             }
-            let guard = if self.image.queue[0].action.clear() {
+            let guard = if self.image.queue[0].check_splits() {
                 if expires <= signing_time {
                     continue;
                 }
                 let id = self.image.queue[0].id;
+                let imported = self.image.imported;
                 let old = self.anchor.take();
                 let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
                 self.image.import_pending(&tx)?;
-                if self.image.queue.front().map(|intent| intent.id) != Some(id) {
+                if self.image.imported != imported || self.image.queue.front().map(|intent| intent.id) != Some(id) {
                     tx.rollback()?;
                     self.anchor = old;
                     if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
@@ -1126,4 +1166,47 @@ fn combine_requires_the_previous_value_as_the_next_precondition() {
     assert!(!first.combine(&next));
     next.before[0] = first.ops[0].body.clone();
     assert!(first.combine(&next));
+}
+
+#[test]
+fn clear_packet_includes_the_last_pane_and_parent_at_the_limit() -> Result<()> {
+    use crate::sync::transport::{Request, Response, Transport};
+    struct Offline;
+    impl Transport for Offline {
+        fn execute(&self, _: Request) -> Result<Response> { unreachable!() }
+    }
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://left.test").unwrap();
+    let x = ws.selected("w").unwrap().to_owned();
+    let (_, pair) = ws.add_split_pane(&x, crate::model::SplitSide::Right).unwrap();
+    ws.archive_item(&x).unwrap();
+    ws.archive_item(&pair.pane).unwrap();
+    let seed = [45; 32];
+    let client = Client::new(&Offline, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new(seed))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let mut parent = mac.image.pin.manifest()?;
+    mac.queue_workspace(&Workspace::default(), &ws)?;
+    mac.settle_captures(now)?;
+    let publish = mac.image.queue.pop_front().unwrap();
+    let (dot, deps) = mac.image.next_position(&parent)?;
+    let (clock, ops) = mac.image.operations(&session.keys, &publish, now, None)?;
+    mac.image.state.merge_verified(dot, &deps, clock, ops)?;
+    parent.positions = array([array([bytes(dot.device), bytes(dot.incarnation), uint(dot.seq), bytes([0; 32])])]);
+    mac.image.pin.stored.signed = encode(&parent.sign(&seed)?);
+    mac.image.queue_clear(&[x, pair.pane])?;
+    let packet = mac.build(&session, &mac.image.queue[0], &ws, now + 1)?.unwrap();
+    assert_eq!(list(&packet.writes)?.len(), 3);
+    let used = packet.overhead() + encode(&packet.reads).len() + encode(&packet.writes).len() + encode(&packet.rows).len();
+    let remaining = LOG_LIMIT.checked_sub(used).unwrap();
+    assert!(packet.fits(&mac.image.pin, remaining)?);
+    assert!(!packet.fits(&mac.image.pin, remaining + 1)?);
+    Ok(())
 }

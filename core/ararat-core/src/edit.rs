@@ -1258,10 +1258,10 @@ impl Workspace {
     }
 
     pub fn delete_archive_item(&mut self, id: &str) -> Result<Vec<Op>, EditError> {
-        self.delete_listed_archive_item(id, &HashSet::new())
+        self.delete_listed_archive_item(id, &HashSet::new(), true)
     }
 
-    pub fn delete_listed_archive_item(&mut self, id: &str, waiting: &HashSet<Id>) -> Result<Vec<Op>, EditError> {
+    pub fn delete_listed_archive_item(&mut self, id: &str, waiting: &HashSet<Id>, local_only: bool) -> Result<Vec<Op>, EditError> {
         if !self.archive_entry_exists(id, waiting) {
             return Err(EditError(format!("item {id} is not an archive entry")));
         }
@@ -1270,7 +1270,7 @@ impl Workspace {
         let mut ids: Vec<_> = crate::model::SidebarTree::new(&view).archived_members(id)
             .into_iter().map(|item| item.id.clone()).collect();
         ids.push(id.into());
-        Ok(self.delete_archive_ids(ids))
+        Ok(self.delete_archive_ids(ids, local_only))
     }
 
     pub(crate) fn archive_delete_ops(&self, ids: &[Id]) -> Vec<Op> {
@@ -1284,7 +1284,52 @@ impl Workspace {
         ops
     }
 
-    pub(crate) fn delete_archive_ids(&mut self, mut ids: Vec<Id>) -> Vec<Op> {
+    pub(crate) fn empty_splits(
+        &self,
+        deleted: &HashSet<Id>,
+        shared: Option<&std::collections::BTreeMap<Id, (bool, Option<Id>)>>,
+        pending: &HashSet<Id>,
+    ) -> Vec<Id> {
+        let mut remaining = self.items.values()
+            .filter(|i| matches!(i.kind, ItemKind::Split { .. }) && !deleted.contains(&i.id)
+                && !pending.contains(&i.id) && shared.is_none_or(|rows| rows.get(&i.id).is_some_and(|row| row.0)))
+            .map(|i| (&i.id, 0usize)).collect::<std::collections::BTreeMap<_, _>>();
+        if remaining.is_empty() { return Vec::new(); }
+        let mut affected = HashSet::new();
+        let edges = self.items.values().map(|i| (&i.id, &i.membership.parent))
+            .chain(shared.into_iter().flat_map(|rows| rows.iter().map(|(id, (_, parent))| (id, parent))));
+        for (id, parent) in edges {
+            let Some(parent) = parent else { continue };
+            let Some(count) = remaining.get_mut(parent) else { continue };
+            if deleted.contains(id) && !pending.contains(id) {
+                affected.insert(parent);
+            } else {
+                *count += 1;
+            }
+        }
+        let mut result: Vec<_> = remaining.iter()
+            .filter(|(id, count)| **count == 0 && (shared.is_none() || deleted.is_empty() || affected.contains(**id)))
+            .map(|(id, _)| (*id).clone()).collect();
+        let mut index = 0;
+        while index < result.len() {
+            let id = &result[index];
+            let local_parent = self.items[id].membership.parent.as_ref();
+            let remote_parent = shared.and_then(|rows| rows[id].1.as_ref());
+            for parent in local_parent.into_iter().chain(remote_parent) {
+                if let Some(count) = remaining.get_mut(parent) {
+                    *count -= 1;
+                    if *count == 0 { result.push(parent.clone()); }
+                }
+            }
+            index += 1;
+        }
+        result
+    }
+
+    pub(crate) fn delete_archive_ids(&mut self, mut ids: Vec<Id>, local_only: bool) -> Vec<Op> {
+        if local_only {
+            ids.extend(self.empty_splits(&ids.iter().cloned().collect(), None, &HashSet::new()));
+        }
         ids.sort();
         let deleted: HashSet<_> = ids.iter().collect();
         let mut ops = self.archive_delete_ops(&ids);

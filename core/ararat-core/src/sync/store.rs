@@ -1223,7 +1223,7 @@ impl Store {
                     return Ok(None);
                 }
                 if !synced {
-                    let ops = view.delete_archive_ids(items);
+                    let ops = view.delete_archive_ids(items, true);
                     write(tx, &ops, platform.as_deref())?;
                     return Ok(Some(storage::load(tx)?));
                 }

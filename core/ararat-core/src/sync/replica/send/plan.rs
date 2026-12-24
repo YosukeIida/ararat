@@ -801,7 +801,7 @@ pub(in crate::sync) fn import_conflict(
             &keys,
             pending,
             millis / 1000,
-            pending.action.clear().then_some(before),
+            pending.check_splits().then_some((before, pending.action.clear().then_some(before))),
         )?;
         if ops.is_empty() {
             continue;

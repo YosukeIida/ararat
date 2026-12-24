@@ -122,6 +122,7 @@ enum Action {
     Clear,
     Expire(u64),
     ConfirmedClear,
+    EmptySplits,
 }
 
 impl Action {
@@ -147,6 +148,11 @@ struct Intent {
 }
 
 impl Intent {
+    fn check_splits(&self) -> bool {
+        self.action.clear() || matches!(self.action, Action::EmptySplits)
+            || matches!(self.action, Action::Edit) && self.ops.iter().any(|op| op.verb == Verb::Delete && op.key.kind == "item")
+    }
+
     fn copy_local(&mut self, source: &Intent, key: &Key) {
         if let Some(body) = source.local.get(key) {
             self.local.insert(key.clone(), body.clone());
@@ -279,7 +285,7 @@ fn pending_keys(tx: &Connection, image: &Image) -> Result<BTreeSet<Key>> {
         .queue
         .iter()
         .chain(incoming.iter().map(|(_, i)| i))
-        .filter(|i| !matches!(i.action, Action::Clear | Action::ConfirmedClear | Action::Expire(_)))
+        .filter(|i| !matches!(i.action, Action::Clear | Action::ConfirmedClear | Action::Expire(_) | Action::EmptySplits))
         .flat_map(|i| &i.ops)
         .map(|op| op.key.clone())
         .collect();

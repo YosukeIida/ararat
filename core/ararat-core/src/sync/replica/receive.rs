@@ -653,7 +653,7 @@ impl Replica<'_> {
             }
         } else if self.image.attempt.is_some()
             && let Some(first) = self.image.queue.front_mut()
-            && first.action.clear()
+            && first.check_splits()
         {
             self.image.attempt = None;
             first.expires = 0;

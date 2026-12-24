@@ -604,9 +604,11 @@ fn launch_repair(tx: &rusqlite::Transaction<'_>, workspace: &Workspace, sync_act
     if sync_active {
         return Ok(crate::sync::store::stored_repair(tx, workspace)?);
     }
-    if workspace.check_tree().is_ok() { return Ok(Vec::new()); }
+    if crate::sync::replica::installed(tx)? { return Ok(Vec::new()); }
     let mut repaired = workspace.clone();
-    let ops = repaired.repair_tree();
+    let mut ops = repaired.delete_archive_ids(Vec::new(), true);
+    if repaired.check_tree().is_ok() { return Ok(ops); }
+    ops.extend(repaired.repair_tree());
     if repaired.check_tree().is_err() { return Ok(Vec::new()); }
     Ok(ops)
 }
