@@ -1494,6 +1494,13 @@ impl State {
     }
     fn required_keys(&self, prior: &State, refs: &References) -> Result<BTreeSet<Key>> {
         let mut keys = BTreeSet::new();
+        let require_profile = |keys: &mut BTreeSet<Key>, profile: &str| {
+            let deletion = Key::v1("profile_deletion", profile);
+            if !prior.winning().contains_key(&deletion) {
+                keys.insert(Key::v1("profile_name", profile));
+            }
+            keys.insert(deletion);
+        };
         for (key, entry) in self.winning() {
             if prior.winning().get(key) == Some(entry) {
                 continue;
@@ -1527,8 +1534,7 @@ impl State {
                 _ => None,
             };
             if let Some(profile) = profile {
-                keys.insert(Key::v1("profile_name", profile));
-                keys.insert(Key::v1("profile_deletion", profile));
+                require_profile(&mut keys, profile);
             }
             let dest = match &body {
                 Body::RoutingRule(rule) => Some(&rule.destination),
@@ -1539,9 +1545,7 @@ impl State {
                 Some(Target::Space { id }) => {
                     keys.insert(Key::v1("space", id));
                 }
-                Some(Target::LittleWindow { profile }) => {
-                    keys.insert(Key::v1("profile_name", profile));
-                }
+                Some(Target::LittleWindow { profile }) => require_profile(&mut keys, profile),
                 _ => {}
             }
         }
