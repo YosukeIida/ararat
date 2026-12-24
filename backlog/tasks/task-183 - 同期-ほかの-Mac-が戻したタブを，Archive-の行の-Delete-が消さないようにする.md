@@ -4,6 +4,7 @@ title: '同期: ほかの Mac が戻したタブを，Archive の行の Delete �
 status: To Do
 assignee: []
 created_date: '2026-12-24T04:08:49Z'
+updated_date: '2026-12-24T06:01:50Z'
 labels: []
 dependencies: []
 priority: high
@@ -21,3 +22,9 @@ B が Archive から戻して送り終えたタブを，まだ受け取ってい
 - [ ] #1 B が戻して送信済み，A が未受信で行を Delete した後，両方の Mac にタブが残る
 - [ ] #2 普通の Delete は，両方の Mac から消える．フォルダと分割の中の項目も同じ
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24: 審査で受理（refs/orch/rowdelete-5 = 12c5fc55，未統合）．大きすぎるか項目が多すぎて送れない保留の中の行だけは，待ちに入れると Delete が終わらないので，前と同じ即時の削除にする．この行では，受信する前の別の Mac の復元も消える．docs と既知の問題に書いた．
+<!-- SECTION:NOTES:END -->
