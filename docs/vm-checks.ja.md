@@ -713,6 +713,14 @@ vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-r
 
 Findバーにフォーカスがある状態で選択タブを切り替え，入力が検索語に反映されることを確かめる．コマンドバーと，サイドバーのURLボタンから開くURL編集モードでも同じ操作を行う．いずれも編集欄を開いたまま切り替え，次のキー入力がその欄に届くことを確認する．パネルを閉じた後は，選択中のページに入力が届くことを確かめる．
 
+## Clear Archiveのキーボードナビゲーション
+
+確認の一覧がスクロールする件数をArchiveに用意した，VMのテスト用プロファイルを使う．システム設定の「キーボード」で「キーボードナビゲーション」を入にしてAraratを起動する．LibraryのArchiveで「Clear Archive…」を開き，一覧の先頭が表示され，Cancelにフォーカスがあることを確認する．
+
+- Tabを9回押し，Clear Archive → 一覧 → Cancelの順で3周することを確認する．CancelからShift-Tabを9回押し，一覧 → Clear Archive → Cancelの順で3周することを確認する．
+- Cancelで閉じ，設定を切にしてAraratを起動し直す．同じ確認を開き，TabとShift-Tabをそれぞれ6回押す．どちらの方向でも一覧とCancelを3周することを確認する．
+- 両設定で，一覧に入るとフォーカスの枠が表示され，出ると消えることを確認する．一覧を途中までスクロールしてから同じ操作を繰り返し，一覧に入るときと出るときにスクロール位置が変わらないことを確認する．最後にCancelで閉じる．
+
 ## 権限復元バブルの撮影
 
 `keyboard-screen-default`またはVMの追加検査`screen-keyboard-mainscope`でフェーズ232を再現する．PNGとビュー階層もログと一緒に持ち出すには，`screen-keyboard-mainscope+png`を指定する．検査名に対応する`.out`で`restore_bubble_capture`を読む．
