@@ -1,10 +1,10 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: Review
+status: Blocked
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T23:54:25Z'
+updated_date: '2026-12-24T23:55:37Z'
 labels:
   - unit:relay-error-analytics-fix
 dependencies: []
@@ -64,4 +64,8 @@ fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の -
 2026-12-25: 仕上げを子（Codex）に渡した
 
 2026-12-25: レビューの 4 点を直した（755239fd）．検証の子が軽い試験を流している．残りは中継の試験（乱数の後）と，計測用の配備（owner の承認）
+
+2026-12-25: 仕上げの版（755239fd）で，tsc，Node 10 件，Vitest 145 件が合格．中継の試験は乱数 500 種の後．
+
+owner に聞いていること: 計測用の Worker（ararat-sync-measure）を配備し，エラーを 1 件起こして，保存された行に URL，IP，グループ ID が付かないかを見て，Worker を消してよいか．本番には触らない
 <!-- SECTION:NOTES:END -->
