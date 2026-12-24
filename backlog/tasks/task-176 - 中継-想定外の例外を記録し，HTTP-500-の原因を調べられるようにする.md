@@ -1,10 +1,10 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T23:52:04Z'
+updated_date: '2026-12-24T23:54:25Z'
 labels:
   - unit:relay-error-analytics-fix
 dependencies: []
@@ -62,4 +62,6 @@ fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の -
 2026-12-25: Claude Opus のレビューで，利用者の値が入る道は無く，統合を止める指摘も無し（reports/review-176b.txt）．tsc，Node 10 件，Vitest 144 件が合格．直す点が 3 つ: 未認証の送信元が記録を増やせる，Analytics Engine の有効化の手順が無い，発生位置の読み方．枠が空いたら子（Codex）に渡す（envelopes/pstack/relay-error-analytics-fix.md）
 
 2026-12-25: 仕上げを子（Codex）に渡した
+
+2026-12-25: レビューの 4 点を直した（755239fd）．検証の子が軽い試験を流している．残りは中継の試験（乱数の後）と，計測用の配備（owner の承認）
 <!-- SECTION:NOTES:END -->

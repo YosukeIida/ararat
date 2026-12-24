@@ -1,11 +1,16 @@
 ---
 id: TASK-175
 title: '同期: ペアリングの確定の前に通信が切れた後，新しい Mac に次の操作を出す'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T02:54:58Z'
-labels: []
+updated_date: '2026-12-24T23:54:39Z'
+labels:
+  - unit:pairing-next-step
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pairing-next-step.md
 priority: medium
 ordinal: 181000
 ---
@@ -22,3 +27,9 @@ ordinal: 181000
 - [ ] #2 元の Mac が中断した時，または一定の時間が過ぎた時は，Cancel Pairing と新しい招待を案内する
 - [ ] #3 通信が短く切れただけの時は，操作なしでペアリングが続く方法があるかを調べ，結果を記録する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
+<!-- SECTION:NOTES:END -->
