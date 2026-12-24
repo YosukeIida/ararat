@@ -373,6 +373,14 @@ fn preview_state(
     };
     for id in local.profile_bindings.values() {
         let key = Key::v1("profile_name", &wire::hex(&id.0));
+        if local.retired_profiles.contains(id)
+            && shown.contains_key(&Key::v1("profile_deletion", &key.id))
+            && !local.spaces.iter().any(|s| local.logical_profile_id(s.profile.directory()) == Some(*id))
+        {
+            source.remove(&key);
+            source.remove(&Key::v1("archive_after", &key.id));
+            continue;
+        }
         if let std::collections::btree_map::Entry::Vacant(entry) = source.entry(key) {
             entry.insert(serde_json::to_vec(&crate::model::ProfileName {
                 name: "Default".into(),

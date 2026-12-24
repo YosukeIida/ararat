@@ -311,6 +311,18 @@ fn activate(
             let mut ops = image
                 .state
                 .materialization_of(&local, &local, &pending, changed, true)?;
+            if let Some(keys) = changed {
+                let winning = image.state.winning();
+                for space in &local.spaces {
+                    let key = Key::v1("space", &space.id);
+                    if keys.contains(&key) && !pending.contains(&key) && !winning.contains_key(&key)
+                        && let Some(owner) = local.logical_profile_id(space.profile.directory())
+                        && winning.contains_key(&Key::v1("profile_deletion", &hex(&owner.0)))
+                    {
+                        ops.extend(records::deletion(&local, &key));
+                    }
+                }
+            }
             if matches!(refresh, journal::Refresh::Reset) {
                 let winning = image.state.winning();
                 for key in records::project(&local)?.keys() {

@@ -393,6 +393,14 @@ impl Image {
             } else if current.is_some() {
                 op.verb = Verb::Put;
             }
+            if key.kind == "space" && current.is_none()
+                && let Some(raw) = &op.body
+                && let Some(records::Body::Space(space)) = records::parse(key, raw)?
+                && self.state.winning().contains_key(&Key::v1("profile_deletion", &space.profile))
+            {
+                op.body = None;
+                op.verb = Verb::Delete;
+            }
             sources.push(origins);
             for action in
                 records::reflect(local, &view, key, op.body.as_deref(), &BTreeSet::new(), 0)?
