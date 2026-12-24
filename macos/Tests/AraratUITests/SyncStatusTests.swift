@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import LocalAuthentication
 import SwiftUI
 import Foundation
 import Testing
@@ -112,8 +113,12 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         rotation = cancel ? .idle : .unseen(hash: Data([8]))
         return cancel ? .idle : .installing
     }
+    var expectedPhraseNotice: Data? = Data([8])
+    private var phraseReadCount = 0
+    var phraseReads: Int { lock.withLock { phraseReadCount } }
     override func replicaPhrase(bytes: Data, notice: Data?, platform: SyncPlatform) throws -> String {
-        guard notice == Data([8]) else { throw CoreError.Store(message: "Unexpected notice") }
+        lock.withLock { phraseReadCount += 1 }
+        guard notice == expectedPhraseNotice else { throw CoreError.Store(message: "Unexpected notice") }
         return "fixture"
     }
     override func replicaPhraseSeen(hash: Data) throws {
@@ -3365,6 +3370,128 @@ func rotationPreparationNetworkFailureLeavesTheRosterAlone() async throws {
     model.run { try $0.confirmRotation(review, keep: []) }
     try await waitUntil { !model.busy }
     #expect(model.error == "Relay request failed" && model.status.rotation == .idle)
+}
+
+@MainActor
+private final class PhraseAuthenticationFixture: RecoveryPhraseAuthentication {
+    var available = true
+    var availabilityError: Error?
+    var replies: [@Sendable (Bool, Error?) -> Void] = []
+    var invalidations = 0
+
+    func availability() -> (available: Bool, error: Error?) { (available, availabilityError) }
+    func authenticate(reply: @escaping @Sendable (Bool, Error?) -> Void) { replies.append(reply) }
+    func invalidate() { invalidations += 1 }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func recoveryPhraseAuthenticationPreflightShowsReason(hasError: Bool) throws {
+    let (path, platform, store, slot) = try statusParts()
+    let context = PhraseAuthenticationFixture()
+    context.available = false
+    let reason = LAError(.notInteractive)
+    if hasError { context.availabilityError = reason }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
+    model.revealPhrase()
+    guard case .failed(let message) = model.phraseReveal else {
+        Issue.record("Show Recovery Phrase did not explain why authentication is unavailable")
+        return
+    }
+    #expect(message == (hasError ? reason.localizedDescription : "This Mac can’t authenticate you."))
+    #expect(context.replies.isEmpty && !model.busy && model.error == nil)
+    #expect(model.phrase == nil && store.phraseReads == 0)
+}
+
+@Test(arguments: [true, false]) @MainActor
+func recoveryPhraseAuthenticationIgnoresLateSuccess(closePane: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.expectedPhraseNotice = nil
+    let first = PhraseAuthenticationFixture()
+    let second = PhraseAuthenticationFixture()
+    var contexts = [first, second]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { contexts.removeFirst() })
+    model.revealPhrase()
+    model.revealPhrase()
+    let reply = try #require(first.replies.first)
+    try #require(first.replies.count == 1 && contexts.count == 1)
+    guard case .authenticating = model.phraseReveal else {
+        Issue.record("The pending request is missing its authentication status")
+        return
+    }
+    #expect(model.busy && store.phraseReads == 0 && model.phrase == nil)
+    if closePane { model.detach() }
+    else { model.cancelPhraseAuthentication() }
+    #expect(first.invalidations == 1 && !model.busy)
+
+    model.revealPhrase()
+    reply(true, nil)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async {
+            sync.perform({ _ in }) { _ in continuation.resume() }
+        }
+    }
+    #expect(model.busy && model.phrase == nil && store.phraseReads == 0)
+    let retry = try #require(second.replies.first)
+    retry(true, nil)
+    try await waitUntil { !model.busy }
+    #expect(model.phrase?.words == "fixture" && store.phraseReads == 1)
+}
+
+private final class PhraseCreationGroup: SyncGroupAction, @unchecked Sendable {
+    override func replicaPreview(backup: String, choices: String, platform: SyncPlatform) throws -> SyncInitialPreview {
+        let encoded = try SyncSettingsChoices().json()
+        return SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{\"choices\":\(encoded)}")
+    }
+
+    override func installReplica(workspace: WorkspaceStore, backup: String, approval: Data,
+                                 choices: String, platform: SyncPlatform) throws {}
+
+    override func deployment() -> SyncDeployment {
+        SyncDeployment(origin: "https://relay.test", generation: Data(count: 16), operator: Data(count: 32))
+    }
+}
+
+@Test @MainActor
+func recoveryPhraseAuthenticationCanRetryAfterCreation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.expectedPhraseNotice = nil
+    let data = try #require(try slot.read(.group))
+    let original = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data)
+    let backup = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("before.sqlite").path
+    try store.initialSyncBackup(path: backup)
+    let saved = WorkspaceSync.SavedGroup(credentials: original.credentials, backup: backup, creator: true, replica: true)
+    try slot.save(JSONEncoder().encode(saved), as: .group)
+    let group = PhraseCreationGroup(noHandle: .init())
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
+                             restoreGroup: { _, _ in group }, installed: {})
+    let first = PhraseAuthenticationFixture()
+    let second = PhraseAuthenticationFixture()
+    var contexts = [first, second]
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { contexts.removeFirst() })
+    model.attach()
+    defer { model.detach() }
+    model.run({ try $0.preview(choices: "{}") })
+    try await waitUntil { model.preview != nil && !model.busy }
+    model.approvePreview()
+    try await waitUntil { first.replies.count == 1 && model.preview == nil }
+    let failure = LAError(.authenticationFailed)
+    let reply = try #require(first.replies.first)
+    reply(false, failure)
+    try await waitUntil { !model.busy }
+    guard case .failed(let message) = model.phraseReveal else {
+        Issue.record("The authentication failure after creation did not explain how it ended")
+        return
+    }
+    #expect(message == failure.localizedDescription && model.error == nil)
+    #expect(model.status.active && model.phrase == nil && store.phraseReads == 0)
+
+    model.revealPhrase()
+    let retry = try #require(second.replies.first)
+    retry(true, nil)
+    try await waitUntil { !model.busy }
+    #expect(model.phrase?.words == "fixture" && store.phraseReads == 1)
 }
 
 @Test(arguments: ["done", "unchecked", "escape", "close", "quit", "changed"]) @MainActor
