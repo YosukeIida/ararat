@@ -449,7 +449,7 @@ extension Runtime {
                           NSPoint(x: address.midX, y: address.midY),
                           NSPoint(x: copy.midX, y: copy.midY)]
             let targets = points.map { bar.hitTest(bar.convert($0, to: bar.superview)) }
-            check.mark("drag_regions", targets[0] === bar && targets[1] === bar && targets[2] is NSControl
+            check.mark("drag_regions", targets[0] === bar && targets[1] is NSButton && targets[2] is NSControl
                        && check.conditions["drag_regions"] != false)
             check.dragFrame = popup.frame
             let start = popup.convertPoint(toScreen: bar.convert(points[check.dragIndex], to: nil))

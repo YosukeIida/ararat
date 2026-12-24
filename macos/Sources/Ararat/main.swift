@@ -570,6 +570,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     guard let strips = transaction["strips"] as? [[String: Any]],
           let strip = strips.first(where: { $0["window"] as? String == windowID }) else { return }
     let active = strip["active"] as? String
+    littleWindow?.updateHistory(active: active, tabs: strip["tabs"] as? [[String: Any]] ?? [])
     guard let live = active,
           let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.liveId == live }),
           tab.crashed || tab.networkError != 0 else {

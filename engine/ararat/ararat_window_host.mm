@@ -6113,6 +6113,20 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (BOOL)runCommand:(NSString*)command {
+  const bool forward = [command isEqualToString:@"little_forward"];
+  if (forward || [command isEqualToString:@"little_back"]) {
+    if (!g_epoch || !core_->popup() || core_->devtools() || core_->closing() || core_->closed() ||
+        closing_all_ || closing_window_ || !browser_ || browser_->IsDeleteScheduled() ||
+        ![self.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] ||
+        ![self.delegate isLittleWindowForWindowHost:self]) return NO;
+    auto* contents = browser_->GetTabStripModel()->GetActiveWebContents();
+    if (!contents || [self activeItemId]) return NO;
+    auto& history = contents->GetController();
+    if (forward ? !history.CanGoForward() : !history.CanGoBack()) return NO;
+    if (forward) history.GoForward();
+    else history.GoBack();
+    return YES;
+  }
   if (!browser_ || browser_->IsDeleteScheduled() || ![self activeItemId] ||
       workspace_page_hidden_ || workspace_remote_ || core_->closing() || core_->closed()) return NO;
   NSDictionary<NSString*, NSNumber*>* commands = @{
