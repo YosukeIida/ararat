@@ -753,7 +753,14 @@ impl Replica<'_> {
             let Some(merged) = edit.reapply(shared).map_err(records::ApplyError::error)? else { continue };
             let destination: records::ItemBody = serde_json::from_slice(&merged).map_err(Error::from)?;
             let inherited_restore_parent = restoring && former.as_ref().is_some_and(|row| row.membership.parent == destination.membership.parent);
-            let Some(repair) = self.image.destination_repair(local, &op.key.id, &destination, inherited_restore_parent)? else { continue };
+            let removed_space = |row: &records::ItemBody| row.membership.parent.as_ref().and_then(|p| removed.get(p));
+            let both_removed = item.state == records::ItemState::Archived
+                && removed_space(&item).is_some_and(|(_, owner)| owner == &item.profile)
+                && former.as_ref().and_then(removed_space).is_some_and(|(_, owner)| owner != &item.profile);
+            let repair = if both_removed { Some(DestinationRepair::Archive) } else {
+                self.image.destination_repair(local, &op.key.id, &destination, inherited_restore_parent)?
+            };
+            let Some(repair) = repair else { continue };
             if accepted && !matches!(repair, DestinationRepair::Archive) { continue; }
             if let DestinationRepair::Reattach(child) = repair {
                 if child != op.key.id {
@@ -776,10 +783,6 @@ impl Replica<'_> {
             if let Some(former) = former {
                 if item.profile != former.profile { continue; }
                 let prior = before.as_deref().map(|bytes| records::parse(&op.key, bytes)).transpose()?.flatten();
-                let removed_space = |row: &records::ItemBody| row.membership.parent.as_ref().and_then(|p| removed.get(p));
-                let both_removed = item.state == records::ItemState::Archived
-                    && removed_space(&item).is_some_and(|(_, owner)| owner == &item.profile)
-                    && removed_space(&former).is_some_and(|(_, owner)| owner != &item.profile);
                 if former.state == records::ItemState::Archived
                     || !both_removed && matches!(&prior, Some(records::Body::Item(old)) if !old.same_placement(&former))
                 {
