@@ -113,10 +113,7 @@ func lookMenuCancelsFromEventTrackingRunLoop(choice: String?) {
             #expect(check.menuObserver == nil && cancelled == 0)
         }
     }
-    let deadline = Date(timeIntervalSinceNow: 1)
-    while cancelled == 0 && Date() < deadline {
-        RunLoop.main.run(mode: .eventTracking, before: deadline)
-    }
+    waitUntil(in: .eventTracking) { cancelled > 0 }
     #expect(cancelled == 1)
     let selected = choice == "Use for All Spaces"
     #expect(fixture.selections == (selected ? ["Use for All Spaces"] : []))

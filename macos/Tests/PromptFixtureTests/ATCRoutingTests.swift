@@ -110,10 +110,7 @@ func settingsATCMenuActsOnceDuringTrackingForBothDestinations() throws {
         #expect(check.airTrafficMenuObserver == nil)
         #expect(check.phase == phase && target.calls == 0)
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
-        let deadline = Date(timeIntervalSinceNow: 1)
-        while check.phase == phase && Date() < deadline {
-            RunLoop.main.run(mode: .eventTracking, before: deadline)
-        }
+        waitUntil(in: .eventTracking) { check.phase != phase }
         #expect(captures == [phase == 7 ? "settings-air-traffic-row-menu" : "settings-air-traffic-default-menu"])
         #expect(target.calls == 1)
         #expect(check.phase == phase + 1)
@@ -149,8 +146,12 @@ func settingsATCMenuSkipsStaleCapturesAndActions() {
         center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
         if interruption == "closed" { center.post(name: NSMenu.didEndTrackingNotification, object: menu) }
         if interruption == "phase changed" { check.phase = 7 }
-        let deadline = Date(timeIntervalSinceNow: 0.35)
-        while Date() < deadline && RunLoop.main.run(mode: .eventTracking, before: deadline) {}
+        if interruption == "closed during capture" {
+            waitUntil(in: .eventTracking) { captures > 0 }
+        } else {
+            let deadline = Date(timeIntervalSinceNow: 0.35)
+            while Date() < deadline && RunLoop.main.run(mode: .eventTracking, before: deadline) {}
+        }
         #expect(captures == (interruption == "closed during capture" ? 1 : 0))
         #expect(target.calls == 0)
         #expect(check.phase == (interruption == "phase changed" ? 7 : 9))

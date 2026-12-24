@@ -386,8 +386,7 @@ func syncStatusShortReceiveQueuesTheClick() async throws {
     model.run({ _ in 1 }) { clicks += $0 }
     #expect(model.busy && clicks == 0)
     resume.signal()
-    try await Task.sleep(for: .milliseconds(300))
-    #expect(!model.busy && clicks == 1)
+    try await waitUntil { !model.busy && clicks == 1 }
 }
 
 @Test @MainActor

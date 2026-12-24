@@ -531,12 +531,18 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
         }
         let down = try event(.leftMouseDown)
         let up = try event(.leftMouseUp)
+        var handled = false
         CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.eventTracking.rawValue as CFString) {
             NSApp.postEvent(up, atStart: true)
             handle(down)
+            handled = true
             CFRunLoopStop(CFRunLoopGetMain())
         }
-        _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(1))
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !handled && ContinuousClock.now < deadline {
+            _ = RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        try #require(handled)
     }
     let cell = try #require(button.cell)
     try click(at: point, in: window) { down in

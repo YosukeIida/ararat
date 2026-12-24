@@ -109,7 +109,7 @@ func littleWindowCommandBarSubmitsToItsPopupHost() async throws {
     #expect(!host.value.isVisible)
     controller.checkTypeCommandBar("https://example.test/")
     controller.checkCommitCommandBar()
-    for _ in 0..<100 where host.navigated.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { !host.navigated.isEmpty }
     #expect(host.navigated == ["https://example.test/"])
     #expect(controller.checkCommandBar?.controller.storeReadyAtSubmission == false)
 }
@@ -157,7 +157,7 @@ func littleWindowCommandBarSessionFailureClosesThePendingCommit() async throws {
     let bar = try #require(controller.checkCommandBar)
     controller.checkTypeCommandBar("https://example.test/")
     controller.checkCommitCommandBar()
-    for _ in 0..<100 where bar.controller.isOpen { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { !bar.controller.isOpen }
     #expect(!bar.controller.isOpen)
     #expect(host.navigated.isEmpty)
     #expect(!host.value.isVisible && !bar.panel.isVisible)
@@ -234,7 +234,7 @@ func managingAnExtensionOpensAnOriginTabAndKeepsTheLittleWindowPage(profile: Str
     let item = NSMenuItem()
     item.representedObject = "extension-id"
     controller.perform(NSSelectorFromString("menuManageExtension:"), with: item)
-    for _ in 0..<100 where originHost.opened.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { !originHost.opened.isEmpty }
     #expect(originHost.opened == ["chrome://extensions/?id=extension-id"])
     #expect(originHost.openedProfiles == [profile])
     let shown = session.queue.sync { session.store?.snapshot(windowId: "origin").shownSpaceId }

@@ -519,7 +519,7 @@ func committedSwitchCheckDelaysOnlyTheCompletion() async throws {
     adapter.showSpaceSelectingTab(id: "space-work", item: "tab-spec") { result in
         if case .success = result { completed = true }
     }
-    for _ in 0..<100 where held == nil { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { held != nil }
     let resume = try #require(held)
     let committed = try await splitValue { adapter.snapshot(completion: $0) }
     #expect(committed.shownSpaceId == "space-work" && committed.selectedId == "tab-spec")
@@ -538,7 +538,7 @@ func committedSwitchCheckDelaysOnlyTheCompletion() async throws {
     adapter.showSpaceSelecting(id: "space-home") { result in
         if case .success = result { completed = true }
     }
-    for _ in 0..<100 where held == nil { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { held != nil }
     let resumeSpace = try #require(held)
     let committedSpace = try await splitValue { adapter.snapshot(completion: $0) }
     #expect(committedSpace.shownSpaceId == "space-home")
@@ -575,7 +575,7 @@ func cancellingOneWindowsQueuedSwitchDoesNotCancelTheOtherWindow() async throws 
         }
         if cancelledFirst { first.cancelPendingSpaceSwitches() } else { second.cancelPendingSpaceSwitches() }
         session.queue.resume()
-        for _ in 0..<100 where firstSucceeded == nil || secondSucceeded == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitUntil(interval: .milliseconds(10)) { firstSucceeded != nil && secondSucceeded != nil }
         #expect(firstSucceeded == !cancelledFirst && secondSucceeded == cancelledFirst)
         #expect(try await splitValue { first.snapshot(completion: $0) }.shownSpaceId == (cancelledFirst ? "space-work" : "space-home"))
         #expect(try await splitValue { second.snapshot(completion: $0) }.shownSpaceId == (cancelledFirst ? "space-home" : "space-work"))
