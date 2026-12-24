@@ -5435,3 +5435,201 @@ fn retired_space_split() { retired_new_space("split", false, false); }
 #[test]
 #[ignore]
 fn retired_space_sent_first() { retired_new_space("split", true, false); }
+
+fn add_survivor(w: &WorkspaceStore, key: &str) {
+    w.register_regular_profiles(vec!["Profile 7".into()]).unwrap();
+    w.create_space_in_profile("w".into(), "Survivor".into(), key.into(), "Profile 7".into()).unwrap();
+    w.show_space("w".into(), key.into()).unwrap();
+}
+
+fn remove_default(w: &WorkspaceStore) {
+    let v = w.store.replica_local().unwrap();
+    for space in v.spaces.iter().filter(|s| s.profile.directory() == "Default") {
+        w.live_delete_space("w".into(), space.id.clone()).unwrap();
+    }
+    let plan = w.preview_profile_deletion("Default".into()).unwrap();
+    w.begin_profile_deletion(plan).unwrap();
+    w.finish_profile_deletion("Default".into()).unwrap();
+}
+
+fn one_profile_rejoin(mode: &str, phrase: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    assert_eq!(b.snapshot("w".into()).profiles.len(), 1);
+    let id = gone_tab(b, "private");
+    add_survivor(&a, "remote");
+    if mode == "existing" {
+        add_survivor(b, "survivor");
+        b.show_space("w".into(), "space-b".into()).unwrap();
+    }
+    remove_default(&a);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    remove_and_switch(&a, &mac, &group, &[peer.1.device.keys.candidate().unwrap().id]);
+    let SyncReplicaProgress::Rotated { credentials } = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap().progress else { panic!() };
+    let current = restore_replica_group(credentials, mac.clone()).unwrap();
+    assert_eq!(drain(&a, &mac, &current), 0);
+    assert!(b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, true).is_err());
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let backup = dir.join("retired").display().to_string();
+    let review = |preview: &dyn Fn(String, String) -> SyncInitialPreview| {
+        let first = preview(backup.clone(), "{}".into());
+        let info: serde_json::Value = serde_json::from_str(&first.preview_json).unwrap();
+        let reason = info["blockers"][0].as_str().unwrap();
+        assert!(!first.readiness && b.replica_retired().unwrap());
+        assert!(b.store.replica_local().unwrap().items.contains_key(&id));
+        if mode != "existing" {
+            assert!(reason.contains("Review Later") && !reason.contains("Delete Profile"), "{reason}");
+            add_survivor(&b, "survivor");
+        } else {
+            assert!(reason.contains("Delete Profile") && reason.contains("passwords"));
+        }
+        let again = dir.join("review-again").display().to_string();
+        b.initial_sync_backup(again.clone()).unwrap();
+        let second = preview(again, "{}".into());
+        let info: serde_json::Value = serde_json::from_str(&second.preview_json).unwrap();
+        let warning = info["blockers"][0].as_str().unwrap();
+        assert!(warning.contains("Delete Profile") && warning.contains("passwords"), "{warning}");
+        remove_default(&b);
+        assert!(b.store.replica_local().unwrap().is_archived(&id));
+        if mode != "no" { b.restore_item("w".into(), id.clone(), Some("Profile 7".into())).unwrap(); }
+        let path = dir.join("after-delete").display().to_string();
+        b.initial_sync_backup(path.clone()).unwrap();
+        let first = preview(path.clone(), "{}".into());
+        let (ready, choices) = approve_profiles(&first, |answers| Ok(preview(path.clone(), answers.clone()))).unwrap();
+        assert!(ready.readiness, "{}", ready.preview_json);
+        (path, ready, choices)
+    };
+    let joined = if phrase {
+        b.initial_sync_backup(backup.clone()).unwrap();
+        let action = start_replica_recovery(current.recovery_phrase().unwrap(), SyncDeployment {
+            origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+        }, other.clone()).unwrap();
+        let (path, ready, choices) = review(&|path, answers| action.preview(path, answers, vec![], other.clone()).unwrap().initial);
+        action.confirm(b.clone(), SyncInitialApproval { backup: path, approval: ready.approval, choices, creator: false },
+            SyncReplicaRecoverySelection { lost: vec![], keep: vec![], reviewed: vec![] }, other.clone()).unwrap();
+        for _ in 0..10 {
+            match b.advance_replica_recovery(None, other.clone()).unwrap() {
+                SyncReplicaRecoveryStep::Pending => (),
+                SyncReplicaRecoveryStep::Installed => break,
+                _ => panic!("unexpected review"),
+            }
+        }
+        let saved = other.installed.lock().unwrap().clone().unwrap();
+        restore_replica_group(saved, other.clone()).unwrap()
+    } else {
+        let j = admit(&a, &mac, &current, &b, &other, backup.clone());
+        let (path, ready, choices) = review(&|path, answers| j.1.join_replica_preview(b.clone(), path, answers, other.clone()).unwrap());
+        j.1.install_replica(b.clone(), path, ready.approval, choices, other.clone()).unwrap();
+        j.1
+    };
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &current), 0);
+    let sent = gone_tab(&b, "after-rejoin");
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &current), 0);
+    for w in [&a, &b] {
+        let v = w.store.replica_local().unwrap();
+        assert!(v.items.contains_key(&sent));
+        assert!(v.items.contains_key(&id));
+        assert_eq!(v.is_archived(&id), mode == "no");
+    }
+}
+
+fn retired_little_window(rule: bool) {
+    let (a, mac, _, group, peer, _) = pair();
+    add_survivor(&a, "remote");
+    let destination = crate::Destination::LittleWindow(crate::Profile::Default);
+    let key = if rule {
+        a.add_rule("w".into(), crate::Rule {
+            id: "later".into(),
+            conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: "later.test".into() }],
+            destination,
+            profile: crate::Profile::Named("Profile 7".into()),
+        }).unwrap();
+        Key::v1("routing_rule", "later")
+    } else {
+        a.set_default_destination("w".into(), destination).unwrap();
+        Key::v1("routing_default", "workspace")
+    };
+    let local = a.store.replica_local().unwrap();
+    let body = if rule {
+        ararat_core::sync::records::project(&local).unwrap()[&key].clone()
+    } else {
+        serde_json::to_vec(&ararat_core::sync::records::Target::LittleWindow {
+            profile: ararat_core::sync::wire::hex(&local.logical_profile_id("Default").unwrap().0),
+        }).unwrap()
+    };
+    remove_default(&a);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    remove_and_switch(&a, &mac, &group, &[peer.1.device.keys.candidate().unwrap().id]);
+    let SyncReplicaProgress::Rotated { credentials } = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap().progress else { panic!() };
+    let current = restore_replica_group(credentials, mac.clone()).unwrap();
+    assert_eq!(drain(&a, &mac, &current), 0);
+    let verb = if rule { Verb::Create } else { Verb::Put };
+    a.store.with_replica(|r| r.queue(vec![Operation { key: key.clone(), verb, body: Some(body.clone()) }], vec![])).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &current), 0);
+    assert_eq!(a.store.with_replica(|r| Ok(r.state().winners()[&key].operation.body.clone())).unwrap(), Some(body));
+}
+
+fn retired_race(first: bool) {
+    let (a, mac, _, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let b = &peer.0;
+    b.show_space("w".into(), "named".into()).unwrap();
+    let id = gone_tab(b, "racing");
+    delete_named_profile(&a);
+    advance(61_000);
+    if first {
+        assert_eq!(drain(b, &other, &peer.1), 0);
+    }
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let revision = relay_head(&mac, &group).0;
+    assert!(collection_floor(&mac,&group) < revision);
+    for days in [0, 15, 16] {
+        advance(days * 86_400_000 + 61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        for w in [&a,b] {
+            let v = w.store.replica_local().unwrap();
+            assert!(v.items.contains_key(&id) && v.is_archived(&id));
+        }
+    }
+    assert!(collection_floor(&mac,&group) >= revision);
+}
+
+#[test]
+#[ignore]
+fn retired_rejoin_existing() { one_profile_rejoin("existing", false); }
+
+#[test]
+#[ignore]
+fn retired_rejoin_archive() { one_profile_rejoin("no", false); }
+
+#[test]
+#[ignore]
+fn retired_rejoin_new() { one_profile_rejoin("new", false); }
+
+#[test]
+#[ignore]
+fn retired_recovery_new() { one_profile_rejoin("new", true); }
+
+#[test]
+#[ignore]
+fn retired_destination_rule() { retired_little_window(true); }
+
+#[test]
+#[ignore]
+fn retired_destination_default() { retired_little_window(false); }
+
+#[test]
+#[ignore]
+fn retired_edit_first() { retired_race(true); }
+
+#[test]
+#[ignore]
+fn retired_delete_first() { retired_race(false); }
