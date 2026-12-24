@@ -393,11 +393,15 @@ impl Image {
             } else if current.is_some() {
                 op.verb = Verb::Put;
             }
-            if key.kind == "space" && current.is_none()
+            if matches!(key.kind.as_str(), "space" | "routing_rule")
                 && let Some(raw) = &op.body
-                && let Some(records::Body::Space(space)) = records::parse(key, raw)?
-                && self.state.winning().contains_key(&Key::v1("profile_deletion", &space.profile))
+                && let Some(
+                    records::Body::Space(records::SpaceBody { profile, .. })
+                    | records::Body::RoutingRule(records::RuleBody { profile, .. }),
+                ) = records::parse(key, raw)?
+                && self.state.winning().contains_key(&Key::v1("profile_deletion", &profile))
             {
+                removed.insert(key.clone());
                 op.body = None;
                 op.verb = Verb::Delete;
             }
@@ -435,7 +439,7 @@ impl Image {
                 item.retention = current.retention;
                 op.body = Some(serde_json::to_vec(&item)?);
             }
-            if op.body == all.before[i] {
+            if removed.contains(&op.key) || op.body == all.before[i] {
                 removed.insert(op.key.clone());
                 all.remove_op(i);
                 sources.remove(i);
