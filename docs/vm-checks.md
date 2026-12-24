@@ -455,6 +455,33 @@ button must be enabled and have a nonempty frame. The check leaves it
 unpressed. Expect exit status 0 and a JSON result with
 `check` set to `relaunch-sync` and `setup`, `create`, and `ok` all true.
 
+## New windows from a window with no tabs
+
+Use a fresh profile and workspace in the VM. With an empty regular window
+in front, run **File > New Window**, **File > New Incognito Window**, ⌘N,
+and ⇧⌘N. Close each new window before trying the next command. Each command
+should open a separate window of the requested type in the source profile.
+The source window should stay open and empty.
+
+Repeat after closing the last tab in a regular window. Compare with the base
+build in three other states: a regular window with a selected tab, no windows,
+and only a private window. The four commands should behave as on the base build
+in each of those three states.
+
+With a fresh empty regular window for each command, check that **Open File…**,
+**Delete Browsing Data…**, and **Name Window…** show their respective dialogs.
+Check that **Downloads**, **Extensions**, and **Task Manager** open their
+respective views. Dismiss the dialogs without changing data.
+
+For the automated check, stage `engine/ararat/test_extensions/empty` at
+`$HOME/fixtures/test_extensions/empty`. Launch with a fresh scratch profile and
+database, `--use-mock-keychain`, `--ararat-check=empty`, and
+`--load-extension="$HOME/fixtures/test_extensions/empty"`. Expect `ok: true`
+and `new_windows_from_empty_browser: true` in the JSON result. The check invokes
+both File actions after confirming that the window has a Chromium Browser and
+zero tabs. The unpatched engine returns success without dispatching either
+command in `BrowserCommandController::ExecuteCommandWithDispositionAndContext`.
+
 ## Private window startup
 
 Run `--ararat-check=private-window` and `--ararat-screen=private-window` separately

@@ -102,3 +102,4 @@ ararat/quit-browsers-only.patch
 ararat/respect-window-restoration.patch
 ararat/quit-stay-fix.patch
 ararat/little-window-links.patch
+ararat/empty-browser-menu-commands.patch

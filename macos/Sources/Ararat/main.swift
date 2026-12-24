@@ -5652,6 +5652,28 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       host.checkEnsureEmptyBrowser()
       browserCheckPhase = 2
     } else if browserCheckPhase == 2, host.hasBrowser(), host.tabs().isEmpty {
+      NSApp.activate(ignoringOtherApps: true)
+      host.window().makeKeyAndOrderFront(nil)
+      browserCheckPhase = 20
+    } else if browserCheckPhase == 20, host.window().isKeyWindow, host.hasBrowser(), host.tabs().isEmpty {
+      guard let file = NSApp.mainMenu?.item(withTag: 57326)?.submenu,
+            let regular = file.item(withTag: 34000), let regularAction = regular.action,
+            let incognito = file.item(withTag: 34001), let incognitoAction = incognito.action else {
+        finishBrowserCheck(ok: false, values: ["empty_window_menu_items": false])
+        return
+      }
+      browserCheckPhase = 21
+      NSApp.sendAction(regularAction, to: regular.target, from: regular)
+      NSApp.sendAction(incognitoAction, to: host.window(), from: incognito)
+    } else if browserCheckPhase == 21 {
+      let opened = children.filter { $0.host?.window().isVisible == true }
+      guard opened.count == 2, opened.filter(\.isPrivateWindow).count == 1,
+            opened.allSatisfy({ $0.host?.profileDirectory() == host.profileDirectory() }),
+            host.window().isVisible, host.tabs().isEmpty else { return }
+      browserCheckPhase = 22
+      for child in opened { child.host?.close() }
+    } else if browserCheckPhase == 22, children.allSatisfy({ $0.host == nil }) {
+      host.window().makeKeyAndOrderFront(nil)
       let menu = host.checkEmptyMenuValidation()
       emptyMenuCount = (menu["validated"] as? NSNumber)?.uintValue ?? 0
       emptyMenuEnabled = menu["enabled_command_ids"] as? [NSNumber] ?? []
@@ -5681,7 +5703,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       finishBrowserCheck(ok: stock == 0 && emptyMenuCount > 0 && emptyRestorePassed, values: ["empty_windows_probe": emptyProbe,
         "menu_items_validated": emptyMenuCount, "enabled_command_ids": emptyMenuEnabled,
         "session_restore": emptyRestore, "new_tab": true, "new_tab_row_id": id,
-        "command_bar_available": true, "empty_location_fallback": true, "stock_browsers": stock])
+        "command_bar_available": true, "empty_location_fallback": true,
+        "new_windows_from_empty_browser": true, "stock_browsers": stock])
     }
   }
 
