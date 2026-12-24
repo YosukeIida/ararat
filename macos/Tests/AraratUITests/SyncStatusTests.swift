@@ -1533,11 +1533,11 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
     }
 }
 
-@Test @MainActor
-func lostRestoresStayLocalUntilOpeningSucceeds() async throws {
+@Test(arguments: [false, true]) @MainActor
+func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
-    let notice = SyncRestoreNotice(first: 3, count: 500, title: "Notes", url: "https://notes.test/a", reason: .remoteDeletion)
+    let notice = SyncRestoreNotice(first: 3, count: 500, title: "Notes", url: "https://notes.test/a", reason: local ? .localClear : .remoteDeletion)
     store.loss = notice
     store.recordPolls = true
     store.pollError = .Sync(message: "Offline", kind: .temporaryNetwork)
@@ -1551,8 +1551,13 @@ func lostRestoresStayLocalUntilOpeningSucceeds() async throws {
     host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
     host.layoutSubtreeIfNeeded()
     #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
-    #expect(notice.heading == "Tab deleted on another Mac")
-    #expect(notice.message == "“Notes” was deleted on another Mac before your change was sent.")
+    if local {
+        #expect(notice.heading == "Tab permanently deleted")
+        #expect(notice.message == "“Notes” was already being deleted from Archive when you restored it.")
+    } else {
+        #expect(notice.heading == "Tab deleted on another Mac")
+        #expect(notice.message == "“Notes” was deleted on another Mac before your change was sent.")
+    }
     #expect(notice.selectableURL == notice.url)
     #expect(store.dismissed.isEmpty)
     var finish: ((Bool) -> Void)?

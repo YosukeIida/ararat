@@ -654,9 +654,18 @@ impl Replica<'_> {
             None
         };
         checked.candidate.pin.collect(boundary)?;
+        let mut local_dot = None;
         let committed = if self.image.attempt.is_some() || self.image.receipt.is_some() {
             let proof = decode(&proofs[0], LOG_LIMIT)?;
             let matches = self.image.matches_commit(&proof)?;
+            if matches && self.image.queue.front().is_some_and(|i| matches!(i.action, Action::Clear)) {
+                let (key, _) = self.image.pin.member(self.image.pin.stored.local)?;
+                let slot = Batch::from_signed(&key, &encode(&tuple::<2>(&proof)?[0]))?.slot(&key)?;
+                local_dot = Some(merge::Dot {
+                    epoch: self.installed_epoch()?, device: slot.author,
+                    incarnation: slot.incarnation, seq: slot.sequence,
+                });
+            }
             if let Some(receipt) = self.image.receipt
                 && (!matches
                     || receipt != (start + 1, hash_value("manifest", &tuple::<2>(&proof)?[1])))
@@ -692,12 +701,14 @@ impl Replica<'_> {
         self.image.handoff = Some((scope, hash, handoff));
         self.image.attempt = None;
         self.image.receipt = None;
+        let mut local_clear = BTreeSet::new();
         if committed {
             let sent = self
                 .image
                 .queue
                 .pop_front()
                 .ok_or_else(|| invalid("Missing committed intent"))?;
+            local_clear = self.image.committed_clear(&sent, local_dot);
             self.image.update_clear_preconditions(&sent)?;
         }
         for intent in &mut self.image.queue {
@@ -715,7 +726,7 @@ impl Replica<'_> {
         self.reset_roster = None;
         self.admission = None;
         self.persist_anchored(Change::Receive {
-            state: &state, map: &map, released: BTreeSet::new(), removed: 0, rotated: true,
+            state: &state, map: &map, released: BTreeSet::new(), local_clear, removed: 0, rotated: true,
         }, replacement, |tx| {
             if successor.is_none() { Self::check_rotation(tx, installation.map(|v| v.0))?; }
             tx.execute("UPDATE sync_pace SET reservation=NULL, schedule=CASE WHEN schedule IS NOT NULL THEN ?1 END", [pack(&pace::Pace::default())?])?;

@@ -1,6 +1,12 @@
 use super::*;
 use crate::sync::{Error, crypto::public_key};
 
+fn item_size(kind: &str, key: &str, payload: Value) -> (Value, Option<usize>) {
+    let plain = array([text(kind), text(key), payload]);
+    let padded = (encode(&plain).len() + 4).next_multiple_of(1024);
+    (plain, (padded < crypto::item::ITEM_LIMIT).then_some(padded))
+}
+
 enum BuildError {
     Validation(Error),
     Failure(Error),
@@ -100,8 +106,14 @@ impl Image {
                 if root.profile_id.is_some_and(|p| hex(&p.0) != item.profile) {
                     return Ok((child != id).then_some(DestinationRepair::Reattach(child)));
                 }
-                if let Some(space) = local.spaces.iter().find(|s| s.owns_root(parent))
-                    && rows.get(&Key::v1("space", &space.id)).is_none_or(|entry| entry.operation.verb != Verb::Delete) { break; }
+                if let Some(space) = local.spaces.iter().find(|s| s.owns_root(parent)) {
+                    let key = Key::v1("space", &space.id);
+                    if rows.get(&key).is_none_or(|entry| entry.operation.verb != Verb::Delete)
+                        || self.queue.iter().flat_map(|intent| &intent.ops).any(|op|
+                            op.key == key && matches!(op.verb, Verb::Create | Verb::Restore)) {
+                        break;
+                    }
+                }
                 return Ok(Some(DestinationRepair::Archive));
             }
             if child != id && top.state == records::ItemState::Archived {
@@ -215,6 +227,27 @@ impl Image {
         }
         Ok(array(reads.into_values()))
     }
+    pub(super) fn oversized_row(&self, local: &Workspace, ids: &HashSet<String>) -> Result<bool> {
+        let (dot, deps) = self.next_position(&self.pin.manifest()?)?;
+        let dependencies: BTreeMap<_, _> = deps.iter().map(|d| ((d.device, d.incarnation), d.seq)).collect();
+        for id in ids {
+            let Some(item) = local.items.get(id) else { continue };
+            let clock = self.state.high_water().advance(None, item.lifecycle_changed_at, dot.device)?;
+            let Some(body) = records::project_item(item.clone(), local) else { continue };
+            let edit = records::Edit::between(Key::v1("item", id), None, Some(serde_json::to_vec(&body)?))?;
+            let mut ops = records::expand(&edit.operation(Verb::Create, clock, None)?, None)?;
+            if let Some(at) = local.last_selected.get(id) {
+                ops.push(Operation { key: Key::v1("last_selected", id), verb: Verb::Put,
+                    body: Some(serde_json::to_vec(&(at / 60_000))?) });
+            }
+            let payload = array(ops.into_iter().map(|operation| entry_value(&merge::Entry {
+                dot, clock, operation, generation: None, dependencies: dependencies.clone(),
+            })));
+            if item_size("item", id, payload).1.is_none() { return Ok(true); }
+        }
+        Ok(false)
+    }
+
     fn next_position(&self, parent: &Manifest) -> Result<(merge::Dot, Vec<merge::Dot>)> {
         let epoch = natural(&tuple::<6>(&parent.scope)?[3])?;
         let author = self.pin.stored.local;
@@ -357,14 +390,11 @@ impl Image {
             } else {
                 array(entries.iter().map(entry_value))
             };
-            let plain = array([text(kind), text(key), payload]);
-            let padded = (encode(&plain).len() + 4).next_multiple_of(1024);
-            let row = if padded >= crypto::item::ITEM_LIMIT {
-                Value::Null
-            } else if let Some(seed) = seed {
-                keys.seal(seed, &header, &plain)?
-            } else {
-                header.sized_row(keys, padded)
+            let (plain, padded) = item_size(kind, key, payload);
+            let row = match (padded, seed) {
+                (None, _) => Value::Null,
+                (Some(_), Some(seed)) => keys.seal(seed, &header, &plain)?,
+                (Some(size), None) => header.sized_row(keys, size),
             };
             writes.push(array([id.clone(), header.descriptor(&row)]));
             rows.push(row);
@@ -382,7 +412,7 @@ impl Image {
 }
 
 impl Replica<'_> {
-    fn sign(&self, s: &Session<'_>, p: Prepared, ticket: Value, floor: u64) -> Result<Vec<u8>> {
+    fn sign(&self, s: &Session<'_>, p: Prepared, ticket: Value, floor: u64, now: u64) -> Result<Vec<u8>> {
         let parent = self.image.pin.manifest()?;
         let revision = parent
             .revision
@@ -390,10 +420,6 @@ impl Replica<'_> {
             .ok_or_else(|| invalid("Revision exhausted"))?;
         let seed = &s.client.signing;
         let key = public_key(seed);
-        let mut now = s.client.request_time(s.seconds)?;
-        if number(&tuple::<6>(&ticket)?[2])? > now {
-            now = s.client.fresh_time()?;
-        }
         p.slot
             .check(&key, &ticket, &ticket, now, self.image.pin.hash(), revision)?;
         if floor < self.image.pin.floor || floor >= revision {
@@ -981,14 +1007,42 @@ impl Replica<'_> {
                     continue;
                 }
             }
-            if natural(&tuple::<6>(ticket)?[3])? <= client.request_time(seconds)? {
+            let [_, _, issued, expires, _, _] = tuple::<6>(ticket)?;
+            let expires = natural(expires)?;
+            if expires <= client.request_time(seconds)? {
                 continue;
             }
-            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), floor)?);
+            let mut signing_time = client.request_time(seconds)?;
+            if number(issued)? > signing_time {
+                signing_time = client.fresh_time()?;
+            }
+            let guard = if matches!(self.image.queue[0].action, Action::Clear) {
+                if expires <= signing_time {
+                    continue;
+                }
+                let id = self.image.queue[0].id;
+                let old = self.anchor.take();
+                let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
+                self.image.import_pending(&tx)?;
+                if self.image.queue.front().map(|intent| intent.id) != Some(id) {
+                    tx.rollback()?;
+                    self.anchor = old;
+                    if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
+                        return Ok(Progress::Wait(t));
+                    }
+                    continue;
+                }
+                Some((tx, old))
+            } else { None };
+            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), floor, signing_time)?);
             if let Some(schedule) = &mut pace {
                 schedule.sent(self.db, now, cost, expiry)?;
             }
-            self.save()?;
+            if let Some((tx, old)) = guard {
+                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()))?;
+            } else {
+                self.save()?;
+            }
         }
     }
 }

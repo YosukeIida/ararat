@@ -3620,10 +3620,13 @@ mod restore_notices {
     }
     impl Pair {
         fn new(shared: &Workspace) -> Self {
+            Self::with_database(shared, Connection::open_in_memory().unwrap())
+        }
+        fn with_database(shared: &Workspace, a: Connection) -> Self {
             let relay = LocalState::default();
             relay.restarts.set(1);
             let p = Pair {
-                a: Connection::open_in_memory().unwrap(),
+                a,
                 b: Connection::open_in_memory().unwrap(),
                 pa: MemoryPins::default(),
                 pb: MemoryPins::default(),
@@ -4149,8 +4152,9 @@ mod restore_notices {
             self.0.compare_and_set(old, new)
         }
     }
-    fn store_case(during: bool, crash: Option<bool>, expiry: bool) -> (Vec<Notice>, bool, bool) {
+    fn store_case(during: bool, crash: Option<bool>, expiry: bool, selected: bool) -> (Vec<Notice>, bool, bool) {
         let (mut ws, _) = archive_fixture();
+        let other = tab(&mut ws, "https://other.test", "Other");
         let id = tab(&mut ws, "https://due.test", "Notes");
         let live = ws.clone();
         ws.archive_item(&id).unwrap();
@@ -4179,7 +4183,10 @@ mod restore_notices {
         drop(store);
         let (store, mut local) = Store::open_pinned(&path, None, own.clone()).unwrap();
         assert!(local.is_archived(&id));
-        let ops = local.restore_item("w", &id).unwrap();
+        let mut ops = local.restore_item("w", &id).unwrap();
+        if !selected {
+            ops.extend(local.select_item("w", &other).unwrap());
+        }
         if !during {
             store.write_confirmed(ops.clone()).unwrap();
         }
@@ -4206,12 +4213,29 @@ mod restore_notices {
         }
         let result = store.with_replica(|r| r.sync(&c, &CONTENT, &CONTENT, at + 1, 128, &local));
         assert_eq!(result.is_err(), crash.is_some());
-        store
+        let check = |view: &Workspace| {
+            use ararat_core::model::{ItemKind, Lifecycle};
+            assert!(!view.items.contains_key(&id));
+            let pages: Vec<_> = view.items.values().filter(|item|
+                matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://due.test")
+            ).collect();
+            assert_eq!(pages.len(), usize::from(selected));
+            if selected {
+                let page = pages[0];
+                assert_eq!(page.lifecycle, Lifecycle::Open);
+                assert!(!view.is_archived(&page.id));
+                assert_eq!(view.selected("w"), Some(page.id.as_str()));
+                Some(page.id.clone())
+            } else {
+                assert_eq!(view.selected("w"), Some(other.as_str()));
+                None
+            }
+        };
+        let recreated = store
             .with_replica(|r| {
-                assert_eq!(r.notices().len(), 1);
+                assert_eq!(r.notices().len(), usize::from(!selected));
                 assert_eq!(r.archive_removals()?, usize::from(expiry));
-                assert!(!r.local_workspace()?.items.contains_key(&id));
-                Ok(())
+                Ok(check(&r.local_workspace()?))
             })
             .unwrap();
         store
@@ -4235,12 +4259,13 @@ mod restore_notices {
         drop(hook);
         drop(store);
         let (_, ws) = Store::open_pinned(&path, None, own).unwrap();
+        assert_eq!(check(&ws), recreated);
         (notices, shared, ws.items.contains_key(&id))
     }
     #[test]
     fn store_removes_the_tab() {
         for expiry in [false, true] {
-            let (n, shared, local) = store_case(false, None, expiry);
+            let (n, shared, local) = store_case(false, None, expiry, false);
             assert_eq!(n.len(), 1);
             assert!(!shared && !local);
         }
@@ -4248,7 +4273,7 @@ mod restore_notices {
     #[test]
     fn store_restore_during_receive() {
         for expiry in [false, true] {
-            let (n, shared, local) = store_case(true, None, expiry);
+            let (n, shared, local) = store_case(true, None, expiry, false);
             assert_eq!(n.len(), 1);
             assert!(!shared && !local);
         }
@@ -4282,6 +4307,65 @@ mod restore_notices {
         drop(mac);
         let again = Replica::open(&p.a, &p.pa).map(|_| ());
         assert!(again.is_ok());
+    }
+
+    #[test]
+    fn failed_clear_import_requires_reopening_before_save() {
+        struct DuringSlot<'a>(&'a Pair);
+        impl Transport for DuringSlot<'_> {
+            fn execute(&self, r: Request) -> Result<Response, StoreError> {
+                let slot = r.url.ends_with("/slot");
+                let reply = self.0.relay.execute(r);
+                if slot {
+                    self.0.a.execute("INSERT INTO sync_outbox(intent,status) VALUES(x'00','state')", []).unwrap();
+                }
+                reply
+            }
+        }
+        let (ws, id) = archive_fixture();
+        let p = Pair::new(&ws);
+        p.a.execute_batch("CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY, intent BLOB, status TEXT)").unwrap();
+        let mut writer = Replica::open(&p.a, &p.pa).unwrap();
+        writer.clear_archive(std::slice::from_ref(&id)).unwrap();
+        let commits = p.relay.commits.borrow().len();
+        assert!(writer.sync(&archive_client(&DuringSlot(&p), A), &CONTENT, &CONTENT, NOW + 2, 128, &ws).is_err());
+        assert_eq!(p.a.execute("DELETE FROM sync_outbox", []).unwrap(), 1);
+        assert_eq!(p.relay.commits.borrow().len(), commits);
+        assert!(writer.save_pending().is_err());
+        drop(writer);
+        p.sync(true, NOW + 3, &ws);
+        assert_eq!(p.relay.commits.borrow().len(), commits + 1);
+        assert!(!Replica::open(&p.a, &p.pa).unwrap().workspace(&ws).unwrap().items.contains_key(&id));
+    }
+
+    #[test]
+    fn failed_dismiss_keeps_notice_and_requires_reopening() {
+        let (mut ws, id) = archive_fixture();
+        let other = tab(&mut ws, "https://other.test", "Other");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replica");
+        let p = Pair::with_database(&ws, Connection::open(&path).unwrap());
+        let mut restored = ws.clone();
+        restored.restore_item("w", &id).unwrap();
+        p.edits(&[ws.clone(), restored.clone()]);
+        p.delete(&[id], &ws);
+        assert_eq!(p.result(NOW + 3, &restored).len(), 1);
+        let mut writer = Replica::open(&p.a, &p.pa).unwrap();
+        let saved = writer.notices().to_vec();
+        p.a.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(writer.dismiss_restores(writer.restore_offset(), 1).is_err());
+        assert!(writer.notices().is_empty());
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert!(writer.save_pending().is_err());
+        drop(writer);
+        p.delete(std::slice::from_ref(&other), &ws);
+        let mut reopened = Replica::open(&p.a, &p.pa).unwrap();
+        assert_eq!(reopened.notices(), saved);
+        assert_eq!(reopened.sync(&archive_client(&p.relay, A), &CONTENT, &CONTENT, NOW + 5, 128, &restored).unwrap(), Progress::Current);
+        assert!(!reopened.workspace(&restored).unwrap().items.contains_key(&other));
+        assert_eq!(reopened.notices(), saved);
     }
 
     #[test]
@@ -4400,9 +4484,20 @@ mod restore_notices {
     }
 
     #[test]
+    fn selected_restore_is_recreated_once_across_pin_failures() {
+        for expiry in [false, true] {
+            for crash in [None, Some(false), Some(true)] {
+                let (notices, shared, local) = store_case(false, crash, expiry, true);
+                assert!(notices.is_empty());
+                assert!(!shared && !local);
+            }
+        }
+    }
+
+    #[test]
     fn crash_around_the_pin_write() {
         for after in [false, true] {
-            let (n, shared, local) = store_case(false, Some(after), true);
+            let (n, shared, local) = store_case(false, Some(after), true, false);
             assert_eq!(n.len(), 1);
             assert!(!shared && !local);
         }
@@ -5452,3 +5547,89 @@ fn archive_retention_sends_behind_a_hold_and_its_dependent_edit() {
 mod recovery;
 #[path = "rotation_switch.rs"]
 mod rotation_switch;
+
+#[test]
+fn clear_without_time_estimate_never_locks_during_requests() {
+    clear_clock(false, false);
+}
+
+#[test]
+fn clear_with_later_ticket_never_locks_during_requests() {
+    clear_clock(true, false);
+}
+
+#[test]
+fn clear_renews_ticket_expired_during_time_check() {
+    clear_clock(true, true);
+}
+
+fn clear_clock(ahead: bool, expire: bool) {
+    use ararat_core::sync::{clock::Reading, transport::RelayClock};
+
+    struct Clock<'a> {
+        relay: &'a LocalState,
+        clock: Arc<RelayClock>,
+        editor: Connection,
+        slots: Cell<usize>,
+        reads: Cell<usize>,
+        ahead: bool,
+        expire: bool,
+    }
+
+    impl Transport for Clock<'_> {
+        fn relay_clock(&self) -> Option<(Arc<RelayClock>, Option<Reading>)> {
+            let reading = (self.slots.get() == 0 || self.ahead).then(|| Reading {
+                boot: "one".into(),
+                monotonic_millis: 0,
+            });
+            Some((self.clock.clone(), reading))
+        }
+
+        fn execute(&self, request: Request) -> Result<Response, StoreError> {
+            self.editor.execute_batch("BEGIN IMMEDIATE; ROLLBACK").expect(&request.url);
+            if self.slots.get() > 0 && request.url.ends_with("/v1/time") {
+                self.reads.set(self.reads.get() + 1);
+            }
+            let slot = request.url.ends_with("/slot");
+            let mut response = self.relay.execute(request)?;
+            if slot {
+                self.slots.set(self.slots.get() + 1);
+                if self.ahead && self.slots.get() == 1 {
+                    let mut reply = decode(&response.body, LOG_LIMIT).unwrap();
+                    let ticket = reply.as_array_mut().unwrap()[0].as_array_mut().unwrap();
+                    ticket[2] = uint(NOW + 1);
+                    ticket[3] = uint(NOW + 6);
+                    self.relay.relay_time.set(if self.expire { NOW + 6 } else { NOW + 1 });
+                    response.body = encode(&reply);
+                }
+            }
+            Ok(response)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replica");
+    let db = Connection::open(&path).unwrap();
+    let pins = MemoryPins::default();
+    start(&db, &pins, A);
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    relay.relay_time.set(NOW);
+    let (ws, id) = archive_fixture();
+    let mut mac = Replica::open(&db, &pins).unwrap();
+    mac.queue_workspace(&Workspace::default(), &ws).unwrap();
+    mac.sync(&archive_client(&relay, A), &CONTENT, &CONTENT, NOW, 128, &ws).unwrap();
+    mac.clear_archive(std::slice::from_ref(&id)).unwrap();
+    let editor = Connection::open(&path).unwrap();
+    editor.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let net = Clock {
+        relay: &relay, clock: Default::default(), editor,
+        slots: Cell::new(0), reads: Cell::new(0), ahead, expire,
+    };
+    let client = archive_client(&net, A);
+    assert_eq!(client.time().unwrap(), NOW);
+    assert_eq!(mac.sync(&client, &CONTENT, &CONTENT, NOW, 128, &ws).unwrap(), Progress::Current);
+    assert!(net.reads.get() > 0);
+    assert_eq!(net.slots.get(), if expire { 2 } else { 1 });
+    assert!(!mac.workspace(&ws).unwrap().items.contains_key(&id));
+}

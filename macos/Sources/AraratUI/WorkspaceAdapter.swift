@@ -252,7 +252,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func deleteArchive(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
-        deleteArchiveRows({ try $0.deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
+        deleteArchiveRows({ try $0.deleteArchiveRow(windowId: self.windowID, id: id) }, completion: completion)
     }
 
     public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]>) {

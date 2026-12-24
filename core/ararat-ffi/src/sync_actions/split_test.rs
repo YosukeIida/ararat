@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "open_page_test.rs"]
+mod open_page;
+
 fn named(n: usize, folder: &str, added: &[String]) -> serde_json::Value {
     use serde_json::json;
     let mut data: serde_json::Value =
@@ -1201,6 +1204,8 @@ fn delete_during_restore(a: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAc
     drain(a, mac, group);
     drain(b, other, &peer.1);
     b.restore_item("w".into(), id.clone(), None).unwrap();
+    let ops = b.workspace.lock().unwrap().clear_selection("w");
+    b.store.write_confirmed(ops).unwrap();
     a.delete_archive_item("w".into(), id.clone()).unwrap();
     converge(a, mac, group, peer, other);
     assert!(!tabs(b).contains(&id));
@@ -1264,6 +1269,431 @@ fn wrap_inside_moving_folder() {
     inside_moving_folder(false);
 }
 
+/// Why each tab or folder may be gone. Built only from the edits the test runs and the workspace each Mac shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Removal { Clear, Delete, Expiry }
+
+#[derive(Clone, Debug)]
+struct Reason { mac: &'static str, step: u64, turn: u64, kind: Removal, knew: std::collections::BTreeMap<&'static str, u64> }
+
+#[derive(Default)]
+struct Losses {
+    step: u64,
+    known: std::collections::BTreeMap<&'static str, std::collections::BTreeMap<&'static str, u64>>,
+    relay: std::collections::BTreeMap<&'static str, u64>,
+    reasons: std::collections::BTreeMap<String, Vec<Reason>>,
+    restores: std::collections::BTreeMap<String, Vec<(&'static str, u64)>>,
+    touched: std::collections::BTreeMap<String, Vec<(&'static str, u64)>>,
+    history: std::collections::BTreeMap<String, Vec<String>>,
+    removed_roots: std::collections::BTreeSet<String>,
+    left: Vec<String>,
+    shelved: std::collections::BTreeMap<String, Vec<(&'static str, u64)>>,
+    turn: u64,
+    sends: std::collections::BTreeMap<&'static str, Vec<(u64, u64, bool)>>,
+    cleared_panes: std::collections::BTreeMap<(String, u64), Vec<String>>,
+    emptied: std::collections::BTreeMap<String, Vec<(&'static str, u64, &'static str)>>,
+    filed: std::collections::BTreeMap<String, (&'static str, Vec<String>)>,
+    deleted_folders: std::collections::BTreeMap<String, Vec<&'static str>>,
+    allowed: std::collections::BTreeMap<&'static str, u64>,
+}
+
+impl Losses {
+    /// The first sync of `mac` after `step`: its turn, and whether it left nothing unsent.
+    fn sent_at(&self, mac: &str, step: u64) -> Option<(u64, bool)> {
+        self.sends.get(mac)?.iter().find(|(upto, _, _)| *upto >= step).map(|(_, turn, all)| (*turn, *all))
+    }
+
+    /// When the relay took what `mac` did at `step`. None when a held edit makes that unknown.
+    fn accepted_at(&self, mac: &str, step: u64) -> Option<u64> {
+        self.sent_at(mac, step).filter(|(_, all)| *all).map(|(turn, _)| turn)
+    }
+
+    fn allow(&mut self, name: &'static str, text: String) {
+        eprintln!("allowed {name}: {text}");
+        *self.allowed.entry(name).or_default() += 1;
+    }
+
+    /// That Mac had not synced between `step` and `clear`.
+    fn waited(&self, clear: &Reason, step: u64) -> bool {
+        step <= clear.step && self.sent_at(clear.mac, step).is_none_or(|(turn, _)| turn > clear.turn)
+    }
+
+    /// The Mac that cleared `id` had just deleted the folder, space or split holding it, and had not sent that yet (TASK-185).
+    fn cleared_after_own_deletion(&self, clear: &Reason, id: &str) -> Option<&'static str> {
+        self.emptied.get(id)?.iter().rfind(|(who, step, _)| *who == clear.mac && self.waited(clear, *step)).map(|(_, _, kind)| *kind)
+    }
+
+    /// Another Mac had put `id` in a folder that the clearing Mac deleted, and the clearing Mac's own archive of it was not sent yet (93061).
+    fn cleared_from_a_deleted_folder(&self, clear: &Reason, id: &str) -> bool {
+        self.filed.get(id).is_some_and(|(who, folders)| *who != clear.mac
+            && folders.iter().any(|folder| self.deleted_folders.get(folder).is_some_and(|by| by.contains(&clear.mac))))
+            && self.shelved.get(id).into_iter().flatten().any(|(who, step)| *who == clear.mac && self.waited(clear, *step))
+    }
+
+    /// The Mac that cleared `id` had put it in Archive itself, and the relay took that after the restore on `mac`.
+    fn cleared_own_archive(&self, mac: &str, id: &str, restored: u64) -> Option<String> {
+        let taken = self.accepted_at(mac, restored)?;
+        self.reasons.get(id)?.iter().filter(|r| r.mac != mac && r.kind == Removal::Clear).find_map(|clear| {
+            let (_, step) = self.shelved.get(id)?.iter().rfind(|(who, step)| *who == clear.mac && *step <= clear.step)?;
+            let turn = self.accepted_at(clear.mac, *step)?;
+            (turn > taken).then(|| format!("{} archived it itself at {step} (accepted {turn}) and cleared it at {}, {mac}'s restore at {restored} (accepted {taken})", clear.mac, clear.step))
+        })
+    }
+
+    fn tracked(view: &ararat_core::model::Workspace) -> impl Iterator<Item = &String> {
+        use ararat_core::model::ItemKind;
+        view.items.values().filter(|i| matches!(i.kind, ItemKind::Tab { .. } | ItemKind::Folder)).map(|i| &i.id)
+    }
+
+    fn path(view: &ararat_core::model::Workspace, id: &str) -> Vec<String> {
+        let mut path: Vec<String> = vec![];
+        let mut next = Some(id.to_owned());
+        while let Some(id) = next.filter(|id| !path.contains(id)) {
+            next = view.items.get(&id).and_then(|i| i.membership.parent.as_ref().map(|p| p.to_string()));
+            path.push(id);
+        }
+        path
+    }
+
+    fn hidden(view: &ararat_core::model::Workspace, id: &str) -> bool {
+        use ararat_core::model::{ItemKind, Lifecycle::{Archived, Closed}};
+        let owner = view.items.get(id).and_then(|i| i.profile_id);
+        Self::path(view, id).iter().filter_map(|id| view.items.get(id))
+            .take_while(|i| i.profile_id == owner || matches!(i.kind, ItemKind::Container))
+            .any(|i| matches!(i.lifecycle, Archived | Closed))
+    }
+
+    fn note(&mut self, id: &str, text: String) {
+        self.history.entry(id.to_owned()).or_default().push(format!("{} {text}", self.step));
+    }
+
+    fn reason(&mut self, id: &str, mac: &'static str, kind: Removal) {
+        let knew = self.known.get(mac).cloned().unwrap_or_default();
+        self.note(id, format!("{mac} {kind:?}"));
+        self.reasons.entry(id.to_owned()).or_default().push(Reason { mac, step: self.step, turn: self.turn, kind, knew });
+    }
+
+    fn edit(&mut self, mac: &'static str, before: &ararat_core::model::Workspace, after: &ararat_core::model::Workspace,
+        cleared: &[String], deletes: bool) {
+        self.step += 1;
+        self.known.entry(mac).or_default().insert(mac, self.step);
+        for id in Self::tracked(before).filter(|id| !after.items.contains_key(*id)) {
+            assert!(deletes, "{mac} lost {id} in an edit that deletes nothing: {:?}", self.history.get(id));
+            self.reason(id, mac, Removal::Delete);
+        }
+        for id in before.items.keys().chain(after.items.keys()).filter(|id| before.items.get(*id) != after.items.get(*id)) {
+            self.touched.entry(id.to_string()).or_default().push((mac, self.step));
+        }
+        for space in before.spaces.iter().filter(|old| !after.spaces.iter().any(|space| space.id == old.id)) {
+            for root in [&space.today, &space.pinned].into_iter().chain(&space.favorites) {
+                self.touched.entry(root.to_string()).or_default().push((mac, self.step));
+                self.removed_roots.insert(root.to_string());
+            }
+        }
+        let is_folder = |id: &String| matches!(before.items.get(id).map(|i| &i.kind), Some(ararat_core::model::ItemKind::Folder));
+        for folder in before.items.keys().map(|id| id.to_string()).filter(|id| is_folder(id) && !after.items.contains_key(id)) {
+            self.deleted_folders.entry(folder).or_default().push(mac);
+        }
+        let is_split = |id: &String| matches!(before.items.get(id).map(|i| &i.kind), Some(ararat_core::model::ItemKind::Split { .. }));
+        let splits = before.items.keys().filter(|id| is_split(id));
+        for id in Self::tracked(before).chain(splits).filter(|id| after.items.contains_key(*id)) {
+            let path = Self::path(before, id);
+            let gone = |root: &String| after.items.get(root).is_none() || before.spaces.iter()
+                .any(|s| [&s.today, &s.pinned].into_iter().chain(&s.favorites).any(|r| r.to_string() == *root) && !after.spaces.iter().any(|now| now.id == s.id));
+            let kind = if is_split(id) {
+                let Some(parent) = path.get(1) else { continue };
+                if !gone(parent) || !(is_folder(parent) || before.spaces.iter().any(|s| s.owns_root(parent))) { continue; }
+                "empty-split"
+            } else if path[1..].iter().any(|p| is_folder(p) && gone(p)) { "folder" }
+                else if path[1..].iter().any(|p| !is_split(p) && gone(p)) { "space" }
+                else if Self::hidden(before, id) && path[1..].iter().any(|p| gone(p)) { "split" } else { continue };
+            self.emptied.entry(id.clone()).or_default().push((mac, self.step, kind));
+        }
+        for id in Self::tracked(after) {
+            let parent = |view: &ararat_core::model::Workspace| view.items.get(id).and_then(|i| i.membership.parent.as_ref().map(|p| p.to_string()));
+            if parent(before) != parent(after) {
+                let folders = Self::path(after, id)[1..].iter()
+                    .filter(|p| matches!(after.items.get(*p).map(|i| &i.kind), Some(ararat_core::model::ItemKind::Folder))).cloned().collect();
+                self.filed.insert(id.clone(), (mac, folders));
+            }
+            let old = before.items.get(id);
+            let (was, is) = (old.is_none() || Self::hidden(before, id), Self::hidden(after, id));
+            if was != is { self.note(id, format!("{mac} {}", if is { "archived" } else { "opened" })); }
+            if old.is_some() && !was && is { self.shelved.entry(id.clone()).or_default().push((mac, self.step)); }
+            if was && !is {
+                self.restores.entry(id.clone()).or_default().push((mac, self.step));
+                let sent = self.relay.get(mac).copied().unwrap_or_default();
+                if let Some(reasons) = self.reasons.get_mut(id) {
+                    reasons.retain(|r| r.mac != mac || r.kind == Removal::Expiry || r.step <= sent);
+                }
+            }
+        }
+        for id in cleared {
+            self.reason(id, mac, Removal::Clear);
+            if is_split(id) {
+                let panes: Vec<_> = before.items.values().filter(|i| i.membership.parent.as_ref() == Some(id)
+                    && matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).map(|i| i.id.clone()).collect();
+                if !panes.is_empty() && panes.iter().all(|p| cleared.contains(p)) {
+                    self.cleared_panes.insert((id.clone(), self.step), panes);
+                }
+            }
+        }
+    }
+
+    fn expire(&mut self, mac: &'static str, view: &ararat_core::model::Workspace) {
+        self.step += 1;
+        let today: Vec<_> = view.spaces.iter().map(|s| s.today.to_string()).collect();
+        for id in Self::tracked(view) {
+            if Self::hidden(view, id) || Self::path(view, id).iter().any(|p| today.contains(p)) {
+                self.reason(id, mac, Removal::Expiry);
+            }
+        }
+    }
+
+    fn received(&mut self, mac: &'static str, w: &WorkspaceStore, before: &ararat_core::model::Workspace, pending: u64) {
+        let after = w.store.replica_local().unwrap();
+        self.turn += 1;
+        if let Some(step) = self.known.get(mac).and_then(|k| k.get(mac)) {
+            self.sends.entry(mac).or_default().push((*step, self.turn, pending == 0));
+        }
+        let known = self.known.entry(mac).or_default();
+        for (from, step) in &*known {
+            let seen = self.relay.entry(from).or_default();
+            *seen = (*seen).max(*step);
+        }
+        *known = self.relay.clone();
+        for id in Self::tracked(&after).filter(|id| !before.items.contains_key(*id)) {
+            self.history.entry(id.clone()).or_default().push(format!("{} {mac} received", self.step));
+        }
+        for id in Self::tracked(before).filter(|id| !after.items.contains_key(*id)) {
+            let history = self.history.entry(id.clone()).or_default();
+            history.push(format!("{} {mac} saw it disappear", self.step));
+            let reasons = self.reasons.get(id).map(Vec::as_slice).unwrap_or_default();
+            assert!(!reasons.is_empty(), "{mac} lost {id} without a reason: {history:#?}");
+            let restored = self.restores.get(id).into_iter().flatten().filter(|r| r.0 == mac).map(|r| r.1).max();
+            let settled = restored.is_none_or(|step| reasons.iter().any(|r| r.knew.get(mac).is_some_and(|seen| *seen >= step)));
+            if !settled && !Self::hidden(before, id) && matches!(before.items[id].kind, ararat_core::model::ItemKind::Tab { .. }) {
+                use ararat_core::sync::replica::Notice;
+                let told = w.store.with_replica(|r| Ok(r.notices().iter()
+                    .any(|n| matches!(n, Notice::RestoreDiscarded { key, .. } if key.id == *id)))).unwrap();
+                let page = Self::page(before, id);
+                let again = Self::tracked(&after).any(|new| !before.items.contains_key(new)
+                    && matches!(after.items[new].kind, ararat_core::model::ItemKind::Tab { .. }) && Self::page(&after, new) == page);
+                if !told && !again && let Some(why) = restored.and_then(|step| self.cleared_own_archive(mac, id, step)) {
+                    self.allow("own-archive", format!("{mac} lost the restored tab {id}: {why}"));
+                    continue;
+                }
+                let emptied = self.reasons.get(id).into_iter().flatten().filter(|r| r.mac != mac && r.kind == Removal::Clear)
+                    .any(|clear| self.cleared_after_own_deletion(clear, id) == Some("folder")
+                        && restored.and_then(|step| self.accepted_at(mac, step))
+                            .is_some_and(|taken| self.accepted_at(clear.mac, clear.step).is_some_and(|turn| taken < turn)));
+                if !told && !again && emptied {
+                    self.allow("185-lost", format!("{mac} lost the restored tab {id}: {:?}", self.history.get(id)));
+                    continue;
+                }
+                assert!(told || again, "{mac} lost the restored tab {id} without a notice: {:#?} {reasons:?}", self.history.get(id));
+            }
+        }
+        if pending > 0 { return; }
+        let mut kept = vec![];
+        for (id, reasons) in &self.reasons {
+            let Some(clear) = reasons.iter().rfind(|r| r.mac == mac && r.kind == Removal::Clear) else { continue };
+            if !after.items.contains_key(id) || !Self::hidden(&after, id) { continue; }
+            let inside = before.items.keys().filter(|child| Self::path(before, child).contains(id)).map(|child| child.to_string());
+            let around: Vec<_> = Self::path(before, id).into_iter().chain(Self::path(&after, id)).chain(inside).collect();
+            let edited = around.iter().any(|id| self.touched.get(id).into_iter().flatten()
+                .any(|(from, step)| *step > clear.step || *from != mac && clear.knew.get(from).is_none_or(|seen| seen < step)));
+            let source = after.items[id].archive.as_ref().and_then(|info| info.source_today.as_ref()).map(|root| root.to_string());
+            let split = matches!(after.items[id].kind, ararat_core::model::ItemKind::Split { .. });
+            if !edited && !split && around.iter().chain(&source).any(|id| self.removed_roots.contains(id)) {
+                if !self.left.contains(id) {
+                    eprintln!("known: {mac} kept {id} in Archive after Clear, its space was deleted: {:?}", self.history.get(id));
+                    self.left.push(id.clone());
+                }
+                continue;
+            }
+            let clear = clear.clone();
+            let name = match self.cleared_after_own_deletion(&clear, id) {
+                Some("empty-split") if split && after.is_archived(id)
+                    && !after.items.values().any(|i| i.membership.parent.as_ref() == Some(id))
+                    && self.cleared_panes.get(&(id.clone(), clear.step))
+                        .is_some_and(|panes| panes.iter().all(|p| !after.items.contains_key(p))) => Some("185-kept-empty-split"),
+                Some("empty-split") => None,
+                Some("folder") => Some("185-kept-folder"),
+                Some("split") => Some("185-kept-split"),
+                Some(_) => Some("185-kept-space"),
+                None => self.cleared_from_a_deleted_folder(&clear, id).then_some("93061-kept"),
+            };
+            if !edited && let Some(name) = name {
+                let mark = format!("{id} {}", clear.step);
+                if !self.left.contains(&mark) {
+                    self.left.push(mark);
+                    kept.push((name, format!("{mac} kept {id} after Clear: {:?}", self.history.get(id))));
+                }
+                continue;
+            }
+            assert!(edited, "{mac} kept {id} after Clear: {:#?}", self.history.get(id));
+        }
+        for (name, text) in kept { self.allow(name, text); }
+    }
+
+    fn page(view: &ararat_core::model::Workspace, id: &str) -> (Option<String>, String) {
+        let item = &view.items[id];
+        let ararat_core::model::ItemKind::Tab { url, .. } = &item.kind else { panic!("{id} is not a tab") };
+        (item.title.clone(), url.to_string())
+    }
+
+    /// The open tab each window shows: the selected tab, or the last used pane of the selected split.
+    fn shown(view: &ararat_core::model::Workspace) -> Vec<(String, String)> {
+        use ararat_core::model::{ItemKind, Lifecycle};
+        view.windows.iter().filter_map(|(window, state)| {
+            let selected = state.selected.as_ref().filter(|id| view.items.contains_key(*id))?;
+            let panes: Vec<_> = Self::tracked(view).filter(|id| matches!(view.items[*id].kind, ItemKind::Tab { .. })
+                && view.items[*id].lifecycle == Lifecycle::Open && !Self::hidden(view, id)
+                && Self::path(view, id).contains(selected)).collect();
+            let id = state.history.iter().find(|id| panes.contains(id)).or_else(|| panes.first().copied())?;
+            Some((window.to_string(), id.to_string()))
+        }).collect()
+    }
+
+    /// A tab a window shows comes back under a new ID when another Mac deletes it.
+    /// It becomes a notice only when this Mac has no space left for its profile.
+    fn keeps_shown_tabs(&self, mac: &str, w: &WorkspaceStore, before: &ararat_core::model::Workspace) {
+        use ararat_core::sync::replica::Notice;
+        let after = &w.store.replica_local().unwrap();
+        let mut made = std::collections::BTreeMap::new();
+        for (window, id) in Self::shown(before).into_iter().filter(|(_, id)| !after.items.contains_key(id)) {
+            if self.reasons.get(&id).into_iter().flatten().all(|r| r.mac == mac) { continue; }
+            let page = Self::page(before, &id);
+            let now = Self::shown(after).into_iter().find(|(w, _)| *w == window).map(|(_, id)| id)
+                .filter(|new| !before.items.contains_key(new) && Self::page(after, new) == page);
+            let owner = before.items[&id].profile_id;
+            let homeless = !after.spaces.iter().any(|s| after.logical_profile_id(s.profile.directory()) == owner);
+            let told = homeless && w.store.with_replica(|r| Ok(r.notices().iter()
+                .any(|n| matches!(n, Notice::RestoreDiscarded { key, .. } if key.id == id)))).unwrap();
+            println!("shown tab {id} deleted elsewhere: again {} told {told}", now.is_some());
+            assert!(now.is_some() || told, "{mac} window {window} lost the shown tab {id} {page:?}: {:#?}", self.history.get(&id));
+            assert_eq!(made.entry(id.clone()).or_insert_with(|| now.clone()), &now, "{mac} made more than one tab for {id}");
+        }
+    }
+
+    fn drain(&mut self, mac: &'static str, w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
+        let before = w.store.replica_local().unwrap();
+        let pending = drain(w, m, g);
+        self.received(mac, w, &before, pending);
+        self.keeps_shown_tabs(mac, w, &before);
+        pending
+    }
+}
+
+/// The third Mac syncs once and is then away for a year: it asks, and after the answer all three match.
+#[test]
+#[ignore]
+fn third_mac_away_for_a_year() {
+    let (a, mac, dir, group, peer, other) = pair();
+    converge(&a, &mac, &group, &peer, &other);
+    let (c, third) = second(&dir, "middle");
+    let joined = admit(&a, &mac, &group, &c, &third, dir.join("before-middle").display().to_string());
+    install(&joined, &third).unwrap();
+    assert_eq!(drain(&c, &third, &joined.1), 0);
+    for turn in 0..26 {
+        if turn == 1 { gone_tab(&a, "while-away"); }
+        advance(14 * 86_400_000);
+        drain(&a, &mac, &group);
+        drain(&peer.0, &other, &peer.1);
+    }
+    let first = c.run_replica_sync(joined.1.credential_bytes().unwrap(), third.clone(), true, false).unwrap();
+    let SyncReplicaProgress::Review { review } = first.progress else { panic!("expected review") };
+    assert!(matches!(review.reason, SyncResetReason::ClockConflict));
+    c.confirm_replica_reset(review).unwrap();
+    for _ in 0..2 {
+        assert_eq!(drain(&c, &third, &joined.1), 0);
+        converge(&a, &mac, &group, &peer, &other);
+    }
+    assert_eq!(drain(&c, &third, &joined.1), 0);
+    same_contents(&a, &c);
+    same_contents(&a, &peer.0);
+}
+
+/// Runs one edit and records it the way `random_edits` does.
+fn recorded(losses: &mut Losses, mac: &'static str, w: &WorkspaceStore, clear: bool, edit: impl FnOnce(&WorkspaceStore)) {
+    let before = w.store.replica_local().unwrap();
+    let mut cleared = vec![];
+    if clear {
+        let items = w.replica_clear_archive_preview("w".into()).unwrap();
+        cleared = items.iter().map(|i| i.id.clone()).collect();
+        w.confirm_replica_clear_archive("w".into(), items).unwrap();
+    }
+    edit(w);
+    losses.edit(mac, &before, &w.store.replica_local().unwrap(), &cleared, true);
+}
+
+#[test]
+#[ignore]
+fn losses_allow_clearing_what_the_same_mac_archived() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let (b, x) = (&peer.0, gone_tab(&a, "x"));
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let mut losses = Losses::default();
+    recorded(&mut losses, "A", &a, false, |a| { a.archive_item("w".into(), x.clone()).unwrap(); });
+    recorded(&mut losses, "A", &a, false, |a| { a.restore_item("w".into(), x.clone(), None).unwrap(); gone_tab(a, "y"); });
+    advance(61_000);
+    losses.drain("A", &a, &mac, &group);
+    recorded(&mut losses, "B", b, false, |b| { b.archive_item("w".into(), x.clone()).unwrap(); });
+    recorded(&mut losses, "B", b, true, |_| {});
+    advance(61_000);
+    losses.drain("B", b, &other, &peer.1);
+    losses.drain("A", &a, &mac, &group);
+    assert!(!a.store.replica_local().unwrap().items.contains_key(&x));
+}
+
+fn restore_against_clear(folder: bool) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let (b, x) = (&peer.0, gone_tab(&a, "x"));
+    a.create_folder("w".into(), "f".into(), "F".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    a.move_item("w".into(), x.clone(), "f".into(), 0, false).unwrap();
+    gone_tab(&a, "y");
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let mut losses = Losses::default();
+    recorded(&mut losses, "A", &a, false, |a| { a.archive_item("w".into(), x.clone()).unwrap(); });
+    advance(61_000);
+    losses.drain("A", &a, &mac, &group);
+    losses.drain("B", b, &other, &peer.1);
+    if folder { recorded(&mut losses, "A", &a, false, |a| { a.delete_folder("w".into(), "f".into()).unwrap(); }); }
+    recorded(&mut losses, "A", &a, true, |_| {});
+    recorded(&mut losses, "B", b, false, |b| { b.restore_item("w".into(), x.clone(), None).unwrap(); gone_tab(b, "z"); });
+    advance(61_000);
+    losses.drain("B", b, &other, &peer.1);
+    losses.drain("A", &a, &mac, &group);
+    losses.drain("B", b, &other, &peer.1);
+    let open = |w: &WorkspaceStore| {
+        let view = w.store.replica_local().unwrap();
+        view.items.contains_key(&x) && !view.is_archived(&x)
+    };
+    if folder {
+        assert_eq!((open(&a), open(b)), (false, false), "TASK-185 no longer loses the tab");
+        assert_eq!(losses.allowed, [("185-lost", 1)].into());
+        return;
+    }
+    assert_eq!((open(&a), open(b)), (true, true));
+    assert!(losses.allowed.is_empty());
+    let before = b.store.replica_local().unwrap();
+    b.archive_item("w".into(), x.clone()).unwrap();
+    b.delete_archive_item("w".into(), x.clone()).unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| losses.received("B", b, &before, 0))).unwrap_err();
+    assert!(caught.downcast_ref::<String>().unwrap().starts_with(&format!("B lost the restored tab {x} without a notice")));
+}
+
+#[test]
+#[ignore]
+fn losses_catch_a_restore_cleared_from_the_archive_of_another_mac() { restore_against_clear(false); }
+
+#[test]
+#[ignore]
+fn losses_catch_a_restore_cleared_after_its_folder_was_deleted() { restore_against_clear(true); }
+
 #[test]
 #[ignore]
 fn random_edits() {
@@ -1280,6 +1710,9 @@ fn random_edits() {
     NOW.fetch_add(seed % 1000, SeqCst);
     let (mut a, mac, dir, group, mut peer, other) = pair();
     let acts = if seed < 10_000 { 14 } else { 17 };
+    let clears = seed >= 1_000_000;
+    let mut losses = Losses::default();
+    let mut undo: Vec<(&str, Arc<crate::ClearTodayUndo>)> = vec![];
     import_data(&a, little());
     import(&a, 100, "pin-named");
     assert_eq!(drain(&a, &mac, &group), 0);
@@ -1314,10 +1747,10 @@ fn random_edits() {
         assert_eq!(drain(&a, &mac, &group), 0);
         assert_eq!(drain(&peer.0, &other, &peer.1), 0);
         let join_step = rng.gen_range(3..27);
-        let mut middle = None;
+        let mut middle: Option<(AdmittedPeer, Arc<Mac>)> = None;
         for step in 0..30 {
             for _ in 0..rng.gen_range(1..6) {
-                let (who, w) = if rng.gen_bool(0.3) {
+                let (who, w): (&'static str, _) = if rng.gen_bool(0.3) {
                     ("B", &peer.0)
                 } else {
                     ("A", &a)
@@ -1361,7 +1794,8 @@ fn random_edits() {
                     }
                 };
                 let name = format!("n{seed}-{step}-{}", rng.gen_range(0..1_000_000));
-                let act = if rng.gen_bool(0.35) { rng.gen_range(17..25) } else { rng.gen_range(0..acts) };
+                let mut cleared = vec![];
+                let act = if clears && rng.gen_bool(0.35) { rng.gen_range(25..31) } else if rng.gen_bool(0.35) { rng.gen_range(17..25) } else { rng.gen_range(0..acts) };
                 let item = if rng.gen_bool(0.5) {
                     pick(&live, &mut rng)
                 } else {
@@ -1408,15 +1842,18 @@ fn random_edits() {
                         if act == 6 {
                             w.restore_item("w".into(), id, None)
                         } else {
-                            w.delete_archive_item("w".into(), id)
+                            cleared = view.items.keys().filter(|child| Losses::path(&view, child).contains(&id))
+                                .map(|child| child.to_string()).collect();
+                            w.delete_archive_row("w".into(), id)
                         }
                         .map(|_| ())
                     }
-                    8 => {
+                    8 | 26 => {
                         let items = w.replica_clear_archive_preview("w".into()).unwrap();
                         if items.is_empty() {
                             continue;
                         }
+                        cleared = items.iter().map(|i| i.id.clone()).collect();
                         trail.push(format!(
                             "clear {:?}",
                             items.iter().map(|i| &i.id).collect::<Vec<_>>()
@@ -1518,6 +1955,37 @@ fn random_edits() {
                             w.move_item("w".into(), id, target.clone(), 0, false).map(|_| ())
                         }
                     }
+                    25 => {
+                        let space = &view.spaces[rng.gen_range(0..view.spaces.len() as u64) as usize].id;
+                        w.show_space("w".into(), space.clone()).and_then(|_| w.live_archive_today("w".into(), space.clone(), None)).map(|today| {
+                            undo.retain(|(mac, _)| *mac != who);
+                            undo.extend(today.batch.filter(|_| today.has_items).map(|batch| (who, batch)));
+                        })
+                    }
+                    27 => {
+                        let Some(index) = undo.iter().position(|(mac, _)| *mac == who) else { continue };
+                        w.undo_clear_today("w".into(), undo.remove(index).1).map(|_| ())
+                    }
+                    28 => {
+                        let waiting = arch.iter().filter(|id| losses.reasons.get(*id).into_iter().flatten()
+                            .any(|r| r.mac == who && r.kind == Removal::Clear)).cloned().collect();
+                        let id = pick(&waiting, &mut rng);
+                        trail.push(format!("restore cleared {id}"));
+                        w.restore_item("w".into(), id, None).map(|_| ())
+                    }
+                    29 => {
+                        let again = live.iter().filter(|id| losses.restores.get(*id).into_iter().flatten().any(|r| r.0 == who)
+                            && matches!(view.items[*id].kind, ararat_core::model::ItemKind::Tab { .. })).cloned().collect();
+                        let id = pick(&again, &mut rng);
+                        trail.push(format!("archive again {id}"));
+                        w.archive_item("w".into(), id).map(|_| ())
+                    }
+                    30 => {
+                        let splits = live.iter().filter(|id| matches!(view.items[*id].kind, ararat_core::model::ItemKind::Split { .. })).cloned().collect();
+                        let id = pick(&splits, &mut rng);
+                        trail.push(format!("archive split {id}"));
+                        w.archive_item("w".into(), id).map(|_| ())
+                    }
                     _ => {
                         let s = view.spaces[rng.gen_range(0..view.spaces.len() as u64) as usize]
                             .id
@@ -1529,6 +1997,8 @@ fn random_edits() {
 
                 let now = w.store.replica_local().unwrap();
                 now.check_tree().unwrap();
+                if r.is_err() { cleared.clear(); }
+                losses.edit(who, &view, &now, &cleared, matches!(act, 7 | 21 | 24));
                 trail.push(format!(
                     "result {r:?} created {:?}",
                     now.items
@@ -1545,17 +2015,52 @@ fn random_edits() {
                     }
                 }
                 trail.push(format!("{step} archived {ids:?}"));
+                for _ in 0..2 {
+                    losses.drain("A", &a, &mac, &group);
+                    losses.drain("B", &peer.0, &other, &peer.1);
+                }
                 converge(&a, &mac, &group, &peer, &other);
-                advance_364_days(&a, &mac, &group, &peer, &other);
-                peer.0.restore_item("w".into(), ids[0].clone(), None).unwrap();
+                let shown = [&a, &peer.0].map(|w| w.store.replica_local().unwrap());
+                losses.expire("time", &shown[0]);
+                for _ in 0..26 {
+                    advance(14 * 86_400_000);
+                    drain(&a, &mac, &group);
+                    drain(&peer.0, &other, &peer.1);
+                    if let Some((joined, third)) = &middle { drain(&joined.0, third, &joined.1); }
+                }
+                losses.received("A", &a, &shown[0], 0);
+                losses.received("B", &peer.0, &shown[1], 0);
+                let mut restore = |id: &String| {
+                    let before = peer.0.store.replica_local().unwrap();
+                    peer.0.restore_item("w".into(), id.clone(), None).unwrap();
+                    losses.edit("B", &before, &peer.0.store.replica_local().unwrap(), &[], false);
+                };
+                assert_eq!((a.replica_pending().unwrap().edits, peer.0.replica_pending().unwrap().edits), (0, 0));
+                let commits = |m: &Arc<Mac>| m.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count();
+                let sent_b = commits(&other);
+                restore(&ids[0]);
                 advance(86_400_000);
                 drain(&a, &mac, &group);
-                peer.0.restore_item("w".into(), ids[3].clone(), None).unwrap();
+                restore(&ids[3]);
+                let deleted = || { let view = a.store.replica_local().unwrap(); [0, 3].map(|i: usize| !view.items.contains_key(&ids[i])) };
+                let mut gone_first = if commits(&other) == sent_b { deleted() } else { [false; 2] };
+                for _ in 0..3 {
+                    losses.drain("A", &a, &mac, &group);
+                    if commits(&other) == sent_b { gone_first = deleted(); }
+                    losses.drain("B", &peer.0, &other, &peer.1);
+                }
+                let kept: Vec<usize> = [0, 3].into_iter().zip(gone_first).filter(|(_, gone)| !gone).map(|(i, _)| i).collect();
                 converge(&a, &mac, &group, &peer, &other);
                 let removed = a.store.with_replica(|r| r.archive_removals()).unwrap();
-                eprintln!("expiry seed={seed} removed={removed}");
-                assert!(removed >= ids.len());
-                assert!(ids.iter().all(|id| !peer.0.store.replica_local().unwrap().items.contains_key(id)));
+                eprintln!("expiry seed={seed} removed={removed} kept={kept:?}");
+                assert!(removed >= ids.len() - kept.len());
+                for (i, id) in ids.iter().enumerate() {
+                    for w in [&a, &peer.0] {
+                        let view = w.store.replica_local().unwrap();
+                        assert_eq!(view.items.contains_key(id) && !view.is_archived(id), kept.contains(&i), "expiry item {i} {id}, kept {kept:?}");
+                        assert!(kept.contains(&i) || !view.items.contains_key(id), "expiry item {i} {id} stays in Archive");
+                    }
+                }
             }
             if step == seed % 30 {
                 let mut ids = tabs(&a);
@@ -1569,7 +2074,7 @@ fn random_edits() {
             advance(61_000);
             if step == join_step {
                 trail.push(format!("{step} join middle"));
-                assert_eq!(drain(&a, &mac, &group), 0);
+                assert_eq!(losses.drain("A", &a, &mac, &group), 0);
                 let (c, third) = second(&dir, "middle");
                 let joined = admit(&a, &mac, &group, &c, &third, dir.join("before-middle").display().to_string());
                 install(&joined, &third).unwrap();
@@ -1578,11 +2083,11 @@ fn random_edits() {
             }
             if rng.gen_bool(0.4) {
                 trail.push(format!("{step} A sync"));
-                drain(&a, &mac, &group);
+                losses.drain("A", &a, &mac, &group);
             }
             if rng.gen_bool(0.3) {
                 trail.push(format!("{step} B sync"));
-                drain(&peer.0, &other, &peer.1);
+                losses.drain("B", &peer.0, &other, &peer.1);
             }
             if rng.gen_bool(0.2) {
                 trail.push(format!("{step} restart A"));
@@ -1596,10 +2101,23 @@ fn random_edits() {
             for w in [&a, &peer.0] { w.store.replica_local().unwrap().check_tree().unwrap(); }
         }
         advance(61_000);
+        for _ in 0..2 {
+            losses.drain("A", &a, &mac, &group);
+            losses.drain("B", &peer.0, &other, &peer.1);
+        }
         converge(&a, &mac, &group, &peer, &other);
+        eprintln!("removal reasons={} restores={}", losses.reasons.len(), losses.restores.len());
+        eprintln!("allowed by reason {:?}", losses.allowed);
         advance(61_000);
         let (joined, third) = middle.unwrap();
+        let shown = joined.0.store.replica_local().unwrap();
         assert_eq!(drain(&joined.0, &third, &joined.1), 0);
+        losses.keeps_shown_tabs("C", &joined.0, &shown);
+        for _ in 0..2 {
+            losses.drain("A", &a, &mac, &group);
+            losses.drain("B", &peer.0, &other, &peer.1);
+            assert_eq!(drain(&joined.0, &third, &joined.1), 0);
+        }
         same_contents(&a, &joined.0);
         let targets = |w: &WorkspaceStore| {
             let view = w.store.replica_local().unwrap();
@@ -1635,8 +2153,13 @@ fn random_edits() {
         a.delete_folder("w".into(), "temp-folder".into()).unwrap();
         a.live_delete_space("w".into(), "temporary".into()).unwrap();
         reorder_and_close(&a, &mac, &group);
+        let shown = a.store.replica_local().unwrap();
+        losses.expire("time", &shown);
         let (c, third) = late_join(&a, &mac, &dir, &group, seed % 2 == 0);
+        losses.received("A", &a, &shown, 0);
+        let shown = a.store.replica_local().unwrap();
         reset_absent(&a, &mac, &group, &peer, &other, Some((&c, &third)));
+        losses.received("A", &a, &shown, 0);
         same_contents(&a, &c.0);
         assert_eq!(targets(&a), targets(&c.0));
         let kinds = ["archive", "favorites", "split", "folder", "profile"];
@@ -5152,6 +5675,7 @@ fn concurrent_placement(cycle: bool, n: usize, reset: bool, phrase: bool) {
     install(&j,&third).unwrap();
     converge(&a,&mac,&group,&peer,&other);
     assert_eq!(drain(&c,&third,&j.1),0);
+    let shown = a.store.replica_local().unwrap();
     if cycle {
         a.move_item(w(),"folder".into(),"side".into(),0,false).unwrap();
         peer.0.move_item(w(),"side".into(),"folder".into(),0,false).unwrap();
@@ -5203,6 +5727,10 @@ fn concurrent_placement(cycle: bool, n: usize, reset: bool, phrase: bool) {
     if reset { same_contents(&a,&c); return; }
     let (late,_) = late_join(&c,&third,&dir,&j.1,false);
     advance(61_000);
+    for (name, w) in [("C", &c), ("late", &late.0)] {
+        let view = w.store.replica_local().unwrap();
+        for id in Losses::tracked(&shown) { assert!(view.items.contains_key(id), "{name} lost {id}"); }
+    }
     if cycle { same_contents(&late.0,&c); return; }
     converge(&a,&mac,&group,&peer,&other);
     same_contents(&a,&c);
@@ -7026,3 +7554,814 @@ fn retired_profile_edits(seed: u64, action: AfterDeletion) {
     same_workspace(&a, &b);
     same_workspace(&a, &c);
 }
+
+fn discarded_reasons(w: &WorkspaceStore) -> Vec<String> {
+    use ararat_core::sync::replica::Notice;
+    w.store.with_replica(|r| Ok(r.notices().iter().filter_map(|n| match n {
+        Notice::RestoreDiscarded { key, reason, .. } => Some(format!("{} {reason:?}", key.id)),
+        _ => None,
+    }).collect())).unwrap()
+}
+fn item_exists(w: &WorkspaceStore, id: &str) -> bool { w.store.replica_local().unwrap().items.contains_key(id) }
+fn clear_archive_ids(w: &WorkspaceStore) -> Vec<String> {
+    let items = w.replica_clear_archive_preview("w".into()).unwrap();
+    let ids = items.iter().map(|i| i.id.clone()).collect();
+    w.confirm_replica_clear_archive("w".into(), items).unwrap();
+    ids
+}
+fn assert_live(w: &WorkspaceStore, id: &str) {
+    let view = w.store.replica_local().unwrap();
+    assert!(view.items.contains_key(id) && !view.is_archived(id), "{id} must stay open");
+}
+
+fn clear_pending_pane(signed: bool) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap();
+    a.show_space("w".into(), "gone".into()).unwrap();
+    let (left, right) = (gone_tab(&a, "left"), gone_tab(&a, "right"));
+    let split = a.make_split("w".into(), right.clone(), left.clone(), crate::SplitSide::Right).unwrap().split;
+    let alone = gone_tab(&a, "alone");
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    a.live_delete_space("w".into(), "gone".into()).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let cleared = clear_archive_ids(&a);
+    for id in [&split, &alone, &left, &right] { assert!(cleared.contains(id), "{cleared:?}"); }
+    advance(61_000);
+    if signed {
+        mac.lose_reply.lock().unwrap().replace("/commit".into());
+        assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+    }
+    a.restore_item("w".into(), split.clone(), None).unwrap();
+    for id in [&split, &left, &right] { assert_live(&a, id); }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        assert!(!item_exists(w, &alone));
+        for id in [&split, &left, &right] {
+            if signed { assert!(!item_exists(w, id), "{id}"); } else { assert_live(w, id); }
+        }
+    }
+    let mut want = if signed { vec![format!("{left} LocalClear"), format!("{right} LocalClear")] } else { vec![] };
+    let mut got = discarded_reasons(&a);
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+    assert!(discarded_reasons(&peer.0).is_empty());
+}
+
+#[test]
+#[ignore]
+fn clear_pending_pane_kept() { clear_pending_pane(false); }
+
+#[test]
+#[ignore]
+fn clear_pending_pane_signed() { clear_pending_pane(true); }
+
+#[test]
+#[ignore]
+fn notices_during_first_install() {
+    let (a, mac, dir, group) = creator();
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let db = rusqlite::Connection::open(dir.join("a.sqlite")).unwrap();
+    assert_eq!(db.execute("UPDATE sync_replica SET slot=1 WHERE slot=0", []).unwrap(), 1);
+    assert!(a.replica_restore_notice().unwrap().is_none());
+}
+
+fn clear_pending(mode: &str) {
+    let solo = mode == "solo";
+    let (mut a, mac, dir, group, others) = if solo {
+        let (a, m, d, g) = creator();
+        (a, m, d, g, None)
+    } else {
+        let (a, m, d, g, p, o) = pair();
+        (a, m, d, g, Some((p, o)))
+    };
+    a.show_space("w".into(), "home".into()).unwrap();
+    let add = |url: &str| a.create_tab("w".into(), url.into()).unwrap().selected_id.unwrap();
+    let gone = add("https://clear.test/");
+    a.archive_item("w".into(), gone.clone()).unwrap();
+    let tab = add("https://keep.test/");
+    let mut kept = vec![tab.clone()];
+    let mut root = tab.clone();
+    if mode == "split" {
+        let pane = add("https://pane.test/");
+        root = a.make_split("w".into(), pane.clone(), tab.clone(), crate::SplitSide::Right).unwrap().split;
+        kept.extend([pane, root.clone()]);
+    }
+    if mode == "folder" {
+        a.create_folder("w".into(), "docs".into(), "Docs".into(), "home:pinned".into(), 0, vec![]).unwrap();
+        a.move_item("w".into(), tab.clone(), "docs".into(), 0, false).unwrap();
+    }
+    if matches!(mode, "many" | "twice") {
+        for i in 0..68 {
+            let id = add(&format!("https://many.test/{i}"));
+            a.archive_item("w".into(), id).unwrap();
+        }
+    }
+    let undo = matches!(mode, "solo" | "undo");
+    let batch = if undo {
+        a.live_archive_today("w".into(), "home".into(), None).unwrap().batch
+    } else {
+        a.archive_item("w".into(), root.clone()).unwrap();
+        None
+    };
+    if !undo {
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+        if let Some((p,o)) = &others { drain(&p.0, o, &p.1); }
+    }
+    if mode == "second" {
+        a.rename_space("w".into(), "home".into(), "Signed".into()).unwrap();
+        advance(61_000);
+        *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/commit")));
+        assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+        mac.before.lock().unwrap().take();
+    }
+    let listed = a.replica_clear_archive_preview("w".into()).unwrap();
+    assert!(listed.iter().any(|item| item.id == root));
+    if mode == "twice" { assert_eq!(listed.len(), 70); }
+    a.confirm_replica_clear_archive("w".into(), listed).unwrap();
+    assert!(kept.iter().all(|id| a.store.waiting_clear().contains(id)));
+    if matches!(mode, "slot" | "signed" | "rejected" | "signed_again") {
+        let editor = a.clone();
+        let id = root.clone();
+        let route = if mode == "slot" { "/slot" } else { "/commit" };
+        let mut once = true;
+        *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+            if once && url.ends_with(route) {
+                once = false;
+                editor.restore_item("w".into(), id.clone(), None).unwrap();
+                return route == "/commit";
+            }
+            false
+        }));
+        advance(61_000);
+        let result = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false);
+        assert_eq!(result.is_err(), mode != "slot");
+        mac.before.lock().unwrap().take();
+        assert!(!a.store.replica_local().unwrap().is_archived(&tab));
+    } else if mode == "lost" {
+        advance(61_000);
+        mac.commit_bodies.lock().unwrap().replace(vec![]);
+        mac.lose_reply.lock().unwrap().replace("/commit".into());
+        assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+        assert!(mac.lose_reply.lock().unwrap().is_none());
+        a.restore_item("w".into(), root.clone(), None).unwrap();
+    } else if let Some(batch) = batch {
+        let restored = a.undo_clear_today("w".into(), batch).unwrap();
+        assert!(restored.spaces.iter().any(|s| s.today.iter().any(|row| row.id == tab)));
+    } else if mode != "plain" {
+        let restored = a.restore_item("w".into(), root.clone(), None).unwrap();
+        if mode == "twice" { assert_eq!(restored.selected_id.as_ref(), Some(&tab)); }
+    }
+    if mode == "second" { assert!(!a.store.waiting_clear().contains(&tab)); }
+    let archived = matches!(mode, "again" | "twice");
+    if archived {
+        let view = a.archive_item("w".into(), tab.clone()).unwrap();
+        assert_eq!(view.archive.len(), 1);
+        assert_eq!(view.archive[0].id, tab);
+    }
+    if mode == "twice" {
+        let listed = a.replica_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, tab);
+        assert!(a.confirm_replica_clear_archive("w".into(), listed).unwrap().archive.is_empty());
+    }
+    if mode == "signed_again" {
+        a.archive_item("w".into(), tab.clone()).unwrap();
+    }
+    if mode == "rejected" {
+        let (p, o) = others.as_ref().unwrap();
+        advance(61_000);
+        p.0.rename_space("w".into(), "home".into(), "Changed".into()).unwrap();
+        assert_eq!(drain(&p.0, o, &p.1), 0);
+    }
+    if mode == "restart" { a.save_replica_pending().unwrap(); }
+    if matches!(mode, "restart" | "lost") { a = restart(a, &dir, &mac); }
+    if mode == "lost" {
+        let db = rusqlite::Connection::open(dir.join("a.sqlite")).unwrap();
+        db.execute_batch(&format!("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            WHEN NOT EXISTS(SELECT 1 FROM records WHERE kind='item' AND id='{tab}')
+            BEGIN SELECT RAISE(ABORT,'interrupted'); END")).unwrap();
+        assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM sync_replica WHERE slot=1", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert!(a.store.replica_local().unwrap().items.contains_key(&tab));
+        assert!(a.replica_restore_notice().unwrap().is_none());
+        db.execute_batch("DROP TRIGGER interrupt").unwrap();
+        a = restart(a, &dir, &mac);
+    } else if !mode.starts_with("signed") { advance(61_000); }
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let signed = matches!(mode, "lost" | "signed" | "signed_again");
+    if mode == "lost" {
+        let bodies = mac.commit_bodies.lock().unwrap().take().unwrap();
+        assert!(bodies.len() >= 2);
+        assert_eq!(bodies[0], bodies[1]);
+        let keys = ararat_core::sync::crypto::item::ItemKeys::new(&group.secrets.content, group.epoch.group(), 1);
+        let mut wanted = [keys.name("item", &gone), keys.name("item", &tab)];
+        wanted.sort();
+        let mut clears = 0;
+        for body in &bodies {
+            let commit = decode(body, LOG_LIMIT).unwrap();
+            let mut deleted = Vec::new();
+            for row in commit.as_array().unwrap()[1].as_array().unwrap() {
+                let header = row.as_array().unwrap()[0].as_array().unwrap()[0].as_array().unwrap();
+                if header[8] == Value::Bool(true) {
+                    deleted.push(<[u8; 32]>::try_from(header[5].as_bytes().unwrap().as_slice()).unwrap());
+                }
+            }
+            if !deleted.is_empty() {
+                deleted.sort();
+                assert_eq!(deleted, wanted);
+                clears += 1;
+            }
+        }
+        assert_eq!(clears, 2);
+    }
+    let mut reopened = None;
+    if signed {
+        a = restart(a, &dir, &mac);
+        let notice = a.replica_restore_notice().unwrap().unwrap();
+        assert_eq!(notice.title, "https://keep.test/");
+        assert_eq!(notice.url.as_deref(), Some("https://keep.test/"));
+        assert!(matches!(notice.reason, SyncRestoreLoss::LocalClear));
+        reopened = a.create_tab("w".into(), notice.url.unwrap()).unwrap().selected_id;
+        assert_ne!(reopened.as_ref(), Some(&tab));
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    } else {
+        assert!(a.replica_restore_notice().unwrap().is_none());
+    }
+    if let Some((p,o)) = &others { converge(&a, &mac, &group, p, o); }
+    for store in std::iter::once(&a).chain(others.iter().map(|(p,_)| &p.0)) {
+        let db = store.store.replica_local().unwrap();
+        let view = store.snapshot("w".into());
+        assert!(!db.items.contains_key(&gone));
+        if signed || matches!(mode, "plain" | "twice") {
+            assert!(!db.items.contains_key(&tab));
+            if let Some(id) = &reopened { assert!(db.items.contains_key(id)); }
+        } else {
+            for id in &kept {
+                assert!(db.items.contains_key(id), "{mode} lost {id}");
+                assert_eq!(db.is_archived(id), archived);
+            }
+            assert_eq!(view.archive.iter().any(|row| row.id == tab), archived);
+            if undo { assert!(view.spaces.iter().any(|s| s.today.iter().any(|row| row.id == tab))); }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn clear_pending_solo() { clear_pending("solo"); }
+
+#[test]
+#[ignore]
+fn clear_pending_undo() { clear_pending("undo"); }
+
+#[test]
+#[ignore]
+fn clear_pending_restore() { clear_pending("restore"); }
+
+#[test]
+#[ignore]
+fn clear_pending_again() { clear_pending("again"); }
+
+#[test]
+#[ignore]
+fn clear_pending_restart() { clear_pending("restart"); }
+
+#[test]
+#[ignore]
+fn clear_pending_folder() { clear_pending("folder"); }
+
+#[test]
+#[ignore]
+fn clear_pending_split() { clear_pending("split"); }
+
+#[test]
+#[ignore]
+fn clear_pending_many() { clear_pending("many"); }
+
+#[test]
+#[ignore]
+fn clear_pending_slot() { clear_pending("slot"); }
+
+#[test]
+#[ignore]
+fn clear_pending_signed() { clear_pending("signed"); }
+
+#[test]
+#[ignore]
+fn clear_pending_lost() { clear_pending("lost"); }
+
+#[test]
+#[ignore]
+fn clear_pending_plain() { clear_pending("plain"); }
+
+#[test]
+#[ignore]
+fn clear_pending_twice() { clear_pending("twice"); }
+
+#[test]
+#[ignore]
+fn clear_pending_signed_again() { clear_pending("signed_again"); }
+
+#[test]
+#[ignore]
+fn clear_pending_rejected() { clear_pending("rejected"); }
+
+#[test]
+#[ignore]
+fn clear_pending_second() { clear_pending("second"); }
+
+#[test]
+#[ignore]
+fn clear_pending_arc_reimport() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    import_data(&a, little());
+    converge(&a, &mac, &group, &peer, &other);
+    a.show_space("w".into(), "named".into()).unwrap();
+    a.archive_item("w".into(), "small".into()).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let listed = a.replica_clear_archive_preview("w".into()).unwrap();
+    assert!(listed.iter().any(|item| item.id == "small"));
+    a.confirm_replica_clear_archive("w".into(), listed).unwrap();
+    import_data(&a, little());
+    assert!(!a.store.replica_local().unwrap().is_archived("small"));
+    assert!(!a.store.waiting_clear().contains("small"));
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        let db = w.store.replica_local().unwrap();
+        assert!(db.items.contains_key("small") && !db.is_archived("small"));
+        assert!(w.replica_restore_notice().unwrap().is_none());
+    }
+}
+
+fn space_reimport(sent: bool, cleared: bool, extra: usize) {
+    use serde_json::json;
+    let (a, mac, _dir, group, peer, other) = pair();
+    let mut sidebar: serde_json::Value = serde_json::from_str(
+        include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json")
+    ).unwrap();
+    let items = sidebar["sidebar"]["containers"][1]["items"].as_array_mut().unwrap();
+    let pinned = items.iter().position(|v| v == "pin-work").unwrap() + 1;
+    for i in 0..extra {
+        let id = format!("again-{i:04}");
+        items[pinned]["childrenIds"].as_array_mut().unwrap().push(json!(id));
+        items.extend([json!(id), json!({"id":id, "parentID":"pin-work", "childrenIds":[],
+            "data":{"tab":{"savedURL":format!("https://again.test/{i}")}}})]);
+    }
+    let import = || import_data(&a, sidebar.clone());
+    let places = |w: &WorkspaceStore| {
+        let db = w.store.replica_local().unwrap();
+        db.items.iter().filter(|(id, _)| !db.is_archived(id))
+            .map(|(id, item)| (id.clone(), item.membership.parent.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    import();
+    converge(&a, &mac, &group, &peer, &other);
+    a.live_delete_space("w".into(), "space-work".into()).unwrap();
+    if cleared {
+        let listed = a.replica_clear_archive_preview("w".into()).unwrap();
+        assert!(!listed.is_empty());
+        a.confirm_replica_clear_archive("w".into(), listed).unwrap();
+    }
+    if sent {
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+    }
+    import();
+    let wanted = places(&a);
+    for id in ["folder-docs", "tab-spec", "split-1", "tab-a", "tab-b", "tab-mail"] {
+        assert!(wanted.contains_key(id));
+    }
+    advance(61_000);
+    if extra > 0 {
+        let count = |w: &WorkspaceStore| places(w).keys().filter(|id| id.starts_with("again-")).count();
+        assert_eq!(count(&a), extra);
+        let mut commits = 0;
+        *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+            if !url.ends_with("/commit") { return false; }
+            commits += 1;
+            commits == 2
+        }));
+        assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+        mac.before.lock().unwrap().take();
+        assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+        assert!(peer.0.snapshot("w".into()).spaces.iter().any(|s| s.id == "space-work"));
+        let first = count(&peer.0);
+        eprintln!("Space restored with {first} of {extra} tabs in first commit");
+        assert!(first < extra);
+    }
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, &peer.0] {
+        assert_eq!(places(store), wanted);
+        assert!(store.replica_restore_notice().unwrap().is_none());
+    }
+}
+
+#[test]
+#[ignore]
+fn clear_pending_space_reimport() { space_reimport(false, true, 0); }
+
+#[test]
+#[ignore]
+fn space_reimport_before_send() { space_reimport(false, false, 0); }
+
+#[test]
+#[ignore]
+fn space_reimport_after_send() { space_reimport(true, false, 0); }
+
+#[test]
+#[ignore]
+fn space_reimport_across_commits() { space_reimport(true, false, 850); }
+
+#[test]
+#[ignore]
+fn row_delete_after_remote_restore() {
+    let (a, mac, _, group, peer, other) = pair();
+    let b = &peer.0;
+    let id = gone_tab(&a, "page");
+    let rest = gone_tab(&a, "rest");
+    a.archive_item("w".into(), id.clone()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    b.restore_item("w".into(), id.clone(), None).unwrap();
+    b.select_item("w".into(), rest).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    a.delete_archive_row("w".into(), id.clone()).unwrap();
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    drain(&a, &mac, &group);
+    for store in [&a, b] {
+        let view = store.store.replica_local().unwrap();
+        assert!(view.items.contains_key(&id) && !view.is_archived(&id));
+    }
+}
+
+#[test]
+#[ignore]
+fn row_delete_offline_restart() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let id = gone_tab(&a, "offline");
+    let keep = gone_tab(&a, "neighbor");
+    for item in [&id, &keep] { a.archive_item("w".into(), item.clone()).unwrap(); }
+    converge(&a, &mac, &group, &peer, &other);
+    let requests = mac.log.lock().unwrap().len();
+    let check = |w: &WorkspaceStore| {
+        let pending = w.replica_pending().unwrap();
+        assert_eq!((pending.edits, pending.items), (1, 1));
+        let db = w.store.replica_local().unwrap();
+        assert!(db.items.contains_key(&id) && db.is_archived(&id));
+        let rows = w.snapshot("w".into()).archive;
+        assert!(rows.iter().all(|row| row.id != id));
+        assert!(rows.iter().any(|row| row.id == keep));
+    };
+    let view = a.delete_archive_row("w".into(), id.clone()).unwrap();
+    assert!(view.archive.iter().all(|row| row.id != id));
+    check(&a);
+    let a = restart(a, &dir, &mac);
+    check(&a);
+    assert_eq!(mac.log.lock().unwrap().len(), requests);
+    assert!(peer.0.snapshot("w".into()).archive.iter().any(|row| row.id == id));
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, &peer.0] {
+        let db = store.store.replica_local().unwrap();
+        assert!(!db.items.contains_key(&id));
+        assert!(db.items.contains_key(&keep) && db.is_archived(&keep));
+        assert_eq!(store.replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
+#[ignore]
+fn row_delete_restore() {
+    let (a, mac, _, group, peer, other) = pair();
+    let id = gone_tab(&a, "restore");
+    a.archive_item("w".into(), id.clone()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    a.delete_archive_row("w".into(), id.clone()).unwrap();
+    assert!(a.store.waiting_clear().contains(&id));
+    a.restore_item("w".into(), id.clone(), None).unwrap();
+    assert!(!a.store.waiting_clear().contains(&id));
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, &peer.0] {
+        let db = store.store.replica_local().unwrap();
+        assert!(db.items.contains_key(&id) && !db.is_archived(&id));
+        assert!(store.replica_restore_notice().unwrap().is_none());
+    }
+}
+
+#[test]
+#[ignore]
+fn row_delete_split() {
+    let (a, mac, _, group, peer, other) = pair();
+    a.show_space("w".into(), "home".into()).unwrap();
+    let keep = gone_tab(&a, "folder");
+    a.create_folder("w".into(), "docs".into(), "Docs".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    a.move_item("w".into(), keep.clone(), "docs".into(), 0, false).unwrap();
+    a.archive_item("w".into(), keep.clone()).unwrap();
+    let prior = gone_tab(&a, "prior");
+    a.archive_item("w".into(), prior.clone()).unwrap();
+    let x = gone_tab(&a, "x");
+    let y = gone_tab(&a, "y");
+    let split = a.make_split("w".into(), x.clone(), y.clone(), crate::SplitSide::Right).unwrap().split;
+    a.archive_item("w".into(), split.clone()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    let mut listed = a.replica_clear_archive_preview("w".into()).unwrap();
+    listed.retain(|row| row.id == prior);
+    a.confirm_replica_clear_archive("w".into(), listed).unwrap();
+    a.delete_archive_row("w".into(), split.clone()).unwrap();
+    let pending = a.replica_pending().unwrap();
+    assert_eq!((pending.edits, pending.items), (2, 4));
+    let deleted = [prior, split, x, y];
+    assert_eq!(*a.store.waiting_clear(), deleted.iter().cloned().collect());
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, &peer.0] {
+        let db = store.store.replica_local().unwrap();
+        assert!(deleted.iter().all(|id| !db.items.contains_key(id)));
+        assert!(db.items.contains_key("docs") && db.items.contains_key(&keep) && db.is_archived(&keep));
+    }
+}
+
+#[test]
+#[ignore]
+fn row_delete_profile_and_pin() {
+    let (a, mac, _, group) = creator();
+    a.show_space("w".into(), "home".into()).unwrap();
+    let keep = gone_tab(&a, "elsewhere");
+    a.archive_item("w".into(), keep.clone()).unwrap();
+    a.register_regular_profiles(vec!["Default".into(), "Profile 2".into()]).unwrap();
+    a.create_space_in_profile("w".into(), "Work".into(), "work".into(), "Profile 2".into()).unwrap();
+    a.show_space("w".into(), "work".into()).unwrap();
+    let id = gone_tab(&a, "here");
+    a.archive_item("w".into(), id.clone()).unwrap();
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert!(a.delete_archive_row("w".into(), keep.clone()).is_err());
+    let pins = mac.pins.lock().unwrap().take().unwrap();
+    assert!(a.delete_archive_row("w".into(), id.clone()).is_err());
+    mac.pins.lock().unwrap().replace(pins);
+    assert!(a.store.waiting_clear().is_empty());
+    assert!(a.snapshot("w".into()).archive.iter().any(|row| row.id == id));
+    a.delete_archive_row("w".into(), id.clone()).unwrap();
+    assert_eq!(*a.store.waiting_clear(), [id.clone()].into_iter().collect());
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let db = a.store.replica_local().unwrap();
+    assert!(db.items.contains_key(&keep) && !db.items.contains_key(&id));
+}
+
+#[test]
+fn row_delete_without_sync_is_immediate() {
+    let dir = test_folder::create();
+    let path = dir.join("local.sqlite").display().to_string();
+    let a = WorkspaceStore::open(path.clone()).unwrap();
+    a.create_space("w".into(), "Home".into(), "home".into()).unwrap();
+    let id = a.create_tab("w".into(), "https://local.test/".into()).unwrap().selected_id.unwrap();
+    a.archive_item("w".into(), id.clone()).unwrap();
+    a.delete_archive_row("w".into(), id.clone()).unwrap();
+    assert!(a.store.waiting_clear().is_empty());
+    drop(a);
+    let reopened = WorkspaceStore::open(path).unwrap();
+    assert!(!reopened.workspace.lock().unwrap().items.contains_key(&id));
+}
+
+fn held_row(shared: bool, split: bool, url: bool, restored: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let id = gone_tab(&a, "page");
+    let neighbor = gone_tab(&a, "regular");
+    let mut targets = vec![id.clone()];
+    let row = if split {
+        let second = gone_tab(&a, "second");
+        let root = a.make_split("w".into(), second.clone(), id.clone(), crate::SplitSide::Right).unwrap().split;
+        targets.extend([second, root.clone()]);
+        root
+    } else { id.clone() };
+    if shared {
+        if restored {
+            a.archive_item("w".into(), row.clone()).unwrap();
+            a.archive_item("w".into(), neighbor.clone()).unwrap();
+        }
+        converge(&a, &mac, &group, &peer, &other);
+    }
+    if url {
+        a.set_tab_url("w".into(), id.clone(), format!("https://page.test/{}", "x".repeat(LOG_LIMIT))).unwrap();
+    } else {
+        a.rename_tab("w".into(), id.clone(), "x".repeat(LOG_LIMIT)).unwrap();
+    }
+    advance(61_000);
+    drain(&a, &mac, &group);
+    if restored {
+        for key in [&id, &neighbor] {
+            peer.0.restore_item("w".into(), key.clone(), None).unwrap();
+        }
+        advance(61_000);
+        drain(&peer.0, &other, &peer.1);
+    } else {
+        a.archive_item("w".into(), row.clone()).unwrap();
+        advance(61_000);
+        drain(&a, &mac, &group);
+    }
+    assert_eq!(a.store.with_replica(|r| Ok(r.send_status()?.limit)).unwrap(), Some(ararat_core::sync::replica::Limit::Oversized));
+    if restored {
+        a.delete_archive_row("w".into(), neighbor.clone()).unwrap();
+        assert!(a.store.waiting_clear().contains(&neighbor));
+    }
+    a.delete_archive_row("w".into(), row).unwrap();
+    let db = a.store.replica_local().unwrap();
+    for key in &targets {
+        assert!(!db.items.contains_key(key));
+        assert!(!a.store.waiting_clear().contains(key));
+    }
+    if restored {
+        assert!(a.store.waiting_clear().contains(&neighbor));
+    }
+    let a = restart(a, &dir, &mac);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        let db = w.store.replica_local().unwrap();
+        assert!(targets.iter().all(|key| !db.items.contains_key(key)));
+        assert!(db.items.contains_key(&neighbor) && !db.is_archived(&neighbor));
+        assert_eq!(w.replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
+#[ignore]
+fn held_new_row() { held_row(false, false, false, false); }
+
+#[test]
+#[ignore]
+fn held_shared_row() { held_row(true, false, false, false); }
+
+#[test]
+#[ignore]
+fn held_url_row() { held_row(true, false, true, false); }
+
+#[test]
+#[ignore]
+fn held_split_row() { held_row(true, true, false, false); }
+
+
+#[test]
+#[ignore]
+fn held_only_row_loses_protection() { held_row(true, false, false, true); }
+
+fn delete_edited_row(case: &str) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let id = gone_tab(&a, "page");
+    gone_tab(&a, "rest");
+    if case != "new" { converge(&a, &mac, &group, &peer, &other); }
+    let size = match case {
+        "below" => ararat_core::sync::crypto::item::ITEM_LIMIT - 4096,
+        "send below" => ararat_core::sync::crypto::item::ITEM_LIMIT - 3072,
+        "send above" => ararat_core::sync::crypto::item::ITEM_LIMIT - 1024,
+        "boundary" | "send equal" => ararat_core::sync::crypto::item::ITEM_LIMIT - 2048,
+        _ => LOG_LIMIT,
+    };
+    if case == "url" {
+        a.set_tab_url("w".into(), id.clone(), format!("https://page.test/{}", "x".repeat(size))).unwrap();
+    } else {
+        a.rename_tab("w".into(), id.clone(), "x".repeat(size)).unwrap();
+    }
+    if case == "held then short" {
+        advance(61_000);
+        drain(&a, &mac, &group);
+        assert_eq!(a.store.with_replica(|r| Ok(r.send_status()?.limit)).unwrap(), Some(ararat_core::sync::replica::Limit::Oversized));
+    }
+    if matches!(case, "short" | "held then short") {
+        a.rename_tab("w".into(), id.clone(), "short".into()).unwrap();
+    }
+    a.archive_item("w".into(), id.clone()).unwrap();
+    if case.starts_with("send ") {
+        advance(61_000);
+        drain(&a, &mac, &group);
+        let limit = a.store.with_replica(|r| Ok(r.send_status()?.limit)).unwrap();
+        if case == "send below" {
+            assert_eq!(limit, None);
+            assert_eq!(a.replica_pending().unwrap().edits, 0);
+            drain(&peer.0, &other, &peer.1);
+            let remote = peer.0.store.replica_local().unwrap();
+            assert!(remote.is_archived(&id));
+            assert_eq!(remote.items[&id].title.as_ref().unwrap().len(), size);
+        } else {
+            assert_eq!(limit, Some(ararat_core::sync::replica::Limit::Oversized));
+        }
+    }
+    let a = if case == "reopen" { restart(a, &dir, &mac) } else { a };
+    a.delete_archive_row("w".into(), id.clone()).unwrap();
+    let waiting = a.store.waiting_clear().contains(&id);
+    assert_eq!(a.store.replica_local().unwrap().items.contains_key(&id), waiting);
+    for _ in 0..4 {
+        advance(61_000);
+        drain(&a, &mac, &group);
+        drain(&peer.0, &other, &peer.1);
+    }
+    for w in [&a, &peer.0] {
+        assert!(!w.store.replica_local().unwrap().items.contains_key(&id));
+        assert!(!w.store.waiting_clear().contains(&id));
+        assert_eq!(w.replica_pending().unwrap().edits, 0);
+    }
+    assert_eq!(waiting, matches!(case, "below" | "send below" | "short"));
+}
+
+#[test]
+#[ignore]
+fn at_once_shared_row() { delete_edited_row("shared"); }
+
+#[test]
+#[ignore]
+fn at_once_new_row() { delete_edited_row("new"); }
+
+#[test]
+#[ignore]
+fn at_once_url_row() { delete_edited_row("url"); }
+
+#[test]
+#[ignore]
+fn at_once_reopen_row() { delete_edited_row("reopen"); }
+
+#[test]
+#[ignore]
+fn at_once_below_limit() { delete_edited_row("below"); }
+
+#[test]
+#[ignore]
+fn at_once_shortened() { delete_edited_row("short"); }
+
+#[test]
+#[ignore]
+fn at_once_shortened_after_hold() { delete_edited_row("held then short"); }
+
+#[test]
+#[ignore]
+fn at_once_boundary() { delete_edited_row("boundary"); }
+
+#[test]
+#[ignore]
+fn row_size_below() { delete_edited_row("send below"); }
+
+#[test]
+#[ignore]
+fn row_size_equal() { delete_edited_row("send equal"); }
+
+#[test]
+#[ignore]
+fn row_size_above() { delete_edited_row("send above"); }
+
+fn delete_held_move(whole: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 440, "pin-named");
+    assert_eq!(drain(&a, &mac, &group), 0);
+    drain(&peer.0, &other, &peer.1);
+    hold(&a, &mac, &group);
+    assert_eq!(a.store.with_replica(|r| Ok(r.send_status()?.limit)).unwrap(), Some(ararat_core::sync::replica::Limit::Oversized));
+    let count = if whole { 440 } else { 60 };
+    for i in 0..count {
+        let id = format!("tab-{i:05}");
+        a.archive_item("w".into(), id.clone()).unwrap();
+        if !whole {
+            a.delete_archive_row("w".into(), id).unwrap();
+        }
+    }
+    if whole {
+        let rows = a.snapshot("w".into()).archive;
+        assert_eq!(rows.len(), count);
+        for row in rows {
+            a.delete_archive_row("w".into(), row.id).unwrap();
+        }
+    }
+    assert!(a.store.waiting_clear().is_empty());
+    let a = restart(a, &dir, &mac);
+    for _ in 0..4 {
+        advance(61_000);
+        drain(&a, &mac, &group);
+        drain(&peer.0, &other, &peer.1);
+    }
+    for w in [&a, &peer.0] {
+        let db = w.store.replica_local().unwrap();
+        for i in 0..440 {
+            let id = format!("tab-{i:05}");
+            assert_eq!(db.items.contains_key(&id), i >= count, "{id}");
+            if i >= count { assert!(!db.is_archived(&id)); }
+        }
+        assert!(w.store.waiting_clear().is_empty());
+        assert_eq!(w.replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
+#[ignore]
+fn by_count_row() { delete_held_move(false); }
+
+#[test]
+#[ignore]
+fn whole_folder_row() { delete_held_move(true); }

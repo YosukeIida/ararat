@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 mod base;
+mod open_page;
 mod transitions;
 pub use transitions::VerifiedRotation;
 use transitions::RotationDownload;
@@ -42,6 +43,7 @@ pub use poll::Receive;
 #[cfg(feature = "test-counts")]
 thread_local! {
     pub static UNCHANGED_RECEIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static AFTER_PAGE_STAGE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub static FULL_RECEIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 mod reset;
@@ -113,6 +115,8 @@ enum Action {
     Capture {
         reading: Option<super::clock::Reading>,
         archived: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        restored: BTreeSet<String>,
     },
     Edit,
     Clear,
@@ -184,6 +188,10 @@ struct Image {
     contact: Contacts,
     recovery: Recovery,
     notices: Vec<Notice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open_pages: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_notice_start: Option<usize>,
     #[serde(default)]
     restore_offset: u64,
     #[serde(default)]
@@ -209,6 +217,7 @@ pub struct Replica<'a> {
     db: &'a Connection,
     pins: &'a dyn PinStorage,
     anchor: Option<Vec<u8>>,
+    saved_notice_count: usize,
     image: Image,
     cache: CachedMap,
     rows: Rows,
@@ -257,6 +266,52 @@ fn schema(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
 }
+fn pending_keys(tx: &Connection, image: &Image) -> Result<BTreeSet<Key>> {
+    let incoming = captured(tx, image.imported)?;
+    let mut pending: BTreeSet<_> = image
+        .queue
+        .iter()
+        .chain(incoming.iter().map(|(_, i)| i))
+        .filter(|i| !matches!(i.action, Action::Clear | Action::Expire(_)))
+        .flat_map(|i| &i.ops)
+        .map(|op| op.key.clone())
+        .collect();
+    pending.extend(super::store::local_keys(tx)?);
+    Ok(pending)
+}
+
+fn reflected_ops(image: &Image, local: &Workspace, pending: &BTreeSet<Key>, refresh: &journal::Refresh) -> Result<Vec<crate::model::Op>> {
+    let changed = match refresh {
+        journal::Refresh::Keys(keys) => Some(keys),
+        _ => None,
+    };
+    let mut ops = image
+        .state
+        .materialization_of(local, local, pending, changed, true)?;
+    if let Some(keys) = changed {
+        let winning = image.state.winning();
+        let spaces = local.spaces.iter().map(|s| (Key::v1("space", &s.id), &s.profile));
+        let rules = local.routing_rules.values().map(|r| (Key::v1("routing_rule", &r.rule.id), &r.rule.profile));
+        for (key, profile) in spaces.chain(rules) {
+            if keys.contains(&key) && !pending.contains(&key) && !winning.contains_key(&key)
+                && let Some(owner) = local.logical_profile_id(profile.directory())
+                && winning.contains_key(&Key::v1("profile_deletion", &hex(&owner.0)))
+            {
+                ops.extend(records::deletion(local, &key));
+            }
+        }
+    }
+    if matches!(refresh, journal::Refresh::Reset) {
+        let winning = image.state.winning();
+        for key in records::project(local)?.keys() {
+            if !winning.contains_key(key) && !pending.contains(key) {
+                ops.extend(records::deletion(local, key));
+            }
+        }
+    }
+    Ok(ops)
+}
+
 fn activate(
     db: &Connection,
     pins: &dyn PinStorage,
@@ -282,16 +337,12 @@ fn activate(
             [image.imported],
         )?;
         if !matches!(refresh, journal::Refresh::None) {
-            let incoming = captured(&tx, image.imported)?;
-            let mut pending: BTreeSet<_> = image
-                .queue
-                .iter()
-                .chain(incoming.iter().map(|(_, i)| i))
-                .filter(|i| !matches!(i.action, Action::Clear | Action::Expire(_)))
-                .flat_map(|i| &i.ops)
-                .map(|op| op.key.clone())
-                .collect();
-            pending.extend(super::store::local_keys(&tx)?);
+            let mut pending = pending_keys(&tx, image)?;
+            if let Some(pages) = &image.open_pages {
+                for id in pages.keys() {
+                    pending.remove(&Key::v1("item", id));
+                }
+            }
             let mut local = crate::storage::load(&tx)?;
             let (missing, existing) = super::store::sync_profiles(&image.state, &local, &pending)?;
             if !missing.is_empty() || !existing.is_empty() {
@@ -304,34 +355,7 @@ fn activate(
                 let directories = missing.into_iter().zip(names).collect();
                 super::store::bind_directories(&tx, &directories, &mut local)?;
             }
-            let changed = match &refresh {
-                journal::Refresh::Keys(keys) => Some(keys),
-                _ => None,
-            };
-            let mut ops = image
-                .state
-                .materialization_of(&local, &local, &pending, changed, true)?;
-            if let Some(keys) = changed {
-                let winning = image.state.winning();
-                let spaces = local.spaces.iter().map(|s| (Key::v1("space", &s.id), &s.profile));
-                let rules = local.routing_rules.values().map(|r| (Key::v1("routing_rule", &r.rule.id), &r.rule.profile));
-                for (key, profile) in spaces.chain(rules) {
-                    if keys.contains(&key) && !pending.contains(&key) && !winning.contains_key(&key)
-                        && let Some(owner) = local.logical_profile_id(profile.directory())
-                        && winning.contains_key(&Key::v1("profile_deletion", &hex(&owner.0)))
-                    {
-                        ops.extend(records::deletion(&local, &key));
-                    }
-                }
-            }
-            if matches!(refresh, journal::Refresh::Reset) {
-                let winning = image.state.winning();
-                for key in records::project(&local)?.keys() {
-                    if !winning.contains_key(key) && !pending.contains(key) {
-                        ops.extend(records::deletion(&local, key));
-                    }
-                }
-            }
+            let ops = reflected_ops(image, &local, &pending, &refresh)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
             let mut repairs = image.state.repair_replica(&mut workspace)?;
@@ -340,6 +364,12 @@ fn activate(
             let protected = workspace.protect_repaired_today(&repairs, now);
             repairs.extend(protected);
             crate::storage::write_ops(&tx, &repairs, false)?;
+            if let Some(pages) = &image.open_pages {
+                let edits = image.keep_open_pages(pages, &local, &mut workspace, now);
+                if !edits.is_empty() {
+                    super::store::write(&tx, &edits, Some(pins))?;
+                }
+            }
         }
     }
     let saved = pins.read()?;
@@ -370,6 +400,23 @@ impl Image {
             self.imported = ordinal;
             self.queue.push_back(intent);
         }
+        let mut restored = BTreeSet::new();
+        let signed = usize::from(self.attempt.is_some());
+        for intent in self.queue.iter_mut().skip(signed).rev() {
+            if let Action::Capture { restored: ids, .. } = &intent.action {
+                restored.extend(ids.iter().cloned());
+            }
+            if !matches!(intent.action, Action::Clear) || restored.is_empty() { continue; }
+            let count = intent.ops.len();
+            for i in (0..count).rev() {
+                if restored.contains(&intent.ops[i].key.id) { intent.remove_op(i); }
+            }
+            if intent.ops.len() != count {
+                intent.id = crypto::random()?;
+                intent.expires = 0;
+            }
+        }
+        self.queue.retain(|i| !matches!(i.action, Action::Clear) || !i.ops.is_empty());
         Ok(())
     }
     fn waiting_clear(&self) -> HashSet<String> {
@@ -512,6 +559,8 @@ impl<'a> Replica<'a> {
             contact: Contacts::default(),
             recovery: Recovery::Normal,
             notices: vec![],
+            open_pages: None,
+            page_notice_start: None,
             restore_offset: 0,
             review_generation: None,
             rotation_review: None,
@@ -536,6 +585,7 @@ impl<'a> Replica<'a> {
             db,
             pins,
             anchor: None,
+            saved_notice_count: image.notices.len(),
             image,
             cache,
             rows: Rows::default(),
@@ -576,6 +626,7 @@ impl<'a> Replica<'a> {
             pins,
             anchor: Some(anchor),
             rows,
+            saved_notice_count: image.notices.len(),
             image,
             cache,
             hint: 0,
@@ -611,16 +662,21 @@ impl<'a> Replica<'a> {
         self.persist_anchored(change, None, check)
     }
 
-    fn persist_anchored(&mut self, mut change: Change, replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
+    fn persist_anchored(&mut self, change: Change, replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
         let old = self.anchor.take();
         if matches!(change, Change::Receive { .. }) {
             self.import_pending()?;
         }
         let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
-        if let Change::Receive { state, released, .. } = &mut change {
+        self.persist_transaction(tx, old, change, replacement, check)
+    }
+
+    fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
+        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
+        if let Change::Receive { state, released, local_clear, .. } = &mut change {
             self.image.import_pending(&tx)?;
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
-            self.image.notify_deleted_tabs(state, &tx)?;
+            self.image.notify_deleted_tabs(state, &tx, local_clear)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
         }
         if self.image.queue.is_empty() && self.image.attempt.is_none() {
@@ -669,6 +725,8 @@ impl<'a> Replica<'a> {
         {
             tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [self.image.pin.stored.local])?;
         }
+        let preserve_pages = replacement.is_none()
+            && matches!(change, Change::Receive { .. } | Change::Reset | Change::Rebase(_));
         let prior = replacement.unwrap_or(prior);
         if self.pins.read()? != prior {
             return Err(invalid("Stale sync writer"));
@@ -687,6 +745,13 @@ impl<'a> Replica<'a> {
             self.rows = Rows::default();
         }
         let refresh = change.refresh(&self.image.state);
+        self.image.page_notice_start = None;
+        self.image.open_pages = if preserve_pages && !matches!(refresh, journal::Refresh::None) && tx.table_exists(None, "records")? {
+            self.image.page_notice_start = Some(self.saved_notice_count);
+            Some(self.image.prepare_open_pages(&tx, &refresh)?)
+        } else {
+            None
+        };
         let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
         let anchor = self.image.anchor(&raw)?;
         tx.execute(
@@ -702,7 +767,12 @@ impl<'a> Replica<'a> {
             assert!(loaded.queue == self.image.queue, "Saved sync queue differs from memory");
         }
         tx.commit()?;
+        #[cfg(feature = "test-counts")]
+        if self.image.open_pages.is_some() && let Some(edit) = AFTER_PAGE_STAGE.take() {
+            edit();
+        }
         activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
+        self.saved_notice_count = self.image.notices.len();
         self.anchor = Some(anchor);
         Ok(())
     }
@@ -1127,6 +1197,7 @@ fn changes(
             Action::Capture {
                 reading,
                 archived,
+                restored: BTreeSet::new(),
             }
         },
         local: BTreeMap::new(),
@@ -1148,7 +1219,18 @@ pub(super) fn capture(
     after: &Workspace,
     reading: Option<super::clock::Reading>,
 ) -> Result<()> {
-    if let Some(intent) = changes(before, after, &super::store::local_keys(db)?, reading)? {
+    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, reading.clone())? {
+        let returned = |id: &str| after.items.contains_key(id) && before.is_archived(id) && !after.is_archived(id);
+        if intent.ops.iter().any(|op| op.key.kind == "item" && returned(&op.key.id)) {
+            let ids: BTreeSet<_> = waiting_clear(db)?.into_iter().filter(|id| returned(id)).collect();
+            if !ids.is_empty() {
+                if let Action::Capture { restored, .. } = &mut intent.action {
+                    *restored = ids;
+                } else {
+                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids };
+                }
+            }
+        }
         enqueue_captured(db, &intent)?;
     }
     Ok(())
@@ -1159,7 +1241,8 @@ pub(crate) fn capture_clear(
     pins: &dyn PinStorage,
     window: &str,
     ids: &HashSet<String>,
-) -> Result<()> {
+    single_row: bool,
+) -> Result<bool> {
     let (slot, raw, anchor): (i64, Vec<u8>, Vec<u8>) = db.query_row(
         "SELECT slot,image,anchor FROM sync_replica ORDER BY slot DESC LIMIT 1",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -1176,12 +1259,18 @@ pub(crate) fn capture_clear(
     let mut archived = crate::storage::Store::archive_ids(&mut local, &image.waiting_clear(),
         |view, id| view.archive_visible_in(id, profile.as_ref()));
     archived.retain(|id| ids.contains(id));
+    if single_row && (image.queue.iter().any(|intent| {
+        intent.plan.held() == Some(Limit::Oversized)
+            && intent.ops.iter().any(|op| family(&op.key) == "item" && ids.contains(&op.key.id))
+    }) || image.oversized_row(&local, ids)?) {
+        return Ok(false);
+    }
     let prior = image.queue.len();
     image.queue_clear(&archived)?;
     for intent in image.queue.iter().skip(prior) {
         enqueue_captured(db, intent)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn saved_image(db: &Connection) -> Result<(Image, Vec<Group>)> {
@@ -1191,18 +1280,13 @@ fn saved_image(db: &Connection) -> Result<(Image, Vec<Group>)> {
 }
 
 pub(crate) fn saved_notices(db: &rusqlite::Transaction<'_>) -> Result<(u64, Vec<Notice>)> {
-    let (image, _) = saved_image(db)?;
+    let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica ORDER BY slot LIMIT 1", [], |row| row.get(0))?;
+    let (image, _, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
     Ok((image.restore_offset, image.notices))
 }
 
 pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
-    let (mut image, ids) = saved_image(db)?;
-    for id in ids {
-        let intent = journal::load_intent(db, id)?;
-        if matches!(intent.action, Action::Clear) { image.queue.push_back(intent); }
-    }
-    image.import_pending(db)?;
-    Ok(image.waiting_clear())
+    Ok(pending_image(db)?.waiting_clear())
 }
 
 #[derive(Debug)]
@@ -1213,12 +1297,16 @@ pub struct PendingCounts {
 }
 
 pub(crate) fn pending_count(db: &rusqlite::Transaction<'_>) -> Result<PendingCounts> {
+    Ok(pending_image(db)?.pending_counts())
+}
+
+fn pending_image(db: &Connection) -> Result<Image> {
     let (mut image, ids) = saved_image(db)?;
     for id in ids {
         image.queue.push_back(journal::load_intent(db, id)?);
     }
     image.import_pending(db)?;
-    Ok(image.pending_counts())
+    Ok(image)
 }
 
 fn captured(db: &Connection, after: i64) -> Result<Vec<(i64, Intent)>> {

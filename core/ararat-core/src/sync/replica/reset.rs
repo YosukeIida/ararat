@@ -78,6 +78,7 @@ pub enum Notice {
 pub enum RestoreLoss {
     RemoteDeletion,
     RetryDeadline,
+    LocalClear,
 }
 
 fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
@@ -91,7 +92,7 @@ fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>>
 }
 
 impl Notice {
-    fn restore(key: Key, item: Option<records::ItemBody>, reason: RestoreLoss) -> Self {
+    pub(super) fn restore(key: Key, item: Option<records::ItemBody>, reason: RestoreLoss) -> Self {
         let (title, url) = match item {
             Some(records::ItemBody {
                 title,
@@ -121,7 +122,7 @@ impl Notice {
 }
 
 impl Image {
-    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection) -> Result<()> {
+    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_clear: &BTreeSet<Key>) -> Result<()> {
         let mut deleted = old.winning().iter().filter(|(key, entry)| {
             key.kind == "item"
                 && entry.operation.body.is_some()
@@ -147,12 +148,23 @@ impl Image {
                 }
             }
         }
-        let local = if !moved.is_empty() && db.table_exists(None, "records")? {
+        let local = if (!moved.is_empty() || !local_clear.is_empty()) && db.table_exists(None, "records")? {
             Some(crate::storage::load(db)?)
         } else {
             None
         };
         'deleted: for (key, _) in deleted {
+            let reason = if local_clear.contains(key) { RestoreLoss::LocalClear } else { RestoreLoss::RemoteDeletion };
+            if reason == RestoreLoss::LocalClear
+                && self.queue.iter().any(|intent| matches!(&intent.action,
+                    Action::Capture { restored, .. } if restored.contains(&key.id)))
+                && let Some(workspace) = &local
+                && let Some(item) = workspace.items.get(&key.id)
+                && matches!(item.kind, crate::model::ItemKind::Tab { .. })
+            {
+                self.notices.push(Notice::restore(key.clone(), records::project_item(item.clone(), workspace), RestoreLoss::LocalClear));
+                continue;
+            }
             let mut current = key.clone();
             let mut seen = BTreeSet::new();
             let mut tab = None;
@@ -192,7 +204,7 @@ impl Image {
                     self.notices.push(Notice::restore(
                         key.clone(),
                         tab,
-                        RestoreLoss::RemoteDeletion,
+                        reason,
                     ));
                     continue 'deleted;
                 }
@@ -209,7 +221,7 @@ impl Image {
                     .is_none_or(|entry| entry.operation.verb != Verb::Delete)
                 && let Some(body) = records::project_item(item.clone(), local)
             {
-                self.notices.push(Notice::restore(key.clone(), Some(body), RestoreLoss::RemoteDeletion));
+                self.notices.push(Notice::restore(key.clone(), Some(body), reason));
             }
         }
         Ok(())
