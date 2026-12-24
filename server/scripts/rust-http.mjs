@@ -327,6 +327,7 @@ const tests = cycle ? [
   "split_test::renamed_tabs_moved_into_a_deleted_space",
   "split_test::peer_edits_during_large_deletion_behind_a_held_edit",
   "split_test::held_folder_leaves_a_deleted_space",
+  "split_test::invalid_edit_holds_the_deletion",
   "split_test::deleted_space_all",
   "split_test::deleted_space_folder",
   "split_test::deleted_space_batch",

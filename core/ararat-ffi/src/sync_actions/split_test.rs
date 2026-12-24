@@ -4030,3 +4030,60 @@ fn expire_inherited_archive() { delete_around_archived_folder(false, "expiry"); 
 #[test]
 #[ignore]
 fn delete_profile_around_archived_folder() { delete_around_archived_folder(false, "profile"); }
+
+#[test]
+#[ignore]
+fn invalid_edit_holds_the_deletion() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    import(&a, 500, "pin-named");
+    let space = a.store.replica_local().unwrap().spaces.iter().find(|s| s.pinned == "pin-named").unwrap().id.clone();
+    a.show_space("w".into(), space).unwrap();
+    a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap();
+    a.move_item("w".into(), "folder".into(), "gone:pinned".into(), 0, false).unwrap();
+    a.show_space("w".into(), "gone".into()).unwrap();
+    let id = gone_tab(&a, "blocked");
+    a.create_space("w".into(), "Free".into(), "free".into()).unwrap();
+    a.show_space("w".into(), "free".into()).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+
+    let before = a.store.replica_local().unwrap();
+    let mut invalid = before.clone();
+    invalid.items.get_mut(&id).unwrap().membership.parent = Some("unknown".into());
+    a.store.with_replica(|r| r.queue_workspace(&before, &invalid)).unwrap();
+    a.live_delete_space("w".into(), "gone".into()).unwrap();
+
+    let check = |a: &Arc<WorkspaceStore>| {
+        advance(61_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (store, platform, keys) = (a.clone(), mac.clone(), group.credential_bytes().unwrap());
+        let worker = std::thread::spawn(move || {
+            tx.send(store.run_replica_sync(keys, platform, true, false).unwrap().pending).unwrap();
+        });
+        let pending = rx.recv_timeout(std::time::Duration::from_secs(40)).expect("sync panicked or did not return");
+        worker.join().unwrap();
+        assert_eq!(pending, 2);
+        let status = a.store.with_replica(|r| r.send_status()).unwrap();
+        assert_eq!(status.pending.edits, 2);
+        assert_eq!(status.limit, Some(ararat_core::sync::replica::Limit::Validation));
+        assert_eq!(drain(b, &other, &peer.1), 0);
+        assert!(b.store.replica_local().unwrap().spaces.iter().any(|s| s.id == "gone"));
+    };
+    check(&a);
+    let a = restart(a, &dir, &mac);
+    check(&a);
+    a.show_space("w".into(), "free".into()).unwrap();
+    let free = gone_tab(&a, "unrelated");
+    check(&a);
+    assert!(b.store.replica_local().unwrap().items.contains_key(&free));
+
+    a.delete_archive_item("w".into(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(finishes(&a, &mac, &group), 0);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    let view = b.store.replica_local().unwrap();
+    assert!(!view.spaces.iter().any(|s| s.id == "gone"));
+    assert!(!view.items.contains_key(&id));
+    same_contents(&a, b);
+}
