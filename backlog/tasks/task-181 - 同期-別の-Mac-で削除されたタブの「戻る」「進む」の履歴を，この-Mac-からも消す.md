@@ -1,0 +1,25 @@
+---
+id: TASK-181
+title: '同期: 別の Mac で削除されたタブの「戻る」「進む」の履歴を，この Mac からも消す'
+status: To Do
+assignee: []
+created_date: '2026-12-24T04:04:32Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 187000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+別の Mac でタブを完全に削除しても，この Mac に，そのタブの「戻る」「進む」の履歴ファイルが残る．docs/sync-protocol.md の 251 行は削除すると定めているが，v2 に処理が無い（旧方式にはあった．t1vd の照合，envelope 549 の 4）．データは失われないが，消したはずの閲覧の履歴が残る．Preview の後に直す（決定 550）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 別の Mac の削除を受け取ると，そのタブの履歴ファイルが消える
+- [ ] #2 削除の途中でアプリが終了しても，次の起動の後に消える
+- [ ] #3 既に残っている，持ち主のタブが無い履歴ファイルも消える
+- [ ] #4 Archive に入れただけのタブ，移したタブ，復元したタブの履歴は，今の規則のまま
+<!-- AC:END -->
