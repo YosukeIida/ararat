@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import config from "../cloudflare.config.ts";
+import { relayTests, requireOnePass } from "../scripts/relay-tests.mjs";
 
 const worker = mode => config({ mode, isPreview: false }).worker;
 
@@ -175,4 +176,19 @@ test("only the private rehearsal Worker can receive a rehearsal", async () => {
     assert.equal(proxy.fetch(request, env).status, 302);
   }
   assert.equal(calls, 3);
+});
+
+
+test("the relay runs new ignored tests and reports unclassified or stale names", () => {
+  const list = "state::new: test\nstate::cost: test\n\n2 tests, 0 benchmarks\n";
+  const excluded = { "state::cost": "Measures storage." };
+  assert.deepEqual(relayTests(list, "state::", excluded), ["state::new"]);
+  assert.throws(() => relayTests("other::lost: test\n" + list, "state::", excluded), /other::lost/);
+  assert.throws(() => relayTests(list, "state::", { "state::gone": "Retired." }), /state::gone/);
+  assert.throws(() => relayTests(list, "state::", { "state::cost": " " }), /state::cost/);
+});
+
+test("a successful cargo exit with zero exact matches fails the relay run", () => {
+  requireOnePass("state::new", "test result: ok. 1 passed; 0 failed; 0 ignored;");
+  assert.throws(() => requireOnePass("state::new", "test result: ok. 0 passed; 0 failed; 0 ignored;"), /state::new/);
 });
