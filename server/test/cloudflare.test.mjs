@@ -178,7 +178,6 @@ test("only the private rehearsal Worker can receive a rehearsal", async () => {
   assert.equal(calls, 3);
 });
 
-
 test("the relay runs new ignored tests and reports unclassified or stale names", () => {
   const list = "state::new: test\nstate::cost: test\n\n2 tests, 0 benchmarks\n";
   const excluded = { "state::cost": "Measures storage." };
