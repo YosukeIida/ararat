@@ -1352,3 +1352,35 @@ fn restore_rebased_onto_removed_space_preserves_the_shared_archive() -> Result<(
     assert_eq!((item.state, item.archived_at, item.retention), (records::ItemState::Archived, Some(12345), None));
     Ok(())
 }
+
+#[test]
+fn deleting_folder_places_its_new_shared_child_in_today() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let (mut local, tab) = removed_space_workspace();
+    let pinned = local.spaces[0].pinned.clone();
+    let today = local.spaces[0].today.clone();
+    local.create_folder("folder", "Folder", &pinned, 0, &[]).unwrap();
+    let mut shared = local.clone();
+    shared.items.get_mut(&tab.id).unwrap().membership.parent = Some("folder".into());
+    let mut deleted = local.clone();
+    deleted.delete_folder("folder").unwrap();
+    let keys = ItemKeys::new(&[1; 32], [42; 16], 1);
+    let now = 1_800_000_000;
+    let publish = changes(&Workspace::default(), &shared, &BTreeSet::new(), None)?.unwrap();
+    let (clock, ops) = mac.image.operations(&keys, &publish, now, None)?;
+    let (mut dot, deps) = mac.image.next_position(&mac.image.pin.manifest()?)?;
+    mac.image.state.merge_verified(dot, &deps, clock, ops)?;
+    let remove = changes(&local, &deleted, &BTreeSet::new(), None)?.unwrap();
+    let (clock, ops) = mac.image.operations(&keys, &remove, now + 1, Some((&deleted, None)))?;
+    let prior = dot;
+    dot.seq += 1;
+    mac.image.state.merge_verified(dot, &[prior], clock, ops)?;
+    let view = mac.image.state.workspace(&deleted)?;
+    assert!(!view.items.contains_key("folder"));
+    assert_eq!(view.items[&tab.id].membership.parent.as_ref(), Some(&today));
+    assert!(!view.is_archived(&tab.id));
+    Ok(())
+}
