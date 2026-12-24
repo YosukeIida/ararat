@@ -4,7 +4,7 @@ title: タブが無い窓から，新しい窓とプライベートの窓が開�
 status: In Progress
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-updated_date: '2026-12-24T22:39:42Z'
+updated_date: '2026-12-24T22:45:29Z'
 labels:
   - unit:empty-window-new-window
 dependencies: []
@@ -45,4 +45,6 @@ ordinal: 203000
 2026-12-25: patch のコンパイルエラーを直した（9833d830）．検証の子が Swift 19 件を流して合格．残りは engine の build と VM
 
 2026-12-25: VM で新しい窓とプライベートの窓は合格．Delete Browsing Data，Downloads，Extensions はタブが選ばれず本文が空のまま．検査 empty は phase 21 で時間切れ．新しい子（Codex）が直している
+
+2026-12-25: 直した（e2feba11）．画面が空の間は選択中のタブを伝えない処理が原因．検査 empty は，検査中に窓が表示されないことを見落としていた．親が差分を読み，問題なし．次は engine の build と VM
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: キーボードナビゲーションが入のとき，Clear Archive の�
 status: In Progress
 assignee: []
 created_date: '2026-12-18T09:13:35Z'
-updated_date: '2026-12-24T22:39:42Z'
+updated_date: '2026-12-24T22:47:43Z'
 labels:
   - unit:clear-archive-tab-loop
 dependencies: []
@@ -35,4 +35,8 @@ design の前面の VM（focusring-design-2.md）: キーボードナビゲー�
 2026-12-25: 実装が完了（08a63098）．親が差分を読み，設定が切の状態で Swift の 24 件が合格．残りは，入の状態の VM での確認
 
 2026-12-25: VM で，設定が入の時は直っていない（一覧から出られない）．切の時と，枠とスクロールは合格．新しい子（Codex）が直している
+
+2026-12-25: 直し直した（3f77cbc5）．AppKit のキーの順に頼らず，このシートの Tab だけを受け取って次の部品へ移す．親が差分を読み，問題なし．検証の子が Swift の試験を流している．次は VM
+
+2026-12-25: 検証の子が Swift 41 件を流して合格（3f77cbc5）．次は VM
 <!-- SECTION:NOTES:END -->
