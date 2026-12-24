@@ -7766,6 +7766,37 @@ fn assert_live(w: &WorkspaceStore, id: &str) {
     assert!(view.items.contains_key(id) && !view.is_archived(id), "{id} must stay open");
 }
 
+#[test]
+#[ignore]
+fn large_clear_split_after_lost_reply() {
+    let (a, mac, dir, group, peer, other) = pair();
+    a.show_space("w".into(), "home".into()).unwrap();
+    let left = gone_tab(&a, "left");
+    let right = gone_tab(&a, "right");
+    let split = a.make_split("w".into(), right, left, crate::SplitSide::Right).unwrap().split;
+    a.archive_item("w".into(), split.clone()).unwrap();
+    for i in 0..63 {
+        let id = gone_tab(&a, &format!("tab-{i}"));
+        a.archive_item("w".into(), id).unwrap();
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let ids = clear_archive_ids(&a);
+    assert_eq!(ids.len(), 66);
+    assert_eq!(ids[63], split);
+    advance(61_000);
+    mac.lose_reply.lock().unwrap().replace("/commit".into());
+    assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+    assert!(mac.lose_reply.lock().unwrap().is_none());
+    let a = restart(a, &dir, &mac);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        let view = w.store.replica_local().unwrap();
+        assert!(ids.iter().all(|id| !view.items.contains_key(id)));
+    }
+}
+
 fn clear_pending_pane(signed: bool) {
     let (a, mac, _dir, group, peer, other) = pair();
     a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap();

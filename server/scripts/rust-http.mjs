@@ -690,6 +690,7 @@ const tests = cycle ? large ? ["sync_actions::cycle_test::split_test::twenty_tho
   "split_test::clear_split_folder_reclose",
   "split_test::clear_split_local_reclose",
   "split_test::clear_split_parent_before_rotation",
+  "split_test::large_clear_split_after_lost_reply",
   "split_test::clear_split_reclose",
   "split_test::clear_split_space_rename",
   "split_test::clear_after_parent_changes_profile",

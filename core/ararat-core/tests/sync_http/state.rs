@@ -4068,6 +4068,81 @@ mod restore_notices {
     }
 
     #[test]
+    fn large_clear_keeps_deleted_panes_off_both_macs_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(&dir.path().join("preview")).unwrap();
+        for (count, offset) in [(65, 62), (66, 63), (129, 0), (129, 62), (129, 63), (129, 126)] {
+            let (mut ws, template) = archive_fixture();
+            let left = tab(&mut ws, "https://left.test", "Left");
+            let right = tab(&mut ws, "https://right.test", "Right");
+            ws.make_split(&right, &left, SplitSide::Right).unwrap();
+            let split = ws.outermost_split(&left).unwrap();
+            ws.archive_item(&split).unwrap();
+            let time = ws.items[&split].lifecycle_changed_at;
+            let original = ws.items.remove(&template).unwrap();
+            for i in 0..count - 3 {
+                let mut item = original.clone();
+                item.id = format!("tab-{i}");
+                item.lifecycle_changed_at = if i < offset { time + 1 } else { time - 1 };
+                ws.items.insert(item.id.clone(), item);
+            }
+            calm(&mut ws);
+            let ids = store.replica_clear_preview(ws.clone(), Some(&ws.spaces[0].profile));
+            assert_eq!(ids.len(), count);
+            assert_eq!(ids[offset], split);
+            let p = Pair::new(&ws);
+            let mut writer = Replica::open(&p.a, &p.pa).unwrap();
+            writer.clear_archive(&ids).unwrap();
+            p.relay.lose_commit_reply.set(true);
+            let client = SyncClient::new(&p.relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+            assert_eq!(writer.sync(&client, &CONTENT, &CONTENT, NOW + 2, 128, &ws).unwrap_err().0, "reply lost");
+            drop(writer);
+            p.relay.restarts.set(0);
+            p.sync(true, NOW + 3, &ws);
+            p.sync(false, NOW + 4, &ws);
+            for mac in [Replica::open(&p.a, &p.pa).unwrap(), Replica::open(&p.b, &p.pb).unwrap()] {
+                let view = mac.workspace(&ws).unwrap();
+                for id in &ids {
+                    assert!(!view.items.contains_key(id), "{count} IDs, split at {offset}, retained {id}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_clear_removes_nested_folders_and_spares_an_unlisted_pane() {
+        let (mut ws, template) = archive_fixture();
+        let original = ws.items.remove(&template).unwrap();
+        for i in 0..61 {
+            let mut item = original.clone();
+            item.id = format!("tab-{i}");
+            ws.items.insert(item.id.clone(), item);
+        }
+        ws.create_folder("outer", "Outer", "home:pinned", 0, &[]).unwrap();
+        ws.create_folder("sub", "Sub", "outer", 0, &[]).unwrap();
+        let outer = ws.items.get_mut("outer").unwrap();
+        outer.lifecycle = ararat_core::model::Lifecycle::Archived;
+        outer.archive = original.archive;
+        let left = tab(&mut ws, "https://left.test", "Left");
+        let right = tab(&mut ws, "https://right.test", "Right");
+        ws.make_split(&right, &left, SplitSide::Right).unwrap();
+        let split = ws.outermost_split(&left).unwrap();
+        ws.archive_item(&split).unwrap();
+        calm(&mut ws);
+        let mut ids: Vec<_> = (0..61).map(|i| format!("tab-{i}")).collect();
+        ids.extend([split, left, "outer".into(), "sub".into()]);
+        let p = Pair::new(&ws);
+        Replica::open(&p.a, &p.pa).unwrap().clear_archive(&ids).unwrap();
+        p.sync(true, NOW + 2, &ws);
+        p.sync(false, NOW + 3, &ws);
+        for mac in [Replica::open(&p.a, &p.pa).unwrap(), Replica::open(&p.b, &p.pb).unwrap()] {
+            let view = mac.workspace(&ws).unwrap();
+            assert_eq!(view.items[&right].membership.parent.as_deref(), Some("home:today"));
+            assert!(ids.iter().all(|id| !view.items.contains_key(id)));
+        }
+    }
+
+    #[test]
     fn restored_container_notifies_only_its_tabs() {
         for (folder, clear) in [(false, false), (false, true), (true, false)] {
             let (mut ws, archived) = archive_fixture();
