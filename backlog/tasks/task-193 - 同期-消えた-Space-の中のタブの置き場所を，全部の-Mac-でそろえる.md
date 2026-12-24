@@ -1,10 +1,10 @@
 ---
 id: TASK-193
 title: '同期: 消えた Space の中のタブの置き場所を，全部の Mac でそろえる'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T19:06:16Z'
-updated_date: '2026-12-24T20:42:34Z'
+updated_date: '2026-12-24T21:01:32Z'
 labels:
   - unit:sync-removed-space
 dependencies: []
@@ -52,4 +52,6 @@ ordinal: 199000
 2026-12-25: Claude Opus のレビューで，統合を止める退行が 1 件（reports/review-193.txt）．
 - 別の Mac が消したフォルダへ，開いているタブを移した直後に，Archive に出てページが閉じる．実装の子が直している（envelopes/pstack/sync-removed-space-4.md）．
 - 決定どおり: 旧 Preview で親の無くなった行は，更新すると Today から Archive に移る．Preview のリリースノートに書く．
+
+2026-12-25: レビューの退行を直した（fb3db9ba）．親が差分を読み，問題なし．中継の固定試験を流し直している．以前の一覧では，名前が途中までの 12 行のために 145 件ほどが流れていなかったので，それも流す
 <!-- SECTION:NOTES:END -->
