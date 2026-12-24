@@ -401,6 +401,18 @@ public enum SyncSettingsCheck {
         let target = try finished.joiner.target(payload: confirmation, now: timestamp)
         let admission = try finished.joiner.confirm(workspace: second.store, device: candidate, target: target, now: timestamp)
         try second.store.initialSyncBackup(path: second.backup)
+        do {
+            let expired = TestCredentials()
+            let reservation = SyncReservedPairing(slot: reservation.slot, expires: timestamp, now: timestamp)
+            try expired.save(WorkspaceSync.approvedPair(deployment: deployment, rendezvous: id, device: candidate,
+                reservation: reservation, message: admission, backup: second.backup), as: .pairing)
+            let restarted = Peer(second, credentials: expired)
+            try wait("The restarted workspace kept waiting past the invitation deadline.") {
+                restarted.status.error == WorkspaceSyncStatus.invitationUnavailable
+            }
+            try expect(!restarted.status.canRetry, "An expired invitation still offered Retry.")
+            try checkCard(restarted.sync)
+        }
         let savedPair = try WorkspaceSync.approvedPair(deployment: deployment, rendezvous: id, device: candidate,
             reservation: reservation, message: admission, backup: second.backup)
         let credentialSlot = TestCredentials()
