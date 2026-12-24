@@ -341,7 +341,7 @@ impl Store {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current_version = check_version(&tx)?;
             tx.execute_batch(SCHEMA)?;
-            let reset = (2..SCHEMA_VERSION).contains(&current_version);
+            let reset = (2..=11).contains(&current_version);
             if reset {
                 tx.execute_batch("DROP TABLE IF EXISTS sync_log; DROP TABLE IF EXISTS sync_checkpoint;")?;
             }
