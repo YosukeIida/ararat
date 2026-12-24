@@ -100,8 +100,14 @@ impl Image {
                 if root.profile_id.is_some_and(|p| hex(&p.0) != item.profile) {
                     return Ok((child != id).then_some(DestinationRepair::Reattach(child)));
                 }
-                if let Some(space) = local.spaces.iter().find(|s| s.owns_root(parent))
-                    && rows.get(&Key::v1("space", &space.id)).is_none_or(|entry| entry.operation.verb != Verb::Delete) { break; }
+                if let Some(space) = local.spaces.iter().find(|s| s.owns_root(parent)) {
+                    let key = Key::v1("space", &space.id);
+                    if rows.get(&key).is_none_or(|entry| entry.operation.verb != Verb::Delete)
+                        || self.queue.iter().flat_map(|intent| &intent.ops).any(|op|
+                            op.key == key && matches!(op.verb, Verb::Create | Verb::Restore)) {
+                        break;
+                    }
+                }
                 return Ok(Some(DestinationRepair::Archive));
             }
             if child != id && top.state == records::ItemState::Archived {
