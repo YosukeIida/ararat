@@ -1256,14 +1256,17 @@ func replicaSchedulesEditsAndWake() async throws {
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     sync.tick()
     sync.changeActivity(true, wake: true)
-    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    let editTime = try await withCheckedThrowingContinuation { done in
+        sync.perform({ _ in ContinuousClock.now }) { done.resume(with: $0) }
+    }
     #expect(store.schedules == [true, true])
     _ = try store.createSpaceInProfile(windowId: "w", name: "Editing", spaceId: "edit", directory: "Default")
-    sync.workspaceChanged()
-    await withCheckedContinuation { done in sync.perform({ _ in }) { _ in done.resume() } }
+    sync.tick(edited: true, now: editTime)
     #expect(store.schedules == [true, true, false])
     #expect(store.polls == [true, false])
-    sync.tick(now: .now + .seconds(4))
+    sync.tick(now: editTime + .seconds(2))
+    #expect(store.polls == [true, false])
+    sync.tick(now: editTime + .seconds(4))
     #expect(store.polls == [true, false, false])
 }
 
@@ -1844,7 +1847,11 @@ func previewUsesTheRelayDelay() async throws {
         model.attach()
         defer { model.detach() }
         sync.tick()
+        let start = ContinuousClock.now
+        let before = Date()
         sync.retry()
+        let after = Date()
+        let finish = ContinuousClock.now
         try await waitUntil { model.status.retryAt != nil }
         #expect(syncErrorText(model.status) == "The sync server is busy. Ararat will retry automatically.")
         #expect(!model.status.canRetry)
@@ -1860,16 +1867,16 @@ func previewUsesTheRelayDelay() async throws {
         #expect(manual.canRetry)
         #expect(syncErrorText(manual) == "The sync server is busy. Please retry later.")
         let deadline = try #require(model.status.retryAt)
-        #expect(abs(deadline.timeIntervalSinceNow - Double(delay)) < 4)
-        let start = ContinuousClock.now
+        #expect(deadline.timeIntervalSince(before) >= Double(delay))
+        #expect(deadline.timeIntervalSince(after) < Double(delay) + 4)
         platform.retryAfter = nil
         platform.millis += delay * 1000 - 1000
         sync.tick(now: start + .seconds(Double(delay) - 1))
         #expect(requests == 1)
         platform.millis += 5000
-        sync.tick(now: start + .seconds(Double(delay) + 4))
+        sync.tick(now: finish + .seconds(Double(delay) + 4))
         #expect(requests == 2)
-        sync.tick(now: start + .seconds(310 + Double(delay)))
+        sync.tick(now: finish + .seconds(310 + Double(delay)))
         #expect(requests == 3)
     }
 }
@@ -3715,7 +3722,7 @@ func oldRelayStopsUntilRetry(operation: String, code: Int) async throws {
     }
 }
 
-@Test(.serialized, arguments: ["refused", "failed", "closed"]) @MainActor
+@Test(arguments: ["refused", "failed", "closed"]) @MainActor
 func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
