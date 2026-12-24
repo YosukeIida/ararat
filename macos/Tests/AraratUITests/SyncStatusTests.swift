@@ -3795,6 +3795,29 @@ func stoppedHistoryRetry() async throws {
 }
 
 @Test @MainActor
+func invalidProposedTransitionRetry() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Invalid proposed transition", kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == "Invalid proposed transition" && !model.status.receiving }
+    let message = syncErrorText(model.status)
+    try #require(model.status.canRetry && !model.status.rotating)
+    try #require(!model.status.recovery.blocksSync && model.status.restoredWriter == nil)
+    try #require(!model.busy && !model.status.receiving)
+    store.pollError = nil
+    model.run { $0.retry() }
+    try await waitUntil { !model.busy && model.status.error == nil }
+    #expect(store.polls.count == 2)
+    #expect(message == "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again.")
+}
+
+@Test @MainActor
 func signedRosterDepartureFloorMessage() async throws {
     let (path, platform, store, slot) = try statusParts()
     defer { try? FileManager.default.removeItem(atPath: path) }
