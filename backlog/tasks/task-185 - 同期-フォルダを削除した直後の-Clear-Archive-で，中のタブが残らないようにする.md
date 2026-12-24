@@ -4,7 +4,7 @@ title: '同期: フォルダを削除した直後の Clear Archive で，中の�
 status: To Do
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-24T06:32:48Z'
+updated_date: '2026-12-24T06:53:45Z'
 labels: []
 dependencies: []
 priority: high
@@ -23,6 +23,7 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 - [ ] #2 別の Mac が期限を延ばすか名前を変えた項目は，Clear の後も残る
 - [ ] #3 送信の応答を失って送り直した時も同じ
 - [ ] #4 A がフォルダを削除して Clear を確認した後，B が中のタブを復元して送ると，そのタブは消えずに残る（Archive に入るのは可）
+- [ ] #5 3 枚の分割で，1 枚を Close Pane で閉じて同期し，残りを Separate Tab from Split で外してすぐ Clear Archive すると，閉じたタブが両方の Mac から消える
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -35,4 +36,6 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 2026-12-24（575，576）: Preview から外した．2 回目の版でも，普通の Clear の退行が 1 件残ったため（delayed_clear_renamed_after_split: 1,500 件の Archive が分けて送られ，最後のタブの名前を変えて Clear すると残る）．差分と報告は残してある．Preview の後に，この試験を最初の合格の条件にして再開する．既知の問題には，残る件と消える件の両方を書いた．
 
 2026-12-24: 途中の差分は refs/orch/clearleft-1（基点 refs/orch/clearlock-1 = f4a26253）．core 1,282 件成功，1 件失敗．次の案は ararat チームの reports/clearleft-1.md．
+
+2026-12-24（571，582）: 種 1093201 の原因．分割が消えると，Archive にあるペインの親が書き換わり，自分の送信で retention と membership.hlc が変わって Clear から外れる．Mac 1 台で 3 回中 3 回起きる．一覧に見えていて，2 回目の Clear で 3 回中 3 回消えた．
 <!-- SECTION:NOTES:END -->
