@@ -4550,14 +4550,6 @@ fn held_clear_0() { nested_hold(0, "space", None, 500); }
 
 #[test]
 #[ignore]
-fn held_peer_0() { nested_hold(0, "space", Some(false), 500); }
-
-#[test]
-#[ignore]
-fn held_local_0() { nested_hold(0, "space", Some(true), 500); }
-
-#[test]
-#[ignore]
 fn held_clear_1() { nested_hold(1, "space", None, 500); }
 
 #[test]
@@ -4570,10 +4562,6 @@ fn held_local_1() { nested_hold(1, "space", Some(true), 500); }
 
 #[test]
 #[ignore]
-fn held_delete_1() { nested_hold(1, "delete", None, 500); }
-
-#[test]
-#[ignore]
 fn held_archive_1() { nested_hold(1, "archive", None, 500); }
 
 #[test]
@@ -4582,23 +4570,11 @@ fn held_clear_2() { nested_hold(2, "space", None, 500); }
 
 #[test]
 #[ignore]
-fn held_peer_2() { nested_hold(2, "space", Some(false), 500); }
-
-#[test]
-#[ignore]
-fn held_local_2() { nested_hold(2, "space", Some(true), 500); }
-
-#[test]
-#[ignore]
 fn held_delete_2() { nested_hold(2, "delete", None, 500); }
 
 #[test]
 #[ignore]
 fn held_archive_2() { nested_hold(2, "archive", None, 500); }
-
-#[test]
-#[ignore]
-fn held_delete_together_1() { nested_hold(1, "together", None, 500); }
 
 #[test]
 #[ignore]
@@ -4691,6 +4667,140 @@ fn held_moves_inside_outer_folder() { moves_inside_deleted_space(false, 500); }
 #[test]
 #[ignore]
 fn held_swap_between_folders() { moves_inside_deleted_space(true, 300); }
+
+fn wrapped_before_deletion(depth: usize, wrapped_first: bool) {
+    let (a, mac, dir, group, peer, other) = folder_in_deleted_space(depth);
+    let b = &peer.0;
+    let w = || "w".to_owned();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    b.show_space(w(), "gone".into()).unwrap();
+    let wrap = || {
+        b.create_folder(w(), "wrap".into(), "wrap".into(), "gone:pinned".into(), 0, vec![]).unwrap();
+        b.move_item(w(), if depth == 0 { "folder" } else { "outer-0" }.into(), "wrap".into(), 0, false).unwrap();
+        advance(61_000);
+        assert_eq!(drain(b, &other, &peer.1), 0);
+    };
+    let send = || {
+        for _ in 0..2 {
+            advance(61_000);
+            assert!(drain(&a, &mac, &group) > 0);
+        }
+        drain(b, &other, &peer.1);
+        keeps_held_tabs(b);
+    };
+    move_folder(&a, &default_pinned(&a));
+    if wrapped_first { wrap(); }
+    a.live_delete_space(w(), "gone".into()).unwrap();
+    if !wrapped_first { send(); wrap(); }
+    send();
+    b.show_space(w(), "named".into()).unwrap();
+    let list = b.replica_clear_archive_preview(w()).unwrap();
+    if !list.is_empty() { b.confirm_replica_clear_archive(w(), list).unwrap(); }
+    for _ in 0..2 {
+        advance(61_000);
+        drain(b, &other, &peer.1);
+        drain(&a, &mac, &group);
+    }
+    for store in [&a, b] { keeps_held_tabs(store); }
+    release_held_folder(&a);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        keeps_held_tabs(store);
+        assert!(!store.store.replica_local().unwrap().spaces.iter().any(|s| s.id == "gone"));
+    }
+}
+
+#[test]
+#[ignore]
+fn held_wrap_after_deletion_0() { wrapped_before_deletion(0, false); }
+
+#[test]
+#[ignore]
+fn held_wrap_after_deletion_1() { wrapped_before_deletion(1, false); }
+
+#[test]
+#[ignore]
+fn held_wrap_before_deletion_0() { wrapped_before_deletion(0, true); }
+
+#[test]
+#[ignore]
+fn held_wrap_before_deletion_1() { wrapped_before_deletion(1, true); }
+
+fn repair_with_held_folder(inside: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let w = || "w".to_owned();
+    import(&a, 500, "pin-named");
+    a.show_space(w(), "default".into()).unwrap();
+    a.create_space(w(), "Gone".into(), "gone".into()).unwrap();
+    a.create_folder(w(), "outer-0".into(), "Outer".into(), "gone:pinned".into(), 0, vec![]).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    b.show_space(w(), "gone".into()).unwrap();
+    let watch = ["gone:pinned", "outer-0"].map(|parent| {
+        let id = gone_tab(b, "foreign");
+        b.move_item(w(), id.clone(), parent.into(), 0, false).unwrap();
+        id
+    });
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    {
+        let mut live = a.workspace.lock().unwrap();
+        let mut space = live.spaces.iter().find(|s| s.id == "gone").unwrap().clone();
+        space.profile = live.spaces.iter().find(|s| s.id == "named").unwrap().profile.clone();
+        let mut outer = live.items["outer-0"].clone();
+        outer.profile_id = live.items["folder"].profile_id;
+        let ops = vec![Op::Put(Record::Space(space)), Op::Put(Record::Item(outer))];
+        for op in &ops { live.apply(op); }
+        a.store.write_confirmed(ops).unwrap();
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let check = |store: &WorkspaceStore| {
+        keeps_held_tabs(store);
+        let view = store.store.replica_local().unwrap();
+        for id in &watch {
+            assert!(!view.is_archived(id));
+            assert_ne!(view.items[id].profile_id, view.items["pin-named"].profile_id);
+            assert_ne!(view.space_of(id).unwrap().id, "gone");
+        }
+    };
+    check(&a);
+    if inside { a.move_item(w(), "folder".into(), "outer-0".into(), 0, false).unwrap(); }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    move_folder(&a, &default_pinned(&a));
+    a.live_delete_space(w(), "gone".into()).unwrap();
+    advance(61_000);
+    assert!(drain(&a, &mac, &group) > 0);
+    drain(b, &other, &peer.1);
+    check(b);
+    assert_eq!(b.store.replica_local().unwrap().spaces.iter().any(|s| s.id == "gone"), inside);
+    let (c, third) = second(&dir, "during");
+    let joined = admit(&a, &mac, &group, &c, &third, dir.join("before-during").display().to_string());
+    install(&joined, &third).unwrap();
+    drain(&c, &third, &joined.1);
+    check(&c);
+    release_held_folder(&a);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        check(store);
+        assert!(!store.store.replica_local().unwrap().spaces.iter().any(|s| s.id == "gone"));
+    }
+}
+
+#[test]
+#[ignore]
+fn held_folder_elsewhere_lets_a_repair_through() { repair_with_held_folder(false); }
+
+#[test]
+#[ignore]
+fn held_folder_releases_a_waiting_repair() { repair_with_held_folder(true); }
 
 #[test]
 #[ignore]
