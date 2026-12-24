@@ -55,6 +55,8 @@ In the Cloudflare dashboard, open the `ararat-sync` Worker's **Observability** p
 
 The production configuration enables Workers Logs so operators can look up failures after they happen. It keeps invocation logs disabled because they include request URLs and headers. The relay sets the sampling rate to 100% so it does not deliberately sample out rare failures. See [Workers Logs configuration and invocation data](https://developers.cloudflare.com/workers/observability/logs/workers-logs/).
 
+When `locations` is present, use the first `function (file:line:column)` entry to locate the error in the matching Worker build.
+
 Workers Logs has a seven-day retention limit. Cloudflare measures ingestion and storage by data volume across the account. On Paid plans, usage beyond the included allowances can incur charges. See [Workers Logs limits](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits) and [Cloudflare Observability pricing](https://developers.cloudflare.com/observability/pricing/).
 
 ## Sync limits for Mac owners

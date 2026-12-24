@@ -199,6 +199,36 @@ const routeShapes: Record<Route["kind"], string> = {
   limits: epochPath + "/limits",
 };
 
+function stackLocations(error: Error): string[] | undefined {
+  const previous = Error.prepareStackTrace;
+  const locations: string[] = [];
+  const prepare: typeof Error.prepareStackTrace = (owner, frames) => {
+    if (owner !== error) return previous?.(owner, frames);
+    for (const frame of frames.slice(0, 3)) {
+      const source = frame.getFileName()?.replace(/^file:\/\//, "");
+      if (!source || source.includes(":") || frame.isEval()) continue;
+      const file = source.match(/(?:^|[/\\])([\w.-]+\.[cm]?[jt]s)$/)?.[1];
+      const line = frame.getLineNumber();
+      const column = frame.getColumnNumber();
+      const name = frame.getFunctionName();
+      if (file && line && column && (!name || /^[\w$.#]+$/.test(name))) {
+        locations.push(`${name ?? "<anonymous>"} (${file}:${line}:${column})`);
+      }
+    }
+    return previous ? previous(owner, frames) : locations.join("\n");
+  };
+  if (!Reflect.set(Error, "prepareStackTrace", prepare)) return;
+  try {
+    void error.stack;
+    if (locations.length) return locations;
+  } catch {
+    return;
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(Error, "prepareStackTrace");
+    else Error.prepareStackTrace = previous;
+  }
+}
+
 export function failure(error: unknown, request?: Request, kind?: Route["kind"]): Response {
   const message = error instanceof Error ? error.message : "";
   const full = /\bSQLITE_FULL\b/.test(message);
@@ -208,12 +238,14 @@ export function failure(error: unknown, request?: Request, kind?: Route["kind"])
     const name = [TypeError, SyntaxError, RangeError, ReferenceError, URIError, DOMException, Error]
       .find(type => error instanceof type)?.name ?? "NonError";
     const sqlite = /\bSQLITE_(?:BUSY|LOCKED|CONSTRAINT|CORRUPT|ERROR|IOERR|READONLY|MISUSE)\b(?=\s*(?:\(extended:|$))/.exec(message)?.[0];
+    const locations = error instanceof Error ? stackLocations(error) : undefined;
     console.error({
       event: "sync-relay-error",
       method: httpMethods.has(request.method) ? request.method : "other",
       route: kind ? routeShapes[kind] : "unknown",
       name,
       message: full ? "SQLITE_FULL" : sqlite ?? (message === "Invalid URL" ? "Invalid URL" : "Exception message omitted"),
+      ...(locations && { locations }),
     });
   }
 

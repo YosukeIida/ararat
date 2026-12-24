@@ -55,6 +55,8 @@ Cloudflare のダッシュボードで `ararat-sync` Worker の **Observability*
 
 本番の設定では，障害の発生後に調査できるよう Workers Logs を有効にする．呼び出しログには要求 URL やヘッダーが入るため，無効のままにする．まれな障害も記録できるよう，サンプリング率は 100% にする．[Workers Logs の設定と呼び出しログの項目](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 
+`locations` がある場合は，先頭の `関数名 (ファイル名:行:列)` を使って，対応する Worker のビルドで発生箇所を確認する．
+
 Workers Logs の保存期間は最大 7 日間である．Cloudflare はアカウント全体で取り込みと保存のデータ量を計測する．有料プランでは，それぞれの利用枠を超えた分に料金がかかる場合がある．[Workers Logs の上限](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#limits)・[Cloudflare Observability の料金](https://developers.cloudflare.com/observability/pricing/)
 
 ## Macを使う方へ　同期の制限
