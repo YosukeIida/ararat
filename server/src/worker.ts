@@ -39,7 +39,7 @@ export default {
       });
       return await env.RELAY.getByName("v2/" + scope.key).fetch(forwarded);
     } catch (error) {
-      return requestFailure(error, request);
+      return requestFailure(error, request, env.ERRORS);
     }
   },
 } satisfies ExportedHandler<Env>;

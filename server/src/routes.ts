@@ -14,6 +14,7 @@ export interface Env {
   SERVING: string;
   RETIREMENT_NOTICES: string;
   METRICS?: string;
+  ERRORS?: AnalyticsEngineDataset;
 }
 
 type Target = { target: string };
@@ -95,15 +96,15 @@ export function route(request: Request, origin: string): Route {
   return { ...scope, kind: "limits", epoch: decimal(limits[1], 1n) };
 }
 
-export function requestFailure(error: unknown, request: Request): Response {
-  if (error instanceof HttpError) return failure(error);
+export function requestFailure(error: unknown, request: Request, dataset?: AnalyticsEngineDataset): Response {
+  if (!dataset || (error instanceof HttpError && error.status !== 500)) return failure(error);
   let target: Route;
   try {
     target = route(request, new URL(request.url).origin);
   } catch {
-    return failure(error, request);
+    return failure(error, { dataset, request });
   }
-  return failure(error, request, target.kind);
+  return failure(error, { dataset, request, kind: target.kind });
 }
 
 export interface Proof {

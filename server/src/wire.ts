@@ -229,29 +229,50 @@ function stackLocations(error: Error): string[] | undefined {
   }
 }
 
-export function failure(error: unknown, request?: Request, kind?: Route["kind"]): Response {
+interface FailureContext {
+  dataset: AnalyticsEngineDataset;
+  request: Request;
+  kind?: Route["kind"];
+}
+
+function recordFailure(error: unknown, message: string, full: boolean, { dataset, request, kind }: FailureContext) {
+  const name = error instanceof HttpError ? "HttpError" : [TypeError, SyntaxError, RangeError, ReferenceError, URIError, DOMException, Error]
+    .find(type => error instanceof type)?.name ?? "NonError";
+  const sqlite = /\bSQLITE_(?:BUSY|LOCKED|CONSTRAINT|CORRUPT|ERROR|IOERR|READONLY|MISUSE)\b(?=\s*(?:\(extended:|$))/.exec(message)?.[0];
+  const diagnostic = full ? "SQLITE_FULL" : sqlite ?? (message === "Invalid URL" ? "Invalid URL" : "Exception message omitted");
+  const flags = typeof error === "object" && error !== null ? error : {};
+  const locations = error instanceof Error ? stackLocations(error) : undefined;
+  dataset.writeDataPoint({
+    indexes: ["sync-relay-error"],
+    blobs: [
+      httpMethods.has(request.method) ? request.method : "other",
+      kind ? routeShapes[kind] : "unknown",
+      name,
+      diagnostic,
+      JSON.stringify({
+        retryable: "retryable" in flags && flags.retryable === true,
+        overloaded: "overloaded" in flags && flags.overloaded === true,
+        durableObjectReset: "durableObjectReset" in flags && flags.durableObjectReset === true,
+      }),
+      ...(locations ?? []),
+    ],
+  });
+}
+
+export function failure(error: unknown, context?: FailureContext): Response {
   const message = error instanceof Error ? error.message : "";
   const full = /\bSQLITE_FULL\b/.test(message);
   const status = error instanceof HttpError ? error.status : full ? 507 : 500;
-
-  if (request && !(error instanceof HttpError)) {
-    const name = [TypeError, SyntaxError, RangeError, ReferenceError, URIError, DOMException, Error]
-      .find(type => error instanceof type)?.name ?? "NonError";
-    const sqlite = /\bSQLITE_(?:BUSY|LOCKED|CONSTRAINT|CORRUPT|ERROR|IOERR|READONLY|MISUSE)\b(?=\s*(?:\(extended:|$))/.exec(message)?.[0];
-    const locations = error instanceof Error ? stackLocations(error) : undefined;
-    console.error({
-      event: "sync-relay-error",
-      method: httpMethods.has(request.method) ? request.method : "other",
-      route: kind ? routeShapes[kind] : "unknown",
-      name,
-      message: full ? "SQLITE_FULL" : sqlite ?? (message === "Invalid URL" ? "Invalid URL" : "Exception message omitted"),
-      ...(locations && { locations }),
-    });
-  }
-
   const retry = error instanceof HttpError ? error.retry : null;
   const response = cbor([BigInt(status), retry], status);
   if (retry !== null) response.headers.set("Retry-After", String(retry));
+  if (context && (!(error instanceof HttpError) || status === 500)) {
+    try {
+      recordFailure(error, message, full, context);
+    } catch {
+      return response;
+    }
+  }
   return response;
 }
 

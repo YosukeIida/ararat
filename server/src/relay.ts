@@ -66,7 +66,7 @@ export class Relay extends DurableObject<Env> {
       operation = target.kind;
       response = await this.handle(db, request, target, scope);
     } catch (error) {
-      response = requestFailure(error, request);
+      response = requestFailure(error, request, this.env.ERRORS);
     }
     report(response.status);
     return response;
