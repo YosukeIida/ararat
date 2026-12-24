@@ -1128,6 +1128,23 @@ sidebar URL button's Edit URL mode. While each editor is open, keep it open
 across the switch and verify that the next keystroke reaches that editor.
 Dismiss the panel and verify that subsequent typing reaches the selected page.
 
+## Clear Archive keyboard navigation
+
+Use a disposable VM profile with enough archived tabs for the confirmation list
+to scroll. In **System Settings → Keyboard**，turn **Keyboard navigation** on
+before launching Ararat. Open **Library → Archive → Clear Archive…** and check
+that the list starts at the top and **Cancel** has focus.
+
+- Press Tab nine times. Focus cycles through **Clear Archive**，the list，
+  and **Cancel** three times. From **Cancel**，press Shift-Tab nine times.
+  Focus cycles through the list，**Clear Archive**，and **Cancel** three times.
+- Cancel the sheet. Turn **Keyboard navigation** off，relaunch Ararat，and
+  reopen the sheet. Press Tab six times and Shift-Tab six times. Each direction
+  cycles through the list and **Cancel** three times.
+- In both modes，check that the list shows its focus ring on entry and clears it
+  on exit. Scroll the list partway down and repeat the cycles. Check that its
+  scroll position stays fixed when focus enters and leaves. Cancel the sheet.
+
 ## Restore permission bubble capture
 
 Run `keyboard-screen-default` or the `screen-keyboard-mainscope` extra to reproduce phase 232.
