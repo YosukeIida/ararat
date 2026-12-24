@@ -868,7 +868,7 @@ impl Replica<'_> {
             if pages.append(manifest.revision, &reply, 128)? {
                 break current.clone();
             }
-            if saved.is_none() {
+            if saved.is_none() && current == head {
                 self.db.execute(
                     "INSERT INTO sync_pages VALUES(?1,?2)",
                     params![-1 - page, encode(&reply)],
