@@ -77,6 +77,7 @@ func littleWindowExtensionsRefreshAfterOpening() throws {
     _ = NSApplication.shared
     class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
     let origin = Runtime(windowID: "origin")
+    origin.browserCheckMode = "screen-little-window"
     func open(_ profile: String) throws -> (LittleWindowNavigationHost, LittleWindowController) {
         let host = LittleWindowNavigationHost()
         host.profile = profile
@@ -99,7 +100,7 @@ func littleWindowExtensionsRefreshAfterOpening() throws {
         host.value.orderOut(nil)
     }
 
-    controller.bar.checkClickExtensions()
+    controller.showExtensions()
     let panel = try #require(controller.checkExtensionPanel)
     try #require(panel.checkItems.isEmpty)
     let emptyLabel = try #require(panel.subviews.compactMap { $0 as? NSTextField }.first)
@@ -119,7 +120,6 @@ func littleWindowExtensionsRefreshAfterOpening() throws {
     let extraIDs = (2...5).map { "extension-\($0)" }
     host.extensions += extraIDs.map { ["id": $0, "enabled": true] }
     popup.extensionActionsChanged(forWindowHost: api)
-    waitUntil(in: .default) { panel.bounds.height == oneRowSize.height + 32 }
     #expect(panel.bounds.height == oneRowSize.height + 32)
     #expect(panel.bounds.width == oneRowSize.width)
     #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
@@ -137,12 +137,10 @@ func littleWindowExtensionsRefreshAfterOpening() throws {
     #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
     #expect(menu.item(withTitle: "Manage Extension")?.isEnabled == true)
     menuDelegate.menuDidClose?(menu)
-    waitUntil(in: .default) { panel.bounds.size == oneRowSize }
     #expect(panel.bounds.size == oneRowSize)
     #expect(panel.checkItems == ["extension-5"])
 
     controller.closeMenus()
-    waitUntil(in: .default) { controller.checkExtensionPanel == nil }
     #expect(controller.checkExtensionPanel == nil)
     host.extensions = []
     popup.extensionActionsChanged(forWindowHost: api)
@@ -158,7 +156,7 @@ func littleWindowExtensionsRefreshAfterOpening() throws {
         newPopup.littleWindow = nil
         newHost.value.orderOut(nil)
     }
-    replacement.bar.checkClickExtensions()
+    replacement.showExtensions()
     let replacementPanel = try #require(replacement.checkExtensionPanel)
     try #require(replacementPanel.checkItems.isEmpty)
     newHost.extensions = [["id": "replacement-extension"]]

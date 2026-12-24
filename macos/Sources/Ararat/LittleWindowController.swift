@@ -417,6 +417,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         }
         let popover = NSPopover()
         popover.behavior = .transient
+        popover.animates = origin?.browserCheckMode != "screen-little-window"
         popover.contentViewController = Self.panelController(panel)
         popover.contentSize = panel.contentSize
         popover.show(relativeTo: bar.convert(bar.checkExtensionsFrame, to: popup.rootView), of: popup.rootView, preferredEdge: .minY)
