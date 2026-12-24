@@ -424,6 +424,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)checkMoveTab:(id<ARTabAPI>)tab toHost:(id<ARWindowHostAPI>)destination;
 - (nullable NSDictionary<NSString*, id>*)navigationTarget;
 - (BOOL)navigateURL:(NSString*)url target:(NSDictionary<NSString*, id>*)target;
+- (BOOL)focusLittleWindowPageReverse:(BOOL)reverse NS_SWIFT_NAME(focusLittleWindowPage(reverse:));
 - (BOOL)navigateLittleWindow:(NSString*)url;
 - (void)findAction:(NSString*)action text:(NSString*)text selection:(NSRange)selection liveId:(NSString*)liveId profile:(NSString*)profile;
 - (nullable NSString*)activeItemId;

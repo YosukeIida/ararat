@@ -749,6 +749,14 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         guard let window,
               event.window === window || event.window === presenter?.panel else { return event }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.window === window, event.keyCode == 48,
+           flags.intersection([.command, .option, .control, .function]).isEmpty,
+           let button = window.firstResponder as? NSButton, button.superview === bar,
+           URLFieldButton.fullKeyboardAccess() {
+            let reverse = flags.contains(.shift)
+            if bar.moveFocus(from: button, reverse: reverse) ||
+                popup.host?.focusLittleWindowPage(reverse: reverse) == true { return nil }
+        }
         guard flags.contains(.command), !flags.contains(.shift), !flags.contains(.option), !flags.contains(.control) else { return event }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "[", "]":

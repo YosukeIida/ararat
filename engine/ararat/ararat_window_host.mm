@@ -4615,6 +4615,17 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
 }
 
+- (BOOL)focusLittleWindowPageReverse:(BOOL)reverse {
+  if (self.isClosing || self.isClosingAll || !core_->popup() ||
+      ![self.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] ||
+      ![self.delegate isLittleWindowForWindowHost:self]) return NO;
+  auto* contents = [self presentedActiveContents];
+  if (!contents || !contents->GetRenderWidgetHostView()) return NO;
+  contents->FocusThroughTabTraversal(reverse);
+  contents->Focus();
+  return YES;
+}
+
 - (BOOL)navigateLittleWindow:(NSString*)url {
   if (!url || !g_epoch || !core_->popup() || core_->devtools() || core_->closing() || core_->closed() ||
       closing_all_ || closing_window_ || !browser_ || browser_->IsDeleteScheduled() ||
@@ -6477,6 +6488,15 @@ static void AraratInstallPeekRouting() {
         source->GetPrimaryMainFrame()->GetLastCommittedOrigin().scheme() != "chrome-extension" &&
         [host.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] &&
         [host.delegate isLittleWindowForWindowHost:host];
+  };
+  g_ararat_take_little_window_focus = [](content::WebContents* source, bool reverse) -> bool {
+    ARWindowHost* host = AraratActiveHostFor(source);
+    if (![host.delegate respondsToSelector:@selector(windowHost:takeLittleWindowFocus:)] ||
+        host.isClosing || host.isClosingAll || !host.window.isKeyWindow) return false;
+    NSResponder* responder = host.window.firstResponder;
+    NSView* page = source->GetNativeView().GetNativeNSView();
+    return [responder isKindOfClass:NSView.class] && [(NSView*)responder isDescendantOf:page] &&
+        [host.delegate windowHost:host takeLittleWindowFocus:reverse];
   };
   g_ararat_open_command_link = [](content::WebContents* source, const content::OpenURLParams& request) {
     if (!content::g_ararat_is_little_window(source)) return false;

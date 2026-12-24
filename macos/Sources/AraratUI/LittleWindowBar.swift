@@ -127,10 +127,24 @@ public struct LittleWindowBarModel: Equatable {
     public var copyEnabled: Bool { address.canCopy }
 }
 
+@MainActor
+class LittleWindowFocusButton: NSButton {
+    override var acceptsFirstResponder: Bool {
+        guard URLFieldButton.fullKeyboardAccess() else { return super.acceptsFirstResponder }
+        return isEnabled && !refusesFirstResponder && NSApp.currentEvent?.type != .leftMouseDown
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() {
+        let radius = LittleWindowMetrics.buttonRadius
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
+}
+
 /// The profile chip: the board's 8 pt dot, the profile's name and a chevron, in one 28 pt
 /// button with the bar's dark fills.
 @MainActor
-final class LittleWindowProfileChip: NSButton {
+final class LittleWindowProfileChip: LittleWindowFocusButton {
     private let dot = NSView()
     private let name = NSTextField(labelWithString: "Default")
     private let chevron = NSImageView()
@@ -222,7 +236,7 @@ final class LittleWindowProfileChip: NSButton {
 /// A bar button with the board's dark fills and hover/pressed states. Text buttons draw a
 /// label (and a trailing keycap); icon buttons draw an SF Symbol.
 @MainActor
-class LittleWindowActionButton: NSButton {
+class LittleWindowActionButton: LittleWindowFocusButton {
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled else { return false }
         performClick(nil)
@@ -658,6 +672,19 @@ public final class LittleWindowBarView: PopupBarView {
         place(glyph, start, glyph.isHidden ? 0 : 12, height: 12)
         place(address, start + icon, group - icon, height: address.intrinsicContentSize.height)
         place(addressButton, start - pad, group + 2 * pad)
+    }
+
+    public func moveFocus(from current: NSButton?, reverse: Bool) -> Bool {
+        guard URLFieldButton.fullKeyboardAccess(), let window else { return false }
+        layoutSubtreeIfNeeded()
+        var buttons: [NSButton] = [backButton, forwardButton, profileButton, addressButton,
+                                   passwordOfferButton, copyButton, extensionsButton, openButton, chevronButton]
+        if reverse { buttons.reverse() }
+        let start = current.flatMap { buttons.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        for button in buttons[start...] where button.isEnabled && !button.isHiddenOrHasHiddenAncestor {
+            if window.makeFirstResponder(button), window.firstResponder === button { return true }
+        }
+        return false
     }
 
     public var checkBarFrame: NSRect { frame }
