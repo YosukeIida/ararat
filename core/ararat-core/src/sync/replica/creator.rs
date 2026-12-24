@@ -289,6 +289,7 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     image.check_authority(&roster)?;
     let local = image.pin.stored.local;
     let pinned = saved.is_some();
+    let mut last = local;
     if let Some(raw) = saved {
         let (_, pin, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
         if pin.local != local && !roster.succeeds(pin.local, local) {
@@ -300,6 +301,7 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
         {
             return Err(invalid("Different independent writer"));
         }
+        last = pin.local;
         let previous = std::mem::replace(&mut image.pin.stored, pin);
         image.pin.member(image.pin.stored.local)?;
         image.check_authority(&roster)?;
@@ -307,9 +309,8 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     }
     if (pinned || credential.is_some()) && roster.tip().members.contains_key(&local) { return Err(invalid("Missing signed retirement")); }
     image.replaced_by = roster.replacement_for(local);
-    image.removed = image.replaced_by.is_none() || image.replaced_by.is_some_and(|id| {
-        !roster.tip().members.contains_key(&id) && roster.replacement_for(id).is_none()
-    });
+    while let Some(next) = roster.replacement_for(last) { last = next; }
+    image.removed = !roster.tip().members.contains_key(&last) || !pinned && image.replaced_by.is_none();
     let active = image.replaced_by.filter(|id| roster.tip().members.contains_key(id));
     Ok(Some((image, active)))
 }

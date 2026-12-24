@@ -26,7 +26,9 @@ for name in app-entitlements helper-renderer-entitlements helper-gpu-entitlement
   plutil -create xml1 "$scratch/source/chrome/app/$name.plist"
 done
 /usr/libexec/PlistBuddy -c 'Add :com.apple.security.device.camera bool true' "$scratch/source/chrome/app/app-entitlements.plist"
-/usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.allow-jit bool true' "$scratch/source/chrome/app/helper-gpu-entitlements.plist"
+for name in gpu renderer; do
+  /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.allow-jit bool true' "$scratch/source/chrome/app/helper-$name-entitlements.plist"
+done
 
 export STUB_IDENTITIES="$scratch/identities" STUB_CALLS="$scratch/security-calls" STUB_SIGNED="$scratch/signed"
 export STUB_LEAVES="$scratch/leaves" STUB_ENTITLEMENTS="$scratch/entitlements"
@@ -88,6 +90,7 @@ if [[ "$1" == --entitlements ]]; then
   shift 2
 fi
 [[ $# == 1 && -e "$1" ]] || exit 1
+rm -f -- "$STUB_ENTITLEMENTS/${1##*/}"
 [[ -z "$entitlements" ]] || cp -- "$entitlements" "$STUB_ENTITLEMENTS/${1##*/}"
 printf '%s\n' "${1##*/}" >> "$STUB_SIGNED"
 EOF
@@ -173,9 +176,15 @@ ln -s 1 "$fw/Versions/Current"
 ln -s 1 "$sparkle/Versions/Current"
 touch "$fw/Versions/1/Chromium Framework" "$fw/Versions/1/Libraries/libfixture.dylib" \
   "$sparkle/Versions/1/Autoupdate"
-for helper in 'Chromium Helper (GPU).app' 'Chromium Helper (Renderer).app'; do
-  mkdir -p "$fw/Versions/1/Helpers/$helper/Contents"
-  plutil -create xml1 "$fw/Versions/1/Helpers/$helper/Contents/Info.plist"
+for helper in '' ' (Alerts)' ' (Aperitif Alerts)' ' (Aperitif GPU)' ' (Aperitif Renderer)' ' (Aperitif)' ' (GPU)' ' (Renderer)'; do
+  contents="$fw/Versions/1/Helpers/Chromium Helper$helper.app/Contents"
+  mkdir -p "$contents"
+  plutil -create xml1 "$contents/Info.plist"
+  if [[ "$helper" == *Alerts* ]]; then
+    plutil -insert CFBundleIconName -string 1 "$contents/Info.plist"
+    mkdir -p "$contents/Resources/base.lproj"
+    plutil -create xml1 "$contents/Resources/base.lproj/InfoPlist.strings"
+  fi
 done
 cp -- /usr/bin/true "$fw/Versions/1/Helpers/chrome_crashpad_handler"
 plist="$engine/Contents/Info.plist"
@@ -186,12 +195,39 @@ done
 plutil -insert LSMinimumSystemVersion -string 13.0 "$plist"
 plutil -insert CFBundleURLTypes -json '[{}, {}, {"CFBundleURLSchemes":["chromium"]}]' "$plist"
 
+expect_helper_entitlements() {
+  local file key
+  diff -u - <(for file in "$STUB_ENTITLEMENTS"/*; do
+    [[ "${file##*/}" != Ararat*.app ]] || continue
+    plutil -convert xml1 -o - "$file" | sed -n 's/^[[:space:]]*<key>\(.*\)<\/key>$/\1/p' |
+      while IFS= read -r key; do printf '%s: %s\n' "${file##*/}" "$key"; done
+  done) <<'EOF'
+Chromium Helper (Aperitif GPU).app: com.apple.security.cs.allow-jit
+Chromium Helper (Aperitif Renderer).app: com.apple.security.cs.allow-jit
+Chromium Helper (Aperitif).app: com.apple.security.cs.disable-library-validation
+Chromium Helper (GPU).app: com.apple.security.cs.allow-jit
+Chromium Helper (Renderer).app: com.apple.security.cs.allow-jit
+Chromium Helper.app: com.apple.security.cs.disable-library-validation
+EOF
+  if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.disable-library-validation' "$STUB_ENTITLEMENTS/$1.app" > /dev/null 2>&1; then
+    echo 'The app must not disable library validation' >&2
+    exit 1
+  fi
+}
+
 expect_signatures() {
+  expect_helper_entitlements "$1"
   diff -u - "$STUB_SIGNED" <<EOF
 libfixture.dylib
 chrome_crashpad_handler
+Chromium Helper (Alerts).app
+Chromium Helper (Aperitif Alerts).app
+Chromium Helper (Aperitif GPU).app
+Chromium Helper (Aperitif Renderer).app
+Chromium Helper (Aperitif).app
 Chromium Helper (GPU).app
 Chromium Helper (Renderer).app
+Chromium Helper.app
 Chromium Framework.framework
 Downloader.xpc
 Autoupdate
@@ -314,7 +350,6 @@ for helper in 'Chromium Helper (GPU).app' 'Chromium Helper (Renderer).app'; do
     exit 1
   fi
 done
-/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-jit' "$STUB_ENTITLEMENTS/Chromium Helper (GPU).app" > /dev/null
 grep -Fxq 'find-identity -v -p codesigning' "$STUB_CALLS"
 expect_signatures Ararat team
 

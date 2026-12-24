@@ -130,8 +130,9 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
 
     fileprivate var retryTime: String? {
         guard let retryAt else { return nil }
-        let sameDay = Calendar.current.isDate(received, inSameDayAs: retryAt)
-        return retryAt.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened)
+        let shown = Date(timeIntervalSinceReferenceDate: (retryAt.timeIntervalSinceReferenceDate / 60).rounded(.up) * 60)
+        let sameDay = Calendar.current.isDate(received, inSameDayAs: shown)
+        return shown.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened)
     }
 
     package var groupBusyMessage: String {
