@@ -198,3 +198,200 @@ fn removed_mac_cannot_publish_after_review() { removed_mac(true); }
 #[test]
 #[ignore]
 fn removed_mac_joins_new_group_with_rule() { removed_mac(false); }
+
+fn directory(s: &WorkspaceStore, space: &str) -> String {
+    let view = s.store.replica_local().unwrap();
+    view.spaces.iter().find(|x| x.id == space).unwrap().profile.directory().to_owned()
+}
+
+fn genesis(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, dir: &std::path::Path) -> Arc<SyncGroupAction> {
+    let backup = dir.join("before").display().to_string();
+    let g = a.prepare_replica_genesis(loopback().into(), GENERATION.to_vec(), backup.clone(), "{}".into()).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    let group = g.confirm_replica_provision(public_key(&OPERATOR).to_vec(), proof, mac.clone()).unwrap();
+    let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
+    group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap();
+    assert_eq!(drain(a, mac, &group), 0);
+    group
+}
+
+fn space_question(distinct: bool, choice: &str, phrase: bool) {
+    FIXED_TIME.store(true, SeqCst);
+    let dir = test_folder::create();
+    let (a, mac) = second(&dir, "a");
+    let (b, other) = second(&dir, "b");
+    import(&a, 2, "pin-named");
+    reimport(&b);
+    let p = directory(&b, "safe");
+    let group = genesis(&a, &mac, &dir);
+    advance(61_000);
+    let l = b.store.replica_local().unwrap();
+    let mut c = serde_json::json!({"profiles": {}, "directories": {}});
+    for (d, id) in &a.store.replica_local().unwrap().profile_bindings {
+        if distinct && d == &p {
+            c["directories"][hex(&id.0)] = serde_json::json!("Profile 2");
+            continue;
+        }
+        match l.logical_profile_id(d) {
+            Some(x) => c["profiles"][hex(&x.0)] = serde_json::json!(hex(&id.0)),
+            None => c["directories"][hex(&id.0)] = serde_json::json!(d),
+        }
+    }
+    let settle = |look: &dyn Fn(String) -> SyncInitialPreview| {
+        let mut c = c.clone();
+        for _ in 0..5 {
+            let v = look(c.to_string());
+            if v.readiness {
+                let change = |previous: &SyncInitialPreview, next: &str| {
+                    let data: serde_json::Value = serde_json::from_str(&previous.preview_json).unwrap();
+                    let mut answers = data["choices"].clone();
+                    let values = answers["values"].as_array_mut().unwrap();
+                    let index = values.iter().position(|q| q["key"]["id"] == "named" && q["field"] == "profile").unwrap();
+                    let mut answer = values.remove(index);
+                    let reopened = look(answers.to_string());
+                    assert!(!reopened.readiness);
+                    let data: serde_json::Value = serde_json::from_str(&reopened.preview_json).unwrap();
+                    let mut choices = data["choices"].clone();
+                    answer["choice"] = serde_json::json!(next);
+                    choices["values"].as_array_mut().unwrap().push(answer);
+                    let review = look(choices.to_string());
+                    assert!(review.readiness, "{}", review.preview_json);
+                    (choices.to_string(), review)
+                };
+                let (_, changed) = change(&v, if choice == "Remote" { "Local" } else { "Remote" });
+                assert_ne!(changed.approval, v.approval);
+                let (choices, last) = change(&changed, choice);
+                assert_eq!(last.approval, v.approval);
+                assert_eq!(stored(&b), target("named"));
+                return (choices, last);
+            }
+            let data: serde_json::Value = serde_json::from_str(&v.preview_json).unwrap();
+            c = data["choices"].clone();
+            for q in data["questions"].as_array().unwrap() {
+                let pick = if q["key"]["kind"] == "space" && q["field"] == "profile" { choice } else { "Remote" };
+                c["values"].as_array_mut().unwrap().push(serde_json::json!({"key": q["key"], "field": q["field"], "choice": pick}));
+            }
+        }
+        panic!("not ready {c}");
+    };
+    let backup = dir.join("join").display().to_string();
+    let joined = if phrase {
+        b.initial_sync_backup(backup.clone()).unwrap();
+        let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
+            origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec() }, other.clone()).unwrap();
+        let (choices, _) = settle(&|c| action.preview(backup.clone(), c, vec![], other.clone()).unwrap().initial);
+        let review = action.preview(backup.clone(), choices.clone(), vec![], other.clone()).unwrap();
+        action.confirm(b.clone(), SyncInitialApproval { backup, choices, approval: review.initial.approval, creator: false },
+            SyncReplicaRecoverySelection { lost: vec![], keep: vec![], reviewed: review.removals }, other.clone()).unwrap();
+        restore_replica_group(finish_phrase_install(&b, &other), other.clone()).unwrap()
+    } else {
+        let j = admit(&a, &mac, &group, &b, &other, backup);
+        advance(61_000);
+        let (choices, review) = settle(&|c| j.1.join_replica_preview(b.clone(), j.2.clone(), c, other.clone()).unwrap());
+        j.1.install_replica(b.clone(), j.2.clone(), review.approval, choices, other.clone()).unwrap();
+        j.1
+    };
+    for _ in 0..2 {
+        advance(61_000);
+        assert_eq!(drain(&b, &other, &joined), 0);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    }
+    let keep = !distinct && choice == "Remote";
+    for w in [&a, &b] {
+        let owner = directory(w, "safe");
+        let rule = w.routing().rules.into_iter().find(|r| r.id == "probe").unwrap();
+        assert_eq!(rule.profile, Profile::Named(owner));
+        assert_eq!(rule.destination, if keep { target("named") } else { Destination::Space(SpaceTarget::MostRecent) });
+        assert_eq!(w.route("https://probe.test/".into()).destination, target(if keep { "named" } else { "safe" }));
+    }
+    assert_eq!(directory(&b, "safe"), p);
+    assert_eq!(directory(&b, "named"), if choice == "Local" { "Default" } else if distinct { "Profile 2" } else { &p });
+}
+
+#[test]
+#[ignore]
+fn gone_invite() { space_question(false, "Remote", false); }
+
+#[test]
+#[ignore]
+fn gone_phrase() { space_question(false, "Remote", true); }
+
+#[test]
+#[ignore]
+fn distinct_remote_invite() { space_question(true, "Remote", false); }
+
+#[test]
+#[ignore]
+fn distinct_remote_phrase() { space_question(true, "Remote", true); }
+
+#[test]
+#[ignore]
+fn distinct_local_invite() { space_question(true, "Local", false); }
+
+#[test]
+#[ignore]
+fn distinct_local_phrase() { space_question(true, "Local", true); }
+
+fn shared_rule(choice: &str, recent: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    add_rule(&a);
+    import_data(&peer.0, other_profile_import(2));
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(stored(&peer.0), target("named"));
+    let b = peer.0.clone();
+    remove_and_switch(&a, &mac, &group, &[peer.1.device.keys.candidate().unwrap().id]);
+    let SyncReplicaProgress::Rotated { credentials } = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap().progress else { panic!() };
+    let current = restore_replica_group(credentials, mac.clone()).unwrap();
+    assert_eq!(drain(&a, &mac, &current), 0);
+    assert!(b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, true).is_err());
+    let mut rule = a.routing().rules.into_iter().find(|r| r.id == "probe").unwrap();
+    rule.destination = if recent { Destination::Space(SpaceTarget::MostRecent) } else { target("safe") };
+    a.edit_rule("w".into(), rule).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &current), 0);
+    let j = admit(&a, &mac, &current, &b, &other, dir.join("again").display().to_string());
+    advance(61_000);
+    let mut asked = false;
+    let mut c = "{}".to_string();
+    for _ in 0..5 {
+        let v = j.1.join_replica_preview(b.clone(), j.2.clone(), c.clone(), other.clone()).unwrap();
+        if v.readiness {
+            j.1.install_replica(b.clone(), j.2.clone(), v.approval, c, other.clone()).unwrap();
+            break;
+        }
+        let data: serde_json::Value = serde_json::from_str(&v.preview_json).unwrap();
+        let mut n = data["choices"].clone();
+        if data["questions"].as_array().unwrap().is_empty() { c = map_profile(&v); continue; }
+        for q in data["questions"].as_array().unwrap() {
+            if q["key"]["id"] == "probe" { assert!(!asked); asked = true; }
+            n["values"].as_array_mut().unwrap().push(serde_json::json!({"key": q["key"], "field": q["field"], "choice": choice}));
+        }
+        c = n.to_string();
+    }
+    assert!(!b.replica_retired().unwrap());
+    for _ in 0..2 {
+        advance(61_000);
+        assert_eq!(drain(&b, &other, &j.1), 0);
+        assert_eq!(drain(&a, &mac, &current), 0);
+    }
+    assert_eq!(asked, !recent);
+    assert_eq!(stored(&a), stored(&b));
+    assert_eq!(stored(&a), if recent || choice == "Local" { Destination::Space(SpaceTarget::MostRecent) } else { target("safe") });
+}
+
+#[test]
+#[ignore]
+fn shared_rule_local() { shared_rule("Local", false); }
+
+#[test]
+#[ignore]
+fn shared_rule_remote() { shared_rule("Remote", false); }
+
+#[test]
+#[ignore]
+fn shared_rule_recent() { shared_rule("Local", true); }
