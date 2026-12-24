@@ -1,10 +1,10 @@
 ---
 id: TASK-150
 title: フォルダを消した後に，その Mac の編集と同期が止まらないようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T12:28:36Z'
-updated_date: '2026-12-24T02:05:40Z'
+updated_date: '2026-12-24T02:07:06Z'
 labels: []
 dependencies: []
 priority: high
@@ -46,4 +46,6 @@ ordinal: 156000
 2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の syncfolder-1，syncbusy-review-2-73，syncexempt-2．
 
 2026-12-24: #3 は，乱数の各操作と同期の後の木の検査（syncfolder-1）と syncrecover-review-64．#4 は，delete_folder が検査に通った写しだけを採用すること（folderfix-main-1，コードで確認．検査に失敗する入力は作れていない）．
+
+2026-12-24: 前に失敗した 5 種を 10 回ずつ繰り返し，50 回とも成功（stack-26）．
 <!-- SECTION:NOTES:END -->

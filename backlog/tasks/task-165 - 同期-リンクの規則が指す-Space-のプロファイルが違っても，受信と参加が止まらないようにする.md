@@ -1,10 +1,10 @@
 ---
 id: TASK-165
 title: '同期: リンクの規則が指す Space のプロファイルが違っても，受信と参加が止まらないようにする'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T21:18:16Z'
-updated_date: '2026-12-24T02:05:30Z'
+updated_date: '2026-12-24T02:07:07Z'
 labels: []
 dependencies: []
 priority: high
@@ -30,4 +30,6 @@ ordinal: 171000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の ruletarget-1〜3，syncbusy-review-2-81，85，87．
+
+2026-12-24: 前に失敗した 5 種を 10 回ずつ繰り返し，50 回とも成功（stack-26）．
 <!-- SECTION:NOTES:END -->

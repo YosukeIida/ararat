@@ -1,10 +1,10 @@
 ---
 id: TASK-162
 title: '同期: プロファイルを変えたフォルダの子があると，新しい Mac の参加と，参加済みの Mac の受信が失敗し続ける'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T19:14:52Z'
-updated_date: '2026-12-24T02:05:29Z'
+updated_date: '2026-12-24T02:07:07Z'
 labels: []
 dependencies: []
 priority: high
@@ -34,4 +34,6 @@ ordinal: 168000
 2026-12-24（決定 390，388 の訂正）: 書いた Mac の時点での参照の検査は，受信，参加，作り直し，フレーズのどの道でも前から行われていなかった．受け取る側は，親が検証済みで存在するなら，プロファイルの違いと輪を見分けずに修復へ渡す．項目は自分のプロファイルの中に表示されるので，別のプロファイルのログイン状態では開かない．
 
 2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の syncbusy-review-2-78，syncrecover-review-79，syncrecover-review-82，syncjoinref-2〜5．
+
+2026-12-24: 前に失敗した 5 種を 10 回ずつ繰り返し，50 回とも成功（stack-26）．
 <!-- SECTION:NOTES:END -->

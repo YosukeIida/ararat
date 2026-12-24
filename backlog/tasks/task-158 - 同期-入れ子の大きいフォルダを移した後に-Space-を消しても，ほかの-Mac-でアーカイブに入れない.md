@@ -1,10 +1,10 @@
 ---
 id: TASK-158
 title: '同期: 入れ子の大きいフォルダを移した後に Space を消しても，ほかの Mac でアーカイブに入れない'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T17:22:04Z'
-updated_date: '2026-12-24T02:05:29Z'
+updated_date: '2026-12-24T02:07:07Z'
 labels: []
 dependencies: []
 priority: high
@@ -35,4 +35,6 @@ ordinal: 164000
 2026-12-24（決定 381）: 審査 76 の 2 点を足す．同じ外側のフォルダの中での移動と循環して「大きすぎる」が残る問題と，別の Mac が同じ時に新しいフォルダで包んだ場合に消える問題．
 
 2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の nestedfinish-1，syncrecover-review-72，syncrecover-review-86，syncbusy-review-2-88．
+
+2026-12-24: 前に失敗した 5 種を 10 回ずつ繰り返し，50 回とも成功（stack-26）．
 <!-- SECTION:NOTES:END -->

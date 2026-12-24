@@ -1,10 +1,10 @@
 ---
 id: TASK-147
 title: '同期: 上のフォルダが別のプロファイルへ移った後に，入れ子のフォルダへ入れた項目が，ほかの Mac に届くようにする'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T08:28:28Z'
-updated_date: '2026-12-24T02:05:29Z'
+updated_date: '2026-12-24T02:07:06Z'
 labels: []
 dependencies:
   - TASK-142
@@ -42,4 +42,6 @@ ordinal: 153000
 2026-12-23（決定 301）: 上のフォルダとプロファイルが合わない時も，消えた時と同じに，画面に出ている場所（元のプロファイルの Today）を一緒に送る．上のフォルダには付いて行かせない（中のタブのプロファイルが，操作なしに変わるため）．検証は変えない．TASK-142 の後に積む．回帰試験は決まった手順で入れる（乱数の手順が TASK-142 で変わり，86604 は直っていなくても通る）．17r の前後で結果は同じ．
 
 2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の syncbusy-review-2-78，syncrecover-review-79，syncjoinref-2（旧版の保留を開く bridge.log）．86604 の 10 回の繰り返しは実行中．
+
+2026-12-24: 前に失敗した 5 種を 10 回ずつ繰り返し，50 回とも成功（stack-26）．
 <!-- SECTION:NOTES:END -->
