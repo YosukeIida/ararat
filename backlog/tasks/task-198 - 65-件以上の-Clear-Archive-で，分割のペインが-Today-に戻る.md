@@ -1,10 +1,10 @@
 ---
 id: TASK-198
 title: 65 件以上の Clear Archive で，分割のペインが Today に戻る
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T20:42:34Z'
-updated_date: '2026-12-24T23:42:29Z'
+updated_date: '2026-12-24T23:52:04Z'
 labels:
   - unit:clear-large-split
 dependencies:
@@ -35,4 +35,6 @@ Archive に 62〜63 件のタブと 2 ペインの分割を 1 つ置き，まと
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）．削除を変えるので，後で別の子がレビューする
+
+2026-12-25: 実装が完了（94c10078）．削除を木の深い順に送る．入れ子のフォルダでも同じ原因の問題があり，一緒に直した．子（Claude）がレビュー中．中継の試験は乱数 500 種の後
 <!-- SECTION:NOTES:END -->

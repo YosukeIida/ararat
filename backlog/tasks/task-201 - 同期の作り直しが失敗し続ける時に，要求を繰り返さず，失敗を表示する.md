@@ -1,11 +1,16 @@
 ---
 id: TASK-201
 title: 同期の作り直しが失敗し続ける時に，要求を繰り返さず，失敗を表示する
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T23:48:39Z'
-labels: []
+updated_date: '2026-12-24T23:53:25Z'
+labels:
+  - unit:reset-retry-limit
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/reset-retry-limit.md
 priority: medium
 ordinal: 207000
 ---
@@ -20,3 +25,9 @@ ordinal: 207000
 <!-- AC:BEGIN -->
 - [ ] #1 壊れた応答が続くと，待ちの後に繰り返しが止まり，失敗の文が出る．正しい応答に戻れば，利用者の操作なしか，画面の操作 1 つで再開する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
+<!-- SECTION:NOTES:END -->

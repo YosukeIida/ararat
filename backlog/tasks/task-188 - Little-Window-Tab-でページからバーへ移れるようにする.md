@@ -1,10 +1,10 @@
 ---
 id: TASK-188
 title: 'Little Window: Tab でページからバーへ移れるようにする'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T13:02:48Z'
-updated_date: '2026-12-24T23:47:12Z'
+updated_date: '2026-12-24T23:53:24Z'
 labels:
   - unit:little-window-tab-key
 dependencies:
@@ -33,4 +33,6 @@ macOS のキーボードナビゲーションを入れても，Tab と Shift-Tab
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．基点は TASK-160 の版
+
+2026-12-25: 実装が完了（20ae2878）．検証の子が Swift の試験を流している．残りは engine の build と VM．本体の窓にも同じ問題がある（直していない）
 <!-- SECTION:NOTES:END -->

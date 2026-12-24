@@ -1,13 +1,12 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T23:46:54Z'
+updated_date: '2026-12-24T23:52:04Z'
 labels:
-  - unit:relay-error-log
-  - unit:relay-error-analytics
+  - unit:relay-error-analytics-fix
 dependencies: []
 references:
   - >-
@@ -59,4 +58,8 @@ fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の -
 2026-12-25: Analytics Engine に替える実装を子（Codex）に渡した．配備はしない
 
 2026-12-25: Analytics Engine に替えた（d81ff5b3）．子（Claude）がレビューと軽い試験をしている．配備はまだ
+
+2026-12-25: Claude Opus のレビューで，利用者の値が入る道は無く，統合を止める指摘も無し（reports/review-176b.txt）．tsc，Node 10 件，Vitest 144 件が合格．直す点が 3 つ: 未認証の送信元が記録を増やせる，Analytics Engine の有効化の手順が無い，発生位置の読み方．枠が空いたら子（Codex）に渡す（envelopes/pstack/relay-error-analytics-fix.md）
+
+2026-12-25: 仕上げを子（Codex）に渡した
 <!-- SECTION:NOTES:END -->
