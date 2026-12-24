@@ -4259,3 +4259,193 @@ fn delete_folder_keeps_an_exempt_tab() {
 
 #[path = "legacy_tree_test.rs"]
 mod legacy_tree;
+
+fn nested_hold(depth: usize, first: &str, expiry: Option<bool>, n: usize) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let w = || "w".to_owned();
+    import(&a, n, "pin-named");
+    let space = a.store.replica_local().unwrap().spaces.iter().find(|s| s.pinned == "pin-named").unwrap().id.clone();
+    a.show_space(w(), space).unwrap();
+    a.create_space(w(), "Gone".into(), "gone".into()).unwrap();
+    let mut parent = "gone:pinned".to_owned();
+    for i in 0..depth {
+        let id = format!("outer-{i}");
+        a.create_folder(w(), id.clone(), id.clone(), parent, 0, vec![]).unwrap();
+        parent = id;
+    }
+    a.move_item(w(), "folder".into(), parent, 0, false).unwrap();
+    a.create_space(w(), "Free".into(), "free".into()).unwrap();
+    a.show_space(w(), "gone".into()).unwrap();
+    let control = gone_tab(&a, "control");
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let pinned = default_pinned(&a);
+    move_folder(&a, &pinned);
+    if first != "space" {
+        if first == "delete" || first == "together" {
+            a.delete_folder(w(), "outer-0".into()).unwrap();
+        } else {
+            let mut live = a.workspace.lock().unwrap();
+            let mut deleted = live.clone();
+            let ops: Vec<_> = deleted.delete_space("gone").unwrap().into_iter()
+                .filter(|op| matches!(op, Op::Put(Record::Item(item)) if item.id == "outer-0")).collect();
+            assert_eq!(ops.len(), 1);
+            live.apply(&ops[0]);
+            a.store.write_confirmed(ops).unwrap();
+        }
+        if first != "together" {
+            advance(61_000);
+            assert!(drain(&a, &mac, &group) > 0);
+            assert_eq!(drain(b, &other, &peer.1), 0);
+            assert!(!b.store.replica_local().unwrap().is_archived("folder"));
+        }
+    }
+    a.archive_item(w(), control.clone()).unwrap();
+    a.live_delete_space(w(), "gone".into()).unwrap();
+    a.live_delete_space(w(), "free".into()).unwrap();
+    advance(61_000);
+    assert!(drain(&a, &mac, &group) > 0);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    assert!(!b.store.replica_local().unwrap().spaces.iter().any(|s| s.id == "free"));
+    let a = restart(a, &dir, &mac);
+    let exposed = b.store.replica_local().unwrap().is_archived("folder");
+    if first == "space" {
+        assert!(b.store.replica_local().unwrap().spaces.iter().any(|s| s.id == "gone"));
+    }
+    if let Some(a_first) = expiry {
+        advance_364_days(&a, &mac, &group, &peer, &other);
+        advance(2 * 86_400_000);
+        if a_first { drain(&a, &mac, &group); }
+    } else {
+        b.show_space(w(), "named".into()).unwrap();
+        let list = b.replica_clear_archive_preview(w()).unwrap();
+        assert!(list.iter().any(|i| i.id == control));
+        b.confirm_replica_clear_archive(w(), list).unwrap();
+    }
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    advance(61_000);
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    for store in [&a, b] {
+        let view = store.store.replica_local().unwrap();
+        let left = (0..n).filter(|i| view.items.contains_key(&format!("tab-{i:05}"))).count();
+        assert_eq!(left, n, "depth={depth} first={first} expiry={expiry:?} exposed={exposed}");
+        assert!(!view.is_archived("folder"));
+        assert!(!view.items.contains_key(&control));
+        view.check_tree().unwrap();
+    }
+    assert!(!exposed);
+    assert!(a.replica_pending().unwrap().edits > 0);
+    let mut live = a.workspace.lock().unwrap();
+    let mut ops = Vec::new();
+    for i in 0..n-300 {
+        let mut item = live.items[&format!("tab-{i:05}")].clone();
+        item.membership.parent = Some(pinned.clone());
+        ops.push(Op::Put(Record::Item(item)));
+    }
+    for op in &ops { live.apply(op); }
+    a.store.write_confirmed(ops).unwrap();
+    drop(live);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, b] {
+        let view = store.store.replica_local().unwrap();
+        assert!((0..n).all(|i| view.items.contains_key(&format!("tab-{i:05}"))));
+    }
+    a.archive_item(w(), "tab-00000".into()).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    b.show_space(w(), "default".into()).unwrap();
+    let clear = b.replica_clear_archive_preview(w()).unwrap();
+    assert!(clear.iter().any(|i| i.id == "tab-00000"));
+    b.confirm_replica_clear_archive(w(), clear).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    for store in [&a, b, &late.0] {
+        same_contents(&a, store);
+        let view = store.store.replica_local().unwrap();
+        assert!(!view.spaces.iter().any(|s| s.id == "gone"));
+        assert_eq!(view.items["folder"].membership.parent.as_ref(), Some(&pinned));
+        assert!(!view.items.contains_key("tab-00000"));
+        assert!((1..n).all(|i| view.items.contains_key(&format!("tab-{i:05}"))));
+        assert_eq!(store.replica_pending().unwrap().edits, 0);
+        view.check_tree().unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn held_clear_0() { nested_hold(0, "space", None, 500); }
+
+#[test]
+#[ignore]
+fn held_peer_0() { nested_hold(0, "space", Some(false), 500); }
+
+#[test]
+#[ignore]
+fn held_local_0() { nested_hold(0, "space", Some(true), 500); }
+
+#[test]
+#[ignore]
+fn held_clear_1() { nested_hold(1, "space", None, 500); }
+
+#[test]
+#[ignore]
+fn held_peer_1() { nested_hold(1, "space", Some(false), 500); }
+
+#[test]
+#[ignore]
+fn held_local_1() { nested_hold(1, "space", Some(true), 500); }
+
+#[test]
+#[ignore]
+fn held_delete_1() { nested_hold(1, "delete", None, 500); }
+
+#[test]
+#[ignore]
+fn held_archive_1() { nested_hold(1, "archive", None, 500); }
+
+#[test]
+#[ignore]
+fn held_clear_2() { nested_hold(2, "space", None, 500); }
+
+#[test]
+#[ignore]
+fn held_peer_2() { nested_hold(2, "space", Some(false), 500); }
+
+#[test]
+#[ignore]
+fn held_local_2() { nested_hold(2, "space", Some(true), 500); }
+
+#[test]
+#[ignore]
+fn held_delete_2() { nested_hold(2, "delete", None, 500); }
+
+#[test]
+#[ignore]
+fn held_archive_2() { nested_hold(2, "archive", None, 500); }
+
+#[test]
+#[ignore]
+fn held_delete_together_1() { nested_hold(1, "together", None, 500); }
+
+#[test]
+#[ignore]
+fn held_delete_together_2() { nested_hold(2, "together", None, 500); }
+
+#[test]
+#[ignore]
+fn random_nested_hold() {
+    let seed = std::env::var("ARARAT_RANDOM_SEED").unwrap_or_else(|_| "90350".into()).parse::<u64>().unwrap();
+    let mut rng = Dice(seed.wrapping_mul(7919).wrapping_add(1));
+    let depth = rng.gen_range(1..6) as usize;
+    let n = rng.gen_range(490..601) as usize;
+    let first = if rng.gen_bool(0.25) { "archive" } else { "space" };
+    eprintln!("seed={seed} depth={depth} tabs={n} first={first}");
+    nested_hold(depth, first, None, n);
+}
