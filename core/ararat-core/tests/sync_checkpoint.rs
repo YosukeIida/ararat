@@ -298,7 +298,7 @@ fn version_twelve_retries_legacy_cleanup_after_reset_commit() {
 #[test]
 fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
     use sync_support::{fixture, reopen, store, temporary};
-    for version in [9, 10] {
+    for version in 2..=11 {
         let (epoch, genesis, _, _) = fixture();
         let path = temporary("old-log");
         {
