@@ -125,8 +125,20 @@ extension LAContext: RecoveryPhraseAuthentication {
 
 @MainActor
 final class SyncSettingsModel: ObservableObject {
-    @Published var status = WorkspaceSyncStatus()
-    @Published private var running = false
+    @Published var status = WorkspaceSyncStatus() {
+        didSet {
+            if case .loadFailed = phraseReveal, status.lastVerified != oldValue.lastVerified || status.rotation != oldValue.rotation {
+                phraseReveal = .idle
+            }
+            clearOperationWait()
+        }
+    }
+    @Published private var running = false {
+        didSet { clearOperationWait() }
+    }
+    private func clearOperationWait() {
+        if case .waitingForOperation = phraseReveal, !operationBusy { phraseReveal = .idle }
+    }
     private var operationBusy: Bool { running || status.restoreBusy }
     var busy: Bool { operationBusy || phraseReveal.inProgress }
     @Published var error: String?
@@ -156,11 +168,13 @@ final class SyncSettingsModel: ObservableObject {
         case authenticating(UUID, RecoveryPhraseAuthentication)
         case reading(UUID)
         case failed(String)
+        case loadFailed(String, syncRequired: Bool)
+        case waitingForOperation
 
         var inProgress: Bool {
             switch self {
             case .authenticating, .reading: true
-            case .idle, .failed: false
+            case .idle, .failed, .loadFailed, .waitingForOperation: false
             }
         }
     }
@@ -214,7 +228,8 @@ final class SyncSettingsModel: ObservableObject {
                 }
             case .sponsorApproval(let device), .joinApproval(let device): pairApproval = device
             case .pairingFinished: closePairing()
-            case .phraseCreated: revealPhrase()
+            case .phraseCreated:
+                if windowAnchor?.window?.isVisible == true { revealPhrase() }
             }
         }
     }
@@ -310,7 +325,7 @@ final class SyncSettingsModel: ObservableObject {
 
     private func readPhrase(id: UUID) {
         guard !operationBusy else {
-            phraseReveal = .failed("Wait for the current sync operation to finish, then choose Show Recovery Phrase again.")
+            phraseReveal = .waitingForOperation
             return
         }
         phraseReveal = .reading(id)
@@ -320,10 +335,11 @@ final class SyncSettingsModel: ObservableObject {
             case .success(let phrase):
                 self.phrase = phrase
                 self.phraseReveal = .idle
-            case .failure(let error as CoreError) where error.storeMessage == "Finish syncing before showing the recovery phrase":
-                self.phraseReveal = .failed("Finish syncing before showing the recovery phrase.")
-            case .failure:
-                self.phraseReveal = .failed("Couldn’t load the recovery phrase. Choose Show Recovery Phrase to try again.")
+            case .failure(let error):
+                let reason = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+                let message = self.operationMessage(reason)
+                self.phraseReveal = .loadFailed(message, syncRequired: reason == "Finish syncing before showing the recovery phrase")
+                self.announceOperation(message)
             }
         }
     }
@@ -708,9 +724,6 @@ struct SyncSettingsPane: View {
                     Button("Cancel Pairing", role: .destructive) { model.reviewLater(restartWithPhrase: true) }
                 }
             }
-            if model.error == "Finish syncing before showing the recovery phrase" {
-                Button("Sync Now") { model.run { $0.retry() } }
-            }
             if model.status.canRetry && !model.status.rotating && !model.status.recovery.blocksSync && model.status.restoredWriter == nil {
                 Button("Retry") { model.run { $0.retry() } }.disabled(model.busy || model.status.receiving)
             }
@@ -872,12 +885,23 @@ struct SyncSettingsPane: View {
                 }
             case .reading:
                 ProgressView("Loading the recovery phrase…").controlSize(.small)
+            case .waitingForOperation:
+                Text("Wait for the current sync operation to finish, then choose Show Recovery Phrase again.")
             case .failed(let reason):
                 Text(verbatim: reason).foregroundStyle(.red).textSelection(.enabled)
+            case .loadFailed(let message, let syncRequired):
+                Text(verbatim: message).foregroundStyle(.red).textSelection(.enabled)
+                if syncRequired {
+                    Button("Sync Now") { model.run { $0.retry() } }
+                        .disabled(model.busy || model.status.receiving)
+                }
             case .idle:
                 EmptyView()
             }
             Button("Change Recovery Phrase…") { reviewRotation([]) }.disabled(!canRotate)
+        }
+        .onDisappear {
+            if model.phrase == nil { model.closePhraseReveal() }
         }
     }
 
