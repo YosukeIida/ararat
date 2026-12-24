@@ -2,30 +2,24 @@ import { DurableObject } from "cloudflare:workers";
 import { acknowledge, advance, collect } from "./collection";
 import { change, fitsState, register, retire, rotate } from "./rotation";
 import * as membership from "./membership";
-import { genesis, snapshot } from "./objects";
+import { genesis } from "./objects";
 import { page } from "./pages";
 import { mailbox, newInvite } from "./pairing";
 import {
   authenticate, bodyLimit, deployment, epochRead, fresh, proof, recoveryReadProof, route, type Env, type Route,
 } from "./routes";
-import { chunkInput, exclusive, ingest, publish, stageSnapshot } from "./snapshots";
 import { checkCommit, checkTicket, digest, parseCommit, requestDigest, type Admission } from "./state";
 import { bind, bytes, matches, metaSlot, randomId, RelayStorage, schema, stateSchema, type GroupRow } from "./storage";
-import * as streams from "./streams";
 import {
   HttpError, base64url, binary, boundedBody, cbor, decode, encode, equal, failure,
-  hash, now, raw, requireThat, tuple, uint, validSignature, type Bytes, type Value,
+  hash, now, requireThat, tuple, uint, validSignature, type Bytes, type Value,
 } from "./wire";
-
-const limitProfile = "history-v2";
 
 export class Relay extends DurableObject<Env> {
   private ticket?: Value[];
-  private ranges = { day: -1, reserved: 0, requests: 0, rowsLeft: 0, callsLeft: 0 };
   private minute = 0n;
   private groupRequests = 0;
   private readonly deviceRequests = new Map<string, number>();
-  private readonly snapshotReaders = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -40,38 +34,6 @@ export class Relay extends DurableObject<Env> {
     if (invalidate) this.ticket = undefined;
     const next = db.run(() => retire(db, floor, collect(db, floor, wake)));
     if (next) await this.ctx.storage.setAlarm(Number(next) * 1000);
-  }
-
-  private readRange(db: RelayStorage, group: GroupRow, target: Extract<Route, { through: bigint }>) {
-    const seconds = now();
-    const day = Number(seconds / 86400n);
-    if (this.ranges.day !== day) {
-      const spent = db.get<{ reserved: number; requests: number }>(
-        "SELECT reserved, requests FROM range_budget WHERE slot = 1 AND day = ?", day);
-      this.ranges = { day, reserved: spent?.reserved ?? 0, requests: spent?.requests ?? 0, rowsLeft: 0, callsLeft: 0 };
-    }
-    const budget = this.ranges;
-    const proofs = target.kind === "proof-range";
-    const entries = Math.min(Number(target.through - target.after), proofs ? 512 : 256);
-    const rows = 16 + entries * (proofs ? 2 : 3);
-    const addRows = budget.rowsLeft < rows ? Math.min(4096, 2500000 - budget.reserved) : 0;
-    const addCalls = budget.callsLeft === 0 ? Math.min(32, 8000 - budget.requests) : 0;
-    if (budget.rowsLeft + addRows < rows || budget.callsLeft + addCalls < 1) {
-      const response = cbor([429n, "range"], 429);
-      response.headers.set("Retry-After", String(86400n - seconds % 86400n));
-      return response;
-    }
-    if (addRows || addCalls) {
-      db.query("INSERT OR REPLACE INTO range_budget VALUES (1, ?, ?, ?)",
-        day, budget.reserved + addRows, budget.requests + addCalls);
-      budget.reserved += addRows;
-      budget.requests += addCalls;
-      budget.rowsLeft += addRows;
-      budget.callsLeft += addCalls;
-    }
-    budget.rowsLeft -= rows;
-    --budget.callsLeft;
-    return streams.range(db, group, target);
   }
 
   private async limitAuthenticated(groupKey: string, principal: string) {
@@ -89,7 +51,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const db = new RelayStorage(this.ctx.storage, this.snapshotReaders);
+    const db = new RelayStorage(this.ctx.storage);
     let operation = "invalid";
     const report = (status: number) => {
       if (this.env.METRICS === "1") {
@@ -102,11 +64,11 @@ export class Relay extends DurableObject<Env> {
       const scope = deployment(this.env);
       const target = route(request, scope.origin);
       operation = target.kind;
-      response = await this.handle(db, request, target, scope, report);
+      response = await this.handle(db, request, target, scope);
     } catch (error) {
       response = failure(error);
     }
-    if (operation !== "bulk" || response.status !== 200) report(response.status);
+    report(response.status);
     return response;
   }
 
@@ -212,7 +174,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   private async handle(
-    db: RelayStorage, request: Request, target: Route, scope: ReturnType<typeof deployment>, report: (status: number) => void,
+    db: RelayStorage, request: Request, target: Route, scope: ReturnType<typeof deployment>,
   ) {
     requireThat(target.kind !== "time" && target.kind !== "retired", 404);
     const body = await boundedBody(request, bodyLimit(target));
@@ -236,8 +198,7 @@ export class Relay extends DurableObject<Env> {
 
     const auth = proof(request, target);
     if (target.kind === "create") {
-      const state = target.target === "/v2/groups";
-      const [rawInitial, head] = state ? tuple(decode(body), 2) : [body, null];
+      const [rawInitial, head] = tuple(decode(body), 2);
       const initial = await genesis(binary(rawInitial), scope);
       requireThat(equal(initial.device, auth.device), 401);
       await authenticate(request, scope.origin, target, auth, body, initial.signKey, null);
@@ -247,7 +208,7 @@ export class Relay extends DurableObject<Env> {
         const metadata = initial.entry.length + initial.manifest.length + initial.provision.length +
           initial.capsule.length + 1024;
         db.capacity(undefined, metadata, initial.inline.length);
-        db.mutation(target, auth, state ? 14 : 7);
+        db.mutation(target, auth, 14);
         db.query(`INSERT INTO sync_group (slot, group_id, epoch, revision, roster_hash, locator, read_key,
           recovery_read, recovery_admit, capsule, provision, base_hash, checkpoint, metadata)
           VALUES (1, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -260,7 +221,7 @@ export class Relay extends DurableObject<Env> {
           bind(initial.snapshotId), bind(initial.manifest));
         db.query("INSERT INTO snapshot_chunk VALUES (?, 0, 1, ?, ?, ?, ?, ?)", bind(initial.snapshotId),
           bind(initial.chunkName), bind(initial.chunkHash), initial.padded, initial.inline.length, bind(initial.inline));
-        if (state) register(db, [2n, scope.generation, initial.groupId, 1n, 1n, initial.entryHash],
+        register(db, [2n, scope.generation, initial.groupId, 1n, 1n, initial.entryHash],
           initial.device, initial.signKey, head);
         return cbor([initial.groupId, initial.entryHash]);
       });
@@ -293,7 +254,7 @@ export class Relay extends DurableObject<Env> {
       return current;
     };
 
-    if (target.target.startsWith("/v2/") && ["freeze", "renew", "abort", "upload", "switch", "membership", "recover"].includes(target.kind)) {
+    if (["freeze", "renew", "abort", "upload", "switch", "membership", "recover"].includes(target.kind)) {
       if (target.kind === "switch" && device) {
         const saved = db.meta(metaSlot.switched);
         if (saved !== null) {
@@ -340,41 +301,10 @@ export class Relay extends DurableObject<Env> {
       return response;
     }
 
-    if (target.kind === "claim" || target.kind === "claims") {
-      requireThat(device, 403);
-      return db.run(() => {
-        const current = recheck();
-        const tip = bytes(current.roster_hash);
-        requireThat(target.epoch === BigInt(current.epoch), 409);
-        if (target.kind === "claim") {
-          const [generation, id, epoch, roster, profile] = tuple(decode(body), 5);
-          requireThat(equal(binary(generation, 16), scope.generation) && equal(binary(id, 16), target.group) &&
-            epoch === target.epoch && equal(binary(roster, 32), tip) && profile === limitProfile, 409);
-          db.claim(current, target, auth, limitProfile);
-        }
-        return cbor([tip, limitProfile, db.missingClaims(limitProfile)]);
-      });
-    }
-
-    if (epochRead(target)) {
+    if (target.kind === "limits") {
       const current = recheck();
-      requireThat("epoch" in target, 500);
-      if (target.kind !== "proofs" && target.kind !== "proof-range") requireThat(target.epoch === BigInt(current.epoch), 409);
-      switch (target.kind) {
-        case "limits": return cbor(db.limits(current));
-        case "heads": return cbor(streams.currentHeads(db, current));
-        case "log-range": case "proof-range": return this.readRange(db, current, target);
-        case "stream": return streams.stream(db, current, target);
-        case "proofs": return streams.proofs(db, current, target);
-        case "blob": return streams.readBlob(db, current, target.name);
-        case "bulk": return streams.bulk(db, current, target.names, report);
-        case "manifest": {
-          const record = db.get<{ body: ArrayBuffer }>(
-            "SELECT body FROM manifest WHERE digest = ? AND epoch = ?", bind(target.name), current.epoch);
-          requireThat(record, 404);
-          return raw(bytes(record.body));
-        }
-      }
+      requireThat(target.epoch === BigInt(current.epoch), 409);
+      return cbor(db.limits(current));
     }
 
     switch (target.kind) {
@@ -397,33 +327,6 @@ export class Relay extends DurableObject<Env> {
       case "prepare":
         requireThat(registration, 500);
         return db.run(() => membership.prepare(db, recheck(), target, auth, registration));
-      case "recover":
-      case "membership": {
-        const recovering = target.kind === "recover";
-        const input = await membership.proposal(body, group, auth, key, recovering);
-        return db.run(() => membership.commit(db, recheck(), target, auth, recovering, input, scope.generation));
-      }
-      case "lease":
-        return db.run(() => exclusive(db, recheck(), target, auth, body, !!provisional));
-      case "stage":
-        return db.run(() => stageSnapshot(db, recheck(), target, auth, body));
-      case "chunk": {
-        const parsed = await chunkInput(body, key);
-        return db.run(() => ingest(db, recheck(), target, auth, body, parsed));
-      }
-      case "checkpoint": {
-        const [id, manifest] = tuple(decode(body), 2);
-        const parsed = await snapshot(binary(manifest), key);
-        return db.run(() => publish(db, recheck(), target, auth, binary(id, 16), parsed));
-      }
-      case "append": {
-        const input = await streams.logInput(body, key);
-        return db.run(() => streams.append(db, recheck(), target, auth, body, input));
-      }
-      case "ack": {
-        const rotation = await streams.ackInput(body, group, auth, key);
-        return db.run(() => streams.acknowledge(db, recheck(), target, auth, body, rotation));
-      }
       case "pair-create":
         return db.run(() => newInvite(db, recheck(), target, auth, body));
       default:

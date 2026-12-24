@@ -36,7 +36,7 @@ export async function change(body: Bytes, group: GroupRow, auth: Proof, key: Byt
   const [entry, boxes, id, index, capsule, manifest, signature] = tuple(decode(body), 7);
   const fields = tuple(tuple(manifest, 2)[0], 7);
   values(fields[2], 512);
-  const input = await membership.proposal(encode([entry, boxes, id, null, capsule]), group, auth, key, recovering, true);
+  const input = await membership.proposal(encode([entry, boxes, id, null, capsule]), group, auth, key, recovering);
   return { input, index, manifest, signature, request: digest("request", body) };
 }
 

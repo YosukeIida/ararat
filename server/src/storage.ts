@@ -1,4 +1,4 @@
-import { binary, decode, encode, equal, fromKey, HttpError, now, requireThat, tuple, u64key, uint, type Bytes, type Value } from "./wire";
+import { binary, decode, encode, equal, HttpError, now, requireThat, tuple, uint, type Bytes, type Value } from "./wire";
 import { fresh, principal, type Proof, type Route } from "./routes";
 
 export const metaSlot = { expired: -3, retired: -2, switched: -1, head: 1, base: 2, bitmap: 3, boundary: 4, collected: 5 };
@@ -158,29 +158,12 @@ export interface ProvisionalRow extends Row {
 export interface LeaseRow extends Row {
   id: ArrayBuffer;
   holder: ArrayBuffer;
-  purpose: "initial" | "rotation" | "read";
+  purpose: "rotation" | "read";
   roster: ArrayBuffer;
   checkpoint: ArrayBuffer;
-  heads: ArrayBuffer;
   expires: number;
   provisional: number;
   day: number;
-}
-export interface StageRow extends Row {
-  id: ArrayBuffer;
-  snapshot: ArrayBuffer;
-  holder: ArrayBuffer;
-  lease: ArrayBuffer | null;
-  roster: ArrayBuffer;
-  expires: number;
-  count: number;
-  bytes: number;
-}
-export interface HeadRow extends Row {
-  device: ArrayBuffer;
-  seq: ArrayBuffer;
-  name: ArrayBuffer;
-  chain: ArrayBuffer;
 }
 export interface PairRow extends Row {
   id: ArrayBuffer;
@@ -203,12 +186,11 @@ const maxMetadata = 16 * 1024 * 1024;
 const transientReserve = 3 * 1024 * 1024;
 const rotationMetadata = 256 * 1024;
 export const maxSlot = 225 * 1024 * 1024;
-export const maxLog = 224 * 1024 * 1024;
 const physicalLimit = 1_000_000_000 - 65536;
 const ordinaryLimit = physicalLimit - maxSlot - 15 * 1024 * 1024 - rotationMetadata;
 export const rotationWrites = 16000;
 export const untilMidnight = () => 86400n - now() % 86400n;
-type Mutation = "ordinary" | "protection" | "reserve" | { reserve: number };
+type Mutation = "ordinary" | "protection" | { reserve: number };
 export const protectionLimit = 30000;
 export const cleanupLimit = protectionLimit - rotationWrites;
 
@@ -224,7 +206,7 @@ export class RelayStorage {
   rowsRead = 0;
   rowsWritten = 0;
 
-  constructor(readonly storage: DurableObjectStorage, readonly snapshotReaders = new Map<string, number>()) {}
+  constructor(readonly storage: DurableObjectStorage) {}
 
   query<T extends Row = Row>(statement: string, ...params: SqlStorageValue[]): T[] {
     const cursor = this.storage.sql.exec<T>(statement, ...params);
@@ -315,29 +297,8 @@ export class RelayStorage {
     return lease;
   }
 
-  stage(group: GroupRow): StageRow | undefined {
-    return this.get<StageRow>("SELECT * FROM stage WHERE slot = 1 AND roster = ? AND expires > ?",
-      group.roster_hash, Number(now()));
-  }
-
   invite(id: Bytes): PairRow | undefined {
     return this.get<PairRow>("SELECT * FROM pairing WHERE id = ? AND expires > ?", bind(id), Number(now()));
-  }
-
-  head(epoch: number, device: Bytes): HeadRow | undefined {
-    return this.get<HeadRow>("SELECT device, seq, name, chain FROM stream_head WHERE epoch = ? AND device = ?",
-      epoch, bind(device));
-  }
-
-  heads(epoch: number): Value[] {
-    return this.query<HeadRow>("SELECT device, seq, name, chain FROM stream_head WHERE epoch = ? ORDER BY device", epoch)
-      .map(row => [BigInt(epoch), bytes(row.device), fromKey(row.seq), bytes(row.chain)]);
-  }
-
-  hasCutoff(epoch: number, device: Bytes, seq: bigint, digest: Bytes): boolean {
-    const row = this.get<{ chain: ArrayBuffer }>("SELECT chain FROM log WHERE epoch = ? AND device = ? AND seq = ?",
-      epoch, bind(device), bind(u64key(seq)));
-    return !!row && matches(row.chain, digest);
   }
 
   fits(growth: number, protection = false) {
@@ -352,30 +313,6 @@ export class RelayStorage {
   capacity(group: GroupRow | undefined, metadata: number, payload = 0, protection = false) {
     requireThat(this.fitsMetadata(group, metadata, protection), 507);
     requireThat(this.fits(metadata + payload, protection), 507);
-  }
-
-  missingClaims(profile: string): Bytes[] {
-    if (!this.get("SELECT 1 FROM sqlite_schema WHERE name = 'limit_claim'")) {
-      return this.query<{ id: ArrayBuffer }>("SELECT id FROM device WHERE removed IS NULL ORDER BY id").map(row => bytes(row.id));
-    }
-    const rows = this.query<{ id: ArrayBuffer }>(
-      `SELECT d.id FROM device d LEFT JOIN limit_claim c ON d.id = c.device AND c.profile = ?
-       WHERE d.removed IS NULL AND c.device IS NULL ORDER BY d.id`, profile);
-    return rows.map(row => bytes(row.id));
-  }
-
-  claim(group: GroupRow, route: Route, auth: Proof, profile: string) {
-    const before = this.rowsWritten;
-    this.query(`CREATE TABLE IF NOT EXISTS limit_claim (
-      device BLOB, profile TEXT, PRIMARY KEY (device, profile)
-    ) WITHOUT ROWID`);
-    const existing = this.get("SELECT 1 FROM limit_claim WHERE device = ? AND profile = ?", bind(auth.device), profile);
-    if (!existing) this.capacity(group, 96);
-    this.mutation(route, auth, this.rowsWritten - before + (existing ? 0 : 2));
-    if (!existing) {
-      this.query("INSERT INTO limit_claim VALUES (?, ?)", bind(auth.device), profile);
-      this.adjustMetadata(96);
-    }
   }
 
   limits(group: GroupRow) {
@@ -403,9 +340,9 @@ export class RelayStorage {
       budget.protection += writes;
     } else {
       if (mode !== "protection") {
-        const reserve = mode === "reserve" ? rotationWrites : mode.reserve;
+        const { reserve } = mode;
         if (budget.protection + reserve > protectionLimit) {
-          throw new HttpError(507, mode === "reserve" ? null : untilMidnight());
+          throw new HttpError(507, untilMidnight());
         }
         budget.remaining = reserve;
       }
@@ -434,20 +371,9 @@ export class RelayStorage {
     requireThat(!this.get("SELECT 1 FROM nonce WHERE principal = ? AND value = ?", key, nonce), 401);
     const expired = this.get<{ principal: ArrayBuffer; value: ArrayBuffer }>(
       "SELECT principal, value FROM nonce WHERE expires < ? ORDER BY expires LIMIT 1", Number(now()));
-    const state = target.target.startsWith("/v2/");
-    this.charge(state && mode !== "ordinary" ? writes : writes + 3 + (expired ? 2 : 0),
-      state && (target.kind === "prepare" || target.kind === "recover") ? "commit" : mode, replace, release);
+    this.charge(mode !== "ordinary" ? writes : writes + 3 + (expired ? 2 : 0),
+      target.kind === "prepare" || target.kind === "recover" ? "commit" : mode, replace, release);
     if (expired) this.query("DELETE FROM nonce WHERE principal = ? AND value = ?", expired.principal, expired.value);
     this.query("INSERT INTO nonce VALUES (?, ?, ?)", key, nonce, Number(auth.timestamp + 120n));
   }
-
-  adjustMetadata(amount: number) {
-    if (amount !== 0) this.query("UPDATE sync_group SET metadata = metadata + ? WHERE slot = 1", amount);
-  }
 }
-
-export function receipt(lease: LeaseRow): Value {
-  return [bytes(lease.id), BigInt(lease.expires), bytes(lease.checkpoint), decode(bytes(lease.heads))];
-}
-
-export const serializedHeads = (db: RelayStorage, epoch: number) => bind(encode(db.heads(epoch)));

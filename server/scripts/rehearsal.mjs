@@ -11,9 +11,6 @@ export function plan([action, name, hex, ...extra]) {
   const worker = target(name, hex);
   if (extra.length) throw new Error("Unexpected arguments");
   switch (action) {
-    case "dry-run-old":
-    case "deploy-old":
-      return { worker, args: ["deploy", "--mode", "rehearsal-old", ...(action === "dry-run-old" ? ["--dry-run"] : [])] };
     case "dry-run":
     case "deploy":
       return { worker, args: ["deploy", "--mode", "rehearsal", ...(action === "dry-run" ? ["--dry-run"] : [])] };
@@ -100,7 +97,6 @@ if (import.meta.main) {
   process.chdir(fileURLToPath(new URL("../", import.meta.url)));
   const env = { ...process.env, REHEARSAL_WORKER: worker.name, REHEARSAL_HEX: worker.generation.toString("hex") };
   if (action.endsWith("-old")) oldRelay();
-  delete process.env.REHEARSAL_PERSIST;
   if (cf) await command("./node_modules/.bin/cf", cf, env);
   else await run(action, worker, env);
   process.exit(0);

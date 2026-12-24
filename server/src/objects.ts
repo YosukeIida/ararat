@@ -1,26 +1,24 @@
 import {
-  binary, chunkBytes, decode, encode, equal, hash, logBytes, requireThat, tuple, uint, validSignature,
+  binary, chunkBytes, decode, encode, equal, hash, requireThat, tuple, uint, validSignature,
   type Bytes, type Value,
 } from "./wire";
 
-export async function blob(raw: Bytes, key: Bytes, kind: "log" | "snapshot-chunk") {
+async function genesisChunk(raw: Bytes, key: Bytes) {
   const [header, nonce, sealed, signature] = tuple(decode(raw), 4);
   const [version, type, group, epoch, device, coordinate, previous, revision, name, checkpoint, guard] = tuple(header, 11);
-  requireThat(version === 1n && type === kind && (kind === "log" || guard === null));
+  requireThat(version === 1n && type === "snapshot-chunk" && guard === null);
   binary(group, 16);
   binary(device, 32);
   binary(name, 32);
   binary(nonce, 24);
   const ciphertext = binary(sealed);
-  const cap = kind === "log" ? logBytes : chunkBytes;
   const padded = ciphertext.length - 16;
-  requireThat(padded >= 1024 && padded <= cap && padded % 1024 === 0);
+  requireThat(padded >= 1024 && padded <= chunkBytes && padded % 1024 === 0);
   const signed = [header, nonce, await hash(ciphertext)];
   requireThat(await validSignature(key, ["ararat-sync/v1/blob", ...signed], binary(signature, 64)), 401);
   return {
     group: binary(group), epoch: uint(epoch, 1n), device: binary(device), coordinate, previous,
-    revision: uint(revision, 1n), name: binary(name), checkpoint, padded, guard: guard === null ? null : binary(guard, 16),
-    proof: encode([...signed, signature]),
+    revision: uint(revision, 1n), name: binary(name), checkpoint, padded,
   };
 }
 
@@ -74,7 +72,7 @@ export async function genesis(
   const inline = binary(chunk);
   requireThat(chunkIndex === 0n && equal(binary(chunkHash, 32), await hash(inline)));
   requireThat(await validSignature(signKey, ["ararat-sync/v1/snapshot", snapshot], binary(snapshotSignature, 64)), 401);
-  const info = await blob(inline, signKey, "snapshot-chunk");
+  const info = await genesisChunk(inline, signKey);
   const [chunkSnapshot, chunkCoordinate] = tuple(info.coordinate, 2);
   requireThat(info.epoch === 1n && info.revision === 1n && info.previous === null && info.checkpoint === null &&
     info.padded === 1024 && chunkCoordinate === 0n && equal(binary(chunkSnapshot, 16), binary(snapshotId, 16)) &&
@@ -144,30 +142,6 @@ export async function roster(raw: Bytes) {
     recoveryAdmit: binary(recoveryAdmit, 32), capsule: binary(capsule, 32), commitments: values(commitments, 8),
     base: binary(manifest, 32), cutoff, admission, override, role, signerId: binary(signerId, 32),
     verify: (key: Bytes) => validSignature(key, ["ararat-sync/v1/roster", statement, signer], binary(signature, 64)),
-  };
-}
-
-export async function snapshot(raw: Bytes, key: Bytes) {
-  const [statement, signature] = tuple(decode(raw), 2);
-  const [version, group, epoch, author, id, purpose, prior, source, cutoff, length, index] = tuple(statement, 11);
-  requireThat(version === 1n && (purpose === "periodic" || purpose === "rotation"));
-  const snapshotEpoch = uint(epoch, 1n);
-  vector(cutoff, purpose === "periodic" ? snapshotEpoch : snapshotEpoch - 1n);
-  const plain = uint(length, 1n);
-  const payload = BigInt(chunkBytes - 4);
-  const entries = values(index, 900);
-  requireThat(BigInt(entries.length) === (plain + payload - 1n) / payload);
-  const chunks = entries.map((entry, ordinal) => {
-    const [position, name, digest] = tuple(entry, 3);
-    requireThat(position === BigInt(ordinal));
-    const remaining = plain - BigInt(ordinal) * payload;
-    const padded = remaining >= payload ? chunkBytes : Math.ceil((Number(remaining) + 4) / 1024) * 1024;
-    return { name: binary(name, 32), digest: binary(digest, 32), padded };
-  });
-  requireThat(await validSignature(key, ["ararat-sync/v1/snapshot", statement], binary(signature, 64)), 401);
-  return {
-    raw, hash: await hash(raw), group: binary(group, 16), epoch: snapshotEpoch, author: binary(author, 32),
-    id: binary(id, 16), purpose, prior: binary(prior, 32), source: binary(source, 32), cutoff, chunks,
   };
 }
 

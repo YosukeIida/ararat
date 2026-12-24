@@ -31,10 +31,6 @@ export function u64key(value: bigint): Bytes {
   return data;
 }
 
-export function fromKey(value: ArrayBuffer): bigint {
-  return new DataView(value).getBigUint64(0);
-}
-
 export function encode(value: Value): Bytes {
   const parts: Bytes[] = [];
   function head(major: number, argument: bigint) {
