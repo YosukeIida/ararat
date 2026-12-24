@@ -346,6 +346,8 @@ public struct WorkspaceSyncStatus: Sendable {
             WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:
             "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
+        case "Invalid proposed transition":
+            "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again."
         case "Invalid collection floor":
             "This Mac can’t send edits because the sync server reported an older state. Your edits stay on this Mac. Ararat may be able to send them after 30 days. To sync sooner, set up another Mac with your recovery phrase and remove this Mac there."
         case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
