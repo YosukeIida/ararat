@@ -395,6 +395,8 @@ const tests = cycle ? [
   "split_test::held_archive_2",
   "split_test::held_delete_together_1",
   "split_test::held_delete_together_2",
+  "split_test::held_moves_inside_outer_folder",
+  "split_test::held_swap_between_folders",
   "split_test::random_nested_hold",
   "split_test::foreign_folder_clear",
   "split_test::foreign_space_clear",

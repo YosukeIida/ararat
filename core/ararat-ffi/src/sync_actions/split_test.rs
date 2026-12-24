@@ -4604,6 +4604,94 @@ fn held_delete_together_1() { nested_hold(1, "together", None, 500); }
 #[ignore]
 fn held_delete_together_2() { nested_hold(2, "together", None, 500); }
 
+type HeldSpace = (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, AdmittedPeer, Arc<Mac>);
+fn folder_in_deleted_space(depth: usize) -> HeldSpace {
+    let (a, mac, dir, group, peer, other) = pair();
+    let w = || "w".to_owned();
+    import(&a, 500, "pin-named");
+    a.show_space(w(), "named".into()).unwrap();
+    a.create_space(w(), "Gone".into(), "gone".into()).unwrap();
+    let mut parent = "gone:pinned".to_owned();
+    for i in 0..depth {
+        let id = format!("outer-{i}");
+        a.create_folder(w(), id.clone(), id.clone(), parent, 0, vec![]).unwrap();
+        parent = id;
+    }
+    a.move_item(w(), "folder".into(), parent, 0, false).unwrap();
+    (a, mac, dir, group, peer, other)
+}
+
+fn add_tabs(a: &WorkspaceStore, parent: &str, prefix: &str, n: usize) {
+    let mut live = a.workspace.lock().unwrap();
+    let ops: Vec<_> = (0..n).map(|i| {
+        let mut item = live.items["tab-00000"].clone();
+        item.id = format!("{prefix}-{i:05}");
+        item.profile_id = live.items[parent].profile_id;
+        item.membership.parent = Some(parent.into());
+        Op::Put(Record::Item(item))
+    }).collect();
+    for op in &ops { live.apply(op); }
+    a.store.write_confirmed(ops).unwrap();
+}
+
+fn release_held_folder(a: &WorkspaceStore) {
+    let pinned = default_pinned(a);
+    let mut live = a.workspace.lock().unwrap();
+    let ops: Vec<_> = (0..200).map(|i| {
+        let mut item = live.items[&format!("tab-{i:05}")].clone();
+        item.membership.parent = Some(pinned.clone());
+        Op::Put(Record::Item(item))
+    }).collect();
+    for op in &ops { live.apply(op); }
+    a.store.write_confirmed(ops).unwrap();
+}
+
+fn keeps_held_tabs(w: &WorkspaceStore) {
+    let view = w.store.replica_local().unwrap();
+    assert!((0..500).all(|i| view.items.contains_key(&format!("tab-{i:05}"))));
+    assert!(!view.is_archived("folder"));
+    view.check_tree().unwrap();
+}
+
+fn moves_inside_deleted_space(swap: bool, n: usize) {
+    let (a, mac, _dir, group, peer, other) = folder_in_deleted_space(1);
+    let w = || "w".to_owned();
+    for id in ["left", "right"] {
+        a.create_folder(w(), id.into(), id.into(), if swap { "gone:pinned" } else { "outer-0" }.into(), 1, vec![]).unwrap();
+    }
+    add_tabs(&a, "left", "x", n);
+    if swap { add_tabs(&a, "right", "y", n); }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    move_folder(&a, &default_pinned(&a));
+    for i in 0..n {
+        a.move_item(w(), format!("x-{i:05}"), "right".into(), 0, false).unwrap();
+        if swap { a.move_item(w(), format!("y-{i:05}"), "left".into(), 0, false).unwrap(); }
+    }
+    a.live_delete_space(w(), "gone".into()).unwrap();
+    advance(61_000);
+    assert!(drain(&a, &mac, &group) > 0);
+    drain(&peer.0, &other, &peer.1);
+    keeps_held_tabs(&peer.0);
+    release_held_folder(&a);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, &peer.0] {
+        keeps_held_tabs(store);
+        let view = store.store.replica_local().unwrap();
+        assert!(!view.spaces.iter().any(|s| s.id == "gone"));
+        assert!((0..n).all(|i| view.is_archived(&format!("x-{i:05}"))));
+    }
+}
+
+#[test]
+#[ignore]
+fn held_moves_inside_outer_folder() { moves_inside_deleted_space(false, 500); }
+
+#[test]
+#[ignore]
+fn held_swap_between_folders() { moves_inside_deleted_space(true, 300); }
+
 #[test]
 #[ignore]
 fn random_nested_hold() {
