@@ -879,7 +879,6 @@ struct SyncSettingsPane: View {
             }
             Button("Change Recovery Phrase…") { reviewRotation([]) }.disabled(!canRotate)
         }
-        .onDisappear { model.closePhraseReveal() }
     }
 
     private var canRotate: Bool {
