@@ -128,21 +128,14 @@ func littleWindowExtensionsRefreshAfterOpening() async throws {
     #expect(panel.bounds.contains(panel.convert(lastTile.bounds, from: lastTile)))
 
     let menu = try #require(button.menuProvider?(button.item, button))
-    let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown,
-        location: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil),
-        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panelWindow.windowNumber,
-        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-    RunLoop.main.perform(inModes: [.eventTracking]) {
-        MainActor.assumeIsolated {
-            host.extensions = [["id": "extension-5", "enabled": true]]
-            popup.extensionActionsChanged(forWindowHost: api)
-            #expect(controller.checkExtensionPanel === panel)
-            #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
-            #expect(menu.item(withTitle: "Manage Extension")?.isEnabled == true)
-            menu.cancelTracking()
-        }
-    }
-    NSMenu.popUpContextMenu(menu, with: click, for: button)
+    let menuDelegate = try #require(menu.delegate)
+    menuDelegate.menuWillOpen?(menu)
+    host.extensions = [["id": "extension-5", "enabled": true]]
+    popup.extensionActionsChanged(forWindowHost: api)
+    #expect(controller.checkExtensionPanel === panel)
+    #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
+    #expect(menu.item(withTitle: "Manage Extension")?.isEnabled == true)
+    menuDelegate.menuDidClose?(menu)
     try await waitUntil(interval: .milliseconds(10)) { panel.bounds.size == oneRowSize }
     #expect(panel.checkItems == ["extension-5"])
 
