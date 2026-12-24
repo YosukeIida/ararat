@@ -1521,3 +1521,42 @@ fn moving_a_tab_after_its_destination_folder_was_deleted_sends_today() -> Result
     assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
     Ok(())
 }
+
+#[test]
+fn deleting_the_visible_space_before_the_foreign_space_keeps_archive_retention() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let (mut shared, tab) = removed_space_workspace();
+    shared.profile_bindings.insert("Profile 1".into(), crate::model::ProfileId([5; 16]));
+    shared.profile_names.insert("Profile 1".into(), crate::model::ProfileName { name: "Work".into(), user_renamed: true });
+    for (space, directory) in [("moving", "Profile 1"), ("else", "Default")] {
+        for op in shared.create_space_in_profile_ops(space, space, directory).unwrap() { shared.apply(&op); }
+    }
+    shared.create_folder("other-folder", "Other", "home:pinned", 0, &[]).unwrap();
+    shared.items.get_mut("other-folder").unwrap().membership.parent = Some("moving:pinned".into());
+    shared.items.get_mut(&tab.id).unwrap().membership.parent = Some("moving:today".into());
+    let initial = changes(&Workspace::default(), &shared, &BTreeSet::new(), None)?.unwrap();
+    apply_shared_edit(&mut mac, &session.keys, &initial, now)?;
+    let mut local = mac.workspace(&shared)?;
+    assert_eq!(local.items[&tab.id].membership.parent.as_deref(), Some("home:today"));
+    let before = local.clone();
+    local.move_item(&tab.id, "home:pinned", 0, false).unwrap();
+    mac.queue_workspace(&before, &local)?;
+    for space in ["home", "moving"] {
+        let before = local.clone();
+        local.delete_space(space).unwrap();
+        mac.queue_workspace(&before, &local)?;
+    }
+    mac.settle_captures(now + 1)?;
+    let (_, batch, packet) = mac.pack(&session, &local, now + 1, true)?.unwrap();
+    assert!(batch.ops.iter().any(|op| op.key == Key::v1("space", "home") && op.verb == Verb::Delete));
+    let item = sent_item(&packet.unwrap(), &session.keys, &tab.id)?;
+    assert_eq!(item.state, records::ItemState::Archived);
+    assert_eq!(item.retention, Some((now + 1) * 1000));
+    Ok(())
+}
