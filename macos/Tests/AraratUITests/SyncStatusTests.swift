@@ -113,11 +113,13 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         rotation = cancel ? .idle : .unseen(hash: Data([8]))
         return cancel ? .idle : .installing
     }
+    var phraseError: CoreError?
     var expectedPhraseNotice: Data? = Data([8])
     private var phraseReadCount = 0
     var phraseReads: Int { lock.withLock { phraseReadCount } }
     override func replicaPhrase(bytes: Data, notice: Data?, platform: SyncPlatform) throws -> String {
         lock.withLock { phraseReadCount += 1 }
+        if let phraseError { throw phraseError }
         guard notice == expectedPhraseNotice else { throw CoreError.Store(message: "Unexpected notice") }
         return "fixture"
     }
@@ -3439,6 +3441,103 @@ func recoveryPhraseAuthenticationIgnoresLateSuccess(closePane: Bool) async throw
     #expect(model.phrase?.words == "fixture" && store.phraseReads == 1)
 }
 
+@MainActor
+private func phraseWindow(_ model: SyncSettingsModel) -> NSWindow {
+    let window = SettingsWindow(contentRect: NSRect(x: -20000, y: -20000, width: 700, height: 900),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentViewController = NSHostingController(rootView: SyncSettingsPane(model: model))
+    window.orderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    return window
+}
+
+@Test(arguments: ["Relay request failed", "The initial group changed. Review the workspace again."]) @MainActor
+func recoveryPhraseReadFailure(reason: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.expectedPhraseNotice = nil
+    store.phraseError = .Store(message: reason)
+    let context = PhraseAuthenticationFixture()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
+    var spoken: [String] = []
+    model.announceOperation = { spoken.append($0) }
+    model.status.active = true
+    model.revealPhrase()
+    let reply = try #require(context.replies.first)
+    reply(true, nil)
+    try await waitUntil { !model.busy }
+    let changed = reason != "Relay request failed"
+    let expected = changed ? "The recovery phrase changed again. Sync this Mac before showing it."
+        : "Can’t reach the sync server. Check your internet connection and try syncing again."
+    #expect(spoken == [expected])
+    #expect(model.phrase == nil && store.phraseReads == 1)
+    guard case .failed(let message) = model.phraseReveal else {
+        Issue.record("The read failure was missing from Devices")
+        return
+    }
+    #expect(model.operationMessage(message) == expected)
+    #expect((message == "Finish syncing before showing the recovery phrase") == changed)
+    model.status.lastVerified = Date()
+    if case .failed = model.phraseReveal { Issue.record("The failure survived a successful sync") }
+}
+
+@Test @MainActor
+func recoveryPhraseWaitEndsWithTheOperation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let context = PhraseAuthenticationFixture()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
+    let resume = DispatchSemaphore(value: 0)
+    defer { resume.signal() }
+    model.run { _ in _ = resume.wait(timeout: .now() + 5) }
+    model.revealPhrase()
+    let reply = try #require(context.replies.first)
+    reply(true, nil)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+    #expect(model.busy && store.phraseReads == 0)
+    resume.signal()
+    try await waitUntil { !model.busy }
+    if case .failed = model.phraseReveal { Issue.record("Still asking the user to wait") }
+}
+
+@Test @MainActor
+func recoveryPhraseAuthenticationEndsWhenDevicesDisappears() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let context = PhraseAuthenticationFixture()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
+    store.recordPolls = true
+    let window = phraseWindow(model)
+    defer { window.close(); model.detach() }
+    model.attach()
+    sync.tick()
+    try await waitUntil { model.status.membershipAvailable }
+    window.contentView?.layoutSubtreeIfNeeded()
+    model.revealPhrase()
+    let reply = try #require(context.replies.first)
+    model.status.rotating = true
+    try await waitUntil { !model.busy }
+    #expect(!model.busy && context.invalidations == 1)
+    reply(true, nil)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async {
+            sync.perform({ _ in }) { _ in continuation.resume() }
+        }
+    }
+    #expect(model.phrase == nil && store.phraseReads == 0)
+    model.status.rotating = false
+    window.contentView?.layoutSubtreeIfNeeded()
+    model.phrase = ("fixture", nil)
+    try await waitUntil { window.attachedSheet != nil }
+    model.status.active = false
+    window.contentView?.layoutSubtreeIfNeeded()
+    await Task.yield()
+    #expect(model.phrase?.words == "fixture")
+}
+
 private final class PhraseCreationGroup: SyncGroupAction, @unchecked Sendable {
     override func replicaPreview(backup: String, choices: String, platform: SyncPlatform) throws -> SyncInitialPreview {
         let encoded = try SyncSettingsChoices().json()
@@ -3453,8 +3552,8 @@ private final class PhraseCreationGroup: SyncGroupAction, @unchecked Sendable {
     }
 }
 
-@Test @MainActor
-func recoveryPhraseAuthenticationCanRetryAfterCreation() async throws {
+@Test(arguments: [true, false]) @MainActor
+func recoveryPhraseAuthenticationCanRetryAfterCreation(closeWindow: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
     store.expectedPhraseNotice = nil
     let data = try #require(try slot.read(.group))
@@ -3470,11 +3569,19 @@ func recoveryPhraseAuthenticationCanRetryAfterCreation() async throws {
     let second = PhraseAuthenticationFixture()
     var contexts = [first, second]
     let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { contexts.removeFirst() })
+    let window = phraseWindow(model)
+    defer { window.close() }
     model.attach()
     defer { model.detach() }
     model.run({ try $0.preview(choices: "{}") })
     try await waitUntil { model.preview != nil && !model.busy }
     model.approvePreview()
+    if closeWindow {
+        window.close()
+        try await waitUntil { model.preview == nil }
+        #expect(first.replies.isEmpty && !model.busy && store.phraseReads == 0)
+        return
+    }
     try await waitUntil { first.replies.count == 1 && model.preview == nil }
     let failure = LAError(.authenticationFailed)
     let reply = try #require(first.replies.first)
