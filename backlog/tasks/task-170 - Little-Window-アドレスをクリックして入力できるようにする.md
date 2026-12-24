@@ -30,5 +30,5 @@ owner の指摘（2026-12-24）．Arc の Little Arc は，アドレスのクリ
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-2026-12-24: develop 982bf646 に統合した．実画面は macOS 27 の明るい外観で確認した．#6 は gate026 の項目で確認．残り: #4 の VoiceOver．ページからバーへの Tab の移動は TASK-188．
+2026-12-24: develop 982bf646 に統合した．実画面は macOS 27 の明るい外観で確認した．#6 の根拠は，PrivatePopupBarView が押せないラベルのままで，差分も無いこと（コードでの確認．gate の項目ではない）．残り: #4 の VoiceOver．ページからバーへの Tab の移動は TASK-188．
 <!-- SECTION:NOTES:END -->
