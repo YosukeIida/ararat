@@ -490,12 +490,13 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     library.update(archive: store.snapshot(windowId: "w").archive)
     let first = try #require(library.filteredEntries.first)
     let items = try store.syncClearArchivePreview(windowId: "w")
-    let window = NSWindow(contentRect: library.bounds, styleMask: [], backing: .buffered, defer: false)
+    let window = NSWindow(contentRect: library.bounds, styleMask: [.titled], backing: .buffered, defer: false)
     window.alphaValue = 0
     window.animationBehavior = .none
     window.setFrameOrigin(NSPoint(x: -50000, y: -50000))
     defer { window.orderOut(nil) }
     window.contentView = library
+    window.orderFront(nil)
     library.focusSearch()
     try #require((window.firstResponder as? NSTextView)?.isFieldEditor == true)
     let alert = NSAlert()
@@ -564,15 +565,6 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     #expect(list.string.components(separatedBy: "\n").first == first.url)
     #expect(items.map(\.id) == library.filteredEntries.map(\.id))
     clip.requestedOrigins.removeAll()
-    final class SheetNavigation: NSResponder {
-        override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
-        override func insertBacktab(_ sender: Any?) {
-            (nextResponder as? NSWindow)?.selectPreviousKeyView(sender)
-        }
-        override func insertTab(_ sender: Any?) {
-            (nextResponder as? NSWindow)?.selectNextKeyView(sender)
-        }
-    }
     let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: alert.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
                                            isARepeat: false, keyCode: 48))
@@ -588,28 +580,25 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
             try #require(bitmap.colorAt(x: $0.0, y: $0.1))
         }
     }
-    let navigation = SheetNavigation()
-    navigation.nextResponder = alert.window
-    let stack = try #require(cancel.superview)
-    let previous = stack.nextResponder
-    stack.nextResponder = navigation
-    defer { stack.nextResponder = previous }
     let backtab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: alert.window.windowNumber, context: nil, characters: "\u{19}", charactersIgnoringModifiers: "\u{19}",
                                                isARepeat: false, keyCode: 48))
     let keyboardNavigation = app.isFullKeyboardAccessEnabled
     let forward: [NSView] = keyboardNavigation ? [clear, list, cancel] : [list, cancel]
     let backward: [NSView] = keyboardNavigation ? [list, clear, cancel] : [list, cancel]
-    for (event, stops) in [(tab, forward), (backtab, backward)] {
-        for _ in 0..<3 {
-            for stop in stops {
-                alert.window.firstResponder?.keyDown(with: event)
-                #expect(alert.window.firstResponder === stop)
-                #expect(scroll.documentVisibleRect.minY == 0)
+    func checkCycles() throws {
+        let origin = scroll.documentVisibleRect.origin
+        for (event, stops) in [(tab, forward), (backtab, backward)] {
+            for _ in 0..<3 {
+                for stop in stops {
+                    app.sendEvent(event)
+                    try #require(alert.window.firstResponder === stop)
+                    #expect(scroll.documentVisibleRect.origin == origin)
+                }
             }
         }
-        try #require(alert.window.makeFirstResponder(cancel))
     }
+    try checkCycles()
     func checkRing(_ appearance: NSAppearance) throws {
         alert.window.displayIfNeeded()
         #expect(alert.window.firstResponder === list)
@@ -632,8 +621,8 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
         alert.window.displayIfNeeded()
         let unfocused = try edgeColors()
         ambient.performAsCurrentDrawingAppearance {
-            if keyboardNavigation { alert.window.firstResponder?.keyDown(with: tab) }
-            alert.window.firstResponder?.keyDown(with: tab)
+            if keyboardNavigation { app.sendEvent(tab) }
+            app.sendEvent(tab)
         }
         try #require(alert.window.firstResponder === list)
         #expect(list.selectedRange() == NSRange(location: 0, length: 0))
@@ -649,7 +638,7 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
         scroll.layer?.borderColor = nil
         NotificationCenter.default.post(name: NSColor.systemColorsDidChangeNotification, object: nil)
         try checkRing(sheet)
-        alert.window.firstResponder?.keyDown(with: tab)
+        app.sendEvent(tab)
         #expect(alert.window.firstResponder === cancel)
         #expect(try edgeColors() == unfocused)
         #expect(scroll.documentVisibleRect.minY == 0)
@@ -657,6 +646,9 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     let location = list.convert(NSPoint(x: 12, y: 10), to: nil)
     try click(at: location, in: alert.window) { alert.window.sendEvent($0) }
     try #require(alert.window.firstResponder === list)
-    alert.window.firstResponder?.keyDown(with: tab)
-    #expect(alert.window.firstResponder === cancel)
+    app.sendEvent(tab)
+    try #require(alert.window.firstResponder === cancel)
+    clip.scroll(to: NSPoint(x: 0, y: 120))
+    try #require(scroll.documentVisibleRect.minY > 0)
+    try checkCycles()
 }
