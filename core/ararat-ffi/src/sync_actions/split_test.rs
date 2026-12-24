@@ -5504,7 +5504,11 @@ fn one_profile_rejoin(mode: &str, phrase: bool) {
         assert!(!first.readiness && b.replica_retired().unwrap());
         assert!(b.store.replica_local().unwrap().items.contains_key(&id));
         if mode != "existing" {
-            assert!(reason.contains("Review Later") && !reason.contains("Delete Profile"), "{reason}");
+            assert_eq!(reason, "“P” was deleted from sync. To keep it on this Mac, choose Review Later. To join, first create a space in another profile, then open this review again.");
+            drop(first);
+            assert_eq!(b.snapshot("w".into()).profiles.len(), 1);
+            assert!(b.replica_retired().unwrap());
+            assert!(!b.store.replica_local().unwrap().is_archived(&id));
             add_survivor(&b, "survivor");
         } else {
             assert!(reason.contains("Delete Profile") && reason.contains("passwords"));
@@ -5514,6 +5518,7 @@ fn one_profile_rejoin(mode: &str, phrase: bool) {
         let second = preview(again, "{}".into());
         let info: serde_json::Value = serde_json::from_str(&second.preview_json).unwrap();
         let warning = info["blockers"][0].as_str().unwrap();
+        assert!(warning.starts_with("P was deleted from sync. Choose Review Later to keep your local data."));
         assert!(warning.contains("Delete Profile") && warning.contains("passwords"), "{warning}");
         remove_default(&b);
         assert!(b.store.replica_local().unwrap().is_archived(&id));
