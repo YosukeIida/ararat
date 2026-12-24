@@ -289,5 +289,9 @@ fn deletion_waits_for_held_items_below_shared_folders() -> Result<()> {
     for (id, waits) in [("near", true), ("middle", true), ("far", true), ("below", false), ("one", false), ("orphan", false), ("absent", false)] {
         assert_eq!(mac.waits_for(&deletion, &BTreeSet::from([id.into()]), &local)?, waits, "{id}");
     }
+    mac.queue(vec![Operation { key: Key::v1("item", "near"), verb: Verb::Delete, body: None }], vec![])?;
+    let folder_deletion = mac.image.queue.back().unwrap();
+    assert!(mac.waits_for(folder_deletion, &BTreeSet::from(["far".into()]), &local)?);
+    assert!(!mac.waits_for(folder_deletion, &BTreeSet::from(["below".into()]), &local)?);
     Ok(())
 }

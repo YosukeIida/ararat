@@ -1518,23 +1518,128 @@ fn apply_shared_edit(mac: &mut Replica<'_>, keys: &ItemKeys, edit: &Intent, now:
 }
 
 #[cfg(test)]
-fn sent_item(packet: &Prepared, keys: &ItemKeys, id: &str) -> Result<records::ItemBody> {
-    let name = keys.name("item", id);
+fn sent_entries(packet: &Prepared, keys: &ItemKeys, name: Digest) -> Result<Vec<merge::Entry>> {
     for (write, row) in list(&packet.writes)?.iter().zip(list(&packet.rows)?) {
-        let [key, descriptor] = tuple(write)?;
-        if fixed::<32>(key)? != name { continue; }
+        let [id, descriptor] = tuple(write)?;
+        if fixed::<32>(id)? != name { continue; }
         let (generation, version, _, deleted) = fields(descriptor)?;
-        let header = ItemHeader { author: packet.slot.author, operation: packet.slot.operation, id: name, generation, version, deleted };
+        let header = ItemHeader { author: packet.slot.author, operation: packet.slot.operation, id: fixed(id)?, generation, version, deleted };
         let opened = keys.open(&public_key(&[45; 32]), &header, row)?;
-        let [_, _, entries] = tuple(&opened)?;
-        let mut state = State::default();
-        for raw in list(entries)? {
-            let entry = receive::parse_entry(raw)?;
-            state.entries.entry(entry.operation.key.clone()).or_default().push(entry);
-        }
-        return Ok(serde_json::from_slice(state.winning()[&Key::v1("item", id)].operation.body.as_ref().unwrap())?);
+        let [_, _, values] = tuple(&opened)?;
+        return list(values)?.iter().map(receive::parse_entry).collect();
     }
     Err(invalid("Missing sent item"))
+}
+
+#[cfg(test)]
+fn sent_item(packet: &Prepared, keys: &ItemKeys, id: &str) -> Result<records::ItemBody> {
+    let mut state = State::default();
+    for entry in sent_entries(packet, keys, keys.name("item", id))? {
+        state.entries.entry(entry.operation.key.clone()).or_default().push(entry);
+    }
+    Ok(serde_json::from_slice(state.winning()[&Key::v1("item", id)].operation.body.as_ref().unwrap())?)
+}
+
+#[test]
+fn staged_pane_placement_skips_a_split_spared_by_clear() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let (mut shared, tab) = removed_space_workspace();
+    let (_, pair) = shared.add_split_pane(&tab.id, crate::model::SplitSide::Right).unwrap();
+    let concurrent_pane = shared.items[&pair.pane].clone();
+    shared.archive_item(&pair.split).unwrap();
+    for n in 0..200 {
+        let mut pane = concurrent_pane.clone();
+        pane.id = format!("late-pane-{n}");
+        pane.title = Some("a".repeat(8192));
+        shared.items.insert(pane.id.clone(), pane);
+    }
+    let initial = changes(&Workspace::default(), &shared, &BTreeSet::new(), None)?.unwrap();
+    apply_shared_edit(&mut mac, &session.keys, &initial, now)?;
+    mac.image.queue_clear(std::slice::from_ref(&pair.split))?;
+    let deletion = mac.image.queue[0].clone();
+    let packet = mac.build(&session, &deletion, &shared, now + 1)?.unwrap();
+    mac.partition(&session.keys, &packet, &shared, now + 1)?;
+    let placement = mac.image.queue[0].clone();
+    assert!(placement.plan == Plan::Archive);
+    assert!(mac.build(&session, &placement, &shared, now + 1)?.is_some());
+    let mut restored = shared.clone();
+    restored.restore_item("w", &pair.split).unwrap();
+    let restore = changes(&shared, &restored, &BTreeSet::new(), None)?.unwrap();
+    apply_shared_edit(&mut mac, &session.keys, &restore, now + 2)?;
+    assert!(mac.build(&session, &placement, &restored, now + 2)?.is_none());
+    mac.image.exclude_clear(&BTreeSet::from([pair.split]))?;
+    apply_shared_edit(&mut mac, &session.keys, &changes(&restored, &shared, &BTreeSet::new(), None)?.unwrap(), now + 3)?;
+    assert!(mac.build(&session, &placement, &shared, now + 3)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn pending_move_keeps_the_open_selected_tab_after_folder_deletion() -> Result<()> {
+    use crate::model::Lifecycle;
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    db.execute_batch("CREATE TABLE records(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id));
+        CREATE TABLE journal(kind TEXT,id TEXT,body TEXT);")?;
+    db.execute_batch(crate::sync::store::SCHEMA)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let (mut original, tab) = removed_space_workspace();
+    original.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+    original.items.get_mut(&tab.id).unwrap().lifecycle = Lifecycle::Open;
+    let initial = changes(&Workspace::default(), &original, &BTreeSet::new(), None)?.unwrap();
+    apply_shared_edit(&mut mac, &session.keys, &initial, now)?;
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &original.to_ops(), false)?;
+    tx.commit()?;
+    mac.persist(Change::Install)?;
+    let mut moved = original.clone();
+    moved.move_item(&tab.id, "folder", 0, false).unwrap();
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &moved.to_ops(), false)?;
+    tx.commit()?;
+    mac.queue_workspace(&original, &moved)?;
+    let mut deleted = original.clone();
+    deleted.delete_folder("folder").unwrap();
+    let removal = changes(&original, &deleted, &BTreeSet::new(), None)?.unwrap();
+    let old = mac.image.state.clone();
+    apply_shared_edit(&mut mac, &session.keys, &removal, now + 1)?;
+    let receive = |mac: &mut Replica<'_>, old: &State, released| {
+        mac.persist(Change::Receive { rotated: false, state: old, map: &mac.image.map.clone(),
+            released, local_clear: BTreeSet::new(), foreign: BTreeSet::new(), removed: 0 })
+    };
+    receive(&mut mac, &old, BTreeSet::new())?;
+    let check = |ws: &Workspace| {
+        assert_eq!(ws.items[&tab.id].membership.parent.as_deref(), Some("home:today"));
+        assert_eq!(ws.items[&tab.id].lifecycle, Lifecycle::Open);
+        assert_eq!(ws.selected("w"), Some(tab.id.as_str()));
+    };
+    let local = crate::storage::load(&db)?;
+    check(&local);
+    let edit = mac.image.queue.pop_front().unwrap();
+    let packet = mac.build(&session, &edit, &local, now + 2)?.unwrap();
+    let old = mac.image.state.clone();
+    let mut manifest = mac.image.pin.manifest()?;
+    let (dot, deps) = mac.image.next_position(&manifest)?;
+    let entries = sent_entries(&packet, &session.keys, session.keys.name("item", &tab.id))?;
+    let ops = entries.into_iter().filter(|entry| entry.dot == dot).map(|entry| entry.operation).collect();
+    mac.image.state.merge_verified(dot, &deps, packet.clock, ops)?;
+    manifest.positions = array([array([bytes(dot.device), bytes(dot.incarnation), uint(dot.seq), bytes([0; 32])])]);
+    mac.image.pin.stored.signed = encode(&manifest.sign(&[45; 32])?);
+    receive(&mut mac, &old, BTreeSet::from([tab.clone()]))?;
+    check(&crate::storage::load(&db)?);
+    let reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.pending(), 0);
+    check(&reopened.local_workspace()?);
+    Ok(())
 }
 
 #[test]

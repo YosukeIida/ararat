@@ -8671,6 +8671,7 @@ fn ticking_page_title_reaches_peer() {
 fn move_while_receiving_folder_deletion() {
     let (a, mac, _dir, group, peer, other) = pair();
     let tab = home_space(&a.snapshot("w".into())).today[0].id.clone();
+    a.select_item("w".into(), tab.clone()).unwrap();
     a.create_folder("w".into(), "gone".into(), "Gone".into(), "home:pinned".into(), 0, vec![]).unwrap();
     drain(&a, &mac, &group);
     drain(&peer.0, &other, &peer.1);
@@ -8700,6 +8701,10 @@ fn move_while_receiving_folder_deletion() {
         assert!(!home.pinned.iter().any(|r| r.id == "gone"));
         assert!(home.today.iter().any(|r| r.id == tab));
     }
+    let local = a.workspace.lock().unwrap();
+    assert_eq!(local.items[&tab].lifecycle, ararat_core::model::Lifecycle::Open);
+    assert_eq!(local.selected("w"), Some(tab.as_str()));
+    drop(local);
     same_workspace(&a, &peer.0);
 }
 
