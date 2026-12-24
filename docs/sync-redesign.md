@@ -306,7 +306,7 @@ Let `directoryEntries` be the new directory in ordinal order. Each element is [e
 
 The deletion deadline for each newly archived tab is 365 × 24 hours after the start defined below. The owner’s consent covers only new entries while sync is enabled. Never backfill a start time for tabs already in Archive, including those imported or present at first sync. The existing archived_at comes from the originating Mac and remains for display.
 
-When a user action or the periodic task records a move to Archive, store the relay UTC start in the encrypted placement with the archive operation. Use the same clock correction as for activity in protocol §§6–7, including the first sample after reboot if necessary. Panes newly archived with a split use its start. Preserve independent entries and their exemptions.
+When a user action or the periodic task records a move to Archive, store the relay UTC start in the encrypted placement with the archive operation. Use the same clock correction as for activity in protocol §§6–7, including the first sample after reboot if necessary. Panes newly archived with a split use its start. Preserve independent entries and their exemptions. When deleting a folder detaches a tab or split that inherited its archive state, archive it at deletion time and start its retention then. Keep the original times for items already archived in their own right.
 
 Until a move is recorded, exclude the tab from deadlines, the seven-day count and expiry deletions even if it appears in Archive. If two Macs archive the same tab, count 365 days from the move that wins the merge. A later move recorded by a Mac returning after a long absence can delay deletion.
 
