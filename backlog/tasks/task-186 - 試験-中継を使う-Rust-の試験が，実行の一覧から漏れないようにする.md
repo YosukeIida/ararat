@@ -4,7 +4,7 @@ title: '試験: 中継を使う Rust の試験が，実行の一覧から漏れ�
 status: To Do
 assignee: []
 created_date: '2026-12-24T07:04:16Z'
-updated_date: '2026-12-24T20:24:00Z'
+updated_date: '2026-12-24T23:20:08Z'
 labels:
   - unit:relay-test-list
 dependencies:
@@ -25,3 +25,9 @@ server/scripts/rust-http.mjs の一覧に手で足す形なので，足し忘れ
 - [ ] #2 一覧に無い試験があると，npm の試験が名前を出して失敗する
 - [ ] #3 わざと外す試験は，名前と理由を 1 か所に書く
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 全試験でも流れない試験が 33 種類ある（reports/verify-sync-set.txt）．また，手で作った一覧で名前が途中までの行があり，145 件ほどが流れていないことに気付けなかった．0 件の実行を不合格にする
+<!-- SECTION:NOTES:END -->
