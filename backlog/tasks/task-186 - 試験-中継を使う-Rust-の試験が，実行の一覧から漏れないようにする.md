@@ -1,0 +1,24 @@
+---
+id: TASK-186
+title: '試験: 中継を使う Rust の試験が，実行の一覧から漏れないようにする'
+status: To Do
+assignee: []
+created_date: '2026-12-24T07:04:16Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 192000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+server/scripts/rust-http.mjs の一覧に手で足す形なので，足し忘れた試験は誰も流さず，失敗にも出ない．2026-12-24 に 13 本の漏れを足した．develop の時から漏れていた 6 本（core の ack_test.rs: failing_ack_http，indivisible_unit_http，low_balance_http，paced_edits_http，periodic_ack_http，removed_signer_http）は，個別に流して成功を確認しただけで，一覧に無い．Preview の後に行う．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 上の 6 本を npm の試験が流す
+- [ ] #2 一覧に無い試験があると，npm の試験が名前を出して失敗する
+- [ ] #3 わざと外す試験は，名前と理由を 1 か所に書く
+<!-- AC:END -->
