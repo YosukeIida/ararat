@@ -25,6 +25,8 @@ test("only explicit ararat-production serves the signed production origin", () =
   assert.equal(relay.env.GROUP_LIMIT.simple.limit, 240);
   assert.equal(relay.workersDev, false);
   assert.equal(relay.previewUrls, false);
+  assert.equal(relay.observability.enabled, true);
+  assert.equal(relay.observability.logs.invocationLogs, false);
   assert.equal(relay.env.ORIGIN.value, "https://ararat-sync.iodine2.net");
   assert.equal(relay.env.DEPLOYMENT_GENERATION.value, "RnDk0yCloqEok7QnDsFYqg");
   assert.equal(relay.env.OPERATOR_PUBLIC_KEY.value, key);

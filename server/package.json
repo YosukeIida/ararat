@@ -7,7 +7,7 @@
     "node": ">=22.23.4 <23"
   },
   "scripts": {
-    "test": "tsc --noEmit && node --test test/cloudflare.test.mjs && vitest run && node scripts/rust-http.mjs --checkpoint && node scripts/rust-http.mjs --cycle"
+    "test": "tsc --noEmit && node --experimental-transform-types --test test/*.test.mjs && vitest run && node scripts/rust-http.mjs --checkpoint && node scripts/rust-http.mjs --cycle"
   },
   "dependencies": {
     "@noble/curves": "2.5.0",
