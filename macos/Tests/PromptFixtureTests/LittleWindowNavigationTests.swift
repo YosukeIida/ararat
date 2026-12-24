@@ -73,7 +73,7 @@ import Testing
 }
 
 @Test @MainActor
-func littleWindowExtensionsRefreshAfterOpening() async throws {
+func littleWindowExtensionsRefreshAfterOpening() throws {
     _ = NSApplication.shared
     class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
     let origin = Runtime(windowID: "origin")
@@ -119,7 +119,8 @@ func littleWindowExtensionsRefreshAfterOpening() async throws {
     let extraIDs = (2...5).map { "extension-\($0)" }
     host.extensions += extraIDs.map { ["id": $0, "enabled": true] }
     popup.extensionActionsChanged(forWindowHost: api)
-    try await waitUntil(interval: .milliseconds(10)) { panel.bounds.height == oneRowSize.height + 32 }
+    waitUntil(in: .default) { panel.bounds.height == oneRowSize.height + 32 }
+    #expect(panel.bounds.height == oneRowSize.height + 32)
     #expect(panel.bounds.width == oneRowSize.width)
     #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
     #expect(panel.window === panelWindow && panelWindow.firstResponder === button)
@@ -136,11 +137,13 @@ func littleWindowExtensionsRefreshAfterOpening() async throws {
     #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
     #expect(menu.item(withTitle: "Manage Extension")?.isEnabled == true)
     menuDelegate.menuDidClose?(menu)
-    try await waitUntil(interval: .milliseconds(10)) { panel.bounds.size == oneRowSize }
+    waitUntil(in: .default) { panel.bounds.size == oneRowSize }
+    #expect(panel.bounds.size == oneRowSize)
     #expect(panel.checkItems == ["extension-5"])
 
     controller.closeMenus()
-    try await waitUntil(interval: .milliseconds(10)) { controller.checkExtensionPanel == nil }
+    waitUntil(in: .default) { controller.checkExtensionPanel == nil }
+    #expect(controller.checkExtensionPanel == nil)
     host.extensions = []
     popup.extensionActionsChanged(forWindowHost: api)
     #expect(controller.checkExtensionPanel == nil)
