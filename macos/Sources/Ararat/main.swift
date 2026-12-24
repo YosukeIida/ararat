@@ -1331,6 +1331,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   weak var multiCloseRootPage: NSView?
   var multiCloseDefaultItems: Set<String> = []
   var multiClosePassed = false
+  var multipleQuitCheck = MultipleQuitCheck()
+  var multipleQuitWindows: [String: Any] = [:]
   var multiQuitFirst: [String: Any] = [:]
   var multiQuitSecond: [String: Any] = [:]
   var multiCloseOriginal: [[String]]?
@@ -11181,6 +11183,23 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
   }
 
+  func sampleQuitWindows() -> (root: Bool, child: Bool) {
+    func sample(_ runtime: Runtime?) -> (present: Bool, values: [String: Any]) {
+      let host = runtime?.host
+      let closing = runtime?.hostClosing
+      let window: NSWindow? = closing == false ? host?.window() : nil
+      return (closing == false && host != nil, [
+        "hostClosing": closing as Any? ?? NSNull(), "host": host != nil,
+        "hasBrowser": host?.hasBrowser() as Any? ?? NSNull(),
+        "isVisible": window?.isVisible as Any? ?? NSNull()
+      ])
+    }
+    let root = sample(self)
+    let child = sample(children.first)
+    multipleQuitWindows[String(quitPhase)] = ["root": root.values, "child": child.values]
+    return (root.present, child.present)
+  }
+
   func quitTick() {
     if let emptyHostCheck { emptyHostCheck.tick(self); return }
     guard let mode = quitMode else { return }
@@ -11191,6 +11210,18 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       quitTimedOut = true
       finishQuitCheck(exitCode: 1)
       exit(1)
+    }
+    if quitPhase == 18 || quitPhase == 19 {
+      if let host { captureCheckState(host) }
+      let windows = sampleQuitWindows()
+      guard multipleQuitCheck.checkWindows(phase: quitPhase, rootPresent: windows.root,
+                                           childPresent: windows.child) else {
+        if multipleQuitCheck.lostWindow {
+          finishQuitCheck(exitCode: 1)
+          exit(1)
+        }
+        return
+      }
     }
     CheckWindowWait.beginTick()
     let host = self.host
@@ -11284,6 +11315,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
          tabs.allSatisfy({ $0.checkHasBeforeUnload() }), multipleCloseChildValid(), let rows = captureCheckRows() {
         guard quitBefore == rows else { quitBefore = rows; return }
         quitOriginal = rows
+        adapter?.checkQuitRestored = { [weak self] in
+          guard let self else { return }
+          self.multipleQuitCheck.restored(in: self.quitPhase)
+        }
         host.configureProfileCloseCheck(1)
         quitPhase = 18
         NSApp.terminate(nil)
@@ -11666,7 +11701,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         let childKept = after?.contains(where: { $0.count >= 2 && $0[0] == "window" && $0[1] == multiCloseChildWindowID }) == true
         conditions = ["rows_unchanged": unchanged, "root_window_kept": rootKept, "child_window_kept": childKept,
           "first_cancel": !multiQuitFirst.isEmpty, "second_cancel": !multiQuitSecond.isEmpty,
-          "dialog_seen": dialogSeen == 3, "closing_events": events == [true, false, true, false, true],
+          "dialog_seen": dialogSeen == 3, "closing_events": multipleQuitCheck.accepts(events),
+          "windows_after_stay": !multipleQuitCheck.lostWindow,
           "dialog_pages": multipleClosePagesValid(quitDialogPages, defaultCount: 2, namedCount: 1)]
       } else {
         let pagesValid = quitDialogPages.count == 2 && quitDialogPages.allSatisfy { page in
@@ -11793,6 +11829,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         result["expected_default_items"] = Array(multiCloseDefaultItems).sorted()
         result["root_window_id"] = windowID
         result["child_window_id"] = multiCloseChildWindowID
+        result["multiple_restorations"] = multipleQuitCheck.restorations
+        if quitPhase == 18 || quitPhase == 19 { _ = sampleQuitWindows() }
+        result["multiple_windows"] = multipleQuitWindows
         result["multiple_first_cancel"] = multiQuitFirst
         result["multiple_second_cancel"] = multiQuitSecond
         result["multiple_final_pages"] = quitDialogPages
