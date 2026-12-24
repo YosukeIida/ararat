@@ -6736,3 +6736,113 @@ fn both_spaces_split_reverse() { move_and_delete_both("split", true, false); }
 #[test]
 #[ignore]
 fn both_spaces_split_reverse_apart() { move_and_delete_both("split", true, true); }
+
+fn pending_rule(id: &str, owner: crate::Profile, destination: crate::Destination) -> crate::Rule {
+    crate::Rule {
+        id: id.into(),
+        conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: format!("{id}.test") }],
+        destination,
+        profile: owner,
+    }
+}
+
+fn remove_rule_peer(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction>,
+                    b: &Arc<WorkspaceStore>, other: &Arc<Mac>, old: &Arc<SyncGroupAction>) -> Arc<SyncGroupAction> {
+    remove_and_switch(a, mac, group, &[old.device.keys.candidate().unwrap().id]);
+    let SyncReplicaProgress::Rotated { credentials } = a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap().progress else { panic!() };
+    let current = restore_replica_group(credentials, mac.clone()).unwrap();
+    assert_eq!(drain(a, mac, &current), 0);
+    assert!(b.run_replica_sync(old.credential_bytes().unwrap(), other.clone(), true, true).is_err());
+    assert!(b.replica_retired().unwrap());
+    current
+}
+
+fn readmit_rule_peer(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, current: &Arc<SyncGroupAction>,
+                     b: &Arc<WorkspaceStore>, other: &Arc<Mac>, backup: String, phrase: bool) -> Arc<SyncGroupAction> {
+    if !phrase {
+        let j = admit(a, mac, current, b, other, backup);
+        install(&j, other).unwrap();
+        return j.1;
+    }
+    stage_recovery(b, other, current, backup, vec![]).unwrap();
+    for _ in 0..10 {
+        match b.advance_replica_recovery(None, other.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                let saved = other.installed.lock().unwrap().clone().unwrap();
+                return restore_replica_group(saved, other.clone()).unwrap();
+            }
+            _ => panic!("unexpected review"),
+        }
+    }
+    panic!("recovery did not finish")
+}
+
+fn retired_rule_case(action: &str, target_only: bool) {
+    use crate::{Destination, Profile, SpaceTarget};
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let (b, old, _) = peer;
+    let v = b.store.replica_local().unwrap();
+    let owner = Profile::Named(v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().into());
+    let space = |id: &str| Destination::Space(SpaceTarget::Space(id.into()));
+    delete_named_profile(&a);
+    let rule = if target_only {
+        pending_rule("new", Profile::Default, Destination::LittleWindow(owner))
+    } else {
+        pending_rule("new", owner, space("named"))
+    };
+    b.add_rule("w".into(), rule).unwrap();
+    b.add_rule("w".into(), pending_rule("probe", Profile::Default, space("home"))).unwrap();
+    b.store.flush().unwrap();
+    assert!(b.store.replica_local().unwrap().routing_rules.contains_key("new"));
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&b, &other, &old), 0);
+    drop(b);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let after = b.store.replica_local().unwrap();
+    assert!(after.routing_rules.contains_key("probe"));
+    if target_only || action == "restart" {
+        assert_eq!(after.routing_rules.contains_key("new"), target_only);
+    }
+    assert_eq!(drain(&b, &other, &old), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    if action == "restart" { return; }
+    let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
+    if action == "create" {
+        assert!(b.replica_active());
+        SECOND_GROUP.store(true, SeqCst);
+        let error = initial_rule::publish(&b, &other, &dir, false).err().unwrap();
+        assert!(error.to_string().contains("new preview approval"), "{error}");
+        assert!(b.replica_retired().unwrap());
+        return;
+    }
+    let joined = readmit_rule_peer(&a, &mac, &current, &b, &other, dir.join("again").display().to_string(), action == "phrase");
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &current), 0);
+    assert!(!b.replica_retired().unwrap());
+    assert!(b.store.replica_local().unwrap().routing_rules.contains_key("probe"));
+    same_contents(&a, &b);
+}
+
+#[test]
+#[ignore]
+fn retired_rule_invite() { retired_rule_case("invite", false); }
+#[test]
+#[ignore]
+fn retired_rule_phrase() { retired_rule_case("phrase", false); }
+#[test]
+#[ignore]
+fn retired_rule_create() { retired_rule_case("create", false); }
+#[test]
+#[ignore]
+fn retired_rule_restart() { retired_rule_case("restart", false); }
+#[test]
+#[ignore]
+fn retired_rule_target_invite() { retired_rule_case("invite", true); }
+#[test]
+#[ignore]
+fn retired_rule_target_phrase() { retired_rule_case("phrase", true); }
