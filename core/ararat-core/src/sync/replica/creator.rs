@@ -222,7 +222,8 @@ impl<'a> Creator<'a> {
                     tx.execute_batch("DELETE FROM sync_rotation WHERE slot>=-1; UPDATE sync_rotation SET slot=-3-slot;")?;
                 }
             }
-            super::super::store::apply_mapping(tx, &local, &preview, &pending, &state, seconds.saturating_mul(1000))
+            let rules = preview.source.iter().filter(|(k, _)| k.kind == "routing_rule").map(|(k, v)| (k, v)).collect();
+            super::super::store::apply_mapping(tx, &local, &preview, rules, &pending, &state, seconds.saturating_mul(1000))
         });
         store
             .replica_active

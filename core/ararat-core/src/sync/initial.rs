@@ -388,6 +388,16 @@ fn preview_state(
             })?);
         }
     }
+    if heads.is_none() && !local.routing_rules.is_empty() {
+        let targets = super::merge::References::new(&source.iter().filter(|(k, _)| k.kind == "space").map(|(k, v)| (k, v.as_slice())).collect())?;
+        for (key, raw) in source.iter_mut().filter(|(k, _)| k.kind == "routing_rule" && !shown.contains_key(*k)) {
+            if let Some(Body::RoutingRule(mut rule)) = records::parse(key, raw)?
+                && matches!(rule.destination, Target::Space { .. }) && !targets.target(&rule.destination, Some(&rule.profile)) {
+                rule.destination = Target::MostRecent;
+                *raw = serde_json::to_vec(&rule)?;
+            }
+        }
+    }
     let local_version = review_version(&source, Some(local))?;
     let original = source.clone();
     let held: BTreeSet<_> = held.blocked.iter().filter(|key| {

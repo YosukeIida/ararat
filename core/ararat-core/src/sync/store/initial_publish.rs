@@ -807,6 +807,7 @@ pub(in crate::sync) fn apply_mapping(
     tx: &Transaction<'_>,
     local: &Workspace,
     preview: &Preview,
+    rules: BTreeMap<&Key, &Vec<u8>>,
     pending: &BTreeSet<Key>,
     state: &crate::sync::merge::State,
     now: u64,
@@ -873,7 +874,7 @@ pub(in crate::sync) fn apply_mapping(
     }
     let projected = records::project(&local)?;
     for (key, body) in &projected {
-        let (placed, owned) = mapping.record(key, body)?;
+        let (placed, owned) = mapping.record(key, rules.get(key).copied().unwrap_or(body))?;
         let removed = (key != &placed
             || records::entity(&key.kind)
                 && !winners.contains_key(&placed)
@@ -984,7 +985,7 @@ fn install_initial(
         }
         enqueue_local(tx, &mapped)?;
     }
-    apply_mapping(tx, &local, &progress.preview, &pending, &staged.state, now)?;
+    apply_mapping(tx, &local, &progress.preview, BTreeMap::new(), &pending, &staged.state, now)?;
     let base = storage::load(tx)?;
     storage::write_ops(
         tx,
