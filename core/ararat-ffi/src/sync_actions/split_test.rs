@@ -7126,7 +7126,7 @@ fn clear_pending(mode: &str) {
         a.create_folder("w".into(), "docs".into(), "Docs".into(), "home:pinned".into(), 0, vec![]).unwrap();
         a.move_item("w".into(), tab.clone(), "docs".into(), 0, false).unwrap();
     }
-    if mode == "many" {
+    if matches!(mode, "many" | "twice") {
         for i in 0..68 {
             let id = add(&format!("https://many.test/{i}"));
             a.archive_item("w".into(), id).unwrap();
@@ -7153,6 +7153,7 @@ fn clear_pending(mode: &str) {
     }
     let listed = a.replica_clear_archive_preview("w".into()).unwrap();
     assert!(listed.iter().any(|item| item.id == root));
+    if mode == "twice" { assert_eq!(listed.len(), 70); }
     a.confirm_replica_clear_archive("w".into(), listed).unwrap();
     assert!(kept.iter().all(|id| a.store.waiting_clear().contains(id)));
     if matches!(mode, "slot" | "signed" | "rejected" | "signed_again") {
@@ -7184,18 +7185,21 @@ fn clear_pending(mode: &str) {
         let restored = a.undo_clear_today("w".into(), batch).unwrap();
         assert!(restored.spaces.iter().any(|s| s.today.iter().any(|row| row.id == tab)));
     } else if mode != "plain" {
-        a.restore_item("w".into(), root.clone(), None).unwrap();
+        let restored = a.restore_item("w".into(), root.clone(), None).unwrap();
+        if mode == "twice" { assert_eq!(restored.selected_id.as_ref(), Some(&tab)); }
     }
     if mode == "second" { assert!(!a.store.waiting_clear().contains(&tab)); }
     let archived = matches!(mode, "again" | "twice");
     if archived {
         let view = a.archive_item("w".into(), tab.clone()).unwrap();
-        assert!(view.archive.iter().any(|row| row.id == tab));
+        assert_eq!(view.archive.len(), 1);
+        assert_eq!(view.archive[0].id, tab);
     }
     if mode == "twice" {
         let listed = a.replica_clear_archive_preview("w".into()).unwrap();
         assert_eq!(listed.len(), 1);
-        a.confirm_replica_clear_archive("w".into(), listed).unwrap();
+        assert_eq!(listed[0].id, tab);
+        assert!(a.confirm_replica_clear_archive("w".into(), listed).unwrap().archive.is_empty());
     }
     if mode == "signed_again" {
         a.archive_item("w".into(), tab.clone()).unwrap();
@@ -7369,30 +7373,81 @@ fn clear_pending_arc_reimport() {
     }
 }
 
-#[test]
-#[ignore]
-fn clear_pending_space_reimport() {
+fn space_reimport(sent: bool, cleared: bool, extra: usize) {
+    use serde_json::json;
     let (a, mac, _dir, group, peer, other) = pair();
-    let import = || {
-        let sidebar = include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
-        let result = a.import_arc_sidebar("w".into(), sidebar.into(), None, None, None, None, None).unwrap();
-        assert!(result.workspace_refusal.is_none());
+    let mut sidebar: serde_json::Value = serde_json::from_str(
+        include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json")
+    ).unwrap();
+    let items = sidebar["sidebar"]["containers"][1]["items"].as_array_mut().unwrap();
+    let pinned = items.iter().position(|v| v == "pin-work").unwrap() + 1;
+    for i in 0..extra {
+        let id = format!("again-{i:04}");
+        items[pinned]["childrenIds"].as_array_mut().unwrap().push(json!(id));
+        items.extend([json!(id), json!({"id":id, "parentID":"pin-work", "childrenIds":[],
+            "data":{"tab":{"savedURL":format!("https://again.test/{i}")}}})]);
+    }
+    let import = || import_data(&a, sidebar.clone());
+    let places = |w: &WorkspaceStore| {
+        let db = w.store.replica_local().unwrap();
+        db.items.iter().filter(|(id, _)| !db.is_archived(id))
+            .map(|(id, item)| (id.clone(), item.membership.parent.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
     };
     import();
     converge(&a, &mac, &group, &peer, &other);
     a.live_delete_space("w".into(), "space-work".into()).unwrap();
-    let listed = a.replica_clear_archive_preview("w".into()).unwrap();
-    assert!(!listed.is_empty());
-    a.confirm_replica_clear_archive("w".into(), listed).unwrap();
+    if cleared {
+        let listed = a.replica_clear_archive_preview("w".into()).unwrap();
+        assert!(!listed.is_empty());
+        a.confirm_replica_clear_archive("w".into(), listed).unwrap();
+    }
+    if sent {
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+    }
     import();
-    let ids = ["folder-docs", "tab-spec", "split-1", "tab-a", "tab-b", "tab-mail"];
-    let local = a.store.replica_local().unwrap();
-    for id in ids { assert!(local.items.contains_key(id) && !local.is_archived(id)); }
+    let wanted = places(&a);
+    for id in ["folder-docs", "tab-spec", "split-1", "tab-a", "tab-b", "tab-mail"] {
+        assert!(wanted.contains_key(id));
+    }
     advance(61_000);
+    if extra > 0 {
+        let count = |w: &WorkspaceStore| places(w).keys().filter(|id| id.starts_with("again-")).count();
+        assert_eq!(count(&a), extra);
+        let mut commits = 0;
+        *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+            if !url.ends_with("/commit") { return false; }
+            commits += 1;
+            commits == 2
+        }));
+        assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+        mac.before.lock().unwrap().take();
+        assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+        assert!(peer.0.snapshot("w".into()).spaces.iter().any(|s| s.id == "space-work"));
+        let first = count(&peer.0);
+        eprintln!("Space restored with {first} of {extra} tabs in first commit");
+        assert!(first < extra);
+    }
     converge(&a, &mac, &group, &peer, &other);
     for store in [&a, &peer.0] {
-        let db = store.store.replica_local().unwrap();
-        for id in ids { assert!(db.items.contains_key(id), "missing {id}"); }
-        eprintln!("archived {:?}", ids.into_iter().filter(|id| db.is_archived(id)).collect::<Vec<_>>());
+        assert_eq!(places(store), wanted);
+        assert!(store.replica_restore_notice().unwrap().is_none());
     }
 }
+
+#[test]
+#[ignore]
+fn clear_pending_space_reimport() { space_reimport(false, true, 0); }
+
+#[test]
+#[ignore]
+fn space_reimport_before_send() { space_reimport(false, false, 0); }
+
+#[test]
+#[ignore]
+fn space_reimport_after_send() { space_reimport(true, false, 0); }
+
+#[test]
+#[ignore]
+fn space_reimport_across_commits() { space_reimport(true, false, 850); }
