@@ -10107,8 +10107,16 @@ fn undone_archive_after_its_new_space_was_deleted(undo: bool, unseen: bool) {
         a.delete_archive_item("w".into(), id.clone()).unwrap();
     }
     advance(61_000);
-    converge(&a, &mac, &group, &peer, &other);
+    if undo {
+        assert_eq!(drain(b, &other, &peer.1), 0);
+        assert_eq!(drain(&a, &mac, &group), 0);
+        assert_eq!(drain(b, &other, &peer.1), 0);
+        same_contents(&a, b);
+    } else {
+        converge(&a, &mac, &group, &peer, &other);
+    }
     assert_eq!(drain(&late.0, &third, &late.1), 0);
+    if undo { same_contents(&a, &late.0); }
     for w in [&a, b, &late.0] { assert!(!item_exists(w, &id)); }
 }
 
