@@ -1241,7 +1241,8 @@ pub(crate) fn capture_clear(
     pins: &dyn PinStorage,
     window: &str,
     ids: &HashSet<String>,
-) -> Result<()> {
+    single_row: bool,
+) -> Result<bool> {
     let (slot, raw, anchor): (i64, Vec<u8>, Vec<u8>) = db.query_row(
         "SELECT slot,image,anchor FROM sync_replica ORDER BY slot DESC LIMIT 1",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -1258,12 +1259,18 @@ pub(crate) fn capture_clear(
     let mut archived = crate::storage::Store::archive_ids(&mut local, &image.waiting_clear(),
         |view, id| view.archive_visible_in(id, profile.as_ref()));
     archived.retain(|id| ids.contains(id));
+    if single_row && (image.queue.iter().any(|intent| {
+        intent.plan.held() == Some(Limit::Oversized)
+            && intent.ops.iter().any(|op| family(&op.key) == "item" && ids.contains(&op.key.id))
+    }) || image.oversized_row(&local, ids)?) {
+        return Ok(false);
+    }
     let prior = image.queue.len();
     image.queue_clear(&archived)?;
     for intent in image.queue.iter().skip(prior) {
         enqueue_captured(db, intent)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn saved_image(db: &Connection) -> Result<(Image, Vec<Group>)> {

@@ -1,6 +1,12 @@
 use super::*;
 use crate::sync::{Error, crypto::public_key};
 
+fn item_size(kind: &str, key: &str, payload: Value) -> (Value, Option<usize>) {
+    let plain = array([text(kind), text(key), payload]);
+    let padded = (encode(&plain).len() + 4).next_multiple_of(1024);
+    (plain, (padded < crypto::item::ITEM_LIMIT).then_some(padded))
+}
+
 enum BuildError {
     Validation(Error),
     Failure(Error),
@@ -221,6 +227,27 @@ impl Image {
         }
         Ok(array(reads.into_values()))
     }
+    pub(super) fn oversized_row(&self, local: &Workspace, ids: &HashSet<String>) -> Result<bool> {
+        let (dot, deps) = self.next_position(&self.pin.manifest()?)?;
+        let dependencies: BTreeMap<_, _> = deps.iter().map(|d| ((d.device, d.incarnation), d.seq)).collect();
+        for id in ids {
+            let Some(item) = local.items.get(id) else { continue };
+            let clock = self.state.high_water().advance(None, item.lifecycle_changed_at, dot.device)?;
+            let Some(body) = records::project_item(item.clone(), local) else { continue };
+            let edit = records::Edit::between(Key::v1("item", id), None, Some(serde_json::to_vec(&body)?))?;
+            let mut ops = records::expand(&edit.operation(Verb::Create, clock, None)?, None)?;
+            if let Some(at) = local.last_selected.get(id) {
+                ops.push(Operation { key: Key::v1("last_selected", id), verb: Verb::Put,
+                    body: Some(serde_json::to_vec(&(at / 60_000))?) });
+            }
+            let payload = array(ops.into_iter().map(|operation| entry_value(&merge::Entry {
+                dot, clock, operation, generation: None, dependencies: dependencies.clone(),
+            })));
+            if item_size("item", id, payload).1.is_none() { return Ok(true); }
+        }
+        Ok(false)
+    }
+
     fn next_position(&self, parent: &Manifest) -> Result<(merge::Dot, Vec<merge::Dot>)> {
         let epoch = natural(&tuple::<6>(&parent.scope)?[3])?;
         let author = self.pin.stored.local;
@@ -363,14 +390,11 @@ impl Image {
             } else {
                 array(entries.iter().map(entry_value))
             };
-            let plain = array([text(kind), text(key), payload]);
-            let padded = (encode(&plain).len() + 4).next_multiple_of(1024);
-            let row = if padded >= crypto::item::ITEM_LIMIT {
-                Value::Null
-            } else if let Some(seed) = seed {
-                keys.seal(seed, &header, &plain)?
-            } else {
-                header.sized_row(keys, padded)
+            let (plain, padded) = item_size(kind, key, payload);
+            let row = match (padded, seed) {
+                (None, _) => Value::Null,
+                (Some(_), Some(seed)) => keys.seal(seed, &header, &plain)?,
+                (Some(size), None) => header.sized_row(keys, size),
             };
             writes.push(array([id.clone(), header.descriptor(&row)]));
             rows.push(row);

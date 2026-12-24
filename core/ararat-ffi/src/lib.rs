@@ -388,6 +388,19 @@ impl WorkspaceStore {
         }).collect()
     }
 
+    fn delete_archive_now(&self, workspace: &mut Workspace, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
+        let mut view = self.store.sync_archive_view(workspace.clone())?;
+        let ops = view.delete_listed_archive_item(&id, &self.store.waiting_clear())?;
+        self.store.write_confirmed(ops.clone())?;
+        let mut live = self.live.lock().unwrap();
+        self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
+            Op::Delete(Kind::Item, id) if !workspace.is_archived(id) => Some(id.clone()),
+            _ => None,
+        }).collect());
+        for op in &ops { workspace.apply(op); }
+        Ok(self.displayed_snapshot(view, &window_id))
+    }
+
     fn displayed_snapshot(&self, view: Workspace, window_id: &str) -> WorkspaceSnapshot {
         snapshot_with_clear(view, window_id, &self.store.waiting_clear())
     }
@@ -1429,19 +1442,39 @@ impl WorkspaceStore {
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
+    pub fn delete_archive_row(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
+        if self.private || !self.store.replica_active() && !self.store.sync_enabled() {
+            return self.delete_archive_item(window_id, id);
+        }
+        if !self.store.replica_active() {
+            return Err(CoreError::Store { message: "Device credentials are unavailable.".into() });
+        }
+        let mut workspace = self.workspace.lock().unwrap();
+        let mut view = workspace.clone();
+        view.repair_tree();
+        let profile = view.shown_space(&window_id).and_then(|shown| view.spaces.iter().find(|s| s.id == shown))
+            .map(|s| &s.profile);
+        let waiting = self.store.waiting_clear();
+        let row = view.archive_except(&waiting).into_iter()
+            .find(|row| row.id == id && view.archive_visible_in(&id, profile))
+            .ok_or_else(|| CoreError::Edit { message: format!("item {id} is not an archive entry") })?;
+        let mut ids = std::collections::HashSet::new();
+        if matches!(row.kind, ItemKind::Split { .. }) {
+            ids.extend(SidebarTree::new(&view).archived_members(&id).into_iter()
+                .filter(|item| !waiting.contains(&item.id)).map(|item| item.id.clone()));
+        }
+        ids.insert(id.clone());
+        if self.store.queue_replica_clear(window_id.clone(), ids, true)? {
+            Ok(self.displayed_snapshot(workspace.clone(), &window_id))
+        } else {
+            self.delete_archive_now(&mut workspace, window_id, id)
+        }
+    }
+
     pub fn delete_archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let mut view = self.store.sync_archive_view(workspace.clone())?;
-        let ops = view.delete_listed_archive_item(&id, &self.store.waiting_clear())?;
-        self.store.write_confirmed(ops.clone())?;
-        let mut live = self.live.lock().unwrap();
-        self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
-            Op::Delete(Kind::Item, id) if !workspace.is_archived(id) => Some(id.clone()),
-            _ => None,
-        }).collect());
-        for op in &ops { workspace.apply(op); }
-        Ok(self.displayed_snapshot(view, &window_id))
+        self.delete_archive_now(&mut workspace, window_id, id)
     }
 
     pub fn move_item(&self, window_id: String, id: String, container: String, index: u32, open_folder: bool) -> Result<WorkspaceSnapshot, CoreError> {
