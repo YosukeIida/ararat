@@ -664,6 +664,18 @@ impl Replica<'_> {
             changed = true;
         }
         if intent.deletes_space() {
+            let removed = self.image.removed_roots(intent)?;
+            for (op, before) in repaired.ops.iter().zip(&mut repaired.before) {
+                if op.key.kind != "item" || op.verb != Verb::Put { continue; }
+                let Some(raw) = self.image.state.winning().get(&op.key).and_then(|e| e.operation.body.as_deref()) else { continue };
+                let Some((shared, _)) = Image::archived_with(&removed, &op.key, raw, 0)? else { continue };
+                if shared.state != records::ItemState::Live { continue; }
+                let Some(prior) = before.as_deref() else { continue };
+                let Some(records::Body::Item(mut old)) = records::parse(&op.key, prior)? else { continue };
+                old.membership = shared.membership;
+                *before = Some(serde_json::to_vec(&old).map_err(Error::from)?);
+                changed = true;
+            }
             for (key, _, item, _) in self.image.unseen_items(intent, 0)? {
                 if item.state == records::ItemState::Live { ancestors.insert(key); }
             }
