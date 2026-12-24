@@ -602,7 +602,7 @@ impl<'a> Replica<'a> {
         if let Change::Receive { state, released, .. } = &mut change {
             self.image.import_pending(&tx)?;
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
-            self.image.notify_deleted_restores(state)?;
+            self.image.notify_deleted_tabs(state, &tx)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
         }
         if self.image.queue.is_empty() && self.image.attempt.is_none() {
