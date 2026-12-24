@@ -5714,7 +5714,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSMutableArray* entries = [NSMutableArray array];
   NSString* active_id = nil;
   content::WebContents* active = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
-  if (!core_->popup() && (workspace_page_hidden_ || workspace_remote_)) active = nullptr;
+  if (!core_->popup() && (workspace_remote_ ||
+      (workspace_page_hidden_ && browser_ != g_ararat_empty_menu_browser))) active = nullptr;
   for (ARTab* tab in [self tabs]) {
     auto* identity = static_cast<TabIdentity*>(tab.contents->GetUserData(kTabIdentityKey));
     TabStripModel* strip = nullptr;

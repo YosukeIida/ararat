@@ -1,15 +1,17 @@
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -166,6 +166,8 @@
+@@ -166,6 +166,10 @@
  
  #if BUILDFLAG(IS_MAC)
++#include "base/auto_reset.h"
  #include "chrome/browser/ui/browser_commands_mac.h"
 +
 +bool (*g_ararat_is_shown_browser)(BrowserWindowInterface*) = nullptr;
++BrowserWindowInterface* g_ararat_empty_menu_browser = nullptr;
  #endif
  
  #if BUILDFLAG(IS_WIN)
-@@ -671,7 +673,27 @@
+@@ -671,7 +675,34 @@
    // crashes, e.g. from Windows sending WM_COMMANDs at random times during
    // window construction.  This probably could use closer examination someday.
    if (browser_->tab_strip_model()->active_index() == TabStripModel::kNoTab) {
@@ -25,6 +27,13 @@
 +      case IDC_TASK_MANAGER_MAIN_MENU:
 +        if (g_ararat_is_shown_browser &&
 +            g_ararat_is_shown_browser(browser_.get())) {
++          if (id == IDC_CLEAR_BROWSING_DATA || id == IDC_MANAGE_EXTENSIONS ||
++              id == IDC_SHOW_DOWNLOADS) {
++            base::AutoReset<BrowserWindowInterface*> opening(
++                &g_ararat_empty_menu_browser, browser_.get());
++            return command_updater_->ExecuteCommandWithDisposition(
++                id, disposition, std::move(context), time_stamp);
++          }
 +          break;
 +        }
 +        return true;
