@@ -3818,7 +3818,12 @@ fn removed_destination(case: &str) {
     for w in [&a, b, &late.0] {
         let view = w.store.replica_local().unwrap();
         assert!(view.items.contains_key(&id));
-        assert!(view.is_archived(&id));
+        if case == "deleted_folder_late" {
+            assert_eq!(view.items[&id].membership.parent.as_deref(), Some("home:today"));
+            assert!(!view.is_archived(&id));
+        } else {
+            assert!(view.is_archived(&id));
+        }
         assert_eq!(view.items[&id].membership.parent, first.items[&id].membership.parent);
         if case.starts_with("deleted_space_late") {
             assert!(restore_target(&first, &id).is_some());
@@ -3826,14 +3831,16 @@ fn removed_destination(case: &str) {
         }
     }
     if case == "deleted_folder_late" {
-        assert_ne!(b.store.replica_local().unwrap().selected("w"), Some(id.as_str()));
-        b.restore_item("w".into(), id.clone(), None).unwrap();
+        b.show_space("w".into(), "home".into()).unwrap();
+        b.select_item("w".into(), id.clone()).unwrap();
+        b.move_item("w".into(), id.clone(), "home:pinned".into(), 0, false).unwrap();
         advance(61_000);
         converge(&a, &mac, &group, &peer, &other);
         assert_eq!(drain(&late.0, &third, &late.1), 0);
         for w in [&a, b, &late.0] {
             let view = w.store.replica_local().unwrap();
-            assert!(view.space_of(&id).is_some() && !view.is_archived(&id));
+            assert_eq!(view.items[&id].membership.parent.as_deref(), Some("home:pinned"));
+            assert!(!view.is_archived(&id));
         }
     }
 }
@@ -4210,17 +4217,16 @@ fn inside_removed_folder(split: bool, pending: bool) {
     advance(61_000);
     converge(&a, &mac, &group, &peer, &other);
     let (late, third) = late_join(&a, &mac, &dir, &group, false);
-    let listed = if split { &parent } else { &kept };
     for w in [&a, b, &late.0] {
         let view = w.store.replica_local().unwrap();
-        assert!(view.is_archived(&parent));
-        assert!(view.archive().iter().any(|item| &item.id == listed));
+        assert_eq!(view.items[&parent].membership.parent.as_deref(), Some("home:today"));
+        assert!(!view.is_archived(&parent));
         for id in &children {
-            assert!(view.is_archived(id));
+            assert!(!view.is_archived(id));
             assert_eq!(view.items[id].membership.parent.as_ref(), Some(&parent));
         }
     }
-    b.restore_item("w".into(), listed.clone(), None).unwrap();
+    b.move_item("w".into(), parent.clone(), "home:pinned".into(), 0, false).unwrap();
     if split {
         children.push(b.add_split_pane("w".into(), kept.clone(), crate::SplitSide::Right).unwrap().pane);
     }
@@ -4229,12 +4235,18 @@ fn inside_removed_folder(split: bool, pending: bool) {
     assert_eq!(drain(&late.0, &third, &late.1), 0);
     for w in [&a, b, &late.0] {
         let view = w.store.replica_local().unwrap();
-        assert!(view.items.contains_key(&parent));
+        assert_eq!(view.items[&parent].membership.parent.as_deref(), Some("home:pinned"));
         for id in &children {
             assert!(view.items.contains_key(id) && !view.is_archived(id));
-            if split { assert_eq!(view.items[id].membership.parent.as_ref(), Some(&parent)); }
+            assert_eq!(view.items[id].membership.parent.as_ref(), Some(&parent));
         }
     }
+    let head = relay_head(&mac, &group).0;
+    for (store, device, credentials) in [(&a, &mac, &group), (b, &other, &peer.1), (&late.0, &third, &late.1)] {
+        advance(63_000);
+        assert_eq!(drain(store, device, credentials), 0);
+    }
+    assert_eq!(relay_head(&mac, &group).0, head);
 }
 
 #[test]
