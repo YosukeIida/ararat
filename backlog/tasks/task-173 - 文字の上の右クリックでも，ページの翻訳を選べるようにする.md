@@ -1,14 +1,17 @@
 ---
 id: TASK-173
 title: 文字の上の右クリックでも，ページの翻訳を選べるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T02:36:02Z'
-updated_date: '2026-12-24T20:23:59Z'
+updated_date: '2026-12-24T20:31:26Z'
 labels:
   - unit:text-menu-translate
 dependencies:
   - TASK-191
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/text-menu-translate.md
 priority: medium
 ordinal: 179000
 ---
@@ -24,3 +27,9 @@ TASK-152 で，何も無い所の右クリックには Translate to … が出�
 - [ ] #1 文字の上を右クリックして単語が選ばれた時も，選択用のメニューにページの翻訳（Translate to …，翻訳の後は Show Original）が出て，ページ全体が翻訳される
 - [ ] #2 出る条件と翻訳先は，何も無い所の右クリックと同じ．リンク，画像，入力欄の上のメニューは変わらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 実装の子（Codex）に渡した．統合は次の Preview の後
+<!-- SECTION:NOTES:END -->

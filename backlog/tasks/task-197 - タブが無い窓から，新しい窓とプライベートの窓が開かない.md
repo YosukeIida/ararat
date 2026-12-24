@@ -1,11 +1,16 @@
 ---
 id: TASK-197
 title: タブが無い窓から，新しい窓とプライベートの窓が開かない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-labels: []
+updated_date: '2026-12-24T20:31:26Z'
+labels:
+  - unit:empty-window-new-window
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/empty-window-new-window.md
 priority: medium
 ordinal: 203000
 ---
@@ -27,3 +32,9 @@ ordinal: 203000
 - [ ] #1 タブが無い窓が前面でも，メニューとキーの両方で，通常の窓とプライベートの窓が開く
 - [ ] #2 タブがある時の動作は変わらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 実装の子（Codex）に渡した．統合は次の Preview の後
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: 'Little Window: 新しいタブで開くリンクを同じ Little Window 
 status: Review
 assignee: []
 created_date: '2026-12-23T18:33:05Z'
-updated_date: '2026-12-24T20:28:50Z'
+updated_date: '2026-12-24T20:31:52Z'
 labels:
   - unit:little-window-links
 dependencies: []
@@ -38,4 +38,6 @@ owner の決定（2026-12-24）．target=_blank のリンクは本体のタブ�
 実装の子（Codex）に渡した．基点は 179 の branch．親が engine を build して VM で確かめる．統合は次の Preview の後
 
 2026-12-25: 実装の子が完了（8be12e13）．親が差分を読み，問題なし．残りは engine の build と，VM での手の確認（手順は reports/little-window-links.txt）
+
+2026-12-25: 親の確認に加えて，Claude Opus の子がレビュー中
 <!-- SECTION:NOTES:END -->

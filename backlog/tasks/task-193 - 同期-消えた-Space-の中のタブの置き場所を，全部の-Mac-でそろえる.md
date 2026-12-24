@@ -4,7 +4,7 @@ title: '同期: 消えた Space の中のタブの置き場所を，全部の Ma
 status: In Progress
 assignee: []
 created_date: '2026-12-24T19:06:16Z'
-updated_date: '2026-12-24T20:05:07Z'
+updated_date: '2026-12-24T20:31:26Z'
 labels:
   - unit:sync-removed-space
 dependencies: []
@@ -46,4 +46,6 @@ ordinal: 199000
 中継の固定試験は 434 件成功，11 件失敗．6 件は操作が重ならない場合の退行．消す Mac が残ったタブの行き先も同じ送信で書く案を，同じ子に確かめさせている（envelopes/pstack/sync-removed-space-2.md）
 
 親の再起動で子が代わった．続きを新しい子（Codex）に渡した（sync-removed-space-3.md）．次は親が中継の試験を流し，別の子がレビューする
+
+2026-12-25: 実装が完了（556ccc43）．Claude Opus の子がレビュー中．親が中継の固定試験 450 件を流している
 <!-- SECTION:NOTES:END -->

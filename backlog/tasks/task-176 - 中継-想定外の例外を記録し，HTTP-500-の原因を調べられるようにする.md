@@ -4,7 +4,7 @@ title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べら�
 status: Review
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T20:23:12Z'
+updated_date: '2026-12-24T20:31:52Z'
 labels:
   - unit:relay-error-log
 dependencies: []
@@ -37,4 +37,6 @@ server/src/wire.ts の failure() は，HttpError 以外の例外を 500 にし�
 fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の --checkpoint）．--cycle は同期の組の全試験で流す
 
 親が差分を読み，問題なし．レビューの子は使わない．残りは同期の組の後の統合と，owner の承認の後の配備
+
+2026-12-25: 親の確認に加えて，Claude Opus の子がレビュー中
 <!-- SECTION:NOTES:END -->
