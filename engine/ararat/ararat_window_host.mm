@@ -1090,6 +1090,12 @@ void AraratInstallWindowFactory() {
     *recognized = false;
     return nullptr;
   };
+  g_ararat_is_shown_browser = [](BrowserWindowInterface* browser) {
+    auto* window = browser->GetWindow();
+    bool recognized = false;
+    return window && g_ararat_shown_browser(window->GetNativeWindow().GetNativeNSWindow(),
+                                            &recognized) == browser;
+  };
 }
 
 void AraratOpenOffTheRecordURLs(Profile* profile, NSArray* urls) {

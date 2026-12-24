@@ -5,11 +5,11 @@
  #if BUILDFLAG(IS_MAC)
  #include "chrome/browser/ui/browser_commands_mac.h"
 +
-+extern BrowserWindowInterface* (*g_ararat_shown_browser)(NSWindow*, bool*);
++bool (*g_ararat_is_shown_browser)(BrowserWindowInterface*) = nullptr;
  #endif
  
  #if BUILDFLAG(IS_WIN)
-@@ -671,7 +673,31 @@
+@@ -671,7 +673,27 @@
    // crashes, e.g. from Windows sending WM_COMMANDs at random times during
    // window construction.  This probably could use closer examination someday.
    if (browser_->tab_strip_model()->active_index() == TabStripModel::kNoTab) {
@@ -22,16 +22,12 @@
 +      case IDC_NEW_WINDOW:
 +      case IDC_OPEN_FILE:
 +      case IDC_SHOW_DOWNLOADS:
-+      case IDC_TASK_MANAGER_MAIN_MENU: {
-+        auto* window = browser_->GetWindow();
-+        bool recognized = false;
-+        if (window && g_ararat_shown_browser &&
-+            g_ararat_shown_browser(window->GetNativeWindow().GetNativeNSWindow(),
-+                                   &recognized) == browser_.get()) {
++      case IDC_TASK_MANAGER_MAIN_MENU:
++        if (g_ararat_is_shown_browser &&
++            g_ararat_is_shown_browser(browser_.get())) {
 +          break;
 +        }
 +        return true;
-+      }
 +      default:
 +        return true;
 +    }
