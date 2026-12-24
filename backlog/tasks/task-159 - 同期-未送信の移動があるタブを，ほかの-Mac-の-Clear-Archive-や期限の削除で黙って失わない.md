@@ -4,9 +4,11 @@ title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear A
 status: To Do
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-24T23:48:35Z'
+updated_date: '2026-12-24T23:54:56Z'
 labels: []
-dependencies: []
+dependencies:
+  - TASK-131
+  - TASK-201
 references:
   - >-
     /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pending-move-design.md
@@ -91,4 +93,6 @@ ordinal: 165000
 - 分割，選択していない開いたタブ，Archive に直接入ったタブの 1 年，Arc の取り込み直し（決定 381）の試験が無い．
 見直す条件: 知らせ無しで失う場面が見つかる，数十件以上を一度に失うことが繰り返し起きる．
 表示する場所は TASK-199，30 日以上の作り直しは TASK-200．ほかの決定（406，440，470，488，491，493，497）は別の task に分けた
+
+残りは TASK-200 と一緒に渡す（envelopes/pstack/lost-tab-notices.md）
 <!-- SECTION:NOTES:END -->
