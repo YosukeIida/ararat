@@ -60,6 +60,7 @@ import Testing
     var extensions: [[String: Any]] = []
     @objc(extensionActionsWithIconSize:)
     func extensionActions(withIconSize size: UInt) -> [[String: Any]] { extensions }
+    @objc(setExtensionAnchor:) func setExtensionAnchor(_ rect: NSRect) {}
     @objc(extensionManagementURL:) func extensionManagementURL(_ id: String) -> String? { "chrome://extensions/?id=\(id)" }
     @objc(navigationTarget) func navigationTarget() -> NSDictionary? { nil }
     @objc(navigateLittleWindow:) func navigateLittleWindow(_ url: String) -> Bool { navigated.append(url); pageURL = url; return true }
@@ -72,21 +73,26 @@ import Testing
 }
 
 @Test @MainActor
-func littleWindowExtensionsRefreshAfterOpening() throws {
+func littleWindowExtensionsRefreshAfterOpening() async throws {
     _ = NSApplication.shared
     class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
-    let host = LittleWindowNavigationHost()
-    host.profile = "Profile 1"
-    let api = try #require(host as? any ARWindowHostAPI)
-    let popup = PopupHost()
-    popup.host = api
-    popup.rootView.addSubview(popup.card)
-    host.value.contentView = popup.rootView
     let origin = Runtime(windowID: "origin")
-    let controller = LittleWindowController(popup: popup, origin: origin, profile: host.profile,
-                                            frame: .zero, url: nil, commandBarVisible: false)
-    host.value.animationBehavior = .none
-    host.value.orderFront(nil)
+    func open(_ profile: String) throws -> (LittleWindowNavigationHost, LittleWindowController) {
+        let host = LittleWindowNavigationHost()
+        host.profile = profile
+        let popup = PopupHost()
+        popup.host = try #require(host as? any ARWindowHostAPI)
+        popup.rootView.addSubview(popup.card)
+        host.value.contentView = popup.rootView
+        let controller = LittleWindowController(popup: popup, origin: origin, profile: profile,
+                                                frame: .zero, url: nil, commandBarVisible: false)
+        host.value.animationBehavior = .none
+        host.value.orderFront(nil)
+        return (host, controller)
+    }
+    let (host, controller) = try open("Profile 1")
+    let popup = controller.popup
+    let api = try #require(popup.host)
     defer {
         controller.close()
         popup.littleWindow = nil
@@ -94,11 +100,78 @@ func littleWindowExtensionsRefreshAfterOpening() throws {
     }
 
     controller.bar.checkClickExtensions()
-    try #require(controller.checkExtensionPanel?.checkItems == [])
+    let panel = try #require(controller.checkExtensionPanel)
+    try #require(panel.checkItems.isEmpty)
+    let emptyLabel = try #require(panel.subviews.compactMap { $0 as? NSTextField }.first)
+    #expect(emptyLabel.stringValue == "No extensions" && !emptyLabel.isHidden)
+    let oneRowSize = panel.bounds.size
 
-    host.extensions = [["id": "loaded-extension", "enabled": true]]
+    let first: [String: Any] = ["id": "loaded-extension", "enabled": true]
+    host.extensions = [first]
     popup.extensionActionsChanged(forWindowHost: api)
-    #expect(controller.checkExtensionPanel?.checkItems == ["loaded-extension"])
+    try #require(controller.checkExtensionPanel?.checkItems == ["loaded-extension"])
+    #expect(emptyLabel.isHidden)
+    let row = try #require(panel.subviews.compactMap { $0 as? ExtensionActionsRow }.first)
+    let button = try #require(row.checkButton("loaded-extension"))
+    let panelWindow = try #require(panel.window)
+    try #require(panelWindow.makeFirstResponder(button) && panelWindow.firstResponder === button)
+
+    let extraIDs = (2...5).map { "extension-\($0)" }
+    host.extensions += extraIDs.map { ["id": $0, "enabled": true] }
+    popup.extensionActionsChanged(forWindowHost: api)
+    try await waitUntil(interval: .milliseconds(10)) { panel.bounds.height == oneRowSize.height + 32 }
+    #expect(panel.bounds.width == oneRowSize.width)
+    #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
+    #expect(panel.window === panelWindow && panelWindow.firstResponder === button)
+    panel.layoutSubtreeIfNeeded()
+    let lastTile = try #require(row.checkButton("extension-5"))
+    #expect(panel.bounds.contains(panel.convert(lastTile.bounds, from: lastTile)))
+
+    let menu = try #require(button.menuProvider?(button.item, button))
+    let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown,
+        location: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil),
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panelWindow.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    RunLoop.main.perform(inModes: [.eventTracking]) {
+        MainActor.assumeIsolated {
+            host.extensions = [["id": "extension-5", "enabled": true]]
+            popup.extensionActionsChanged(forWindowHost: api)
+            #expect(controller.checkExtensionPanel === panel)
+            #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
+            #expect(menu.item(withTitle: "Manage Extension")?.isEnabled == true)
+            menu.cancelTracking()
+        }
+    }
+    NSMenu.popUpContextMenu(menu, with: click, for: button)
+    try await waitUntil(interval: .milliseconds(10)) { panel.bounds.size == oneRowSize }
+    #expect(panel.checkItems == ["extension-5"])
+
+    controller.closeMenus()
+    try await waitUntil(interval: .milliseconds(10)) { controller.checkExtensionPanel == nil }
+    host.extensions = []
+    popup.extensionActionsChanged(forWindowHost: api)
+    #expect(controller.checkExtensionPanel == nil)
+    #expect(panel.checkItems == ["extension-5"])
+    controller.close()
+    host.value.orderOut(nil)
+
+    let (newHost, replacement) = try open("Profile 2")
+    let newPopup = replacement.popup
+    defer {
+        replacement.close()
+        newPopup.littleWindow = nil
+        newHost.value.orderOut(nil)
+    }
+    replacement.bar.checkClickExtensions()
+    let replacementPanel = try #require(replacement.checkExtensionPanel)
+    try #require(replacementPanel.checkItems.isEmpty)
+    newHost.extensions = [["id": "replacement-extension"]]
+    popup.extensionActionsChanged(forWindowHost: api)
+    newPopup.extensionActionsChanged(forWindowHost: api)
+    #expect(replacementPanel.checkItems.isEmpty)
+    newPopup.extensionActionsChanged(forWindowHost: try #require(newPopup.host))
+    #expect(replacementPanel.checkItems == ["replacement-extension"])
+    #expect(panel.checkItems == ["extension-5"])
 }
 
 @Test @MainActor
