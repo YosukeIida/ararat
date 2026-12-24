@@ -11,10 +11,10 @@ sign_bundle() {
     die "missing Chromium or Sparkle components in $app"
 
   # Inside out: the framework's dylibs, the bare helper executables, the helper
-  # apps, the framework, the app. Helpers that load nothing but their share of
-  # the framework's code carry no entitlements; the renderer and GPU helpers
-  # carry allow-jit (Aperitif variants ride the same entitlements as the engine's
-  # own signing model).
+  # apps, the framework, the app. The plain helpers load the Google-signed
+  # Widevine library, so they alone carry disable-library-validation; the renderer
+  # and GPU helpers carry allow-jit (Aperitif variants ride the same entitlements
+  # as the engine's own signing model); the alert helpers carry none.
   for dylib in "$fw_ver"/Libraries/*.dylib; do
     [[ -f "$dylib" ]] || continue
     sign "$dylib"
@@ -26,6 +26,7 @@ sign_bundle() {
   done
   for helper_app in "$fw_ver"/Helpers/*.app; do
     case "$(basename -- "$helper_app")" in
+      "Chromium Helper.app"|"Chromium Helper (Aperitif).app") ent=helper-entitlements ;;
       *"Helper (Renderer).app"|*"Helper (Aperitif Renderer).app") ent=helper-renderer-entitlements ;;
       *"Helper (GPU).app"|*"Helper (Aperitif GPU).app") ent=helper-gpu-entitlements ;;
       *) ent="" ;;

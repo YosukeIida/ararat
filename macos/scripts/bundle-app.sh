@@ -301,8 +301,9 @@ minos="$(vtool -show-build "$app/Contents/MacOS/Ararat" |
 
 entitlements() {
   local name="$1"
-  local dst="$scratch/$name.plist" keys key value drop
-  cp -- "$ent_dir/$name.plist" "$dst" || return 1
+  local src="$ent_dir/$name.plist" dst="$scratch/$name.plist" keys key value drop
+  [[ "$name" != helper-entitlements ]] || src="$package_dir/Resources/$name.plist"
+  cp -- "$src" "$dst" || return 1
   keys="$(plutil -convert xml1 -o - "$dst" | sed -n 's/^[[:space:]]<key>\(.*\)<\/key>$/\1/p')" || return 1
   # Without a team, ad-hoc signing cannot carry these entitlements.
   while IFS= read -r key; do
