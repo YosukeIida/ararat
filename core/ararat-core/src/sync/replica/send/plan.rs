@@ -7,7 +7,8 @@ impl Intent {
             .iter()
             .zip(&self.before)
             .map(|(op, before)| {
-                records::Edit::between(op.key.clone(), before.clone(), op.body.clone())
+                let before = if self.plan == Plan::Archive { None } else { before.clone() };
+                records::Edit::between(op.key.clone(), before, op.body.clone())
             })
             .collect::<Result<Vec<_>>>()?;
         records::ordered_units(&edits, local, split_runs)
@@ -41,7 +42,7 @@ impl Replica<'_> {
         local: &Workspace,
         now: u64,
     ) -> Result<()> {
-        if let Some(archive) = self.archive_before_deletion(&self.image.queue[0], now, local)? {
+        if let Some(archive) = self.archive_before_deletion(&self.image.queue[0], p, now, local)? {
             self.image.queue.push_front(archive);
             return self.save();
         }
@@ -139,7 +140,8 @@ impl Replica<'_> {
     fn waits_for(&self, intent: &Intent, blocked: &BTreeSet<String>, local: &Workspace) -> Result<bool> {
         if blocked.is_empty() { return Ok(false); }
         if intent.depends_on(blocked, local)? { return Ok(true); }
-        let removed = self.image.removed_roots(intent)?;
+        let mut removed: BTreeSet<_> = self.image.removed_roots(intent)?.into_keys().collect();
+        removed.extend(intent.ops.iter().filter(|op| op.key.kind == "item" && op.verb == Verb::Delete).map(|op| op.key.id.clone()));
         if removed.is_empty() { return Ok(false); }
         let rows = self.image.state.winning();
         for id in blocked {
@@ -151,22 +153,26 @@ impl Replica<'_> {
                 && item.state == records::ItemState::Live
                 && let Some(parent) = item.membership.parent
             {
-                if removed.contains_key(&parent) { return Ok(true); }
+                if removed.contains(&parent) { return Ok(true); }
                 key = Key::v1("item", &parent);
             }
         }
         Ok(false)
     }
 
-    fn archive_before_deletion(&self, deletion: &Intent, now: u64, local: &Workspace) -> Result<Option<Intent>> {
+    fn archive_before_deletion(&self, deletion: &Intent, packet: &Prepared, now: u64, local: &Workspace) -> Result<Option<Intent>> {
         let mut archive = deletion.part(&[])?;
         archive.plan = Plan::Archive;
         let mut visible = None;
+        let mut placements = packet.placements.clone();
         for (key, before, item, index) in self.image.unseen_items(deletion, now.saturating_mul(1000))? {
             let body = if item.state == records::ItemState::Live {
                 if visible.is_none() { visible = Some(records::project(&self.workspace(local)?)?); }
                 visible.as_mut().unwrap().remove(&key).ok_or_else(|| invalid("Missing repaired item"))?
             } else { serde_json::to_vec(&item)? };
+            placements.push((key, before, body, index));
+        }
+        for (key, before, body, index) in placements {
             for (&id, indices) in &deletion.edits {
                 if indices.contains(&index) {
                     archive.edits.entry(id).or_default().insert(archive.ops.len());
@@ -327,11 +333,14 @@ impl Image {
         Ok(found)
     }
 
-    pub(super) fn still_there(key: &Key, before: Option<&[u8]>, current: Option<&[u8]>) -> Result<bool> {
-        let (Some(before), Some(current)) = (before, current) else { return Ok(false) };
+    pub(super) fn placement_parent(key: &Key, before: Option<&[u8]>, current: Option<&[u8]>) -> Result<Option<String>> {
+        let (Some(before), Some(current)) = (before, current) else { return Ok(None) };
         let (Some(records::Body::Item(before)), Some(records::Body::Item(current))) =
-            (records::parse(key, before)?, records::parse(key, current)?) else { return Ok(false) };
-        Ok(current.state == records::ItemState::Live && current.membership.parent == before.membership.parent)
+            (records::parse(key, before)?, records::parse(key, current)?) else { return Ok(None) };
+        if current.state != records::ItemState::Live || current.profile != before.profile || current.membership != before.membership {
+            return Ok(None);
+        }
+        Ok(current.membership.parent)
     }
 
     fn rebase_held(
@@ -430,15 +439,16 @@ impl Image {
             all.ops.push(op);
             all.before.push(current);
         }
-        let unknown = view
+        let unresolved = view
             .items
             .values()
             .filter_map(|item| {
                 let parent = item.membership.parent.as_ref()?;
-                (!view.items.contains_key(parent)
-                    && !self.state.winning().contains_key(&Key::v1("item", parent))
-                    && !local.items.contains_key(parent))
-                .then_some(item.id.clone())
+                if view.items.contains_key(parent) { return None; }
+                let row = self.state.winning().get(&Key::v1("item", parent));
+                let deleted_parent = row.is_some_and(|e| e.operation.verb == Verb::Delete)
+                    && !view.is_archived(&item.id);
+                (deleted_parent || row.is_none() && !local.items.contains_key(parent)).then_some(item.id.clone())
             })
             .collect::<BTreeSet<_>>();
         self.state.repair_replica(&mut view)?;
@@ -447,7 +457,7 @@ impl Image {
             let op = &mut all.ops[i];
             if op.key.kind == "item"
                 && let Some(body) = &op.body
-                && !unknown.contains(&op.key.id)
+                && !unresolved.contains(&op.key.id)
                 && let Some(raw) = repaired.get(&op.key)
             {
                 let current: records::ItemBody = serde_json::from_slice(body)?;
@@ -598,7 +608,7 @@ impl Replica<'_> {
                     Some((Plan::Validation, parts))
                 }
                 Ok(Some(p)) if !p.fits(&self.image.pin, 0)? => {
-                    if let Some(archive) = self.archive_before_deletion(intent, now, local)? {
+                    if let Some(archive) = self.archive_before_deletion(intent, &p, now, local)? {
                         self.image.queue.insert(index, archive);
                         continue;
                     }

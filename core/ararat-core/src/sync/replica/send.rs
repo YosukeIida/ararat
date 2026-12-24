@@ -34,6 +34,7 @@ enum DestinationRepair {
 }
 
 struct Prepared {
+    placements: Vec<(Key, Vec<u8>, Vec<u8>, usize)>,
     cost: u64,
     slot: Slot,
     clock: Clock,
@@ -180,18 +181,26 @@ impl Image {
             self.pin.stored.local,
         )?;
         let removed = self.removed_roots(intent)?;
+        let mut pending_parents = BTreeSet::new();
+        if intent.plan == Plan::Archive {
+            for deletion in self.queue.iter().filter(|i| i.plan != Plan::Archive) {
+                pending_parents.extend(self.removed_roots(deletion)?.into_keys());
+                pending_parents.extend(deletion.ops.iter()
+                    .filter(|op| op.key.kind == "item" && op.verb == Verb::Delete)
+                    .map(|op| op.key.id.clone()));
+            }
+        }
         for (op, before) in intent.ops.iter().zip(&intent.before) {
             let current = self.state.winning().get(&op.key);
             let raw = current.and_then(|e| e.operation.body.as_deref());
-            if let Some((_, Some(view))) = view {
-                if !view.is_archived(&op.key.id) || raw.is_none() {
-                    continue;
-                }
-            }
-            if op.verb == Verb::Delete && raw.is_none() {
+            let clear = view.and_then(|(_, clear)| clear);
+            if intent.plan == Plan::Archive {
+                let Some(parent) = Self::placement_parent(&op.key, before.as_deref(), raw)? else { continue };
+                if !pending_parents.contains(&parent) || clear.is_some_and(|w| !w.is_archived(&parent)) { continue; }
+            } else if clear.is_some_and(|w| !w.is_archived(&op.key.id) || raw.is_none()) {
                 continue;
             }
-            if intent.plan == Plan::Archive && !Self::still_there(&op.key, before.as_deref(), raw)? {
+            if op.verb == Verb::Delete && raw.is_none() {
                 continue;
             }
             if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {
@@ -213,7 +222,7 @@ impl Image {
             }
             ops.push(updated);
         }
-        if let Some((local, _)) = view && !matches!(intent.action, Action::EmptySplits) && !ops.is_empty() {
+        if let Some((local, _)) = view && intent.plan != Plan::Archive && !matches!(intent.action, Action::EmptySplits) && !ops.is_empty() {
             let deleted: HashSet<_> = ops.iter().filter(|op| op.key.kind == "item" && op.verb == Verb::Delete)
                 .map(|op| op.key.id.clone()).collect();
             for id in self.empty_splits(local, &deleted, Some(intent.id))? {
@@ -225,9 +234,7 @@ impl Image {
             let updated = Operation { key, verb: Verb::Put, body: Some(serde_json::to_vec(&item).map_err(Error::from)?) };
             ops.push(updated);
         }
-        if let Some((local, _)) = view {
-            self.place_children_after_deletion(local, &mut ops, clock)?;
-        }
+        self.place_children_after_deletion(&mut ops, clock)?;
         let mut fields = Vec::new();
         for op in ops {
             let raw = self.state.winning().get(&op.key).and_then(|row| row.operation.body.as_deref());
@@ -236,7 +243,25 @@ impl Image {
         Ok((clock, fields))
     }
 
-    fn place_children_after_deletion(&self, local: &Workspace, ops: &mut Vec<Operation>, clock: Clock) -> Result<()> {
+    fn shared_tree(&self, edits: &[Operation]) -> Result<Workspace> {
+        let mut tree = Workspace::default();
+        for key in self.state.winning().keys().chain(edits.iter().map(|op| &op.key)) {
+            if key.kind == "profile_name" && key.schema == 1 {
+                tree.profile_bindings.insert(key.id.clone(), crate::model::ProfileId(unhex(&key.id)?));
+            }
+        }
+        for action in self.state.materialization_of(&tree, &tree, &BTreeSet::new(), None, true)? {
+            tree.apply(&action);
+        }
+        for op in edits {
+            for action in records::reflect(&tree, &tree, &op.key, op.body.as_deref(), &BTreeSet::new(), 0)? {
+                tree.apply(&action);
+            }
+        }
+        Ok(tree)
+    }
+
+    fn place_children_after_deletion(&self, ops: &mut Vec<Operation>, clock: Clock) -> Result<()> {
         let rows = self.state.winning();
         let mut removed = HashSet::new();
         for op in ops.iter().filter(|op| op.key.kind == "item" && op.verb == Verb::Delete) {
@@ -262,15 +287,7 @@ impl Image {
             }
         }
         if children.is_empty() { return Ok(()); }
-        let mut view = local.clone();
-        for action in self.state.materialization_of(local, local, &BTreeSet::new(), None, true)? {
-            view.apply(&action);
-        }
-        for op in ops.iter() {
-            for action in records::reflect(local, &view, &op.key, op.body.as_deref(), &BTreeSet::new(), clock.millis)? {
-                view.apply(&action);
-            }
-        }
+        let mut view = self.shared_tree(ops)?;
         view.repair_tree();
         let projected = records::project(&view)?;
         for (key, index, mut item) in children {
@@ -278,7 +295,8 @@ impl Image {
             item.membership = fixed.membership;
             item.membership.hlc = crate::model::Hlc { millis: clock.millis, counter: clock.counter, node: hex(&clock.device) };
             item.state = fixed.state;
-            item.archived_at = fixed.archived_at;
+            item.archived_at = fixed.archived_at.map(|_| item.archived_at.unwrap_or(clock.millis));
+            item.retention = None;
             let body = Some(serde_json::to_vec(&item)?);
             if let Some(i) = index {
                 ops[i].body = body;
@@ -508,7 +526,8 @@ impl Image {
             writes.push(array([id.clone(), header.descriptor(&row)]));
             rows.push(row);
         }
-        Ok(Prepared {
+        let mut packet = Prepared {
+            placements: Vec::new(),
             cost,
             slot,
             clock,
@@ -516,7 +535,30 @@ impl Image {
             reads,
             writes: array(writes),
             rows: array(rows),
-        })
+        };
+        if intent.check_splits() {
+            let parents: BTreeMap<_, _> = intent.ops.iter().enumerate()
+                .filter(|(_, op)| op.key.kind == "item" && op.verb == Verb::Delete
+                    && next.winning().get(&op.key).is_some_and(|entry| entry.dot == dot && entry.operation.verb == Verb::Delete))
+                .map(|(i, op)| (&op.key.id, i)).collect();
+            if !parents.is_empty() && !packet.fits(&self.pin, 0)? {
+                let edits: BTreeSet<_> = intent.ops.iter().filter(|op| op.body.is_some()).map(|op| &op.key).collect();
+                for (kind, id) in targets.values() {
+                    if kind != "item" { continue; }
+                    let key = Key::v1("item", id);
+                    if edits.contains(&key) { continue; }
+                    let Some(after) = next.winning().get(&key).and_then(|row| row.operation.body.as_ref()) else { continue };
+                    let Some(before) = self.state.winning().get(&key).and_then(|row| row.operation.body.as_ref()) else { continue };
+                    let old: records::ItemBody = serde_json::from_slice(before).map_err(Error::from)?;
+                    let Some(&index) = old.membership.parent.as_ref().and_then(|p| parents.get(p)) else { continue };
+                    let new: records::ItemBody = serde_json::from_slice(after).map_err(Error::from)?;
+                    if old.state == records::ItemState::Live && old.membership.parent != new.membership.parent {
+                        packet.placements.push((key, before.clone(), after.clone(), index));
+                    }
+                }
+            }
+        }
+        Ok(packet)
     }
 }
 
@@ -766,10 +808,8 @@ impl Replica<'_> {
                 if child != op.key.id {
                     ancestors.insert(Key::v1("item", &child));
                 } else {
-                    let mut workspace = self.workspace(local)?;
-                    for action in records::reflect(local, &workspace, &op.key, Some(&merged), &BTreeSet::new(), 0)? {
-                        workspace.apply(&action);
-                    }
+                    let updated = Operation { key: op.key.clone(), verb: op.verb, body: Some(merged) };
+                    let mut workspace = self.image.shared_tree(&[updated])?;
                     workspace.repair_tree();
                     if let Some(fixed) = records::project(&workspace)?.remove(&op.key) {
                         op.body = Some(fixed);
@@ -829,13 +869,7 @@ impl Replica<'_> {
             }
         }
         if !ancestors.is_empty() {
-            let mut workspace = self.workspace(local)?;
-            for key in &ancestors {
-                let raw = self.image.state.winning().get(key).and_then(|e| e.operation.body.as_deref());
-                for action in records::reflect(local, &workspace, key, raw, &BTreeSet::new(), 0)? {
-                    workspace.apply(&action);
-                }
-            }
+            let mut workspace = self.image.shared_tree(&[])?;
             workspace.repair_tree();
             let projected = records::project(&workspace)?;
             for key in ancestors {

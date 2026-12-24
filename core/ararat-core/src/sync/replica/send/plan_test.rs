@@ -31,6 +31,7 @@ fn prepared_batch_must_fit_the_writers_full_day() -> Result<()> {
         pin.stored.members.push((public_key(&[i; 32]), [i; 16]));
     }
     let mut p = Prepared {
+        placements: Vec::new(),
         cost: 5672,
         slot: Slot {
             scope: m.scope,
