@@ -175,8 +175,8 @@ fn rejected_closes_do_not_change_the_workspace() {
 
 #[test]
 fn lifecycle_and_successor_persist_together_across_reopening() {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("close-lifecycle.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let mut ws = workspace();
     let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap();
     store.write(ws.close_item("b").unwrap()); store.flush().unwrap(); drop(store);
@@ -212,10 +212,10 @@ fn closing_a_selected_split_closes_all_members_and_selects_past_it() {
 
 #[test]
 fn members_closed_in_either_order_close_the_empty_split_and_persist() {
-    for (index, order) in [["b", "c"], ["c", "b"]].into_iter().enumerate() {
+    for order in [["b", "c"], ["c", "b"]] {
         let mut ws = split_workspace();
-        let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("close-split-order-{index}.sqlite"));
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops());
         store.write(ws.close_item(order[0]).unwrap());
         assert_eq!(ws.items["split"].lifecycle, Lifecycle::Open);

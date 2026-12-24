@@ -29,8 +29,8 @@ fn restoring_keeps_the_today_membership_and_persists_synced_and_local_changes_to
     ws.close_item("tab-a").unwrap();
     let closed_at = ws.items["tab-a"].lifecycle_changed_at;
     ws.show_space("one", "space-home").unwrap();
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("archive-restore.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |row| row.get::<_, i64>(0)).unwrap();
@@ -73,8 +73,8 @@ fn restore_requires_a_same_profile_today_when_the_original_space_is_gone() {
 
 #[test]
 fn old_database_versions_are_rejected_without_a_migration() {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("archive-old-version.sqlite");
-    let _ = std::fs::remove_file(&path);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("CREATE TABLE records (kind TEXT, id TEXT, body TEXT)").unwrap();
     drop(conn);
@@ -83,8 +83,8 @@ fn old_database_versions_are_rejected_without_a_migration() {
 
 #[test]
 fn version_one_database_is_refused_without_changes() {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("archive-version-one.sqlite");
-    let _ = std::fs::remove_file(&path);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("PRAGMA user_version = 1; CREATE TABLE records (kind TEXT, id TEXT, body TEXT);").unwrap();
     assert_eq!(Store::open(&path).err().unwrap(), ararat_core::storage::StoreError::new("unsupported database version; use a new database".into()).into());
@@ -98,8 +98,8 @@ fn deleting_archived_tabs_removes_only_the_item_and_persists_a_journal_tombstone
     for id in ["tab-a", "tab-b"] { ws.close_item(id).unwrap(); }
     ws.items.get_mut("tab-b").unwrap().lifecycle = Lifecycle::Archived;
     assert_eq!(ws.archive().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["tab-b", "tab-a"]);
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("archive-delete.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     let before: i64 = conn.query_row("SELECT count(*) FROM journal", [], |row| row.get(0)).unwrap();
@@ -140,8 +140,8 @@ fn folder_restore_preserves_position_replays_and_survives_reopen() {
         ws.items.get_mut("tab-spec").unwrap().membership.order = "A".into();
         if archived { ws.archive_item("tab-a").unwrap(); }
         else { ws.items.get_mut("folder-docs").unwrap().membership.parent = Some("today-work".into()); ws.close_item("tab-a").unwrap(); }
-        let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("folder-restore-{archived}.sqlite"));
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap(); drop(store);
         ws = Store::open(&path).unwrap().1;
         let before = ws.clone();
@@ -241,8 +241,8 @@ fn clear_archive_deletes_whole_groups_only_in_the_requested_profile_and_replays(
     ws.archive_item("tab-mail").unwrap();
     let profile = ws.archive_profile("split-1").unwrap().clone();
     ws.items.get_mut("tab-mail").unwrap().archive.as_mut().unwrap().profile = ararat_core::model::Profile::Named("other".into());
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("archive-clear.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     store.write_confirmed(ws.to_ops()).unwrap();
     let listed = store.sync_clear_preview(ws, Some(&profile)).unwrap();
@@ -279,8 +279,8 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     ws.close_item("split-1").unwrap();
     ws.delete_space("space-work").unwrap();
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("profile-deletion-archive.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     store.write_confirmed(ws.to_ops()).unwrap();
     let survivor = Profile::Named("Profile 1".into());

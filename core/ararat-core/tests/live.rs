@@ -740,8 +740,8 @@ fn open_marks_an_unloaded_row_open_in_the_same_transaction() {
     for op in &ops { ws.apply(op); }
     assert_eq!(ws.items["a"].lifecycle, Lifecycle::Open);
     // The flip is one storage transaction beside the command: a reopened store reads it.
-    let path = std::env::temp_dir().join(format!("ararat-live-open-{}.sqlite", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     store.write(original);
     store.flush().unwrap();
@@ -752,7 +752,6 @@ fn open_marks_an_unloaded_row_open_in_the_same_transaction() {
     assert_eq!(loaded.items["a"].lifecycle, Lifecycle::Open);
     drop(store);
     drop(loaded);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]
@@ -1130,8 +1129,8 @@ fn close_of_a_pinned_item_unloads_keeps_the_row_and_persists() {
     assert!(live.live_tab("pinned").is_none());
     // The lifecycle change rode one storage transaction with the command: a reopened
     // store reads it.
-    let path = std::env::temp_dir().join(format!("ararat-live-close-{}.sqlite", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     store.write(original);
     store.flush().unwrap();
@@ -1143,7 +1142,6 @@ fn close_of_a_pinned_item_unloads_keeps_the_row_and_persists() {
     assert!(loaded.outline("space-work:pinned").iter().any(|(_, item)| item.id == "pinned"));
     drop(store);
     drop(loaded);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]
@@ -1222,8 +1220,8 @@ fn an_itemless_tab_inside_the_epoch_is_adopted_in_that_transaction() {
     assert_eq!(ws.selected("one"), Some(adopted.as_str()));
     assert!(ws.last_selected.contains_key(&adopted));
     // The ops are one storage transaction: a reopened store reads the adopted row.
-    let path = std::env::temp_dir().join(format!("ararat-live-adopt-{}.sqlite", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     store.write(ops);
     store.flush().unwrap();
@@ -1232,7 +1230,6 @@ fn an_itemless_tab_inside_the_epoch_is_adopted_in_that_transaction() {
     assert!(matches!(loaded.items[adopted.as_str()].kind, ItemKind::Tab { .. }));
     drop(store);
     drop(loaded);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]

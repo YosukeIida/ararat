@@ -97,7 +97,8 @@ fn rename_custom_title_and_clear_to_page_title() {
 }
 #[test]
 fn all_edits_persist_and_journal_replays_only_synced_state() {
-    let path = std::env::temp_dir().join(format!("ararat-item-moves-{}.sqlite", std::process::id())); assert!(!path.exists());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite"); assert!(!path.exists());
     let (store, _) = Store::open(&path).unwrap(); let mut ws = workspace(); store.write(ws.to_ops()); let base_count = ws.to_ops().len();
     let mut ops = ws.create_folder("new", "New", "pin-work", 0, &[]).unwrap(); ops.extend(ws.move_item("tab-mail", "new", 0, false).unwrap()); ops.extend(ws.rename_tab("tab-mail", "Renamed").unwrap()); ops.extend(ws.rename_folder("new", "Folder").unwrap()); ops.extend(ws.set_folder_collapsed("new", true).unwrap()); ops.extend(ws.delete_folder("folder-docs").unwrap());
     let edits_count = ops.iter().filter(|op| !matches!(op, Op::Put(Record::FolderState { .. } | Record::HistoryPurge { .. } | Record::HistoryProfile { .. }))).count(); store.write(ops); store.flush().unwrap(); drop(store);
@@ -110,7 +111,6 @@ fn all_edits_persist_and_journal_replays_only_synced_state() {
     assert_eq!(fixture_and_edits.len(), base_count + edits_count);
     let mut synced = Workspace::default(); for (kind, id, body) in rows { let kind = Kind::parse(&kind).unwrap(); assert!(!matches!(kind, Kind::Window | Kind::LastSelected | Kind::FolderState)); synced.apply(&match body { Some(body) => Op::Put(Record::parse(kind, &id, &body).unwrap()), None => Op::Delete(kind, id) }); }
     ws.folder_collapsed.clear(); ws.history_purges.clear(); ws.history_profiles.clear(); assert_eq!(synced, ws); drop(conn);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 #[test]
 fn legacy_collapsed_field_is_ignored_and_never_written_back() {
@@ -168,7 +168,8 @@ fn restore_expands_only_local_folder_state_and_keeps_synced_peer_fold_state_sepa
 
 #[test]
 fn drop_moves_and_opens_folder_in_one_batch_with_only_move_in_journal() {
-    let path = std::env::temp_dir().join(format!("ararat-drop-batch-{}.sqlite", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     assert!(!path.exists());
     let (store, _) = Store::open(&path).unwrap();
     let mut ws = workspace();
@@ -192,7 +193,6 @@ fn drop_moves_and_opens_folder_in_one_batch_with_only_move_in_journal() {
     assert_eq!(reopened, ws);
     drop(store);
     drop(conn);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]

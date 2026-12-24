@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod opaque_peer;
+#[path = "../fixtures/temp_db.rs"]
+mod temp_db;
 
 use std::{
     collections::BTreeMap,
@@ -164,7 +166,7 @@ pub fn fixture() -> (Arc<Epoch>, Verified, Snapshot, Vec<Vec<u8>>) {
 pub fn temporary(name: &str) -> PathBuf {
     let mut suffix = [0; 8];
     getrandom::fill(&mut suffix).unwrap();
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("sync-{name}-{}.sqlite", hex(&suffix)))
+    temp_db::fresh_db(&format!("sync-{name}-{}", hex(&suffix)))
 }
 
 pub fn store(

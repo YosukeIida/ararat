@@ -362,8 +362,8 @@ fn pane_ops_refuse_rows_outside_a_split_and_rows_of_other_lists() {
 
 #[test]
 fn pane_ops_reach_the_journal_and_a_reopen_matches_in_memory() {
-    let path = std::env::temp_dir().join(format!("ararat-split-commands-{}.sqlite", std::process::id()));
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     let mut ws = workspace();
     store.write(ws.to_ops());
@@ -399,7 +399,6 @@ fn pane_ops_reach_the_journal_and_a_reopen_matches_in_memory() {
     let (store, reopened) = Store::open(&path).unwrap();
     assert_eq!(reopened, ws);
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]

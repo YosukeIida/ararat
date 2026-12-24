@@ -99,8 +99,8 @@ fn pinned_and_favorite_unload_then_reselect_reopens_in_the_same_batch() {
 
 #[test]
 fn history_stays_local_and_reopens_with_lifecycle_changes() {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mru-local.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let mut ws = workspace();
     let (store, _) = ararat_core::storage::Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();

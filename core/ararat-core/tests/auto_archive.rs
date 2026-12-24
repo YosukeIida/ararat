@@ -102,8 +102,8 @@ fn local_times_replay_and_reopen_without_changing_synced_records() {
     let mut replay = before;
     for op in &ops { replay.apply(op); }
     assert_eq!(replay, ws);
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("auto-archive.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", dir.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&dir).unwrap();
     store.write(ws.to_ops()); store.flush().unwrap(); drop(store);
     let (_, loaded) = Store::open(&dir).unwrap();
@@ -164,8 +164,8 @@ fn collapsed_today_folders_and_unloaded_members_expire_without_archiving_fresh_s
 fn old_zero_time_store_gets_full_first_idle_period() {
     let mut ws = workspace();
     ws.last_selected.clear();
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("auto-archive-upgrade.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     store.write(ws.to_ops()); store.flush().unwrap(); drop(store);
     let (store, mut old) = Store::open(&path).unwrap();
@@ -182,8 +182,8 @@ fn old_zero_time_store_gets_full_first_idle_period() {
 
 #[test]
 fn open_tab_selection_does_not_journal_item_usage() {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("auto-archive-local-usage.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     let mut ws = workspace();
     store.write(ws.to_ops()); store.flush().unwrap();
@@ -197,8 +197,8 @@ fn open_tab_selection_does_not_journal_item_usage() {
 #[test]
 fn journal_replay_excludes_usage_and_starts_a_new_local_idle_period() {
     use ararat_core::model::{Kind, Op, Record};
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("auto-archive-replay.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     let mut ws = workspace();
     store.write(ws.to_ops());
