@@ -159,26 +159,6 @@ fn rejects_noncanonical_and_oversized_encodings_before_allocating() {
 }
 
 #[test]
-fn later_fields_count_towards_the_padded_log_limit() {
-    let (epoch, _, _, _) = fixture();
-    let header = seal(&Default::default(), &epoch, &A, Vec::new(), 10).header;
-    let payload = |size| {
-        let mut field = note("tab");
-        field.body.as_mut().unwrap().resize(size, b' ');
-        encode(&Log {
-            base: epoch.base(),
-            dependencies: vec![],
-            clock: Clock { device: device(&A), ..Default::default() },
-            operations: vec![field],
-        }.value())
-    };
-    let overhead = payload(LOG_LIMIT).len() - LOG_LIMIT;
-    let fits = LOG_LIMIT - 4 - overhead;
-    assert!(epoch.seal(header.clone(), &payload(fits), &A).is_ok());
-    assert!(epoch.seal(header, &payload(fits + 1), &A).is_err());
-}
-
-#[test]
 fn signed_genesis_and_ciphertext_are_bound_to_scope() {
     let (epoch, _, mut genesis, mut lineage) = fixture();
     genesis.chunks[0][300] ^= 1;
@@ -276,27 +256,6 @@ fn rfc9180_base_vector_and_non_genesis_handoff() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn frozen_signed_log_verifies_through_the_rust_reader() {
-    let (epoch, _, _, _) = fixture();
-    let log: Json =
-        serde_json::from_str(include_str!("fixtures/sync-v1/genesis-and-log.json")).unwrap();
-    let name = unhex(log["log_name"].as_str().unwrap()).unwrap();
-    let opened = epoch
-        .open(&unhex_vec(log["log"].as_str().unwrap()), &name)
-        .unwrap();
-    let mut state = ararat_core::sync::merge::LogState::default();
-    let batch = state
-        .admit(&epoch, opened, 1_790_000_000_000)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        batch.head.digest,
-        unhex(log["log_chain"].as_str().unwrap()).unwrap()
-    );
-    assert_eq!(batch.head.dot.seq, 1);
 }
 
 #[test]

@@ -130,7 +130,7 @@ test("only the private rehearsal Worker can receive a rehearsal", async () => {
   for (const action of ["before", "after", "replace-local"]) {
     assert.throws(() => plan([action, name, generation]));
     assert.throws(() => plan([action, name, generation, "temp", "extra"]));
-    assert.equal(plan([action, name, generation, "temp"]).worker.name, name);
+    assert.throws(() => plan([action, name, generation, "temp"]));
   }
   assert.throws(() => plan(["before", name, Buffer.from("RnDk0yCloqEok7QnDsFYqg", "base64url").toString("hex"), "temp"]));
   assert.deepEqual(plan(["deploy-old", name, generation]).args, ["deploy", "--mode", "rehearsal-old"]);

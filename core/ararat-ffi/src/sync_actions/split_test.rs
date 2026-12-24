@@ -8365,3 +8365,225 @@ fn by_count_row() { delete_held_move(false); }
 #[test]
 #[ignore]
 fn whole_folder_row() { delete_held_move(true); }
+
+fn home_space(view: &crate::WorkspaceSnapshot) -> &crate::SpaceSnapshot {
+    view.spaces.iter().find(|s| s.id == "home").unwrap()
+}
+
+#[test]
+#[ignore]
+fn browsing_across_interrupted_pages() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let tab = home_space(&a.snapshot("w".into())).today[0].id.clone();
+    peer.0.create_tab("w".into(), "https://seed.test/".into()).unwrap();
+    add_unseen_tabs(&peer.0, 0, 260);
+    advance(61_000);
+    drain(&peer.0, &other, &peer.1);
+    let start = mac.log.lock().unwrap().len();
+    let mut first = true;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        url.ends_with("/page") && !std::mem::take(&mut first)
+    }));
+    let receive = |store: &WorkspaceStore| store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false);
+    assert!(receive(&a).err().unwrap().to_string().contains("Relay request failed"));
+    mac.before.lock().unwrap().take();
+    let a = restart(a, &dir, &mac);
+    advance(61_000);
+    let keys = group.credential_bytes().unwrap();
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    let editor = a.clone();
+    let id = tab.clone();
+    let visits = Arc::new(AtomicUsize::new(0));
+    let count = visits.clone();
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, _, _, _| {
+        let n = count.fetch_add(1, SeqCst) + 1;
+        let mut w = editor.workspace.lock().unwrap();
+        let mut item = w.items[&id].clone();
+        item.kind = ararat_core::model::ItemKind::Tab {
+            url: format!("https://visit.test/{n}"), saved_title: Some(format!("Reading {n}")),
+        };
+        let op = Op::Put(Record::Item(item));
+        w.apply(&op);
+        editor.store.write_confirmed(vec![op]).unwrap();
+    }));
+    let mut cycle = receive(&a).unwrap();
+    mac.hook.lock().unwrap().take();
+    let n = visits.load(SeqCst);
+    assert!(n >= 2);
+    let log = mac.log.lock().unwrap();
+    let requests = &log[start..];
+    assert_eq!(requests.iter().filter(|r| r.2.ends_with("/page")).count(), 3);
+    assert!(requests.len() <= 8, "{} requests", requests.len());
+    drop(log);
+    let snapshot = a.snapshot("w".into());
+    let received = snapshot.spaces.iter().find(|s| s.id == "space-b").unwrap();
+    assert_eq!(received.today.iter().filter(|r| r.id.starts_with("unseen-")).count(), 260);
+    for _ in 0..5 {
+        if cycle.pending == 0 { break; }
+        let delay = a.schedule_replica(keys.clone(), mac.clone(), false).unwrap().unwrap();
+        advance(delay * 1000);
+        cycle = receive(&a).unwrap();
+    }
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    drain(&peer.0, &other, &peer.1);
+    for w in [&a, &peer.0] {
+        let view = w.snapshot("w".into());
+        let row = view.spaces.iter().flat_map(|s| &s.today).find(|r| r.id == tab).unwrap();
+        assert_eq!(row.url.as_ref().unwrap(), &format!("https://visit.test/{n}"));
+        assert_eq!(row.title, format!("Reading {n}"));
+    }
+}
+
+#[test]
+#[ignore]
+fn ticking_page_title_reaches_peer() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let id = home_space(&a.snapshot("w".into())).today[0].id.clone();
+    let keys = group.credential_bytes().unwrap();
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    let schedule = || a.schedule_replica(keys.clone(), mac.clone(), false).unwrap();
+    let send = || a.run_replica_sync(keys.clone(), mac.clone(), false, false).unwrap();
+    let mut sent = false;
+    for n in 1..=24 {
+        advance(1000);
+        {
+            let mut w = a.workspace.lock().unwrap();
+            let mut item = w.items[&id].clone();
+            let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else { unreachable!() };
+            *saved_title = Some(format!("Reading {n}"));
+            let op = Op::Put(Record::Item(item));
+            w.apply(&op);
+            a.store.write_confirmed(vec![op]).unwrap();
+        }
+        if schedule() == Some(0) {
+            sent |= send().pending == 0;
+        }
+    }
+    assert!(sent);
+    if let Some(delay) = schedule() {
+        advance(delay * 1000);
+        send();
+    }
+    assert_eq!(a.replica_pending().unwrap().edits, 0);
+    drain(&peer.0, &other, &peer.1);
+    let view = peer.0.snapshot("w".into());
+    let row = view.spaces.iter().flat_map(|s| &s.today).find(|r| r.id == id).unwrap();
+    assert_eq!(row.title, "Reading 24");
+}
+
+#[test]
+#[ignore]
+fn move_while_receiving_folder_deletion() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let tab = home_space(&a.snapshot("w".into())).today[0].id.clone();
+    a.create_folder("w".into(), "gone".into(), "Gone".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    drain(&a, &mac, &group);
+    drain(&peer.0, &other, &peer.1);
+    peer.0.delete_folder("w".into(), "gone".into()).unwrap();
+    advance(61_000);
+    drain(&peer.0, &other, &peer.1);
+    a.rename_space("w".into(), "home".into(), "Local".into()).unwrap();
+    let editor = a.clone();
+    let id = tab.clone();
+    let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let attempted = moved.clone();
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if url.ends_with("/page") && !attempted.swap(true, SeqCst) {
+            let view = editor.move_item("w".into(), id.clone(), "gone".into(), 0, false).unwrap();
+            assert!(home_space(&view).pinned.iter().any(|r| r.id == id && r.parent_id == "gone"));
+        }
+    }));
+    drain(&a, &mac, &group);
+    mac.hook.lock().unwrap().take();
+    assert!(moved.load(SeqCst));
+    assert!(a.move_item("w".into(), tab.clone(), "gone".into(), 0, false).is_err());
+    drain(&peer.0, &other, &peer.1);
+    for w in [&a, &peer.0] {
+        let snapshot = w.snapshot("w".into());
+        let home = home_space(&snapshot);
+        assert_eq!(home.title, "Local");
+        assert!(!home.pinned.iter().any(|r| r.id == "gone"));
+        assert!(home.today.iter().any(|r| r.id == tab));
+    }
+}
+
+#[test]
+#[ignore]
+fn edits_after_unsent_commit() {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    a.create_tab("w".into(), "https://fourth.test/".into()).unwrap();
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    let ids: Vec<_> = home_space(&a.snapshot("w".into())).today.iter().map(|r| r.id.clone()).collect();
+    let [title, url, moved, archived] = ids.as_slice() else { panic!() };
+    a.rename_tab("w".into(), title.clone(), "Mine".into()).unwrap();
+    a.set_tab_url("w".into(), url.clone(), "https://new.test/".into()).unwrap();
+    a.move_item("w".into(), moved.clone(), "home:pinned".into(), 0, false).unwrap();
+    a.archive_item("w".into(), archived.clone()).unwrap();
+    advance(61_000);
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/commit")));
+    assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).err().unwrap().to_string().contains("Relay request failed"));
+    mac.before.lock().unwrap().take();
+    advance(61_000);
+    for id in [title, moved, archived] {
+        b.set_tab_url("w".into(), id.clone(), "https://peer.test/".into()).unwrap();
+    }
+    b.move_item("w".into(), url.clone(), "home:pinned".into(), 0, false).unwrap();
+    drain(b, &other, &peer.1);
+    advance(61_000);
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    for w in [&a, b] {
+        let view = w.snapshot("w".into());
+        let home = home_space(&view);
+        let renamed = home.today.iter().find(|r| &r.id == title).unwrap();
+        assert_eq!(renamed.title, "Mine");
+        assert_eq!(renamed.url.as_deref(), Some("https://peer.test/"));
+        for (id, expected) in [(url, "https://new.test/"), (moved, "https://peer.test/")] {
+            assert!(home.pinned.iter().any(|r| &r.id == id && r.url.as_deref() == Some(expected)));
+        }
+        assert!(view.archive.iter().any(|r| &r.id == archived && r.url == "https://peer.test/"));
+    }
+}
+
+#[test]
+#[ignore]
+fn reimport_before_deletions_leave_this_mac() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let import = || {
+        let result = a.import_arc_sidebar("w".into(),
+            include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(),
+            None, None, Some(include_str!("../../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()),
+            None, None).unwrap();
+        assert!(result.workspace_refusal.is_none());
+    };
+    import();
+    drain(&a, &mac, &group);
+    let b = &peer.0;
+    drain(b, &other, &peer.1);
+    a.delete_rule("w".into(), "meet".into()).unwrap();
+    a.delete_folder("w".into(), "folder-docs".into()).unwrap();
+    a.live_delete_space("w".into(), "space-work".into()).unwrap();
+    import();
+    a.rename_space("w".into(), "space-work".into(), "Again".into()).unwrap();
+    a.rename_folder("w".into(), "folder-docs".into(), "Restored folder".into()).unwrap();
+    a.move_rule("w".into(), "meet".into(), 1).unwrap();
+    b.rename_space("w".into(), "space-work".into(), "Old space".into()).unwrap();
+    b.rename_folder("w".into(), "folder-docs".into(), "Old folder".into()).unwrap();
+    b.move_rule("w".into(), "meet".into(), 2).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
+    let a = restart(a, &dir, &mac);
+    drain(&a, &mac, &group);
+    drain(b, &other, &peer.1);
+    for w in [&a, b] {
+        let view = w.snapshot("w".into());
+        let space = view.spaces.iter().find(|s| s.id == "space-work").unwrap();
+        assert_eq!(space.title, "Again");
+        assert!(space.pinned.iter().any(|r| r.id == "folder-docs" && r.title == "Restored folder"));
+        assert_eq!(w.routing().rules[1].id, "meet");
+    }
+}

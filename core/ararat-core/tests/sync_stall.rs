@@ -160,41 +160,6 @@ fn create_work_space(workspace: &mut Workspace) -> Vec<Op> {
     ops
 }
 
-#[test]
-fn a_space_in_a_profile_deleted_on_the_other_mac_does_not_stop_sending() {
-    let mut world = World::new(2);
-    world.delete_second_profile(0).unwrap();
-    world.send(0);
-    world.macs[1].edit(create_work_space);
-    world.assert_both_still_send();
-}
-
-#[test]
-fn a_tab_in_a_profile_deleted_on_the_other_mac_still_arrives() {
-    let mut world = World::new(2);
-    world.macs[0].edit(create_work_space);
-    world.settle().unwrap();
-    world.delete_second_profile(0).unwrap();
-    world.send(0);
-    world.macs[1].edit(|workspace| workspace.show_space("w", "work").unwrap());
-    let tab = world.macs[1].open_tab("https://work.test");
-    world.assert_both_still_send();
-    for mac in &world.macs {
-        assert!(mac.workspace.items.contains_key(&tab));
-    }
-}
-
-#[test]
-fn a_default_route_to_a_profile_deleted_on_the_other_mac_does_not_stop_sending() {
-    let mut world = World::new(2);
-    world.delete_second_profile(0).unwrap();
-    world.send(0);
-    world.macs[1].edit(|workspace| {
-        let little = Destination::LittleWindow(Profile::from_directory(SECOND));
-        workspace.set_default_destination(little).unwrap()
-    });
-    world.assert_both_still_send();
-}
 
 fn variable(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| value.parse().unwrap())

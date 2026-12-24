@@ -5,10 +5,10 @@ import { createServer } from "vite";
 
 const [argument] = process.argv.slice(2);
 const cycle = argument === "--cycle";
-const checkpoint = cycle || ["--checkpoint", "--lease"].includes(argument);
-if (argument && !checkpoint && argument !== "--staging") throw new Error("Unexpected scenario");
+const checkpoint = cycle || argument === "--checkpoint";
+if (!checkpoint && argument !== "--staging") throw new Error("Unexpected scenario");
 const staging = argument === "--staging";
-const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
+const scenario = staging ? "staging" : "checkpoint";
 const tests = cycle ? [
   "recovery_after_base_collection",
   "removal_after_base_collection",
@@ -280,8 +280,6 @@ const tests = cycle ? [
   "join_rejects_stale_approval",
   "approved_join_survives_continuous_edits",
   "replica_pairing_from_recent_proof",
-  "browsing_during_receive",
-  "arc_reimport_before_sending_deletions",
   "large_arc_import",
   "held_parent_deleted",
   "replacement_test::forged_roster_before_proof",
@@ -628,6 +626,11 @@ const tests = cycle ? [
   "split_test::quiet_receive_after_dismissing_a_restore_reloads_once",
   "split_test::quiet_receive_preserves_offline_and_daily_page_limit",
   "split_test::second_writer_advancing_during_page_does_not_fork",
+  "split_test::browsing_across_interrupted_pages",
+  "split_test::ticking_page_title_reaches_peer",
+  "split_test::move_while_receiving_folder_deletion",
+  "split_test::edits_after_unsent_commit",
+  "split_test::reimport_before_deletions_leave_this_mac",
   "split_test::quiet_receive_rechecks_local_edits_and_reuses_the_page",
   "split_test::quiet_receive_defers_archive_expiry_until_ack",
   "split_test::expiry_resumes_after_restart_without_counting_the_first_batch_twice",
@@ -678,49 +681,38 @@ const tests = cycle ? [
   "split_test::small_reorder",
   "split_test::import_margin",
   "split_test::first_peer_commit_after_check",
-  "title_changes_on_every_request_allow_receive",
-  "lease_blocks_writes_but_not_receive",
-  "receiving_a_folder_deletion_excludes_tab_moves_until_signing",
-  "publication_duplicate_approval_keeps_the_live_lease",
-  "publication_missing_append",
-  "publication_lost_receipt",
-  "publication_lost_checkpoint_release",
-  "daily_history_resumes_after_restart",
-  "daily_history_during_join",
-  "receive_cost_and_interruption",
-].map(name => "sync_actions::cycle_test::" + name) : [
-  ...(argument === "--checkpoint" ? [
-    "state::rotation_requests",
-    "state::recovery::phrase_without_other_macs",
-    "state::recovery::changed_merge_or_roster_requires_review",
-    "state::recovery::full_roster_requires_removal",
-    "state::recovery::lost_add_and_install",
-    "state::recovery::lost_recovery_switch_and_install",
-    "state::rotation_switch::late_renew",
-    "state::rotation_switch::late_abort",
-    "state::rotation_switch::missing_pin",
-    "state::rotation_switch::writing",
-    "state::rotation_switch::refused_freeze",
-    "state::rotation_switch::random_interruptions",
-    "state::rotation_switch::remove_before_first_ack",
-    "state::rotation_switch::change_phrase",
-    "state::rotation_switch::lost_switch_followed_by_admission_and_rotation",
-    "state::rotation_switch::lost_switch_followed_by_removal",
-    "state::rotation_switch::remove_and_change_phrase",
-    "sync::replica::ack_test::reset_test::collected_rotation_stops_after_admission_http",
-    "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
-    "sync::replica::ack_test::reset_test::replacement_reset_roster_http",
-    "sync::replica::ack_test::reset_test::collected_base_reset_http",
-    "sync::replica::ack_test::reset_test::collection_advances_during_reset_http",
-    "sync::replica::ack_test::reset_test::recreation_after_rotation_http",
-    "sync::replica::ack_test::reset_test::reset_writer_rotates_then_recreates_below_known_deletion_http",
-    "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_after_collection_http",
-    "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_before_collection_http",
-    "sync::replica::ack_test::reset_test::archive_expiry_waits_for_recovery_http",
-    "sync::replica::ack_test::reset_test::collection_before_the_slot_allows_recreation_but_discards_restore_http",
-    "sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "sync::replica::ack_test::reset_test::collected_admission_http", "sync::replica::ack_test::reset_test::collected_reset_http", "sync::replica::ack_test::reset_test::long_absence_without_hint_http", "sync::replica::ack_test::reset_test::lost_response_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
-  checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
-    : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
+].map(name => "sync_actions::cycle_test::" + name) : staging ? [
+  "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
+] : [
+  "state::rotation_requests",
+  "state::recovery::phrase_without_other_macs",
+  "state::recovery::changed_merge_or_roster_requires_review",
+  "state::recovery::full_roster_requires_removal",
+  "state::recovery::lost_add_and_install",
+  "state::recovery::lost_recovery_switch_and_install",
+  "state::rotation_switch::late_renew",
+  "state::rotation_switch::late_abort",
+  "state::rotation_switch::missing_pin",
+  "state::rotation_switch::writing",
+  "state::rotation_switch::refused_freeze",
+  "state::rotation_switch::random_interruptions",
+  "state::rotation_switch::remove_before_first_ack",
+  "state::rotation_switch::change_phrase",
+  "state::rotation_switch::lost_switch_followed_by_admission_and_rotation",
+  "state::rotation_switch::lost_switch_followed_by_removal",
+  "state::rotation_switch::remove_and_change_phrase",
+  "sync::replica::ack_test::reset_test::collected_rotation_stops_after_admission_http",
+  "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
+  "sync::replica::ack_test::reset_test::replacement_reset_roster_http",
+  "sync::replica::ack_test::reset_test::collected_base_reset_http",
+  "sync::replica::ack_test::reset_test::collection_advances_during_reset_http",
+  "sync::replica::ack_test::reset_test::recreation_after_rotation_http",
+  "sync::replica::ack_test::reset_test::reset_writer_rotates_then_recreates_below_known_deletion_http",
+  "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_after_collection_http",
+  "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_before_collection_http",
+  "sync::replica::ack_test::reset_test::archive_expiry_waits_for_recovery_http",
+  "sync::replica::ack_test::reset_test::collection_before_the_slot_allows_recreation_but_discards_restore_http",
+  "sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "sync::replica::ack_test::reset_test::collected_admission_http", "sync::replica::ack_test::reset_test::collected_reset_http", "sync::replica::ack_test::reset_test::long_absence_without_hint_http", "sync::replica::ack_test::reset_test::lost_response_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites",
 ];
 
 if (!staging) {

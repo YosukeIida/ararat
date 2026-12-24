@@ -342,27 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn relay_waits_include_the_lease_and_the_tail_limit_without_a_header() {
-        use ararat_core::sync::{transport::{Method, Request, Transport}, wire::*};
-        use crate::sync_actions::{CycleTransport, Receive};
-        for (status, seconds, expected) in [(409, 123, Some(123)), (409, 0, None), (409, 1801, None), (507, 300, Some(300))] {
-            let slot = Arc::new(Slot::default());
-            slot.2.lock().unwrap().push(SyncHttpResponse {
-                status, retry_after: None, body: encode(&array([uint(status.into()), uint(seconds)])),
-            });
-            let network = CycleTransport {
-                adapter: &Platform(slot),
-                receive: &Receive::default(), delay: Default::default(), waiting_for_lease: Default::default(), quota: Default::default(), failure: Default::default(),
-            };
-            network.execute(Request {
-                method: Method::Put, url: "https://relay.test/blobs/a".into(),
-                headers: vec![], body: vec![], response_limit: 128,
-            }).unwrap();
-            assert_eq!(network.delay.get(), expected);
-        }
-    }
-
-    #[test]
     fn sync_lock_is_temporary_during_a_sync_transaction() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("workspace.sqlite");

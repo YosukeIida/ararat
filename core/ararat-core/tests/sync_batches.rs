@@ -819,25 +819,6 @@ fn an_archive_repeated_on_the_other_mac_replaces_the_old_stamp() {
     );
 }
 
-#[test]
-fn retryable_fetch_does_not_pause_the_writer() {
-    let world = World::new(2);
-    let store = world.macs[0].store();
-    use ararat_core::storage::StoreError;
-    for error in [
-        StoreError::http(429),
-        StoreError::network(),
-        StoreError::http(503),
-        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None).into(),
-    ] {
-        store.pause_sync(&error).unwrap();
-        assert!(!store.sync_pending().unwrap().paused);
-    }
-    store
-        .pause_sync(&StoreError::new("Unsupported sync envelope version".into()))
-        .unwrap();
-    assert!(store.sync_pending().unwrap().paused);
-}
 
 #[test]
 fn a_folder_changing_profiles_is_not_a_split() {

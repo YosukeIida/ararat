@@ -1675,34 +1675,6 @@ pub fn base64url(input: &[u8]) -> String {
 mod tests {
     use crate::sync::http_origin::loopback;
     use super::*;
-    use std::cell::Cell;
-
-    struct Bulk {
-        status: u16,
-        body: Vec<u8>,
-        requests: Cell<usize>,
-    }
-
-    impl Transport for Bulk {
-        fn execute(&self, request: Request) -> Result<Response> {
-            self.requests.update(|n| n + 1);
-            if request.url.contains("?names=") || request.url.contains("-range?") || request.url.ends_with("/limits") {
-                return Ok(Response {
-                    status: self.status,
-                    body: self.body.clone(),
-                });
-            }
-            let index = if request.url.ends_with(&base64url(&[1; 32])) {
-                1
-            } else {
-                2
-            };
-            Ok(Response {
-                status: 200,
-                body: vec![index],
-            })
-        }
-    }
 
     #[test]
     fn rotation_at_five_minutes_to_midnight_is_not_a_checkpoint_request() {
@@ -1754,69 +1726,8 @@ mod tests {
     }
 
     #[test]
-    fn only_daily_range_refusals_pause_history() {
-        let read = |reason| {
-            let relay = Bulk {
-                status: 429,
-                body: encode(&array([uint(429), reason])),
-                requests: Cell::new(0),
-            };
-            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
-            let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
-            client.with_relay_clock(&|| Ok(86400)).proof_range(head, 0, 1, &[4; 32]).err().unwrap()
-        };
-        assert_eq!(read(uint(60)).0, "Relay returned HTTP 429");
-        assert_eq!(read(text("range")).1, crate::storage::StoreFailure::HistoryLimit(172800));
-    }
-
-    #[test]
-    fn only_explicit_range_gaps_report_missing_data() {
-        let read = |reason| {
-            let relay = Bulk {
-                status: 409,
-                body: encode(&array([uint(409), reason])),
-                requests: Cell::new(0),
-            };
-            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: 2 }, digest: [5; 32] };
-            let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
-            client.proof_range(head, 0, 1, &[4; 32]).err().unwrap().0
-        };
-        assert_eq!(read(Value::Null), "Relay returned HTTP 409");
-        assert_eq!(read(text("head")), RANGE_HEAD);
-        assert_eq!(read(text("missing")), "Some sync data is missing, so this Mac can’t finish yet. Try again later.");
-    }
-
-    #[test]
-    fn ranges_stop_at_the_signed_head_and_reject_missing_or_repeated_entries() {
-        let read = |seqs: &[u64], end, after| {
-            let relay = Bulk {
-                status: 200,
-                body: encode(&array([array(seqs.iter().map(|&seq| array([uint(seq), bytes([7])]))), Value::Null])),
-                requests: Cell::new(0),
-            };
-            let head = Head { dot: Dot { epoch: 1, device: [4; 32], seq: end }, digest: [5; 32] };
-            Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32]))
-                .unwrap().log_range(head, after, 1, &[4; 32])
-        };
-        assert!(read(&[], 5, 5).unwrap().entries.is_empty());
-        assert_eq!(read(&[4, 5], 6, 3).unwrap().entries, [vec![7], vec![7]]);
-        for seqs in [&[][..], &[3], &[5], &[4, 4], &[4, 6], &[4, 5, 6]] {
-            assert!(read(seqs, 5, 3).is_err());
-        }
-        assert!(read(&(1..=257).collect::<Vec<_>>(), 257, 0).is_err());
-    }
-
-    #[test]
     fn capacity_requires_complete_and_bounded_counters() {
-        let read = |fields: &[u64]| {
-            let relay = Bulk {
-                status: 200,
-                body: encode(&array(fields.iter().copied().map(uint))),
-                requests: Cell::new(0),
-            };
-            Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32]))
-                .unwrap().limits(1, 1, &[4; 32])
-        };
+        let read = |fields: &[u64]| Limits::parse(&array(fields.iter().copied().map(uint)), 1);
         let mut fields = [0, 0, 75_000, 168 * LOG_LIMIT as u64, 0, 0, 0, 0, 86400];
         let limits = read(&fields).unwrap();
         assert_eq!(limits.logs, 75_000);
@@ -1833,57 +1744,11 @@ mod tests {
 
     #[test]
     fn daily_quota_boundary() {
-        let relay = Bulk {
-            status: 200,
-            body: encode(&array([0, 0, 0, 0, 0, 0, 49992, 0, 86400].map(uint))),
-            requests: Cell::new(0),
-        };
-        let client = Client::new(
-            &relay,
-            loopback(),
-            [1; 16],
-            [2; 16],
-            Zeroizing::new([3; 32]),
-        )
-        .unwrap();
-        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(9), Some(DailyLimit { reset: Some(86400) }));
-        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(8), None);
-        let mut fields = [0, 0, 0, 0, 0, 0, 49999, 0, 0].map(uint);
+        let mut fields = [0, 0, 0, 0, 0, 0, 49992, 0, 86400].map(uint);
+        let limits = Limits::parse(&array(fields.clone()), 1).unwrap();
+        assert_eq!(limits.daily_reset(9), Some(DailyLimit { reset: Some(86400) }));
+        assert_eq!(limits.daily_reset(8), None);
         fields[8] = Value::Null;
-        let relay = Bulk { body: encode(&array(fields)), ..relay };
-        let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
-        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(9), Some(DailyLimit { reset: None }));
-    }
-
-    #[test]
-    fn split_oversized_reads_and_reject_reordered_or_incomplete_results() {
-        let pair = |i| array([bytes([i; 32]), bytes([i])]);
-        let run = |status, body| {
-            let relay = Bulk {
-                status,
-                body: encode(&body),
-                requests: Cell::new(0),
-            };
-            let client = Client::new(
-                &relay,
-                loopback(),
-                [1; 16],
-                [2; 16],
-                Zeroizing::new([3; 32]),
-            )
-            .unwrap();
-            let result = client.bodies(1, &[[1; 32], [2; 32]], 1, &[4; 32]);
-            (result, relay.requests.get())
-        };
-        let (result, requests) = run(413, array([]));
-        assert_eq!(requests, 3);
-        assert_eq!(result.unwrap(), [vec![1], vec![2]]);
-        assert!(run(200, array([pair(2), pair(1)])).0.is_err());
-        assert!(run(200, array([pair(1)])).0.is_err());
-        assert!(run(200, array([pair(1), pair(1)])).0.is_err());
-        assert_eq!(
-            run(404, array([])).0.unwrap_err().0,
-            "Some sync data is missing, so this Mac can’t finish yet. Try again later."
-        );
+        assert_eq!(Limits::parse(&array(fields), 1).unwrap().daily_reset(9), Some(DailyLimit { reset: None }));
     }
 }

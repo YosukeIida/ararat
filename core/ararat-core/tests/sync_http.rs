@@ -803,9 +803,6 @@ fn strict_signature_acceptance_matches_the_worker_cases() {
     assert!(verify(&key, &uint(3), &bad_s).is_err());
 }
 
-#[path = "sync_http/checkpoint.rs"]
-mod checkpoint;
-
 #[path = "sync_http/state.rs"]
 mod state;
 #[path = "sync_http/measure.rs"]

@@ -1,6 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, existsSync, lstatSync } from "node:fs";
+import { mkdirSync, symlinkSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { setTimeout as wait } from "node:timers/promises";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
@@ -10,10 +9,6 @@ import { checkDeploymentEnvironment, target } from "./rehearsal-target.ts";
 export function plan([action, name, hex, ...extra]) {
   checkDeploymentEnvironment();
   const worker = target(name, hex);
-  if (["before", "after", "replace-local"].includes(action)) {
-    if (extra.length !== 1 || !extra[0]) throw new Error("Expected a temporary directory");
-    return { worker, state: resolve(extra[0], "rehearsal-" + hex) };
-  }
   if (extra.length) throw new Error("Unexpected arguments");
   switch (action) {
     case "dry-run-old":
@@ -50,29 +45,10 @@ function oldRelay() {
   if (!existsSync(dir + "/node_modules")) symlinkSync(resolve("node_modules"), dir + "/node_modules");
 }
 
-async function v1(phase, worker, env, local) {
-  const dir = "../.scratch/rehearsal-v009";
-  archive(dir, "33fb1243f8f97f92ff14335a0ea3a68ac0e1a997", "core",
-    "macos/Sources/AraratHarness/Fixtures/arc-sidebar-synthetic.json");
-  const file = dir + "/core/ararat-ffi/src/sync_actions/cycle_test.rs";
-  const host = "127.0.0.1:" + env.ARARAT_SYNC_HTTP_PORT;
-  const origin = local ? "http://" + host : worker.origin;
-  const source = readFileSync(file, "utf8")
-    .replace("http://127.0.0.1:18759", origin)
-    .replace(/fn send\([\s\S]*?\ntype Hook/, "type Hook")
-    .replace("[43; 16]", JSON.stringify([...worker.generation]))
-    .replace(/let dir = std::path::PathBuf::from[\s\S]+?std::fs::create_dir_all/, "let dir = state_dir();\n    std::fs::create_dir_all")
-    .replace("NOW.fetch_add(ms, SeqCst);", "let _ = ms; NOW.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64, SeqCst);");
-  writeFileSync(file, source + "\n" + readFileSync("scripts/rehearsal-v1.rs", "utf8"));
-  await command("cargo", ["test", "--locked", "--manifest-path", dir + "/core/Cargo.toml",
-    "-p", "ararat-ffi", "--lib", "sync_actions::cycle_test::replacement_" + phase, "--", "--ignored", "--nocapture", "--exact"], env);
-}
-
-async function run(action, worker, env, state, reusePort) {
-  const local = ["smoke", "local", "replace-local"].includes(action);
-  const before = action === "before" || (action === "replace-local" && !reusePort);
+async function run(action, worker, env) {
+  const local = action === "smoke" || action === "local";
   const { createServer } = await import("vite");
-  const socket = listener().listen(reusePort ?? 0, "127.0.0.1");
+  const socket = listener().listen(0, "127.0.0.1");
   await once(socket, "listening");
   const port = socket.address().port;
   await new Promise(resolve => socket.close(resolve));
@@ -82,7 +58,7 @@ async function run(action, worker, env, state, reusePort) {
   process.env.REHEARSAL_HEX = env.REHEARSAL_HEX;
   delete env.REHEARSAL_SHORT;
   env.ARARAT_SYNC_SCENARIO = local ? "rehearsal-local" : "rehearsal";
-  if (action === "smoke" || state) env.REHEARSAL_SHORT = "1";
+  if (action === "smoke") env.REHEARSAL_SHORT = "1";
   let injected = false;
   let created = 0;
   const trace = {
@@ -96,7 +72,7 @@ async function run(action, worker, env, state, reusePort) {
           if (res.statusCode === 200 && req.method === "POST" && last === "groups") created++;
           console.log(Date.now(), req.method, kind, res.statusCode);
         });
-        if (local && !state && !injected && kind === "slot") {
+        if (local && !injected && kind === "slot") {
           injected = true;
           res.writeHead(500, { "cf-ray": "synthetic-ray" });
           res.end("synthetic slot failure");
@@ -104,30 +80,15 @@ async function run(action, worker, env, state, reusePort) {
       });
     },
   };
-  const mode = !local ? "rehearsal-probe" : before ? "rehearsal-old-local" : "rehearsal-local";
-  const server = await createServer({ mode, ...(state && { cacheDir: "node_modules/.vite-replace" }),
-    server: { port }, plugins: [trace] });
+  const mode = !local ? "rehearsal-probe" : "rehearsal-local";
+  const server = await createServer({ mode, server: { port }, plugins: [trace] });
   try {
     await server.listen();
-    if (before) {
-      await v1("before", worker, env, local);
-      if (created !== 1) throw new Error("Unexpected v1 group count");
-      return port;
-    }
-    for (const test of (state ? ["state::rotation_switch::rehearsal"] : ["signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
-      "state::rotation_switch::rehearsal"])) {
-      await command("cargo", ["test", "--locked", "--release", "--manifest-path", "../core/Cargo.toml",
-        "-p", "ararat-core", "--test", "sync_http", test, "--", "--ignored", "--nocapture", "--exact"], env);
-    }
-    if (created !== (state ? 1 : 2)) {
-      throw new Error("Unexpected group count");
-    }
-    if (local && !state && !injected) throw new Error("Missing slot request");
-    if (state) {
-      await wait(61000);
-      await v1("after", worker, env, local);
-      if (created !== 1) throw new Error("Unexpected v1 group count");
-    }
+    await command("cargo", ["test", "--locked", "--release", "--manifest-path", "../core/Cargo.toml",
+      "-p", "ararat-core", "--test", "sync_http", "state::rotation_switch::rehearsal",
+      "--", "--ignored", "--nocapture", "--exact"], env);
+    if (created !== 1) throw new Error("Unexpected group count");
+    if (local && !injected) throw new Error("Missing slot request");
   } finally {
     await server.close();
   }
@@ -135,27 +96,12 @@ async function run(action, worker, env, state, reusePort) {
 
 if (import.meta.main) {
   const action = process.argv[2];
-  const { worker, args: cf, state } = plan(process.argv.slice(2));
+  const { worker, args: cf } = plan(process.argv.slice(2));
   process.chdir(fileURLToPath(new URL("../", import.meta.url)));
   const env = { ...process.env, REHEARSAL_WORKER: worker.name, REHEARSAL_HEX: worker.generation.toString("hex") };
-  if (action.endsWith("-old") || action === "replace-local") oldRelay();
+  if (action.endsWith("-old")) oldRelay();
   delete process.env.REHEARSAL_PERSIST;
-  if (state) {
-    process.umask(0o077);
-    env.REHEARSAL_STATE = state;
-    const marker = state + "/worker";
-    if (action === "after") {
-      if (!lstatSync(state).isDirectory() || readFileSync(marker, "utf8") !== worker.name + env.REHEARSAL_HEX)
-        throw new Error("Expected matching rehearsal state");
-    } else {
-      mkdirSync(state, { mode: 0o700 });
-      writeFileSync(marker, worker.name + env.REHEARSAL_HEX);
-    }
-    if (action === "replace-local") process.env.REHEARSAL_PERSIST = state + "/relay";
-    const port = await run(action, worker, env, state);
-    if (action === "replace-local") await run(action, worker, env, state, port);
-    if (action !== "before") rmSync(state, { recursive: true });
-  } else if (cf) await command("./node_modules/.bin/cf", cf, env);
-  else await run(process.argv[2], worker, env);
+  if (cf) await command("./node_modules/.bin/cf", cf, env);
+  else await run(action, worker, env);
   process.exit(0);
 }

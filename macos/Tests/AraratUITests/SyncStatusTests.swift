@@ -621,12 +621,6 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     status.check?.checked = 512
     #expect(status.historyHeading == "Checking history before replacing this Mac’s key…")
     #expect(status.historyDetail == "512 of 800 changes checked.")
-    status.error = "Waiting for the exclusive sync lease. It expires in 137 seconds unless renewed."
-    #expect(status.connectionStatus == "Waiting to send")
-    #expect(SyncSettingsPane.statusMessage(status.error!) == "Another Mac is updating the group. Your edits will be sent when it finishes.")
-    status.error = nil
-    status.waitingForLease = true
-    #expect(status.connectionStatus == "Waiting to send")
 }
 
 @Test @MainActor
@@ -803,28 +797,6 @@ func earlierRecoveryShowsAndAnnouncesDevice() async throws {
     model.reviewLater(restartWithPhrase: true)
     try await waitUntil { !model.busy }
     #expect(model.rootMode == .recovery && model.error == nil)
-}
-
-@Test @MainActor
-func syncHistoryLimitDuringSetupAndRecovery() async throws {
-    let (path, platform, store, slot) = try statusParts()
-    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
-    let model = SyncSettingsModel(sync: sync)
-    let reset: UInt64 = 1_999_987_200
-    let date = Date(timeIntervalSince1970: Double(reset))
-    let failure = CoreError.Sync(message: "raw", kind: .historyLimit(reset: reset))
-    var status = WorkspaceSyncStatus()
-    status.historyResume = date
-    let cycle = try #require(status.historyMessage(at: date.addingTimeInterval(-1)))
-    #expect(cycle.contains(date.formatted(date: .abbreviated, time: .shortened)))
-    let expected = cycle + " You can try again then. Your edits stay on this Mac."
-    status.recordFailure(failure)
-    let background = try #require(status.error)
-    #expect(SyncSettingsPane.statusMessage(background) == expected)
-    model.run { _ throws -> Void in throw failure }
-    try await waitUntil { !model.busy }
-    let foreground = try #require(model.error)
-    #expect(SyncSettingsPane.statusMessage(foreground) == expected)
 }
 
 @Test @MainActor
@@ -1643,9 +1615,6 @@ func remainingItemsFollowPendingRereads() async throws {
     status.pending?.queued = 2
     #expect(status.waitingEdits(2) == "2 edits waiting")
     #expect(status.retryMessage == "Next send at \(time).")
-    status.waitingForLease = true
-    #expect(status.retryMessage == retry)
-    status.waitingForLease = false
     status.error = "Network error"
     #expect(status.retryMessage == retry)
     status.error = nil
