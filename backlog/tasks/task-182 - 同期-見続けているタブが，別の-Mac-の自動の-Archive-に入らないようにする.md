@@ -4,6 +4,7 @@ title: '同期: 見続けているタブが，別の Mac の自動の Archive �
 status: To Do
 assignee: []
 created_date: '2026-12-24T04:08:48Z'
+updated_date: '2026-12-24T06:03:43Z'
 labels: []
 dependencies: []
 priority: medium
@@ -21,3 +22,9 @@ B で開いて見続けているタブが，別の Mac の自動の Archive に�
 - [ ] #1 どれかの Mac で見続けているタブは，ほかの Mac の自動の Archive に入らない
 - [ ] #2 見続けているだけで増える送信の行数を測り，1 日の枠に対する割合を記録する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24（573）: 自動の Archive は，ほかの Mac の直前の復元や操作を受け取る前にも働く．その後にその Mac で Clear すると，ほかの Mac で使っているタブが知らせなしに消え得る．直す時に，この順も試験する（コードの読みではなく，envelope 567 の場面からの推測．未再現）．
+<!-- SECTION:NOTES:END -->
