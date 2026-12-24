@@ -1,0 +1,24 @@
+---
+id: TASK-188
+title: 'Little Window: Tab でページからバーへ移れるようにする'
+status: To Do
+assignee: []
+created_date: '2026-12-24T13:02:48Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 194000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+macOS のキーボードナビゲーションを入れても，Tab と Shift-Tab ではページの中を回るだけで，Little Window のバーに移れない．ページからネイティブの部品へフォーカスを渡す処理が無い（コードを検索した判断．前からの動作で，メインウィンドウは未確認）．⌘L，⌘[，⌘O は使える．91eda417 の画面確認で見つけた（2026-12-24）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 ページの最後の要素で Tab，最初の要素で Shift-Tab を押すと，バーのボタンに移り，続けるとページに戻る
+- [ ] #2 隠れているボタンと無効なボタンには止まらない
+- [ ] #3 メインウィンドウでの動作を確認し，同じ問題があれば記録している
+<!-- AC:END -->
