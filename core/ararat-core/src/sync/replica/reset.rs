@@ -782,16 +782,17 @@ impl Replica<'_> {
         if let Some(progress) = self.release_attempt(s)? {
             return Ok(Some(progress));
         }
-        match self.read_current(s, floor, sample) {
-            Err(error) if error == crate::sync::Error::http(409) => {
+        let mut invalid_saved = false;
+        match self.read_current(s, floor, sample, &mut invalid_saved) {
+            Err(error) if invalid_saved || error == crate::sync::Error::http(409) => {
                 self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
-                self.read_current(s, floor, sample)
+                self.read_current(s, floor, sample, &mut false)
             }
             result => result,
         }
     }
 
-    fn read_current(&mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>) -> Result<Option<Progress>> {
+    fn read_current(&mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>, invalid_saved: &mut bool) -> Result<Option<Progress>> {
         let base = self.image.directory.base;
         let request = array([text("start")]);
         let reply = match s.post(self.db, "page", encode(&request))? {
@@ -836,6 +837,7 @@ impl Replica<'_> {
         let mut pages = receive::Pages::default();
         pages.cursor = Some(array([bytes(base), uint(manifest.revision), uint(0), bytes([255; 32])]));
         let mut page = 0;
+        let mut reused = false;
         let latest = loop {
             let cursor = pages.cursor.clone().unwrap();
             page += 1;
@@ -865,7 +867,8 @@ impl Replica<'_> {
                 self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
                 return Err(crate::sync::Error::http(409));
             }
-            if pages.append(manifest.revision, &reply, 128)? {
+            reused |= saved.is_some();
+            if pages.append(manifest.revision, &reply, 128).inspect_err(|_| *invalid_saved = reused)? {
                 break current.clone();
             }
             if saved.is_none() && current == head {
@@ -876,7 +879,8 @@ impl Replica<'_> {
             }
         };
         let contact = self.sample(s, sample)?;
-        self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None, None)?;
+        self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None, None)
+            .inspect_err(|_| *invalid_saved = reused && matches!(self.image.recovery, Recovery::Matching { .. }))?;
         Ok(None)
     }
     pub(super) fn install_current(
