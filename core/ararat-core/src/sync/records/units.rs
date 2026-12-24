@@ -172,6 +172,7 @@ pub(in crate::sync) fn ordered_units(
         }
         if edit.key.kind == "item" || (edit.key.kind == "last_selected" && !items.contains_key(id))
         {
+            let mut stays_archived = false;
             for (old, map) in [(false, &parents), (true, &former)] {
                 let mut cursor = id;
                 let mut seen = BTreeSet::new();
@@ -183,7 +184,8 @@ pub(in crate::sync) fn ordered_units(
                     if !seen.insert(parent) {
                         break;
                     }
-                    if old && !delete && edit.key.kind == "item"
+                    stays_archived |= !old && archiving.contains_key(parent);
+                    if old && !delete && !stays_archived && edit.key.kind == "item"
                         && former.get(id) != parents.get(id)
                         && let Some(&j) = archiving.get(parent)
                     {
