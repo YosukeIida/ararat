@@ -1445,7 +1445,11 @@ fn deleting_folder_places_its_new_shared_child_in_today() -> Result<()> {
     let (mut dot, deps) = mac.image.next_position(&mac.image.pin.manifest()?)?;
     mac.image.state.merge_verified(dot, &deps, clock, ops)?;
     let remove = changes(&local, &deleted, &BTreeSet::new(), None)?.unwrap();
-    let (clock, ops) = mac.image.operations(&keys, &remove, now + 1, Some((&deleted, None)))?;
+    let mut clear = remove.clone();
+    clear.action = Action::ConfirmedClear;
+    let (_, skipped) = mac.image.operations(&keys, &clear, now + 1, Some((&deleted, Some(&shared))))?;
+    assert!(skipped.is_empty());
+    let (clock, ops) = mac.image.operations(&keys, &remove, now + 1, Some((&Workspace::default(), None)))?;
     let prior = dot;
     dot.seq += 1;
     let next = mac.image.state.merged_verified(dot, &[prior], clock, ops)?;
@@ -1522,6 +1526,14 @@ fn moving_a_tab_after_its_destination_folder_was_deleted_sends_today() -> Result
     let item = sent_item(&packet, &session.keys, &tab.id)?;
     assert_eq!(item.state, records::ItemState::Live);
     assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
+    db.execute("INSERT INTO sync_pace(slot,retry,times) VALUES(1,0,x'80')", [])?;
+    let mut held = edit;
+    held.plan = Plan::Validation;
+    mac.image.queue.push_back(held);
+    let (_, _, packet) = mac.pack(&session, &moved, now + 3, false)?.unwrap();
+    let item = sent_item(&packet.unwrap(), &session.keys, &tab.id)?;
+    assert_eq!(item.state, records::ItemState::Live);
+    assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
     Ok(())
 }
 
@@ -1564,8 +1576,8 @@ fn deleting_the_visible_space_before_the_foreign_space_keeps_archive_retention()
     Ok(())
 }
 
-#[test]
-fn oversized_folder_deletion_sends_children_before_removing_the_folder() -> Result<()> {
+#[cfg(test)]
+fn interrupted_container_deletion(split: bool) -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = ack_test::Pins::default();
     ack_test::install(&db, &pins)?;
@@ -1575,6 +1587,11 @@ fn oversized_folder_deletion_sends_children_before_removing_the_folder() -> Resu
     let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
     let (mut local, tab) = removed_space_workspace();
     local.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+    if split {
+        local.items.get_mut("folder").unwrap().kind = crate::model::ItemKind::Split {
+            orientation: crate::model::Orientation::Horizontal, width_factors: vec![],
+        };
+    }
     let mut shared = local.clone();
     for i in 0..200 {
         let mut child = local.items[&tab.id].clone();
@@ -1585,14 +1602,14 @@ fn oversized_folder_deletion_sends_children_before_removing_the_folder() -> Resu
     }
     apply_shared_edit(&mut mac, &session.keys, &changes(&Workspace::default(), &shared, &BTreeSet::new(), None)?.unwrap(), now)?;
     let mut deleted = local.clone();
-    deleted.delete_folder("folder").unwrap();
+    deleted.items.remove("folder");
     mac.queue_workspace(&local, &deleted)?;
     let mut partial = false;
     while let Some(intent) = mac.image.queue.front().cloned() {
         assert!(intent.plan.sendable(), "deletion is held");
-        let packet = mac.build(&session, &intent, &deleted, now + 1)?.unwrap();
+        let packet = mac.build(&session, &intent, &local, now + 1)?.unwrap();
         if !packet.fits(&mac.image.pin, 0)? {
-            mac.partition(&session.keys, &packet, &deleted, now + 1)?;
+            mac.partition(&session.keys, &packet, &local, now + 1)?;
             continue;
         }
         let manifest = mac.image.pin.manifest()?;
@@ -1608,14 +1625,59 @@ fn oversized_folder_deletion_sends_children_before_removing_the_folder() -> Resu
         if remaining > 0 {
             assert!(view.items.contains_key("folder"));
             assert_eq!(remaining + view.children("home:today").len(), 201);
-            partial |= remaining < 200;
+            if !partial && remaining < 200 {
+                mac.persist(Change::Install)?;
+                mac = Replica::open(&db, &pins)?;
+                partial = true;
+            }
         } else if !view.items.contains_key("folder") {
             assert_eq!(view.children("home:today").len(), 201);
         }
-        mac.persist(Change::Install)?;
-        mac = Replica::open(&db, &pins)?;
     }
     assert!(partial);
     assert!(!mac.workspace(&deleted)?.items.contains_key("folder"));
+    Ok(())
+}
+
+#[test]
+fn oversized_folder_deletion_sends_children_before_removing_the_folder() -> Result<()> {
+    interrupted_container_deletion(false)
+}
+
+#[test]
+fn oversized_split_deletion_sends_panes_before_removing_the_split() -> Result<()> {
+    interrupted_container_deletion(true)
+}
+
+#[test]
+fn a_move_waits_for_its_oversized_new_folder() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    db.execute("INSERT INTO sync_pace(slot,retry,times) VALUES(1,0,x'80')", [])?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let (original, tab) = removed_space_workspace();
+    apply_shared_edit(&mut mac, &session.keys, &changes(&Workspace::default(), &original, &BTreeSet::new(), None)?.unwrap(), now)?;
+    let mut moved = original.clone();
+    moved.create_folder("large", &"x".repeat(LOG_LIMIT), "home:pinned", 0, &[]).unwrap();
+    moved.move_item(&tab.id, "large", 0, false).unwrap();
+    mac.queue_workspace(&original, &moved)?;
+    let mut held = false;
+    for _ in 0..6 {
+        let Some((_, _, packet)) = mac.pack(&session, &moved, now + 1, false)? else {
+            held = true;
+            break;
+        };
+        let packet = packet.unwrap();
+        assert!(!packet.fits(&mac.image.pin, 0)?, "published a move before its folder");
+        mac.partition(&session.keys, &packet, &moved, now + 1)?;
+    }
+    assert!(held && mac.pending() > 0);
+    let view = mac.workspace(&original)?;
+    assert_eq!(view.items[&tab.id].membership.parent.as_deref(), Some("home:today"));
+    assert!(!view.is_archived(&tab.id));
     Ok(())
 }
