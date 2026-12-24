@@ -302,6 +302,8 @@ const tests = cycle ? [
   "split_test::reset_two_edits_between_pages",
   "split_test::reset_edit_then_restart",
   "split_test::reset_resumes_saved_pages",
+  "split_test::reset_retries_invalid_saved_page",
+  "split_test::reset_only_retries_invalid_saved_page_once",
   "split_test::unseen_450",
   "split_test::unseen_1500",
   "split_test::unseen_restart",

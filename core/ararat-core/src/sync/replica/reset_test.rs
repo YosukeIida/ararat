@@ -4508,3 +4508,36 @@ fn today_protection_does_not_change_publication_or_join_review() -> Result<()> {
     assert!(!ws.repaired_today.contains_key(&tab));
     Ok(())
 }
+
+#[test]
+fn reset_keeps_signed_fork_and_rollback_evidence() -> Result<()> {
+    for rollback in [false, true] {
+        let (db, pins) = setup()?;
+        let mut mac = Replica::open(&db, &pins)?;
+        let mut head = initial().0;
+        if rollback {
+            mac.image.pin = successor()?.0;
+            mac.image.pin.floor = 1;
+            mac.persist(Change::Reset)?;
+        } else {
+            head.transition = [0; 32];
+        }
+        let relay = pages(1, head.sign(&A)?);
+        let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+        let session = Session {
+            client: &client,
+            epoch: 1,
+            keys: ItemKeys::new(&READ, [42; 16], 1),
+            read: &READ,
+            seconds: NOW,
+            size: 128,
+        };
+        mac.image.recovery = Recovery::Matching { floor: 1, edits: 0, confirmed: true };
+        mac.save()?;
+        assert_eq!(mac.match_current(&session, 1, &mut None).unwrap_err(), invalid("Conflicting sync history"));
+        let mac = Replica::open(&db, &pins)?;
+        assert!(mac.ensure_running().is_err());
+        assert!(matches!(mac.image.recovery, Recovery::Fork(e) if e == vec![encode(&relay.head)]));
+    }
+    Ok(())
+}

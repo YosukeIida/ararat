@@ -3268,6 +3268,48 @@ fn reset_edit_then_restart() { interrupted_reset(&[0], 2, true); }
 fn reset_resumes_saved_pages() { interrupted_reset(&[], 3, false); }
 
 
+fn reset_missing_row(repeat: bool) {
+    let (a, _, _, _, (b, credentials, _), other) = paged_reset();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let pages = requests.clone();
+    *other.reply.lock().unwrap() = Some(Box::new(move |q| {
+        let (status, body, _) = send(&q.method, &q.url, q.headers.clone().into_iter().collect(), &q.body);
+        if status != 200 { return (status, Value::Null); }
+        let mut value = decode(&body, 4 * LOG_LIMIT).unwrap();
+        if q.url.ends_with("/page") && !decode(&q.body, LOG_LIMIT).unwrap().as_array().unwrap()[0].is_integer() {
+            let n = pages.fetch_add(1, SeqCst);
+            if n == 1 || repeat && n == 5 + 2 + 1 {
+                let rows = value.as_array_mut().unwrap()[2].as_array_mut().unwrap();
+                assert_eq!(rows.len(), 128);
+                rows.drain(..64);
+            }
+        }
+        (status, value)
+    }));
+    let run = || b.run_replica_sync(credentials.credential_bytes().unwrap(), other.clone(), true, false);
+    let error = run().err().unwrap().to_string();
+    assert!(error.contains("Invalid reset root"), "{error}");
+    assert_eq!(requests.load(SeqCst), 5);
+    advance(61_000);
+    let resumed = run();
+    if repeat {
+        assert_eq!(resumed.err().unwrap().to_string(), error);
+    } else {
+        assert_eq!(resumed.unwrap().pending, 0);
+        same_contents(&a, &b);
+    }
+    assert_eq!(requests.load(SeqCst), 5 + 2 + 5);
+}
+
+#[test]
+#[ignore]
+fn reset_retries_invalid_saved_page() { reset_missing_row(false); }
+
+#[test]
+#[ignore]
+fn reset_only_retries_invalid_saved_page_once() { reset_missing_row(true); }
+
+
 fn large_unseen(count: usize, interrupt: bool) {
     let (mut a, mac, dir, group, peer, other) = pair();
     a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap();
