@@ -3172,6 +3172,102 @@ fn add_unseen_tabs(b: &WorkspaceStore, start: usize, count: usize) {
     b.store.write_confirmed(ops).unwrap();
 }
 
+fn paged_reset() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, AdmittedPeer, Arc<Mac>) {
+    let (a, mac, dir, group, peer, other) = pair();
+    a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap();
+    a.show_space("w".into(), "gone".into()).unwrap();
+    a.create_tab("w".into(), "https://seed.test/".into()).unwrap();
+    a.store.flush().unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    drain(&peer.0, &other, &peer.1);
+    let b = &peer.0;
+    b.show_space("w".into(), "home".into()).unwrap();
+    b.create_tab("w".into(), "https://offline.test/".into()).unwrap();
+    b.store.flush().unwrap();
+    add_unseen_tabs(&a, 0, 420);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    for days in [15, 16] {
+        advance(days * 86_400_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    }
+    let stopped = b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false).unwrap();
+    let SyncReplicaProgress::Review { review } = stopped.progress else { panic!("expected reset") };
+    b.confirm_replica_reset(review).unwrap();
+    (a, mac, dir, group, peer, other)
+}
+
+fn interrupted_reset(edits_after: &'static [usize], cut: usize, reopen: bool) {
+    let (a, mac, dir, group, (mut b, credentials, _), other) = paged_reset();
+    let editor = a.clone();
+    let mut request = 0;
+    *other.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        if !url.ends_with("/page") { return false; }
+        request += 1;
+        request > cut
+    }));
+    let mut page = 0;
+    *other.hook.lock().unwrap() = Some(Box::new(move |_, url, _, status| {
+        if !url.ends_with("/page") || status != 200 { return; }
+        if edits_after.contains(&page) {
+            editor.rename_tab("w".into(), format!("unseen-{:05}", 3 + page), format!("Changed {page}")).unwrap();
+            editor.store.flush().unwrap();
+            assert_eq!(drain(&editor, &mac, &group), 0);
+        }
+        page += 1;
+    }));
+    let run = |b: &WorkspaceStore| b.run_replica_sync(credentials.credential_bytes().unwrap(), other.clone(), true, false);
+    let count = || other.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/page")).count();
+    let start = count();
+    assert!(run(&b).err().unwrap().to_string().contains("Relay request failed"));
+    assert_eq!(count() - start, cut);
+    other.before.lock().unwrap().take();
+    other.hook.lock().unwrap().take();
+    if reopen {
+        drop(b);
+        b = open(&dir.join("b.sqlite"), other.clone());
+    }
+    advance(61_000);
+    let cursors = Arc::new(AtomicUsize::new(0));
+    let requests = cursors.clone();
+    *other.hook.lock().unwrap() = Some(Box::new(move |_, url, body, _| {
+        if url.ends_with("/page") && decode(body, LOG_LIMIT).unwrap().as_array().unwrap()[0].is_array() {
+            requests.fetch_add(1, SeqCst);
+        }
+    }));
+    let result = run(&b).unwrap();
+    assert!(matches!(result.progress, SyncReplicaProgress::Current));
+    assert_eq!(result.pending, 0);
+    if edits_after.is_empty() { assert_eq!(cursors.load(SeqCst), 4 - (cut - 1)); }
+    same_contents(&a, &b);
+}
+
+#[test]
+#[ignore]
+fn reset_edit_before_first_page() { interrupted_reset(&[0], 2, false); }
+
+#[test]
+#[ignore]
+fn reset_edit_before_second_page() { interrupted_reset(&[1], 3, false); }
+
+#[test]
+#[ignore]
+fn reset_edit_before_last_page() { interrupted_reset(&[3], 4, false); }
+
+#[test]
+#[ignore]
+fn reset_two_edits_between_pages() { interrupted_reset(&[0, 1], 3, false); }
+
+#[test]
+#[ignore]
+fn reset_edit_then_restart() { interrupted_reset(&[0], 2, true); }
+
+#[test]
+#[ignore]
+fn reset_resumes_saved_pages() { interrupted_reset(&[], 3, false); }
+
+
 fn large_unseen(count: usize, interrupt: bool) {
     let (mut a, mac, dir, group, peer, other) = pair();
     a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap();
