@@ -511,16 +511,17 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         let deadline = DispatchTime.now() + 10
         target.switchWorkspaceSpace(space.id, selectRow: false) { [weak self] generation in
             guard let self, let generation else { return }
-            func currentHost() -> (any ARWindowHostAPI)? {
+            @MainActor func currentHost() -> (any ARWindowHostAPI)? {
                 guard target.selectionGeneration == generation, target.hasUsableHost,
                       target.snapshot.shownSpaceId == space.id, let host = target.host,
                       host.profileDirectory() == self.profileName, self.profileSwitch == .idle,
                       !source.isClosing(), !source.isClosingAll() else { return nil }
                 return host
             }
-            func openWhenReady() {
+            @MainActor func openWhenReady() {
                 guard let host = currentHost() else { return }
                 guard host.hasBrowser(forProfile: self.profileName) else {
+                    host.prepareTransferProfile(self.profileName)
                     guard DispatchTime.now() < deadline else { self.showToast("Couldn’t open link in " + space.title); return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { openWhenReady() }
                     return
