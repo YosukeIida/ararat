@@ -4,6 +4,7 @@ title: '同期: ページが変え続けるタイトルを，まとめて送る'
 status: To Do
 assignee: []
 created_date: '2026-12-24T03:03:37Z'
+updated_date: '2026-12-24T03:19:53Z'
 labels: []
 dependencies: []
 priority: medium
@@ -23,3 +24,11 @@ ordinal: 183000
 - [ ] #3 利用者が付けた名前と URL の変更は，今と同じ早さで届く
 - [ ] #4 タイトルだけの変更が残っている間に終了しても，次の起動の後に届く
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24（535，審査 94．詳細は reports/syncbusy-review-2-94.md の 4）: 直接の原因は，決めてあった規則が v2 に入っていないこと．docs は，閲覧による変更だけが待っている時は 60 秒に 1 回までとしているが，v2 では WorkspaceSync.swift の visitsOnly が常に false で，pace.rs の observe も編集の種類を見ない．
+1 台で変わり続けるページが 1 つの時の 1 日の量（計算．枠は 50,000 行）: 5 秒 = 138,240 行（276 %），60 秒 = 11,520 行（23 %），5 分 = 2,304 行（5 %）．AC #1 の 1 割には 60 秒では足りないので，5 分にし，docs の規則も同じ変更で直す．
+一緒に直す: 送信中に次の変更が入ると「最初の変更」の時刻が更新されず，次をまとめずにすぐ送る（最悪の条件で commit 10 → 30 回，要求 41 → 95 回．実際の頻度は未計測）．
+<!-- SECTION:NOTES:END -->
