@@ -331,7 +331,7 @@ final class LittleWindowBarButton: LittleWindowActionButton {
     func updateFill() {
         guard let layer else { return }
         if !isEnabled {
-            layer.backgroundColor = LittleWindowMetrics.disabledFill.cgColor
+            layer.backgroundColor = (style == .icon ? NSColor.clear : LittleWindowMetrics.disabledFill).cgColor
             label.textColor = LittleWindowMetrics.disabledText
             caps.textColor = LittleWindowMetrics.disabledText
             return
@@ -550,6 +550,7 @@ public final class LittleWindowBarView: PopupBarView {
 
     public override init(frame: NSRect) {
         super.init(frame: frame)
+        appearance = NSAppearance(named: .darkAqua)
         // The profile chip: the board's 8 pt dot, the profile's name and a chevron.
         profileButton.target = self
         profileButton.action = #selector(profileClicked(_:))
