@@ -1,0 +1,23 @@
+---
+id: TASK-184
+title: '同期: 別の Mac が Archive に入れた分割に足したペインを，Today に残す'
+status: To Do
+assignee: []
+created_date: '2026-12-24T04:19:28Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 190000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+A が分割を Archive に入れて送り，まだ受信していない B がその分割にペインを足すと，足したペインも知らせなしに Archive に入る．旧方式と 0.0.10 では Today に出た．Archive から戻せる．2 台の操作が重なった時だけ起きる（envelope 556，審査 95）．Preview では既知の問題に書く．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 B が足したペインは，受信の後も Today に残る
+- [ ] #2 A が Archive に入れたほかのペインは，Archive に入る
+<!-- AC:END -->
