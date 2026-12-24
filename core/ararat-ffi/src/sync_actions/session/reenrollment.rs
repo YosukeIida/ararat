@@ -42,58 +42,6 @@ pub fn sync_credential_device(bytes: Vec<u8>) -> Result<Vec<u8>, CoreError> {
 
 #[uniffi::export]
 impl WorkspaceStore {
-    pub fn sync_reset_proof(
-        &self, credentials: Vec<u8>, prior: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Option<Vec<u8>>, CoreError> {
-        let adapter = Platform(platform.clone());
-        let Some(prior) = prior else {
-            let saved = Credentials::read(credentials)?;
-            let old = digest(&public_key(&saved.signing));
-            let (bootstrap, roster) = saved.verified_bootstrap(&adapter)?;
-            let allowed = self.store.sync_reset_allowed(&roster, bootstrap.tip, bootstrap.epoch, old, None)?;
-            return Ok(allowed.then(|| bootstrap.tip.to_vec()));
-        };
-        let prior = Credentials::read(prior)?;
-        let old = digest(&public_key(&prior.signing));
-        let group = restore_sync_group(credentials, platform)?;
-        let epoch = &group.epoch;
-        if prior.group != epoch.group() || prior.generation != epoch.generation()
-            || prior.epoch != epoch.epoch() || old != digest(&prior.genesis)
-        {
-            return Ok(None);
-        }
-        let client = group.client(&adapter)?;
-        let clock = paced_clock(&client, u64::MAX, |_| Ok(()));
-        let client = group.client(&adapter)?.with_relay_clock(&clock);
-        let new = group.device.keys.candidate()?.id;
-        let seed = epoch_key(&group.secrets.content, epoch.group(), epoch.epoch(), "relay");
-        let staged = CatchUp {
-            epoch, previous: None, read_seed: &seed,
-            relay_millis: client.time()?.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow."))?,
-            recovery_approval: Some(epoch.roster_tip()),
-        }.restart(&client, self.store.independent_pins()?, new, false, &self.store)?;
-        let allowed = self.store.sync_reset_allowed(
-            epoch.roster(), epoch.roster_tip(), epoch.epoch(), old, Some((new, &staged)),
-        )?;
-        Ok(allowed.then(|| epoch.roster_tip().to_vec()))
-    }
-
-    pub fn begin_sync_reset(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<(), CoreError> {
-        Ok(self.store.begin_sync_reset(pins, manifest)?)
-    }
-
-    pub fn begin_candidate_reset(&self, manifest: Vec<u8>) -> Result<(), CoreError> {
-        Ok(self.store.begin_candidate_reset(manifest)?)
-    }
-
-    pub fn pending_sync_reset(&self) -> Result<Option<Vec<u8>>, CoreError> {
-        self.store.pending_sync_reset().map_err(CoreError::interrupted_reset)
-    }
-
-    pub fn finish_sync_reset(&self, manifest: Vec<u8>) -> Result<(), CoreError> {
-        self.store.finish_sync_reset(manifest).map_err(CoreError::interrupted_reset)
-    }
-
     pub fn replica_writer_identity(&self, bytes: Vec<u8>) -> Result<SyncRestoredWriter, CoreError> {
         if !self.replica_active() { return Err(invalid("No installed replica.")); }
         Ok(SyncRestoredWriter {

@@ -1,6 +1,4 @@
-import { mkdirSync, symlinkSync, existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { createServer as listener } from "node:net";
@@ -28,18 +26,6 @@ async function command(cmd, args, env) {
   const child = spawn(cmd, args, { env, stdio: "inherit" });
   const [code] = await once(child, "close");
   if (code !== 0) throw new Error(cmd + " failed");
-}
-
-function archive(dir, revision, ...paths) {
-  mkdirSync(dir, { recursive: true });
-  const input = execFileSync("git", ["-C", "..", "archive", revision, ...paths], { maxBuffer: 32 << 20 });
-  execFileSync("tar", ["-xf", "-", "-C", dir], { input });
-}
-
-function oldRelay() {
-  const dir = "../.scratch/rehearsal-9505107e";
-  archive(dir, "9505107e58bdeb2ffbcc7862e6f3ab9bd596406d", "server/src");
-  if (!existsSync(dir + "/node_modules")) symlinkSync(resolve("node_modules"), dir + "/node_modules");
 }
 
 async function run(action, worker, env) {
@@ -96,7 +82,6 @@ if (import.meta.main) {
   const { worker, args: cf } = plan(process.argv.slice(2));
   process.chdir(fileURLToPath(new URL("../", import.meta.url)));
   const env = { ...process.env, REHEARSAL_WORKER: worker.name, REHEARSAL_HEX: worker.generation.toString("hex") };
-  if (action.endsWith("-old")) oldRelay();
   if (cf) await command("./node_modules/.bin/cf", cf, env);
   else await run(action, worker, env);
   process.exit(0);

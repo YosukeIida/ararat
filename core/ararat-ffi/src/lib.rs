@@ -39,7 +39,6 @@ pub enum SyncFailureKind {
     JoinPending,
     JoinChanged,
     ReviewRequired,
-    HistoryLimit { reset: u64 },
     Other,
 }
 
@@ -80,14 +79,13 @@ impl From<StoreError> for CoreError {
     fn from(error: StoreError) -> Self {
         use ararat_core::storage::StoreFailure;
         let kind = match error.1 {
-            StoreFailure::HistoryLimit(reset) => SyncFailureKind::HistoryLimit { reset },
             StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
             StoreFailure::JoinPending => SyncFailureKind::JoinPending,
             StoreFailure::JoinChanged => SyncFailureKind::JoinChanged,
             StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
-            StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
+            StoreFailure::HistoryLimit(_) | StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
         };
         Self::Sync { message: error.0, kind }
     }
@@ -100,10 +98,6 @@ impl CoreError {
         } else {
             error.into()
         }
-    }
-
-    fn interrupted_reset(error: StoreError) -> Self {
-        Self::Sync { message: error.0, kind: SyncFailureKind::InterruptedReset }
     }
 }
 
@@ -175,9 +169,8 @@ pub struct WorkspaceStore {
     live: Mutex<ararat_core::live::Live>,
     private: bool,
     sync_installs: AtomicU64,
-    sync_attempts: AtomicU64,
     sync_page_changes: Mutex<SyncPageChanges>,
-    receive: Mutex<sync_actions::Receive>,
+    join_download: Mutex<Option<ararat_core::sync::replica::JoinDownload>>,
 }
 
 #[derive(uniffi::Record)]
@@ -200,21 +193,6 @@ pub struct SyncHttpResponse {
     pub retry_after: Option<u64>,
     pub status: u16,
     pub body: Vec<u8>,
-}
-
-#[derive(uniffi::Record)]
-pub struct SyncCycle {
-    pub origin: String,
-    pub group: Vec<u8>,
-    pub generation: Vec<u8>,
-    pub genesis_key: Vec<u8>,
-    pub operator: Vec<u8>,
-    pub device_seed: Vec<u8>,
-    pub epoch_secret: Vec<u8>,
-    pub sealing_secret: Option<Vec<u8>>,
-    pub prior_secret: Option<Vec<u8>>,
-    pub recovery_approval: Option<Vec<u8>>,
-    pub reenrollment_approval: Option<Vec<u8>>,
 }
 
 #[derive(uniffi::Record)]
@@ -299,7 +277,6 @@ impl Platform {
     }
 
     fn request_raw(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<SyncHttpResponse> {
-        let range = request.is_history_range();
         let daily = if ["/page", "/base", "/membership"].iter().any(|path| request.url.ends_with(path)) {
             request.headers.iter().find(|(key, _)| key == "Ararat-Auth-Time")
                 .and_then(|(_, value)| value.parse::<u64>().ok())
@@ -321,8 +298,7 @@ impl Platform {
             headers: request.headers.into_iter().collect(), body: request.body, response_limit: request.response_limit as u64,
         }).map_err(|_| StoreError::network())?;
         if reply.status == 429 {
-            use ararat_core::sync::wire::{array, encode, text, uint};
-            if range && reply.body == encode(&array([uint(429), text("range")])) { return Ok(reply) }
+            use ararat_core::sync::wire::{array, encode, uint};
             reply.retry_after = reply.retry_after.filter(|delay| (1..=86400).contains(delay));
             if let Some(seconds) = reply.retry_after {
                 let now = self.0.clock();
@@ -356,12 +332,8 @@ impl ararat_core::sync::transport::Transport for Platform {
         Some((self.0.relay_clock().samples.clone(), ararat_core::sync::pins::PinStorage::clock(self)))
     }
     fn execute(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<ararat_core::sync::transport::Response> {
-        let range = request.is_history_range();
         let result = self.send(request)?;
         let response = ararat_core::sync::transport::Response { status: result.status, body: result.body };
-        if range && response.range_limit() {
-            return Ok(response);
-        }
         if result.status >= 400 && !matches!(result.status, 401 | 409) && let Some(delay) = result.retry_after {
             let message = format!("Sync is busy. Retry in {delay} seconds.");
             if result.status == 429 {
@@ -389,7 +361,7 @@ impl WorkspaceStore {
     }
 
     fn delete_archive_now(&self, workspace: &mut Workspace, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
-        let mut view = self.store.sync_archive_view(workspace.clone())?;
+        let mut view = workspace.clone();
         let ops = view.delete_listed_archive_item(&id, &self.store.waiting_clear())?;
         self.store.write_confirmed(ops.clone())?;
         let mut live = self.live.lock().unwrap();
@@ -410,180 +382,6 @@ impl WorkspaceStore {
         self.store.write(ops);
         self.store.flush()?;
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
-    }
-
-    fn receive_cycle(&self, cycle: SyncCycle, platform: Arc<dyn SyncPlatform>, send: bool) -> Result<sync_actions::Received, CoreError> {
-        use ararat_core::sync::{
-            WriterState,
-            catchup::CatchUp,
-            clock::Sample,
-            crypto::{Epoch, digest, epoch_key, public_key},
-            pins::PinStorage,
-            roster::Roster,
-            transport::Client,
-        };
-        use zeroize::Zeroizing;
-        self.admit(true)?;
-        let group = sync_fixed(cycle.group)?;
-        let generation = sync_fixed(cycle.generation)?;
-        let signing = Zeroizing::new(sync_fixed(cycle.device_seed)?);
-        let device = digest(&public_key(&signing));
-        let reenrollment = cycle.reenrollment_approval.map(sync_fixed).transpose()?;
-        let supplied = Zeroizing::new(sync_fixed(cycle.epoch_secret)?);
-        let adapter = Platform(platform);
-        let client = Client::new(&adapter, &cycle.origin, group, generation, signing.clone())?;
-        let relay_millis = client.fresh_time()?.checked_mul(1000)
-            .ok_or_else(|| CoreError::Store { message: "Relay time overflow".into() })?;
-        let reading = adapter.clock().ok_or_else(|| CoreError::Store { message: "Continuous clock unavailable".into() })?;
-        let sample = Sample { reading, relay_millis };
-        let mut receive = self.receive.lock().unwrap();
-        let mut revisions = std::mem::take(&mut receive.revisions);
-        let network = sync_actions::CycleTransport {
-            adapter: &adapter, receive: &receive,
-            quota: Default::default(), delay: Default::default(), waiting_for_lease: Default::default(), failure: Default::default(),
-        };
-        let relay_seconds = || network.seconds(&client);
-        let relay_now = || network.now(&client);
-        let client = Client::new(&network, &cycle.origin, group, generation, signing.clone())?.with_relay_clock(&relay_seconds);
-        let pins = self.store.independent_pins()?.ok_or_else(|| CoreError::Store { message: "Independent sync pins are unavailable".into() })?;
-        if reenrollment.is_none() && pins.device != device {
-            return Err(CoreError::Store { message: "Signing key does not match the anchored writer".into() });
-        }
-        if revisions.last().is_none_or(|raw| digest(raw) != pins.roster_hash) {
-            revisions.clear();
-        }
-        let bootstrap = client.bootstrap_after(relay_millis / 1000, &sync_fixed(cycle.operator)?, revisions)?;
-        let roster = Arc::new(Roster::verify(&bootstrap.revisions, group, generation, sync_fixed(cycle.genesis_key)?)?);
-        if reenrollment.is_none()
-            && self.store.fence_removed_sync(&roster, bootstrap.tip, bootstrap.epoch)? {
-            return Err(CoreError::Store { message: "Signed roster no longer admits this device".into() });
-        }
-        let (epoch, secret, recovered) = match Epoch::from_roster(roster.clone(), bootstrap.epoch, &supplied) {
-            Ok(epoch) => (epoch, supplied.clone(), None),
-            Err(error) => {
-                let (Some(seal), Some(handoff)) = (cycle.sealing_secret, bootstrap.handoff) else { return Err(error.into()); };
-                let seal = Zeroizing::new(sync_fixed(seal)?);
-                let keys = roster.open_handoff(bootstrap.epoch, &device, &seal, &handoff)?;
-                let current = Zeroizing::new(keys[1]);
-                (Epoch::from_roster(roster.clone(), bootstrap.epoch, &current)?, current, Some(Zeroizing::new(keys[0])))
-            }
-        };
-        if epoch.roster_tip() != bootstrap.tip {
-            return Err(CoreError::Store { message: "Bootstrap epoch does not match the signed roster tip.".into() });
-        }
-        let epoch = Arc::new(epoch);
-        let prior = cycle.prior_secret.map(sync_fixed).transpose()?.map(Zeroizing::new);
-        let previous = if let Some(key) = prior {
-            Some(Epoch::from_roster(roster, pins.epoch, &key)?)
-        } else {
-            recovered.is_some().then(|| Epoch::from_roster(roster, pins.epoch, &supplied).ok()).flatten()
-        };
-        let read_seed = epoch_key(&secret, group, epoch.epoch(), "relay");
-        if reenrollment.is_none() {
-            self.store.sync_record_sample(sample.clone())?;
-        }
-        let pins = self.store.independent_pins()?.ok_or_else(|| CoreError::Store { message: "Independent sync pins are unavailable".into() })?;
-        let state = self.store.writer_state()?;
-        let pending = matches!(state, Some(WriterState::Sealed | WriterState::Uncertain | WriterState::Accepted));
-        let catchup = CatchUp { epoch: &epoch, previous: previous.as_ref(), read_seed: &read_seed, relay_millis: relay_now()?,
-            recovery_approval: cycle.recovery_approval.map(sync_fixed).transpose()?,
-        };
-        let previous_heads = pins.heads.clone();
-        let staged = catchup.receive(&client, pins.clone(), pending, reenrollment.is_none().then_some(&self.store));
-        let (staged, history_resume) = match staged {
-            Ok(staged) => (Some(staged), None),
-            Err(StoreError(_, ararat_core::storage::StoreFailure::HistoryLimit(reset)))
-                if reenrollment.is_none() => (None, Some(reset)),
-            Err(error) => {
-                if reenrollment.is_none() && network.failure.borrow().is_none() {
-                    self.store.pause_sync(&error)?;
-                }
-                return Err(error.into());
-            }
-        };
-        let (staged, heads_changed, mut notice, needs_author, can_send) = if let Some(staged) = staged {
-            let mut staged = if send { self.store.maintain_checkpoint(&catchup, &client, staged, None)? } else { staged };
-            let heads_changed = staged.state().heads() != previous_heads;
-            let notice = staged.notice.take();
-            let needs_author = staged.needs_active_author();
-            let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
-                adapter.0.allocate_profiles(count, registered, existing).map_err(|error| {
-                    let reason = match error {
-                        CoreError::Store { message } | CoreError::Sync { message, .. } => message,
-                        other => other.to_string(),
-                    };
-                    if count == 0 { return StoreError::new(reason); }
-                    let noun = if count == 1 { "profile" } else { "profiles" };
-                    StoreError::new(format!("Could not set up {count} synced {noun}. {reason}"))
-                })
-            })?;
-            (Some(staged), heads_changed, notice, needs_author, true)
-        } else {
-            let current = catchup.paused_writer(&client, pins, &self.store)?;
-            (None, false, None, false, current)
-        };
-        let relay_millis = relay_now()?;
-        let sealed = {
-            let mut workspace = self.workspace.lock().unwrap();
-            if let Some(staged) = staged {
-                let current = if let Some(approval) = reenrollment {
-                    let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
-                    self.store.sync_record_sample(sample.clone())?;
-                    Some(current)
-                } else {
-                    self.store.install_sync_if_changed(epoch.clone(), staged, relay_millis)?
-                };
-                if let Some(current) = current && **workspace != current { self.install_received(&mut workspace, current); }
-                if let Some(current) = self.store.sync_advance_clear()? && **workspace != current {
-                    self.install_received(&mut workspace, current);
-                }
-            }
-            if send && can_send && network.delay.get().is_none() && network.quota.get().is_none() && network.failure.borrow().is_none()
-                && self.store.writer_state()? != Some(WriterState::Accepted) {
-                self.store.seal_sync(epoch.clone(), signing, relay_millis)?
-            } else { None }
-        };
-        let attempted = sealed.is_some() && !needs_author;
-        let mut storage_full = None;
-        if let Some(sealed) = sealed {
-            self.sync_attempts.fetch_add(1, Ordering::Release);
-            if needs_author {
-                notice = Some("Sending is waiting for a checkpoint signed by an active device.".into());
-            } else {
-                self.store.sync_mark_sent(sealed.header.name)?;
-                match client.append(&sealed, relay_millis / 1000) {
-                    Ok(()) => {
-                        self.store.sync_mark_acknowledged(sealed.header.name)?;
-                        storage_full = Some(false);
-                    }
-                    Err(e) if e.0.starts_with("Sending is waiting") || e.0.starts_with("Waiting for the exclusive sync lease.") => notice = Some(e.0),
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        }
-        let mut wait = network.delay.get();
-        let mut daily_limit = None;
-        let now = relay_now()? / 1000;
-        let charge = network.quota.get();
-        let scope = (generation, group, device);
-        let probe = charge.is_some() || receive.next_limits.is_none_or(|(previous, at)| previous != scope || now >= at);
-        let now = if probe { relay_seconds()? } else { now };
-        if probe && let Ok(limits) = client.limits(epoch.epoch(), now, &read_seed) {
-            if let Some(limit) = charge.and_then(|n| limits.daily_reset(n)) {
-                wait = Some(limit.reset.map_or(300, |at| at - now));
-                daily_limit = Some(sync_actions::SyncDailyLimit { reset: limit.reset });
-            } else if attempted && charge.is_some() {
-                storage_full = Some(true);
-            }
-        }
-        if let Some(reason) = network.failure.take() {
-            return Err(reason.into());
-        }
-        let waiting_for_lease = network.waiting_for_lease.get();
-        if probe { receive.next_limits = Some((scope, now.saturating_add(3600))); }
-        receive.revisions = bootstrap.revisions;
-        Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, notice, wait, history_resume, daily_limit,
-            waiting_for_lease, heads_changed, storage_full })
     }
 
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
@@ -641,24 +439,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), join_download: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), join_download: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), join_download: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into()).into()), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into()).into()), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), join_download: Default::default(), sync_page_changes: Default::default() })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -1319,29 +1117,10 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap();
         if self.store.replica_active() {
             self.store.confirm_replica_clear(window_id.clone(), ids)?;
-        } else if self.store.sync_enabled() {
-            return Err(CoreError::Store { message: "Device credentials are unavailable.".into() });
         } else if let Some(current) = self.store.confirm_clear(ids.into_iter().collect())? {
             self.install_received(&mut workspace, current);
         }
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
-    }
-
-    pub fn sync_clear_archive_preview(&self, window_id: String) -> Result<Vec<ClearArchiveItem>, CoreError> {
-        let workspace = self.workspace.lock().unwrap();
-        let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
-            .map(|space| &space.profile);
-        let ids = self.store.sync_clear_preview(workspace.clone(), profile)?;
-        Ok(Self::archive_labels(&workspace, ids))
-    }
-
-    pub fn confirm_sync_clear_archive(&self, window_id: String, items: Vec<ClearArchiveItem>) -> Result<WorkspaceSnapshot, CoreError> {
-        self.admit(true)?;
-        let mut workspace = self.workspace.lock().unwrap();
-        if let Some(current) = self.store.confirm_clear(items.into_iter().map(|item| item.id).collect())? {
-            self.install_received(&mut workspace, current);
-        }
-        Ok(self.displayed_snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
     }
 
     pub fn archive_little_window(&self, window_id: String, profile: String, url: String, title: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1359,21 +1138,15 @@ impl WorkspaceStore {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut next = workspace.clone();
-        let ops = if self.store.sync_enabled() && !next.is_archived(&id) && self.store.sync_archive_view(next.clone())?.is_archived(&id) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default().as_millis() as u64;
-            next.renew_expired(&id, now)
-        } else {
-            next.restore_listed_item(&window_id, &id, profile.as_deref(), &self.store.waiting_clear())?
-        };
+        let ops = next.restore_listed_item(&window_id, &id, profile.as_deref(), &self.store.waiting_clear())?;
         self.store.write_confirmed(ops)?;
         **workspace = next;
-        Ok(self.displayed_snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn initial_space_profile(&self) -> Option<String> {
         let workspace = self.workspace.lock().unwrap();
-        if self.private || !workspace.spaces.is_empty() || !workspace.items.is_empty() || self.store.replica_active() || self.store.sync_enabled() {
+        if self.private || !workspace.spaces.is_empty() || !workspace.items.is_empty() || self.store.replica_active() {
             return None;
         }
         workspace.profile_directories().first().map(|directory| directory.to_string())
@@ -1784,43 +1557,6 @@ impl WorkspaceStore {
         std::mem::take(&mut *self.sync_page_changes.lock().unwrap())
     }
 
-    pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
-        let pending = self.store.sync_pending()?;
-        Ok(SyncPending {
-            items: 0,
-            visits_only: pending.visits_only, visits_first: pending.visits_first, queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized,
-            paused: pending.paused, blocked: pending.blocked, dependent: pending.dependent,
-            examples: pending.examples, first: pending.first,
-            reviews: pending.reviews.into_iter().map(|group| SyncHeldEdit {
-                id: group.id,
-                items: group.items.into_iter().map(|item| SyncHeldItem {
-                    kind: item.key.kind, id: item.key.id, label: item.label, address: item.address,
-                    shared_name: item.shared_name, shared_place: item.shared_place, deleted: item.deleted,
-                }).collect(),
-                reason: group.reason, detached: group.detached,
-            }).collect(),
-        })
-    }
-
-    pub fn discard_sync_edit(&self, id: String) -> Result<bool, CoreError> {
-        self.admit(true)?;
-        let mut workspace = self.workspace.lock().unwrap();
-        let (discarded, current) = self.store.discard_sync_edit(id)?;
-        if **workspace != current {
-            self.install_received(&mut workspace, current);
-        }
-        Ok(discarded)
-    }
-
-    pub fn sync_attempts(&self) -> u64 {
-        self.sync_attempts.load(Ordering::Acquire)
-    }
-
-    pub fn run_sync_cycle(&self, window_id: String, cycle: SyncCycle, platform: Arc<dyn SyncPlatform>) -> Result<WorkspaceSnapshot, CoreError> {
-        self.receive_cycle(cycle, platform, true)?;
-        Ok(self.snapshot(window_id))
-    }
-
     // The live-tab coordinator (architecture 5.1/5.2). The commands and the transaction
     // application return the workspace ops they produced; the store writes each batch as
     // one transaction, and the lifecycle change of a close is flushed before the command
@@ -1922,15 +1658,6 @@ impl WorkspaceStore {
     pub fn live_auto_archive(&self, window_id: String, now: u64) -> Result<Option<LiveBatch>, CoreError> {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
-        if self.store.sync_enabled() {
-            let view = self.store.sync_archive_view(workspace.clone())?;
-            let expired = workspace.items.keys()
-                .filter(|id| view.is_archived(id) && !workspace.is_archived(id)).cloned().collect();
-            let mut live = self.live.lock().unwrap();
-            self.sync_page_changes.lock().unwrap().discard(&mut live, expired);
-            drop(live);
-            return Ok(Some(LiveBatch { snapshot: self.displayed_snapshot(view, &window_id), targets: Vec::new() }));
-        }
         let (ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
         if ops.is_empty() { return Ok(None); }
         self.store.write(ops);

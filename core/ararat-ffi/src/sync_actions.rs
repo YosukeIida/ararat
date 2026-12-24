@@ -1,10 +1,8 @@
 mod cycle;
 #[cfg(test)]
 mod cycle_test;
-pub(crate) use cycle::{Receive, CycleTransport, Received};
 mod session;
 pub use session::*;
-pub(crate) use session::rotation::paced_clock;
 
 use std::{
     path::PathBuf,
@@ -12,20 +10,18 @@ use std::{
 };
 
 use ararat_core::sync::{
-    InitialRole, Publication, PublicationStep, Result as SyncResult,
-    catchup::{CatchUp, Staged},
+    Result as SyncResult,
     crypto::{Epoch, epoch_key},
     initial::{Choices, Preview},
     membership::{AdmissionTarget, Candidate, DeviceKeys, EpochSecrets, Genesis},
     pairing::{Joiner, JoinerChannel, Sponsor, SponsorChannel},
     roster::Roster,
-    snapshot::{self, Purpose},
-    transport::{Client, Lease},
+    transport::Client,
     wire::{self, Device},
 };
 use zeroize::Zeroizing;
 
-use crate::{CoreError, Platform, SyncPlatform, WorkspaceSnapshot, WorkspaceStore, sync_fixed};
+use crate::{CoreError, Platform, SyncPlatform, WorkspaceStore, sync_fixed};
 
 fn invalid(message: &str) -> CoreError {
     CoreError::Store {
@@ -62,19 +58,6 @@ pub struct SyncDeviceAction {
     keys: DeviceKeys,
 }
 
-#[derive(uniffi::Object)]
-pub struct SyncLeaseAction {
-    lease: Mutex<Lease>,
-    started: std::sync::atomic::AtomicBool,
-}
-
-#[uniffi::export]
-impl SyncLeaseAction {
-    pub fn lease_id(&self) -> Vec<u8> {
-        self.lease.lock().unwrap().id.to_vec()
-    }
-}
-
 #[derive(uniffi::Record)]
 pub struct SyncInitialPreview {
     pub approval: Vec<u8>,
@@ -88,14 +71,6 @@ pub struct SyncInitialApproval {
     pub approval: Vec<u8>,
     pub choices: String,
     pub creator: bool,
-}
-
-#[derive(uniffi::Enum)]
-pub enum SyncPublicationStep {
-    Sent,
-    NeedsLease,
-    NeedsApproval { preview: SyncInitialPreview },
-    Installed { snapshot: WorkspaceSnapshot },
 }
 
 fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
@@ -119,11 +94,6 @@ impl WorkspaceStore {
         self.admit(true)?;
         self.store.sync_backup(path.into())?;
         Ok(())
-    }
-
-    pub fn initial_backup_matches(&self, path: String) -> Result<bool, CoreError> {
-        self.admit(true)?;
-        Ok(self.store.sync_initial_backup_matches(path.into())?)
     }
 
     pub fn prepare_replica_genesis(
@@ -200,32 +170,6 @@ impl SyncGenesisAction {
         self.provisioned(operator)
     }
 
-    pub fn confirm_provision(
-        &self,
-        operator_key: Vec<u8>,
-        proof: Vec<u8>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Arc<SyncGroupAction>, CoreError> {
-        let operator = sync_fixed(operator_key)?;
-        let genesis = &self.genesis;
-        let signature = genesis.request.import_signature(&operator, &proof)?;
-        let platform = Platform(platform);
-        let client = Client::new(
-            &platform,
-            &genesis.request.origin,
-            genesis.request.group,
-            genesis.request.generation,
-            genesis.keys.signing.clone(),
-        )?;
-        let seconds = client.time()?;
-        if let Err(error) = client.create(genesis, &operator, &signature, seconds) {
-            let existing = client.bootstrap(seconds, &operator).map_err(|_| error)?;
-            if existing.revisions.first() != Some(&genesis.roster) {
-                return Err(invalid("The relay already hosts a different genesis."));
-            }
-        }
-        self.provisioned(operator)
-    }
 }
 
 impl SyncGenesisAction {
@@ -353,7 +297,7 @@ impl SyncGroupAction {
         })();
         if matches!(result, Err(CoreError::Sync { kind: SyncFailureKind::JoinChanged, .. })) {
             cache.restart_pages();
-            workspace.receive.lock().unwrap().join = Some(std::mem::take(&mut cache));
+            *workspace.join_download.lock().unwrap() = Some(std::mem::take(&mut cache));
         }
         let keep = match &result {
             Ok(_) => !installing,
@@ -374,43 +318,6 @@ impl SyncGroupAction {
         )
     }
 
-    fn stage(
-        &self,
-        client: &Client<'_>,
-        store: &WorkspaceStore,
-        publication: Option<&mut Lease>,
-    ) -> Result<(Staged, u64), CoreError> {
-        let seconds = client.time()?;
-        let millis = seconds
-            .checked_mul(1000)
-            .ok_or_else(|| invalid("Relay time overflow."))?;
-        let read_seed = epoch_key(
-            &self.secrets.content,
-            self.epoch.group(),
-            self.epoch.epoch(),
-            "relay",
-        );
-        let catchup = CatchUp {
-            epoch: &self.epoch,
-            previous: None,
-            read_seed: &read_seed,
-            relay_millis: millis,
-            recovery_approval: None,
-        };
-        let pins = store.store.independent_pins()?;
-        let stage = catchup.preview(client, pins.clone(), self.device.keys.candidate()?.id, pins.is_some(), &store.store)?;
-        if let Some(lease) = publication {
-            if store.store.sync_initial_lease()? != Some(lease.id) && !stage.matches_lease(lease) {
-                return Err(invalid("Renewed lease differs from the verified cut"));
-            }
-            let stage = store.store.maintain_checkpoint(&catchup, client, stage, Some(lease.id))?;
-            lease.heads = stage.state().heads();
-            lease.checkpoint = stage.checkpoint();
-            let now = client.time()?.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow."))?;
-            return Ok((stage, now));
-        }
-        Ok((stage, millis))
-    }
 }
 
 #[uniffi::export]
@@ -464,247 +371,6 @@ impl SyncGroupAction {
             }
             Ok(result?)
         })
-    }
-
-    pub fn initial_preview(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        backup: String,
-        choices: String,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<SyncInitialPreview, CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        let clock = paced_clock(&client, u64::MAX, |_| Ok(()));
-        let client = self.client(&platform)?.with_relay_clock(&clock);
-        let (staged, _) = self.stage(&client, &workspace, None)?;
-        summary(&workspace.store.sync_initial_preview(
-            &self.epoch,
-            &staged,
-            &PathBuf::from(backup),
-            &parse_json(&choices)?,
-        )?)
-    }
-
-    pub fn initial_acquire(
-        &self,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Arc<SyncLeaseAction>, CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        let lease = self.acquire_initial_lease(&platform, &client)?;
-        Ok(Arc::new(SyncLeaseAction {
-            lease: Mutex::new(lease),
-            started: Default::default(),
-        }))
-    }
-
-    pub fn initial_renew(
-        &self,
-        lease: Arc<SyncLeaseAction>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<(), CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        let mut lease = lease.lease.lock().unwrap();
-        *lease = client.renew_initial(lease.id, client.time()?)?;
-        Ok(())
-    }
-
-    pub fn initial_release(
-        &self,
-        lease: Arc<SyncLeaseAction>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<(), CoreError> {
-        self.release_initial_id(lease.lease_id(), platform)
-    }
-
-    pub fn release_initial_id(&self, id: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
-        let adapter = Platform(platform);
-        let client = self.client(&adapter)?;
-        match client.release_initial(sync_fixed(id)?, client.time()?) {
-            Ok(()) => Ok(()),
-            Err(error) if error.0 == "Relay returned HTTP 409" => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub fn initial_cancel(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        lease: Arc<SyncLeaseAction>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<(), CoreError> {
-        workspace.store.sync_cancel_initial()?;
-        self.initial_release(lease, platform)
-    }
-
-    pub fn initial_begin(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        lease: Arc<SyncLeaseAction>,
-        approved: SyncInitialApproval,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<(), CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        let lease = lease.lease.lock().unwrap().clone();
-        let clock = paced_clock(&client, 1200, |now| client.renew_initial(lease.id, now).map(|_| ()));
-        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
-        let (staged, now) = self.stage(&client, &workspace, None).inspect_err(|_| {
-            if let Ok(now) = client.time() {
-                let _ = client.release_initial(lease.id, now);
-            }
-        })?;
-        let request = Publication {
-            role: if approved.creator {
-                InitialRole::Creator
-            } else {
-                InitialRole::Joiner
-            },
-            lease: lease.clone(),
-            approval: sync_fixed(approved.approval)?,
-            choices: parse_json(&approved.choices)?,
-            backup: PathBuf::from(approved.backup),
-            device: self.device.keys.candidate()?.id,
-        };
-        let result = workspace
-            .store
-            .sync_begin_initial(self.epoch.clone(), staged, request, now);
-        if result.is_err() && workspace.store.sync_initial_lease()? != Some(lease.id) {
-            let _ = client.release_initial(lease.id, now / 1000);
-        }
-        Ok(result?)
-    }
-
-    pub fn initial_checkpoint(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        lease: Arc<SyncLeaseAction>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<(), CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?.under_lease();
-        let (staged, now) = self.stage(&client, &workspace, None)?;
-        let mut lease = lease.lease.lock().unwrap();
-        let mut id = [0; 16];
-        getrandom::fill(&mut id).map_err(|_| invalid("OS randomness unavailable."))?;
-        let snapshot = snapshot::seal(
-            &self.epoch,
-            staged.state(),
-            Purpose::Periodic,
-            id,
-            &self.device.keys.signing,
-        )?;
-        let hash =
-            client.publish_checkpoint(&snapshot, self.epoch.roster_tip(), Some(lease.id), now / 1000, None)?;
-        lease.checkpoint = hash;
-        lease.heads = staged.state().heads();
-        Ok(())
-    }
-
-    pub fn initial_step(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        lease: Arc<SyncLeaseAction>,
-        window: String,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<SyncPublicationStep, CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        let mut guard = lease.lease.lock().unwrap();
-        let id = guard.id;
-        let burst = if lease
-            .started
-            .swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            0
-        } else {
-            12
-        };
-        let clock = session::rotation::paced_clock_with_burst(
-            &client,
-            1200,
-            |now| client.renew_initial(id, now).map(|_| ()),
-            burst,
-        );
-        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
-        if guard.expires <= client.fresh_time()?.saturating_add(1200) {
-            match client.renew_initial(id, client.time()?) {
-                Ok(renewed) => *guard = renewed,
-                Err(e) if e.0 == "Relay returned HTTP 409" => return Ok(SyncPublicationStep::NeedsLease),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        let (staged, now) = match self.stage(&client, &workspace, Some(&mut guard)) {
-            Err(CoreError::Store { message }) if message == ararat_core::sync::catchup::RECHECK_BEFORE_LEASE => {
-                match client.release_initial(id, client.time()?) {
-                    Err(error) if error.0 == "Relay returned HTTP 409" => {}
-                    result => result?,
-                }
-                return Ok(SyncPublicationStep::NeedsLease);
-            }
-            result => result?,
-        };
-        let lease = guard.clone();
-        drop(guard);
-        let mut local = workspace.workspace.lock().unwrap();
-        Ok(
-            match workspace.store.sync_initial_step(
-                self.epoch.clone(),
-                staged,
-                lease.clone(),
-                self.device.keys.signing.clone(),
-                now,
-            )? {
-                PublicationStep::Append(blob) => {
-                    drop(local);
-                    client.append(&blob, now / 1000)?;
-                    SyncPublicationStep::Sent
-                }
-                PublicationStep::NeedsApproval(preview) => {
-                    drop(local);
-                    client.release_initial(lease.id, now / 1000)?;
-                    SyncPublicationStep::NeedsApproval {
-                        preview: summary(&preview)?,
-                    }
-                }
-                PublicationStep::AwaitingRenewal => SyncPublicationStep::NeedsLease,
-                PublicationStep::Installed(installed) => {
-                    workspace.install_received(&mut local, *installed);
-                    drop(local);
-                    let _ = client.release_initial(lease.id, now / 1000);
-                    SyncPublicationStep::Installed {
-                        snapshot: workspace.snapshot(window),
-                    }
-                }
-            },
-        )
-    }
-
-    pub fn initial_reapprove(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        lease: Arc<SyncLeaseAction>,
-        approval: Vec<u8>,
-        choices: String,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<(), CoreError> {
-        let platform = Platform(platform);
-        let lease = lease.lease.lock().unwrap().clone();
-        let client = self.client(&platform)?;
-        let id = lease.id;
-        let clock = paced_clock(&client, 1200, |now| client.renew_initial(id, now).map(|_| ()));
-        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
-        let (staged, now) = self.stage(&client, &workspace, None)?;
-        Ok(workspace.store.sync_reapprove_initial(
-            self.epoch.clone(),
-            staged,
-            lease,
-            sync_fixed(approval)?,
-            parse_json(&choices)?,
-            now,
-        )?)
     }
 
     pub fn deployment(&self) -> SyncDeployment {
@@ -851,20 +517,6 @@ impl SyncSponsorChannel {
         Ok(wire::encode(&candidate.value()))
     }
 
-    pub fn confirm(
-        &self,
-        candidate: Vec<u8>,
-        group: Arc<SyncGroupAction>,
-        now: u64,
-    ) -> Result<Vec<u8>, CoreError> {
-        let candidate = Candidate::parse(&wire::decode(&candidate, 256)?)?;
-        Ok(self.state.lock().unwrap().confirm(
-            candidate,
-            AdmissionTarget::current(&group.epoch),
-            now,
-        )?)
-    }
-
     pub fn confirm_replica(&self, workspace: Arc<WorkspaceStore>, candidate: Vec<u8>, group: Arc<SyncGroupAction>, platform: Arc<dyn SyncPlatform>) -> Result<Vec<u8>, CoreError> {
         let candidate = Candidate::parse(&wire::decode(&candidate, 256)?)?;
         let platform = Platform(platform);
@@ -898,25 +550,6 @@ impl SyncSponsorChannel {
         }).map_err(|error| admission_error(error, may_have_joined))
     }
 
-    pub fn admit(
-        &self,
-        payload: Vec<u8>,
-        group: Arc<SyncGroupAction>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Vec<u8>, CoreError> {
-        let platform = Platform(platform);
-        let client = group.client(&platform)?;
-        let now = client.time()?;
-        let proposal = self.state.lock().unwrap().admit(
-            &payload,
-            &group.epoch,
-            &group.secrets,
-            &group.device.keys,
-            now,
-        )?;
-        let (_, hash) = client.submit_membership(&proposal, now)?;
-        Ok(hash.to_vec())
-    }
 }
 
 #[uniffi::export]

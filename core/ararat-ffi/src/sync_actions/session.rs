@@ -517,37 +517,6 @@ impl WorkspaceStore {
         self.store.replica_active()
     }
 
-    pub fn sync_active(&self) -> bool {
-        self.store.sync_enabled()
-    }
-
-    pub fn sync_writer_progress(&self) -> Result<String, CoreError> {
-        use ararat_core::sync::WriterState::*;
-        Ok(match self.store.writer_state()? {
-            Some(Sealed | Uncertain) => "Waiting for confirmation",
-            Some(Accepted) => "Sent",
-            Some(Fenced) => "Writer fenced",
-            Some(Paused) => "Sync paused",
-            Some(Unsealed) => "Waiting to send",
-            Some(Oversized) => "Review unsent edits",
-            None => "Up to date",
-        }
-        .into())
-    }
-
-    pub fn sync_can_change_membership(&self) -> Result<bool, CoreError> {
-        use ararat_core::sync::WriterState::{Fenced, Paused};
-        Ok(self.store.sync_enabled()
-            && !matches!(self.store.writer_state()?, Some(Fenced | Paused)))
-    }
-
-    pub fn sync_pins_available(&self) -> Result<bool, CoreError> {
-        Ok(self.store.independent_pins()?.is_some())
-    }
-
-    pub fn sync_initial_lease(&self) -> Result<Option<Vec<u8>>, CoreError> {
-        Ok(self.store.sync_initial_lease()?.map(|id| id.to_vec()))
-    }
 }
 
 #[uniffi::export]
@@ -575,39 +544,6 @@ impl SyncGroupAction {
 
     pub fn replica_devices(&self) -> Result<Vec<SyncDeviceStatus>, CoreError> {
         Ok(self.devices(self.device.keys.candidate()?.id))
-    }
-
-    pub fn ack_epoch(&self, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
-        if self.epoch.epoch() == 1 {
-            return Ok(());
-        }
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        Ok(client.acknowledge(&self.epoch, client.time()?)?)
-    }
-
-    pub fn resume_initial(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        id: Vec<u8>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Arc<SyncLeaseAction>, CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        let seconds = client.time()?;
-        let lease = match client.renew_initial(sync_fixed(id)?, seconds) {
-            Err(error) if error.0 == "Relay returned HTTP 409" => {
-                let clock = rotation::paced_clock(&client, u64::MAX, |_| Ok(()));
-                let reader = self.client(&platform)?.with_relay_clock(&clock);
-                self.stage(&reader, &workspace, None)?;
-                self.acquire_initial_lease(&platform, &client)?
-            }
-            result => result?,
-        };
-        Ok(Arc::new(SyncLeaseAction {
-            lease: Mutex::new(lease),
-            started: Default::default(),
-        }))
     }
 
     pub fn create_invitation(
@@ -687,20 +623,6 @@ impl SyncGroupAction {
             .collect()
     }
 
-    pub(super) fn acquire_initial_lease(&self, platform: &Platform, client: &Client<'_>) -> SyncResult<Lease> {
-        use ararat_core::sync::transport::SNAPSHOT_CLEANUP;
-        let clock = rotation::paced_clock(client, u64::MAX, |_| Ok(()));
-        let paced = self.client(platform)?.with_relay_clock(&clock);
-        let seconds = client.time()?;
-        for _ in 0..88 {
-            match paced.acquire_initial(self.epoch.roster_tip(), seconds) {
-                Err(error) if error.0 == SNAPSHOT_CLEANUP => {}
-                result => return result,
-            }
-        }
-        paced.acquire_initial(self.epoch.roster_tip(), seconds)
-    }
-
 }
 
 #[uniffi::export]
@@ -711,66 +633,6 @@ pub fn sync_candidate_code(candidate: Vec<u8>) -> Result<String, CoreError> {
 
 fn device_ids(ids: Vec<Vec<u8>>) -> Result<Vec<Device>, CoreError> {
     ids.into_iter().map(sync_fixed).collect()
-}
-
-#[uniffi::export]
-pub fn restore_sync_group(
-    bytes: Vec<u8>,
-    platform: Arc<dyn SyncPlatform>,
-) -> Result<Arc<SyncGroupAction>, CoreError> {
-    let credentials = Credentials::read(bytes)?;
-    let adapter = Platform(platform);
-    let (bootstrap, roster) = credentials.verified_bootstrap(&adapter)?;
-    let device = ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(
-        &credentials.signing,
-    ));
-    if !roster.active_devices().iter().any(|(id, _)| *id == device) {
-        return Err(invalid("Signed roster no longer admits this device"));
-    }
-    let secrets = if bootstrap.epoch == credentials.epoch {
-        EpochSecrets {
-            content: Zeroizing::new(credentials.content),
-            recovery: Zeroizing::new(credentials.recovery),
-        }
-    } else {
-        let handoff = bootstrap
-            .handoff
-            .ok_or_else(|| invalid("The verified epoch handoff is unavailable."))?;
-        let keys = roster.open_handoff(bootstrap.epoch, &device, &credentials.sealing, &handoff)?;
-        EpochSecrets {
-            content: Zeroizing::new(keys[1]),
-            recovery: Zeroizing::new(keys[0]),
-        }
-    };
-    let epoch = Epoch::from_roster(roster, bootstrap.epoch, &secrets.content)?;
-    if epoch.roster_tip() != bootstrap.tip {
-        return Err(invalid("Bootstrap does not match the signed roster."));
-    }
-    Ok(Arc::new(SyncGroupAction {
-        download: Mutex::new(Some(Default::default())),
-        origin: credentials.origin.clone(),
-        operator: credentials.operator,
-        epoch: Arc::new(epoch),
-        secrets,
-        device: Arc::new(SyncDeviceAction {
-            keys: DeviceKeys {
-                signing: Zeroizing::new(credentials.signing),
-                sealing: Zeroizing::new(credentials.sealing),
-            },
-        }),
-    }))
-}
-
-impl Credentials {
-    fn verified_bootstrap(&self, adapter: &Platform) -> Result<(ararat_core::sync::transport::Bootstrap, Arc<Roster>), CoreError> {
-        let client = Client::new(adapter, &self.origin, self.group, self.generation, Zeroizing::new(self.signing))?;
-        let bootstrap = client.bootstrap(client.time()?, &self.operator)?;
-        let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
-        if bootstrap.epoch < self.epoch {
-            return Err(invalid("The relay returned an older epoch."));
-        }
-        Ok((bootstrap, Arc::new(roster)))
-    }
 }
 
 #[uniffi::export]
@@ -819,7 +681,7 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
         return Err(invalid(if replacing.is_some() { "Invalid replacement history" } else { "Bootstrap does not match the signed roster." }));
     }
     Ok(Arc::new(SyncGroupAction {
-        download: Mutex::new(Some(joining.and_then(|w| w.receive.lock().unwrap().join.take()).unwrap_or_default())),
+        download: Mutex::new(Some(joining.and_then(|w| w.join_download.lock().unwrap().take()).unwrap_or_default())),
         origin: credentials.origin.clone(), operator: credentials.operator, epoch: Arc::new(epoch),
         secrets, device: Arc::new(SyncDeviceAction { keys }),
     }))
@@ -829,66 +691,6 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
 #[derive(uniffi::Record)]
 pub struct SyncDailyLimit {
     pub reset: Option<u64>,
-}
-
-#[derive(uniffi::Record)]
-pub struct SyncReceipt {
-    pub group: Arc<SyncGroupAction>,
-    pub devices: Vec<SyncDeviceStatus>,
-    pub progress: String,
-    pub wait: Option<u64>,
-    pub waiting_for_lease: bool,
-    pub heads_changed: bool,
-    pub history_resume: Option<u64>,
-    pub daily_limit: Option<SyncDailyLimit>,
-    pub storage_full: Option<bool>,
-}
-
-#[uniffi::export]
-pub fn run_credential_sync(
-    workspace: Arc<WorkspaceStore>,
-    bytes: Vec<u8>,
-    platform: Arc<dyn SyncPlatform>,
-    send: bool,
-) -> Result<SyncReceipt, CoreError> {
-    let credentials = Credentials::read(bytes)?;
-    let result = workspace.receive_cycle(
-        crate::SyncCycle {
-            origin: credentials.origin.clone(),
-            group: credentials.group.to_vec(),
-            generation: credentials.generation.to_vec(),
-            genesis_key: credentials.genesis.to_vec(),
-            operator: credentials.operator.to_vec(),
-            device_seed: credentials.signing.to_vec(),
-            epoch_secret: credentials.content.to_vec(),
-            sealing_secret: Some(credentials.sealing.to_vec()),
-            prior_secret: None,
-            recovery_approval: None,
-            reenrollment_approval: None,
-        },
-        platform, send,
-    )?;
-    let group = Arc::new(SyncGroupAction {
-        download: Mutex::new(Some(Default::default())),
-        epoch: result.epoch,
-        origin: credentials.origin.clone(),
-        operator: credentials.operator,
-        secrets: EpochSecrets {
-            content: result.content,
-            recovery: result.recovery.unwrap_or_else(|| Zeroizing::new(credentials.recovery)),
-        },
-        device: Arc::new(SyncDeviceAction { keys: DeviceKeys {
-            signing: Zeroizing::new(credentials.signing),
-            sealing: Zeroizing::new(credentials.sealing),
-        }}),
-    });
-    let devices = group.devices(group.device.keys.candidate()?.id);
-    Ok(SyncReceipt {
-        group, devices, history_resume: result.history_resume, wait: result.wait, daily_limit: result.daily_limit,
-        waiting_for_lease: result.waiting_for_lease, heads_changed: result.heads_changed,
-        storage_full: result.storage_full,
-        progress: result.notice.unwrap_or(workspace.sync_writer_progress()?),
-    })
 }
 
 #[derive(uniffi::Record)]
