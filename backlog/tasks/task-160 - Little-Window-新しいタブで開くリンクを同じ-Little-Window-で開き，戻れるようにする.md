@@ -4,7 +4,7 @@ title: 'Little Window: 新しいタブで開くリンクを同じ Little Window 
 status: Review
 assignee: []
 created_date: '2026-12-23T18:33:05Z'
-updated_date: '2026-12-24T20:31:52Z'
+updated_date: '2026-12-24T20:42:34Z'
 labels:
   - unit:little-window-links
 dependencies: []
@@ -40,4 +40,10 @@ owner の決定（2026-12-24）．target=_blank のリンクは本体のタブ�
 2026-12-25: 実装の子が完了（8be12e13）．親が差分を読み，問題なし．残りは engine の build と，VM での手の確認（手順は reports/little-window-links.txt）
 
 2026-12-25: 親の確認に加えて，Claude Opus の子がレビュー中
+
+2026-12-25: Claude Opus のレビューで，統合を止める指摘が 2 件（reports/review-160.txt）．どちらも直した．
+- ポップアップとして開いた窓でリンクを押すと，リンク先が opener のページを操作できた → 別の Little Window で開く．
+- 本体に Browser が無いと⌘クリックのリンクが開かなかった → 作成を要求してから待つ．
+- 残す: 1 つ目のタブができる前に次のリンクを⌘クリックすると，先のリンクが知らせなしで消える．
+VM で見る: リンク先の window.opener が無いこと，本体のタブを全部閉じた後の⌘クリック
 <!-- SECTION:NOTES:END -->

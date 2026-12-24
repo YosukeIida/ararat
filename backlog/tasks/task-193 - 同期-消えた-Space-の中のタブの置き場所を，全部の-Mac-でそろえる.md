@@ -4,7 +4,7 @@ title: '同期: 消えた Space の中のタブの置き場所を，全部の Ma
 status: In Progress
 assignee: []
 created_date: '2026-12-24T19:06:16Z'
-updated_date: '2026-12-24T20:31:26Z'
+updated_date: '2026-12-24T20:42:34Z'
 labels:
   - unit:sync-removed-space
 dependencies: []
@@ -48,4 +48,8 @@ ordinal: 199000
 親の再起動で子が代わった．続きを新しい子（Codex）に渡した（sync-removed-space-3.md）．次は親が中継の試験を流し，別の子がレビューする
 
 2026-12-25: 実装が完了（556ccc43）．Claude Opus の子がレビュー中．親が中継の固定試験 450 件を流している
+
+2026-12-25: Claude Opus のレビューで，統合を止める退行が 1 件（reports/review-193.txt）．
+- 別の Mac が消したフォルダへ，開いているタブを移した直後に，Archive に出てページが閉じる．実装の子が直している（envelopes/pstack/sync-removed-space-4.md）．
+- 決定どおり: 旧 Preview で親の無くなった行は，更新すると Today から Archive に移る．Preview のリリースノートに書く．
 <!-- SECTION:NOTES:END -->

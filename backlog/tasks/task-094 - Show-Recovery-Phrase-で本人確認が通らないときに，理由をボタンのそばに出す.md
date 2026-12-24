@@ -1,10 +1,10 @@
 ---
 id: TASK-094
 title: Show Recovery Phrase で本人確認が通らないときに，理由をボタンのそばに出す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-18T06:35:27Z'
-updated_date: '2026-12-24T20:31:26Z'
+updated_date: '2026-12-24T20:42:34Z'
 labels:
   - unit:recovery-phrase-auth
 dependencies: []
@@ -33,4 +33,6 @@ design の VM（第 2 の更新 991b7e56）で Show Recovery Phrase を押して
 design の VM: Show Recovery Phrase を 2 回（AX とマウス）押した後も Connection は Up to date のままで，Device authentication failed. は出なかった．認証の応答が来ていない側とみる（窓も出ていない）．直すときは，応答を待つ間の表示と取り消し，canEvaluatePolicy の結果の表示を先に入れ，診断の記録で止まる箇所を確かめる．
 
 2026-12-25: 実装の子（Codex）に渡した．統合は次の Preview の後
+
+2026-12-25: 実装が完了（af8a8eb6）．親が差分を読み，書き写し中に 24 語の画面が閉じうる所を直した．Swift 176 件が合格．残りは別の子のレビュー（24 語を扱うため）と VM
 <!-- SECTION:NOTES:END -->

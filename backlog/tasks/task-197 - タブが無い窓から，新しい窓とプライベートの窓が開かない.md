@@ -1,10 +1,10 @@
 ---
 id: TASK-197
 title: タブが無い窓から，新しい窓とプライベートの窓が開かない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-updated_date: '2026-12-24T20:31:26Z'
+updated_date: '2026-12-24T20:42:34Z'
 labels:
   - unit:empty-window-new-window
 dependencies: []
@@ -37,4 +37,6 @@ ordinal: 203000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 実装の子（Codex）に渡した．統合は次の Preview の後
+
+2026-12-25: 原因は，選択中のタブが無い時に Chromium がコマンドを実行せず成功を返すこと．Open File，Delete Browsing Data，Name Window，Downloads，Extensions，Task Manager も同じ原因なので一緒に直した（0d153c02）．親が差分を読み，問題なし．残りは engine の build と VM
 <!-- SECTION:NOTES:END -->
