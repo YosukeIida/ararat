@@ -139,7 +139,23 @@ impl Replica<'_> {
     fn waits_for(&self, intent: &Intent, blocked: &BTreeSet<String>, local: &Workspace) -> Result<bool> {
         if blocked.is_empty() { return Ok(false); }
         if intent.depends_on(blocked, local)? { return Ok(true); }
-        Ok(self.image.unseen_items(intent, 0)?.iter().any(|(key, ..)| blocked.contains(&key.id)))
+        let removed = self.image.removed_roots(intent)?;
+        if removed.is_empty() { return Ok(false); }
+        let rows = self.image.state.winning();
+        for id in blocked {
+            let mut key = Key::v1("item", id);
+            let mut seen = BTreeSet::new();
+            while seen.insert(key.id.clone())
+                && let Some(raw) = rows.get(&key).and_then(|e| e.operation.body.as_deref())
+                && let Some(records::Body::Item(item)) = records::parse(&key, raw)?
+                && item.state == records::ItemState::Live
+                && let Some(parent) = item.membership.parent
+            {
+                if removed.contains_key(&parent) { return Ok(true); }
+                key = Key::v1("item", &parent);
+            }
+        }
+        Ok(false)
     }
 
     fn archive_before_deletion(&self, deletion: &Intent, now: u64, local: &Workspace) -> Result<Option<Intent>> {
