@@ -4,7 +4,7 @@ title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear A
 status: To Do
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-24T04:46:19Z'
+updated_date: '2026-12-24T04:53:14Z'
 labels: []
 dependencies: []
 priority: high
@@ -73,4 +73,6 @@ ordinal: 165000
 2026-12-24（560）: 相手がフォルダを削除し，受信前に手元で中のタブを Archive から戻すと，両方の Mac で Archive に入り，通知は無い．DB には残り，受信の後にもう一度戻せば Today に残る．旧方式での同じ順は未確認．
 
 2026-12-24（新しい損失の検査で発見）: Space を削除した直後に Clear Archive すると，確認の一覧に出ていた項目が Archive に残ることがある．もう一度 Clear すれば消える．TASK-178 の前からある．条件は未特定で，決まった手順では再現しない．
+
+2026-12-24: 名前か URL が約 1 MB を超えて送信を保留中のタブは，Clear Archive（全体）でも，一覧から隠れたまま削除が終わらない．相手の Mac には残る．再起動の後に画面から抜け出す方法は見つかっていない．db7b5aa4 でも同じ．行の Delete は TASK-183 で即時の削除に戻した．Clear でも，保留中の項目は同じ扱いにする案を先に見る．
 <!-- SECTION:NOTES:END -->
