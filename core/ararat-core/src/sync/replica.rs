@@ -313,10 +313,11 @@ fn activate(
                 .materialization_of(&local, &local, &pending, changed, true)?;
             if let Some(keys) = changed {
                 let winning = image.state.winning();
-                for space in &local.spaces {
-                    let key = Key::v1("space", &space.id);
+                let spaces = local.spaces.iter().map(|s| (Key::v1("space", &s.id), &s.profile));
+                let rules = local.routing_rules.values().map(|r| (Key::v1("routing_rule", &r.rule.id), &r.rule.profile));
+                for (key, profile) in spaces.chain(rules) {
                     if keys.contains(&key) && !pending.contains(&key) && !winning.contains_key(&key)
-                        && let Some(owner) = local.logical_profile_id(space.profile.directory())
+                        && let Some(owner) = local.logical_profile_id(profile.directory())
                         && winning.contains_key(&Key::v1("profile_deletion", &hex(&owner.0)))
                     {
                         ops.extend(records::deletion(&local, &key));
