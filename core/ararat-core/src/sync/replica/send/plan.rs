@@ -315,7 +315,7 @@ impl Image {
     fn rebase_held(
         &mut self,
         local: &Workspace,
-    ) -> Result<(BTreeSet<Key>, BTreeMap<String, String>)> {
+    ) -> Result<(BTreeSet<Key>, BTreeMap<String, Vec<String>>)> {
         self.queue.retain(|intent| intent.plan != Plan::Archive);
         let mut view = self.state.workspace(local)?;
         let mut removed = BTreeSet::new();
@@ -430,7 +430,7 @@ impl Image {
         let mut ordered = VecDeque::new();
         let mut free = Vec::new();
         let groups = all.grouping(&view, false)?;
-        let parents = groups.departures.values().collect::<BTreeSet<_>>();
+        let parents = groups.departures.values().flatten().collect::<BTreeSet<_>>();
         for unit in groups.units {
             let origins = unit
                 .iter()
@@ -678,12 +678,12 @@ impl Intent {
     fn block(
         &self,
         blocked: &mut BTreeSet<String>,
-        departures: &BTreeMap<String, String>,
+        departures: &BTreeMap<String, Vec<String>>,
     ) -> Result<()> {
         for op in &self.ops {
             blocked.insert(op.key.id.clone());
-            if let Some(parent) = departures.get(&op.key.id) {
-                blocked.insert(parent.clone());
+            if let Some(parents) = departures.get(&op.key.id) {
+                blocked.extend(parents.iter().cloned());
             }
             if let Some(raw) = &op.body
                 && let Some(records::Body::Space(space)) = records::parse(&op.key, raw)?
