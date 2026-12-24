@@ -144,6 +144,7 @@ pub struct Mac {
     backup_before_write: Mutex<Option<Box<dyn FnMut(&Mac, &str) + Send>>>,
     bad_slot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     omit_rotation: std::sync::atomic::AtomicBool,
+    omit_item: Mutex<Option<[u8; 32]>>,
     bad_page_head: std::sync::atomic::AtomicBool,
     old_page: Mutex<Option<Vec<u8>>>,
     reject_ack: Mutex<Option<u16>>,
@@ -368,6 +369,18 @@ impl SyncPlatform for Mac {
                 proofs.clear();
                 return Ok(SyncHttpResponse { status, retry_after, body: encode(&page) });
             }
+        }
+        if q.url.ends_with("/page") && status == 200
+            && self.omit_item.lock().unwrap().is_some()
+            && let Ok(mut page) = decode(&body, 2 * LOG_LIMIT)
+            && let Some(fields) = page.as_array_mut() && fields.len() == 6
+            && let Some(name) = self.omit_item.lock().unwrap().take()
+        {
+            let rows = fields[2].as_array_mut().unwrap();
+            let n = rows.len();
+            rows.retain(|row| row.as_array().unwrap()[1] != bytes(name));
+            assert_eq!(rows.len()+1, n);
+            return Ok(SyncHttpResponse { status, retry_after, body: encode(&page) });
         }
         if q.url.ends_with("/page") && status == 200 && self.bad_page_head.swap(false, SeqCst) {
             let mut page = decode(&body, 2 * LOG_LIMIT).unwrap();

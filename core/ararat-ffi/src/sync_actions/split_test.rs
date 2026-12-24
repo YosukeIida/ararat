@@ -4558,3 +4558,534 @@ fn lost_held_folder() {
     drain(&a, &mac, &group);
     assert_eq!(lost_notices(&a).len(), 500);
 }
+
+#[test]
+#[ignore]
+fn repaired_tab_is_protected_locally() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a,&mac,&group,&peer,&other);
+    let id = insert_tab(&peer.0,0);
+    let pin = insert_tab(&peer.0,1);
+    peer.0.show_space("w".into(),"home".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&peer.0,&other,&peer.1),0);
+    import(&a,1,"pin-default");
+    advance(61_000);
+    converge(&a,&mac,&group,&peer,&other);
+    let local = a.store.replica_local().unwrap();
+    assert!(a.store.with_replica(|r| Ok(r.state().winners().keys().all(|key| key.kind != "repaired_today"))).unwrap());
+    let at = local.repaired_today[&id];
+    let mut view = local.clone();
+    view.windows.clear();
+    view.last_selected.insert(id.clone(), 1);
+    let mut old = view.clone();
+    old.repaired_today.clear();
+    assert_eq!(ararat_core::sync::records::project(&view).unwrap(),ararat_core::sync::records::project(&old).unwrap());
+    assert!(!view.to_ops().iter().any(|op| matches!(op, Op::Put(Record::RepairedToday { .. }))));
+    old.auto_archive(at+1).unwrap();
+    assert!(old.is_archived(&id));
+    view.auto_archive(at+1).unwrap();
+    assert!(!view.is_archived(&id));
+    let a=restart(a,&dir,&mac);
+    assert_eq!(a.store.replica_local().unwrap().repaired_today[&id],at);
+    peer.0.rename_folder("w".into(),"folder".into(),"New".into()).unwrap();
+    advance(61_000);
+    converge(&a,&mac,&group,&peer,&other);
+    assert_eq!(a.store.replica_local().unwrap().repaired_today[&id],at);
+    assert_eq!(a.replica_pending().unwrap().edits,0);
+    a.move_item("w".into(),pin.clone(),"pin-named".into(),0,false).unwrap();
+    a.store.flush().unwrap();
+    assert!(!a.store.replica_local().unwrap().repaired_today.contains_key(&pin));
+    peer.0.archive_item("w".into(),id.clone()).unwrap();
+    advance(61_000);
+    converge(&a,&mac,&group,&peer,&other);
+    let v=a.store.replica_local().unwrap();
+    assert!(v.is_archived(&id));
+    assert!(!v.repaired_today.contains_key(&id));
+    peer.0.delete_archive_item("w".into(),id.clone()).unwrap();
+    advance(61_000);
+    converge(&a,&mac,&group,&peer,&other);
+    let v=a.store.replica_local().unwrap();
+    assert!(!v.items.contains_key(&id) && !v.repaired_today.contains_key(&id));
+}
+
+fn detached_user_tab(space: bool, expire: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let child = insert_tab(&peer.0, 0);
+    advance(61_000);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    import(&a, 1, "pin-default");
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let check = |w: &WorkspaceStore| {
+        let v = w.store.replica_local().unwrap();
+        assert_eq!(v.items[&child].membership.parent.as_deref(), Some("today-named"));
+        assert_eq!(v.items[&child].profile_id, v.items["today-named"].profile_id);
+        assert!(!v.is_archived(&child));
+    };
+    check(&a);
+    let w = || "w".to_string();
+    a.show_space(w(), "default".into()).unwrap();
+    if space { a.live_delete_space(w(), "default".into()).unwrap(); }
+    else { a.delete_folder(w(), "folder".into()).unwrap(); }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    check(&a);
+    check(&peer.0);
+    if expire {
+        advance_364_days(&a, &mac, &group, &peer, &other);
+        advance(2 * 86_400_000);
+    } else {
+        peer.0.show_space(w(), if space { "home" } else { "default" }.into()).unwrap();
+        let clear = peer.0.replica_clear_archive_preview(w()).unwrap();
+        eprintln!("clear={:?}",clear.iter().map(|x| &x.id).collect::<Vec<_>>());
+        assert!(!clear.iter().any(|x| x.id==child));
+        assert!(!clear.is_empty());
+        peer.0.confirm_replica_clear_archive(w(), clear).unwrap();
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    check(&a);
+    check(&peer.0);
+    assert!(!a.store.replica_local().unwrap().items.contains_key("tab-00000"));
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    check(&late.0);
+}
+
+#[test]
+#[ignore]
+fn foreign_folder_clear() { detached_user_tab(false, false); }
+#[test]
+#[ignore]
+fn foreign_space_clear() { detached_user_tab(true, false); }
+#[test]
+#[ignore]
+fn foreign_folder_expire() { detached_user_tab(false, true); }
+#[test]
+#[ignore]
+fn foreign_space_expire() { detached_user_tab(true, true); }
+
+#[test]
+#[ignore]
+fn missing_new_parent_row() {
+    let (a, mac, _, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let child = insert_tab(&peer.0, 0);
+    advance(61_000);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    import(&a, 1, "pin-default");
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let name = ararat_core::sync::crypto::item::ItemKeys::new(&group.secrets.content, group.epoch.group(), 1).name("item", "folder");
+    *other.omit_item.lock().unwrap() = Some(name);
+    let before = peer.0.store.replica_local().unwrap();
+    let err = peer.0.run_replica_sync(peer.1.credential_bytes().unwrap(),other.clone(),true,false).err().unwrap();
+    assert!(format!("{err:?}").contains("Missing or extra state rows"));
+    assert!(other.omit_item.lock().unwrap().is_none());
+    assert_eq!(before,peer.0.store.replica_local().unwrap());
+    advance(61_000);
+    assert_eq!(drain(&peer.0,&other,&peer.1),0);
+    assert_eq!(peer.0.store.replica_local().unwrap().items[&child].membership.parent.as_deref(),Some("today-named"));
+}
+fn missing_current_parent(reset: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let (j, m) = if reset {
+        peer.0.create_tab("w".into(),"https://offline.test/".into()).unwrap();
+        peer.0.store.flush().unwrap();
+        import(&a,1,"pin-default");
+        assert_eq!(drain(&a,&mac,&group),0);
+        for days in [15,16] {
+            advance(days * 86_400_000);
+            assert_eq!(drain(&a,&mac,&group),0);
+        }
+        advance(61_000);
+        let stopped = peer.0.run_replica_sync(peer.1.credential_bytes().unwrap(),other.clone(),true,false).unwrap();
+        let SyncReplicaProgress::Review { review } = stopped.progress else { panic!("expected reset") };
+        peer.0.confirm_replica_reset(review).unwrap();
+        (peer, other)
+    } else {
+        let (c, third) = second(&dir, "late");
+        (admit(&a,&mac,&group,&c,&third,dir.join("before-late").display().to_string()), third)
+    };
+    if !reset { import(&a,1,"pin-default"); } else { a.rename_folder("w".into(),"folder".into(),"New".into()).unwrap(); }
+    advance(61_000);
+    assert_eq!(drain(&a,&mac,&group),0);
+    let name = ararat_core::sync::crypto::item::ItemKeys::new(&group.secrets.content,group.epoch.group(),1).name("item","folder");
+    *m.omit_item.lock().unwrap() = Some(name);
+    let before = j.0.store.replica_local().unwrap();
+    advance(61_000);
+    let result = if reset {
+        j.0.run_replica_sync(j.1.credential_bytes().unwrap(),m.clone(),true,false).map(|_| ())
+    } else { install(&j,&m) };
+    eprintln!("omitted={} result={result:?}",m.omit_item.lock().unwrap().is_none());
+    assert!(m.omit_item.lock().unwrap().is_none());
+    let reason = if reset { "Invalid reset root" } else { "Current descriptor mismatch" };
+    assert!(format!("{:?}",result.err().unwrap()).contains(reason));
+    assert_eq!(before, j.0.store.replica_local().unwrap());
+}
+
+#[test]
+#[ignore]
+fn missing_parent_reset() { missing_current_parent(true); }
+#[test]
+#[ignore]
+fn missing_parent_join() { missing_current_parent(false); }
+
+fn imported_child(mode: &str) {
+    let (a, mac, dir, group) = creator();
+    import(&a, 0, "pin-named");
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let child = match mode {
+        "tab" => insert_tab(&a,0),
+        "split" => a.make_split("w".into(),insert_tab(&a,0),insert_tab(&a,1),crate::SplitSide::Right).unwrap().split,
+        _ => { a.create_folder("w".into(), "sub".into(), "Sub".into(), "folder".into(), 0, vec![]).unwrap(); "sub".into() }
+    };
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    import(&a, 0, "pin-default");
+    let check = |w:&WorkspaceStore| {
+        let v = w.store.replica_local().unwrap();
+        assert_eq!(v.items[&child].membership.parent.as_deref(),Some("today-named"));
+        assert_eq!(v.items[&child].profile_id,v.items["today-named"].profile_id);
+    };
+    check(&a);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let (c, third) = second(&dir, "late");
+    let joined = admit(&a, &mac, &group, &c, &third, dir.join("before-late").display().to_string());
+    install(&joined, &third).unwrap();
+    check(&c);
+    advance(61_000);
+    converge(&a,&mac,&group,&joined,&third);
+}
+
+#[test]
+#[ignore]
+fn imported_child_folder() { imported_child("folder"); }
+#[test]
+#[ignore]
+fn imported_child_split() { imported_child("split"); }
+#[test]
+#[ignore]
+fn imported_child_tab() { imported_child("tab"); }
+
+fn concurrent_placement(cycle: bool, n: usize, reset: bool, phrase: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, n, "pin-named");
+    let w=|| "w".to_owned();
+    if cycle { a.create_folder(w(), "side".into(), "Side".into(), "pin-named".into(), 0, vec![]).unwrap(); }
+    converge(&a,&mac,&group,&peer,&other);
+    let (c, third) = second(&dir, "absent");
+    let j = admit(&a,&mac,&group,&c,&third,dir.join("before-absent").display().to_string());
+    install(&j,&third).unwrap();
+    converge(&a,&mac,&group,&peer,&other);
+    assert_eq!(drain(&c,&third,&j.1),0);
+    if cycle {
+        a.move_item(w(),"folder".into(),"side".into(),0,false).unwrap();
+        peer.0.move_item(w(),"side".into(),"folder".into(),0,false).unwrap();
+    } else {
+        import(&a,n,"pin-default");
+        peer.0.create_folder(w(),"sub".into(),"Sub".into(),"folder".into(),0,vec![]).unwrap();
+    }
+    advance(61_000);
+    let (b, bg, o) = (peer.0.clone(), peer.1.clone(), other.clone());
+    if !cycle && n % 2 == 0 {
+        assert_eq!(drain(&b,&o,&bg),0);
+        assert_eq!(drain(&c,&third,&j.1),0);
+    }
+    let mut once = true;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_,url| {
+        if url.ends_with("/slot") && std::mem::take(&mut once) {
+            assert_eq!(drain(&b,&o,&bg),0);
+        }
+        false
+    }));
+    let left = drain(&a,&mac,&group);
+    eprintln!("A pending={left} limit={:?}",a.store.with_replica(|r|Ok(r.send_status()?.limit)).unwrap());
+    if cycle { assert_eq!(left,1); assert!(mac.log.lock().unwrap().iter().any(|r| r.2.ends_with("/release"))); }
+    else { assert_eq!(left,0); }
+    mac.before.lock().unwrap().take();
+    assert_eq!(peer.0.replica_pending().unwrap().edits,0);
+    if reset {
+        c.create_tab(w(),"https://offline.test/".into()).unwrap();
+        c.store.flush().unwrap();
+        for days in [15,16] { advance(days * 86_400_000); converge(&a,&mac,&group,&peer,&other); }
+        let stopped = c.run_replica_sync(j.1.credential_bytes().unwrap(),third.clone(),true,false).unwrap();
+        let SyncReplicaProgress::Review { review } = stopped.progress else { panic!("expected reset") };
+        c.confirm_replica_reset(review).unwrap();
+    }
+    if phrase {
+        let (fourth,platform) = second(&dir,"phrase");
+        let backup = dir.join("before-phrase").display().to_string();
+        fourth.initial_sync_backup(backup.clone()).unwrap();
+        let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
+            origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec()
+        }, platform.clone()).unwrap();
+        action.preview(backup,"{}".into(),vec![],platform).unwrap();
+    }
+    advance(61_000);
+    assert_eq!(drain(&c,&third,&j.1),0);
+    let v=c.store.replica_local().unwrap();
+    v.check_tree().unwrap();
+    if !cycle { assert_eq!(v.items["sub"].membership.parent.as_deref(),Some("today-named")); }
+    if reset { same_contents(&a,&c); return; }
+    let (late,_) = late_join(&c,&third,&dir,&j.1,false);
+    advance(61_000);
+    if cycle { same_contents(&late.0,&c); return; }
+    converge(&a,&mac,&group,&peer,&other);
+    same_contents(&a,&c);
+    same_contents(&a,&late.0);
+}
+
+#[test]
+#[ignore]
+fn competing_profile() { concurrent_placement(false,1,false,false); }
+#[test]
+#[ignore]
+fn competing_cycle() { concurrent_placement(true,1,false,false); }
+#[test]
+#[ignore]
+fn competing_reset() { concurrent_placement(false,1,true,false); }
+#[test]
+#[ignore]
+fn competing_phrase() { concurrent_placement(false,1,false,true); }
+#[test]
+#[ignore]
+fn cycle_phrase() { concurrent_placement(true,1,false,true); }
+
+#[test]
+#[ignore]
+fn random_placement() {
+    let seed: u64 = std::env::var("ARARAT_RANDOM_SEED").unwrap_or_else(|_| "90640".into()).parse().unwrap();
+    let mut rng = Dice(seed.wrapping_mul(7919).wrapping_add(1));
+    let cycle = rng.gen_bool(0.3);
+    let n = rng.gen_range(0..21) as usize;
+    let phrase = rng.gen_bool(0.4);
+    eprintln!("seed={seed} cycle={cycle} tabs={n} phrase={phrase}");
+    concurrent_placement(cycle,n,false,phrase);
+}
+
+#[test]
+#[ignore]
+fn space_changes_while_a_tab_is_added() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a,0,"pin-named");
+    a.show_space("w".into(),"named".into()).unwrap();
+    a.create_space("w".into(),"Moving".into(),"moving".into()).unwrap();
+    advance(61_000);
+    converge(&a,&mac,&group,&peer,&other);
+    peer.0.show_space("w".into(),"moving".into()).unwrap();
+    let id=gone_tab(&peer.0,"mine");
+    advance(61_000);
+    assert_eq!(drain(&peer.0,&other,&peer.1),0);
+    {
+        let mut live = a.workspace.lock().unwrap();
+        let mut moved = live.spaces.iter().find(|s|s.id=="moving").unwrap().clone();
+        moved.profile = live.spaces.iter().find(|s|s.id=="default").unwrap().profile.clone();
+        let op=Op::Put(Record::Space(moved));
+        live.apply(&op);
+        a.store.write_confirmed(vec![op]).unwrap();
+    }
+    advance(61_000);
+    converge(&a,&mac,&group,&peer,&other);
+    let (late,_)=late_join(&a,&mac,&dir,&group,false);
+    for w in [&a,&peer.0,&late.0] {
+        let v = w.store.replica_local().unwrap();
+        assert_eq!(v.items[&id].membership.parent.as_deref(),Some("today-named"));
+        assert_eq!(v.items[&id].profile_id,v.items["today-named"].profile_id);
+    }
+}
+
+#[test]
+#[ignore]
+fn publish_previous_import() {
+    FIXED_TIME.store(true, SeqCst);
+    let (a, mac, dir) = populated_workspace(3);
+    import(&a,0,"pin-named");
+    let id = insert_tab(&a,0);
+    {
+        let mut v = a.workspace.lock().unwrap();
+        let mut item=v.items["folder"].clone();
+        item.profile_id=v.logical_profile_id("Default");
+        item.membership.parent=Some("pin-default".into());
+        let op=Op::Put(Record::Item(item));
+        v.apply(&op);
+        a.store.write_confirmed(vec![op]).unwrap();
+    }
+    let a=restart(a,&dir,&mac);
+    let backup=dir.join("before").display().to_string();
+    let g=a.prepare_replica_genesis(loopback().into(), GENERATION.to_vec(), backup.clone(), "{}".into()).unwrap();
+    let request=&g.genesis.request;
+    let proof=encode(&array([request.value(),bytes(request.sign(&OPERATOR))]));
+    let group=g.confirm_replica_provision(public_key(&OPERATOR).to_vec(),proof,mac.clone()).unwrap();
+    let preview=group.replica_preview(backup.clone(),"{}".into(),mac.clone()).unwrap();
+    group.install_replica(a.clone(),backup,preview.approval,"{}".into(),mac.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a,&mac,&group),0);
+    let (late,_)=late_join(&a,&mac,&dir,&group,false);
+    assert_eq!(late.0.store.replica_local().unwrap().items[&id].membership.parent.as_deref(),Some("today-named"));
+}
+
+
+fn add_nested(w: &WorkspaceStore, id: &str, parent: &str) {
+    w.create_folder("w".into(), id.into(), id.into(), parent.into(), 0, vec![]).unwrap();
+}
+
+fn named_tab(w: &WorkspaceStore, name: &str) -> String {
+    w.show_space("w".into(), "named".into()).unwrap();
+    w.create_tab("w".into(), format!("https://{name}.test")).unwrap();
+    w.store.replica_local().unwrap().selected("w").unwrap().to_owned()
+}
+
+fn assert_named_sub(w: &WorkspaceStore, shared_parent: &str) {
+    let view = w.store.replica_local().unwrap();
+    assert_eq!(view.items["sub"].membership.parent.as_deref(), Some("today-named"));
+    assert_eq!(view.items["sub"].profile_id, view.items["today-named"].profile_id);
+    w.store.with_replica(|r| {
+        let items = r.state().winners();
+        let read = |id: &str| {
+            let (_, e) = items.iter().find(|(k, _)| k.kind == "item" && k.id == id).unwrap();
+            serde_json::from_slice::<serde_json::Value>(e.operation.body.as_ref().unwrap()).unwrap()
+        };
+        let sub = read("sub");
+        assert_eq!(sub["membership"]["parent"], shared_parent);
+        if shared_parent == "folder" { assert_ne!(sub["profile"], read("folder")["profile"]); }
+        Ok(())
+    }).unwrap();
+}
+
+fn profile_move(deep: bool) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, AdmittedPeer, Arc<Mac>) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 4, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    add_nested(&peer.0, "sub", "folder");
+    if deep { add_nested(&peer.0, "inner", "sub"); }
+    advance(61_000);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    import(&a, 4, "pin-default");
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_named_sub(&a, "folder");
+    (a, mac, dir, group, peer, other)
+}
+
+#[test]
+#[ignore]
+fn edits_inside_a_folder_left_behind_by_a_profile_move_sync() {
+    let (a, mac, dir, group, mut peer, other) = profile_move(false);
+    let b = &peer.0;
+    b.create_folder("w".into(), "wrap".into(), "Wrap".into(), "sub".into(), 0, vec!["tab-00001".into()]).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    b.show_space("w".into(), "named".into()).unwrap();
+    b.create_tab("w".into(), "https://later.test".into()).unwrap();
+    let later = b.store.replica_local().unwrap().selected("w").unwrap().to_owned();
+    b.move_item("w".into(), later.clone(), "sub".into(), 0, false).unwrap();
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    b.store.flush().unwrap();
+    peer.0 = open(&dir.join("b.sqlite"), other.clone());
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for w in [&a, &peer.0, &late.0] {
+        assert_named_sub(w, "today-named");
+        let view = w.store.replica_local().unwrap();
+        for id in ["wrap", &later] {
+            assert_eq!(view.items[id].membership.parent.as_deref(), Some("sub"));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn deeper_profile_move() {
+    let (a, mac, dir, group, peer, other) = profile_move(true);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    assert_named_sub(&peer.0, "folder");
+    let leaf = named_tab(&peer.0, "leaf");
+    peer.0.move_item("w".into(), leaf.clone(), "inner".into(), 0, false).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for w in [&a, &peer.0, &late.0] {
+        assert_named_sub(w, "today-named");
+        let view = w.store.replica_local().unwrap();
+        assert_eq!(view.items["inner"].membership.parent.as_deref(), Some("sub"));
+        assert_eq!(view.items[&leaf].membership.parent.as_deref(), Some("inner"));
+    }
+}
+
+fn competing_profile_edits(back: bool) {
+    let (a, mac, dir, group, peer, other) = profile_move(false);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    let from_b = named_tab(&peer.0, "from-b");
+    let from_a = named_tab(&a, "from-a");
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    peer.0.move_item("w".into(), from_b.clone(), "sub".into(), 0, false).unwrap();
+    if back { import(&a, 4, "pin-named"); } else {
+        a.move_item("w".into(), from_a.clone(), "sub".into(), 0, false).unwrap();
+    }
+    advance(61_000);
+    for (w, m, g) in [(&peer.0, &other, &peer.1), (&a, &mac, &group)] {
+        m.commit_bodies.lock().unwrap().replace(Vec::new());
+        *m.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/commit")));
+        for _ in 0..4 {
+            if w.run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true, false).is_err() { break; }
+            assert_ne!(w.store.with_replica(|r| Ok(r.send_status()?.limit)).unwrap(),
+                Some(ararat_core::sync::replica::Limit::Validation));
+        }
+        m.before.lock().unwrap().take();
+        assert_eq!(m.commit_bodies.lock().unwrap().take().unwrap().len(), 1);
+        advance(61_000);
+    }
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for w in [&a, &peer.0, &late.0] {
+        let view = w.store.replica_local().unwrap();
+        let children = view.children("sub");
+        assert_eq!(children.len(), if back { 1 } else { 2 });
+        assert!(children.iter().any(|child| child.id == from_b));
+        if back {
+            assert_eq!(view.items["folder"].membership.parent.as_deref(), Some("pin-named"));
+            assert_eq!(view.items["sub"].profile_id, view.items["today-named"].profile_id);
+        } else {
+            assert_named_sub(w, "today-named");
+            assert!(children.iter().any(|child| child.id == from_a));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn simultaneous_profile_repairs() { competing_profile_edits(false); }
+
+#[test]
+#[ignore]
+fn return_during_profile_repair() { competing_profile_edits(true); }
+
+#[test]
+#[ignore]
+fn invalid_direct_profile_parent_stays_held() {
+    let (a, mac, _, group, _, _) = profile_move(false);
+    let bad = named_tab(&a, "bad-parent");
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let original = a.store.replica_local().unwrap();
+    let mut invalid = original.clone();
+    invalid.items.get_mut(&bad).unwrap().membership.parent = Some("not-a-parent".into());
+    a.store.with_replica(|r| r.queue_workspace(&original, &invalid)).unwrap();
+    for _ in 0..2 {
+        advance(61_000);
+        a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
+        let status = a.store.with_replica(|r| r.send_status()).unwrap();
+        assert_eq!(status.limit, Some(ararat_core::sync::replica::Limit::Validation));
+        assert_eq!(status.pending.edits, 1);
+    }
+}

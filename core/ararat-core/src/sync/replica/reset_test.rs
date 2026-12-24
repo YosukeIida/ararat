@@ -4243,6 +4243,41 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
             orphan.merge_verified(dot, &[], clock, partial)?;
             assert_eq!(orphan.check_received(&prior, &clocks).unwrap_err().0, "Unverified item reference");
             orphan.check_current(&prior, &clocks)?;
+            assert!(orphan.check_sent(&prior, clock).is_err());
+            let mut other = ws.clone();
+            other.profile_bindings.insert("Profile 1".into(), crate::model::ProfileId([9; 16]));
+            other.profile_names.insert("Profile 1".into(), crate::model::ProfileName { name: "Other".into(), user_renamed: true });
+            other.create_space("w", "Other", "other").unwrap();
+            other.spaces.iter_mut().find(|s| s.id == "other").unwrap().profile = crate::model::Profile::from_directory("Profile 1");
+            let root = other.spaces.iter().find(|s| s.id == "home").unwrap().pinned.clone();
+            other.create_folder("parent", "Parent", &root, 0, &[]).unwrap();
+            other.items.get_mut("parent").unwrap().membership.hlc = ws.items[&tab].membership.hlc.clone();
+            other.create_tab("w", "https://leaf.test/").unwrap();
+            let leaf = other.selected("w").unwrap().to_owned();
+            other.items.get_mut(&leaf).unwrap().membership.hlc = ws.items[&tab].membership.hlc.clone();
+            for target in ["parent", &root, &leaf] {
+                let child = other.items.get_mut(&tab).unwrap();
+                child.profile_id = Some(crate::model::ProfileId([9; 16]));
+                child.membership.parent = Some(target.into());
+                let mut edits = Vec::new();
+                for (key, body) in records::project(&other)? {
+                    edits.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+                }
+                let mut merged = State::default();
+                assert!(merged.merge_verified(dot, &[dot], clock, edits.clone()).is_err());
+                merged.merge_verified(dot, &[], clock, edits)?;
+                assert!(merged.check_changes(&prior, clock).is_err());
+                assert!(merged.check_sent(&prior, clock).is_err());
+                if target == leaf {
+                    assert!(merged.check_received(&prior, &clocks).is_err());
+                    assert!(merged.check_current(&prior, &clocks).is_err());
+                } else {
+                    merged.check_received(&prior, &clocks)?;
+                    merged.check_current(&prior, &clocks)?;
+                    let view = merged.workspace(&other)?;
+                    assert_eq!(view.space_of(&tab).unwrap().id, "other");
+                }
+            }
             for cycle in [false, true] {
                 let mut broken = ws.clone();
                 if cycle {
@@ -4263,8 +4298,20 @@ fn movement_clock_needs_history_on_send_and_receive() -> Result<()> {
                     edits.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
                 }
                 invalid.merge_verified(dot, &[], clock, edits)?;
-                assert_eq!(invalid.check_received(&prior, &clocks).unwrap_err().0, "Unverified item reference");
-                assert_eq!(invalid.check_current(&prior, &clocks).unwrap_err().0, "Unverified item reference");
+                assert!(invalid.check_changes(&prior, clock).is_err());
+                assert!(invalid.check_sent(&prior, clock).is_err());
+                if cycle {
+                    invalid.check_received(&prior, &clocks)?;
+                    invalid.check_current(&prior, &clocks)?;
+                    let view = invalid.workspace(&ws)?;
+                    view.check_tree().unwrap();
+                    for id in ["inner", "outer"] {
+                        assert_eq!(view.space_of(id).map(|s| s.id.as_str()), Some("home"), "{:?}", view.items.get(id));
+                    }
+                } else {
+                    assert!(invalid.check_received(&prior, &clocks).is_err());
+                    assert!(invalid.check_current(&prior, &clocks).is_err());
+                }
             }
         }
         state.merge_verified(dot, &[], clock, ops)?;
@@ -4435,5 +4482,29 @@ fn reset_writer_rotates_then_recreates_below_known_deletion_http() -> Result<()>
     group.settle(&mut macs)?;
     assert_eq!(live_keys(&macs[0]), ["again", "keep", "later"]);
     assert_eq!(macs[0].state().frontiers(), macs[1].state().frontiers());
+    Ok(())
+}
+
+#[test]
+fn today_protection_does_not_change_publication_or_join_review() -> Result<()> {
+    use crate::sync::initial::{Choices, creator_preview, review_version};
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://protection.test/").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    let preview = |w: &Workspace| creator_preview([5; 16], w, &Choices::default());
+    let before = preview(&ws)?;
+    let rows = records::project(&ws)?;
+    let review = review_version(&rows, Some(&ws))?;
+    ws.repaired_today.insert(tab.clone(), 555);
+    assert_eq!(rows, records::project(&ws)?);
+    assert_eq!(review, review_version(&rows, Some(&ws))?);
+    let after = preview(&ws)?;
+    assert_eq!(before.approved_content, after.approved_content);
+    assert_eq!(before.added, after.added);
+    ws.apply(&crate::model::Op::Delete(crate::model::Kind::Item, tab.clone()));
+    assert!(!ws.repaired_today.contains_key(&tab));
     Ok(())
 }
