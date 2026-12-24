@@ -159,6 +159,12 @@ public class URLFieldButton: NSButton {
     // required 24 pt height would render a 33 pt frame. The board's 24 x 24 is the frame.
     public override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
+    public override func viewDidHide() {
+        super.viewDidHide()
+        isHovered = false
+        isPressed = false
+    }
+
     func showPasswordOffer(_ title: String?) {
         isHidden = title == nil
         setAccessibilityLabel(title ?? "")

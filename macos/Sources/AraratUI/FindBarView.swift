@@ -3,11 +3,20 @@ import AppKit
 @MainActor
 public final class FindBarView: NSView, NSTextFieldDelegate {
     public let field = NSTextField()
+    private let icon = NSImageView()
+    private let divider = NSView()
+    var checkAnnouncement: ((String) -> Void)?
+
+    package static func frame(in page: NSRect, flipped: Bool) -> NSRect {
+        let width = min(380, max(0, page.width - 16))
+        return NSRect(x: page.maxX - 8 - width, y: flipped ? page.minY + 8 : page.maxY - 48, width: width, height: 40)
+    }
+
     private let count = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
-    private let previous = NSButton()
-    private let next = NSButton()
-    private let close = NSButton()
+    private let previous = PageOverlayButton(frame: .zero)
+    private let next = PageOverlayButton(frame: .zero)
+    private let close = PageOverlayButton(frame: .zero)
     public var onAction: (String, String, NSRange, String, String) -> Void = { _, _, _, _, _ in }
     var scheduleSpinnerStart: (TimeInterval, DispatchWorkItem) -> Void = { delay, work in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -26,18 +35,23 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
     public override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
         layer?.cornerRadius = 8
-        layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.separatorColor.cgColor
-        field.placeholderString = "Find in page"
+        layer?.masksToBounds = false
+        layer?.shadowOpacity = 0.26
+        layer?.shadowRadius = 12
+        layer?.shadowOffset = NSSize(width: 0, height: -4)
+        icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        icon.setAccessibilityElement(false)
+        divider.wantsLayer = true
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
         field.setAccessibilityLabel("Find in page")
         count.identifier = NSUserInterfaceItemIdentifier("find-match-count")
-        count.font = .systemFont(ofSize: 12)
-        count.alignment = .left
+        count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        count.alignment = .right
         count.lineBreakMode = .byTruncatingTail
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -47,18 +61,19 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
         field.delegate = self
         for (button, symbol, label) in [(previous, "chevron.up", "Previous match"),
                                         (next, "chevron.down", "Next match"), (close, "xmark", "Close find")] {
-            let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+            let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(configuration)
             button.imagePosition = .imageOnly
             button.setAccessibilityLabel(label)
             button.toolTip = label
             button.target = self
-            button.isBordered = false
         }
         previous.action = #selector(previousMatch)
         next.action = #selector(nextMatch)
         close.action = #selector(closeFind)
-        for view in [field, count, spinner, previous, next, close] as [NSView] { addSubview(view) }
+        for view in [field, count, spinner, previous, next, close, icon, divider] as [NSView] { addSubview(view) }
+        updateColors()
+        updateResultPresentation()
     }
 
     @available(*, unavailable)
@@ -66,26 +81,63 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
-        layer?.borderColor = NSColor.separatorColor.cgColor
+        updateColors()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didUpdateNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(updateFocus),
+                                                   name: NSWindow.didUpdateNotification, object: window)
+        }
+        updateFocus()
+    }
+
+    @objc private func updateFocus() {
+        let width: CGFloat = hasFocus ? 2 : 1
+        guard layer?.borderWidth != width else { return }
+        applyBorder(PageOverlayColors(effectiveAppearance))
+    }
+
+    private func applyBorder(_ colors: PageOverlayColors) {
+        layer?.borderWidth = hasFocus ? 2 : 1
+        layer?.borderColor = (hasFocus ? colors.accent : colors.edge).cgColor
+    }
+
+    private func updateColors() {
+        let colors = PageOverlayColors(effectiveAppearance)
+        layer?.backgroundColor = colors.surface.cgColor
+        divider.layer?.backgroundColor = colors.edge.cgColor
+        field.textColor = colors.text
+        field.placeholderAttributedString = NSAttributedString(string: "Find in page", attributes: [.foregroundColor: colors.secondary])
+        icon.contentTintColor = colors.secondary
+        count.textColor = matches == 0 && finalUpdate && !field.stringValue.isEmpty ? colors.warning : colors.secondary
+        applyBorder(colors)
     }
 
     public override func layout() {
         super.layout()
-        let inset: CGFloat = bounds.width < 168 ? 4 : 8
-        let buttonWidth = min(25, max(0, (bounds.width - 2 * inset) / 5))
-        let controlsX = bounds.width - inset - (3 * buttonWidth + 4)
-        let countWidth = min(64, max(0, (controlsX - inset) / 2))
-        let countX = controlsX - countWidth - 2
+        let compact = bounds.width < 300
+        let inset: CGFloat = compact ? 3 : 6
+        let buttonWidth = min(compact ? 24 : 28, max(0, (bounds.width - 2 * inset - 8) / 5))
+        let controlsX = bounds.width - inset - (3 * buttonWidth + 8)
+        icon.isHidden = compact
+        icon.frame = NSRect(x: 12, y: 12, width: 16, height: 16)
+        divider.isHidden = compact
+        divider.frame = NSRect(x: controlsX - 10, y: 11, width: 1, height: 18)
+        let fieldX: CGFloat = compact ? inset : 35
+        let countWidth = min(compact ? 64 : 68, max(0, (controlsX - fieldX - (compact ? 2 : 19)) / 2))
+        let countX = controlsX - countWidth - (compact ? 2 : 19)
         let fieldHeight = field.intrinsicContentSize.height
         let countHeight = count.intrinsicContentSize.height
-        field.frame = NSRect(x: inset, y: (bounds.height - fieldHeight) / 2,
-                             width: max(0, countX - inset - 4), height: fieldHeight)
+        field.frame = NSRect(x: fieldX, y: (bounds.height - fieldHeight) / 2,
+                             width: max(0, countX - fieldX - 4), height: fieldHeight)
         count.frame = NSRect(x: countX, y: (bounds.height - countHeight) / 2, width: countWidth, height: countHeight)
         let spinnerSize = min(14, countWidth)
         spinner.frame = NSRect(x: countX, y: (bounds.height - spinnerSize) / 2, width: spinnerSize, height: spinnerSize)
         for (index, button) in [previous, next, close].enumerated() {
-            button.frame = NSRect(x: controlsX + CGFloat(index) * (buttonWidth + 2), y: 6, width: buttonWidth, height: 24)
+            button.frame = NSRect(x: controlsX + CGFloat(index) * (buttonWidth + 4), y: 6, width: buttonWidth, height: 28)
         }
     }
 
@@ -121,6 +173,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
         updateResultPresentation()
         if !isHidden && (state["focus"] as? Bool ?? false) {
             window?.makeFirstResponder(field)
+            updateFocus()
             if !marked, let editor = field.currentEditor(), let start = state["start"] as? Int,
                let end = state["end"] as? Int, start >= 0, end >= start, end <= (field.stringValue as NSString).length {
                 editor.selectedRange = NSRange(location: start, length: end - start)
@@ -145,10 +198,17 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
     private func updateResultPresentation() {
         let hasQuery = !field.stringValue.isEmpty
         let notFound = hasQuery && matches == 0 && finalUpdate
-        count.stringValue = notFound ? "Not found" : (hasQuery && !searching && matches > 0 ? "\(max(0, ordinal)) of \(matches)" : "")
-        count.textColor = notFound ? .systemRed : .secondaryLabelColor
-        previous.isEnabled = !notFound
-        next.isEnabled = !notFound
+        let result = notFound ? "Not found" : (hasQuery && !searching && matches > 0 ? "\(max(0, ordinal)) of \(matches)" : "")
+        let colors = PageOverlayColors(effectiveAppearance)
+        count.textColor = notFound ? colors.warning : colors.secondary
+        if result != count.stringValue {
+            count.stringValue = result
+            if !isHidden && !result.isEmpty {
+                ToastPresentation.announce(result, from: count, checking: checkAnnouncement)
+            }
+        }
+        previous.isEnabled = hasQuery && !notFound
+        next.isEnabled = previous.isEnabled
         if searching, pendingSpinnerStart?.requestID == requestID { return }
         pendingSpinnerStart?.work.cancel()
         pendingSpinnerStart = nil

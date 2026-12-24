@@ -109,7 +109,6 @@ final class PeekController {
         guard let runtime else { return }
         previews.discard { !$0.page.sourceValid }
         let next = previews.preview(for: runtime.hasUsableHost ? runtime.host?.activeItemId() : nil)
-        if next != nil { card.veilColor = runtime.isPrivateWindow ? .black : runtime.container?.pageOverlayBackdrop }
         if next === presented {
             card.display(next?.page)
             if let next, next.focusOnFirstPaint, next.page.readyForFocus {

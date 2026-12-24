@@ -1907,6 +1907,8 @@ class PeekObserver : public content::WebContentsObserver {
   PeekObserver(content::WebContents* contents, ARPeek* peek)
       : content::WebContentsObserver(contents), peek_(peek) {}
 
+  void LoadProgressChanged(double) override { [peek_ queueChange]; }
+  void DidChangeVisibleSecurityState() override { [peek_ queueChange]; }
   void DidStartLoading() override { [peek_ queueChange]; }
   void DidStopLoading() override { [peek_ queueChange]; }
   void DidFirstVisuallyNonEmptyPaint() override { [peek_ queueChange]; }
@@ -1971,6 +1973,18 @@ class PeekObserver : public content::WebContentsObserver {
 }
 
 - (content::WebContents*)source { return source_tab_.contents; }
+
+- (NSString*)security {
+  auto* contents = self.contents;
+  if (!contents || contents->GetVisibleURL() != contents->GetLastCommittedURL())
+    return @"none";
+  return AraratSecurityLevel(contents);
+}
+
+- (double)loadProgress {
+  auto* contents = self.contents;
+  return contents && contents->IsLoading() ? contents->GetLoadProgress() : 0;
+}
 
 - (BOOL)sourceValid {
   ARWindowHost* host = host_;

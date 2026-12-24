@@ -614,8 +614,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     positionFindBar()
   }
   func positionFindBar() {
-    let width = min(380, findPageRect.width)
-    let frame = NSRect(x: findPageRect.maxX - width, y: findPageRect.maxY - 36, width: width, height: 36)
+    let frame = FindBarView.frame(in: findPageRect, flipped: rootView.isFlipped)
     findBar.frame = findBar.superview.map { $0.convert(frame, from: rootView) } ?? frame
   }
 
@@ -624,7 +623,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     rootView.addSubview(card)
     card.frame = rootView.bounds
     card.autoresizingMask = [.width, .height]
-    findBar.frame = NSRect(x: max(0, rootView.bounds.width - 380), y: max(0, rootView.bounds.height - 36), width: 380, height: 36)
+    findBar.frame = FindBarView.frame(in: rootView.bounds, flipped: rootView.isFlipped)
     findBar.autoresizingMask = [.minXMargin, .minYMargin]
     findBar.isHidden = true
     rootView.addSubview(findBar)

@@ -142,7 +142,9 @@ public struct SiteState {
 
     /// The site-controls footer's pill (P4, 2026-11-15): Arc's two words, and a quiet line for a
     /// page with no connection information (an error page, a local page).
-    public var securityPillTitle: String {
+    public var securityPillTitle: String { Self.securityPillTitle(security) }
+
+    package static func securityPillTitle(_ security: String) -> String {
         switch security {
         case "secure": return "Secure"
         case "not_secure", "error": return "Not Secure"
@@ -166,7 +168,9 @@ public struct SiteState {
         }
     }
 
-    public var securitySymbol: String {
+    public var securitySymbol: String { Self.securitySymbol(security) }
+
+    package static func securitySymbol(_ security: String) -> String {
         switch security {
         case "secure": return "lock.fill"
         case "not_secure": return "exclamationmark.triangle.fill"

@@ -241,6 +241,8 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 };
 
 @protocol ARPeekAPI <ARCheckPageAPI>
+@property(nonatomic, readonly, copy) NSString* security;
+@property(nonatomic, readonly) double loadProgress;
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, readonly, copy) NSString* title;
 @property(nonatomic, readonly, copy) NSString* url;

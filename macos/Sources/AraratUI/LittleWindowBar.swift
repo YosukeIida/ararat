@@ -296,6 +296,13 @@ final class LittleWindowBarButton: LittleWindowActionButton {
         updateFill()
     }
 
+    override func viewDidHide() {
+        super.viewDidHide()
+        hovering = false
+        pressed = false
+        updateFill()
+    }
+
     @objc private func clicked(_ sender: Any?) {}
 
     var checkPressed: Bool { pressed }
