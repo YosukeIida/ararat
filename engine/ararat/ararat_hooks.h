@@ -19,6 +19,8 @@ namespace content { class WebContents; }
 namespace content { class NavigationThrottleRegistry; }
 class GURL;
 extern base::OnceClosure (*g_ararat_quit_url)(base::OnceClosure);
+namespace content { struct OpenURLParams; }
+extern bool (*g_ararat_open_command_link)(content::WebContents*, const content::OpenURLParams&);
 extern bool (*g_ararat_adopt_link_peek)(content::WebContents*, const GURL&,
                                       std::unique_ptr<content::WebContents>&);
 extern base::OnceClosure (*g_ararat_page_translation)(content::WebContents*, std::u16string&);

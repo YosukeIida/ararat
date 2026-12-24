@@ -322,6 +322,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (nullable NSString*)windowHost:(id<ARWindowHostAPI>)host windowTitleForPresentedPage:(nullable NSString*)pageTitle;
 - (void)tabCloseCancelled:(NSString*)itemId commandId:(NSString*)commandId;
 - (BOOL)isLittleWindowForWindowHost:(id<ARWindowHostAPI>)host;
+- (void)windowHost:(id<ARWindowHostAPI>)host openLittleLink:(NSString*)url
+          navigate:(NSString* _Nullable (^)(id<ARWindowHostAPI> destination, NSString* _Nullable item))navigate;
 - (BOOL)shiftClickPeekEnabledForWindowHost:(id<ARWindowHostAPI>)host;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host allowsAutomaticPeekFromTab:(id<ARTabAPI>)tab;
 - (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab

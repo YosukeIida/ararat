@@ -101,3 +101,4 @@ ararat/quit-downloads.patch
 ararat/quit-browsers-only.patch
 ararat/respect-window-restoration.patch
 ararat/quit-stay-fix.patch
+ararat/little-window-links.patch

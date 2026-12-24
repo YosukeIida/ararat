@@ -56,7 +56,8 @@ import Testing
     func querySearchSuggestions(_ text: String, completion: ([[String: String]]) -> Void) {}
     var pages: [PopupNavigationTab] = []
     @objc(tabs) func tabs() -> [Any] { pages }
-    @objc(setProfileDirectory:) func setProfileDirectory(_ profile: String) -> Bool { true }
+    @objc(setProfileDirectory:) func setProfileDirectory(_ profile: String) -> Bool { self.profile = profile; return true }
+    @objc(hasBrowserForProfile:) func hasBrowser(forProfile name: String) -> Bool { name == profile }
     var extensions: [[String: Any]] = []
     @objc(extensionActionsWithIconSize:)
     func extensionActions(withIconSize size: UInt) -> [[String: Any]] { extensions }
@@ -703,4 +704,57 @@ func littleWindowHistoryFollowsOnlyTheActivePage() {
     #expect(!model.canGoBack && !model.canGoForward)
     model.updateHistory(active: "gone", tabs: rows)
     #expect(!model.canGoBack && !model.canGoForward)
+}
+
+@Test(arguments: ["Default", "Profile 1", "Without spaces"]) @MainActor
+func littleWindowCommandLinkUsesTheDestinationShownInTheBar(profile: String) async throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    let origin = Runtime(windowID: "origin", awaitingInitialTabStrip: true)
+    let main = LittleWindowNavigationHost()
+    main.closing = false
+    origin.host = try #require(main as? any ARWindowHostAPI)
+    origin.adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin",
+                                       card: NSView(), seedLittleWindow: true, session: session)
+    origin.workspace = WorkspaceAdapter(windowID: "origin", session: session)
+    origin.snapshot = try session.queue.sync { try #require(session.store).snapshot(windowId: "origin") }
+    let page = LittleWindowNavigationHost()
+    page.closing = false
+    page.profile = profile
+    let popup = PopupHost()
+    let source = try #require(page as? any ARWindowHostAPI)
+    popup.host = source
+    popup.rootView.addSubview(popup.card)
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: profile,
+                                           frame: .zero, url: nil, commandBarVisible: false)
+    defer { controller.close(archive: false); popup.littleWindow = nil }
+    let space = profile == "Default" ? "little-reading" : "named"
+    controller.apply(openIn: .space(space), rememberFrame: false, closeAfter: true)
+    let url = "https://example.test/result"
+    var calls = 0
+    let delegate: any ARWindowHostDelegate = popup
+    delegate.windowHost?(source, openLittleLink: url) { destination, row in
+        calls += 1
+        let snapshot = session.queue.sync { session.store!.snapshot(windowId: "origin") }
+        if profile == "Without spaces" {
+            #expect(destination === source && row == nil)
+            #expect(snapshot.shownSpaceId == "little-work")
+        } else {
+            #expect(destination === origin.host && destination.profileDirectory() == profile)
+            #expect(snapshot.shownSpaceId == space && snapshot.selectedId == row)
+            #expect(snapshot.spaces.first { $0.id == space }?.today.first { $0.id == row }?.url == url)
+        }
+        return nil
+    }
+    try await waitUntil(interval: .milliseconds(10)) { calls == 1 }
+    try await waitUntil(interval: .milliseconds(10)) {
+        session.queue.sync {
+            !session.store!.snapshot(windowId: "origin").spaces.contains { $0.today.contains { $0.url == url } }
+        }
+    }
+    #expect(page.closeRequests == 0)
 }
