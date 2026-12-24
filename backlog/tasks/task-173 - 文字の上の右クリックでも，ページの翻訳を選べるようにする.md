@@ -4,7 +4,7 @@ title: 文字の上の右クリックでも，ページの翻訳を選べるよ�
 status: Review
 assignee: []
 created_date: '2026-12-24T02:36:02Z'
-updated_date: '2026-12-24T20:34:57Z'
+updated_date: '2026-12-24T21:08:36Z'
 labels:
   - unit:text-menu-translate
 dependencies:
@@ -34,4 +34,6 @@ TASK-152 で，何も無い所の右クリックには Translate to … が出�
 2026-12-25: 実装の子（Codex）に渡した．統合は次の Preview の後
 
 2026-12-25: 実装が完了（904d9508）．親が差分を読み，問題なし．残りは engine の build と VM（手順は reports/text-menu-translate.txt）
+
+2026-12-25: 検証の子が Swift の翻訳の試験 21 件を流し，全部合格．残りは engine の build と VM
 <!-- SECTION:NOTES:END -->
