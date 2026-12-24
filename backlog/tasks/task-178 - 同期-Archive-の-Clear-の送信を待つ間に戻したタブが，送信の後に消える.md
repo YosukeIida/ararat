@@ -4,7 +4,7 @@ title: '同期: Archive の Clear の送信を待つ間に戻したタブが，�
 status: To Do
 assignee: []
 created_date: '2026-12-24T03:48:29Z'
-updated_date: '2026-12-24T03:55:41Z'
+updated_date: '2026-12-24T04:08:50Z'
 labels: []
 dependencies: []
 priority: high
@@ -24,6 +24,8 @@ Clear Today か Archive Tabs Below → Clear Archive → 5 秒以内に Undo と
 - [ ] #3 既に署名した Clear と重なって消える時は，タイトルと URL の付いた通知が出て，新しいタブで開ける
 - [ ] #4 戻していない項目は，今と同じに全部消える
 - [ ] #5 実画面で Undo の経路を確認する
+- [ ] #6 Space の削除 → Clear Archive → 送る前の Arc の取り込み直しで，戻った項目が全部残る
+- [ ] #7 Clear をせずに取り込み直した時も，項目は元の場所に残る（別の commit．問題が出たら外して既知の問題にする）
 <!-- AC:END -->
 
 ## Implementation Notes
