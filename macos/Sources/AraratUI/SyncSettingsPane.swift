@@ -128,6 +128,7 @@ final class SyncSettingsModel: ObservableObject {
     @Published var pairing = false
     @Published var phrase: (words: String, notice: Data?)?
     @Published var rootMode: RootMode?
+    fileprivate weak var windowAnchor: NSView?
 
     enum RootMode: Hashable { case create, pairing, recovery, newPhrase }
     private var auth: LAContext?
@@ -444,6 +445,12 @@ extension SyncResetReview {
 struct SyncSettingsPane: View {
 
 
+    private struct WindowAnchor: NSViewRepresentable {
+        let model: SyncSettingsModel
+        func makeNSView(context: Context) -> NSView { NSView() }
+        func updateNSView(_ view: NSView, context: Context) { model.windowAnchor = view }
+    }
+
     @StateObject private var model: SyncSettingsModel
     @State private var origin = "https://ararat-sync.iodine2.net"
     @State private var generation = ""
@@ -568,6 +575,7 @@ struct SyncSettingsPane: View {
             if let body = review.choice.body { Text(verbatim: body) }
         }
         .background { SettingsMarker(id: "sync-settings") }
+        .background { WindowAnchor(model: model).allowsHitTesting(false) }
         .onAppear { model.attach() }
         .onDisappear {
             model.detach()
@@ -577,7 +585,7 @@ struct SyncSettingsPane: View {
         }
         .onChange(of: model.rootMode) { words = "" }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
-            if $0.object is SettingsWindow { words = "" }
+            if let window = model.windowAnchor?.window, $0.object as? NSWindow === window { words = "" }
         }
         .onChange(of: model.preview != nil) {
             if model.preview != nil && model.status.recoverySelection != nil { clearRecovery() }
