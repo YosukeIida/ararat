@@ -18,6 +18,7 @@ public enum SyncSettingsCheck {
         private let lock = NSLock()
         private var pins: Data?
         var offline = false
+        var missingInvitation = false
         private var limitNext = false
         private var limitedAt: ContinuousClock.Instant?
         private(set) var retryDelay: Duration?
@@ -47,6 +48,9 @@ public enum SyncSettingsCheck {
                 throw CoreError.Store(message: "Unexpected sync endpoint.")
             }
             if offline { throw CoreError.Store(message: "Offline") }
+            if missingInvitation && request.url.contains("/v2/pair/") {
+                return SyncHttpResponse(retryAfter: nil, status: 404, body: Data())
+            }
             if limitNext {
                 limitNext = false
                 limitedAt = .now
@@ -235,6 +239,41 @@ public enum SyncSettingsCheck {
         try inviter.call { try $0.cancelPairing() }
         pump(seconds: lifetime + 10)
         try expect(inviter.status.invitationNotice == nil, "A cancelled invitation was reported as expired.")
+        let interrupted = try inviter.call { try $0.invite() }
+        try third.call { try $0.joinPair(deployment: deployment, link: interrupted.link, code: interrupted.code) }
+        try wait("Missing sponsor approval before interruption.") { inviter.approval != nil }
+        try inviter.call { try $0.approvePairing() }
+        try wait("Missing joiner approval before interruption.") { third.approval != nil }
+        try third.call { sync in
+            try sync.approvePairing()
+            local.slot.offline = true
+            defer { local.slot.offline = false }
+            sync.retry()
+        }
+        try expect(third.status.error == "Relay request failed", "Missing connection failure after approval.")
+        try inviter.call { sync in
+            first.slot.offline = true
+            defer { first.slot.offline = false }
+            sync.tick(force: true)
+        }
+        try expect(inviter.status.invitationNotice != nil, "The sponsor did not report the interruption.")
+        try wait("The connection error survived a successful proof resend.") {
+            third.status.resumingPairing && third.status.error == nil && !third.status.receiving
+        }
+        try expect(!third.status.canRetry && !third.status.setupAvailable, "An unconfirmed admission offered a retry or preview.")
+        try third.call { sync in
+            local.slot.missingInvitation = true
+            defer { local.slot.missingInvitation = false }
+            sync.retry()
+        }
+        try expect(third.status.error?.contains("Cancel Pairing") == true && !third.status.canRetry,
+                   "The missing invitation did not explain how to start again.")
+        try checkCard(third.sync)
+        try third.call { try $0.cancelPairing() }
+        try expect(!pending.hasSaved(.pairing) && third.status.error == nil, "Cancellation kept the interrupted pairing.")
+        inviter.approval = nil
+        third.approval = nil
+        try wait("The sponsor could not invite again.") { inviter.status.membershipAvailable }
         let used = try inviter.call { try $0.invite() }
         for code in [String(used.code.dropLast()), used.code + "0", "1234567a", "１２３４５６７８"] {
             do {
@@ -364,11 +403,14 @@ public enum SyncSettingsCheck {
         try second.store.initialSyncBackup(path: second.backup)
         let savedPair = try WorkspaceSync.approvedPair(deployment: deployment, rendezvous: id, device: candidate,
             reservation: reservation, message: admission, backup: second.backup)
-        try candidate.pairingSend(deployment: deployment, rendezvous: id, slot: reservation.slot, ordinal: 4, payload: admission, platform: second.slot)
-        let admitted = try required(sponsor.pairingInbox(rendezvous: id, ordinal: 4, platform: first.slot))
-        try channel.admitReplica(workspace: first.store, payload: admitted, group: sponsor, platform: first.slot)
         let credentialSlot = TestCredentials()
         try credentialSlot.save(savedPair, as: .pairing)
+        let waiting = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
+                                    slot: credentialSlot, installed: {})
+        waiting.retry()
+        try checkCard(waiting)
+        let admitted = try required(sponsor.pairingInbox(rendezvous: id, ordinal: 4, platform: first.slot))
+        try channel.admitReplica(workspace: first.store, payload: admitted, group: sponsor, platform: first.slot)
         let storedPair: WorkspaceSync.SavedGroup
         do {
             let restarted = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
