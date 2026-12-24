@@ -2153,14 +2153,19 @@ func rotationResumesAndKeepsNoticeUntilDisplayed() async throws {
         #expect(limit.message(for: .recover) == "Recovery didn’t finish. The sync server couldn’t complete the change. Try again later.")
         #expect(limit.message(for: .remove("Mac")) == "“Mac” wasn’t removed. The sync server couldn’t complete the change. “Mac” can keep syncing until you remove it. Try again later.")
     }
-    for seconds: UInt64 in [1, 300, 86400] {
+    for (offset, seconds, minutes): (Double, UInt64, Double) in [
+        (0, 1, 1), (0, 60, 1), (0, 61, 2), (0, 300, 5), (0, 86400, 1440),
+        (57_570, 1, 960), (86_340, 29, 1440), (86_370, 29, 1440), (86_370, 30, 1440),
+    ] {
+        let now = now.addingTimeInterval(offset)
         let limit = SyncRotationLimit(retryAfter: seconds, received: now)
-        let end = now.addingTimeInterval(Double(seconds))
-        #expect(limit.retryAt == end)
+        #expect(limit.retryAt == now.addingTimeInterval(Double(seconds)))
+        let end = Calendar.current.startOfDay(for: now).addingTimeInterval(minutes * 60)
         let day = Calendar.current.isDate(now, inSameDayAs: end)
         let time = end.formatted(date: day ? .omitted : .abbreviated, time: .shortened)
         #expect(limit.message(for: .remove("Mac")) == "“Mac” wasn’t removed. The sync server reached its daily limit. “Mac” can keep syncing until you remove it. Try again after \(time).")
         #expect(limit.message(for: .recover).hasSuffix("Try again after \(time)."))
+        #expect(limit.groupBusyMessage.hasSuffix("Try again after \(time)."))
     }
 }
 
@@ -2348,7 +2353,7 @@ func manualReplacementRetry() async throws {
         let end = Date()
         try await waitUntil { model.status.failureKind == .relayBusy(retryAfter: delay) }
         let expected = [start, end].map { now in
-            let retry = now.addingTimeInterval(Double(delay))
+            let retry = Date(timeIntervalSinceReferenceDate: ((now.timeIntervalSinceReferenceDate + Double(delay)) / 60).rounded(.up) * 60)
             let sameDay = Calendar.current.isDate(now, inSameDayAs: retry)
             let time = retry.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened)
             return "This sync group can’t replace more Macs today. Your edits stay on this Mac. Try again after \(time)."
