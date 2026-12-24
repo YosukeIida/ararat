@@ -1548,7 +1548,9 @@ func lostRestoresStayLocalUntilOpeningSucceeds() async throws {
     host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
     host.layoutSubtreeIfNeeded()
     #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
-    #expect(notice.message == "“Notes” was deleted on another Mac before your restore was sent.")
+    #expect(notice.heading == "Tab deleted on another Mac")
+    #expect(notice.message == "“Notes” was deleted on another Mac before your change was sent.")
+    #expect(notice.selectableURL == notice.url)
     #expect(store.dismissed.isEmpty)
     var finish: ((Bool) -> Void)?
     var opened: [String] = []
@@ -1564,6 +1566,7 @@ func lostRestoresStayLocalUntilOpeningSucceeds() async throws {
     try await waitUntil { model.status.restoreNotice?.count == 499 && !model.busy }
     #expect(store.dismissed == [1])
     let next = try #require(model.status.restoreNotice)
+    #expect(next.heading == "Restore not completed")
     #expect(next.message == "“Next” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.")
     #expect(next.openableURL == nil)
     model.openRestore(notice, using: open)
@@ -1749,7 +1752,13 @@ func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
     let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
     let pane = try String(contentsOf: sources.appendingPathComponent("AraratUI/SyncSettingsPane.swift"), encoding: .utf8)
-    #expect(pane.contains("card(\"Restore not completed\")"))
+    #expect(pane.contains("card(notice.heading)"))
+    let address = try #require(pane.components(separatedBy: "if let url = notice.selectableURL {").last?.components(separatedBy: "}").first)
+    #expect(address.contains("Text(verbatim: url)"))
+    #expect(address.contains(".lineLimit(1)"))
+    #expect(address.contains(".truncationMode(.middle)"))
+    #expect(address.contains(".help(Text(verbatim: url))"))
+    #expect(address.contains(".accessibilityLabel(Text(verbatim: url))"))
     #expect(pane.contains(".accessibilityHint(Text(verbatim: matched))"))
     #expect(pane.contains(".accessibilityHint(Text(verbatim: notice.message))"))
     let app = try String(contentsOf: sources.appendingPathComponent("Ararat/main.swift"), encoding: .utf8)
@@ -1759,15 +1768,17 @@ func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
     #expect(action.contains("openExternalSpace((url, true)"))
 }
 
-@Test func unavailableRestoreURLIsShownOnce() {
+@Test func restoreURLRemainsSelectableEvenWhenItCanOpen() {
     let url = "file:///local"
     var notice = SyncRestoreNotice(first: 0, count: 1, title: "Local", url: url, reason: .remoteDeletion)
-    #expect(notice.selectableURL(canOpen: true) == url)
+    #expect(notice.selectableURL == url)
     notice.title = url
-    #expect(notice.selectableURL(canOpen: true) == nil)
-    notice.url = "https://example.test/"
-    #expect(notice.selectableURL(canOpen: true) == nil)
-    #expect(notice.selectableURL(canOpen: false) == notice.url)
+    #expect(notice.selectableURL == url)
+    notice.url = "https://example.test/" + String(repeating: "long/", count: 100) + "end"
+    #expect(notice.openableURL != nil)
+    #expect(notice.selectableURL == notice.url)
+    notice.url = nil
+    #expect(notice.selectableURL == nil)
 }
 
 @Test(arguments: ["normal", "review", "fork", "offline"]) @MainActor

@@ -4449,3 +4449,112 @@ fn random_nested_hold() {
     eprintln!("seed={seed} depth={depth} tabs={n} first={first}");
     nested_hold(depth, first, None, n);
 }
+
+fn lost_notices(store: &WorkspaceStore) -> Vec<(String, String)> {
+    use ararat_core::sync::replica::{Notice, RestoreLoss};
+    store.store.with_replica(|r| Ok(r.notices().iter().filter_map(|notice| match notice {
+        Notice::RestoreDiscarded { title, url: Some(url), reason: RestoreLoss::RemoteDeletion, .. } =>
+            Some((title.clone(), url.clone())),
+        _ => None,
+    }).collect())).unwrap()
+}
+
+fn lost_offline_edit(edit: &str) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let w = || "w".to_owned();
+    let source = a.store.replica_local().unwrap().shown_space("w").unwrap().to_owned();
+    let target = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == source).unwrap().pinned.clone();
+    a.create_space(w(), "Gone".into(), "gone".into()).unwrap();
+    a.show_space(w(), "gone".into()).unwrap();
+    let id = gone_tab(&a, "lost");
+    let inside = gone_tab(&a, "inside");
+    let children = if edit == "folder" { vec![id.clone()] } else { vec![] };
+    a.create_folder(w(), "small".into(), "Small".into(), "gone:pinned".into(), 0, children).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    a.rename_tab(w(), id.clone(), "Renamed".into()).unwrap();
+    if edit != "rename" {
+        let moved = if edit == "folder" { "small".to_owned() } else { id.clone() };
+        a.move_item(w(), moved, target, 0, false).unwrap();
+    }
+    if edit == "own" {
+        a.archive_item(w(), id.clone()).unwrap();
+        a.delete_archive_item(w(), id.clone()).unwrap();
+    }
+    if edit == "tab" {
+        a.move_item(w(), inside, "small".into(), 0, false).unwrap();
+    }
+    b.live_delete_space(w(), "gone".into()).unwrap();
+    b.show_space(w(), source).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    let list = b.replica_clear_archive_preview(w()).unwrap();
+    b.confirm_replica_clear_archive(w(), list).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    drain(&a, &mac, &group);
+    converge(&a, &mac, &group, &peer, &other);
+    let expected = if matches!(edit, "tab" | "folder") {
+        vec![("Renamed".to_owned(), "https://lost.test/".to_owned())]
+    } else { vec![] };
+    assert!(!a.store.replica_local().unwrap().items.contains_key(&id));
+    assert_eq!(lost_notices(&a), expected);
+    assert!(lost_notices(b).is_empty());
+    let a = restart(a, &dir, &mac);
+    drain(&a, &mac, &group);
+    assert_eq!(lost_notices(&a), expected);
+}
+
+#[test]
+#[ignore]
+fn lost_offline_tab() { lost_offline_edit("tab"); }
+
+#[test]
+#[ignore]
+fn lost_offline_folder() { lost_offline_edit("folder"); }
+
+#[test]
+#[ignore]
+fn lost_rename_only() { lost_offline_edit("rename"); }
+
+#[test]
+#[ignore]
+fn lost_own_deletion() { lost_offline_edit("own"); }
+
+#[test]
+#[ignore]
+fn lost_held_folder() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let w = || "w".to_owned();
+    import(&a, 500, "pin-named");
+    let source = a.store.replica_local().unwrap().spaces.iter().find(|s| s.pinned == "pin-named").unwrap().id.clone();
+    a.show_space(w(), source.clone()).unwrap();
+    a.create_space(w(), "Gone".into(), "gone".into()).unwrap();
+    a.move_item(w(), "folder".into(), "gone:pinned".into(), 0, false).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    move_folder(&a, &default_pinned(&a));
+    advance(61_000);
+    assert!(drain(&a, &mac, &group) > 0);
+    b.live_delete_space(w(), "gone".into()).unwrap();
+    b.show_space(w(), source).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    drain(&a, &mac, &group);
+    assert!(lost_notices(&a).is_empty());
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    advance(2 * 86_400_000);
+    drain(b, &other, &peer.1);
+    drain(&a, &mac, &group);
+    let mut shown = lost_notices(&a);
+    shown.sort();
+    let expected: Vec<_> = (0..500).map(|i| (format!("Article number tab-{i:05}"), format!("https://example.com/articles/tab-{i:05}"))).collect();
+    assert_eq!(shown.len(), 500);
+    assert_eq!(shown, expected);
+    assert!(lost_notices(b).is_empty());
+    let a = restart(a, &dir, &mac);
+    drain(&a, &mac, &group);
+    assert_eq!(lost_notices(&a).len(), 500);
+}
