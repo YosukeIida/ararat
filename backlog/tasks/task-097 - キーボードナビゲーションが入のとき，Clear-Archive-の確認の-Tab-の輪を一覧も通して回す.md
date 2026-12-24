@@ -1,10 +1,10 @@
 ---
 id: TASK-097
 title: キーボードナビゲーションが入のとき，Clear Archive の確認の Tab の輪を一覧も通して回す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-18T09:13:35Z'
-updated_date: '2026-12-24T20:24:19Z'
+updated_date: '2026-12-24T20:34:57Z'
 labels:
   - unit:clear-archive-tab-loop
 dependencies: []
@@ -31,4 +31,6 @@ design の前面の VM（focusring-design-2.md）: キーボードナビゲー�
 
 <!-- SECTION:NOTES:BEGIN -->
 実装の子（Codex）に渡した．統合は次の Preview の後
+
+2026-12-25: 実装が完了（08a63098）．親が差分を読み，設定が切の状態で Swift の 24 件が合格．残りは，入の状態の VM での確認
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-173
 title: 文字の上の右クリックでも，ページの翻訳を選べるようにする
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T02:36:02Z'
-updated_date: '2026-12-24T20:31:26Z'
+updated_date: '2026-12-24T20:34:57Z'
 labels:
   - unit:text-menu-translate
 dependencies:
@@ -32,4 +32,6 @@ TASK-152 で，何も無い所の右クリックには Translate to … が出�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 実装の子（Codex）に渡した．統合は次の Preview の後
+
+2026-12-25: 実装が完了（904d9508）．親が差分を読み，問題なし．残りは engine の build と VM（手順は reports/text-menu-translate.txt）
 <!-- SECTION:NOTES:END -->

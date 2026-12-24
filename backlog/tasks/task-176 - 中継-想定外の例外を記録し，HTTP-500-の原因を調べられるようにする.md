@@ -1,10 +1,10 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: Review
+status: Blocked
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T20:31:52Z'
+updated_date: '2026-12-24T20:34:57Z'
 labels:
   - unit:relay-error-log
 dependencies: []
@@ -39,4 +39,11 @@ fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の -
 親が差分を読み，問題なし．レビューの子は使わない．残りは同期の組の後の統合と，owner の承認の後の配備
 
 2026-12-25: 親の確認に加えて，Claude Opus の子がレビュー中
+
+2026-12-25: Claude Opus のレビューで，統合を止める指摘（reports/review-176.txt）．親の「問題なし」は取り消す．
+- 独自の記録に，Cloudflare が要求の URL を自動で付ける．URL の path にグループ ID が入るため，「グループ ID は残さない」に反する．自動の伏せ字は，同じ形の値の約 14% で外れる（計算値）．
+- 根拠は公開資料と第三者の実測．このアカウントの実物では未確認．計測用の Worker で確かめる（配備は owner の承認が要る）．
+- 直しの候補: Tail Worker で本文だけを残す（レビューの推奨）か，path の残留を受け入れて文書を直す．owner が決める．
+- ほかに，DO のリセット，過負荷，接続断を区別できないこと，HttpError(500) が記録されないことも直す．
+- 次の Preview の中継の更新には含めない．
 <!-- SECTION:NOTES:END -->
