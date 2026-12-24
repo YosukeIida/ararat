@@ -53,7 +53,10 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     let bar = LittleWindowBarView()
     private(set) var model = LittleWindowBarModel()
     private var defaultSpaceID: String?
-    private var opening = false
+    private var historyLiveID: String?
+    private var opening = false {
+        didSet { bar.historyEnabled = !opening && profileSwitch == .idle }
+    }
     private var pageTransferred = false
     private var archivedOnClose = false
     private var lastPageURL: String?
@@ -67,7 +70,10 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     private var profilePopover: NSPopover?
     private enum ProfileSwitch { case idle, pending, closed }
     private var profileSwitch = ProfileSwitch.idle {
-        didSet { bar.profileEnabled = profileSwitch == .idle }
+        didSet {
+            bar.profileEnabled = profileSwitch == .idle
+            bar.historyEnabled = !opening && profileSwitch == .idle
+        }
     }
     var canReplace: Bool {
         guard profileSwitch == .pending, let host = popup.host else { return false }
@@ -129,6 +135,8 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         toast.isHidden = true
 
         bar.onProfile = { [weak self] in self?.showProfileMenu() }
+        bar.onAddress = { [weak self] in self?.openCommandBar() }
+        bar.onHistory = { [weak self] forward in self?.navigateHistory(forward: forward) }
         bar.onCopy = { [weak self] in self?.copyLink() }
         bar.onExtensions = { [weak self] in self?.showExtensions() }
         bar.onOpen = { [weak self] in self?.performOpenIn() }
@@ -165,6 +173,10 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     /// Rebuilds the bar's model from the origin window's snapshot and the page's live tab.
     func refreshModel() {
         guard popup.host != nil else { return }
+        if historyLiveID != pageTab?.liveId {
+            historyLiveID = nil
+            model.updateHistory(active: nil, tabs: [])
+        }
         lastPageURL = pageTab?.url ?? lastPageURL
         lastPageTitle = pageTab?.title ?? lastPageTitle
         guard let origin else {
@@ -259,6 +271,18 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             self.openIn = openIn
             refreshDefaultDestination()
         }
+    }
+
+    func updateHistory(active: String?, tabs: [[String: Any]]) {
+        historyLiveID = active == pageTab?.liveId ? active : nil
+        model.updateHistory(active: historyLiveID, tabs: tabs)
+        bar.model = model
+    }
+
+    private func navigateHistory(forward: Bool) {
+        guard bar.historyEnabled, let live = historyLiveID, pageTab?.liveId == live,
+              forward ? model.canGoForward : model.canGoBack else { return }
+        _ = popup.host?.runCommand(forward ? "little_forward" : "little_back")
     }
 
     func update() {
@@ -632,20 +656,27 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, let window = self.window,
-                  event.window === window || event.window === self.presenter?.panel else { return event }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            guard flags.contains(.command), !flags.contains(.shift), !flags.contains(.option), !flags.contains(.control) else { return event }
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case "o":
-                self.performOpenIn()
-                return nil
-            case "l":
-                self.openCommandBar()
-                return nil
-            default:
-                return event
-            }
+            guard let self else { return event }
+            return self.filterKeyDown(event)
+        }
+    }
+
+    func filterKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard let window,
+              event.window === window || event.window === presenter?.panel else { return event }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.command), !flags.contains(.shift), !flags.contains(.option), !flags.contains(.control) else { return event }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "[", "]":
+            return event.window === window && !bar.historyEnabled ? nil : event
+        case "o":
+            performOpenIn()
+            return nil
+        case "l":
+            openCommandBar()
+            return nil
+        default:
+            return event
         }
     }
 

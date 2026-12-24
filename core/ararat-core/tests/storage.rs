@@ -1,5 +1,9 @@
 mod fixtures;
 
+#[path = "fixtures/temp_db.rs"]
+mod temp_db;
+use temp_db::fresh_db;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,12 +16,32 @@ use rusqlite::Connection;
 
 const FIXTURE: &str = include_str!("fixtures/arc-sidebar-synthetic.json");
 
-fn fresh_db(name: &str) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.sqlite"));
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+#[test]
+fn same_named_databases_survive_reopen_and_leave_no_directory_after_thread_exit() {
+    let first = fresh_db("same");
+    let db = Connection::open(&first).unwrap();
+    db.execute_batch("CREATE TABLE here(x)").unwrap();
+    for fail in [false, true] {
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let path = fresh_db("same");
+            send.send(path.clone()).unwrap();
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE here(x)").unwrap();
+            drop(db);
+            let reopened = Connection::open(&path).unwrap();
+            reopened.execute("INSERT INTO here VALUES (1)", []).unwrap();
+            send.send(path).unwrap();
+            assert!(!fail, "intentional failure");
+        });
+        let second = receive.recv().unwrap();
+        assert_ne!(first.parent(), second.parent());
+        assert_eq!(receive.recv().unwrap(), second);
+        assert_eq!(worker.join().is_err(), fail);
+        assert!(!second.parent().unwrap().exists());
+        assert!(first.exists());
     }
-    path
+    db.execute("INSERT INTO here VALUES (2)", []).unwrap();
 }
 
 #[test]
@@ -525,13 +549,12 @@ fn legacy_repair_child() {
 #[test]
 fn quitting_while_an_old_broken_tree_is_repaired_loses_nothing() {
     let slow = |on: &str| format!("CREATE TRIGGER slow BEFORE {on} BEGIN SELECT count(*) FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 100000000000) SELECT x FROM n); END;");
-    let path = fresh_db("legacy-repair");
     for (stop, trigger, upgraded) in [
         ("clearing", slow("DELETE ON sync_configuration"), false),
         ("between", String::new(), true),
         ("repairing", slow("INSERT ON records"), true),
     ] {
-        fresh_db("legacy-repair");
+        let path = fresh_db(&format!("legacy-repair-{stop}"));
         let db = Connection::open(&path).unwrap();
         db.execute_batch(include_str!("fixtures/legacy-tree/0.0.9-unsent-stay.sql")).unwrap();
         db.execute_batch(&trigger).unwrap();

@@ -57,11 +57,7 @@ struct ProfileDeleteFixtureTests {
             }, observed: { captured = $0 }, waitForEnd: { ended in
                 center.post(name: NSMenu.didEndTrackingNotification, object: NSMenu())
                 #expect(!ended())
-                func processTrackingEvents() { _ = RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.02)) }
-                let deadline = Date(timeIntervalSinceNow: 1)
-                while !ended() && Date() < deadline {
-                    processTrackingEvents()
-                }
+                waitUntil(in: .eventTracking) { ended() }
                 #expect(ended())
             })
             #expect(captured == titles)

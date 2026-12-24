@@ -285,7 +285,9 @@ func legacyCleanupPreservesReplicaRecovery() throws {
     try current.save(plan, as: .recoveryCandidate)
     #expect(try current.recoveryRead() == nil)
     try current.recoverySave(expected: nil, next: plan)
-    try SyncPlatformAdapter.cleanLegacyPublication(directory: testTemporaryDirectory(), backup: nil, credentials: legacy) { _ in }
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try SyncPlatformAdapter.cleanLegacyPublication(directory: directory, backup: nil, credentials: legacy) { _ in }
     #expect(try current.recoveryRead() == plan)
     #expect(try current.read(.recoveryCandidate) == plan)
     #expect(throws: CoreError.self) { try current.recoveryClear(expected: Data()) }

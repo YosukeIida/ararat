@@ -86,6 +86,7 @@ func thePrivacyRecordCarriesTheBoardsValuesAndTheEngineRequest() {
 func thePrivacyRowsWriteTheCoreRecordAndTheHostAppliesIt() async throws {
     _ = NSApplication.shared
     let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let adapter = WorkspaceAdapter(windowID: "u27p-record")
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Sources/AraratHarness/Fixtures/arc-sidebar-synthetic.json")
@@ -150,6 +151,7 @@ func thePrivacyRowsWriteTheCoreRecordAndTheHostAppliesIt() async throws {
                                         "Ask sites not to sell or share my data", "Keep history for"])
     #expect(searchRows[1].subtitle == "For every site · Allow")
     #expect(searchRows[3].subtitle == "One week")
+    try await privacyValue { adapter.shutdown(completion: $0) }
 }
 
 // P4: the sheet names the profile of the window that opened Settings and sends exactly the range

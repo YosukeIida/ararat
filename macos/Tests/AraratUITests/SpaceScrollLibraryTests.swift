@@ -140,11 +140,10 @@ func hiddenDockCheckObservesFollowThenWheelLanding() async throws {
     #expect(abs(dock.cellStates[0].openFraction - 0.7) < 0.01)
     #expect(abs(dock.cellStates[1].openFraction - 0.3) < 0.01)
     fixture.send(0, phase: .cancelled, time: 100.02)
-    for _ in 0..<100 where dock.cellStates[0].openFraction < 0.999 {
-        try await Task.sleep(for: .milliseconds(10))
+    try await waitUntil {
         CATransaction.flush()
+        return dock.cellStates[0].openFraction > 0.999
     }
-    #expect(dock.cellStates[0].openFraction > 0.999)
     fixture.send(-5, phase: nil, time: 101)
     #expect(fixture.sidebar.spaceShown == 1)
     #expect(dock.cellStates[0].openFraction > 0.999 && dock.cellStates[1].openFraction < 0.001)

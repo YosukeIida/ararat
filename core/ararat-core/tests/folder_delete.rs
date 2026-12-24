@@ -56,7 +56,8 @@ fn deleting_a_selected_folder_tab_uses_the_archive_successor_and_history() {
 }
 #[test]
 fn deletion_and_restore_persist_and_the_journal_replays_the_synced_state() {
-    let path = std::env::temp_dir().join(format!("ararat-folder-delete-{}.sqlite", std::process::id())); assert!(!path.exists());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite"); assert!(!path.exists());
     let mut ws = workspace(); ws.move_item("split-1", "folder-docs", 1, false).unwrap(); ws.set_folder_collapsed("folder-docs", true).unwrap();
     let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap();
     let mut copy = ws.clone(); let ops = ws.delete_folder("folder-docs").unwrap(); for op in &ops { copy.apply(op); } assert_eq!(copy, ws);
@@ -68,7 +69,6 @@ fn deletion_and_restore_persist_and_the_journal_replays_the_synced_state() {
     store.write(ws.restore_item("one", "split-1").unwrap()); store.flush().unwrap(); assert_eq!(Store::open(&path).unwrap().1, ws);
     assert_eq!(ws.items["split-1"].membership.parent.as_deref(), Some("today-work"));
     assert_eq!(ws.items["tab-a"].membership.parent.as_deref(), Some("split-1")); drop(conn); drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]

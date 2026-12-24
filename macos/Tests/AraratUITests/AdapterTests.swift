@@ -150,7 +150,9 @@ func twoQueuedCommandWRequestsArchiveTodayInSuccessorOrder() async throws {
     let directory = try testTemporaryDirectory()
     let expectedRoot = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"].flatMap { $0.isEmpty ? nil : $0 } ?? NSTemporaryDirectory(), isDirectory: true)
     defer { try? FileManager.default.removeItem(at: directory) }
-    try #require(directory.deletingLastPathComponent().standardizedFileURL == expectedRoot.standardizedFileURL)
+    let root = directory.deletingLastPathComponent()
+    try #require(root.lastPathComponent.hasPrefix("ararat-test-"))
+    try #require(root.deletingLastPathComponent().standardizedFileURL == expectedRoot.standardizedFileURL)
     let path = directory.appendingPathComponent("workspace.sqlite").path
     let adapter = WorkspaceAdapter(windowID: "test-window")
     let json = #"{"sidebar":{"containers":[{}, {"spaces":["work", {"id":"work","title":"Work","profile":{"default":true},"containerIDs":["pinned","pin","unpinned","today"]}],"items":["pin",{"id":"pin","parentID":null,"childrenIds":[],"data":{"itemContainer":{}}},"today",{"id":"today","parentID":null,"childrenIds":["a","b","c"],"data":{"itemContainer":{}}},"a",{"id":"a","parentID":"today","childrenIds":[],"data":{"tab":{"savedURL":"https://a.example"}}},"b",{"id":"b","parentID":"today","childrenIds":[],"data":{"tab":{"savedURL":"https://b.example"}}},"c",{"id":"c","parentID":"today","childrenIds":[],"data":{"tab":{"savedURL":"https://c.example"}}}]}]}}"#

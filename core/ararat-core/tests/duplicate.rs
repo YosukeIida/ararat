@@ -68,7 +68,8 @@ fn refusals_leave_state_unchanged() {
 }
 #[test]
 fn duplicate_persists_and_journal_replays_synced_state_without_local_records() {
-    let path=std::env::temp_dir().join(format!("ararat-duplicate-{}.sqlite",std::process::id())); assert!(!path.exists());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite"); assert!(!path.exists());
     let (store,_) = Store::open(&path).unwrap(); let mut ws=workspace();
     ws.set_folder_collapsed("folder-docs", true).unwrap();
     store.write(ws.to_ops()); let ops=ws.duplicate_item("folder-docs").unwrap(); store.write(ops); store.flush().unwrap(); drop(store);
@@ -78,7 +79,6 @@ fn duplicate_persists_and_journal_replays_synced_state_without_local_records() {
     let mut synced=Workspace::default();
     for (kind,id,body) in rows { let kind=Kind::parse(&kind).unwrap(); assert!(!matches!(kind,Kind::Window|Kind::LastSelected|Kind::FolderState)); synced.apply(&Op::Put(Record::parse(kind,&id,&body).unwrap())); }
     ws.folder_collapsed.clear(); ws.last_selected.clear(); ws.windows.clear(); assert_eq!(synced,ws); drop(conn);
-    for suffix in ["","-wal","-shm"] { let _=std::fs::remove_file(format!("{}{suffix}",path.display())); }
 }
 
 #[test]

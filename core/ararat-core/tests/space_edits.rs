@@ -28,8 +28,8 @@ fn name_icon_look_and_order_edits_replay_and_persist() {
         assert_eq!(ws.spaces[index].id, "space-work");
         assert!(ws.spaces.windows(2).all(|pair| pair[0].order < pair[1].order));
     }
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("space-look.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap(); drop(store);
     let (store, mut reopened) = Store::open(&path).unwrap(); assert_eq!(reopened, ws);
     let ops = reopened.set_space_look("space-work", None).unwrap();
@@ -96,8 +96,8 @@ fn deleting_the_last_in_order_shows_the_previous_space() {
 
 #[test]
 fn old_space_rows_without_look_load_using_serde_default() {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("old-space-look.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap(); store.write(workspace().to_ops()); store.flush().unwrap(); drop(store);
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute("UPDATE records SET body=json_remove(body, '$.look') WHERE kind='space'", []).unwrap(); drop(conn);

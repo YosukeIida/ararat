@@ -3199,7 +3199,8 @@ mod tests {
     #[test]
     fn thumbnail_selection_reuses_the_tree_and_receive_drops_deleted_items() {
         use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
-        let path = std::env::temp_dir().join(format!("ararat-thumbnails-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
         let tabs: Vec<_> = (0..9).map(|i| store.create_tab("one".into(), format!("https://{i}.example")).unwrap().selected_id.unwrap()).collect();
@@ -3223,7 +3224,6 @@ mod tests {
         drop(local);
         assert!(!eligible().contains(&tabs[8]));
         drop(store);
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -3362,7 +3362,8 @@ mod tests {
 
     #[test]
     fn web_store_extensions_resync_per_profile_and_stay_out_of_the_journal() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-extensions-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         let open = || WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         let store = open();
         let profile = || "Default".to_owned();
@@ -3398,7 +3399,6 @@ mod tests {
         assert_eq!(count, 0);
         drop(conn);
         drop(reopened);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
@@ -3411,7 +3411,8 @@ mod tests {
 
     #[test]
     fn purge_acknowledgement_cannot_erase_a_later_obligation() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-purge-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
@@ -3435,12 +3436,12 @@ mod tests {
         let reopened = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(reopened.pending_history_purges().unwrap(), remaining);
         drop(reopened);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn restoration_candidate_survives_empty_epoch_and_rejects_stale_items() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-restore-candidate-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
@@ -3534,13 +3535,13 @@ mod tests {
         }
         assert_eq!(store.restoration_candidate("one".into()), None);
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn space_switch_snapshot_work() {
         use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
-        let path = std::env::temp_dir().join(format!("ararat-ffi-switch-work-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         for space in ["home", "work"] {
             store.create_space("w".into(), space.into(), space.into()).unwrap();
@@ -3557,12 +3558,12 @@ mod tests {
         eprintln!("space-switch snapshot child scans (individual, indexed) = {scans:?}");
         assert_eq!(scans, (0, 1));
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn showing_space_selects_each_windows_own_recent_tab() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-space-selection-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
@@ -3579,12 +3580,12 @@ mod tests {
         store.show_space_selecting("one".into(), "work".into()).unwrap();
         assert_eq!(store.show_space_selecting("one".into(), "empty".into()).unwrap().selected_id, None);
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn showing_space_selects_split_member_and_allows_favorite() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-space-groups-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
@@ -3600,12 +3601,12 @@ mod tests {
         store.show_space_selecting("one".into(), "space-home".into()).unwrap();
         assert_eq!(store.show_space_selecting("one".into(), "space-work".into()).unwrap().selected_id.as_deref(), Some("tab-mail"));
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn routing_ops_flush_and_read_back() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-routing-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         let window: String = "one".into();
@@ -3646,12 +3647,12 @@ mod tests {
         assert_eq!(routing.rules.len(), 1);
         assert_eq!(routing.default, Destination::Space(SpaceTarget::MostRecent));
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn route_url_equals_routing_route() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-route-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         let window: String = "one".into();
@@ -3718,12 +3719,12 @@ mod tests {
         assert_eq!(store.deleted_space_destinations(), vec![DeletedDestination {
             rule_id: Some("meet".into()), space_id: "space-work".into() }]);
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn a_sidebar_import_leaves_the_routing_alone() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-routing-import-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
@@ -3739,7 +3740,6 @@ mod tests {
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing(), routing);
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
@@ -3758,7 +3758,8 @@ mod tests {
     // counters in the report), so a reopen reads the File's rules without a second flush.
     #[test]
     fn a_routing_file_imports_beside_the_sidebar_into_the_store_batch() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-routing-sibling-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         assert_eq!(store.routing().rules.len(), 1);
@@ -3795,12 +3796,12 @@ mod tests {
         assert_eq!(rules, 10);
         assert_eq!(deletions, 1);
         assert_eq!(defaults, 0);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn an_empty_routing_file_removes_the_seed_but_a_broken_file_preserves_it() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-routing-broken-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
@@ -3826,12 +3827,12 @@ mod tests {
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn duplicate_flushes_and_returns_the_copy_in_snapshot() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-duplicate-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
@@ -3844,7 +3845,6 @@ mod tests {
         let (_, loaded) = Store::open(&path).unwrap();
         assert!(loaded.items.contains_key(&copy));
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     // The live coordinator through the FFI: open and close hand back the commands with
@@ -3852,7 +3852,8 @@ mod tests {
     // and a Chrome transaction's strips update the map and the window selection.
     #[test]
     fn item_profile_stays_with_the_item_when_the_window_changes_space() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-item-profile-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
@@ -3862,12 +3863,12 @@ mod tests {
         store.show_space("one".into(), "space-work".into()).unwrap();
         assert_eq!(store.item_profile(item), Some(Profile::Named("Profile 1".into())));
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
     fn live_open_close_and_apply_commit_and_survive_a_reopen() {
-        let path = std::env::temp_dir().join(format!("ararat-ffi-live-{}.sqlite", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
@@ -3907,7 +3908,6 @@ mod tests {
         assert!(snapshot.spaces[0].favorites.iter().find(|row| row.id == "tab-mail").unwrap().unloaded);
         assert_eq!(store.live_dropped(), 0);
         drop(store);
-        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
     #[test]
@@ -4177,6 +4177,10 @@ impl WorkspaceStore {
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 }
+
+#[cfg(test)]
+#[path = "../../ararat-core/tests/fixtures/temp_db.rs"]
+mod temp_db;
 
 #[cfg(test)]
 mod folder_test;

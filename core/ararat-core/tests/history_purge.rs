@@ -2,7 +2,8 @@ use ararat_core::{import::arc_sidebar, live::{Cause, Live, Strip, Transaction}, 
 
 #[test]
 fn lifecycle_purges_are_local_and_durable_but_empty_epoch_is_not_a_delete() {
-    let path = std::env::temp_dir().join(format!("ararat-purge-{}.sqlite", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     assert!(!path.exists());
     let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     let (store, _) = Store::open(&path).unwrap();
@@ -27,7 +28,6 @@ fn lifecycle_purges_are_local_and_durable_but_empty_epoch_is_not_a_delete() {
     assert_eq!(count, 0);
     drop(conn);
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]

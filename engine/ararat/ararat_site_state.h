@@ -5,6 +5,7 @@
 
 namespace content { class WebContents; }
 
+NSString* AraratSecurityLevel(content::WebContents* contents);
 bool AraratTranslationSuppressed(content::WebContents* contents);
 
 @interface ARSiteState : NSObject

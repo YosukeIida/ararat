@@ -33,6 +33,17 @@
 #include "url/url_constants.h"
 #include "extensions/common/constants.h"
 
+NSString* AraratSecurityLevel(content::WebContents* contents) {
+  NSString* level = @"none";
+  switch (chrome_security_state::GetSecurityLevel(contents)) {
+    case security_state::SECURE: level = @"secure"; break;
+    case security_state::DANGEROUS: level = @"error"; break;
+    case security_state::WARNING: level = @"not_secure"; break;
+    default: break;
+  }
+  return level;
+}
+
 namespace {
 using Settings = content_settings::PageSpecificContentSettings;
 
@@ -331,13 +342,7 @@ NSDictionary* SiteState::Snapshot() {
                        @"source": Source(row.source), @"mutable": @(Mutable(row) && allowed.count),
                        @"allowed": allowed, @"siteSpecificBlock": @(specific_block) }];
   }
-  NSString* level = @"none";
-  switch (chrome_security_state::GetSecurityLevel(contents)) {
-    case security_state::SECURE: level = @"secure"; break;
-    case security_state::DANGEROUS: level = @"error"; break;
-    case security_state::WARNING: level = @"not_secure"; break;
-    default: break;
-  }
+  NSString* level = AraratSecurityLevel(contents);
   NSMutableArray* chain = [NSMutableArray array];
   auto state = chrome_security_state::GetVisibleSecurityState(contents);
   if (state && state->certificate) {

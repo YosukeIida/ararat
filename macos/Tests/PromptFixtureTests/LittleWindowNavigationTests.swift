@@ -13,12 +13,17 @@ import Testing
 
 @MainActor private final class PopupNavigationTab: NSObject {
     @objc dynamic var url = "https://private.test/page"
+    @objc dynamic var title = "Page"
+    @objc dynamic var liveId = "active"
+    @objc var passwordOffer: ARPasswordOfferState { ARPasswordOfferState() }
 }
 
 @MainActor private final class LittleWindowNavigationHost: NSObject {
     @objc dynamic weak var delegate: AnyObject?
     let value = LittleWindowTestWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
     var navigated: [String] = []
+    var commands: [String] = []
+    @objc(runCommand:) func runCommand(_ command: String) -> Bool { commands.append(command); return true }
     var pageURL = "https://example.test/"
     var opened: [String] = []
     var openedProfiles: [String] = []
@@ -43,6 +48,10 @@ import Testing
     @objc(faviconForPageURL:profileDirectory:completion:)
     func favicon(_ url: String, profile: String, completion: @escaping (NSImage?) -> Void) -> Bool { false }
     @objc func cancelSearchSuggestions() {}
+    @objc(resolveSearchURL:completion:)
+    func resolveSearchURL(_ text: String, completion: @escaping (String?) -> Void) {
+        completion(text == "little window test" ? "https://search.test/results" : nil)
+    }
     @objc(querySearchSuggestions:completion:)
     func querySearchSuggestions(_ text: String, completion: ([[String: String]]) -> Void) {}
     var pages: [PopupNavigationTab] = []
@@ -86,6 +95,14 @@ func littleWindowIgnoresAnEmptyFrameAfterClosing() throws {
     #expect(stored == LittleWindowFrame(x: 200, y: 150, width: 720, height: 480))
 }
 
+@MainActor private final class HistoryKeyPage: NSTextView {
+    var keys: [String] = []
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        keys.append(event.charactersIgnoringModifiers ?? "")
+        return true
+    }
+}
+
 @Test @MainActor
 func littleWindowCommandBarSubmitsToItsPopupHost() async throws {
     _ = NSApplication.shared
@@ -104,14 +121,61 @@ func littleWindowCommandBarSubmitsToItsPopupHost() async throws {
     popup.host = host as? any ARWindowHostAPI
     let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default", frame: .zero, url: nil, commandBarVisible: false)
     defer { controller.close(); popup.littleWindow = nil }
-    controller.openCommandBar()
+    class_addProtocol(PopupNavigationTab.self, objc_getProtocol("ARTabAPI")!)
+    let page = PopupNavigationTab()
+    page.url = "https://example.test/article?q=1"
+    host.pages = [page]
+    controller.refreshModel()
+    let address = try #require(controller.bar.subviews.compactMap { $0 as? NSButton }.first {
+        $0.accessibilityLabel()?.hasPrefix("Address") == true
+    })
+    #expect(address.accessibilityPerformPress())
+    #expect(controller.checkCommandBar?.controller.fieldText == page.url)
+    #expect(controller.checkCommandBar?.controller.fieldTextSelected == true)
     #expect(controller.checkCommandBar?.panel.isVisible == false)
     #expect(!host.value.isVisible)
     controller.checkTypeCommandBar("https://example.test/")
     controller.checkCommitCommandBar()
-    for _ in 0..<100 where host.navigated.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { !host.navigated.isEmpty }
     #expect(host.navigated == ["https://example.test/"])
     #expect(controller.checkCommandBar?.controller.storeReadyAtSubmission == false)
+    controller.openCommandBar()
+    controller.checkTypeCommandBar("little window test")
+    controller.checkCommitCommandBar()
+    for _ in 0..<100 where host.navigated.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(host.navigated == ["https://example.test/", "https://search.test/results"])
+    #expect(host.opened.isEmpty)
+    let rows: [[String: Any]] = [["live_id": page.liveId, "canGoBack": true, "canGoForward": true]]
+    controller.updateHistory(active: page.liveId, tabs: rows)
+    let editor = HistoryKeyPage(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+    host.value.contentView?.addSubview(editor)
+    #expect(host.value.makeFirstResponder(editor))
+    for enabled in [true, false] {
+        controller.bar.historyEnabled = enabled
+        editor.keys = []
+        for (key, code) in [("[", 33), ("]", 30)] as [(String, UInt16)] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: host.value.windowNumber, context: nil, characters: key,
+                charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            if let passed = controller.filterKeyDown(event) {
+                #expect(passed === event)
+                #expect(editor.performKeyEquivalent(with: passed))
+            }
+        }
+        #expect(editor.keys == (enabled ? ["[", "]"] : []))
+        #expect(host.commands.isEmpty)
+    }
+    controller.bar.historyEnabled = true
+    let buttons = controller.bar.subviews.compactMap { $0 as? NSButton }
+    let back = try #require(buttons.first { $0.accessibilityLabel() == "Back" })
+    let forward = try #require(buttons.first { $0.accessibilityLabel() == "Forward" })
+    back.performClick(nil)
+    forward.performClick(nil)
+    page.liveId = "replaced"
+    back.performClick(nil)
+    #expect(host.commands == ["little_back", "little_forward"])
+    controller.refreshModel()
+    #expect(!back.isEnabled && !forward.isEnabled)
 }
 
 @Test @MainActor
@@ -157,7 +221,7 @@ func littleWindowCommandBarSessionFailureClosesThePendingCommit() async throws {
     let bar = try #require(controller.checkCommandBar)
     controller.checkTypeCommandBar("https://example.test/")
     controller.checkCommitCommandBar()
-    for _ in 0..<100 where bar.controller.isOpen { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { !bar.controller.isOpen }
     #expect(!bar.controller.isOpen)
     #expect(host.navigated.isEmpty)
     #expect(!host.value.isVisible && !bar.panel.isVisible)
@@ -234,7 +298,7 @@ func managingAnExtensionOpensAnOriginTabAndKeepsTheLittleWindowPage(profile: Str
     let item = NSMenuItem()
     item.representedObject = "extension-id"
     controller.perform(NSSelectorFromString("menuManageExtension:"), with: item)
-    for _ in 0..<100 where originHost.opened.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try await waitUntil(interval: .milliseconds(10)) { !originHost.opened.isEmpty }
     #expect(originHost.opened == ["chrome://extensions/?id=extension-id"])
     #expect(originHost.openedProfiles == [profile])
     let shown = session.queue.sync { session.store?.snapshot(windowId: "origin").shownSpaceId }
@@ -522,4 +586,21 @@ func engineWindowsDisableAppKitRestoration() throws {
     let page = LittleWindowNavigationHost()
     popup.host = try #require(page as? any ARWindowHostAPI)
     #expect(!page.value.isRestorable)
+}
+
+@Test @MainActor
+func littleWindowHistoryFollowsOnlyTheActivePage() {
+    var model = LittleWindowBarModel()
+    let rows: [[String: Any]] = [
+        ["live_id": "one", "canGoBack": true, "canGoForward": false],
+        ["live_id": "two", "canGoBack": false, "canGoForward": true]
+    ]
+    model.updateHistory(active: "two", tabs: rows)
+    #expect(!model.canGoBack && model.canGoForward)
+    model.updateHistory(active: "one", tabs: rows)
+    #expect(model.canGoBack && !model.canGoForward)
+    model.updateHistory(active: nil, tabs: rows)
+    #expect(!model.canGoBack && !model.canGoForward)
+    model.updateHistory(active: "gone", tabs: rows)
+    #expect(!model.canGoBack && !model.canGoForward)
 }

@@ -57,7 +57,6 @@ public final class SidebarContainerView: NSView {
     private var toastGeneration = 0
     public var checkToastAnnouncement: ((String) -> Void)?
     public var pageCard: NSView { page }
-    public var pageOverlayBackdrop: NSColor { panel.rowBackdrop(behind: page) }
     private weak var pageOverlay: NSView?
 
     public func setPageOverlay(_ overlay: NSView?, in root: NSView? = nil) {
@@ -699,8 +698,7 @@ public final class SidebarContainerView: NSView {
 
     private func layoutFindBar() {
         let rect = findPageRect.map { convert($0, from: page) } ?? page.frame
-        let width = min(380, rect.width)
-        let frame = NSRect(x: rect.maxX - width, y: rect.minY, width: width, height: 36)
+        let frame = FindBarView.frame(in: rect, flipped: isFlipped)
         findBar.frame = findBar.superview.map { $0.convert(frame, from: self) } ?? frame
     }
 

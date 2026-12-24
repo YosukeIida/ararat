@@ -8,16 +8,7 @@ const WITHOUT_INNER: &str = include_str!("../tests/folder/without-inner.json");
 const NEW_PROFILE: &str = include_str!("../tests/folder/new-profile.json");
 
 fn start(name: &str) -> (PathBuf, Arc<WorkspaceStore>) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!(
-        "{name}-{}-{}.sqlite",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let path = crate::temp_db::fresh_db(name);
     let ws = reopen(&path);
     ws.register_regular_profiles(vec!["Default".into(), "Profile 1".into()])
         .unwrap();

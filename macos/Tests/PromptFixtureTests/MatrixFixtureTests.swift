@@ -34,7 +34,10 @@ private final class MatrixFakeTab: NSObject {
     var playing = false
     var didClose = false
     @objc(closeWithCommandId:) func close(_ command: String) { owner?.closed.append(command) }
-    @objc(captureSnapshot:) func capture(_ completion: @escaping (NSImage?) -> Void) { owner?.captureCompletions.append(completion) }
+    @objc(captureSnapshot:) func capture(_ completion: @escaping (NSImage?) -> Void) {
+        owner?.captureCompletions.append(completion)
+        owner?.onCapture?(completion)
+    }
     @objc(captureSwitcherThumbnailForReserve:retry:completion:)
     func captureThumbnail(_ reserve: Bool, retry: Bool, completion: @escaping (NSImage?, NSNumber?) -> Bool) {
         owner?.thumbnailCompletions.append((retry, { image, failed in
@@ -73,6 +76,7 @@ private final class MatrixFakeHost: NSObject {
     var closeRequests = 0
     var onSetProfile: (() -> Void)?
     var captureCompletions: [(NSImage?) -> Void] = []
+    var onCapture: ((@escaping (NSImage?) -> Void) -> Void)?
     var thumbnailCompletions: [(retry: Bool, finish: (NSImage?, Bool) -> Bool)] = []
     var remotePlaceholder = false
     var incognitoOpens = 0
@@ -224,9 +228,7 @@ func privateSwitcherThumbnailStaysInMemoryAndNavigationInvalidatesIt() async thr
     try #require(adapter.responds(to: #selector(ARWindowHostDelegate.windowHost(_:invalidateSwitcherThumbnailForTab:))))
     try #require(adapter.responds(to: #selector(ARWindowHostDelegate.windowHost(_:reserveSwitcherThumbnailForTab:afterDelay:))))
     adapter.windowHost(host, reserveSwitcherThumbnailForTab: tabAPI, afterDelay: 0)
-    for _ in 0..<30 where fake.thumbnailCompletions.isEmpty {
-        try await Task.sleep(for: .milliseconds(10))
-    }
+    try await waitUntil(interval: .milliseconds(10)) { !fake.thumbnailCompletions.isEmpty }
     try #require(fake.thumbnailCompletions.count == 1)
     _ = fake.thumbnailCompletions.removeFirst().finish(image, false)
     #expect(adapter.switcherThumbnailSource(item: item, live: live) == "reserve")
@@ -281,6 +283,8 @@ func switcherReserveRetriesOnlyWhileTheSameDocumentIsShownAndUncached(_ scenario
         _ = fake.thumbnailCompletions.removeFirst().finish(NSImage(size: NSSize(width: 156, height: 104)), false)
     }
 
+    let retryLimit = Duration.milliseconds(3500)
+    let start = ContinuousClock.now
     adapter.windowHost(host, reserveSwitcherThumbnailForTab: tabAPI, afterDelay: 0)
     try await matrixWait { fake.thumbnailCompletions.count == 1 }
     let initial = fake.thumbnailCompletions.removeFirst()
@@ -300,12 +304,13 @@ func switcherReserveRetriesOnlyWhileTheSameDocumentIsShownAndUncached(_ scenario
     }
     if scenario == .cachedAfterScheduling { try cachePrehideImage() }
 
-    try await Task.sleep(for: .milliseconds(2200))
     guard scenario == .visible else {
+        try await Task.sleep(for: retryLimit)
         #expect(fake.thumbnailCompletions.isEmpty)
         return
     }
-    try #require(fake.thumbnailCompletions.count == 1)
+    try await matrixWait { fake.thumbnailCompletions.count == 1 }
+    #expect(start.duration(to: .now) < retryLimit)
     let retry = fake.thumbnailCompletions.removeFirst()
     #expect(retry.retry)
     #expect(!retry.finish(nil, true))
@@ -471,12 +476,8 @@ func synchronousSplitSelectionUpdatesURLAndCopyBeforeActivation() async throws {
 }
 
 @MainActor
-private func matrixWait(polls: Int = 200, _ predicate: () -> Bool) async throws {
-    for _ in 0..<polls {
-        if predicate() { return }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    throw NSError(domain: "matrix-fixture-timeout", code: 1)
+private func matrixWait(sourceLocation: SourceLocation = #_sourceLocation, _ predicate: @MainActor () -> Bool) async throws {
+    try await waitUntil(sourceLocation: sourceLocation, predicate)
 }
 
 enum RecentTabInput: CaseIterable {
@@ -967,7 +968,7 @@ private func littleWindowOpenInTransfersThePageOrRollsBackTheMove(outcome: Littl
             }
         }
         controller.performOpenIn(spaceID: space)
-        try await matrixWait(polls: 400) { preparations == 2 }
+        try await matrixWait { preparations == 2 }
         #expect(preparations == 2)
         #expect(runtime.snapshot.selectedId == nil)
         #expect(snapshot().spaces.first { $0.id == space }?.today.isEmpty == true)
@@ -1016,7 +1017,7 @@ private func littleWindowOpenInTransfersThePageOrRollsBackTheMove(outcome: Littl
         #expect(target.opened.isEmpty)
         #expect(target.handoffAttempts == 1)
     } else {
-        try await matrixWait(polls: 2400) { preparations == 2 }
+        try await matrixWait { preparations == 2 }
         #expect(original.itemId == "original")
         #expect(runtime.snapshot.selectedId == nil)
         #expect(snapshot().spaces.first { $0.id == space }?.pinned.first { $0.id == saved }?.unloaded == true)
@@ -1119,8 +1120,8 @@ func newWindowLoadsTheRowOfAWindowClosedByBrowsersOnlyQuit() async throws {
     #expect(store.liveWindow(item: other.id) == "B")
 }
 
-@Test @MainActor
-func selectingRemotePageTransfersItsLiveIdentity() async throws {
+@Test(arguments: [true, false]) @MainActor
+func selectingRemotePageTransfersItsLiveIdentity(captured: Bool) async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1144,6 +1145,8 @@ func selectingRemotePageTransfersItsLiveIdentity() async throws {
     try await matrixWait { applied }
     let live = source.opened[0]
     target.transferFailures = 2
+    let early = NSImage(size: NSSize(width: 2, height: 2))
+    source.onCapture = { $0(captured ? early : nil) }
     destination.select(id: item, url: "about:blank")
     try await matrixWait { target.activated.count == 1 }
     #expect(target.transferAttempts == 3)
@@ -1163,14 +1166,30 @@ func selectingRemotePageTransfersItsLiveIdentity() async throws {
         #expect(store.snapshot(windowId: "destination").selectedId == item)
         #expect(try store.pendingHistoryPurges().isEmpty)
     }
-    #expect(source.captureCompletions.count >= 2)
+    try #require(source.captureCompletions.count == 2)
+    guard captured else { return }
+    #expect(session.snapshot(live) === early)
+    session.invalidateSnapshot(live)
     source.captureCompletions[0](NSImage(size: NSSize(width: 2, height: 2)))
     await Task.yield()
     #expect(session.snapshot(live) == nil)
-    source.captureCompletions[1](NSImage(size: NSSize(width: 2, height: 2)))
-    try await matrixWait { session.snapshot(live) != nil }
-    session.invalidateSnapshot(live)
     let movedTab = try #require(target.entries.first) as! any ARTabAPI
+    session.invalidateSnapshot(live)
+    session.beginTransfer(live, destination: "destination")
+    session.captureSnapshot(movedTab, item: item)
+    session.noteTransfer(live, destination: "destination")
+    try #require(target.captureCompletions.count == 1)
+    let inFlight = NSImage(size: NSSize(width: 2, height: 2))
+    target.captureCompletions.removeFirst()(inFlight)
+    try await matrixWait { session.snapshot(live) === inFlight }
+    session.invalidateSnapshot(live)
+    session.captureSnapshot(movedTab, item: item)
+    try #require(target.captureCompletions.count == 1)
+    let capture = target.captureCompletions.removeFirst()
+    let image = NSImage(size: NSSize(width: 2, height: 2))
+    capture(image)
+    try await matrixWait { session.snapshot(live) === image }
+    session.invalidateSnapshot(live)
     session.captureSnapshot(movedTab, item: item)
     #expect(target.captureCompletions.count == 1)
     target.captureCompletions[0](nil)

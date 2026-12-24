@@ -75,9 +75,18 @@ private func runHarness(in directory: URL, arguments: [String] = [], commands: S
                       databasesBeforeQuit: databasesBeforeQuit, runningBeforeStop: runningBeforeStop)
 }
 
-func testTemporaryDirectory() throws -> URL {
+private let testTemporaryRoot: URL = {
     let base = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"].flatMap { $0.isEmpty ? nil : $0 } ?? NSTemporaryDirectory(), isDirectory: true)
-    let directory = base.appendingPathComponent("ararat-test-\(UUID().uuidString)")
+    let root = base.appendingPathComponent("ararat-test-\(UUID().uuidString)", isDirectory: true)
+    let owner = getpid()
+    atexit_b {
+        if getpid() == owner { try? FileManager.default.removeItem(at: root) }
+    }
+    return root
+}()
+
+func testTemporaryDirectory() throws -> URL {
+    let directory = testTemporaryRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
 }
@@ -110,7 +119,14 @@ func harnessSelectRepliesReflectCoreAcceptance() throws {
 func harnessQuitRemovesOnlyItsTemporaryDatabase() throws {
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
+    let sibling = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: sibling) }
+    #expect(directory != sibling)
+    #expect(directory.deletingLastPathComponent() == sibling.deletingLastPathComponent())
+    let marker = sibling.appendingPathComponent("parent")
+    try Data([1]).write(to: marker)
     let run = try runHarness(in: directory)
+    #expect(try Data(contentsOf: marker) == Data([1]))
     #expect(run.status == 0, "\(run.error)")
     #expect(run.output.contains("ok quit"))
     #expect(!run.databasesBeforeQuit.isEmpty)

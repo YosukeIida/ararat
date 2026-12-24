@@ -327,3 +327,54 @@ func privatePopupBarDragsFromBlankSpaceAndFollowsTheSystemDoubleClickSetting() t
     bar.update(url: "about:blank")
     #expect(bar.checkAddressText.isEmpty)
 }
+
+@Test @MainActor
+func littleWindowAddressWaitsForReleaseAndHandsDragsToWindow() throws {
+    _ = NSApplication.shared
+    let window = PopupDragWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 48),
+                                 styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    let bar = LittleWindowBarView()
+    window.contentView = bar
+    defer { window.contentView = nil }
+    bar.model.pageURL = "https://example.test/"
+    bar.layoutSubtreeIfNeeded()
+    var clicks = 0
+    bar.onAddress = { clicks += 1 }
+    for (index, key) in ["address", "glyph"].enumerated() {
+        let frame = try #require(bar.checkButtonFrames[key])
+        let point = bar.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+        func event(_ type: NSEvent.EventType, _ dx: CGFloat = 0) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: point.x + dx, y: point.y),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let target = try #require(WindowDrag.pressTarget(in: window, at: point))
+        #expect(target === bar.addressButton)
+        target.mouseEntered(with: try event(.leftMouseDown))
+        #expect(target.layer?.backgroundColor == LittleWindowMetrics.buttonHoverFill.cgColor)
+        target.mouseExited(with: try event(.leftMouseUp))
+        #expect(target.layer?.backgroundColor == nil)
+        for dx: CGFloat in [0, 2, 3] {
+            let before = clicks
+            target.mouseDown(with: try event(.leftMouseDown))
+            target.mouseDragged(with: try event(.leftMouseDragged, dx))
+            #expect(clicks == before)
+            #expect(window.presses.count == index * 2)
+            target.mouseUp(with: try event(.leftMouseUp, dx))
+            #expect(clicks == before + 1)
+        }
+        for end: CGFloat in [4, 0] {
+            let down = try event(.leftMouseDown)
+            target.mouseDown(with: down)
+            target.mouseDragged(with: try event(.leftMouseDragged, 3))
+            target.mouseDragged(with: try event(.leftMouseDragged, 4))
+            target.mouseDragged(with: try event(.leftMouseDragged, end))
+            target.mouseUp(with: try event(.leftMouseUp, end))
+            #expect(window.presses.last === down)
+            #expect(clicks == (index + 1) * 3)
+        }
+        #expect(window.presses.count == (index + 1) * 2)
+    }
+    #expect(bar.addressButton.accessibilityPerformPress())
+    #expect(clicks == 7)
+}

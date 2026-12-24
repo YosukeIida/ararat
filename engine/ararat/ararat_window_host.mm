@@ -1907,6 +1907,8 @@ class PeekObserver : public content::WebContentsObserver {
   PeekObserver(content::WebContents* contents, ARPeek* peek)
       : content::WebContentsObserver(contents), peek_(peek) {}
 
+  void LoadProgressChanged(double) override { [peek_ queueChange]; }
+  void DidChangeVisibleSecurityState() override { [peek_ queueChange]; }
   void DidStartLoading() override { [peek_ queueChange]; }
   void DidStopLoading() override { [peek_ queueChange]; }
   void DidFirstVisuallyNonEmptyPaint() override { [peek_ queueChange]; }
@@ -1971,6 +1973,18 @@ class PeekObserver : public content::WebContentsObserver {
 }
 
 - (content::WebContents*)source { return source_tab_.contents; }
+
+- (NSString*)security {
+  auto* contents = self.contents;
+  if (!contents || contents->GetVisibleURL() != contents->GetLastCommittedURL())
+    return @"none";
+  return AraratSecurityLevel(contents);
+}
+
+- (double)loadProgress {
+  auto* contents = self.contents;
+  return contents && contents->IsLoading() ? contents->GetLoadProgress() : 0;
+}
 
 - (BOOL)sourceValid {
   ARWindowHost* host = host_;
@@ -6113,6 +6127,20 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (BOOL)runCommand:(NSString*)command {
+  const bool forward = [command isEqualToString:@"little_forward"];
+  if (forward || [command isEqualToString:@"little_back"]) {
+    if (!g_epoch || !core_->popup() || core_->devtools() || core_->closing() || core_->closed() ||
+        closing_all_ || closing_window_ || !browser_ || browser_->IsDeleteScheduled() ||
+        ![self.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] ||
+        ![self.delegate isLittleWindowForWindowHost:self]) return NO;
+    auto* contents = browser_->GetTabStripModel()->GetActiveWebContents();
+    if (!contents || [self activeItemId]) return NO;
+    auto& history = contents->GetController();
+    if (forward ? !history.CanGoForward() : !history.CanGoBack()) return NO;
+    if (forward) history.GoForward();
+    else history.GoBack();
+    return YES;
+  }
   if (!browser_ || browser_->IsDeleteScheduled() || ![self activeItemId] ||
       workspace_page_hidden_ || workspace_remote_ || core_->closing() || core_->closed()) return NO;
   NSDictionary<NSString*, NSNumber*>* commands = @{

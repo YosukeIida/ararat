@@ -167,7 +167,8 @@ fn conflict_clears_previous_owner_and_reset_takes_back_the_default() {
 
 #[test]
 fn overrides_clear_and_reset_round_trip_through_store_and_journal() {
-    let path = std::env::temp_dir().join(format!("ararat-key-bindings-{}.sqlite", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, mut ws) = Store::open(&path).unwrap();
     let initial = ws.clone();
     store.write(ws.set_key_binding("close_tab", Some(command("s"))).unwrap());
@@ -199,7 +200,6 @@ fn overrides_clear_and_reset_round_trip_through_store_and_journal() {
     assert!(saw_clear && saw_reset);
     assert_eq!(replayed, ws);
     drop(stmt); drop(conn); drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]

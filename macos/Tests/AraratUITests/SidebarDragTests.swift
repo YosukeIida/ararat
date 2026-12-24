@@ -557,9 +557,21 @@ func settleFinishesThroughAnimationCompletionWithoutSleep() async throws {
     #expect(sidebar.dragSettling)
     let copy = try #require(sidebar.dragCopyView)
     #expect(copy.layer?.animation(forKey: "drag.settle")?.duration == 0.1)
+    var released = false
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { Task { @MainActor in released = true } }
+    let marker = CABasicAnimation(keyPath: "opacity")
+    marker.fromValue = 1
+    marker.duration = 0.1
+    copy.layer?.add(marker, forKey: "marker")
+    CATransaction.commit()
+    copy.layer?.speed = 0
     CATransaction.flush()
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(sidebar.dragSettling)
     copy.layer?.removeAnimation(forKey: "drag.settle")
-    for _ in 0..<100 where sidebar.dragSettling { await Task.yield() }
+    copy.layer?.removeAnimation(forKey: "marker")
+    try await waitUntil { released }
     #expect(!sidebar.dragSettling && sidebar.dragCopyView == nil)
 }
 

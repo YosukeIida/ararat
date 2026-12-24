@@ -1,10 +1,11 @@
 import AppKit
 import AraratEngineAPI
 import AraratKit
+import AraratUI
 import QuartzCore
 
-private final class PeekCloseButton: NSButton {
-    override var acceptsFirstResponder: Bool { true }
+private final class PeekAddress: NSTextField {
+    override func accessibilityValue() -> String? { toolTip }
 }
 
 @MainActor
@@ -14,17 +15,19 @@ final class PeekCard: NSView {
     private let bar = NSView()
     private let page = NSView()
     private let hint = NSTextField(labelWithString: "Open as Tab to use this")
-    private let address = NSTextField(labelWithString: "")
-    private let back = NSButton()
-    private let forward = NSButton()
-    private let promote = NSButton(title: "Open as Tab", target: nil, action: nil)
-    private let close = PeekCloseButton()
+    let address: NSTextField = PeekAddress(labelWithString: "")
+    private let back = PageOverlayButton(frame: .zero)
+    private let forward = PageOverlayButton(frame: .zero)
+    private let promote = PageOverlayButton(frame: .zero)
+    private let close = PageOverlayButton(frame: .zero)
     private var failure: PageFailureView?
     private weak var nativePage: NSView?
     private var web: (any ARPeekAPI)?
-    var veilColor: NSColor? {
-        didSet { if oldValue != veilColor { updateColors() } }
-    }
+    let connection = NSImageView()
+    let progress = NSView()
+    private let divider = NSView()
+    private var fraction: CGFloat = 0
+    private var security = "none"
     var onDismiss: (() -> Void)?
     var onPromote: (() -> Void)?
     var reduceOpeningMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
@@ -32,11 +35,17 @@ final class PeekCard: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilitySubrole(.dialog)
+        setAccessibilityLabel("Peek")
         card.wantsLayer = true
+        card.layer?.masksToBounds = false
         card.layer?.shadowOpacity = 0.26
         card.layer?.shadowRadius = 12
         card.layer?.shadowOffset = NSSize(width: 0, height: -4)
         clippingView.wantsLayer = true
+        clippingView.layer?.borderWidth = 1
         clippingView.layer?.cornerRadius = 8
         clippingView.layer?.masksToBounds = true
         addSubview(card)
@@ -53,9 +62,9 @@ final class PeekCard: NSView {
             (forward, "chevron.right", "Forward", #selector(goForward)),
             (close, "xmark", "Close Peek", #selector(dismiss)),
         ] {
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
             button.imagePosition = .imageOnly
-            button.isBordered = false
             button.target = self
             button.action = action
             button.toolTip = label
@@ -64,14 +73,25 @@ final class PeekCard: NSView {
         }
         close.identifier = NSUserInterfaceItemIdentifier("peek-close")
         promote.identifier = NSUserInterfaceItemIdentifier("peek-open-as-tab")
-        promote.bezelStyle = .rounded
-        promote.controlSize = .small
+        close.takesInitialFocus = true
+        promote.title = "Open as Tab"
+        promote.shortcut = "⌘O"
+        promote.toolTip = "Open as Tab (⌘O)"
+        promote.setAccessibilityLabel("Open as Tab")
+        promote.setAccessibilityHelp("⌘O")
         promote.target = self
         promote.action = #selector(openAsTab)
         bar.addSubview(promote)
-        address.lineBreakMode = .byTruncatingMiddle
         address.setAccessibilityLabel("Preview address")
-        address.font = .systemFont(ofSize: 12)
+        address.font = .systemFont(ofSize: 13)
+        bar.addSubview(connection)
+        divider.wantsLayer = true
+        bar.addSubview(divider)
+        progress.wantsLayer = true
+        progress.setAccessibilityElement(true)
+        progress.setAccessibilityRole(.progressIndicator)
+        progress.setAccessibilityLabel("Loading")
+        bar.addSubview(progress)
         bar.addSubview(address)
         updateColors()
     }
@@ -84,10 +104,34 @@ final class PeekCard: NSView {
     }
 
     private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (veilColor ?? .windowBackgroundColor).withAlphaComponent(0.72).cgColor
-            clippingView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        let colors = PageOverlayColors(effectiveAppearance)
+        layer?.backgroundColor = colors.veil.cgColor
+        clippingView.layer?.backgroundColor = colors.surface.cgColor
+        clippingView.layer?.borderColor = colors.edge.cgColor
+        address.textColor = colors.text
+        hint.textColor = colors.secondary
+        divider.layer?.backgroundColor = colors.edge.cgColor
+        progress.layer?.backgroundColor = colors.accent.cgColor
+        connection.contentTintColor = security == "error" || security == "not_secure" ? colors.warning : colors.secondary
+    }
+
+    func updateBar(url: String, security: String, progress value: Double) {
+        let content = URLFieldContent(url: url, hasTab: true)
+        address.stringValue = content.text
+        address.lineBreakMode = content.isHost ? .byTruncatingHead : .byTruncatingTail
+        address.toolTip = url
+        if self.security != security || connection.image == nil {
+            self.security = security
+            let title = SiteState.securityPillTitle(security)
+            connection.image = NSImage(systemSymbolName: SiteState.securitySymbol(security), accessibilityDescription: title)
+            connection.setAccessibilityLabel(title)
+            updateColors()
         }
+        connection.toolTip = url
+        fraction = value.isFinite ? min(1, max(0, value)) : 0
+        progress.isHidden = fraction == 0
+        progress.setAccessibilityValue(fraction)
+        needsLayout = true
     }
 
     func display(_ preview: (any ARPeekAPI)?) {
@@ -111,8 +155,7 @@ final class PeekCard: NSView {
         }
         hint.isHidden = preview?.showsOpenAsTabHint != true
         guard let web else { return }
-        address.stringValue = web.url
-        address.toolTip = web.url
+        updateBar(url: web.url, security: web.security, progress: web.failed ? 0 : web.loadProgress)
         back.isEnabled = web.canGoBack
         forward.isEnabled = web.canGoForward
         if web.failed {
@@ -176,18 +219,22 @@ final class PeekCard: NSView {
                             width: width, height: max(0, bounds.height - 24))
         clippingView.frame = card.bounds
         card.layer?.shadowPath = CGPath(roundedRect: card.bounds, cornerWidth: 8, cornerHeight: 8, transform: nil)
-        bar.frame = NSRect(x: 0, y: max(0, card.bounds.height - 32), width: width, height: 32)
+        bar.frame = NSRect(x: 0, y: max(0, card.bounds.height - 36), width: width, height: 36)
         let hintHeight: CGFloat = hint.isHidden ? 0 : 22
         let pageHeight = max(0, bar.frame.minY - hintHeight)
         hint.frame = NSRect(x: 8, y: pageHeight + 4, width: max(0, width - 16), height: 16)
         page.frame = NSRect(x: 0, y: 0, width: width, height: pageHeight)
         if nativePage?.superview === page { nativePage?.frame = page.bounds }
         failure?.frame = page.bounds
-        back.frame = NSRect(x: 6, y: 2, width: 27, height: 28)
-        forward.frame = NSRect(x: 33, y: 2, width: 27, height: 28)
-        close.frame = NSRect(x: width - 33, y: 2, width: 27, height: 28)
-        promote.frame = NSRect(x: close.frame.minX - 104, y: 4, width: 100, height: 24)
-        address.frame = NSRect(x: 67, y: 8, width: max(0, promote.frame.minX - 74), height: 16)
+        back.frame = NSRect(x: 6, y: 4, width: 28, height: 28)
+        forward.frame = NSRect(x: 38, y: 4, width: 28, height: 28)
+        close.frame = NSRect(x: width - 34, y: 4, width: 28, height: 28)
+        let buttonWidth = promote.labelWidth
+        promote.frame = NSRect(x: close.frame.minX - 4 - buttonWidth, y: 4, width: buttonWidth, height: 28)
+        connection.frame = NSRect(x: 76, y: 10, width: 16, height: 16)
+        address.frame = NSRect(x: 96, y: 9, width: max(0, promote.frame.minX - 106), height: 18)
+        divider.frame = NSRect(x: 0, y: 0, width: width, height: 1)
+        progress.frame = NSRect(x: 0, y: 0, width: width * fraction, height: 2)
     }
 
     override func mouseDown(with event: NSEvent) {

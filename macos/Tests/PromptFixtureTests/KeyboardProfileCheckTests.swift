@@ -149,10 +149,7 @@ func keyboardArchiveCheckRemovesItsSiblingBeforeTheProfileReload() async throws 
     let fake = KeyboardProfileHost()
     fake.tab.itemId = "seed"
     runtime.keyboardCheckTick(fake as! any ARWindowHostAPI, screen: false)
-    for _ in 0..<100 where runtime.browserCheckPhase != 366 {
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(runtime.browserCheckPhase == 366)
+    try await waitUntil(interval: .milliseconds(10)) { runtime.browserCheckPhase == 366 }
     let current = session.queue.sync { store.snapshot(windowId: runtime.windowID) }
     #expect(!current.spaces.contains { $0.id == "sibling" })
     #expect(current.shownSpaceId == "named")
@@ -190,9 +187,7 @@ func keyboardClearArchiveOnlyRequestsConfirmationOnScreen(screen: Bool) async th
 
     runtime.keyboardCheckTick(fake as! any ARWindowHostAPI, screen: screen)
     if !screen {
-        for _ in 0..<100 where runtime.browserCheckPhase != 3656 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil(interval: .milliseconds(10)) { runtime.browserCheckPhase == 3656 }
     }
     #expect(confirmations == (screen ? 1 : 0))
     #expect(runtime.browserCheckPhase == (screen ? 3655 : 3656))

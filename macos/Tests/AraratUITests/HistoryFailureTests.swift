@@ -110,10 +110,11 @@ func clearToastReplacesAndReleasesItsUndo() async throws {
     #expect(!container.checkToastState.visible)
     var last: Batch? = Batch()
     weak var expired = last
+    let start = ContinuousClock.now
     container.showTabsCleared { [batch = last!] in _ = batch }
     last = nil
-    try await Task.sleep(for: .seconds(5.3))
-    #expect(expired == nil)
+    try await waitUntil { expired == nil }
+    #expect(start.duration(to: .now) < .seconds(10))
     try await waitUntil { !container.checkToastState.visible }
 }
 

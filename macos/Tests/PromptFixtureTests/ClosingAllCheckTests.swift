@@ -82,7 +82,6 @@ import Testing
 @Test @MainActor func closingActionsCanAdvanceInsideNestedModalLoop() throws {
     let check = ClosingAllCheck("overlap")
     var steps = [String]()
-    let deadline = Date(timeIntervalSinceNow: 1)
     check.perform(.firstDialog) {
         check.perform(.bothClosing) {
             let nested = ClosingAllCheck.watchdogDetails()
@@ -90,17 +89,13 @@ import Testing
             #expect(nested?["action"] as? String == "bothClosing")
             #expect(nested?["action_finished"] as? Double == 0)
         }
-        while steps.isEmpty && Date() < deadline {
-            _ = RunLoop.main.run(mode: .modalPanel, before: Date(timeIntervalSinceNow: 0.01))
-        }
+        waitUntil(in: .modalPanel) { !steps.isEmpty }
         let outer = ClosingAllCheck.watchdogDetails()
         #expect(outer?["action"] as? String == "firstDialog")
         #expect(outer?["action_finished"] as? Double == 0)
         steps.append("returned")
     }
-    while steps.isEmpty && Date() < deadline {
-        _ = RunLoop.main.run(mode: .modalPanel, before: Date(timeIntervalSinceNow: 0.01))
-    }
+    waitUntil(in: .modalPanel) { !steps.isEmpty }
     #expect(steps == ["bothClosing", "returned"])
     let details = try #require(ClosingAllCheck.watchdogDetails())
     #expect(details["case"] as? String == "overlap")

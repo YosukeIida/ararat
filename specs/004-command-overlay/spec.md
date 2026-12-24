@@ -113,7 +113,7 @@ If the active tab cannot be identified, Return in Focus Search leaves it alone. 
 | SQ-6 | [Recover a page › Offline](mock/index.html#Offline)<br>[Recover a page › Name not resolved](mock/index.html#DNS)<br>[Recover a page › Connection refused](mock/index.html#Refused) | Use Ararat only for offline and the two name errors. Chromium currently handles refusals, timeouts, and resets. Extending the Ararat page to those failures without changing its error labels would misidentify them as DNS errors. | FR-005 |
 | SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | Offer Restart to Update in About and keep the updater dialog. Omit U20’s persistent Restart toast. | FR-008 |
 | SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | Keep the accent on the Return target, 8% tint on hover, and the current 2 pt stroke instead of U20’s 1 pt. | FR-002 |
-| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | Align Find with the page’s upper right corner with no 8 pt inset. | FR-004 |
+| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | Inset Find 8 pt from the top and right edges of the page. | FR-004 |
 | SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | Use Reopen Closed Tab for the latest entry and keep Switch to, Go to, and Move Tab to in row titles. Individual restore belongs to Library. | FR-002 |
 
 ### Design decision on 2026-12-13
@@ -134,7 +134,7 @@ The two screens marked “previous” preserve the comparison before the fix. Un
 
 - **FR-003** Centre up to five alternatives on the window, excluding the current tab or split. Short presses switch directly. Reveal at 150 ms without fading. Use current bindings, wrap both ways, commit on Control release, and cancel on Esc. Fall back from a 156 × 104 pt preview to a large favicon or globe. Clear previews for committed about:blank and about:srcdoc.
 
-- **FR-004** Keep Find at the focused page’s upper right. Leave its count blank until results arrive. Spin only for a request still pending after 250 ms, including the first. Replace the spinner with a left-aligned count or red Not found. Disable both arrows for zero results. Stop on edit, completion, or close.
+- **FR-004** Inset the 40 pt Find bar 8 pt from the top and right edges of the focused page. Leave its count blank until results arrive. Spin only for a request still pending after 250 ms, including the first. Replace the spinner with a right-aligned count or red Not found. Announce changes through VoiceOver. Disable both arrows for an empty query or zero results. Stop on edit, completion, or close.
 
 - **FR-005** Show the host, error code, and Try Again for offline and both DNS failures. Keep other network and certificate pages in the browser’s standard view. Mark a crashed row with a warning. Offer Reload and archive a regular Today tab or close a loaded pin, favourite, or private tab. Retain saved pins and favourites.
 

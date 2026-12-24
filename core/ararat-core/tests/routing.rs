@@ -1,5 +1,9 @@
 // Persisting and importing Air Traffic Control rules.
 
+#[path = "fixtures/temp_db.rs"]
+mod temp_db;
+use temp_db::fresh_db;
+
 use std::path::PathBuf;
 
 use ararat_core::import::{ImportError, LinkRoutingReport, arc_link_routing, arc_sidebar};
@@ -86,14 +90,6 @@ fn arc_routing_import_strips_controls_without_dropping_the_rule() {
     let (routing, report) = import_json(&json.to_string());
     assert_eq!(routing.rules.iter().find(|r| r.id == "meet").unwrap().conditions[0].text, "Meet.Google.Com");
     assert_eq!(report, imported().1);
-}
-
-fn fresh_db(name: &str) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.sqlite"));
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
-    path
 }
 
 // Every stored routing record must equal its last journaled body: the journal is the sync log

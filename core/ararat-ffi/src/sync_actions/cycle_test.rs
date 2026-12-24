@@ -2179,13 +2179,8 @@ fn pair_replicas(collection: Collection) {
             &array([text("ararat-sync/v2/ack"), ack.clone()]),
         );
         post("ack", array([ack, bytes(sig)]));
-        for _ in 0..75 {
-            let response = post("ack", Value::Null);
-            if tuple::<2>(&tuple::<2>(&response).unwrap()[1]).unwrap()[0] == *rev {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
+        let target = rev.as_integer().unwrap().try_into().unwrap();
+        wait_for_floor(target, || collection_floor(&mac, &group));
         let info = post("ack", Value::Null);
         let floor = u64::try_from(
             tuple::<2>(&tuple::<2>(&info).unwrap()[1]).unwrap()[0]
@@ -2463,10 +2458,8 @@ fn pair_replicas(collection: Collection) {
         let peer = b.run_replica_sync(credentials.clone(), other.clone(), true, false).unwrap();
         assert!(matches!(peer.progress, SyncReplicaProgress::Current));
         assert_eq!(ack_count(&other), 2);
-        for _ in 0..38 {
-            if floor() == *revision { break }
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        }
+        let target = revision.as_integer().unwrap().try_into().unwrap();
+        wait_for_floor(target, || floor().as_integer().unwrap().try_into().unwrap());
         assert_eq!(floor(), *revision);
     }
     if matches!(collection, Collection::BeforeOffer) {
@@ -2784,6 +2777,45 @@ fn poll(w: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAction) -> bool {
     mac.log.lock().unwrap()[start..].iter().filter(|r| r.2.ends_with("/ack") && r.3 == 200).count() >= 2
 }
 
+#[track_caller]
+fn wait_for_relay<T: std::fmt::Debug>(
+    expected: &str,
+    mut sample: impl FnMut() -> T,
+    mut ready: impl FnMut(&T) -> bool,
+) -> T {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(80);
+    let mut delay = Duration::from_millis(100);
+    loop {
+        let value = sample();
+        if Instant::now() < deadline && ready(&value) { return value; }
+        std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+        assert!(Instant::now() < deadline, "timed out waiting for {expected}, last value {value:?}");
+        delay = (delay * 2).min(Duration::from_secs(2));
+    }
+}
+
+#[track_caller]
+fn wait_for_floor(target: u64, sample: impl FnMut() -> u64) -> u64 {
+    wait_for_relay(&format!("collection floor >= {target}"), sample, |&floor| floor >= target)
+}
+
+#[track_caller]
+fn collect_through_head(mac: &Arc<Mac>, group: &Arc<SyncGroupAction>, mut sync: impl FnMut()) {
+    sync();
+    let head = split_test::relay_head(mac, group).0;
+    wait_for_floor(head, || {
+        sync();
+        collection_floor(mac, group)
+    });
+}
+
+fn relay_status() -> Value {
+    let (code, body, _) = send("GET", &format!("{}/rotation-status", loopback()), vec![], &[]);
+    assert_eq!(code, 200);
+    decode(&body, 256).unwrap()
+}
+
 fn collection_floor(mac: &Arc<Mac>, group: &Arc<SyncGroupAction>) -> u64 {
     u64::try_from(collection_boundary(mac, group).as_array().unwrap()[0].as_integer().unwrap()).unwrap()
 }
@@ -2937,13 +2969,7 @@ fn joined_mac_acks_and_sponsors_after_collection() {
     assert!(poll(&a, &mac, &group));
     assert!(poll(&b, &other, &paired));
     assert!(!tabs(&b).contains(&gone));
-    let mut now = floor;
-    for _ in 0..75 {
-        now = collection_floor(&mac, &group);
-        if now > floor { break; }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-    assert!(now > floor);
+    let now = wait_for_floor(floor + 1, || collection_floor(&mac, &group));
     advance(300_000);
     assert!(poll(&b, &other, &paired));
     let (c, third) = second(&dir, "c");
@@ -2962,13 +2988,7 @@ fn joined_mac_acks_and_sponsors_after_collection() {
     let all = [&a, &b, &c].map(|w| { let mut t = tabs(w); t.sort(); t });
     assert_eq!(all[0], all[1]);
     assert_eq!(all[1], all[2]);
-    let before = now;
-    for _ in 0..75 {
-        now = collection_floor(&mac, &group);
-        if now > before { break; }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-    assert!(now > before);
+    wait_for_floor(now + 1, || collection_floor(&mac, &group));
 }
 
 #[test]
@@ -3013,8 +3033,8 @@ fn joined_mac_sponsors_with_a_floor_before_its_chain() {
     let paired = joiner.1.clone();
     let start = pinned(&b, &other, &paired).revision;
     assert!(poll(&b, &other, &paired));
-    let mut floor = 0;
-    for _ in 0..20 {
+    let mut previous = 0;
+    let floor = wait_for_relay("two matching collection floors above 1", || {
         advance(61_000);
         assert!(matches!(
             b.run_replica_sync(paired.credential_bytes().unwrap(), other.clone(), true, false)
@@ -3022,12 +3042,12 @@ fn joined_mac_sponsors_with_a_floor_before_its_chain() {
                 .progress,
             SyncReplicaProgress::Current
         ));
-        let now = collection_floor(&other, &paired);
-        if now > 1 && now == floor {
-            break;
-        }
-        floor = now;
-    }
+        collection_floor(&other, &paired)
+    }, |&now| {
+        let stable = now > 1 && now == previous;
+        previous = now;
+        stable
+    });
     assert!(floor > 1 && floor + 2 < start, "floor {floor}, start {start}");
     assert_eq!(pinned(&b, &other, &paired).floor, floor);
 
@@ -3049,14 +3069,14 @@ fn joined_mac_sponsors_with_a_floor_before_its_chain() {
     assert_eq!(all[0], all[1]);
     assert_eq!(all[1], all[2]);
     assert!(gone.iter().all(|id| !all[2].contains(id)));
-    for _ in 0..4 {
+    wait_for_floor(start + 1, || {
         advance(61_000);
         let group = restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
         poll(&a, &mac, &group);
         poll(&b, &other, &paired);
         poll(&c, &third, &last);
-    }
-    assert!(collection_floor(&third, &last) > start);
+        collection_floor(&third, &last)
+    });
 }
 
 
@@ -3598,13 +3618,10 @@ fn large_import(n: usize, parent: bool) {
             advance(61_000);
             drain(&a, &mac, &group);
             drain(&b, &other, &peer.1);
-            for _ in 0..40 {
+            wait_for_floor(deletion, || {
                 advance(5000);
-                if collection_floor(&mac, &group) >= deletion {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(2));
-            }
+                collection_floor(&mac, &group)
+            });
             assert!(collection_floor(&mac, &group) >= deletion);
             let mut smaller = moved.clone();
             for id in &ids[2..120] {
@@ -4268,11 +4285,10 @@ fn reset_after_absent_admission() {
     let floor = collection_floor(&mac, &current);
     assert!(poll(&a, &mac, &current));
     assert!(poll(&c, &third, &latest.1));
-    for _ in 0..75 {
+    wait_for_floor(floor + 1, || {
         advance(2000);
-        if collection_floor(&mac, &current) > floor { break }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
+        collection_floor(&mac, &current)
+    });
     assert!(collection_floor(&mac, &current) > floor);
     b.create_tab("w".into(), "https://local.test/one".into()).unwrap();
     let start = other.log.lock().unwrap().len();
@@ -5242,18 +5258,16 @@ fn early_ack(extra: usize, edit: bool) {
         let peer = admit(&a, &mac, &group, &b, &other, dir.join(format!("before-b{i}")).display().to_string());
         install(&peer, &other).unwrap();
         if extra == 1 {
-            let status = || {
-                let (code, body, _) = send("GET", &format!("{}/rotation-status",loopback()), vec![], &[]);
-                assert_eq!(code, 200);
-                decode(&body, 256).unwrap()
-            };
             let floor = collection_floor(&mac, &group);
             assert!(poll(&a, &mac, &group));
             assert!(poll(&b, &other, &peer.1));
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let before = status();
+            let expected = array([uint(3), uint(2), uint(floor)]);
+            let start = std::time::Instant::now();
+            let before = wait_for_relay(&format!("unchanged floor with two ACKs: {expected:?}"), relay_status, |value| {
+                *value == expected && start.elapsed() >= std::time::Duration::from_secs(2)
+            });
             eprintln!("before first ACK {before:?}");
-            assert_eq!(before, array([uint(3),uint(2),uint(floor)]));
+            assert_eq!(before, expected);
         }
     }
     if edit {
@@ -6520,7 +6534,6 @@ fn settle_all(macs: &[Synced]) {
             settle_copy(&store, &platform, &mut keys);
             mac.2 = keys;
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -6554,11 +6567,10 @@ fn copy_reads_a_changed_boundary_once() {
     assert!(keep.reset.is_none());
 
     let advance_boundary = {
-        let (a, macs) = (a.clone(), macs.clone());
+        let (a, mac, macs) = (a.clone(), mac.clone(), macs.clone());
         move |url: &str| {
             a.create_tab("w".into(), url.into()).unwrap();
-            settle_all(&macs);
-            settle_all(&macs);
+            collect_through_head(&mac, &at_group(&macs[0]), || settle_all(&macs));
         }
     };
     advance_boundary("https://collected.test");
@@ -6671,10 +6683,12 @@ fn own_rotation_copy(before: bool, collected: bool) {
     if !before { snapshot(); }
     a.create_tab("w".into(), "https://live.test".into()).unwrap();
     settle_copy(&a, &mac, &mut ka);
-    for _ in 0..if collected { 5 } else { 0 } {
-        settle_copy(&b, &other, &mut kb);
-        settle_copy(&a, &mac, &mut ka);
-        std::thread::sleep(std::time::Duration::from_millis(60));
+    if collected {
+        let current = restore_replica_group(ka.clone(), mac.clone()).unwrap();
+        collect_through_head(&mac, &current, || {
+            settle_copy(&b, &other, &mut kb);
+            settle_copy(&a, &mac, &mut ka);
+        });
     }
     let copy = Arc::new(Mac::default());
     *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
@@ -6753,15 +6767,22 @@ fn rotated_copy(case: &str) {
         if case == "old_lost" {
             a.archive_item("w".into(), item.clone()).unwrap();
             a.delete_archive_item("w".into(), item.clone()).unwrap();
-            for _ in 0..5 {
+            collect_through_head(&mac, &group, || {
                 settle_copy(&a, &mac, &mut ka);
                 settle_copy(&b, &other, &mut kb);
-                std::thread::sleep(std::time::Duration::from_millis(60));
-            }
+            });
         }
         b.create_tab("w".into(), "https://live.test".into()).unwrap();
-        settle_copy(&b, &other, &mut kb);
-        settle_copy(&a, &mac, &mut ka);
+        let current = restore_replica_group(ka.clone(), mac.clone()).unwrap();
+        let mut sync = || {
+            settle_copy(&b, &other, &mut kb);
+            settle_copy(&a, &mac, &mut ka);
+        };
+        if case == "rotated_lost" {
+            collect_through_head(&mac, &current, sync);
+        } else {
+            sync();
+        }
     }
     if case != "phrase" { *copy.pins.lock().unwrap() = other.pins.lock().unwrap().clone(); }
     let restored = open(&path, copy.clone());
@@ -6807,8 +6828,7 @@ fn rotated_copy(case: &str) {
         *copy.pins.lock().unwrap() = prior;
     }
     let reset = approved.reset.is_some();
-    if case == "old_lost" { assert!(reset); }
-    else if !case.ends_with("lost") { assert!(!reset); }
+    assert_eq!(reset, case.ends_with("lost"));
     if case.ends_with("lost") {
         let mut sent = false;
         *copy.before.lock().unwrap() = Some(Box::new(move |_, url| {
@@ -7017,11 +7037,10 @@ fn rotation_review(edits: u64, collect: bool) {
     let mut previous = None;
     if collect && edits == 2 {
         advance(32 * 86400 * 1000);
-        for _ in 0..4 {
+        collect_through_head(&mac, &group, || {
             a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
             advance(61_000);
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        });
         let SyncReplicaProgress::Review { review } = sync(prior.clone()).unwrap().progress else { panic!("prior review") };
         b.confirm_replica_reset(review.clone()).unwrap();
         previous = Some(review);
@@ -7040,11 +7059,11 @@ fn rotation_review(edits: u64, collect: bool) {
     a.create_tab("w".into(), "https://new.test".into()).unwrap();
     let created = tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap();
     advance(32 * 86400 * 1000);
-    for _ in 0..4 {
+    let current = restore_replica_group(credentials.clone(), mac.clone()).unwrap();
+    collect_through_head(&mac, &current, || {
         assert_eq!(a.run_replica_sync(credentials.clone(), mac.clone(), true, true).unwrap().pending, 0);
         advance(61_000);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    });
     let posts = other.ack_posts.load(SeqCst);
     let cycle = sync(prior.clone()).unwrap();
     let SyncReplicaProgress::Review { review } = cycle.progress else { panic!("expected reset review") };
@@ -7068,14 +7087,12 @@ fn rotation_review(edits: u64, collect: bool) {
     assert!(local.iter().all(|id| tabs(&b).contains(id)));
     b.confirm_replica_reset(review).unwrap();
     if edits == 1 {
-        let current = restore_replica_group(credentials.clone(), mac.clone()).unwrap();
         let prior_floor = collection_floor(&mac, &current);
         a.create_tab("w".into(), "https://after-confirmation.test/".into()).unwrap();
-        for _ in 0..4 {
+        collect_through_head(&mac, &current, || {
             advance(61_000);
             a.run_replica_sync(credentials.clone(), mac.clone(), true, true).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        });
         assert!(collection_floor(&mac, &current) > prior_floor);
     }
     let chunks = Arc::new(Mutex::new(Vec::new()));
@@ -7120,22 +7137,19 @@ fn reset_after_floor_moves() {
     let original = tabs(&b);
     b.create_tab("w".into(), "https://offline.test/".into()).unwrap();
     let send = || {
-        for _ in 0..4 {
-            advance(61_000);
-            a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        advance(61_000);
+        assert_eq!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, true).unwrap().pending, 0);
     };
     a.create_tab("w".into(), "https://before.test/".into()).unwrap();
     send();
     advance(32 * 86400 * 1000);
-    send();
+    collect_through_head(&mac, &group, send);
     let SyncReplicaProgress::Review { review } = cycle().progress else { panic!("expected review") };
     assert_eq!(review.edits, 1);
     b.confirm_replica_reset(review).unwrap();
     let floor = collection_floor(&mac, &group);
     a.create_tab("w".into(), "https://after.test/".into()).unwrap();
-    send();
+    collect_through_head(&mac, &group, send);
     assert!(collection_floor(&mac, &group) > floor);
     let result = cycle();
     assert!(matches!(result.progress, SyncReplicaProgress::Current));
@@ -7843,11 +7857,10 @@ fn replacement_keep_becomes_discard() {
     let keep = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
     assert!(keep.reset.is_none());
     a.create_tab("w".into(), "https://later.test".into()).unwrap();
-    for _ in 0..4 {
+    collect_through_head(&mac, &group, || {
         advance(61_000);
         assert_eq!(a.run_replica_sync(keys.clone(), mac.clone(), true, true).unwrap().pending, 0);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    });
     let result = restored.replace_replica_writer(keys.clone(), keep.clone(), copy.clone());
     assert!(matches!(result, Err(CoreError::Sync { message, kind: crate::SyncFailureKind::ReviewRequired })
         if message == "Stale reset confirmation"));
@@ -7941,11 +7954,10 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
     assert!(earlier.reset.is_none());
     a.archive_item("w".into(), gone.clone()).unwrap();
     a.delete_archive_item("w".into(), gone.clone()).unwrap();
-    let collect = || for _ in 0..4 {
+    let collect = || collect_through_head(&mac, &group, || {
         advance(61_000);
         assert_eq!(sync().unwrap().pending, 0);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    };
+    });
     collect();
     let submit = |r| restored.replace_replica_writer(keys.clone(), r, copy.clone());
     assert!(matches!(submit(earlier), Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
@@ -9483,11 +9495,10 @@ fn whole_backup(cut: &str) {
     } else if cut == "collected" {
         a.archive_item("w".into(), gone.clone()).unwrap();
         a.delete_archive_item("w".into(), gone.clone()).unwrap();
-        for _ in 0..5 {
+        collect_through_head(&owner, &group, || {
             sync(&a, &owner, &mut ka);
             sync(&b, &mac, &mut kb);
-            std::thread::sleep(std::time::Duration::from_millis(80));
-        }
+        });
     } else if matches!(cut, "before_ack" | "after_ack") {
         add(&a, "https://incoming.test");
         sync(&a, &owner, &mut ka);
@@ -9830,12 +9841,11 @@ fn recovery_after_collection(remove: bool) {
     let (deletion, _) = split_test::relay_head(&owner, &current);
     let mut peer_keys = joined.1.credential_bytes().unwrap();
     assert!(!tabs(&a).contains(&deleted));
-    for _ in 0..20 {
+    wait_for_floor(deletion, || {
         settle_copy(&b, &peer, &mut peer_keys);
         settle_copy(&a, &owner, &mut keys);
-        if collection_floor(&owner, &current) >= deletion { break; }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+        collection_floor(&owner, &current)
+    });
     let floor = collection_floor(&owner, &current);
     assert!(floor >= deletion, "floor {floor} deletion {deletion}");
     let (copy, mac) = second(&dir, "recover");
@@ -9869,10 +9879,8 @@ fn old_relay(route: &'static str, code: u16) {
         settle_copy(&a, &owner, &mut keys);
         a.create_tab("w".into(), "https://later.test".into()).unwrap();
         advance(32 * 86_400_000);
-        for _ in 0..4 {
-            settle_copy(&a, &owner, &mut keys);
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        let current = restore_replica_group(keys.clone(), owner.clone()).unwrap();
+        collect_through_head(&owner, &current, || settle_copy(&a, &owner, &mut keys));
     }
     let (store, platform) = if matches!(route, "base" | "devices") { (&b, &mac) } else { (&a, &owner) };
     let before = tabs(store);
@@ -10088,6 +10096,7 @@ fn stopped(r: usize, fresh: bool, phrase: bool) {
         rejoin_stopped(&dir, all, 3, phrase, &urls);
     } else {
         remove_and_switch(w,m,&group,&lost);
+        wait_for_floor(revision, || relay_status().as_array().unwrap()[2].as_integer().unwrap().try_into().unwrap());
         rejoin_stopped(&dir,seats.to_vec(),r,phrase,&urls);
     }
 }
@@ -10159,6 +10168,10 @@ fn old_boundary(follower: bool) {
         if i != 1 { settle_copy(&a,&mac,&mut ka); }
         if i == 0 { settle_copy(&b,&other,&mut kb); }
     }
+    let prior: u64 = old.as_array().unwrap()[0].as_integer().unwrap().try_into().unwrap();
+    wait_for_floor(prior + 1, || collection_floor(&mac, &group));
+    settle_copy(&a, &mac, &mut ka);
+    settle_copy(&b, &other, &mut kb);
     assert_ne!(old, collection_boundary(&mac, &group));
     if !follower {
         mac.boundary.lock().unwrap().replace(old.clone());

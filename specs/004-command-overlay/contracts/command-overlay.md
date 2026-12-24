@@ -7,7 +7,7 @@
 | FR-001 | New Tab adds a row only on navigation. Edit URL and Focus Search reuse the page. ⌘Return opens a destination in a new tab. Escape cancels a queued commit. |
 | FR-002 | Deduplicate addresses. Keep up to five local rows plus three optional provider suggestions. Click commits the clicked row. On refresh retain the arrow selection by identity or restore the original text and first row. |
 | FR-003 | Exclude the current tab or split. Cycle up to five alternatives in both directions. Release before 150 ms to switch directly. Otherwise show previews, favicons or globes. Escape cancels. |
-| FR-004 | Keep Find flush with the focused page’s upper right. Show a blank count, then a spinner if still pending at 250 ms. Zero results show red Not found and disable both arrows. |
+| FR-004 | Inset Find 8 pt from the top and right of the focused page. Disable both arrows for an empty query. Show a blank count, then a spinner if still pending at 250 ms. Zero results show red Not found and disable both arrows. |
 | FR-005 | Retry only the affected page. A crash offers Reload. Archive a regular Today tab. Close a private tab or unload a saved pin or favourite. |
 | FR-006 | Open one Little Window per link. Disable Open without a URL. ⌘L edits there. ⌘O uses the default. A filtered choice applies once. Archive a user-opened page once on close, excluding blanks and transfers. |
 | FR-007 | A popup preserves its opener and viewport below a 48 pt bar. Private popups show a mask and read-only address. Neither popup saves geometry or enters Archive. Private Clear has no Undo. |

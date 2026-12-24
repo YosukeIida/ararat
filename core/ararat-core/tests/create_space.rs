@@ -10,8 +10,8 @@ fn creating_appends_a_trimmed_space_in_the_current_profile_and_commits_its_roots
     ws.show_space("one", "space-home").unwrap();
     let profile = ws.spaces[1].profile.clone();
     let last_order = ws.spaces.last().unwrap().order.clone();
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("create-space.sqlite");
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     let before: i64 = conn.query_row("SELECT count(*) FROM journal", [], |row| row.get(0)).unwrap();

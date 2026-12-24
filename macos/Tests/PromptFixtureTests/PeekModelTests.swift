@@ -1,8 +1,32 @@
 import AppKit
 import Testing
+import AraratUI
 @testable import Ararat
 
 struct PeekOpeningMotionTests {
+    @Test @MainActor func peekDialogAndOpenAsTab() {
+        let card = PeekCard(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        card.layoutSubtreeIfNeeded()
+        let url = "https://example.org/path?q=hello"
+        card.updateBar(url: url, security: "secure", progress: 0.5)
+        card.layoutSubtreeIfNeeded()
+        #expect(card.address.stringValue == "example.org")
+        #expect(card.address.toolTip == url)
+        #expect(card.address.accessibilityValue() == url)
+        #expect(card.connection.accessibilityLabel() == "Secure")
+        #expect(!card.progress.isHidden && card.progress.frame.size == NSSize(width: 256, height: 2))
+        card.updateBar(url: "http://example.net/", security: "not_secure", progress: 0)
+        #expect(card.connection.accessibilityLabel() == "Not Secure")
+        #expect(card.progress.isHidden)
+        #expect(card.address.accessibilityValue() == "http://example.net/")
+        #expect(card.accessibilityRole() == .group)
+        #expect(card.accessibilitySubrole() == .dialog)
+        #expect(card.accessibilityLabel() == "Peek")
+        #expect(card.checkOpenAsTabButton.frame.height == 28)
+        #expect(card.checkOpenAsTabButton.superview?.frame.height == 36)
+        #expect(card.checkOpenAsTabButton.toolTip?.contains("⌘O") == true)
+    }
+
     @Test func overrideRequiresTheFocusedPeekInvocation() {
         let override = PeekCheck.reduceMotionArgument
         #expect(PeekCheck.isFocused(["Ararat", "--ararat-check=peek", override]))
@@ -156,4 +180,80 @@ struct PeekModelTests {
         state[key] = nil
         #expect(!PeekCheck.mouseRouterReady(state))
     }
+}
+
+@Test @MainActor
+func peekAddressHasNoInputPromptAndTruncatesOnlyHostsAtTheHead() {
+    let card = PeekCard(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+    for url in ["https://example.org/page", "", "about:blank", "file:///tmp/example.html", "blob:https://example.org/1"] {
+        card.updateBar(url: url, security: "none", progress: 0)
+        if url.isEmpty || url == "about:blank" { #expect(card.address.stringValue.isEmpty) }
+        #expect(card.address.lineBreakMode == (url.hasPrefix("https:") ? .byTruncatingHead : .byTruncatingTail))
+        #expect(card.address.toolTip == url)
+    }
+}
+
+@Test @MainActor
+func peekAndFindButtonsResetWhenDetachedOrHidden() throws {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let root = try #require(window.contentView)
+    let card = PeekCard(frame: root.bounds)
+    let find = FindBarView(frame: FindBarView.frame(in: root.bounds, flipped: true))
+    let event = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+        timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+    func buttons(_ view: NSView) -> [NSButton] {
+        if let button = view as? NSButton { return [button] }
+        return view.subviews.flatMap { buttons($0) }
+    }
+    func image(_ view: NSView) throws -> Data {
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return try #require(rep.tiffRepresentation)
+    }
+    for (view, name) in [(card as NSView, "peek-close"), (card, "peek-open-as-tab"), (find, "Close find")] {
+        root.addSubview(view)
+        view.layoutSubtreeIfNeeded()
+        let button = try #require(buttons(view).first { $0.identifier?.rawValue == name || $0.accessibilityLabel() == name })
+        let plain = try image(button)
+        button.mouseEntered(with: event)
+        #expect(try image(button) != plain)
+        button.highlight(true)
+        if view === find {
+            view.isHidden = true
+            view.isHidden = false
+        } else {
+            view.removeFromSuperview()
+            root.addSubview(view)
+        }
+        view.layoutSubtreeIfNeeded()
+        #expect(!button.isHighlighted)
+        button.highlight(false)
+        #expect(try image(button) == plain)
+        view.removeFromSuperview()
+    }
+}
+
+@Test @MainActor
+func peekReopensWithOnlyTheCurrentFocusRing() throws {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let root = try #require(window.contentView)
+    let card = PeekCard(frame: root.bounds)
+    root.addSubview(card)
+    card.layoutSubtreeIfNeeded()
+    let open = card.checkOpenAsTabButton
+    func hasRing(_ view: NSView) -> Bool {
+        view.layer?.sublayers?.contains { $0.borderWidth == 2 && !$0.isHidden } == true
+    }
+    try #require(window.makeFirstResponder(open) && window.firstResponder === open)
+    #expect(hasRing(open))
+    card.removeFromSuperview()
+    root.addSubview(card)
+    try #require(card.focusCloseForLoading() && card.closeHasFocus)
+    let close = try #require(window.firstResponder as? NSButton)
+    #expect(hasRing(close))
+    #expect(!hasRing(open))
 }

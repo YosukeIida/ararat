@@ -356,8 +356,7 @@ func syncStatusDisabledSession() async throws {
 
 @Test @MainActor
 func syncStatusShortReceiveQueuesTheClick() async throws {
-    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-    defer { try? FileManager.default.removeItem(atPath: path) }
+    let path = try statusDatabasePath()
     let platform = MemorySlot(path)
     let resume = DispatchSemaphore(value: 0)
     let entered = DispatchSemaphore(value: 0)
@@ -386,8 +385,7 @@ func syncStatusShortReceiveQueuesTheClick() async throws {
     model.run({ _ in 1 }) { clicks += $0 }
     #expect(model.busy && clicks == 0)
     resume.signal()
-    try await Task.sleep(for: .milliseconds(300))
-    #expect(!model.busy && clicks == 1)
+    try await waitUntil { !model.busy && clicks == 1 }
 }
 
 @Test @MainActor
@@ -440,8 +438,13 @@ private final class StatusSlot: SyncCredentialSlot, @unchecked Sendable {
     }
 }
 
+private func statusDatabasePath() throws -> String {
+    let directory = try testTemporaryDirectory()
+    return directory.appendingPathComponent("workspace.sqlite").path
+}
+
 @MainActor private func statusParts() throws -> (String, MemorySlot, StatusStore, StatusSlot) {
-    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    let path = try statusDatabasePath()
     let platform = MemorySlot(path)
     let fixture = try WorkspaceStore.openReplicaFixture(path: path, platform: platform)
     let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
@@ -471,7 +474,6 @@ private final class StatusSlot: SyncCredentialSlot, @unchecked Sendable {
 @Test @MainActor
 func unchangedForegroundReceiveDoesNotReloadTheWorkspace() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     var installs = 0
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: { installs += 1 })
@@ -506,7 +508,6 @@ func unchangedForegroundReceiveDoesNotReloadTheWorkspace() async throws {
 @Test @MainActor
 func replicaPollsAtMostOnceInFiveMinutesAcrossEditsAndRetries() throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let start = ContinuousClock.now
@@ -528,7 +529,6 @@ func replicaPollsAtMostOnceInFiveMinutesAcrossEditsAndRetries() throws {
 @Test @MainActor
 func confirmingOneCommitShowsTheFollowingSendTime() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.unsent = 1
     store.sealed = 1
@@ -562,7 +562,6 @@ func confirmingOneCommitShowsTheFollowingSendTime() async throws {
 @Test @MainActor
 func nextSendKeepsTheSameRelayDeadlineThroughReceives() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.unsent = 31
     store.progress = .wait(retryAtSeconds: 1092, relayNowSeconds: 1051)
@@ -590,7 +589,6 @@ func nextSendKeepsTheSameRelayDeadlineThroughReceives() async throws {
 @Test @MainActor
 func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.waits = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -634,7 +632,6 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
 @Test @MainActor
 func syncStatusAnotherStatusDoesNotBringBackAnOldCount() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -695,7 +692,6 @@ func interruptedPairingCancellationFinishesOnRestart() throws {
 @Test @MainActor
 func syncStatusRejectsCancellationWithIndependentPin() throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     try slot.save(Data([1]), as: .pairing)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     #expect(throws: CoreError.self) { try sync.cancelPairing() }
@@ -704,8 +700,7 @@ func syncStatusRejectsCancellationWithIndependentPin() throws {
 
 @Test @MainActor
 func syncStatusCancellingPairingClearsItsError() async throws {
-    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-    defer { try? FileManager.default.removeItem(atPath: path) }
+    let path = try statusDatabasePath()
     let platform = MemorySlot(path)
     let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
     let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 3, count: 16),
@@ -731,7 +726,6 @@ func syncStatusCancellingPairingClearsItsError() async throws {
 @Test @MainActor
 func syncStatusIgnoresSavedLegacyJobs() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.turnOff()
     platform.onRequest = { Issue.record("Legacy job reached the relay") }
     for item in [SyncCredentialItem.rotation, .replacement, .recoveryCandidate] {
@@ -750,7 +744,6 @@ func syncStatusIgnoresSavedLegacyJobs() async throws {
 @Test @MainActor
 func syncStatusTheCountStaysOnTheScreenDuringEdits() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -772,7 +765,6 @@ func syncStatusTheCountStaysOnTheScreenDuringEdits() async throws {
 @Test @MainActor
 func syncStatusStartingPairingOrRotationEndsSetup() async throws {
     let (path, platform, store, _) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.turnOff()
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: StatusSlot([:]), installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -794,7 +786,6 @@ func syncStatusStartingPairingOrRotationEndsSetup() async throws {
 @Test @MainActor
 func earlierRecoveryShowsAndAnnouncesDevice() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let model = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
     var notices: [String] = []
     model.announceOperation = { notices.append($0) }
@@ -817,7 +808,6 @@ func earlierRecoveryShowsAndAnnouncesDevice() async throws {
 @Test @MainActor
 func syncHistoryLimitDuringSetupAndRecovery() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     let reset: UInt64 = 1_999_987_200
@@ -840,7 +830,6 @@ func syncHistoryLimitDuringSetupAndRecovery() async throws {
 @Test @MainActor
 func syncUpgradeRequiredDuringSyncJoiningAndRecovery() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     let failure = CoreError.Store(message: "Relay returned HTTP 426")
@@ -910,7 +899,6 @@ private final class ApprovalGroup: SyncGroupAction, @unchecked Sendable {
 func approveAgainAfterSyncRecovers() async throws {
     for scenario in ["edited", "offline", "cancel", "expire"] {
         let (path, platform, store, slot) = try statusParts()
-        defer { try? FileManager.default.removeItem(atPath: path) }
         store.recordPolls = true
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
                                  invitationLifetime: scenario == "expire" ? .seconds(1) : .seconds(299), installed: {})
@@ -985,7 +973,6 @@ private final class FailingSponsor: SyncGroupAction, @unchecked Sendable {
 @Test @MainActor
 func busyRelayShowsAutomaticRetryAndDefersActivity() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.pollError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: 60))
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1017,7 +1004,6 @@ func busyRelayShowsAutomaticRetryAndDefersActivity() async throws {
 func syncRetryKeepsOneConnectionMessage() async throws {
     _ = NSApplication.shared
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -1087,7 +1073,6 @@ func sponsorAlreadySeesTheAdmittedDevice() {
 func sponsorRecoversAfterPairingFailure() async throws {
     for (failure, _, temporary) in syncFailures {
         let (path, platform, store, slot) = try statusParts()
-        defer { try? FileManager.default.removeItem(atPath: path) }
         store.recordPolls = true
         store.sent = []
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1138,7 +1123,6 @@ func sponsorRecoversAfterPairingFailure() async throws {
 func syncFailuresOfferTheApplicableRetry() async throws {
     for (failure, automatic, _) in syncFailures {
         let (path, platform, store, slot) = try statusParts()
-        defer { try? FileManager.default.removeItem(atPath: path) }
         store.recordPolls = true
         store.pollError = failure
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1168,7 +1152,6 @@ func syncFailuresOfferTheApplicableRetry() async throws {
 @Test @MainActor
 func replicaFailedPollKeepsTheFiveMinuteLimit() throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.pollError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1186,7 +1169,6 @@ func replicaFailedPollKeepsTheFiveMinuteLimit() throws {
 @Test @MainActor
 func pendingResetIsNotRetriedWhileResumingPairing() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     try platform.removePins()
@@ -1214,7 +1196,6 @@ func pendingResetIsNotRetriedWhileResumingPairing() async throws {
 @Test @MainActor
 func rejectedHeadRetriesAtNextReceive() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.pollError = .Sync(message: "Conflicting membership manifest", kind: .other)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1236,7 +1217,6 @@ func rejectedHeadRetriesAtNextReceive() async throws {
 @Test @MainActor
 func idleReplicaOnlyReceivesEveryFiveMinutesInBackground() throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let start = ContinuousClock.now
@@ -1251,7 +1231,6 @@ func idleReplicaOnlyReceivesEveryFiveMinutesInBackground() throws {
 @Test @MainActor
 func replicaSchedulesEditsAndWake() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     sync.tick()
@@ -1273,7 +1252,6 @@ func replicaSchedulesEditsAndWake() async throws {
 @Test @MainActor
 func flushSendsDuringEditWindow() throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let start = ContinuousClock.now
@@ -1289,7 +1267,6 @@ func flushSendsDuringEditWindow() throws {
 @Test @MainActor
 func heldEditsDoNotConnectOnSnapshotsOrBackgroundChecks() throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let start = ContinuousClock.now
@@ -1306,7 +1283,6 @@ func heldEditsDoNotConnectOnSnapshotsOrBackgroundChecks() throws {
 @Test @MainActor
 func snapshotsDuringSchedulingLeaveOneMoreCheck() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let start = ContinuousClock.now
@@ -1326,7 +1302,6 @@ func snapshotsDuringSchedulingLeaveOneMoreCheck() async throws {
 @Test @MainActor
 func scheduleFailureBacksOffBeforeNextEdit() throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let start = ContinuousClock.now
@@ -1345,7 +1320,6 @@ func scheduleFailureBacksOffBeforeNextEdit() throws {
 @Test @MainActor
 func capacityWaitShowsLimitAndSchedulesRetryWithoutAnotherEdit() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.waits = true
     store.limit = .capacity(reset: UInt64(Date().timeIntervalSince1970) + 3600)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1364,7 +1338,6 @@ func capacityWaitShowsLimitAndSchedulesRetryWithoutAnotherEdit() async throws {
 @Test @MainActor
 func stoppedMacWaitsForAMatchingConfirmation() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let shown = SyncResetReview(reason: .clockConflict, edits: 1, generation: 7)
     let newer = SyncResetReview(reason: .clockConflict, edits: 2, generation: 7)
@@ -1412,7 +1385,6 @@ func stoppedMacWaitsForAMatchingConfirmation() async throws {
 @Test @MainActor
 func staleConfirmationClearsReviewWhenAlreadyCurrent() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let shown = SyncResetReview(reason: .clockConflict, edits: 1, generation: 7)
     store.progress = .review(review: shown)
@@ -1439,7 +1411,6 @@ func failedPollRequiresExplicitRetryOrReview() async throws {
         (false, .current, .Sync(message: "Conflicting history", kind: .reviewRequired))
     ] {
         let (path, platform, store, slot) = try statusParts()
-        defer { try? FileManager.default.removeItem(atPath: path) }
         store.recordPolls = true
         store.progress = result
         store.pollError = error
@@ -1467,7 +1438,6 @@ func failedPollRequiresExplicitRetryOrReview() async throws {
 func editsResumeAfterStaleConfirmation(wake: Bool) async throws {
     let shown = SyncResetReview(reason: .clockConflict, edits: 1, generation: 7)
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.progress = .review(review: shown)
     store.limit = .validation
@@ -1499,7 +1469,6 @@ func editsResumeAfterStaleConfirmation(wake: Bool) async throws {
 @Test(arguments: [false, true]) @MainActor
 func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.unsent = 2
     store.limit = .validation
@@ -1536,7 +1505,6 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
 @Test(arguments: [false, true]) @MainActor
 func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let notice = SyncRestoreNotice(first: 3, count: 500, title: "Notes", url: "https://notes.test/a", reason: local ? .localClear : .remoteDeletion)
     store.loss = notice
     store.recordPolls = true
@@ -1587,7 +1555,6 @@ func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
 @Test @MainActor
 func lostRestoreCanBeDismissedWhileStopped() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.matched = 2
     let review = SyncResetReview(reason: .missingProofs, edits: 1, generation: 3)
@@ -1611,7 +1578,6 @@ func lostRestoreCanBeDismissedWhileStopped() async throws {
 @Test @MainActor
 func lostRestoreRejectsNonWebAddresses() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     store.loss = SyncRestoreNotice(first: 0, count: 1, title: "Unsafe", url: "javascript:alert(1)", reason: .remoteDeletion)
@@ -1634,7 +1600,6 @@ func lostRestoreRejectsNonWebAddresses() async throws {
 @Test @MainActor
 func remainingItemsFollowPendingRereads() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.unsent = 1
     store.unsentItems = 30
@@ -1701,7 +1666,6 @@ func remainingItemsFollowPendingRereads() async throws {
 func restoreFailureIsVisibleEvenWhenPaused() async throws {
     for kind in ["normal", "review"] {
         let (path, platform, store, slot) = try statusParts()
-        defer { try? FileManager.default.removeItem(atPath: path) }
         store.recordPolls = true
         store.progress = kind == "review" ? .review(review: SyncResetReview(reason: .missingProofs, edits: 1, generation: 3)) : .current
         store.loss = SyncRestoreNotice(first: 0, count: 2, title: "Lost", url: "https://a.test/", reason: .remoteDeletion)
@@ -1735,7 +1699,6 @@ func restoreFailureIsVisibleEvenWhenPaused() async throws {
 @Test @MainActor
 func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.loss = SyncRestoreNotice(first: 0, count: 1, title: "Lost", url: "https://a.test/", reason: .remoteDeletion)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1792,7 +1755,6 @@ func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
 @Test(arguments: ["normal", "review", "fork", "offline"]) @MainActor
 func restoreReadFailureUsesAnExistingErrorWhenVisible(kind: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     switch kind {
     case "review": store.progress = .review(review: SyncResetReview(reason: .missingProofs, edits: 1, generation: 3))
@@ -1837,8 +1799,7 @@ private func syncErrorText(_ status: WorkspaceSyncStatus) -> String? {
 @Test @MainActor
 func previewUsesTheRelayDelay() async throws {
     for delay: UInt64 in [10, 300] {
-        let (fixture, _, _, slot) = try statusParts()
-        defer { try? FileManager.default.removeItem(atPath: fixture) }
+        let (_, _, _, slot) = try statusParts()
         let root = try testTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("workspace.sqlite").path
@@ -1888,8 +1849,7 @@ func previewUsesTheRelayDelay() async throws {
 
 @Test @MainActor
 func joinWaitEndsOnCancellation() async throws {
-    let (fixture, _, _, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: fixture) }
+    let (_, _, _, slot) = try statusParts()
     let root = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let path = root.appendingPathComponent("workspace.sqlite").path
@@ -1913,7 +1873,6 @@ func joinWaitEndsOnCancellation() async throws {
 @Test @MainActor
 func dailyPagesClearAtMidnight() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let reset = UInt64(Date().timeIntervalSince1970) + 60
     store.progress = .wait(retryAtSeconds: reset, relayNowSeconds: reset - 60)
@@ -2065,7 +2024,6 @@ func changedJoinReview(scenario: String) async throws {
 @Test(arguments: [401, 409, 503]) @MainActor
 func rotationRetryWithoutUserAction(code: Int) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.unsent = 1
     store.pollError = code == 503 ? .Sync(message: "Relay request failed", kind: .temporaryNetwork)
@@ -2093,7 +2051,6 @@ func rotationRetryWithoutUserAction(code: Int) async throws {
 @Test @MainActor
 func repeatedRotationsResumeAtNextPoll() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.unsent = 1
     store.progress = .rotated(credentials: Data([4]))
@@ -2119,7 +2076,6 @@ func repeatedRotationsResumeAtNextPoll() async throws {
 @Test @MainActor
 func rotationResumesAndKeepsNoticeUntilDisplayed() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let first = make()
@@ -2177,7 +2133,6 @@ func rotationResumesAndKeepsNoticeUntilDisplayed() async throws {
 @Test @MainActor
 func rotationRefusalSurvivesRestartWithoutRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let first = make()
@@ -2206,7 +2161,6 @@ func rotationRefusalSurvivesRestartWithoutRetry() async throws {
 @Test(arguments: ["tick", "remove", "phrase", "confirm", "advance"]) @MainActor
 func restoredWriterInterruptsRotation(route: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let reason = "Restored sync writer"
@@ -2262,7 +2216,6 @@ func restoredWriterInterruptsRotation(route: String) async throws {
 @Test @MainActor
 func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -2296,7 +2249,6 @@ func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
 @Test(arguments: ["Signed roster no longer admits this device", "Writer replaced"]) @MainActor
 func secondRestoreReviewText(reason: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.pollError = .Store(message: "Restored sync writer")
     for restart in [false, true] {
@@ -2322,7 +2274,6 @@ func secondRestoreReviewText(reason: String) async throws {
 @Test @MainActor
 func manualReplacementRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -2383,7 +2334,6 @@ func manualReplacementRetry() async throws {
 @Test @MainActor
 func stoppedHistoryResume() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -2421,7 +2371,6 @@ func failedReplacementChecksExplainHowToSyncAgain() async throws {
                                ("store failed: A new profile folder disappeared or is no longer empty. Retry will create fresh folders.", "A new profile folder disappeared or is no longer empty. Resume Replacement will create fresh folders."),
                                ("store failed: Could not create an empty profile. No space left on device.", "Could not create an empty profile. No space left on device.")] {
         let (path, platform, store, slot) = try statusParts()
-        defer { try? FileManager.default.removeItem(atPath: path) }
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
         let model = SyncSettingsModel(sync: sync)
         model.attach()
@@ -2452,7 +2401,6 @@ func failedReplacementChecksExplainHowToSyncAgain() async throws {
 @Test(arguments: [(UInt64(1), UInt64(2), false, true), (1, 1, false, false), (1, 2, true, false)]) @MainActor
 func replacingACopyFromBeforeAPhraseChangeAsksToCheckThePhrase(before: UInt64, after: UInt64, unseen: Bool, shown: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -2483,7 +2431,6 @@ func replacingACopyFromBeforeAPhraseChangeAsksToCheckThePhrase(before: UInt64, a
 @Test @MainActor
 func confirmedReplacementFencesOrdinarySyncAcrossRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let first = make()
     store.recordPolls = true
@@ -2535,7 +2482,6 @@ func confirmedReplacementFencesOrdinarySyncAcrossRestart() async throws {
 @Test @MainActor
 func recoveryPrecedesRejoinAndReplacement() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -2563,7 +2509,6 @@ func recoveryPrecedesRejoinAndReplacement() async throws {
 @Test @MainActor
 func recoveryRefusalAndReviewSurviveRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     platform.recoverySlot = slot
     let original = try slot.read()
@@ -2597,7 +2542,6 @@ func recoveryRefusalAndReviewSurviveRestart() async throws {
 @Test @MainActor
 func confirmedRecoveryBlocksCancellation() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.cancellable = false
@@ -2617,7 +2561,6 @@ func confirmedRecoveryBlocksCancellation() async throws {
 @Test(arguments: ["remove", "phrase", "poll", "activePoll"]) @MainActor
 func groupConflictAppearsOnceAndDoesNotReplacePollErrors(place: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -2653,7 +2596,6 @@ func groupConflictAppearsOnceAndDoesNotReplacePollErrors(place: String) async th
 @Test(arguments: ["Finish the pending recovery first", "Relay returned HTTP 409"]) @MainActor
 func pendingRecoveryErrorWithoutJoinedNoticeIsPresented(message: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
@@ -2676,7 +2618,6 @@ func pendingRecoveryErrorWithoutJoinedNoticeIsPresented(message: String) async t
 @Test @MainActor
 func uncertainRecoveryStaysPendingUntilResumed() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.cancellable = false
@@ -2711,7 +2652,6 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
 @Test @MainActor
 func recoveryCancellationWaitsOffMainThreadAndCanRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.recoverySteps = [.success(.review)]
@@ -2735,7 +2675,6 @@ func recoveryCancellationWaitsOffMainThreadAndCanRetry() async throws {
 @Test @MainActor
 func recoveryRemovedAfterAdmissionOffersRejoin() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.removedDuringRecovery = true
@@ -2775,7 +2714,6 @@ private final class AdmittedRecovery: SyncReplicaRecoveryProtocol, @unchecked Se
 @Test @MainActor
 func recoveryKeepsMarkedMac() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     store.retired = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -2822,7 +2760,6 @@ func recoveryKeepsMarkedMac() async throws {
 @Test(arguments: [false, true]) @MainActor
 func recoveryRestartOnlyAfterUncertainResult(rotate: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.retired = true
@@ -2860,7 +2797,6 @@ func recoveryRestartOnlyAfterUncertainResult(rotate: Bool) async throws {
 @Test(arguments: [false, true]) @MainActor
 func recoveryAfterUnlock(limited: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     let limit = SyncRotationLimit(retryAfter: 300)
@@ -2892,7 +2828,6 @@ func recoveryAfterUnlock(limited: Bool) async throws {
 @Test @MainActor
 func stoppedRotationAfterReadFailure() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -2912,7 +2847,6 @@ func stoppedRotationAfterReadFailure() async throws {
 @Test(arguments: [false, true]) @MainActor
 func retiredReplacementOffersRejoin(resume: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let first = make()
     store.recordPolls = true
@@ -2962,7 +2896,6 @@ private func stoppedReplacement(_ store: StatusStore, _ make: () -> WorkspaceSyn
 @Test(arguments: ["own", "other"]) @MainActor
 func failedReplacementReviewChecksActiveSuccessor(successor: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let approved = try stoppedReplacement(store, make, slot)
     store.retired = true
@@ -2984,7 +2917,6 @@ func failedReplacementReviewChecksActiveSuccessor(successor: String) async throw
 @Test(arguments: ["own", "other", "successorReplaced"]) @MainActor
 func replacementAfterRestart(outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let approved = try stoppedReplacement(store, make, slot)
     store.retired = true
@@ -3015,7 +2947,6 @@ func replacementAfterRestart(outcome: String) async throws {
 @Test(arguments: [true, false]) @MainActor
 func pendingRotationAfterRestart(completed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.rotation = .pending(lost: [])
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -3040,7 +2971,6 @@ func pendingRotationAfterRestart(completed: Bool) async throws {
 @Test(arguments: ["failed", "waiting"]) @MainActor
 func pendingRotationUntilFirstCompletedSync(first: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.rotation = .pending(lost: [])
     if first == "failed" {
@@ -3069,7 +2999,6 @@ func pendingRotationUntilFirstCompletedSync(first: String) async throws {
 @Test(arguments: [false, true]) @MainActor
 func laterReplacementTextAfterRestart(removed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let first = make()
     store.recordPolls = true
@@ -3096,7 +3025,6 @@ func laterReplacementTextAfterRestart(removed: Bool) async throws {
 @Test(arguments: ["active", "restored", "removed"]) @MainActor
 func installedPairingRejectsCancellationAndClearsInterruptedMarker(state: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let original = try #require(try slot.read(.group))
     let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: original)
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
@@ -3156,7 +3084,6 @@ func installedPairingRejectsCancellationAndClearsInterruptedMarker(state: String
 @Test @MainActor
 func recoveryCardWaitsForCancelAndOffersRetryAfterRestart() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.recoverySteps = [.success(.review), .failure(.Store(message: "Relay unavailable"))]
@@ -3190,7 +3117,6 @@ func recoveryCardWaitsForCancelAndOffersRetryAfterRestart() async throws {
     SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}"))]) @MainActor
 func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.recoverySteps = [.success(.review), .success(.installed)]
@@ -3214,7 +3140,6 @@ func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async thro
 @Test(arguments: ["wrong", "cancel", "joined", "removed", "new", "late", "abort"]) @MainActor
 func newPhraseFromRecoveryCard(outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.retired = true
@@ -3319,7 +3244,6 @@ func newPhraseFromRecoveryCard(outcome: String) async throws {
 @Test(arguments: ["cancelled", "installed"]) @MainActor
 func recoveryFormAfterPreviousOperation(_ prior: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.recoverySteps = [.success(prior == "installed" ? .installed : .review)]
@@ -3341,7 +3265,6 @@ func recoveryFormAfterPreviousOperation(_ prior: String) async throws {
 @Test(arguments: ["local", "roster", "head"]) @MainActor
 func recoveryApprovalChecksDeviceListAndLocalChanges(change: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     store.retired = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -3375,7 +3298,6 @@ func recoveryApprovalChecksDeviceListAndLocalChanges(change: String) async throw
 @Test(arguments: [true, false]) @MainActor
 func recoveryAndRotationAnnounceBackgroundErrorsOnce(recovery: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     platform.recoverySlot = slot
     store.recordPolls = true
     let offline = CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork)
@@ -3400,7 +3322,6 @@ func recoveryAndRotationAnnounceBackgroundErrorsOnce(recovery: Bool) async throw
 @Test(arguments: ["The roster changed. Review the devices again.", "Rotation review does not match verified roster"]) @MainActor
 func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -3434,7 +3355,6 @@ func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
 @Test @MainActor
 func rotationPreparationNetworkFailureLeavesTheRosterAlone() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
@@ -3450,7 +3370,6 @@ func rotationPreparationNetworkFailureLeavesTheRosterAlone() async throws {
 @Test(arguments: ["done", "unchecked", "escape", "close", "quit", "changed"]) @MainActor
 func phraseNoticeFollowsTheDisplayedHash(exit: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.rotation = .unseen(hash: Data([8]))
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
@@ -3539,7 +3458,6 @@ func cancelRecoveryWithChangedPhrase() async throws {
 @Test(arguments: ["absent", "group", "rejoin", "pins", "locked", "denied", "damaged", "lockAfter", "pinAfter", "groupAfter"])
 @MainActor func movedKeysMustBeAbsent(_ state: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let original = try #require(try slot.read(.group))
     let pin = try #require(try platform.pinRead())
     if state != "pins" { try platform.removePins() }
@@ -3614,7 +3532,6 @@ func cancelRecoveryWithChangedPhrase() async throws {
 @Test @MainActor
 func groupConflictDuringReplacementOrInvitationAsksToWait() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
@@ -3662,7 +3579,6 @@ private final class FullSyncGroup: SyncGroupAction, @unchecked Sendable {
 
 @Test @MainActor func fullGroupStopsBeforeCreatingAnInvitation() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let group = FullSyncGroup(noHandle: .init())
     store.recordPolls = true
     store.deviceIDs = group.ids
@@ -3692,7 +3608,6 @@ private final class FullSyncGroup: SyncGroupAction, @unchecked Sendable {
 @Test(arguments: ["sync", "reset", "rotation", "recovery"], [400, 404]) @MainActor
 func oldRelayStopsUntilRetry(operation: String, code: Int) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let group = try slot.read(.group)
     let pin = try platform.pinRead()
     store.recordPolls = true
@@ -3761,7 +3676,6 @@ func oldRelayStopsUntilRetry(operation: String, code: Int) async throws {
 @Test(arguments: ["refused", "failed", "closed"]) @MainActor
 func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let model = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
     let window = SettingsWindow(contentRect: NSRect(x: -20000, y: -20000, width: 700, height: 900),
                                 styleMask: [.titled], backing: .buffered, defer: false)
@@ -3795,7 +3709,6 @@ func recoveryPhraseStaysOnlyToCorrectIt(_ outcome: String) async throws {
 @Test @MainActor
 func stoppedHistoryRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     let original = "Sync stopped because the history conflicts with this Mac. Edits are saved here."
     store.pollError = .Sync(message: original, kind: .reviewRequired)
@@ -3833,7 +3746,6 @@ func stoppedHistoryRetry() async throws {
 @Test @MainActor
 func invalidProposedTransitionRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.pollError = .Sync(message: "Invalid proposed transition", kind: .other)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -3856,7 +3768,6 @@ func invalidProposedTransitionRetry() async throws {
 @Test @MainActor
 func signedRosterDepartureFloorMessage() async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     store.recordPolls = true
     store.pollError = .Sync(message: "Invalid collection floor", kind: .other)
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -3871,7 +3782,6 @@ func signedRosterDepartureFloorMessage() async throws {
 @Test(arguments: ["removed", "replaced", "fork", "copy", "off"]) @MainActor
 func connectionHeadingAfterRelaunch(_ state: String) async throws {
     let (path, platform, store, slot) = try statusParts()
-    defer { try? FileManager.default.removeItem(atPath: path) }
     let stopped = "Sync can’t continue on this Mac"
     let expected: String
     store.recordPolls = true

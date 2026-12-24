@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+#[path = "../../ararat-core/tests/fixtures/temp_db.rs"]
+mod temp_db;
+use temp_db::fresh_db;
+
+use std::path::Path;
 use std::sync::Arc;
 
 use ararat_core::{import, storage::Store};
@@ -496,14 +500,6 @@ fn reimport_keeps_a_mapped_tab_open() {
     assert_eq!(snapshot.selected_id.as_deref(), Some(item.as_str()));
     assert_eq!(store.live_tab(item), Some(open.id));
     assert!(snapshot.spaces[0].pinned.iter().filter(|row| row.kind == RowKind::Tab).all(|row| row.unloaded));
-}
-
-fn fresh_db(name: &str) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("ffi-{name}.sqlite"));
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-    }
-    path
 }
 
 #[test]
@@ -1609,7 +1605,6 @@ fn a_collapsed_pinned_section_survives_reopen_and_keeps_the_current_pin_visible(
     assert_eq!(expanded.spaces[0].pinned.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
         imported.spaces[0].pinned.iter().map(|row| row.id.as_str()).collect::<Vec<_>>());
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]
@@ -1641,7 +1636,6 @@ fn an_open_empty_folder_emits_the_no_tabs_row_the_ui_draws() {
     assert_eq!(pinned[position + 1].kind, RowKind::NoTabs);
     assert_eq!(pinned[position + 1].parent_id, "folder-docs");
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U25b D6: Clear is one batch (one store write, all rows sharing an instant), archives the
@@ -1675,7 +1669,6 @@ fn clear_today_archives_every_today_row_at_once_and_keeps_pins() {
     assert_eq!(store.clear_today("one".into(), "space-work".into()).unwrap().snapshot, reopened);
     assert!(store.clear_today("one".into(), "missing".into()).is_err());
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]
@@ -1695,7 +1688,6 @@ fn live_clear_undo_persists_the_selected_split_member() {
         assert!(reopened.spaces[0].today.iter().any(|row| row.id == id && row.unloaded), "{id}");
     }
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U25b D5: the New Tab row switch is a synced workspace record, shown by default.
@@ -1719,7 +1711,6 @@ fn the_new_tab_row_setting_reads_through_the_ffi_and_survives_reopen() {
     let conn = Connection::open(&path).unwrap();
     let journalled: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'settings'", [], |row| row.get(0)).unwrap();
     assert_eq!(journalled, 2);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U27h D8: the Little Window's frame is a device record: it survives a reopen and stays out
@@ -1748,7 +1739,6 @@ fn the_little_window_frame_reads_through_the_ffi_and_stays_off_the_journal() {
     store.set_little_window_frame(None).unwrap();
     assert_eq!(store.little_window_frame(), None);
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U27d: the Appearance pane's Tooltips switch is the same synced workspace record, on by
@@ -1775,7 +1765,6 @@ fn the_tooltips_setting_reads_through_the_ffi_and_survives_reopen() {
     let conn = Connection::open(&path).unwrap();
     let journalled: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'settings'", [], |row| row.get(0)).unwrap();
     assert_eq!(journalled, 2);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U27k D5: the Theme is the same synced workspace record, System by default, and a Dark or
@@ -1808,7 +1797,6 @@ fn the_theme_reads_through_the_ffi_and_survives_reopen() {
     let conn = Connection::open(&path).unwrap();
     let journalled: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'settings'", [], |row| row.get(0)).unwrap();
     assert_eq!(journalled, 3);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U27w W1: the Websites pane's eight defaults are the same synced workspace record, at the
@@ -1855,7 +1843,6 @@ fn the_site_defaults_read_through_the_ffi_and_survive_reopen() {
     let conn = Connection::open(&path).unwrap();
     let journalled: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'settings'", [], |row| row.get(0)).unwrap();
     assert_eq!(journalled, 2);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U27c: the Spaces pane's scroll direction is the same synced workspace record, Natural by
@@ -1883,7 +1870,6 @@ fn the_space_scroll_direction_reads_through_the_ffi_and_survives_reopen() {
     let conn = Connection::open(&path).unwrap();
     let journalled: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'settings'", [], |row| row.get(0)).unwrap();
     assert_eq!(journalled, 2);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // Design's review-1 decision 3: selection ignores the section's collapse, so the candidates
@@ -1909,7 +1895,6 @@ fn choosing_a_row_ignores_the_sections_collapse() {
     let selected = back.selected_id.expect("a pin stays selected");
     assert!(back.spaces[0].pinned.iter().any(|row| row.id == selected));
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // Review 1, 6b: the section record names the space, so deleting the space deletes it.
@@ -1928,7 +1913,6 @@ fn deleting_a_space_removes_its_section_record() {
     assert!(!store.section_collapsed("space-work".into()));
     assert!(!records(&path).iter().any(|(kind, _, _)| kind == "section_state"));
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // Design's review-1 decision 3 as review 2 read it: choosing a row ignores collapse, closed
@@ -1957,7 +1941,6 @@ fn choosing_a_row_ignores_a_closed_folder() {
     assert!(pinned.iter().find(|row| row.id == "folder-docs").unwrap().collapsed);
     assert!(pinned.iter().any(|row| row.id == "tab-spec"));
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]
@@ -2089,7 +2072,6 @@ fn the_little_window_settings_read_through_the_ffi_and_the_device_stays_off_the_
     assert!(store.settings().little_window_close_after);
     assert!(store.little_window_device().remember_frame);
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // U27p P2/P3: the Privacy pane's record is the same synced workspace record, at the board's
@@ -2130,7 +2112,6 @@ fn the_privacy_record_reads_through_the_ffi_and_survives_reopen() {
     let conn = Connection::open(&path).unwrap();
     let journalled: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'settings'", [], |row| row.get(0)).unwrap();
     assert_eq!(journalled, 2);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // P5b: When Ararat opens is the same synced workspace record, Restore until changed, and a
@@ -2159,7 +2140,6 @@ fn the_startup_choice_reads_through_the_ffi_and_survives_reopen() {
     let conn = Connection::open(&path).unwrap();
     let journalled: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'settings'", [], |row| row.get(0)).unwrap();
     assert_eq!(journalled, 2);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]
@@ -2262,7 +2242,6 @@ fn the_launch_discard_removes_the_kept_window_records_through_the_ffi() {
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     assert!(store.kept_windows().is_empty());
     assert!(store.snapshot("fresh".into()).spaces.iter().any(|space| space.id == "work"));
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 // folder is refused before anything is written.
@@ -2292,7 +2271,6 @@ fn the_download_device_reads_through_the_ffi_refuses_a_relative_folder_and_stays
     assert_eq!(store.settings().startup, ararat_ffi::StartupBehavior::NewWindow);
     assert_eq!(store.download_device(), changed);
     drop(store);
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]
@@ -2309,7 +2287,6 @@ fn warn_before_quitting_defaults_on_and_survives_reopen() {
     store.set_warn_before_quitting("one".into(), true).unwrap();
     drop(store);
     assert!(!records(&path).iter().any(|(kind, _, _)| kind == "settings"));
-    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
 #[test]

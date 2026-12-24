@@ -141,6 +141,7 @@ func makeDefaultAsksTheSetterAndTheStatusTurnsTheRowIntoItsSentence() {
 func theGeneralRowsWriteTheCoreRecordAndReachTheEngineHandler() async throws {
     _ = NSApplication.shared
     let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
     let adapter = WorkspaceAdapter(windowID: "p5b-record")
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Sources/AraratHarness/Fixtures/arc-sidebar-synthetic.json")
@@ -193,6 +194,7 @@ func theGeneralRowsWriteTheCoreRecordAndReachTheEngineHandler() async throws {
     try await waitUntil { reopened.error != nil }
     let unchanged: DownloadDevice = try await generalValue { adapter.downloadDevice(completion: $0) }
     #expect(unchanged == stored)
+    try await generalValue { adapter.shutdown(completion: $0) }
 }
 
 // The pane draws its three E-General rows and their controls, and the registry's search carries
@@ -200,8 +202,9 @@ func theGeneralRowsWriteTheCoreRecordAndReachTheEngineHandler() async throws {
 @Test @MainActor
 func theGeneralPaneDrawsItsRowsAndTheSearchCarriesThem() async throws {
     _ = NSApplication.shared
-    let adapter = WorkspaceAdapter(windowID: "p5b-pane")
     let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let adapter = WorkspaceAdapter(windowID: "p5b-pane")
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Sources/AraratHarness/Fixtures/arc-sidebar-synthetic.json")
     let json = try String(contentsOf: fixture, encoding: .utf8)
@@ -247,4 +250,5 @@ func theGeneralPaneDrawsItsRowsAndTheSearchCarriesThem() async throws {
     model.readGeneral()
     try await waitUntil { model.generalLoaded }
     #expect(!model.warnBeforeQuitting)
+    try await generalValue { adapter.shutdown(completion: $0) }
 }
