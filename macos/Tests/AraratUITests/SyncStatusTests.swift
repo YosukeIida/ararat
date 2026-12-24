@@ -2283,6 +2283,32 @@ func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
     #expect(store.confirmations.count == 2 && store.confirmations.last?.reset?.edits == 2)
 }
 
+@Test(arguments: ["Signed roster no longer admits this device", "Writer replaced"]) @MainActor
+func secondRestoreReviewText(reason: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.recordPolls = true
+    store.pollError = .Store(message: "Restored sync writer")
+    for restart in [false, true] {
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        sync.tick(force: true)
+        if !restart {
+            try await waitUntil { model.status.restoredWriter != nil }
+            store.reviewError = .Sync(message: reason, kind: .reviewRequired)
+            store.retired = true
+            #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+        }
+        try await waitUntil { model.status.canRejoin && model.status.error != nil }
+        #expect(model.status.error == (restart ? "Writer replaced" : reason))
+        #expect(syncErrorText(model.status) == (model.status.error == "Writer replaced"
+            ? "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
+            : "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."))
+    }
+}
+
 @Test @MainActor
 func manualReplacementRetry() async throws {
     let (path, platform, store, slot) = try statusParts()

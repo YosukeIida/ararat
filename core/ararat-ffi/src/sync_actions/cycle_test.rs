@@ -3653,6 +3653,9 @@ fn large_import(n: usize, parent: bool) {
 #[path = "split_test.rs"]
 mod split_test;
 
+#[path = "second_restore_test.rs"]
+mod second_restore_test;
+
 #[test]
 #[ignore]
 fn one_report_per_poll_across_admissions() {
@@ -6319,13 +6322,17 @@ fn restore_ancestor(stage: &str) {
         *keys = w.replace_replica_writer(keys.clone(), review, m.clone()).unwrap();
         settle_copy(w, m, keys);
     };
+    let reports = |w: &WorkspaceStore, keys: &Vec<u8>, m: &Arc<Mac>, expected: &str| {
+        let error = w.review_replica_replacement(keys.clone(), m.clone()).err().unwrap();
+        assert!(matches!(&error, CoreError::Sync { message, kind: crate::SyncFailureKind::ReviewRequired } if message == expected), "{error}");
+        assert!(w.replica_retired().unwrap());
+    };
     let copy = Arc::new(Mac::default());
     let first = restore("first.sqlite", &copy);
     if stage == "removed" {
         remove_and_switch(&a, &owner, &current(&ka), &[sync_fixed(sync_credential_device(kb.clone()).unwrap()).unwrap()]);
         settle_copy(&a, &owner, &mut ka);
-        assert!(first.review_replica_replacement(kb.clone(), copy.clone()).is_err());
-        assert!(first.replica_retired().unwrap());
+        reports(&first, &kb, &copy, "Signed roster no longer admits this device");
         kb = enroll(&first, &copy, &mut ka, "rejoin");
     } else {
         replace(&first, &copy, &mut kb);
@@ -6338,8 +6345,7 @@ fn restore_ancestor(stage: &str) {
             *copy.pins.lock().unwrap() = fresh.pins.lock().unwrap().clone();
         } else {
             let second = restore("second.sqlite", &copy);
-            assert!(second.review_replica_replacement(kb.clone(), copy.clone()).is_err());
-            assert!(second.replica_retired().unwrap());
+            reports(&second, &kb, &copy, "Writer replaced");
             kb = enroll(&second, &copy, &mut ka, "rejoin");
         }
     }
@@ -6381,8 +6387,7 @@ fn restore_ancestor(stage: &str) {
     writer.create_tab("w".into(), "https://restored.test".into()).unwrap();
     let local = tabs(&writer).into_iter().find(|id| !before.contains(id)).unwrap();
     assert!(writer.run_replica_sync(kb.clone(), copy.clone(), true, true).is_err());
-    assert!(matches!(writer.review_replica_replacement(kb, copy.clone()),
-        Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
+    reports(&writer, &kb, &copy, "Writer replaced");
     drop(writer);
     let writer = open(&dir.join("restored.sqlite"), copy.clone());
     assert!(writer.replica_retired().unwrap());
@@ -9708,6 +9713,7 @@ fn moved_workspace(case: &str) {
         let joined = admit(&target, &sponsor, &now, &copy, &mac, backup("new"));
         kc = joined.1.credential_bytes().unwrap();
         assert!(copy.replica_retired().unwrap());
+        assert!(copy.store.replica_removed().unwrap());
         if other {
             let record = proof(&path).unwrap();
             assert_eq!(record.last(), Some(&0x80));
