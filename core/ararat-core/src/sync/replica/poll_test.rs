@@ -64,7 +64,7 @@ fn recovery_and_unfinished_sends_require_the_full_journal() -> Result<()> {
             }
             "receipt" => mac.image.receipt = Some((1, [0;32])),
             _ => {
-                mac.image.queue_clear(&["x".into()])?;
+                mac.image.queue_clear(&["x".into()], &Workspace::default())?;
                 let intent = mac.image.queue.front_mut().unwrap();
                 match case {
                     "held" => intent.plan = Plan::Oversized,
