@@ -682,8 +682,9 @@ const tests = cycle ? [
   "split_test::import_margin",
   "split_test::first_peer_commit_after_check",
 ].map(name => "sync_actions::cycle_test::" + name) : staging ? [
-  "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
+  "state::rotation_switch::signed_edit_reaches_peer_once",
 ] : [
+  "state::rotation_switch::signed_edit_reaches_peer_once",
   "state::rotation_requests",
   "state::recovery::phrase_without_other_macs",
   "state::recovery::changed_merge_or_roster_requires_review",
@@ -743,7 +744,7 @@ if (cycle) {
 for (const { test, seed } of runs) {
   if (seed) console.error(`ARARAT_RANDOM_SEED=${seed} ARARAT_RANDOM_COUNT=1`);
   const server = await createServer(staging ? { mode: "staging-probe" } : {
-    mode: checkpoint ? "checkpoint-test" : "http-test", server: { port: Number(process.env.ARARAT_SYNC_HTTP_PORT) },
+    mode: "checkpoint-test", server: { port: Number(process.env.ARARAT_SYNC_HTTP_PORT) },
   });
   try {
     await server.listen();

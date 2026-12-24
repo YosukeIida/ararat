@@ -8433,6 +8433,7 @@ fn browsing_across_interrupted_pages() {
         assert_eq!(row.url.as_ref().unwrap(), &format!("https://visit.test/{n}"));
         assert_eq!(row.title, format!("Reading {n}"));
     }
+    same_workspace(&a, &peer.0);
 }
 
 #[test]
@@ -8470,6 +8471,7 @@ fn ticking_page_title_reaches_peer() {
     let view = peer.0.snapshot("w".into());
     let row = view.spaces.iter().flat_map(|s| &s.today).find(|r| r.id == id).unwrap();
     assert_eq!(row.title, "Reading 24");
+    same_workspace(&a, &peer.0);
 }
 
 #[test]
@@ -8506,6 +8508,7 @@ fn move_while_receiving_folder_deletion() {
         assert!(!home.pinned.iter().any(|r| r.id == "gone"));
         assert!(home.today.iter().any(|r| r.id == tab));
     }
+    same_workspace(&a, &peer.0);
 }
 
 #[test]
@@ -8546,6 +8549,7 @@ fn edits_after_unsent_commit() {
         }
         assert!(view.archive.iter().any(|r| &r.id == archived && r.url == "https://peer.test/"));
     }
+    same_workspace(&a, &peer.0);
 }
 
 #[test]

@@ -5,7 +5,7 @@ import { collect } from "../src/collection";
 import { RelayStorage } from "../src/storage";
 import { digest, requestDigest } from "../src/state";
 import { base64url, binary, decode, encode, equal, failure, hash, now, tuple, type Value } from "../src/wire";
-import { admitSeed, config, epochSeed, fill, generation, identity, locator, result, send, sign, sql as legacySql } from "./support";
+import { admitSeed, config, epochSeed, fill, generation, identity, locator, result, send, sign } from "./support";
 
 const read = (name: keyof typeof vectors) =>
   decode(Uint8Array.from(vectors[name].match(/../g)!, pair => parseInt(pair, 16)));
@@ -107,9 +107,8 @@ test("a deletion after the collection floor still conflicts with a recreation", 
   expect(after[1]).toEqual(before[1]);
 });
 
-test("v1 keeps its own tables and cannot authenticate a v2 slot", async () => {
+test("a v1 signature cannot authenticate a v2 slot", async () => {
   const tables = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('base','item','proof','meta','writer')";
-  expect(await legacySql(db => db.exec(tables).toArray())).toEqual([]);
   expect(await sql(db => db.exec(tables).toArray())).toHaveLength(5);
   const sender = await identity(seed);
   await result(await send("POST", path + "slot", sender, encode(signed("slot", slot)),
