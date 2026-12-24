@@ -4,7 +4,7 @@ title: '同期: フォルダを削除した直後の Clear Archive で，中の�
 status: To Do
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-24T06:53:45Z'
+updated_date: '2026-12-24T07:19:19Z'
 labels: []
 dependencies: []
 priority: high
@@ -24,6 +24,7 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 - [ ] #3 送信の応答を失って送り直した時も同じ
 - [ ] #4 A がフォルダを削除して Clear を確認した後，B が中のタブを復元して送ると，そのタブは消えずに残る（Archive に入るのは可）
 - [ ] #5 3 枚の分割で，1 枚を Close Pane で閉じて同期し，残りを Separate Tab from Split で外してすぐ Clear Archive すると，閉じたタブが両方の Mac から消える
+- [ ] #6 フォルダの中の分割を Archive に入れて同期し，フォルダを削除してすぐ Clear すると，分割の行も DB から消える．すでに残っている中身の無い分割の行も片付く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,4 +39,6 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 2026-12-24: 途中の差分は refs/orch/clearleft-1（基点 refs/orch/clearlock-1 = f4a26253）．core 1,282 件成功，1 件失敗．次の案は ararat チームの reports/clearleft-1.md．
 
 2026-12-24（571，582）: 種 1093201 の原因．分割が消えると，Archive にあるペインの親が書き換わり，自分の送信で retention と membership.hlc が変わって Clear から外れる．Mac 1 台で 3 回中 3 回起きる．一覧に見えていて，2 回目の Clear で 3 回中 3 回消えた．
+
+2026-12-24（573，586）: 種 1094135．上の手順で，ペインは消えるが，中身の無い分割の行だけが DB に残る．一覧に出ず，次の Clear の対象にもならない．利用者のタブは残らない．前の版での再現と，期限切れ，同期，削除への影響は確認中．
 <!-- SECTION:NOTES:END -->
