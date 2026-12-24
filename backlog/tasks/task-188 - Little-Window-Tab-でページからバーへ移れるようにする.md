@@ -4,7 +4,7 @@ title: 'Little Window: Tab でページからバーへ移れるようにする'
 status: Review
 assignee: []
 created_date: '2026-12-24T13:02:48Z'
-updated_date: '2026-12-24T23:53:24Z'
+updated_date: '2026-12-24T23:58:12Z'
 labels:
   - unit:little-window-tab-key
 dependencies:
@@ -35,4 +35,6 @@ macOS のキーボードナビゲーションを入れても，Tab と Shift-Tab
 2026-12-25: 子（Codex）に渡した．基点は TASK-160 の版
 
 2026-12-25: 実装が完了（20ae2878）．検証の子が Swift の試験を流している．残りは engine の build と VM．本体の窓にも同じ問題がある（直していない）
+
+2026-12-25: 検証の子が Swift 65 件を流して合格（20ae2878）．残りは engine の build と VM（docs/vm-checks.md の Little Window keyboard navigation）
 <!-- SECTION:NOTES:END -->
