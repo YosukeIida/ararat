@@ -455,7 +455,7 @@ button must be enabled and have a nonempty frame. The check leaves it
 unpressed. Expect exit status 0 and a JSON result with
 `check` set to `relaunch-sync` and `setup`, `create`, and `ok` all true.
 
-## New windows from a window with no tabs
+## Menu commands in a window with no tabs
 
 Use a fresh profile and workspace in the VM. With an empty regular window
 in front, run **File > New Window**, **File > New Incognito Window**, ⌘N,
@@ -468,19 +468,31 @@ build in three other states: a regular window with a selected tab, no windows,
 and only a private window. The four commands should behave as on the base build
 in each of those three states.
 
-With a fresh empty regular window for each command, check that **Open File…**,
-**Delete Browsing Data…**, and **Name Window…** show their respective dialogs.
-Check that **Downloads**, **Extensions**, and **Task Manager** open their
-respective views. Dismiss the dialogs without changing data.
+Start each of these commands in an empty regular window. Without clicking
+the sidebar, verify that the new row is selected and the page is visible.
+
+- **Downloads** shows **Download History**.
+- **Extensions** shows the extensions page.
+- **Delete Browsing Data…** shows the dialog in Settings. Cancel it without
+  deleting any data.
+
+Repeat with a selected tab and compare the results with the base build.
+In an empty window, also verify that **Open File…** and **Name Window…**
+show their dialogs and **Task Manager** opens its own window.
 
 For the automated check, stage `engine/ararat/test_extensions/empty` at
 `$HOME/fixtures/test_extensions/empty`. Launch with a fresh scratch profile and
 database, `--use-mock-keychain`, `--ararat-check=empty`, and
 `--load-extension="$HOME/fixtures/test_extensions/empty"`. Expect `ok: true`
-and `new_windows_from_empty_browser: true` in the JSON result. The check invokes
-both File actions after confirming that the window has a Chromium Browser and
-zero tabs. The unpatched engine returns success without dispatching either
-command in `BrowserCommandController::ExecuteCommandWithDispositionAndContext`.
+and `new_windows_from_empty_browser: true` in the JSON result.
+Phase 21 checks that a regular Browser and a private Browser attach to
+separate child windows in the source profile. Check visibility manually
+because `AraratBrowserWindow::Show` skips widget display under `--ararat-check`.
+Phase 24 checks each page URL, the selected row, the active tab, and page
+presentation. On timeout, inspect `pending_menu_page`. If the row exists but
+has no selection, trace `active` in the Chrome insertion transaction through
+`stripSnapshot` and `record_active`. If the row is selected but the page stays
+blank, inspect `updatePageVisibility` and `checkPagePresentation`.
 
 ## Private window startup
 
