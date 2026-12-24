@@ -7,7 +7,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
 
     private let report: @MainActor @Sendable (Error) -> Void
     private let session: WorkspaceSession
-    private var queue: DispatchQueue { session.queue }
+    private var queue: WorkspaceQueue { session.queue }
     private let windowID: String
     public let isPrivate: Bool
     private let spaceSwitchLock = NSLock()
@@ -441,7 +441,10 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({
             defer { self.store = nil }
             try self.store?.flush()
-        }, completion: completion)
+        }) { result in
+            WorkspaceQueue.drain()
+            completion(result)
+        }
     }
 
     private func opened() throws -> WorkspaceStore {
