@@ -6048,3 +6048,326 @@ fn rule_target_phrase_with_delete() { rules_after_two_imports(true, true, false)
 #[test]
 #[ignore]
 fn rule_target_phrase_with_delete_safe() { rules_after_two_imports(true, true, true); }
+
+fn retired_pending_space(edit: &str, paced: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let b = &peer.0;
+    if paced {
+        b.schedule_replica(peer.1.credential_bytes().unwrap(), other.clone(), false).unwrap();
+        a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    }
+    let w = || "w".to_owned();
+    let new = matches!(edit, "new" | "held");
+    let space = if new { "second" } else { "named" };
+    let v = b.store.replica_local().unwrap();
+    let owner = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    if new {
+        delete_named_profile(&a);
+        b.create_space_in_profile(w(), "Second".into(), space.into(), owner).unwrap();
+    }
+    b.show_space(w(), space.into()).unwrap();
+    let id = gone_tab(b, "sent");
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    if !new {
+        assert_eq!(drain(&a, &mac, &group), 0);
+        delete_named_profile(&a);
+    }
+    let large = (edit == "held").then(|| {
+        b.show_space(w(), "home".into()).unwrap();
+        let tab = gone_tab(b, "large");
+        advance(61_000);
+        assert_eq!(drain(b, &other, &peer.1), 0);
+        b.rename_tab(w(), tab.clone(), "x".repeat(LOG_LIMIT)).unwrap();
+        advance(61_000);
+        assert_eq!(drain(b, &other, &peer.1), 1);
+        b.show_space(w(), space.into()).unwrap();
+        tab
+    });
+    match edit {
+        "icon" => b.set_space_icon(w(), space.into(), Some("⭐".into())),
+        "look" => b.set_space_look(w(), space.into(), Some(crate::Look {
+            colors: vec![crate::LookColor { red: 0.1, green: 0.2, blue: 0.3, x: 0.4, y: 0.5 }],
+            opacity: 0.6, grain: 0.7, glass: true, appearance: crate::Appearance::Dark,
+        })),
+        "order" => b.move_space(w(), space.into(), if v.spaces[0].id == space { 1 } else { 0 }),
+        _ => b.rename_space(w(), space.into(), "Changed".into()),
+    }.unwrap();
+    b.store.flush().unwrap();
+    assert!(b.replica_pending().unwrap().edits > 0);
+    if new {
+        b.rename_tab(w(), id.clone(), "Edited".into()).unwrap();
+        gone_tab(b, "offline");
+        b.rename_space(w(), "home".into(), "Kept".into()).unwrap();
+    }
+    let before = b.store.replica_local().unwrap();
+    let ids: Vec<_> = before.items.values().filter(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).map(|i| i.id.clone()).collect();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let key = Key::v1("space", space);
+    let original = a.store.with_replica(|r| Ok(r.state().winners().get(&key).cloned())).unwrap();
+    if new { assert!(original.as_ref().unwrap().operation.body.is_some()); }
+    if let Some(tab) = large {
+        assert_eq!(drain(b, &other, &peer.1), 1);
+        let status = b.store.with_replica(|r| r.send_status()).unwrap();
+        assert_eq!(status.limit, Some(ararat_core::sync::replica::Limit::Oversized));
+        assert_eq!(b.store.replica_local().unwrap().items[&tab].title.as_ref().unwrap().len(), LOG_LIMIT);
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+        assert_eq!(a.store.replica_local().unwrap().items[&id].title.as_deref(), Some("Edited"));
+        b.rename_tab(w(), tab, "Reduced".into()).unwrap();
+        advance(61_000);
+    }
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        let view = store.store.replica_local().unwrap();
+        assert!(!view.spaces.iter().any(|s| s.id == space));
+        assert_eq!(view.items.values().filter(|item| {
+            ids.contains(&item.id) && matches!(item.kind, ararat_core::model::ItemKind::Tab { .. })
+        }).count(), ids.len());
+        assert!(view.is_archived(&id));
+        if new {
+            assert_eq!(view.items[&id].title.as_deref(), Some("Edited"));
+            assert!(view.spaces.iter().any(|s| s.id == "home" && s.title == "Kept"));
+            assert_eq!(store.store.with_replica(|r| Ok(r.state().winners().get(&key).cloned())).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn retired_name_single() { retired_pending_space("name", false); }
+
+#[test]
+#[ignore]
+fn retired_name_paced() { retired_pending_space("name", true); }
+
+#[test]
+#[ignore]
+fn retired_icon_single() { retired_pending_space("icon", false); }
+
+#[test]
+#[ignore]
+fn retired_icon_paced() { retired_pending_space("icon", true); }
+
+#[test]
+#[ignore]
+fn retired_look_single() { retired_pending_space("look", false); }
+
+#[test]
+#[ignore]
+fn retired_look_paced() { retired_pending_space("look", true); }
+
+#[test]
+#[ignore]
+fn retired_order_single() { retired_pending_space("order", false); }
+
+#[test]
+#[ignore]
+fn retired_order_paced() { retired_pending_space("order", true); }
+
+#[test]
+#[ignore]
+fn retired_new_single() { retired_pending_space("new", false); }
+
+#[test]
+#[ignore]
+fn retired_new_paced() { retired_pending_space("new", true); }
+
+#[test]
+#[ignore]
+fn retired_keeps_oversized() { retired_pending_space("held", true); }
+
+fn retired_edit(kind: &str, edit: &str, sent: bool, paced: bool) {
+    use crate::{Destination, Profile, SpaceTarget};
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let b = &peer.0;
+    let w = || "w".to_owned();
+    let v = b.store.replica_local().unwrap();
+    let directory = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    let owner = Profile::Named(directory.clone());
+    let window = || Destination::LittleWindow(owner.clone());
+    let rule = |text: &str| crate::Rule {
+        id: "rule".into(),
+        conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: text.into() }],
+        destination: if kind == "target" { window() } else { Destination::Space(SpaceTarget::Space("named".into())) },
+        profile: if kind == "target" { Profile::Default } else { owner.clone() },
+    };
+    b.show_space(w(), "home".into()).unwrap();
+    let kept = gone_tab(b, "keep");
+    b.show_space(w(), "named".into()).unwrap();
+    let mut tab = String::new();
+    let mut split = String::new();
+    if edit != "create" {
+        match kind {
+            "tab" | "selected" | "split" => {
+                tab = gone_tab(b, "one");
+                let other = gone_tab(b, "two");
+                if kind == "split" {
+                    split = b.make_split(w(), tab.clone(), other, crate::SplitSide::Right).unwrap().split;
+                }
+            }
+            "rule" | "target" => { b.add_rule(w(), rule("first.test")).unwrap(); }
+            "default" => {
+                let target = if edit == "change" { Destination::Space(SpaceTarget::MostRecent) } else { window() };
+                b.set_default_destination(w(), target).unwrap();
+            }
+            "settings" => {
+                let id = if edit == "change" { "home" } else { "named" };
+                b.set_little_window_open_in(w(), crate::LittleWindowOpenIn::Space(id.into())).unwrap();
+            }
+            "archive" => { b.set_archive_after(w(), "named".into(), crate::ArchiveAfter::Days7).unwrap(); }
+            _ => {}
+        }
+    }
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    delete_named_profile(&a);
+    if paced {
+        b.schedule_replica(peer.1.credential_bytes().unwrap(), other.clone(), false).unwrap();
+        a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    }
+    advance(61_000);
+    match (kind, edit) {
+        ("space", "create") => { b.create_space_in_profile(w(), "Second".into(), "second".into(), directory.clone()).unwrap(); }
+        ("space", "change") => { b.rename_space(w(), "named".into(), "Edited".into()).unwrap(); }
+        ("space", "delete") => {
+            b.show_space(w(), "home".into()).unwrap();
+            b.live_delete_space(w(), "named".into()).unwrap();
+        }
+        ("tab" | "selected", "create") => { tab = gone_tab(b, "new"); }
+        ("tab", "change") => { b.rename_tab(w(), tab.clone(), "Edited".into()).unwrap(); }
+        ("selected", "change") => {
+            let mut live = b.workspace.lock().unwrap();
+            let next = live.last_selected[&tab] + 61_000;
+            let ops = live.model.select_item_at("w", &tab, next).unwrap();
+            b.store.write_confirmed(ops).unwrap();
+        }
+        ("tab" | "selected", "delete") => {
+            b.archive_item(w(), tab.clone()).unwrap();
+            b.delete_archive_item(w(), tab.clone()).unwrap();
+        }
+        ("folder", "create") => { b.create_folder(w(), "extra".into(), "Extra".into(), "pin-named".into(), 0, vec![]).unwrap(); }
+        ("folder", "change") => { b.rename_folder(w(), "folder".into(), "Edited".into()).unwrap(); }
+        ("folder", "delete") => { b.delete_folder(w(), "folder".into()).unwrap(); }
+        ("split", "create") => {
+            tab = gone_tab(b, "left");
+            let right = gone_tab(b, "right");
+            b.make_split(w(), tab.clone(), right, crate::SplitSide::Right).unwrap();
+        }
+        ("split", "change") => { b.convert_split(w(), split).unwrap(); }
+        ("split", "delete") => { b.separate_pane(w(), tab.clone()).unwrap(); }
+        ("rule" | "target", "create") => { b.add_rule(w(), rule("new.test")).unwrap(); }
+        ("rule" | "target", "change") => { b.edit_rule(w(), rule("updated.test")).unwrap(); }
+        ("rule" | "target", "delete") => { b.delete_rule(w(), "rule".into()).unwrap(); }
+        ("default", _) => {
+            let target = if edit == "delete" { Destination::LittleWindow(Profile::Default) } else { window() };
+            b.set_default_destination(w(), target).unwrap();
+        }
+        ("settings", _) => {
+            let target = if edit == "delete" { crate::LittleWindowOpenIn::MostRecent } else { crate::LittleWindowOpenIn::Space("named".into()) };
+            b.set_little_window_open_in(w(), target).unwrap();
+        }
+        ("archive", "delete") | ("name", "delete") => delete_named_profile(b),
+        ("archive", _) => { b.set_archive_after(w(), "named".into(), crate::ArchiveAfter::Days30).unwrap(); }
+        ("name", "change") => { b.rename_profile(w(), directory.clone(), "Renamed".into()).unwrap(); }
+        _ => unreachable!(),
+    }
+    b.store.flush().unwrap();
+    assert!(b.replica_pending().unwrap().edits > 0);
+    b.rename_tab(w(), kept.clone(), "Kept".into()).unwrap();
+    b.store.flush().unwrap();
+    advance(61_000);
+    if sent { assert_eq!(drain(b, &other, &peer.1), 0); }
+    assert_eq!(drain(&a, &mac, &group), 0);
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let keys = peer.1.clone();
+    drop(peer);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    assert_eq!(drain(&b, &other, &keys), 0);
+    for store in [&a, &b] {
+        let view = store.store.replica_local().unwrap();
+        assert_eq!(view.items[&kept].title.as_deref(), Some("Kept"));
+        assert!(view.spaces.iter().any(|s| s.id == "home"));
+        if !tab.is_empty() && edit != "delete" { assert!(view.items.contains_key(&tab)); }
+        if matches!(kind, "target" | "default") {
+            let key = if kind == "target" { Key::v1("routing_rule", "rule") } else { Key::v1("routing_default", "workspace") };
+            let shared = store.store.with_replica(|r| Ok(r.state().winners().get(&key).and_then(|e| e.operation.body.clone()))).unwrap();
+            if kind == "target" {
+                assert_eq!(shared.is_some(), edit == "create");
+                if Arc::ptr_eq(store, &b) {
+                    assert_eq!(view.routing_rules.contains_key("rule"), edit == "create");
+                    assert!(!store.routing().rules.iter().any(|rule| rule.id == "rule"));
+                }
+            } else if edit == "delete" {
+                assert!(shared.is_none());
+            } else {
+                let target = ararat_core::sync::records::Target::LittleWindow {
+                    profile: ararat_core::sync::wire::hex(&v.logical_profile_id(&directory).unwrap().0),
+                };
+                assert_eq!(shared, Some(serde_json::to_vec(&target).unwrap()));
+            }
+        }
+    }
+}
+
+macro_rules! retirement_cases {
+    ($module:ident, $kind:literal, $edit:literal) => {
+        mod $module {
+            #[test]
+            #[ignore]
+            fn pending() { super::retired_edit($kind, $edit, false, false); }
+            #[test]
+            #[ignore]
+            fn pending_paced() { super::retired_edit($kind, $edit, false, true); }
+            #[test]
+            #[ignore]
+            fn sent() { super::retired_edit($kind, $edit, true, false); }
+            #[test]
+            #[ignore]
+            fn sent_paced() { super::retired_edit($kind, $edit, true, true); }
+        }
+    };
+}
+
+retirement_cases!(retire_rule_create, "rule", "create");
+retirement_cases!(retire_rule_change, "rule", "change");
+retirement_cases!(retire_rule_delete, "rule", "delete");
+retirement_cases!(retire_target_create, "target", "create");
+retirement_cases!(retire_target_change, "target", "change");
+retirement_cases!(retire_target_delete, "target", "delete");
+retirement_cases!(retire_default_create, "default", "create");
+retirement_cases!(retire_default_change, "default", "change");
+retirement_cases!(retire_default_delete, "default", "delete");
+retirement_cases!(retire_archive_create, "archive", "create");
+retirement_cases!(retire_archive_change, "archive", "change");
+retirement_cases!(retire_archive_delete, "archive", "delete");
+retirement_cases!(retire_name_change, "name", "change");
+retirement_cases!(retire_name_delete, "name", "delete");
+retirement_cases!(retire_settings_create, "settings", "create");
+retirement_cases!(retire_settings_change, "settings", "change");
+retirement_cases!(retire_settings_delete, "settings", "delete");
+retirement_cases!(retire_space_create, "space", "create");
+retirement_cases!(retire_space_change, "space", "change");
+retirement_cases!(retire_space_delete, "space", "delete");
+retirement_cases!(retire_tab_create, "tab", "create");
+retirement_cases!(retire_tab_change, "tab", "change");
+retirement_cases!(retire_tab_delete, "tab", "delete");
+retirement_cases!(retire_folder_create, "folder", "create");
+retirement_cases!(retire_folder_change, "folder", "change");
+retirement_cases!(retire_folder_delete, "folder", "delete");
+retirement_cases!(retire_split_create, "split", "create");
+retirement_cases!(retire_split_change, "split", "change");
+retirement_cases!(retire_split_delete, "split", "delete");
+retirement_cases!(retire_selected_create, "selected", "create");
+retirement_cases!(retire_selected_change, "selected", "change");
+retirement_cases!(retire_selected_delete, "selected", "delete");

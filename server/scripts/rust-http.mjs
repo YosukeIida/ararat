@@ -425,6 +425,21 @@ const tests = cycle ? [
   "split_test::retired_space_folder_restart",
   "split_test::retired_space_split",
   "split_test::retired_space_sent_first",
+  "split_test::retired_name_single",
+  "split_test::retired_name_paced",
+  "split_test::retired_icon_single",
+  "split_test::retired_icon_paced",
+  "split_test::retired_look_single",
+  "split_test::retired_look_paced",
+  "split_test::retired_order_single",
+  "split_test::retired_order_paced",
+  "split_test::retired_new_single",
+  "split_test::retired_new_paced",
+  "split_test::retired_keeps_oversized",
+  ...["rule", "target", "default", "archive", "name", "settings", "space", "tab", "folder", "split", "selected"].flatMap(kind =>
+    (kind === "name" ? ["change", "delete"] : ["create", "change", "delete"]).flatMap(edit =>
+      ["pending", "pending_paced", "sent", "sent_paced"].map(order =>
+        `split_test::retire_${kind}_${edit}::${order}`))),
   "split_test::retired_rejoin_existing",
   "split_test::retired_rejoin_archive",
   "split_test::retired_rejoin_new",
