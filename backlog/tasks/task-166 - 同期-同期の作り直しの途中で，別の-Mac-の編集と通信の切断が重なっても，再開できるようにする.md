@@ -1,9 +1,10 @@
 ---
 id: TASK-166
 title: '同期: 同期の作り直しの途中で，別の Mac の編集と通信の切断が重なっても，再開できるようにする'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T21:27:23Z'
+updated_date: '2026-12-24T02:05:30Z'
 labels: []
 dependencies: []
 priority: high
@@ -18,7 +19,13 @@ ordinal: 172000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 取得の途中の編集と切断が，どのページの前後で重なっても，次の同期で再開する．アプリを再起動しても同じ
-- [ ] #2 編集の無い切断では，受け取り済みのページを使って途中から続く
-- [ ] #3 普通の受信でも，同じ出来事で止まらない
+- [x] #1 取得の途中の編集と切断が，どのページの前後で重なっても，次の同期で再開する．アプリを再起動しても同じ
+- [x] #2 編集の無い切断では，受け取り済みのページを使って途中から続く
+- [x] #3 普通の受信でも，同じ出来事で止まらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の resetpages-1，syncbusy-review-2-83．
+<!-- SECTION:NOTES:END -->

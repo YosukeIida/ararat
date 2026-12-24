@@ -1,10 +1,10 @@
 ---
 id: TASK-165
 title: '同期: リンクの規則が指す Space のプロファイルが違っても，受信と参加が止まらないようにする'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T21:18:16Z'
-updated_date: '2026-12-23T22:29:05Z'
+updated_date: '2026-12-24T02:05:30Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,9 +19,15 @@ ordinal: 171000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 食い違う規則があっても，3 台目の受信と，招待とフレーズでの参加が止まらない．関係の無い削除があっても無くても同じ
-- [ ] #2 リンクは規則のプロファイルの Space に開き，別のプロファイルの Space には開かない
-- [ ] #3 食い違う規則の条件の編集，並べ替え，行き先の選び直し，削除が，ほかの Mac に届く
-- [ ] #4 新しく別のプロファイルの Space を行き先にする編集は，今と同じく断る
-- [ ] #5 Arc の取り込み直しで規則と行き先の Space のプロファイルが食い違った Mac が，新しいグループの作成も参加もできる．行き先は MostRecent として公開し，開く所は変わらない（決定 457）
+- [x] #1 食い違う規則があっても，3 台目の受信と，招待とフレーズでの参加が止まらない．関係の無い削除があっても無くても同じ
+- [x] #2 リンクは規則のプロファイルの Space に開き，別のプロファイルの Space には開かない
+- [x] #3 食い違う規則の条件の編集，並べ替え，行き先の選び直し，削除が，ほかの Mac に届く
+- [x] #4 新しく別のプロファイルの Space を行き先にする編集は，今と同じく断る
+- [x] #5 Arc の取り込み直しで規則と行き先の Space のプロファイルが食い違った Mac が，新しいグループの作成も参加もできる．行き先は MostRecent として公開し，開く所は変わらない（決定 457）
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の ruletarget-1〜3，syncbusy-review-2-81，85，87．
+<!-- SECTION:NOTES:END -->
