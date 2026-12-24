@@ -6,7 +6,11 @@ Put host working directories that outlive the command under the worktree's gitig
 
 ## Way of working
 
-Work by pstack (`~/.claude/plugins/marketplaces/cursor-plugins/pstack/`). Each unit picks its playbook from `skills/poteto-mode/SKILL.md` and reads the playbook file and the principle `SKILL.md` files it applies. A seat that cannot load the plugin reads those files by path. The playbooks for pull requests (opening a PR, shipping, babysit) do not apply: units merge into `develop` without pull requests. Every envelope to an implementation or review seat opens with `Read ~/.claude/plugins/marketplaces/cursor-plugins/pstack/skills/poteto-mode/worker.md before anything else.`, and its PR rules do not apply here.
+Work by pstack. One parent session runs `/pstack:poteto-mode` and starts a child for each unit through the `pstack-hc` skill, which holds the procedure. The pull-request playbooks (opening a PR, shipping, babysit) do not apply: the parent merges units into `develop` without pull requests.
+
+- A unit runs the tests of the code it touches and its own new tests. Run every test suite and the full VM suite (`docs/vm-checks.md`) once a day or after six merged units, whichever comes first, and before every Preview.
+- A unit gets a separate review when it changes how data is deleted, the sync protocol, keys or encryption, or a migration of stored data. The parent reads the diff of every other unit.
+- A problem that a unit did not introduce holds its merge only when it loses user data or leaves personal data behind. Any other problem becomes a backlog task.
 
 When a unit changes a design or drops a premise, the same unit lists the tests that existed only to protect the old one and deletes or rewrites them. A test earns its run time by guarding behavior that a current user can reach. If a test blocks a unit, first check that its premise still holds.
 
