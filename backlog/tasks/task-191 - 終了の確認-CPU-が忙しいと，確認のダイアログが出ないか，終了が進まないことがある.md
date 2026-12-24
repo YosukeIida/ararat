@@ -6,7 +6,7 @@ assignee: []
 created_date: '2026-12-24T14:40:48Z'
 labels: []
 dependencies: []
-priority: medium
+priority: high
 ordinal: 197000
 ---
 
@@ -24,7 +24,17 @@ CPU が忙しい時に終了を試すと，離脱の確認のダイアログが�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 時間切れの時に，終了の処理が止まっているか，遅いだけかを区別している
-- [ ] #2 ダイアログが出ない時に，ページの離脱の確認を飛ばして閉じる経路があるかを確認している
-- [ ] #3 製品の問題なら直し，試験の問題なら上限か待ち方を直している
+- [ ] #1 離脱の確認で Stay を選んだら，ページの返事が 500 ms より遅れても，窓とタブが残り，もう一度の終了でまた確認が出る
+- [ ] #2 Leave を選んだ時と，ページが応答しない時は，今までどおり閉じる
+- [ ] #3 ページの alert，confirm，prompt を閉じた時の動作は変わらない
+- [ ] #4 どちらの道で許可が決まったかを記録する版で，直す前の失敗の原因を確かめている
+- [ ] #5 同じ負荷の quit-multiple で，Stay の後に窓が無くなる失敗が 0 回になる
+- [ ] #6 試験は，closing の false の重複を許し，復帰の回数で判定する．Stay の後に窓が無くなった時は，時間切れを待たずに失敗にする
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24（607）: 原因の候補をコードで確認した（reports/quit-dialog-1.md．Chromium の元の動作）．RenderFrameHostImpl::JavaScriptDialogClosed は，Stay の後にも 500 ms の計測を始め直す．ページの「中止」の返事が遅れると，BeforeUnloadTimeout が「閉じてよい」と決める．今回の失敗でこの道を通ったかは，記録を足した版で確かめる．
+確認が出る前の 500 ms は変えない: 応答しないページを閉じるための Chromium の仕様のため．忙しい Mac では，確認が出ずに閉じることが残る．
+<!-- SECTION:NOTES:END -->
