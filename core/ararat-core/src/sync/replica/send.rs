@@ -599,6 +599,7 @@ impl Replica<'_> {
         if !matches!(intent.action, Action::Edit) || !matches!(result, Ok(Some(_)) | Err(BuildError::Validation(_))) {
             return result;
         }
+        let removed = self.image.removed_roots(intent)?;
         let mut repaired = intent.clone();
         let mut changed = false;
         let mut ancestors = BTreeSet::new();
@@ -634,8 +635,12 @@ impl Replica<'_> {
                 let Some(records::Body::Item(former)) = records::parse(&op.key, raw)? else { continue };
                 if item.profile != former.profile { continue; }
                 let prior = before.as_deref().map(|bytes| records::parse(&op.key, bytes)).transpose()?.flatten();
+                let removed_space = |row: &records::ItemBody| row.membership.parent.as_ref().and_then(|p| removed.get(p));
+                let both_removed = item.state == records::ItemState::Archived
+                    && removed_space(&item).is_some_and(|(_, owner)| owner == &item.profile)
+                    && removed_space(&former).is_some_and(|(_, owner)| owner != &item.profile);
                 if former.state == records::ItemState::Archived
-                    || matches!(&prior, Some(records::Body::Item(old)) if !old.same_placement(&former))
+                    || !both_removed && matches!(&prior, Some(records::Body::Item(old)) if !old.same_placement(&former))
                 {
                     if item.state == records::ItemState::Live && former.state == records::ItemState::Archived
                         && let Some(records::Body::Item(mut old)) = prior
@@ -663,8 +668,7 @@ impl Replica<'_> {
             op.body = Some(serde_json::to_vec(&item).map_err(Error::from)?);
             changed = true;
         }
-        if intent.deletes_space() {
-            let removed = self.image.removed_roots(intent)?;
+        if !removed.is_empty() {
             for (op, before) in repaired.ops.iter().zip(&mut repaired.before) {
                 if op.key.kind != "item" || op.verb != Verb::Put { continue; }
                 let Some(raw) = self.image.state.winning().get(&op.key).and_then(|e| e.operation.body.as_deref()) else { continue };
