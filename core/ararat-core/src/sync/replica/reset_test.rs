@@ -4541,3 +4541,88 @@ fn reset_keeps_signed_fork_and_rollback_evidence() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore]
+fn clear_capture_cost() -> Result<()> {
+    let (db, _) = setup()?;
+    db.execute_batch("CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY,intent BLOB,status TEXT); CREATE TABLE sync_local_key(kind TEXT,id TEXT)")?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://recover.test").unwrap();
+    let tab = ws.selected("w").unwrap().to_owned();
+    let mut item = ws.items[&tab].clone();
+    for i in 1..20_000 {
+        item.id = format!("tab-{i}");
+        item.membership.order = format!("V{i:08}z");
+        ws.items.insert(item.id.clone(), item.clone());
+    }
+    let mut after = ws.clone();
+    after.items.get_mut(&tab).unwrap().title = Some("Changed".into());
+    for _ in 0..5 {
+        let t = std::time::Instant::now();
+        capture(&db, &ws, &after, None)?;
+        eprintln!("capture us {}", t.elapsed().as_micros());
+    }
+    Ok(())
+}
+
+#[test]
+fn clear_reads_existing_notices_and_capture() -> Result<()> {
+    for (raw, reason) in [
+        (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonnRemoteDeletion".as_slice(), RestoreLoss::RemoteDeletion),
+        (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonmRetryDeadline".as_slice(), RestoreLoss::RetryDeadline),
+    ] {
+        let notice: Notice = unpack(raw)?;
+        assert_eq!(notice, Notice::RestoreDiscarded {
+            key: Key::v1("item", "t"), title: "A".into(), url: None, reason,
+        });
+        assert_eq!(pack(&notice)?, raw);
+    }
+    let raw = b"\xa9eedits\xa0ghistory\xa0dplandOpenbid\x90\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01cops\x81\xa3ckey\xa3dkindditemfschema\x01bidaadverbfDeletedbody\xf6fbefore\x81\xf6jreferences\x80elocal\xa0faction\xa1gCapture\xa2greading\xf6harchived\x81aa";
+    let intent: Intent = unpack(raw)?;
+    assert!(matches!(&intent.action, Action::Capture { restored, .. } if restored.is_empty()));
+    assert_eq!(pack(&intent)?, raw.as_slice());
+    Ok(())
+}
+
+#[test]
+fn clear_prunes_inherited_tabs_but_keeps_explicit_archives() -> Result<()> {
+    let (db, pins) = setup()?;
+    db.execute_batch("CREATE TABLE sync_outbox(ordinal INTEGER PRIMARY KEY,intent BLOB,status TEXT);
+        CREATE TABLE sync_local_key(kind TEXT,id TEXT)")?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_folder("folder", "Docs", "home:pinned", 0, &[]).unwrap();
+    let mut add = |url: &str| {
+        ws.create_tab("w", url).unwrap();
+        let id = ws.selected("w").unwrap().to_owned();
+        ws.move_item(&id, "folder", 0, false).unwrap();
+        id
+    };
+    let live = add("https://live.test/");
+    let archived = add("https://archived.test/");
+    ws.archive_item(&archived).unwrap();
+    let mut before = ws.clone();
+    before.items.get_mut("folder").unwrap().lifecycle = crate::model::Lifecycle::Archived;
+    assert!(before.is_archived(&live) && !ws.is_archived(&live));
+    assert!(before.is_archived(&archived) && ws.is_archived(&archived));
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.clear_archive(&["folder".into(), live, archived.clone()])?;
+    let old = mac.image.queue[0].id;
+    capture(&db, &before, &ws, None)?;
+    assert_eq!(waiting_clear(&db)?, HashSet::from([archived.clone()]));
+    mac.save_pending()?;
+    let new = mac.image.queue[0].id;
+    assert_ne!(old, new);
+    let mac = Replica::open(&db, &pins)?;
+    let first = &mac.image.queue[0];
+    assert_eq!(first.id, new);
+    assert_eq!(first.ops.len(), 1);
+    assert_eq!(first.ops[0].key.id, archived);
+    assert_eq!(first.before.len(), 1);
+    assert_eq!(first.edits.values().next(), Some(&BTreeSet::from([0])));
+    Ok(())
+}
