@@ -799,7 +799,7 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
     } else if let Some(workspace) = replacing
         && workspace.store.remember_copy_removal(&roster, &bootstrap.revisions, local, None)?
     {
-        return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview).into());
+        return Err(reenrollment::retirement(workspace)?);
     } else if replacing.is_some() && bootstrap.epoch > credentials.epoch {
         let handoff = bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing replacement handoff"))?;
         let keys = roster.open_handoff(bootstrap.epoch, &local, &credentials.sealing, handoff).map_err(checked)?;
