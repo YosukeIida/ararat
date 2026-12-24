@@ -91,18 +91,19 @@ enum Plan {
     Oversized,
     Dependent,
     Validation,
+    Archive,
 }
 
 impl Plan {
     fn sendable(&self) -> bool {
-        matches!(self, Self::Open | Self::Packed)
+        matches!(self, Self::Open | Self::Packed | Self::Archive)
     }
 
     fn held(&self) -> Option<Limit> {
         match self {
             Self::Oversized => Some(Limit::Oversized),
             Self::Validation => Some(Limit::Validation),
-            Self::Packed | Self::Open | Self::Dependent => None,
+            Self::Packed | Self::Open | Self::Dependent | Self::Archive => None,
         }
     }
 }
@@ -320,7 +321,7 @@ fn activate(
             }
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
-            crate::storage::write_ops(&tx, &workspace.repair_tree(), false)?;
+            crate::storage::write_ops(&tx, &image.state.repair_replica(&mut workspace)?, false)?;
         }
     }
     let saved = pins.read()?;

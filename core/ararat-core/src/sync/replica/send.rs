@@ -22,6 +22,11 @@ impl From<BuildError> for Error {
 
 type BuildResult<T> = std::result::Result<T, BuildError>;
 
+enum DestinationRepair {
+    Archive,
+    MissingFolder(String),
+}
+
 struct Prepared {
     cost: u64,
     slot: Slot,
@@ -71,6 +76,40 @@ impl Image {
             })
         })
     }
+    fn destination_repair(&self, local: &Workspace, id: &str, item: &records::ItemBody) -> Result<Option<DestinationRepair>> {
+        let mut visited = BTreeSet::from([id.to_owned()]);
+        let mut top = item.clone();
+        let mut child = id.to_owned();
+        let rows = self.state.winning();
+        while let Some(parent) = &top.membership.parent {
+            if !visited.insert(parent.clone()) { break; }
+            let entry = rows.get(&Key::v1("item", parent));
+            if let Some(raw) = entry.and_then(|e| e.operation.body.as_deref()) {
+                let Some(records::Body::Item(above)) = records::parse(&Key::v1("item", parent), raw)? else { break };
+                if !above.accepts_child(&top) { break; }
+                child = parent.clone();
+                top = above;
+                continue;
+            }
+            if let Some(root) = local.items.get(parent)
+                && matches!(root.kind, crate::model::ItemKind::Container)
+            {
+                if entry.is_some() || root.profile_id.is_some_and(|p| hex(&p.0) != item.profile) { break; }
+                if let Some(space) = local.spaces.iter().find(|s| s.owns_root(parent))
+                    && rows.get(&Key::v1("space", &space.id)).is_none_or(|entry| entry.operation.verb != Verb::Delete) { break; }
+                return Ok(Some(DestinationRepair::Archive));
+            }
+            if child != id && top.state == records::ItemState::Archived {
+                return Ok(Some(DestinationRepair::Archive));
+            }
+            if entry.is_some() || child != id && !local.items.contains_key(parent) {
+                return Ok(Some(DestinationRepair::MissingFolder(child)));
+            }
+            break;
+        }
+        Ok(None)
+    }
+
     fn operations(
         &self,
         keys: &ItemKeys,
@@ -84,6 +123,7 @@ impl Image {
             now.saturating_mul(1000),
             self.pin.stored.local,
         )?;
+        let removed = self.removed_roots(intent)?;
         for (op, before) in intent.ops.iter().zip(&intent.before) {
             let current = self.state.winning().get(&op.key);
             let raw = current.and_then(|e| e.operation.body.as_deref());
@@ -93,6 +133,9 @@ impl Image {
                 }
             }
             if op.verb == Verb::Delete && raw.is_none() {
+                continue;
+            }
+            if intent.plan == Plan::Archive && !Self::still_there(&op.key, before.as_deref(), raw)? {
                 continue;
             }
             if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {
@@ -105,8 +148,18 @@ impl Image {
                 op.verb
             };
             let edit = records::Edit::between(op.key.clone(), before.clone(), op.body.clone())?;
-            let updated = edit.operation(verb, clock, raw)?;
+            let mut updated = edit.operation(verb, clock, raw)?;
+            if op.key.kind == "item"
+                && let Some(body) = &updated.body
+                && let Some((item, _)) = Self::archived_with(&removed, &op.key, body, clock.millis)?
+            {
+                updated.body = Some(serde_json::to_vec(&item).map_err(Error::from)?);
+            }
             ops.extend(records::expand(&updated, raw).map_err(BuildError::Validation)?);
+        }
+        for (key, before, item, _) in self.unseen_items(intent, clock.millis)? {
+            let updated = Operation { key, verb: Verb::Put, body: Some(serde_json::to_vec(&item).map_err(Error::from)?) };
+            ops.extend(records::expand(&updated, Some(&before)).map_err(BuildError::Validation)?);
         }
         Ok((clock, ops))
     }
@@ -534,14 +587,89 @@ impl Replica<'_> {
         } else {
             None
         };
-        self.image.build(
-            &s.keys,
-            Some(&s.client.signing),
-            &self.image.pin.manifest()?,
-            intent,
-            now,
-            view.as_ref(),
-        )
+        let parent = self.image.pin.manifest()?;
+        let build = |edit| self.image.build(&s.keys, Some(&s.client.signing), &parent, edit, now, view.as_ref());
+        let result = build(intent);
+        let accepted = matches!(result, Ok(Some(_)));
+        if !matches!(intent.action, Action::Edit) || !matches!(result, Ok(Some(_)) | Err(BuildError::Validation(_))) {
+            return result;
+        }
+        let mut repaired = intent.clone();
+        let mut changed = false;
+        let mut ancestors = BTreeSet::new();
+        for (op, before) in repaired.ops.iter_mut().zip(&mut repaired.before) {
+            if op.key.kind != "item" { continue; }
+            let Some(raw) = op.body.as_deref() else { continue };
+            let Some(records::Body::Item(mut item)) = records::parse(&op.key, raw)? else { continue };
+            if accepted && (item.state != records::ItemState::Live || !self.image.state.winning().get(&op.key)
+                .and_then(|e| e.operation.body.as_deref()).map(|raw| records::parse(&op.key, raw)).transpose()?.flatten()
+                .is_some_and(|body| matches!(body, records::Body::Item(former) if former.state == records::ItemState::Archived))) { continue; }
+            let Some(repair) = self.image.destination_repair(local, &op.key.id, &item)? else { continue };
+            if accepted && !matches!(repair, DestinationRepair::Archive) { continue; }
+            if let DestinationRepair::MissingFolder(child) = repair {
+                if child != op.key.id {
+                    ancestors.insert(Key::v1("item", &child));
+                } else {
+                    let mut workspace = self.workspace(local)?;
+                    for action in records::reflect(local, &workspace, &op.key, Some(raw), &BTreeSet::new(), 0)? {
+                        workspace.apply(&action);
+                    }
+                    self.image.state.repair_replica(&mut workspace)?;
+                    if let Some(fixed) = records::project(&workspace)?.remove(&op.key) {
+                        op.body = Some(fixed);
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            let Some(saved) = local.items.get(&op.key.id) else { continue };
+            let shared = self.image.state.winning().get(&op.key).and_then(|e| e.operation.body.as_deref());
+            let mut keep = false;
+            if let Some(raw) = shared {
+                let Some(records::Body::Item(former)) = records::parse(&op.key, raw)? else { continue };
+                if item.profile != former.profile { continue; }
+                let prior = before.as_deref().map(|bytes| records::parse(&op.key, bytes)).transpose()?.flatten();
+                if former.state == records::ItemState::Archived
+                    || matches!(&prior, Some(records::Body::Item(old)) if !old.same_placement(&former))
+                {
+                    if item.state == records::ItemState::Live && former.state == records::ItemState::Archived
+                        && let Some(records::Body::Item(mut old)) = prior
+                        && old.state == records::ItemState::Archived
+                    {
+                        old.retention = former.retention;
+                        *before = Some(serde_json::to_vec(&old).map_err(Error::from)?);
+                        item.retention = None;
+                    } else {
+                        item.retention = former.retention;
+                    }
+                    keep = true;
+                    item.state = former.state;
+                    item.source_today = former.source_today;
+                    item.archived_at = former.archived_at;
+                }
+                item.membership = former.membership;
+            } else {
+                item.membership.previous_parent = item.membership.parent.take();
+            }
+            if !keep && item.state == records::ItemState::Live {
+                item.state = records::ItemState::Archived;
+                item.archived_at = Some(saved.lifecycle_changed_at);
+            }
+            op.body = Some(serde_json::to_vec(&item).map_err(Error::from)?);
+            changed = true;
+        }
+        if !ancestors.is_empty() {
+            let projected = records::project(&self.workspace(local)?)?;
+            for key in ancestors {
+                if repaired.ops.iter().any(|op| op.key == key) { continue; }
+                let Some(body) = projected.get(&key) else { continue };
+                let Some(old) = self.image.state.winning().get(&key).and_then(|e| e.operation.body.as_ref()) else { continue };
+                repaired.before.push(Some(old.clone()));
+                repaired.ops.push(Operation { key, verb: Verb::Put, body: Some(body.clone()) });
+                changed = true;
+            }
+        }
+        if changed { build(&repaired) } else { result }
     }
     fn run_sync(
         &mut self,
@@ -715,7 +843,7 @@ impl Replica<'_> {
                     self.image.queue.pop_front();
                     return Ok(Progress::Current);
                 }
-                self.partition(&s.keys, &p, local)?;
+                self.partition(&s.keys, &p, local, now)?;
                 continue;
             }
             let cost = p.cost;
@@ -787,7 +915,7 @@ impl Replica<'_> {
                         .image
                         .queue
                         .front()
-                        .is_none_or(|i| i.id != p.slot.operation || !matches!(i.action, Action::Edit))
+                        .is_none_or(|i| i.id != p.slot.operation || !matches!(i.action, Action::Edit) || i.deletes_space() || i.plan == Plan::Archive)
                     || hash_value("manifest", parent) != self.image.pin.hash()
                 {
                     if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
@@ -859,6 +987,10 @@ impl Prepared {
     }
 }
 impl Intent {
+    fn deletes_space(&self) -> bool {
+        self.ops.iter().any(|op| op.key.kind == "space" && op.verb == Verb::Delete)
+    }
+
     fn combine(&mut self, next: &Intent) -> bool {
         if !matches!(next.plan, Plan::Open)
             || !matches!(next.action, Action::Edit)

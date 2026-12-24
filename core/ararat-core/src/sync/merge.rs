@@ -343,9 +343,40 @@ impl State {
         for op in &ops {
             projected.apply(op);
         }
-        projected.repair_tree();
+        self.repair_replica(&mut projected)?;
         projected.collapse_splits();
         Ok(projected)
+    }
+
+    pub(super) fn repair_replica(&self, view: &mut Workspace) -> Result<Vec<Op>> {
+        use crate::model::{ArchiveInfo, ItemKind, Lifecycle, Record};
+        let roots: BTreeSet<_> = view.spaces.iter().flat_map(|s| [&s.today, &s.pinned].into_iter().chain(&s.favorites)).collect();
+        let mut ops = Vec::new();
+        for item in view.items.values() {
+            let Some(parent) = &item.membership.parent else { continue };
+            if item.lifecycle == Lifecycle::Closed || roots.contains(parent) { continue; }
+            if item.lifecycle == Lifecycle::Archived
+                && item.archive.as_ref().and_then(|info| info.source_today.as_ref()).is_some_and(|today| !roots.contains(today))
+            {
+                continue;
+            }
+            match view.items.get(parent) {
+                Some(container) if matches!(container.kind, ItemKind::Container) => {}
+                None if item.lifecycle == Lifecycle::Archived => {}
+                _ => continue,
+            }
+            let mut archived = item.clone();
+            if item.lifecycle != Lifecycle::Archived {
+                let Some(profile) = view.placement_profile(item) else { continue };
+                archived.lifecycle = Lifecycle::Archived;
+                archived.archive = Some(ArchiveInfo { profile, source: "tabs".into(), group: None, source_today: None });
+            }
+            archived.membership.previous_parent = archived.membership.parent.take();
+            ops.push(Op::Put(Record::Item(archived)));
+        }
+        for op in &ops { view.apply(op); }
+        ops.extend(view.repair_tree());
+        Ok(ops)
     }
 
     pub(super) fn materialization(
@@ -1059,6 +1090,16 @@ pub(super) fn validate_initial(
     Ok(())
 }
 
+impl records::ItemBody {
+    pub(super) fn accepts_child(&self, child: &Self) -> bool {
+        self.profile == child.profile && matches!(
+            (&self.kind, &child.kind),
+            (ItemBodyKind::Folder, _)
+                | (ItemBodyKind::Split { .. }, ItemBodyKind::Split { .. } | ItemBodyKind::Tab { .. })
+        )
+    }
+}
+
 impl References {
     pub(super) fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
         let mut refs = Self::default();
@@ -1162,17 +1203,7 @@ impl References {
             let Some(ancestor) = self.items.get(id) else {
                 return allow_missing;
             };
-            if ancestor.profile != item.profile {
-                return false;
-            }
-            if !matches!(
-                (&ancestor.kind, &top.kind),
-                (ItemBodyKind::Folder, _)
-                    | (
-                        ItemBodyKind::Split { .. },
-                        ItemBodyKind::Split { .. } | ItemBodyKind::Tab { .. }
-                    )
-            ) {
+            if !ancestor.accepts_child(top) {
                 return false;
             }
             top = ancestor;
