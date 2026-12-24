@@ -10,6 +10,8 @@ npm exec -- cf dev
 
 開発サーバーは `http://127.0.0.1:8787` で待ち受け，起動ごとに空のSQLite Durable Objectを使う．テストの前に開発サーバーを止める．Vitestはworkerd内で動く．HTTPテストは同じWorkerをローカルで起動し，Rust Coreのテストをビルドして，ループバック上で `curl` を使う．2つのSQLiteストアには合成データを使う．
 
+通常の `npm test` では，名前のないタブ260件を受信して導入する．同じ試験を20,000件で実行するには，`node scripts/rust-http.mjs --large-cycle` を使う．
+
 ## 配備前の環境確認
 
 dry-run と配備の直前に，次の変数がシェルに残っていないことを確認する．構成の読み込み時に `Unset NAME` と出たら，表示された変数名で `unset NAME` を実行し，dry-run からやり直す．空の値でも停止する．

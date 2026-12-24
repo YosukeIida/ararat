@@ -10,6 +10,8 @@ npm exec -- cf dev
 
 The dev server binds `http://127.0.0.1:8787`. Each start uses an empty local SQLite Durable Object. Stop the dev server before running the tests. The Vitest suite runs inside workerd. The HTTP test starts the same local Worker, builds the Rust Core test and uses `curl` over loopback. Its two SQLite stores use disposable synthetic data.
 
+The regular `npm test` run receives and installs 260 unnamed tabs. To run the same check with 20,000 tabs, run `node scripts/rust-http.mjs --large-cycle`.
+
 ## Check the deployment environment
 
 Before each dry run and deployment, check that the shell has none of the following variables. If the configuration reports `Unset NAME`, run `unset NAME` with the indicated name and repeat the dry run. An empty value also blocks the command.
