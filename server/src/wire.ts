@@ -285,7 +285,7 @@ export async function boundedBody(request: Request, max: number): Promise<Bytes>
   let size = 0;
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch(() => { throw new HttpError(408); });
       if (done) break;
       size += value.length;
       requireThat(size <= max, 413);
