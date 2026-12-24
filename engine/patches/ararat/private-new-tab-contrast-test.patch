@@ -1,0 +1,79 @@
+diff --git a/chrome/browser/ui/webui/ntp/BUILD.gn b/chrome/browser/ui/webui/ntp/BUILD.gn
+--- a/chrome/browser/ui/webui/ntp/BUILD.gn
++++ b/chrome/browser/ui/webui/ntp/BUILD.gn
+@@ -92,6 +92,7 @@
+       "//chrome/test:test_support_ui",
+       "//content/test:test_support",
+       "//testing/gtest",
++      "//ui/native_theme",
+     ]
+   }
+ }
+diff --git a/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc b/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc
+--- a/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc
++++ b/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc
+@@ -5,6 +5,8 @@
+ #include <stddef.h>
+ 
+ #include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -22,6 +24,7 @@
+ #include "third_party/blink/public/common/chrome_debug_urls.h"
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
++#include "ui/native_theme/native_theme.h"
+ #include "url/gurl.h"
+ 
+ using content::OpenURLParams;
+@@ -63,6 +66,47 @@
+                                            chrome::ChromeUINewTabURLAsGURL()));
+ }
+ 
++IN_PROC_BROWSER_TEST_F(NewTabUIBrowserTest, IncognitoContrastInLightMode) {
++  base::ScopedClosureRunner restore_color_scheme(base::BindOnce(
++      &ui::NativeTheme::SetPreferredColorSchemeOverride,
++      ui::NativeTheme::GetPreferredColorSchemeOverride()));
++  ui::NativeTheme::SetPreferredColorSchemeOverride(
++      ui::NativeTheme::PreferredColorScheme::kLight);
++
++  auto* incognito = CreateIncognitoBrowser();
++  auto* contents = incognito->GetTabStripModel()->GetActiveWebContents();
++  contents->SetColorProviderSource(nullptr);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito,
++                                           chrome::ChromeUINewTabURLAsGURL()));
++  const auto contrast = content::EvalJs(contents, R"JS(
++    (() => {
++      function luminance(color) {
++        return color.match(/\d+/g).slice(0, 3).reduce((sum, channel, i) => {
++          const srgb = Number(channel) / 255;
++          const linear = srgb <= 0.04045 ? srgb / 12.92 :
++              ((srgb + 0.055) / 1.055) ** 2.4;
++          return sum + linear * [0.2126, 0.7152, 0.0722][i];
++        }, 0);
++      }
++      const background =
++          getComputedStyle(document.documentElement).backgroundColor;
++      if (!background.startsWith('rgb(')) {
++        throw new Error('Expected an opaque background: ' + background);
++      }
++      const backdrop = luminance(background);
++      const selectors = ['h1', '#subtitle', '.learn-more-button'];
++      return Math.min(...selectors.map(selector => {
++        const text = luminance(getComputedStyle(
++            document.querySelector(selector)).color);
++        return (Math.max(text, backdrop) + 0.05) /
++            (Math.min(text, backdrop) + 0.05);
++      }));
++    })()
++  )JS");
++  ASSERT_TRUE(contrast.is_ok()) << contrast;
++  EXPECT_GE(contrast.ExtractDouble(), 4.5);
++}
++
+ class NewTabUIProcessPerTabTest : public NewTabUIBrowserTest {
+  public:
+   NewTabUIProcessPerTabTest() = default;

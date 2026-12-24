@@ -1,0 +1,60 @@
+diff --git a/chrome/browser/ui/webui/ntp/ntp_resource_cache.cc b/chrome/browser/ui/webui/ntp/ntp_resource_cache.cc
+--- a/chrome/browser/ui/webui/ntp/ntp_resource_cache.cc
++++ b/chrome/browser/ui/webui/ntp/ntp_resource_cache.cc
+@@ -48,6 +48,7 @@
+ #include "ui/base/webui/jstemplate_builder.h"
+ #include "ui/base/webui/web_ui_util.h"
+ #include "ui/color/color_provider.h"
++#include "ui/gfx/color_palette.h"
+ #include "ui/gfx/color_utils.h"
+ #include "ui/native_theme/native_theme.h"
+ 
+@@ -216,7 +217,7 @@
+   // The cache will be invalidated when the theme of |wc_getter| changes.
+   if (win_type == INCOGNITO) {
+     if (!new_tab_incognito_css_) {
+-      CreateNewTabIncognitoCSS(wc_getter);
++      CreateNewTabIncognitoCSS();
+     }
+     return new_tab_incognito_css_.get();
+   }
+@@ -435,13 +436,7 @@
+       ReplaceTemplateExpressions(*guest_tab_html, replacements));
+ }
+ 
+-void NTPResourceCache::CreateNewTabIncognitoCSS(
+-    const content::WebContents::Getter& wc_getter) {
+-  auto* web_contents = wc_getter.Run();
+-  const ui::NativeTheme* native_theme =
+-      webui::GetNativeThemeDeprecated(web_contents);
+-  CHECK(native_theme, base::NotFatalUntil::M162);
+-
++void NTPResourceCache::CreateNewTabIncognitoCSS() {
+   const ui::ThemeProvider& tp = ThemeService::GetThemeProviderForProfile(
+       profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true));
+ 
+@@ -452,10 +447,8 @@
+   substitutions["themeId"] =
+       profile_->GetPrefs()->GetString(prefs::kCurrentThemeID);
+ 
+-  // Colors.
+-  const ui::ColorProvider& cp = web_contents->GetColorProvider();
+-  substitutions["colorBackground"] = color_utils::SkColorToRgbaString(
+-      GetThemeColor(native_theme, cp, kColorNewTabPageBackground));
++  substitutions["colorBackground"] =
++      color_utils::SkColorToRgbaString(gfx::kGoogleGrey900);
+   substitutions["backgroundPosition"] = GetNewTabBackgroundPositionCSS(tp);
+   substitutions["backgroundTiling"] = GetNewTabBackgroundTilingCSS(tp);
+ 
+diff --git a/chrome/browser/ui/webui/ntp/ntp_resource_cache.h b/chrome/browser/ui/webui/ntp/ntp_resource_cache.h
+--- a/chrome/browser/ui/webui/ntp/ntp_resource_cache.h
++++ b/chrome/browser/ui/webui/ntp/ntp_resource_cache.h
+@@ -87,7 +87,7 @@
+   void CreateNewTabCSS(const content::WebContents::Getter& wc_getter);
+ 
+   void CreateNewTabIncognitoHTML(const content::WebContents::Getter& wc_getter);
+-  void CreateNewTabIncognitoCSS(const content::WebContents::Getter& wc_getter);
++  void CreateNewTabIncognitoCSS();
+ 
+   void CreateNewTabIsolatedHTML(const content::WebContents::Getter& wc_getter);
+   void CreateNewTabIsolatedCSS(const content::WebContents::Getter& wc_getter);
