@@ -663,6 +663,11 @@ impl Replica<'_> {
             op.body = Some(serde_json::to_vec(&item).map_err(Error::from)?);
             changed = true;
         }
+        if intent.deletes_space() {
+            for (key, _, item, _) in self.image.unseen_items(intent, 0)? {
+                if item.state == records::ItemState::Live { ancestors.insert(key); }
+            }
+        }
         if !ancestors.is_empty() {
             let projected = records::project(&self.workspace(local)?)?;
             for key in ancestors {

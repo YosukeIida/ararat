@@ -41,7 +41,7 @@ impl Replica<'_> {
         local: &Workspace,
         now: u64,
     ) -> Result<()> {
-        if let Some(archive) = self.archive_before_deletion(&self.image.queue[0], now)? {
+        if let Some(archive) = self.archive_before_deletion(&self.image.queue[0], now, local)? {
             self.image.queue.push_front(archive);
             return self.save();
         }
@@ -142,17 +142,22 @@ impl Replica<'_> {
         Ok(self.image.unseen_items(intent, 0)?.iter().any(|(key, ..)| blocked.contains(&key.id)))
     }
 
-    fn archive_before_deletion(&self, deletion: &Intent, now: u64) -> Result<Option<Intent>> {
+    fn archive_before_deletion(&self, deletion: &Intent, now: u64, local: &Workspace) -> Result<Option<Intent>> {
         let mut archive = deletion.part(&[])?;
         archive.plan = Plan::Archive;
+        let mut visible = None;
         for (key, before, item, index) in self.image.unseen_items(deletion, now.saturating_mul(1000))? {
+            let body = if item.state == records::ItemState::Live {
+                if visible.is_none() { visible = Some(records::project(&self.workspace(local)?)?); }
+                visible.as_mut().unwrap().remove(&key).ok_or_else(|| invalid("Missing repaired item"))?
+            } else { serde_json::to_vec(&item)? };
             for (&id, indices) in &deletion.edits {
                 if indices.contains(&index) {
                     archive.edits.entry(id).or_default().insert(archive.ops.len());
                 }
             }
             archive.before.push(Some(before));
-            archive.ops.push(Operation { key, verb: Verb::Put, body: Some(serde_json::to_vec(&item)?) });
+            archive.ops.push(Operation { key, verb: Verb::Put, body: Some(body) });
         }
         Ok((!archive.ops.is_empty()).then_some(archive))
     }
@@ -267,24 +272,25 @@ fn same_value(local: &Workspace, key: &Key, old: &[u8], new: &[u8]) -> Result<bo
 }
 
 impl Image {
-    pub(super) fn removed_roots(&self, intent: &Intent) -> Result<BTreeMap<String, usize>> {
+    pub(super) fn removed_roots(&self, intent: &Intent) -> Result<BTreeMap<String, (usize, String)>> {
         let rows = self.state.winning();
         let mut removed = BTreeMap::new();
         for (i, op) in intent.ops.iter().enumerate() {
             if op.key.kind != "space" || op.verb != Verb::Delete { continue; }
             let Some(raw) = rows.get(&op.key).and_then(|e| e.operation.body.as_deref()) else { continue };
             if let Some(records::Body::Space(space)) = records::parse(&op.key, raw)? {
-                removed.extend([space.pinned, space.today, space.favorites].map(|root| (root, i)));
+                removed.extend([space.pinned, space.today, space.favorites].map(|root| (root, (i, space.profile.clone()))));
             }
         }
         Ok(removed)
     }
 
-    pub(super) fn archived_with(removed: &BTreeMap<String, usize>, key: &Key, raw: &[u8], millis: u64) -> Result<Option<(records::ItemBody, usize)>> {
+    pub(super) fn archived_with(removed: &BTreeMap<String, (usize, String)>, key: &Key, raw: &[u8], millis: u64) -> Result<Option<(records::ItemBody, usize)>> {
         if removed.is_empty() { return Ok(None); }
         let Some(records::Body::Item(mut item)) = records::parse(key, raw)? else { return Ok(None) };
         if item.state != records::ItemState::Live { return Ok(None); }
-        let Some(&index) = item.membership.parent.as_ref().and_then(|p| removed.get(p)) else { return Ok(None) };
+        let Some(&(index, ref profile)) = item.membership.parent.as_ref().and_then(|p| removed.get(p)) else { return Ok(None) };
+        if item.profile != *profile { return Ok(Some((item, index))); }
         item.state = records::ItemState::Archived;
         item.archived_at = Some(millis);
         Ok(Some((item, index)))
@@ -581,7 +587,7 @@ impl Replica<'_> {
                     Some((Plan::Validation, parts))
                 }
                 Ok(Some(p)) if !p.fits(&self.image.pin, 0)? => {
-                    if let Some(archive) = self.archive_before_deletion(intent, now)? {
+                    if let Some(archive) = self.archive_before_deletion(intent, now, local)? {
                         self.image.queue.insert(index, archive);
                         continue;
                     }
