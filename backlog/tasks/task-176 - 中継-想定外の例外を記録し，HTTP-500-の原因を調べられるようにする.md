@@ -1,10 +1,10 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T23:42:29Z'
+updated_date: '2026-12-24T23:46:54Z'
 labels:
   - unit:relay-error-log
   - unit:relay-error-analytics
@@ -57,4 +57,6 @@ fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の -
 次: 親が上の内容で直しの子を出す．owner の回答待ちは解消した
 
 2026-12-25: Analytics Engine に替える実装を子（Codex）に渡した．配備はしない
+
+2026-12-25: Analytics Engine に替えた（d81ff5b3）．子（Claude）がレビューと軽い試験をしている．配備はまだ
 <!-- SECTION:NOTES:END -->

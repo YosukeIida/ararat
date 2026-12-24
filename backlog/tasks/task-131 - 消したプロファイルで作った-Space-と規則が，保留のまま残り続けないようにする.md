@@ -1,13 +1,17 @@
 ---
 id: TASK-131
 title: 消したプロファイルで作った Space と規則が，保留のまま残り続けないようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22T15:10:27Z'
-updated_date: '2026-12-24T19:38:22Z'
-labels: []
+updated_date: '2026-12-24T23:46:07Z'
+labels:
+  - unit:removed-space-notice
 dependencies:
   - TASK-118
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/removed-space-notice.md
 priority: medium
 ordinal: 137000
 ---
@@ -40,4 +44,6 @@ ordinal: 137000
 2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の syncrecover-review-80，83，87，retiredrandom-1（#3），syncbusy-review-2-86 の B．残りは #5（知らせ）だけ．
 
 2026-12-25: 今は子に渡していないので To Do に戻した．残りは受け入れ条件のとおり
+
+2026-12-25: 残りの #5 を子（Codex）に渡した．基点は同期の組（8e872fb8）
 <!-- SECTION:NOTES:END -->

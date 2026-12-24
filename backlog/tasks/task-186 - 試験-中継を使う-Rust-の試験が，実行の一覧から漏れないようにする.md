@@ -1,10 +1,10 @@
 ---
 id: TASK-186
 title: '試験: 中継を使う Rust の試験が，実行の一覧から漏れないようにする'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T07:04:16Z'
-updated_date: '2026-12-24T23:42:29Z'
+updated_date: '2026-12-24T23:46:02Z'
 labels:
   - unit:relay-test-list
 dependencies:
@@ -35,4 +35,6 @@ server/scripts/rust-http.mjs の一覧に手で足す形なので，足し忘れ
 2026-12-25: 全試験でも流れない試験が 33 種類ある（reports/verify-sync-set.txt）．また，手で作った一覧で名前が途中までの行があり，145 件ほどが流れていないことに気付けなかった．0 件の実行を不合格にする
 
 2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
+
+2026-12-25: 実装が完了（88497c32）．手書きの一覧をやめ，バイナリの一覧から自動で作る．親が差分を読み，問題なし．残りは，乱数 500 種の後に検証の子が npm の全試験を流すこと
 <!-- SECTION:NOTES:END -->
