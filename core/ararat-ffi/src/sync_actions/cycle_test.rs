@@ -647,7 +647,7 @@ fn populated_workspace(tabs: usize) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf) 
             }),
             Op::Put(Record::ProfileBinding {
                 directory: "Default".into(),
-                profile_id: ProfileId([4; 16]),
+                profile_id: DEFAULT_PROFILE,
             }),
         ];
         ws.store.write_confirmed(ops.clone()).unwrap();
@@ -2683,7 +2683,13 @@ fn pair_offer(
     (channel, incoming(4), device, id)
 }
 
+const DEFAULT_PROFILE: ProfileId = ProfileId([4; 16]);
+
 fn map_profile(first: &SyncInitialPreview) -> String {
+    map_profile_to(first, DEFAULT_PROFILE)
+}
+
+fn map_profile_to(first: &SyncInitialPreview, target: ProfileId) -> String {
     let info: serde_json::Value = serde_json::from_str(&first.preview_json).unwrap();
     let options = &info["mapping_options"];
     let key = options["local"]["profiles"][0]["id"]
@@ -2691,8 +2697,13 @@ fn map_profile(first: &SyncInitialPreview) -> String {
         .expect(&first.preview_json);
 
     let shared = options["shared"]["profiles"].as_array().unwrap();
-    let mut choices = serde_json::json!({"profiles": {key: shared[0]["id"]}, "directories": {}});
-    for (i, profile) in shared.iter().enumerate().skip(1) {
+    let selected = match shared.as_slice() {
+        [only] => only,
+        _ => shared.iter().find(|p| p["id"] == hex(&target.0)).expect(&first.preview_json),
+    };
+    let mut choices = serde_json::json!({"profiles": {key: selected["id"]}, "directories": {}});
+    for (i, profile) in shared.iter().filter(|p| *p != selected).enumerate() {
+        let i = i + 1;
         choices["directories"][profile["id"].as_str().unwrap()] = serde_json::json!(format!("Profile {i}"));
     }
     choices.to_string()
@@ -2800,36 +2811,44 @@ fn admit(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction>, 
 }
 
 fn install(j: &AdmittedPeer, other: &Arc<Mac>) -> Result<(), CoreError> {
+    install_with_profile(j, other, DEFAULT_PROFILE)
+}
+
+fn install_with_profile(j: &AdmittedPeer, other: &Arc<Mac>, target: ProfileId) -> Result<(), CoreError> {
     advance(61_000);
     let (b, paired, backup) = j;
     let first = paired.join_replica_preview(b.clone(), backup.clone(), "{}".into(), other.clone())?;
-    let (approved, answers) = approve_profiles(&first, |answers| {
+    let (approved, answers) = approve_profiles(&first, target, |answers| {
         paired.join_replica_preview(b.clone(), backup.clone(), answers.clone(), other.clone())
     })?;
     paired.install_replica(b.clone(), backup.clone(), approved.approval, answers, other.clone())
 }
 
 fn approve_profiles(
-    first: &SyncInitialPreview,
+    first: &SyncInitialPreview, target: ProfileId,
     preview: impl Fn(&String) -> Result<SyncInitialPreview, CoreError>,
 ) -> Result<(SyncInitialPreview, String), CoreError> {
-    let mut answers = if first.readiness { "{}".into() } else { map_profile(first) };
+    let mut answers = if first.readiness { "{}".into() } else { map_profile_to(first, target) };
     let mut approved = preview(&answers)?;
     if !approved.readiness {
-        let info: serde_json::Value = serde_json::from_str(&approved.preview_json).unwrap();
-        let mut choices = info["choices"].clone();
-        for question in info["questions"].as_array().unwrap() {
-            assert_eq!(question["key"]["kind"], "profile_name", "{}", approved.preview_json);
-            assert_eq!(question["field"], "name", "{}", approved.preview_json);
-            choices["values"].as_array_mut().unwrap().push(serde_json::json!({
-                "key": question["key"], "field": "name", "choice": "Remote"
-            }));
-        }
-        answers = choices.to_string();
+        answers = answer_profile_names(&approved);
         approved = preview(&answers)?;
     }
     assert!(approved.readiness, "{}", approved.preview_json);
     Ok((approved, answers))
+}
+
+fn answer_profile_names(approved: &SyncInitialPreview) -> String {
+    let info: serde_json::Value = serde_json::from_str(&approved.preview_json).unwrap();
+    let mut choices = info["choices"].clone();
+    for question in info["questions"].as_array().unwrap() {
+        assert_eq!(question["key"]["kind"], "profile_name", "{}", approved.preview_json);
+        assert_eq!(question["field"], "name", "{}", approved.preview_json);
+        choices["values"].as_array_mut().unwrap().push(serde_json::json!({
+            "key": question["key"], "field": "name", "choice": "Remote"
+        }));
+    }
+    choices.to_string()
 }
 
 fn second(dir: &std::path::Path, name: &str) -> (Arc<WorkspaceStore>, Arc<Mac>) {
@@ -8025,7 +8044,7 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
 }
 
 fn stage_recovery(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String, lost: Vec<Vec<u8>>) -> Result<(), CoreError> {
-    stage_with_keep(workspace, mac, group, backup, lost, vec![])
+    stage_with_keep(workspace, mac, group, backup, lost, vec![], DEFAULT_PROFILE)
 }
 
 #[test]
@@ -8040,7 +8059,7 @@ fn recovery_keeps_selected_mac() {
     let (copy, mac) = second(&dir, "recover");
     advance(61_000);
     stage_with_keep(&copy, &mac, &group, dir.join("before-recovery").display().to_string(),
-        vec![lost.clone()], vec![keep.clone()]).unwrap();
+        vec![lost.clone()], vec![keep.clone()], DEFAULT_PROFILE).unwrap();
     for _ in 0..30 {
         match copy.advance_replica_recovery(None, mac.clone()).unwrap() {
             SyncReplicaRecoveryStep::Pending => (),
@@ -8060,16 +8079,20 @@ fn recovery_keeps_selected_mac() {
 }
 
 fn stage_with_keep(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction,
-                   backup: String, lost: Vec<Vec<u8>>, keep: Vec<Vec<u8>>) -> Result<(), CoreError> {
+                   backup: String, lost: Vec<Vec<u8>>, keep: Vec<Vec<u8>>, target: ProfileId) -> Result<(), CoreError> {
     workspace.initial_sync_backup(backup.clone()).unwrap();
     let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
         origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
     }, mac.clone()).unwrap();
     let preview = |choices| action.preview(backup.clone(), choices, lost.clone(), mac.clone()).unwrap();
     let first = preview("{}".into());
-    let choices = if first.initial.readiness { "{}".into() } else { map_profile(&first.initial) };
-    let review = preview(choices.clone());
-    assert!(review.initial.readiness);
+    let mut choices = if first.initial.readiness { "{}".into() } else { map_profile_to(&first.initial, target) };
+    let mut review = preview(choices.clone());
+    if !review.initial.readiness {
+        choices = answer_profile_names(&review.initial);
+        review = preview(choices.clone());
+    }
+    assert!(review.initial.readiness, "{}", review.initial.preview_json);
     action.confirm(workspace.clone(), SyncInitialApproval {
         backup, choices, approval: review.initial.approval, creator: false,
     }, SyncReplicaRecoverySelection { lost, keep, reviewed: review.removals }, mac.clone())

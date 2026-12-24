@@ -217,7 +217,8 @@ fn syncs(fixture: Fixture, damage: Damage, role: Role) {
         kb = finish_phrase_install(&b, &other);
     } else {
         let joined = admit(&a, &mac, &group, &b, &other, backup);
-        install(&joined, &other).unwrap();
+        let default = a.store.replica_local().unwrap().logical_profile_id("Default").unwrap();
+        install_with_profile(&joined, &other, default).unwrap();
         kb = joined.1.credential_bytes().unwrap();
     }
     let mut settle = || for _ in 0..3 {

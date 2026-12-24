@@ -2418,6 +2418,11 @@ fn reset_after_reordered_tab_closes() {
 
 fn late_join(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, dir: &std::path::Path, group: &Arc<SyncGroupAction>,
     recreate: bool) -> (AdmittedPeer, Arc<Mac>) {
+    late_join_with_profile(a, mac, dir, group, recreate, DEFAULT_PROFILE)
+}
+
+fn late_join_with_profile(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, dir: &std::path::Path, group: &Arc<SyncGroupAction>,
+    recreate: bool, target: ProfileId) -> (AdmittedPeer, Arc<Mac>) {
     let pinned = a.store.replica_local().unwrap().spaces.into_iter().find(|s| s.id == "home").unwrap().pinned;
     let folder = || a.create_folder("w".into(), "reused".into(), "Reused".into(), pinned.clone(), 0, vec![]).unwrap();
     if recreate {
@@ -2451,11 +2456,11 @@ fn late_join(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, dir: &std::path::Path, gro
     assert_eq!(ranges.lock().unwrap().len(), usize::from(recreate));
     let requests = third.log.lock().unwrap().len();
     if !first.readiness {
-        approve_profiles(&first, |answers| Ok(preview(answers.clone()))).unwrap();
+        approve_profiles(&first, target, |answers| Ok(preview(answers.clone()))).unwrap();
     }
     preview("{}".into());
     assert_eq!(third.log.lock().unwrap().len(), requests);
-    install(&joined, &third).unwrap();
+    install_with_profile(&joined, &third, target).unwrap();
     let ranges = ranges.lock().unwrap().clone();
     assert_eq!(ranges.len(), ranges.iter().collect::<std::collections::BTreeSet<_>>().len());
     third.hook.lock().unwrap().take();
@@ -2503,7 +2508,7 @@ fn late_join_with_two_shared_profiles() {
     a.create_space_in_profile("w".into(), "Work".into(), "work".into(), "Profile 2".into()).unwrap();
     advance(61_000);
     assert_eq!(drain(&a, &mac, &group), 0);
-    late_join(&a, &mac, &dir, &group, false);
+    late_join_with_profile(&a, &mac, &dir, &group, false, ProfileId([1; 16]));
 }
 
 #[test]
@@ -5664,7 +5669,7 @@ fn one_profile_rejoin(mode: &str, phrase: bool) {
         let path = dir.join("after-delete").display().to_string();
         b.initial_sync_backup(path.clone()).unwrap();
         let first = preview(path.clone(), "{}".into());
-        let (ready, choices) = approve_profiles(&first, |answers| Ok(preview(path.clone(), answers.clone()))).unwrap();
+        let (ready, choices) = approve_profiles(&first, DEFAULT_PROFILE, |answers| Ok(preview(path.clone(), answers.clone()))).unwrap();
         assert!(ready.readiness, "{}", ready.preview_json);
         (path, ready, choices)
     };
@@ -5923,7 +5928,7 @@ fn own_separate_url() { edit_and_delete_space("url", SendOrder::Separate); }
 #[ignore]
 fn own_separate_folder() { edit_and_delete_space("folder", SendOrder::Separate); }
 
-fn rules_after_two_imports(deletion: bool, phrase: bool) {
+fn rules_after_two_imports(deletion: bool, phrase: bool, map_safe: bool) {
     use crate::{Destination, SpaceTarget};
     let (a, mac, dir, group, peer, other) = pair();
     let (c, third) = second(&dir, "c");
@@ -5956,7 +5961,7 @@ fn rules_after_two_imports(deletion: bool, phrase: bool) {
     advance(61_000);
     assert_eq!(drain(&a, &mac, &group), 0);
     let rule = |w: &WorkspaceStore| w.routing().rules.into_iter().find(|r| r.id == "probe").unwrap();
-    let check = |w: &WorkspaceStore| {
+    let check = |w: &WorkspaceStore, expected: &str| {
         let view = w.store.replica_local().unwrap();
         let owner = |id: &str| view.spaces.iter().find(|s| s.id == id).unwrap().profile.clone();
         assert_ne!(owner("safe"), owner("named"));
@@ -5964,25 +5969,27 @@ fn rules_after_two_imports(deletion: bool, phrase: bool) {
         assert_eq!(view.routing_rules["probe"].rule.profile, owner("safe"));
         let answer = w.route("https://probe.test/".into());
         assert_eq!(answer.rule_id.as_deref(), Some("probe"));
-        assert_eq!(answer.destination, target("safe"));
+        assert_eq!(answer.destination, target(expected));
     };
-    check(&a);
+    check(&a, "safe");
     if !phrase {
         assert_eq!(drain(&c, &third, &joined.1), 0);
-        check(&c);
+        check(&c, "safe");
     }
+    let mapping = if map_safe { view.logical_profile_id(&profile).unwrap() } else { DEFAULT_PROFILE };
+    let expected = if map_safe { "space-d" } else { "safe" };
     let (d, fourth) = second(&dir, "d");
     let backup = dir.join("before-d").display().to_string();
     if phrase {
         advance(61_000);
-        stage_recovery(&d, &fourth, &group, backup, vec![]).unwrap();
+        stage_with_keep(&d, &fourth, &group, backup, vec![], vec![], mapping).unwrap();
         finish_phrase_install(&d, &fourth);
-        check(&d);
+        check(&d, expected);
         return;
     }
     let invited = admit(&a, &mac, &group, &d, &fourth, backup);
-    install(&invited, &fourth).unwrap();
-    check(&d);
+    install_with_profile(&invited, &fourth, mapping).unwrap();
+    check(&d, expected);
     let send = || {
         advance(61_000);
         assert_eq!(drain(&c, &third, &joined.1), 0);
@@ -5994,7 +6001,7 @@ fn rules_after_two_imports(deletion: bool, phrase: bool) {
     send();
     assert_eq!(rule(&d).conditions, edit.conditions);
     assert_eq!(rule(&d).destination, target("named"));
-    assert_eq!(d.route("https://edited.test/".into()).destination, target("safe"));
+    assert_eq!(d.route("https://edited.test/".into()).destination, target(expected));
     c.move_rule("w".into(), "probe".into(), 1).unwrap();
     send();
     assert_eq!(d.routing().rules[1].id, "probe");
@@ -6012,16 +6019,32 @@ fn rules_after_two_imports(deletion: bool, phrase: bool) {
 
 #[test]
 #[ignore]
-fn rule_target_two_imports() { rules_after_two_imports(false, false); }
+fn rule_target_two_imports() { rules_after_two_imports(false, false, false); }
 
 #[test]
 #[ignore]
-fn rule_target_two_imports_with_delete() { rules_after_two_imports(true, false); }
+fn rule_target_two_imports_safe() { rules_after_two_imports(false, false, true); }
 
 #[test]
 #[ignore]
-fn rule_target_phrase() { rules_after_two_imports(false, true); }
+fn rule_target_two_imports_with_delete() { rules_after_two_imports(true, false, false); }
 
 #[test]
 #[ignore]
-fn rule_target_phrase_with_delete() { rules_after_two_imports(true, true); }
+fn rule_target_two_imports_with_delete_safe() { rules_after_two_imports(true, false, true); }
+
+#[test]
+#[ignore]
+fn rule_target_phrase() { rules_after_two_imports(false, true, false); }
+
+#[test]
+#[ignore]
+fn rule_target_phrase_safe() { rules_after_two_imports(false, true, true); }
+
+#[test]
+#[ignore]
+fn rule_target_phrase_with_delete() { rules_after_two_imports(true, true, false); }
+
+#[test]
+#[ignore]
+fn rule_target_phrase_with_delete_safe() { rules_after_two_imports(true, true, true); }
