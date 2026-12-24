@@ -115,8 +115,8 @@ printf 'exit=%s log=%s\n' "$result" "$log"
 grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phrase recovery|collection|recovery=|test result' "$log"
 ```
 
-4. 終了コード 0，Rust 試験 2 件の成功と，次の 5 行を確認する．
-   - `converged commits=240` は，v1 の再生と同じ Worker で v2 の 2 台が 15 秒ごとに 30 分間編集し，240 件の状態が一致し，版も 240 だけ進んだことを示す．
+4. 終了コード 0，Rust 試験 1 件の成功と，次の 5 行を確認する．
+   - `converged commits=240` は，v2 の 2 台が 15 秒ごとに 30 分間編集し，240 件の状態が一致し，版も 240 だけ進んだことを示す．
    - `rotation, removal and phrase recovery verified` は，除名後に旧フレーズを拒否し，新フレーズで内容鍵を復元して署名済み名簿を確認したことを示す．
    - `new Mac joined after collection` は，交代後に 1 件を削除し，ACK の回収位置が最新の変更に達してから新しい Mac が招待で参加し，残りの行が一致したことを示す．通常の試験では `collection floor=244` を確認する．回収は 5 秒間隔で最大 120 秒待つ．送信元ごとの 1 分間 120 件の上限に収めるため，61 秒待ってから，ほかの Mac から要求を送らずにフレーズで 2 回復旧する．
    - `recovery=add epoch=2 members=3 first_sync=ok` は，別の Mac がグループを読み取り，参加を確定し，状態を導入して初回同期を完了したことを示す．
@@ -129,30 +129,6 @@ grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phras
 ```sh
 node scripts/rehearsal.mjs delete "$worker" "$gen"
 ```
-
-### v1 の除名の途中で Worker を置き換える
-
-手順 1 の後，`9505107e` と `v0.0.9` がある完全な checkout の `server/` で，合成データだけを使う．1 行ずつ実行し，失敗したら止める．前半は手元で Durable Object の DB を残し，同じポートの中継を置き換える．空行から後は手順 2 のアカウント，残枠，許可を確認してから実行する．配備の前に両方の dry run で専用の Worker 名と世代が一致し，domain が空であることを確認する．最後まで同じ checkout とディレクトリを使う．
-
-```sh
-worker=ararat-sync-rehearsal
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-mkdir -p ../.scratch
-tmp=$(mktemp -d ../.scratch/replace.XXXXXXXX)
-node scripts/rehearsal.mjs replace-local "$worker" "$gen" "$tmp" >"$tmp/local.log" 2>&1
-
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-node scripts/rehearsal.mjs dry-run-old "$worker" "$gen"
-node scripts/rehearsal.mjs dry-run "$worker" "$gen"
-node scripts/rehearsal.mjs deploy-old "$worker" "$gen"
-node scripts/rehearsal.mjs before "$worker" "$gen" "$tmp" >"$tmp/before.log" 2>&1
-node scripts/rehearsal.mjs deploy "$worker" "$gen"
-node scripts/rehearsal.mjs after "$worker" "$gen" "$tmp" >"$tmp/after.log" 2>&1
-```
-
-旧版は `9505107e` の `server/src` だけを計測用の構成で配備する．`v1 before exchanged` と `v1 removal pending` を確認したら，同じ Worker を置き換え，30 分のリースが切れる前に速やかに `after` を開始する．最初に新しい v2 グループで `converged commits=4` を確認する．旧版は v2 に応答できない．送信元ごとの 1 分間 120 件の上限に収めるため，試験は 61 秒待つ．その後，v1 の除名を再開してから書き込み，元の 2 台の同期と 3 台目の追加を確認する．`v1 after exchanged`，`v1 resumed epoch=2 members=3`，終了コード 0 を確認する．配備後は失敗時もログを保存し，手順 5 で専用 Worker を削除する．
-
-手元の試験と `after` は成功時に `$tmp/rehearsal-$gen` を削除する．中断時は合成鍵，pin，DB，バックアップ，除名の記録，手元の中継の状態が残り得る．共有せず，調査後に該当する回のサブディレクトリだけを削除し，次は新しい世代を使う．`../.scratch/rehearsal-9505107e` と `../.scratch/rehearsal-v009` はコードの写しで，Mac の状態を含まない．
 
 ## 非公開のステージング
 

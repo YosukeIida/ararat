@@ -115,8 +115,8 @@ printf 'exit=%s log=%s\n' "$result" "$log"
 grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phrase recovery|collection|recovery=|test result' "$log"
 ```
 
-4. Require exit 0, two passing Rust tests and all five messages.
-   - `converged commits=240` means the two v2 writers agree on all 240 edits and the revision advanced exactly 240 times after each committed every 15 seconds for 30 minutes on the same Worker as the v1 replay.
+4. Require exit 0, one passing Rust test and all five messages.
+   - `converged commits=240` means the two v2 writers agree on all 240 edits and the revision advanced exactly 240 times after each committed every 15 seconds for 30 minutes.
    - `rotation, removal and phrase recovery verified` confirms removal, rejection of the old phrase and recovery of the content key with the new phrase against the signed roster.
    - `new Mac joined after collection` confirms that after rotation and one deletion, a newly invited Mac has all the remaining rows. Check for `collection floor=244` in the full run. The test polls the ACK floor every five seconds for up to 120 seconds before inviting it. The test waits 61 seconds before the two recoveries to stay within the source limit of 120 requests per minute. Other Macs send no requests during recovery.
    - `recovery=add epoch=2 members=3 first_sync=ok` confirms that another Mac read the group, joined, installed its state and completed its first sync.
@@ -129,30 +129,6 @@ grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phras
 ```sh
 node scripts/rehearsal.mjs delete "$worker" "$gen"
 ```
-
-### Replace a Worker while a v1 removal is in progress
-
-Run from `server/` after step 1 in a full Git checkout containing `9505107e` and `v0.0.9`. Use only synthetic data. Run one command at a time and stop on any error. First run the local check. It restarts the relay on the same port and keeps the Durable Object database. Before the second block, complete the account, quota and authorization checks in step 2. Review both dry runs for the same private Worker, generation and empty domain list before deployment. Keep the same checkout and directory throughout.
-
-```sh
-worker=ararat-sync-rehearsal
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-mkdir -p ../.scratch
-tmp=$(mktemp -d ../.scratch/replace.XXXXXXXX)
-node scripts/rehearsal.mjs replace-local "$worker" "$gen" "$tmp" >"$tmp/local.log" 2>&1
-
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-node scripts/rehearsal.mjs dry-run-old "$worker" "$gen"
-node scripts/rehearsal.mjs dry-run "$worker" "$gen"
-node scripts/rehearsal.mjs deploy-old "$worker" "$gen"
-node scripts/rehearsal.mjs before "$worker" "$gen" "$tmp" >"$tmp/before.log" 2>&1
-node scripts/rehearsal.mjs deploy "$worker" "$gen"
-node scripts/rehearsal.mjs after "$worker" "$gen" "$tmp" >"$tmp/after.log" 2>&1
-```
-
-The old deployment uses only `server/src` from `9505107e` with the rehearsal configuration. Check for `v1 before exchanged` and `v1 removal pending`. Replace the Worker in place and start `after` promptly within the 30-minute lease. First check for `converged commits=4` in a new v2 group. The old Worker cannot serve v2. The test then waits 61 seconds to stay within the source limit of 120 requests per minute. It resumes the v1 removal before writing, checks both original Macs and adds a third. Require `v1 after exchanged`, `v1 resumed epoch=2 members=3` and exit 0. Keep the logs and follow step 5 even on failure if the Worker was deployed.
-
-Successful local and after runs remove `$tmp/rehearsal-$gen`. An interrupted run can leave synthetic keys, pins, databases, backups, the removal job and local relay state there. Keep that directory private. After inspection, delete only that run's subdirectory and use a fresh generation for another attempt. The source copies under `../.scratch/rehearsal-9505107e` and `../.scratch/rehearsal-v009` contain no Mac state.
 
 ## Private staging
 
