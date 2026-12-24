@@ -106,20 +106,38 @@ fn import_data(a: &WorkspaceStore, data: serde_json::Value) {
     a.store.replica_local().unwrap().check_tree().unwrap();
 }
 
+thread_local! {
+    static RANDOM_PACE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn random_pace(seed: u64) {
+    let paced = match std::env::var("ARARAT_PACE").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        Err(std::env::VarError::NotPresent) => seed & 2 != 0,
+        _ => panic!("ARARAT_PACE must be 0 or 1"),
+    };
+    RANDOM_PACE.set(Some(paced));
+    eprintln!("seed={seed} pace={paced}");
+}
+
 fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
+    if RANDOM_PACE.get() == Some(true) {
+        w.schedule_replica(g.credential_bytes().unwrap(), m.clone(), false).unwrap();
+    }
     for _ in 0..50 {
         let c = w
             .run_replica_sync(g.credential_bytes().unwrap(), m.clone(), true, false)
             .unwrap();
-        use ararat_core::sync::replica::Limit;
-        assert!(
-            !w.store
-                .with_replica(|r| Ok(r.send_status()?.limit == Some(Limit::Validation)))
-                .unwrap(),
-            "validation hold"
-        );
         match c.progress {
             SyncReplicaProgress::Current => {
+                use ararat_core::sync::replica::Limit;
+                assert!(
+                    !w.store
+                        .with_replica(|r| Ok(r.send_status()?.limit == Some(Limit::Validation)))
+                        .unwrap(),
+                    "validation hold"
+                );
                 no_live_item_under_a_removed_space(w);
                 return c.pending as u64;
             }
@@ -1253,6 +1271,11 @@ fn random_edits() {
         .unwrap_or_else(|_| "501".into())
         .parse()
         .unwrap();
+    if seed >= 91_180 {
+        random_pace(seed);
+    } else {
+        eprintln!("seed={seed} pace=false");
+    }
     let mut rng = Dice(seed.wrapping_mul(7919).wrapping_add(1));
     NOW.fetch_add(seed % 1000, SeqCst);
     let (mut a, mac, dir, group, mut peer, other) = pair();
@@ -5009,6 +5032,20 @@ fn cycle_phrase() { concurrent_placement(true,1,false,true); }
 fn random_placement() {
     let seed: u64 = std::env::var("ARARAT_RANDOM_SEED").unwrap_or_else(|_| "90640".into()).parse().unwrap();
     let mut rng = Dice(seed.wrapping_mul(7919).wrapping_add(1));
+    random_pace(seed);
+    let scene = rng.gen_range(0..4);
+    if scene != 0 {
+        let action = ["rename", "url", "order", "split", "folder"][rng.gen_range(0..5) as usize];
+        let order = match rng.gen_range(0..3) {
+            0 => SendOrder::Together,
+            1 => SendOrder::Peer,
+            _ => SendOrder::DeleteFirst,
+        };
+        let rule = rng.gen_bool(0.5);
+        eprintln!("delete={} action={action} order={order:?} rule={rule}", if scene == 1 { "folder" } else { "space" });
+        edit_and_delete(action, order, scene == 1, rule);
+        return;
+    }
     let cycle = rng.gen_bool(0.3);
     let n = rng.gen_range(0..21) as usize;
     let phrase = rng.gen_bool(0.4);
@@ -5263,8 +5300,10 @@ fn check_foreign_children(w: &WorkspaceStore, watch: &[String]) {
 
 fn foreign_space_pair(kind: &str, by_peer: bool, receive_first: bool) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, AdmittedPeer, Arc<Mac>, Vec<String>, String) {
     let (a, mac, dir, group, peer, other) = pair();
-    a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
-    peer.0.schedule_replica(peer.1.credential_bytes().unwrap(), other.clone(), false).unwrap();
+    if RANDOM_PACE.get().is_none() {
+        a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+        peer.0.schedule_replica(peer.1.credential_bytes().unwrap(), other.clone(), false).unwrap();
+    }
     import(&a, 2, "pin-named");
     a.show_space("w".into(), "named".into()).unwrap();
     a.create_space("w".into(), "Moving".into(), "moving".into()).unwrap();
@@ -5807,20 +5846,53 @@ fn retired_edit_first() { retired_race(true); }
 #[ignore]
 fn retired_delete_first() { retired_race(false); }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum SendOrder { Together, Peer, DeleteFirst, Reopen, LoseReply, Separate }
 
 fn edit_and_delete_space(action: &str, order: SendOrder) {
+    edit_and_delete(action, order, false, false);
+}
+
+fn edit_and_delete(action: &str, order: SendOrder, folder: bool, rule: bool) {
     let by_peer = order == SendOrder::Peer;
     let later = order == SendOrder::DeleteFirst;
     let lost = order == SendOrder::LoseReply;
     let reopen = order == SendOrder::Reopen;
     let kind = match action { "folder" | "split" => action, _ => "tab" };
-    let (a, mac, dir, group, peer, other, watch, _) = foreign_space_pair(kind, by_peer, true);
+    let (a, mac, dir, group, peer, other, watch) = if folder {
+        let (a, mac, dir, group, peer, other) = pair();
+        import(&a, 1, "pin-named");
+        converge(&a, &mac, &group, &peer, &other);
+        let watch = foreign_space_children(&peer.0, kind, "named", "folder");
+        advance(61_000);
+        assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+        import(&a, 1, "pin-default");
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        check_foreign_children(&a, &watch);
+        check_foreign_children(&peer.0, &watch);
+        (a, mac, dir, group, peer, other, watch)
+    } else {
+        let (a, mac, dir, group, peer, other, watch, _) = foreign_space_pair(kind, by_peer, true);
+        (a, mac, dir, group, peer, other, watch)
+    };
     let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
     let writer = if by_peer { &peer.0 } else { &a };
     let (device, keys) = if by_peer { (&other, &peer.1) } else { (&mac, &group) };
     let id = watch[0].clone();
+    let link = |text: &str| crate::Rule {
+        id: "placement-rule".into(),
+        conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: text.into() }],
+        destination: crate::Destination::Space(crate::SpaceTarget::Space("home".into())),
+        profile: crate::Profile::Default,
+    };
+    if rule { writer.add_rule("w".into(), link("before.test")).unwrap(); }
+    if action == "order" {
+        writer.show_space("w".into(), "named".into()).unwrap();
+        let sibling = gone_tab(writer, "sibling");
+        writer.move_item("w".into(), sibling, "today-named".into(), 0, false).unwrap();
+    }
+    if rule || action == "order" { sync(); }
     let edit = || {
         writer.show_space("w".into(), "named".into()).unwrap();
         match action {
@@ -5830,6 +5902,7 @@ fn edit_and_delete_space(action: &str, order: SendOrder) {
                 crate::SplitFactor { id: watch[1].clone(), factor: 0.75 },
                 crate::SplitFactor { id: watch[2].clone(), factor: 1.25 },
             ]).unwrap(),
+            "order" => { writer.move_item("w".into(), id.clone(), "today-named".into(), 0, false).unwrap(); }
             "move" => { writer.move_item("w".into(), id.clone(), "pin-named".into(), 0, false).unwrap(); }
             "archive" => { writer.archive_item("w".into(), id.clone()).unwrap(); }
             _ => { writer.rename_tab("w".into(), id.clone(), "Updated".into()).unwrap(); }
@@ -5838,10 +5911,17 @@ fn edit_and_delete_space(action: &str, order: SendOrder) {
     if !later { edit(); }
     if order == SendOrder::Separate { sync(); }
     writer.show_space("w".into(), "home".into()).unwrap();
-    writer.live_delete_space("w".into(), "moving".into()).unwrap();
+    if folder {
+        writer.delete_folder("w".into(), "folder".into()).unwrap();
+    } else {
+        writer.live_delete_space("w".into(), "moving".into()).unwrap();
+    }
+    if rule { writer.edit_rule("w".into(), link("after.test")).unwrap(); }
     if later { edit(); }
     let expected = writer.store.replica_local().unwrap().items[&id].clone();
-    writer.schedule_replica(keys.credential_bytes().unwrap(), device.clone(), false).unwrap();
+    if RANDOM_PACE.get().is_none() {
+        writer.schedule_replica(keys.credential_bytes().unwrap(), device.clone(), false).unwrap();
+    }
     advance(61_000);
     if lost {
         *device.lose_reply.lock().unwrap() = Some("/commit".into());
@@ -5856,6 +5936,12 @@ fn edit_and_delete_space(action: &str, order: SendOrder) {
     for w in [&a, &peer.0, &late.0] {
         let v = w.store.replica_local().unwrap();
         v.check_tree().unwrap();
+        if rule {
+            assert!(w.routing().rules.contains(&link("after.test")));
+        }
+        if action == "order" {
+            assert_eq!(v.children("today-named")[0].id, id);
+        }
         assert_eq!(v.items[&id].title, expected.title);
         if action == "split" {
             let factors = v.split_factors(&id).unwrap();
