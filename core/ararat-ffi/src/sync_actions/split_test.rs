@@ -4256,3 +4256,6 @@ fn delete_folder_keeps_an_exempt_tab() {
     assert!(view.is_archived("arc-new"));
     assert!(!view.items.contains_key(&new));
 }
+
+#[path = "legacy_tree_test.rs"]
+mod legacy_tree;
