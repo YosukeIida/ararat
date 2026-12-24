@@ -21,6 +21,7 @@ ordinal: 199000
 - 見つけたのは乱数の 1097353．固定の試験で再現する．
 - 直し: 消えた Space の入れ物を知っている Mac が，同期の時に共有の行を 1 回だけ Archive に直す．送る側は，消えた Space の中に開いたままの行を書かない．
 - 限界: 公開済みの Preview の Mac 自身の見え方は，更新するまで直らない．
+- 限界: 入れ物を知っている Mac が次に同期するまで，知らない Mac では Today に出る．
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
