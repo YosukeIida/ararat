@@ -422,3 +422,42 @@ func littleWindowAddressAndHistoryAtMinimumWidth() throws {
     bar.historyEnabled = true
     #expect(bar.forwardButton.isEnabled)
 }
+
+@Test @MainActor
+func littleWindowButtonsClearPointerColorWhenHidden() throws {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 48), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 800, height: 48))
+    window.contentView?.addSubview(bar)
+    var model = LittleWindowBarModel()
+    model.profileName = "Personal"
+    model.pageURL = "https://example.org/"
+    model.spaces = [.init(id: "work", title: "Work")]
+    model.passwordOfferTitle = "Save Password…"
+    bar.model = model
+    bar.layout()
+    let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in" })
+    let save = try #require(bar.subviews.compactMap { $0 as? URLFieldButton }.first { $0.role == .passwordOffer })
+    let event = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+        timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+    try #require(!open.isHidden && !save.isHidden)
+    let plain = open.layer?.backgroundColor
+    open.mouseEntered(with: event)
+    #expect(open.layer?.backgroundColor != plain)
+    save.mouseEntered(with: event)
+    save.isPressed = true
+    bar.setFrameSize(NSSize(width: 480, height: 48))
+    bar.layout()
+    #expect(open.isHidden)
+    model.passwordOfferTitle = nil
+    bar.model = model
+    #expect(save.isHidden)
+    bar.setFrameSize(NSSize(width: 800, height: 48))
+    model.passwordOfferTitle = "Save Password…"
+    bar.model = model
+    bar.layout()
+    #expect(!save.isHidden && !open.isHidden)
+    #expect(!save.isHovered && !save.isPressed)
+    #expect(open.layer?.backgroundColor == plain)
+}
