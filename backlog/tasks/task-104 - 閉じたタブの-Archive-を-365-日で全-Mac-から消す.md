@@ -4,7 +4,7 @@ title: 閉じたタブの Archive を 365 日で全 Mac から消す
 status: In Progress
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-22T08:59:25Z'
+updated_date: '2026-12-24T17:02:31Z'
 labels: []
 dependencies:
   - TASK-101
@@ -100,4 +100,9 @@ ordinal: 110000
 2026-12-22: develop aa6ccd43 の上に載せ替えて feat/sync-archive-retention を push し，統合を依頼した（orch-to-design-archive-167.md）．
 
 2026-12-22: develop に統合（adc1c610）．macOS 1,402 件と XCTest 8 件が成功．残るのは #3 の Settings の表示．
+
+2026-12-25: 期限の表示（Settings の行，7 日前の帯，消した後の通知）が，3 つとも画面に無いとわかった．
+- core の関数はあるが，呼ぶのは試験だけ．
+- v0.0.11-preview.1 の変更点には「7 日前に帯を出す」と書いてあり，事実と違う．
+- 次の Preview に入れる．最も早い削除は約 1 年後なので，今消えるタブは無い．
 <!-- SECTION:NOTES:END -->
