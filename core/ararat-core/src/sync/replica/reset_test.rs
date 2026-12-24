@@ -4626,3 +4626,71 @@ fn clear_prunes_inherited_tabs_but_keeps_explicit_archives() -> Result<()> {
     assert_eq!(first.edits.values().next(), Some(&BTreeSet::from([0])));
     Ok(())
 }
+
+#[test]
+fn profile_removal_notices_commit_with_the_workspace_and_survive_replay() -> Result<()> {
+    use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
+    use crate::storage::Store;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path();
+    let pins = std::sync::Arc::new(Pins::default());
+    let open = || Store::open_pinned(path, None, pins.clone()).unwrap().0;
+    drop(open());
+    let db = Connection::open(path)?;
+    install(&db, &pins)?;
+    db.execute("DROP TABLE sync_profile_removals", [])?;
+    let store = open();
+    assert!(store.profile_removals()?.is_empty());
+
+    let mut local = Workspace::default();
+    local.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    local.create_space("w", "旅行", "travel").unwrap();
+    local.create_tab("w", "https://maps.test/").unwrap();
+    let tab = local.selected("w").unwrap().to_owned();
+    local.add_rule(Rule {
+        id: "map".into(),
+        profile: crate::model::Profile::Default,
+        destination: Destination::Space(SpaceTarget::Space("travel".into())),
+        conditions: vec![
+            UrlCondition { style: MatchStyle::Contains, text: "maps.test".into() },
+            UrlCondition { style: MatchStyle::Equals, text: "https://trip.test/".into() },
+        ],
+    }).unwrap();
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    let clock = Clock { millis: 1_800_000_000_000, counter: 0, device: dot.device };
+    mac.image.state.merge_verified(dot, &[], clock, vec![Operation {
+        key: Key::v1("profile_deletion", &hex(&local.profile_bindings["Default"].0)),
+        verb: Verb::Put,
+        body: Some(b"true".to_vec()),
+    }])?;
+    mac.persist(Change::Recover)?;
+    assert!(store.profile_removals()?.is_empty());
+    let release = || Change::Rebase(BTreeSet::from([Key::v1("space", "travel"), Key::v1("routing_rule", "map")]));
+    db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+    assert!(mac.persist(release()).is_err());
+    assert_eq!(crate::storage::load(&db)?.spaces.len(), 1);
+    assert!(store.profile_removals()?.is_empty());
+    db.execute("DROP TRIGGER interrupt", [])?;
+    drop(store);
+    let mut resumed = Replica::open(&db, pins.as_ref())?;
+    let after = resumed.local_workspace()?;
+    assert!(after.spaces.is_empty() && after.routing_rules.is_empty());
+    assert!(after.is_archived(&tab));
+    resumed.persist(release())?;
+    let notices = open().profile_removals()?;
+    assert_eq!(notices.len(), 2);
+    assert!(notices.iter().any(|(_, text)| text.contains("旅行") && text.contains("Archive")));
+    assert!(notices.iter().any(|(_, text)| text.contains("maps.test") && text.contains("https://trip.test/")));
+    open().dismiss_profile_removals(notices[0].0)?;
+    assert_eq!(open().profile_removals()?, notices[1..]);
+    open().dismiss_profile_removals(notices[1].0)?;
+    resumed.persist(release())?;
+    assert!(open().profile_removals()?.is_empty());
+    Ok(())
+}

@@ -1503,6 +1503,27 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
     }
 }
 
+@Test @MainActor
+func syncProfileRemovalsKeepLaterArrivals() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    var db: OpaquePointer?
+    #expect(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    #expect(sqlite3_exec(db, "INSERT INTO sync_profile_removals(message) VALUES('Travel'),('maps.test')", nil, nil, nil) == SQLITE_OK)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.profileRemovals?.message == "Travel\nmaps.test" }
+    let shown = try #require(model.status.profileRemovals)
+    #expect(sqlite3_exec(db, "INSERT INTO sync_profile_removals(message) VALUES('Work')", nil, nil, nil) == SQLITE_OK)
+    model.run { try $0.dismissProfileRemovals(through: shown.through) }
+    try await waitUntil { model.status.profileRemovals?.message == "Work" && !model.busy }
+    let next = try #require(model.status.profileRemovals)
+    model.run { try $0.dismissProfileRemovals(through: next.through) }
+    try await waitUntil { model.status.profileRemovals == nil && !model.busy }
+}
+
 @Test(arguments: [false, true]) @MainActor
 func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()

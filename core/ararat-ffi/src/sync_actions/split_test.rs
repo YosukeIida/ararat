@@ -7133,6 +7133,13 @@ fn retired_pending_space(edit: &str, paced: bool) {
     }
     assert_eq!(drain(b, &other, &peer.1), 0);
     converge(&a, &mac, &group, &peer, &other);
+    if new {
+        let notice = b.sync_profile_removals().unwrap().unwrap();
+        assert_eq!(notice.message.matches("Changed").count(), 1);
+        assert!(notice.message.contains("Archive") && !notice.message.contains("Kept"));
+        b.dismiss_sync_profile_removals(notice.through).unwrap();
+        assert!(b.sync_profile_removals().unwrap().is_none());
+    }
     let (late, _) = late_join(&a, &mac, &dir, &group, false);
     for store in [&a, b, &late.0] {
         let view = store.store.replica_local().unwrap();
@@ -7529,6 +7536,9 @@ fn retired_rule_case(action: &str, target_only: bool) {
     }
     assert_eq!(drain(&b, &other, &old), 0);
     assert_eq!(drain(&a, &mac, &group), 0);
+    let message = b.sync_profile_removals().unwrap().map(|notice| notice.message).unwrap_or_default();
+    assert_eq!(message.matches("new.test").count(), usize::from(!target_only));
+    assert!(!message.contains("probe.test"));
     if action == "restart" { return; }
     let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
     if action == "create" {
