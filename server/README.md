@@ -100,7 +100,7 @@ node scripts/rehearsal.mjs dry-run "$worker" "$gen"
 node scripts/rehearsal.mjs deploy "$worker" "$gen"
 ```
 
-3. Run once against the empty generation. Record the deployed Worker version ID and the exit status. If either creation request may have reached the Worker, start the next attempt with a fresh deployment and generation.
+3. Run once against the empty generation. Record the deployed Worker version ID and the exit status. If the creation request may have reached the Worker, start the next attempt with a fresh deployment and generation.
 
    In a second terminal, start the following command from `server/` for the same account. Wait for the connection before running the test in the first terminal. Stop the stream with Ctrl+C after the run.
 
@@ -147,7 +147,7 @@ sync_end_ms=$(node -p 'Date.now()')
 node scripts/measure.mjs "$sync_start_ms" "$sync_end_ms"
 ```
 
-The token needs Worker deployment and remote-binding access for this account, plus Workers Observability Read for the measurement query. The fixture consumes the staging generation's one creation authorization. Run it once against an empty staging generation. The Rust test checks the generation returned by the Worker before it sends a provisioning request. Once telemetry for the interval arrives, the measurement command can be repeated for the same bounds. [Remote Service Bindings](https://developers.cloudflare.com/workers/local-development/bindings-per-env/) · [Observability query API](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
+The token needs Worker deployment and remote-binding access for this account, plus Workers Observability Read for the measurement query. The fixture consumes the staging generation's one creation authorization. Run it once against an empty staging generation. The Rust test checks the generation before creating a v2 group. It drops a successful commit response, reopens the sender and verifies that the edit reaches a second SQLite database exactly once. Once telemetry for the interval arrives, the measurement command can be repeated for the same bounds. [Remote Service Bindings](https://developers.cloudflare.com/workers/local-development/bindings-per-env/) · [Observability query API](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
 
 If a run may have sent the creation request, use a fresh generation for the next run, even after a failure. Generate the same 16 bytes in both formats.
 
@@ -156,10 +156,10 @@ node -e 'const g = require("node:crypto").randomBytes(16); console.log(g.toStrin
 ```
 
 1. In `cloudflare.config.ts`, replace the `generation` value next to `name: stagingName` with the printed base64url string. Leave the local value unchanged.
-2. In `../core/ararat-core/tests/sync_http.rs`, replace the array immediately after `STAGING_ORIGIN` in `Ok("staging")` with the printed array. Keep the operator key unchanged.
+2. In `../core/ararat-core/tests/sync_http/rotation_switch.rs`, replace the array immediately after `STAGING_ORIGIN` in `Ok("staging")` with the printed array. Keep the operator key unchanged.
 3. Repeat the commands above from the dry run. The new generation names an empty Durable Object and leaves the old data intact. Keep the same generation when repeating only the measurement query.
 
-The measurements show CPU milliseconds for each Worker and Durable Object fetch, plus per-operation SQL cursor rows read and written and allocated SQLite bytes. They cover only the 3a synthetic workload. Workers Logs reports CPU in whole milliseconds. Compare stateless Worker CPU against the 10 ms Workers Free gate. The script rejects missing or truncated data and flags a failed Worker invocation or a sample that reaches that threshold. [Workers Logs fields](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+The measurements show CPU milliseconds for each Worker and Durable Object fetch, plus per-operation SQL cursor rows read and written and allocated SQLite bytes. They cover only the synthetic v2 test described above. Workers Logs reports CPU in whole milliseconds. Compare stateless Worker CPU against the 10 ms Workers Free gate. The script rejects missing or truncated data and flags a failed Worker invocation or a sample that reaches that threshold. [Workers Logs fields](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 
 ## Production
 

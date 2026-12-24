@@ -100,7 +100,7 @@ node scripts/rehearsal.mjs dry-run "$worker" "$gen"
 node scripts/rehearsal.mjs deploy "$worker" "$gen"
 ```
 
-3. 空の世代で 1 回実行し，配備した Worker のバージョン ID と終了コードを記録する．どちらかの作成要求が届いた可能性があれば，次回は新しい世代で配備し直す．
+3. 空の世代で 1 回実行し，配備した Worker のバージョン ID と終了コードを記録する．作成要求が届いた可能性があれば，次回は新しい世代で配備し直す．
 
    別の端末で同じアカウントの `server/` から次を起動し，接続を確認してから元の端末で試験を始める．終了後に Ctrl+C で記録を止める．
 
@@ -147,7 +147,7 @@ sync_end_ms=$(node -p 'Date.now()')
 node scripts/measure.mjs "$sync_start_ms" "$sync_end_ms"
 ```
 
-トークンには対象アカウントのWorkerデプロイとリモートバインディングの権限，計測クエリのためのWorkers Observability Readが要る．fixtureは世代につき1回の作成認可を消費するため，空のステージング世代で1回実行する．Rustテストはリレーが返す世代を確認してから作成リクエストを送る．ログが取り込まれた後で，同じ時刻範囲を指定して計測クエリを再実行できる．[リモートのService Binding](https://developers.cloudflare.com/workers/local-development/bindings-per-env/)・[ObservabilityのクエリAPI](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
+トークンには対象アカウントのWorkerデプロイとリモートバインディングの権限，計測クエリのためのWorkers Observability Readが要る．fixtureは世代につき1回の作成認可を消費するため，空のステージング世代で1回実行する．Rustテストは中継が返す世代を確認してからv2のグループを作成する．commitの成功応答を破棄し，送信側を開き直して，別のSQLiteデータベースに編集が1回だけ反映されることを確認する．ログが取り込まれた後で，同じ時刻範囲を指定して計測クエリを再実行できる．[リモートのService Binding](https://developers.cloudflare.com/workers/local-development/bindings-per-env/)・[ObservabilityのクエリAPI](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
 
 作成要求を送った可能性がある場合は，失敗後も次の実行前に新しい世代を用意する．次のコマンドで同じ16バイトを2通りの形式で出力する．
 
@@ -156,10 +156,10 @@ node -e 'const g = require("node:crypto").randomBytes(16); console.log(g.toStrin
 ```
 
 1. `cloudflare.config.ts` で，`name: stagingName` と同じブロックの `generation`を出力の先頭の値に置き換える．ローカルの値は変更しない．
-2. `../core/ararat-core/tests/sync_http.rs` の `Ok("staging")` で，`STAGING_ORIGIN` の直後の配列を出力の配列に置き換える．運用者の鍵は変えない．
+2. `../core/ararat-core/tests/sync_http/rotation_switch.rs` の `Ok("staging")` で，`STAGING_ORIGIN` の直後の配列を出力の配列に置き換える．運用者の鍵は変えない．
 3. 上の手順をdry-runからやり直す．新しい世代名で空のDurable Objectを使うため，旧世代のデータは残る．計測クエリだけを再実行するときは世代を変えない．
 
-WorkerとDurable ObjectのfetchごとのCPU時間，操作ごとのSQLカーソルの読み書き行数，SQLiteの割当バイト数を出力する．対象は3aの合成データによる操作である．Workers LogsのCPU時間はミリ秒の整数で記録される．WorkerのCPU時間をWorkers Freeの10msの上限と照合する．スクリプトはサンプルが欠けた場合や取得上限で切れた場合に失敗し，Workerの異常終了や上限到達も検出する．[Workers Logsのフィールド](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+WorkerとDurable ObjectのfetchごとのCPU時間，操作ごとのSQLカーソルの読み書き行数，SQLiteの割当バイト数を出力する．計測の対象は上記のv2の試験に限る．Workers LogsのCPU時間はミリ秒の整数で記録される．WorkerのCPU時間をWorkers Freeの10msの上限と照合する．スクリプトはサンプルが欠けた場合や取得上限で切れた場合に失敗し，Workerの異常終了や上限到達も検出する．[Workers Logsのフィールド](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 
 ## 本番
 
