@@ -1,0 +1,30 @@
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -7757,7 +7757,25 @@ void RenderFrameHostImpl::RunBeforeUnloadConfirm(
+       },
+       std::move(ipc_response_callback));
+   auto dialog_closed_callback = base::BindOnce(
+-      &RenderFrameHostImpl::JavaScriptDialogClosed,
++      [](base::WeakPtr<RenderFrameHostImpl> frame,
++         JavaScriptDialogCallback callback, bool success,
++         const std::u16string& input) {
++        if (!frame) {
++          return;
++        }
++        if (success) {
++          frame->JavaScriptDialogClosed(std::move(callback), true, input);
++          return;
++        }
++        frame->GetProcess()->SetBlocked(false);
++        for (auto* waiting = frame.get(); waiting;
++             waiting = waiting->GetParent()) {
++          if (waiting->is_waiting_for_beforeunload_completion_) {
++            waiting->SimulateBeforeUnloadCompleted(/*proceed=*/false);
++          }
++        }
++        std::move(callback).Run(false, input);
++      },
+       weak_ptr_factory_.GetWeakPtr(), std::move(ipc_callback_wrapper));
+ 
+   delegate_->RunBeforeUnloadConfirm(this, is_reload,

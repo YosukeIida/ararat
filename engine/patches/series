@@ -98,3 +98,4 @@ ararat/quit-early-cancellation.patch
 ararat/quit-downloads.patch
 ararat/quit-browsers-only.patch
 ararat/respect-window-restoration.patch
+ararat/quit-stay-fix.patch

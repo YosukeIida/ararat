@@ -303,6 +303,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         host?.runExtensionAction(identifier)
     }
 
+    package var checkQuitRestored: (@MainActor () -> Void)?
     public var checkSelectionDispatch: ((String, String, @escaping () -> Void) -> Void)?
     public var checkSelectionActivated: ((String) -> Void)?
     public var checkSelectionCommand: ((String, String, Bool) -> Void)?
@@ -1419,7 +1420,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         host.setWorkspacePageHidden(true)
         guard host.setProfileDirectory(space.profileName) else { return }
         invalidateSelection()
-        MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
+        MainActor.assumeIsolated {
+            deliverIfCurrent(snapshot)
+            checkQuitRestored?()
+        }
         if let id = selectedId,
            let row = (space.today + space.pinned + space.favorites).first(where: { $0.id == id }),
            let url = row.url { select(id: id, url: url) }
