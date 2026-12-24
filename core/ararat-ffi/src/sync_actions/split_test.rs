@@ -4612,6 +4612,8 @@ fn repaired_tab_is_protected_locally() {
 
 fn detached_user_tab(space: bool, expire: bool) {
     let (a, mac, dir, group, peer, other) = pair();
+    a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    peer.0.schedule_replica(peer.1.credential_bytes().unwrap(), other.clone(), false).unwrap();
     import(&a, 1, "pin-named");
     converge(&a, &mac, &group, &peer, &other);
     let child = insert_tab(&peer.0, 0);
@@ -5105,15 +5107,38 @@ fn foreign_space_children(b: &WorkspaceStore, kind: &str, space: &str, parent: &
     }
 }
 
-fn removed_foreign_space(kind: &str, by_peer: bool, expire: bool) {
+fn check_foreign_children(w: &WorkspaceStore, watch: &[String]) {
+    let v = w.store.replica_local().unwrap();
+    v.check_tree().unwrap();
+    assert_eq!(v.items[&watch[0]].membership.parent.as_deref(), Some("today-named"));
+    for id in watch {
+        assert!(!v.is_archived(id));
+        assert_eq!(v.space_of(id).unwrap().id, "named");
+        assert_eq!(v.items[id].profile_id, v.items["today-named"].profile_id);
+    }
+}
+
+fn foreign_space_pair(kind: &str, by_peer: bool, receive_first: bool) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, AdmittedPeer, Arc<Mac>, Vec<String>, String) {
     let (a, mac, dir, group, peer, other) = pair();
+    a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    peer.0.schedule_replica(peer.1.credential_bytes().unwrap(), other.clone(), false).unwrap();
     import(&a, 2, "pin-named");
     a.show_space("w".into(), "named".into()).unwrap();
     a.create_space("w".into(), "Moving".into(), "moving".into()).unwrap();
     converge(&a, &mac, &group, &peer, &other);
     let watch = foreign_space_children(&peer.0, kind, "moving", if kind == "split" || kind == "tab" && !by_peer { "moving:today" } else { "moving:pinned" });
+    if receive_first {
+        let inside = gone_tab(&peer.0, "inside");
+        if kind != "folder" {
+            peer.0.create_folder("w".into(), "other-folder".into(), "Other".into(), "moving:pinned".into(), 0, vec![inside]).unwrap();
+        }
+    }
     advance(61_000);
     assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    if receive_first {
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    }
     {
         let mut live = a.workspace.lock().unwrap();
         let mut moved = live.spaces.iter().find(|s| s.id == "moving").unwrap().clone();
@@ -5124,21 +5149,19 @@ fn removed_foreign_space(kind: &str, by_peer: bool, expire: bool) {
     }
     let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
     sync();
-    let check = |w: &WorkspaceStore| {
-        let v = w.store.replica_local().unwrap();
-        v.check_tree().unwrap();
-        assert_eq!(v.items[&watch[0]].membership.parent.as_deref(), Some("today-named"));
-        for id in &watch {
-            assert!(!v.is_archived(id));
-            assert_eq!(v.space_of(id).unwrap().id, "named");
-            assert_eq!(v.items[id].profile_id, v.items["today-named"].profile_id);
-        }
-    };
+    let check = |w: &WorkspaceStore| check_foreign_children(w, &watch);
     check(&a);
     check(&peer.0);
     peer.0.show_space("w".into(), "moving".into()).unwrap();
     let control = gone_tab(&peer.0, "control");
     sync();
+    (a, mac, dir, group, peer, other, watch, control)
+}
+
+fn removed_foreign_space(kind: &str, by_peer: bool, expire: bool) {
+    let (a, mac, dir, group, peer, other, watch, control) = foreign_space_pair(kind, by_peer, false);
+    let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
+    let check = |w: &WorkspaceStore| check_foreign_children(w, &watch);
     let (writer, reader) = if by_peer { (&peer.0, &a) } else { (&a, &peer.0) };
     let floor = collection_floor(&mac, &group);
     writer.show_space("w".into(), "home".into()).unwrap();
@@ -5204,6 +5227,8 @@ fn removed_foreign_space_split_local() { removed_foreign_space("split", false, f
 fn removed_foreign_space_split_peer() { removed_foreign_space("split", true, false); }
 
 fn delete_imported_space(a: Arc<WorkspaceStore>, mac: Arc<Mac>, dir: PathBuf, group: Arc<SyncGroupAction>, peer: AdmittedPeer, other: Arc<Mac>, id: String) {
+    a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    peer.0.schedule_replica(peer.1.credential_bytes().unwrap(), other.clone(), false).unwrap();
     let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
     let check = |w: &WorkspaceStore| {
         let v = w.store.replica_local().unwrap();
@@ -5633,3 +5658,124 @@ fn retired_edit_first() { retired_race(true); }
 #[test]
 #[ignore]
 fn retired_delete_first() { retired_race(false); }
+
+#[derive(PartialEq)]
+enum SendOrder { Together, Peer, DeleteFirst, Reopen, LoseReply, Separate }
+
+fn edit_and_delete_space(action: &str, order: SendOrder) {
+    let by_peer = order == SendOrder::Peer;
+    let later = order == SendOrder::DeleteFirst;
+    let lost = order == SendOrder::LoseReply;
+    let reopen = order == SendOrder::Reopen;
+    let kind = match action { "folder" | "split" => action, _ => "tab" };
+    let (a, mac, dir, group, peer, other, watch, _) = foreign_space_pair(kind, by_peer, true);
+    let sync = || { advance(61_000); converge(&a, &mac, &group, &peer, &other); };
+    let writer = if by_peer { &peer.0 } else { &a };
+    let (device, keys) = if by_peer { (&other, &peer.1) } else { (&mac, &group) };
+    let id = watch[0].clone();
+    let edit = || {
+        writer.show_space("w".into(), "named".into()).unwrap();
+        match action {
+            "folder" => { writer.rename_folder("w".into(), id.clone(), "Updated".into()).unwrap(); }
+            "url" => { writer.set_tab_url("w".into(), id.clone(), "https://updated.test/".into()).unwrap(); }
+            "split" => writer.set_split_factors(id.clone(), vec![
+                crate::SplitFactor { id: watch[1].clone(), factor: 0.75 },
+                crate::SplitFactor { id: watch[2].clone(), factor: 1.25 },
+            ]).unwrap(),
+            "move" => { writer.move_item("w".into(), id.clone(), "pin-named".into(), 0, false).unwrap(); }
+            "archive" => { writer.archive_item("w".into(), id.clone()).unwrap(); }
+            _ => { writer.rename_tab("w".into(), id.clone(), "Updated".into()).unwrap(); }
+        }
+    };
+    if !later { edit(); }
+    if order == SendOrder::Separate { sync(); }
+    writer.show_space("w".into(), "home".into()).unwrap();
+    writer.live_delete_space("w".into(), "moving".into()).unwrap();
+    if later { edit(); }
+    let expected = writer.store.replica_local().unwrap().items[&id].clone();
+    writer.schedule_replica(keys.credential_bytes().unwrap(), device.clone(), false).unwrap();
+    advance(61_000);
+    if lost {
+        *device.lose_reply.lock().unwrap() = Some("/commit".into());
+        advance(61_000);
+        assert!(writer.run_replica_sync(keys.credential_bytes().unwrap(), device.clone(), true, true).is_err());
+    }
+    if !reopen && !lost { assert_eq!(drain(writer, device, keys), 0); }
+    let a = if reopen || lost { restart(a, &dir, &mac) } else { a };
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for w in [&a, &peer.0, &late.0] {
+        let v = w.store.replica_local().unwrap();
+        v.check_tree().unwrap();
+        assert_eq!(v.items[&id].title, expected.title);
+        if action == "split" {
+            let factors = v.split_factors(&id).unwrap();
+            let first = factors.iter().find(|(item, _)| item == &watch[1]).unwrap().1;
+            assert!((first / factors.iter().map(|(_, f)| f).sum::<f64>() - 0.375).abs() < 1e-8);
+        } else {
+            assert_eq!(v.items[&id].kind, expected.kind);
+        }
+        assert_eq!(v.is_archived(&id), action == "archive");
+        if action != "archive" {
+            assert_eq!(v.items[&id].membership.parent, expected.membership.parent);
+            for child in &watch { assert_eq!(v.space_of(child).unwrap().id, "named"); }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn own_rename() { edit_and_delete_space("rename", SendOrder::Together); }
+
+#[test]
+#[ignore]
+fn own_rename_b() { edit_and_delete_space("rename", SendOrder::Peer); }
+
+#[test]
+#[ignore]
+fn own_url() { edit_and_delete_space("url", SendOrder::Together); }
+
+#[test]
+#[ignore]
+fn own_then_rename() { edit_and_delete_space("rename", SendOrder::DeleteFirst); }
+
+#[test]
+#[ignore]
+fn own_then_url() { edit_and_delete_space("url", SendOrder::DeleteFirst); }
+
+#[test]
+#[ignore]
+fn own_folder() { edit_and_delete_space("folder", SendOrder::Together); }
+
+#[test]
+#[ignore]
+fn own_then_folder() { edit_and_delete_space("folder", SendOrder::DeleteFirst); }
+
+#[test]
+#[ignore]
+fn own_split() { edit_and_delete_space("split", SendOrder::Together); }
+
+#[test]
+#[ignore]
+fn own_move() { edit_and_delete_space("move", SendOrder::Together); }
+
+#[test]
+#[ignore]
+fn own_archive() { edit_and_delete_space("archive", SendOrder::Together); }
+
+#[test]
+#[ignore]
+fn own_split_restarted() { edit_and_delete_space("split", SendOrder::Reopen); }
+
+#[test]
+#[ignore]
+fn own_url_lost_reply() { edit_and_delete_space("url", SendOrder::LoseReply); }
+
+#[test]
+#[ignore]
+fn own_separate_url() { edit_and_delete_space("url", SendOrder::Separate); }
+
+#[test]
+#[ignore]
+fn own_separate_folder() { edit_and_delete_space("folder", SendOrder::Separate); }
