@@ -10152,3 +10152,95 @@ fn pending_pane_in_removed_folder() { inside_removed_folder(true, true); }
 #[test]
 #[ignore]
 fn live_undo_never_saw_the_space() { undone_archive_after_its_new_space_was_deleted(true, true); }
+
+#[test]
+#[ignore]
+fn archive_expiry_notices() {
+    const DAY: u64 = 86_400_000;
+    let (a, mac, dir, group, peer, other) = pair();
+    import_data(&a, named(2, "pin-named", &[]));
+    converge(&a, &mac, &group, &peer, &other);
+    a.show_space("w".into(), "named".into()).unwrap();
+    peer.0.show_space("w".into(), "named".into()).unwrap();
+    let read = |w: &WorkspaceStore, now| w.replica_archive_expiry("w".into(), now).unwrap().unwrap();
+    let now = || NOW.load(SeqCst);
+    let (offline, _) = second(&dir, "offline");
+    assert!(offline.replica_archive_expiry("w".into(), now()).unwrap().is_none());
+    assert_eq!(read(&a, now()).within_week, 0);
+    a.archive_item("w".into(), "tab-00000".into()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    let warning = read(&a, now()).next_warning_ms.unwrap();
+    assert_eq!(read(&a, warning - 1).within_week, 0);
+    assert_eq!(read(&a, warning).within_week, 1);
+    assert_eq!(read(&a, warning + 1).within_week, 1);
+    assert_eq!(read(&a, warning + 7 * DAY + 1).within_week, 1);
+    advance(3 * DAY);
+    a.archive_item("w".into(), "tab-00001".into()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(read(&peer.0, warning + 6 * DAY).within_week, 2);
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    let first = read(&a, now());
+    assert_eq!((first.within_week, first.removed), (1, 1));
+    advance(2 * DAY);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(read(&a, now()).removed, 2);
+    a.dismiss_archive_removals(first.removed).unwrap();
+    let a = restart(a, &dir, &mac);
+    assert_eq!(read(&a, now()).removed, 1);
+    a.dismiss_archive_removals(1).unwrap();
+    assert_eq!(read(&a, now()).removed, 0);
+    assert_eq!(read(&peer.0, now()).removed, 2);
+
+    let id = a.create_tab("w".into(), "https://restore.test".into()).unwrap().selected_id.unwrap();
+    a.archive_item("w".into(), id.clone()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    let future = now() + 366 * DAY;
+    assert_eq!(read(&a, future).within_week, 1);
+    a.restore_item("w".into(), id.clone(), None).unwrap();
+    assert_eq!(read(&a, future).within_week, 0);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(read(&peer.0, future).within_week, 0);
+    a.archive_item("w".into(), id.clone()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(read(&a, future).within_week, 1);
+    let rows = a.replica_clear_archive_preview("w".into()).unwrap();
+    assert!(rows.iter().any(|row| row.id == id));
+    a.confirm_replica_clear_archive("w".into(), rows).unwrap();
+    assert_eq!(read(&a, future).within_week, 0);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(read(&peer.0, future).within_week, 0);
+    assert_eq!(read(&a, now()).removed, 0);
+}
+
+#[test]
+#[ignore]
+fn expiry_other_profile() {
+    const DAY: u64 = 86_400_000;
+    let (a, mac, _dir, group, peer, other) = pair();
+    let w = || "w".to_string();
+    a.register_regular_profiles(vec!["Default".into(), "Profile 2".into()]).unwrap();
+    a.create_space_in_profile(w(), "mine".into(), "mine".into(), "Default".into()).unwrap();
+    a.create_space_in_profile(w(), "theirs".into(), "theirs".into(), "Profile 2".into()).unwrap();
+    a.show_space(w(), "theirs".into()).unwrap();
+    let id = gone_tab(&a, "elsewhere");
+    a.archive_item(w(), id.clone()).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    let future = NOW.load(SeqCst) + 360 * DAY;
+    let counts = |window: &str| {
+        let value = a.replica_archive_expiry(window.into(), future).unwrap().unwrap();
+        (value.within_week, value.other_profiles)
+    };
+    a.show_space("default-window".into(), "mine".into()).unwrap();
+    assert_eq!(counts("w"), (1, 0));
+    assert_eq!(counts("default-window"), (0, 1));
+    a.live_delete_space(w(), "theirs".into()).unwrap();
+    let view = a.snapshot(w());
+    assert!(view.spaceless_archives.iter().any(|row| row.profile.directory == "Profile 2" && row.tab_count == 1));
+    assert_eq!(counts("w"), (0, 1));
+    a.create_space_in_profile(w(), "New".into(), "new".into(), "Profile 2".into()).unwrap();
+    a.show_space_selecting(w(), "new".into()).unwrap();
+    assert!(a.snapshot(w()).archive.iter().any(|row| row.id == id));
+    assert_eq!(counts("w"), (1, 0));
+    a.restore_item(w(), id, None).unwrap();
+    assert_eq!(counts("w"), (0, 0));
+}

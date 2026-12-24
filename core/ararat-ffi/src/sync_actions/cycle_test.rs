@@ -661,6 +661,7 @@ pub fn open(path: &std::path::Path, mac: Arc<Mac>) -> Arc<WorkspaceStore> {
         live: Mutex::new(ararat_core::live::Live::new()),
         private: false,
         sync_installs: Default::default(),
+        archive_installs: Default::default(),
         sync_page_changes: Default::default(),
         join_download: Default::default(),
     })

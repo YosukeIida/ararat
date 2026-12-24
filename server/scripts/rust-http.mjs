@@ -643,6 +643,8 @@ const tests = cycle ? large ? ["sync_actions::cycle_test::split_test::twenty_tho
   "split_test::select_deleted_tab_then_collect",
   "split_test::reimport_after_collection",
   "split_test::reimport_after_expiry_and_collection",
+  "split_test::archive_expiry_notices",
+  "split_test::expiry_other_profile",
   "split_test::quiet_receive_after_dismissing_a_restore_reloads_once",
   "split_test::quiet_receive_preserves_offline_and_daily_page_limit",
   "split_test::second_writer_advancing_during_page_does_not_fork",
