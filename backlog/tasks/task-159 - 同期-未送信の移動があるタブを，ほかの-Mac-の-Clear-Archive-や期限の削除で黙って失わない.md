@@ -4,7 +4,7 @@ title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear A
 status: To Do
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-24T03:55:41Z'
+updated_date: '2026-12-24T04:09:34Z'
 labels: []
 dependencies: []
 priority: high
@@ -65,4 +65,6 @@ ordinal: 165000
 2026-12-24（519）: 鍵の交代の予約が残っている間，別の Mac の送信が最長 30 分待つ．自動で再試行し，編集は失われない．
 
 2026-12-24（543，544）: 自分の Mac の期限切れの削除に署名した後で戻したタブが消えると，通知は出るが，文が「deleted on another Mac」と事実と違う．期限切れの時の文を足す．
+
+2026-12-24（555）: Space が 1 つも無い時に，消えたタブの通知の Open in New Tab を押すと「Couldn't open the tab. Try again.」と出て，Space を作れば開けることが分からない．この時だけ「Couldn't open the tab. Create a space, then try again.」にする．
 <!-- SECTION:NOTES:END -->
