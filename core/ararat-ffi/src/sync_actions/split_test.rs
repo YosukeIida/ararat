@@ -103,6 +103,7 @@ fn import_data(a: &WorkspaceStore, data: serde_json::Value) {
             .workspace_refusal
             .is_none()
     );
+    a.store.replica_local().unwrap().check_tree().unwrap();
 }
 
 fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
@@ -1504,6 +1505,7 @@ fn random_edits() {
                 };
 
                 let now = w.store.replica_local().unwrap();
+                now.check_tree().unwrap();
                 trail.push(format!(
                     "result {r:?} created {:?}",
                     now.items
@@ -1568,6 +1570,7 @@ fn random_edits() {
                 peer.0.store.flush().unwrap();
                 peer.0 = open(&dir.join("b.sqlite"), other.clone());
             }
+            for w in [&a, &peer.0] { w.store.replica_local().unwrap().check_tree().unwrap(); }
         }
         advance(61_000);
         converge(&a, &mac, &group, &peer, &other);
@@ -3891,3 +3894,139 @@ fn held_folder_leaves_a_deleted_space() {
         assert_eq!(view.items["folder"].membership.parent.as_ref(), Some(&pinned));
     }
 }
+
+fn delete_around_archived_folder(outward: bool, action: &str) {
+    use ararat_core::model::Lifecycle;
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    if action == "profile" {
+        a.register_regular_profiles(vec!["Default".into(), "Profile 2".into()]).unwrap();
+    }
+    for id in ["keep", "gone"] {
+        if action == "profile" {
+            a.create_space_in_profile("w".into(), id.into(), id.into(), "Profile 2".into()).unwrap();
+        } else {
+            a.create_space("w".into(), id.into(), id.into()).unwrap();
+        }
+    }
+    a.show_space("w".into(), "keep".into()).unwrap();
+    let old = gone_tab(&a, "prior");
+    for (id, parent) in [("parent", "keep:pinned"), ("middle", "parent"),
+        ("nested", if outward { "gone:pinned" } else { "middle" })] {
+        a.create_folder("w".into(), id.into(), id.into(), parent.into(), 0, vec![]).unwrap();
+    }
+    a.move_item("w".into(), old.clone(), "parent".into(), 0, false).unwrap();
+    a.archive_item("w".into(), old.clone()).unwrap();
+    let populate = |w: &WorkspaceStore| {
+        let tab = gone_tab(w, "inside");
+        w.rename_tab("w".into(), tab.clone(), "Inside".into()).unwrap();
+        w.move_item("w".into(), tab.clone(), "nested".into(), 0, false).unwrap();
+        let pane = gone_tab(w, "pane");
+        w.move_item("w".into(), pane.clone(), "nested".into(), 0, false).unwrap();
+        let split = w.add_split_pane("w".into(), pane.clone(), crate::SplitSide::Right).unwrap();
+        (tab, pane, split)
+    };
+    let prior = (!outward).then(|| populate(&a));
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (tab, pane, split) = prior.unwrap_or_else(|| populate(b));
+    b.move_item("w".into(), "nested".into(), if outward { "middle" } else { "gone:pinned" }.into(), 0, false).unwrap();
+    a.live_delete_space("w".into(), "gone".into()).unwrap();
+    advance(61_000);
+    if outward { assert_eq!(drain(b, &other, &peer.1), 0); }
+    converge(&a, &mac, &group, &peer, &other);
+    let before = a.store.replica_local().unwrap();
+    assert_eq!(before.items["nested"].membership.parent.as_deref(), Some("middle"));
+    assert_eq!(before.items["nested"].lifecycle, Lifecycle::Archived);
+    let tabs = [&tab, &pane, &split.pane];
+    for id in tabs {
+        assert!(before.is_archived(id));
+        assert!(matches!(before.items[id].lifecycle, Lifecycle::Open | Lifecycle::Unloaded));
+    }
+    let original = retention_row(&a, &old);
+    advance(86_400_000);
+    match action {
+        "folder" => { a.delete_folder("w".into(), "parent".into()).unwrap(); }
+        "space" | "profile" => {
+            a.live_delete_space("w".into(), "keep".into()).unwrap();
+            if action == "profile" {
+                let preview = a.preview_profile_deletion("Profile 2".into()).unwrap();
+                a.begin_profile_deletion(preview).unwrap();
+                a.finish_profile_deletion("Profile 2".into()).unwrap();
+            }
+        }
+        "clear" => {
+            let list = a.replica_clear_archive_preview("w".into()).unwrap();
+            for id in tabs { assert!(list.iter().any(|i| i.id == *id)); }
+            a.confirm_replica_clear_archive("w".into(), list).unwrap();
+        }
+        "expiry" => {
+            advance_364_days(&a, &mac, &group, &peer, &other);
+            advance(2 * 86_400_000);
+        }
+        _ => unreachable!(),
+    }
+    let changed = a.store.replica_local().unwrap();
+    changed.check_tree().unwrap();
+    let a = restart(a, &dir, &mac);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    same_contents(&a, b);
+    same_contents(&a, &late.0);
+    for w in [&a, b, &late.0] {
+        let view = w.store.replica_local().unwrap();
+        view.check_tree().unwrap();
+        for id in tabs {
+            if action == "clear" {
+                assert!(!view.items.contains_key(id));
+                continue;
+            }
+            assert!(view.is_archived(id));
+            assert_eq!(view.items[id].kind, before.items[id].kind);
+            assert_eq!(view.items[id].profile_id, before.items[id].profile_id);
+        }
+        if action == "expiry" { assert!(!view.items.contains_key(&old)); }
+        if action == "folder" {
+            assert_eq!(retention_row(w, &old), original);
+            for id in [&tab, &split.split] {
+                let item = &view.items[id];
+                assert_eq!(item.lifecycle, Lifecycle::Archived);
+                assert_eq!(item.membership.parent, None);
+                assert_eq!(item.lifecycle_changed_at, changed.items[&tab].lifecycle_changed_at);
+                let (at, marker) = retention_row(w, id);
+                assert_eq!(at, Some(item.lifecycle_changed_at));
+                assert!(marker.unwrap() > original.1.unwrap());
+            }
+            for id in [&pane, &split.pane] {
+                assert_eq!(view.items[id].membership.parent.as_ref(), Some(&split.split));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn delete_after_moving_out_of_deleted_space() { delete_around_archived_folder(true, "folder"); }
+
+#[test]
+#[ignore]
+fn delete_after_moving_into_deleted_space() { delete_around_archived_folder(false, "folder"); }
+
+#[test]
+#[ignore]
+fn delete_space_around_archived_folder() { delete_around_archived_folder(false, "space"); }
+
+#[test]
+#[ignore]
+fn clear_inherited_archive() { delete_around_archived_folder(false, "clear"); }
+
+#[test]
+#[ignore]
+fn expire_inherited_archive() { delete_around_archived_folder(false, "expiry"); }
+
+#[test]
+#[ignore]
+fn delete_profile_around_archived_folder() { delete_around_archived_folder(false, "profile"); }
