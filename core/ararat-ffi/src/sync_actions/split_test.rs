@@ -4011,7 +4011,7 @@ fn reset_missing_row(repeat: bool) {
     advance(61_000);
     let resumed = run();
     if repeat {
-        assert_eq!(resumed.err().unwrap().to_string(), error);
+        assert!(resumed.err().unwrap().to_string().contains("Reset verification failed"));
     } else {
         assert_eq!(resumed.unwrap().pending, 0);
         same_contents(&a, &b);

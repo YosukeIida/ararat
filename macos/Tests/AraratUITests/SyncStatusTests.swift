@@ -3769,6 +3769,20 @@ func invalidProposedTransitionRetry() async throws {
 }
 
 @Test @MainActor
+func resetVerificationFailureMessage() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Reset verification failed", kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == "Reset verification failed" }
+    #expect(syncErrorText(model.status) == "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later.")
+}
+
+@Test @MainActor
 func signedRosterDepartureFloorMessage() async throws {
     let (path, platform, store, slot) = try statusParts()
     store.recordPolls = true
