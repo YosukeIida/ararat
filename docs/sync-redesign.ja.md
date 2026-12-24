@@ -453,7 +453,7 @@ Settings › Sync（同期仕様§9）では保留件数とSyncDailyLimit.messag
 検証失敗，サイズ超過，容量不足，送信間隔の調整では，それぞれ次の文を表示する．{time}は上と同じ現地時刻の表現とし，再開時刻が分からないときは「later」とする．
 
 - “Ararat couldn’t validate an edit. It stays on this Mac. Other edits still sync.”
-- “An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. Other edits still sync.”
+- “An edit is too large to sync. It stays on this Mac. If you restored or imported a large folder, move some of its tabs out of the folder. If you deleted the space it was in, that space stays on your other Macs until the edit syncs. Other edits still sync.”
 - “Sync storage is full. Edits stay on this Mac. Ararat tries again {time}.”
 - “Ararat is sending edits less often today. Edits stay on this Mac and are sent {time}.”
 
