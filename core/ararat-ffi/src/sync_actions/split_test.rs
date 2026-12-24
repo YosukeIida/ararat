@@ -6457,3 +6457,6 @@ retirement_cases!(retire_split_delete, "split", "delete");
 retirement_cases!(retire_selected_create, "selected", "create");
 retirement_cases!(retire_selected_change, "selected", "change");
 retirement_cases!(retire_selected_delete, "selected", "delete");
+
+#[path = "initial_rule_test.rs"]
+mod initial_rule;

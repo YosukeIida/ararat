@@ -288,3 +288,31 @@ synced! {
     phrase_unsent: UNSENT Saved Phrase;
     phrase_later_all: LATER_SENT All Phrase;
 }
+
+fn publish_old_rule(fixture: Fixture, expected: &str) {
+    FIXED_TIME.store(true, SeqCst);
+    let dir = test_folder::create();
+    let path = dir.join("before-upgrade.sqlite");
+    write(&path, fixture, Saved);
+    sql(&path).execute("INSERT INTO records VALUES('routing_rule','probe',?1)", [serde_json::json!({
+        "order":"V", "conditions":[{"style":"Contains", "text":"probe.test"}],
+        "destination":{"Space":{"Space":"home"}}, "profile":{"Named":"Profile 1"}
+    }).to_string()]).unwrap();
+    let mac = Arc::new(Mac::default());
+    let w = open(&path, mac.clone());
+    w.register_regular_profiles(vec!["Default".into(), "Profile 1".into()]).unwrap();
+    if expected == "safe" {
+        w.create_space_in_profile("w".into(), "Safe".into(), "safe".into(), "Profile 1".into()).unwrap();
+    }
+    assert_eq!(w.route("https://probe.test/".into()).destination, crate::Destination::Space(crate::SpaceTarget::Space(expected.into())));
+    let group = initial_rule::publish(&w, &mac, &dir, false).unwrap();
+    initial_rule::check_late(&w, &mac, &dir, &group, expected);
+}
+
+#[test]
+#[ignore]
+fn publish_rule_from_009() { publish_old_rule(ORPHAN, "space-x"); }
+
+#[test]
+#[ignore]
+fn publish_rule_from_010() { publish_old_rule(LATER_SENT, "safe"); }

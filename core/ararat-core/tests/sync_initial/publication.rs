@@ -1444,8 +1444,14 @@ fn local_writes_during_publication_stay_local_and_survive_install() {
                 .unwrap();
         },
         |d, w| {
-            d.write_confirmed(w.create_space("owner", "Space", "mine").unwrap())
-                .unwrap()
+            d.write_confirmed(w.create_space("owner", "Space", "mine").unwrap()).unwrap();
+            use ararat_core::routing::{Rule, MatchStyle, UrlCondition};
+            d.write_confirmed(w.add_rule(Rule {
+                id: "probe".into(),
+                conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "before.test".into() }],
+                destination: Destination::Space(SpaceTarget::MostRecent),
+                profile: Profile::Default,
+            }).unwrap()).unwrap();
         },
     );
     let choices = Choices {
@@ -1481,6 +1487,9 @@ fn local_writes_during_publication_stay_local_and_survive_install() {
     b.write_confirmed(vec![Op::Delete(ararat_core::model::Kind::HistoryPurge, "done".into())]).unwrap();
     assert_eq!(count(), 0);
     let mut mixed = wb.rename_space("mine", "Renamed").unwrap();
+    let mut rule = wb.routing_rules["probe"].rule.clone();
+    rule.conditions[0].text = "after.test".into();
+    mixed.extend(wb.edit_rule(rule).unwrap());
     mixed.push(purge("mixed"));
     b.write_confirmed(mixed).unwrap();
     assert_eq!(count(), 1);
@@ -1497,6 +1506,7 @@ fn local_writes_during_publication_stay_local_and_survive_install() {
         {
             PublicationStep::Append(x) => append(&net.relay, &net.joined, &net.peer, &x),
             PublicationStep::Installed(w) => {
+                assert_eq!(w.routing_rules["probe"].rule.conditions[0].text, "after.test");
                 assert_eq!(w.history_purges.len(), 2);
                 assert!(w.history_purges.contains_key("keep"));
                 assert!(w.history_purges.contains_key("mixed"));
