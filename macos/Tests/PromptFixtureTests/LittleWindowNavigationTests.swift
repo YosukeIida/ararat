@@ -57,7 +57,9 @@ import Testing
     var pages: [PopupNavigationTab] = []
     @objc(tabs) func tabs() -> [Any] { pages }
     @objc(setProfileDirectory:) func setProfileDirectory(_ profile: String) -> Bool { self.profile = profile; return true }
-    @objc(hasBrowserForProfile:) func hasBrowser(forProfile name: String) -> Bool { name == profile }
+    var browserReady = true
+    @objc(hasBrowserForProfile:) func hasBrowser(forProfile name: String) -> Bool { browserReady && name == profile }
+    @objc(prepareTransferProfile:) func prepareTransferProfile(_ name: String) { browserReady = true }
     var extensions: [[String: Any]] = []
     @objc(extensionActionsWithIconSize:)
     func extensionActions(withIconSize size: UInt) -> [[String: Any]] { extensions }
@@ -717,6 +719,7 @@ func littleWindowCommandLinkUsesTheDestinationShownInTheBar(profile: String) asy
     let origin = Runtime(windowID: "origin", awaitingInitialTabStrip: true)
     let main = LittleWindowNavigationHost()
     main.closing = false
+    main.browserReady = false
     origin.host = try #require(main as? any ARWindowHostAPI)
     origin.adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin",
                                        card: NSView(), seedLittleWindow: true, session: session)
