@@ -666,9 +666,20 @@ fn set_tab_url_flushes_and_reports_a_write_error() {
 }
 
 fn today_fixture() -> String {
-    FIXTURE.replace("\"parentID\": \"split-1\"", "\"parentID\": \"today-work\"")
-        .replace("\"childrenIds\": [\"tab-a\", \"tab-b\"]", "\"childrenIds\": []")
-        .replace("\"childrenIds\": [\"easel-1\"]", "\"childrenIds\": [\"tab-a\", \"tab-b\", \"easel-1\"]")
+    use serde_json::json;
+    let mut sidebar: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let items = sidebar["sidebar"]["containers"][1]["items"].as_array_mut().unwrap();
+    let split = items.iter().position(|v| v == "split-1").unwrap();
+    items.drain(split..split + 2);
+    for pair in items.chunks_exact_mut(2) {
+        match pair[0].as_str().unwrap() {
+            "pin-work" => pair[1]["childrenIds"] = json!(["folder-docs"]),
+            "today-work" => pair[1]["childrenIds"] = json!(["tab-a", "tab-b", "easel-1"]),
+            "tab-a" | "tab-b" => pair[1]["parentID"] = json!("today-work"),
+            _ => {}
+        }
+    }
+    sidebar.to_string()
 }
 
 #[test]

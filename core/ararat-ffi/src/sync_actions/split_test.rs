@@ -3,6 +3,12 @@ use super::*;
 #[path = "open_page_test.rs"]
 mod open_page;
 
+#[path = "empty_split_test.rs"]
+mod empty_split;
+
+#[path = "split_parts_test.rs"]
+mod split_parts;
+
 fn named(n: usize, folder: &str, added: &[String]) -> serde_json::Value {
     use serde_json::json;
     let mut data: serde_json::Value =
@@ -1278,12 +1284,13 @@ struct Reason { mac: &'static str, step: u64, kind: Removal, knew: std::collecti
 
 #[derive(Default)]
 struct Losses {
+    databases: std::collections::BTreeMap<&'static str, PathBuf>,
     step: u64,
     known: std::collections::BTreeMap<&'static str, std::collections::BTreeMap<&'static str, u64>>,
     relay: std::collections::BTreeMap<&'static str, u64>,
     reasons: std::collections::BTreeMap<String, Vec<Reason>>,
     restores: std::collections::BTreeMap<String, Vec<(&'static str, u64)>>,
-    keys: Option<ararat_core::sync::crypto::item::ItemKeys>,
+    keys: Option<Arc<ararat_core::sync::crypto::item::ItemKeys>>,
     kept: std::collections::BTreeMap<Kept, usize>,
     commits: Arc<Mutex<Vec<ObservedCommit>>>,
     seen: std::collections::BTreeMap<&'static str, usize>,
@@ -1294,6 +1301,8 @@ struct Losses {
 struct ObservedCommit {
     mac: &'static str,
     deleted: std::collections::BTreeMap<[u8; 32], bool>,
+    splits: std::collections::BTreeMap<String, Vec<String>>,
+    placements: Vec<Vec<ararat_core::sync::merge::Entry>>,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1333,8 +1342,64 @@ impl ClearCheck {
     }
 }
 
+fn placement_parent(e: &ararat_core::sync::merge::Entry) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(e.operation.body.as_ref()?).unwrap();
+    body["membership"]["parent"].as_str().map(String::from)
+}
+
+impl ObservedCommit {
+    fn record_splits(&mut self, path: &std::path::Path, keys: &ararat_core::sync::crypto::item::ItemKeys) {
+        use ararat_core::sync::merge::Entry;
+        if !self.deleted.values().any(|d| *d) { return; }
+        let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut q = db.prepare("SELECT id FROM records WHERE kind='item' AND json_type(body,'$.kind.Split') IS NOT NULL").unwrap();
+        for id in q.query_map([], |r| r.get::<_, String>(0)).unwrap() {
+            let id = id.unwrap();
+            if self.deleted.get(&keys.name("item", &id)) == Some(&true) {
+                let mut children = db.prepare("SELECT id FROM records WHERE kind='item' AND json_extract(body,'$.membership.parent')=?1").unwrap();
+                let local = children.query_map([&id], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+                self.splits.insert(id, local);
+            }
+        }
+        if self.splits.is_empty() { return; }
+        let mut q = db.prepare("SELECT v FROM sync_rows WHERE instr(k,'Frontier')>0 AND instr(k,'item_place')>0").unwrap();
+        let mut rows = q.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let entries: Vec<Entry> = ciborium::from_reader(row.get_ref(0).unwrap().as_blob().unwrap()).unwrap();
+            if entries.iter().any(|e| e.operation.key.kind == "item_place" &&
+                placement_parent(e).is_some_and(|p| self.splits.contains_key(&p))) {
+                self.placements.push(entries);
+            }
+        }
+    }
+}
+
+fn removed_empty_split(w: &WorkspaceStore, id: &str, commits: &[ObservedCommit]) -> bool {
+    let Some(commit) = commits.iter().rev().find(|c| c.splits.contains_key(id)) else { return false };
+    let rows = w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
+    let Some(parent) = rows.get(&Key::v1("item", id)).filter(|e| e.operation.verb == Verb::Delete) else { return false };
+    let known = |d: ararat_core::sync::merge::Dot| d.epoch < parent.dot.epoch || d.epoch == parent.dot.epoch
+        && (d.device == parent.dot.device && d.incarnation == parent.dot.incarnation && d.seq < parent.dot.seq
+            || parent.dependencies.get(&(d.device, d.incarnation)).is_some_and(|seq| *seq >= d.seq));
+    let shared = commit.placements.iter().filter_map(|entries| {
+        let e = entries.iter().filter(|e| known(e.dot)).max_by_key(|e| (e.clock.millis, e.clock.counter, e.dot.device, e.dot.seq))?;
+        (placement_parent(e).as_deref() == Some(id)).then_some(&e.operation.key.id)
+    });
+    for child in commit.splits[id].iter().chain(shared) {
+        if !rows.get(&Key::v1("item", child)).is_some_and(|e| e.dot == parent.dot) { return false; }
+    }
+    !rows.values().any(|e| e.dot == parent.dot && e.operation.key.kind == "item" && placement_parent(e).as_deref() == Some(id))
+}
+
 impl Losses {
-    fn observe(&self, mac: &'static str, m: &Mac) {
+    fn observe_pair(&mut self, dir: &std::path::Path, group: &SyncGroupAction, mac: &Mac, other: &Mac) {
+        self.keys = Some(Arc::new(ararat_core::sync::crypto::item::ItemKeys::new(&group.secrets.content, group.epoch.group(), 1)));
+        self.observe("A", mac, dir.join("a.sqlite"));
+        self.observe("B", other, dir.join("b.sqlite"));
+    }
+
+    fn observe(&self, mac: &'static str, m: &Mac, path: PathBuf) {
+        let keys = self.keys.clone().unwrap();
         let commits = self.commits.clone();
         *m.hook.lock().unwrap() = Some(Box::new(move |_, url, body, status| {
             if url.ends_with("/commit") && status == 200 {
@@ -1343,7 +1408,9 @@ impl Losses {
                     let header = row.as_array().unwrap()[0].as_array().unwrap()[0].as_array().unwrap();
                     (header[5].as_bytes().unwrap().as_slice().try_into().unwrap(), header[8] == Value::Bool(true))
                 }).collect();
-                commits.lock().unwrap().push(ObservedCommit { mac, deleted });
+                let mut observed = ObservedCommit { mac, deleted, splits: Default::default(), placements: vec![] };
+                observed.record_splits(&path, &keys);
+                commits.lock().unwrap().push(observed);
             }
         }));
     }
@@ -1398,7 +1465,9 @@ impl Losses {
             for w in [a, &peer.0] {
                 let after = w.store.replica_local().unwrap();
                 for id in before.items.keys().filter(|id| !matches!(before.items[*id].kind, ararat_core::model::ItemKind::Container)) {
-                    let remove = confirmed.contains(id) && Self::hidden(&before, id);
+                    let remove = confirmed.contains(id) && Self::hidden(&before, id)
+                        || matches!(before.items[id].kind, ararat_core::model::ItemKind::Split { .. })
+                            && removed_empty_split(w, id, &self.commits.lock().unwrap());
                     assert_eq!(after.items.contains_key(id), !remove, "second Clear {id}, confirmed {confirmed:?}");
                 }
             }
@@ -1550,7 +1619,7 @@ impl Losses {
                 let protected = check.reopened_or_renamed || matches!(reason, Some(Kept::ForeignItem | Kept::ForeignParent | Kept::SharedParentOnly));
                 let name = keys.name("item", id);
                 let deleted = commits[check.seen..].iter().any(|c| c.mac != mac && c.deleted.get(&name) == Some(&true));
-                assert!(!protected || deleted || self.reasons.get(id).into_iter().flatten().any(|r| check.other_removal(mac, r)),
+                assert!(!protected || deleted || removed_empty_split(w, id, &commits) || self.reasons.get(id).into_iter().flatten().any(|r| check.other_removal(mac, r)),
                     "{mac} lost {id} after Clear {} despite {reason:?}: {:?}", check.step, self.history.get(id));
             } else if pending == 0 {
                 check.settled = Some(commits.len());
@@ -1581,6 +1650,30 @@ impl Losses {
         }).collect()
     }
 
+    fn reopened_then_archived(&self, mac: &str, w: &WorkspaceStore, before: &ararat_core::model::Workspace,
+        after: &ararat_core::model::Workspace, page: &(Option<String>, String)) -> Option<String> {
+        use rusqlite::OptionalExtension;
+        use ararat_core::model::{Item, ItemKind, Lifecycle};
+        let path = self.databases.get(mac)?;
+        let mut copies = after.items.values().filter(|item| !before.items.contains_key(&item.id)
+            && matches!(item.kind, ItemKind::Tab { .. }) && item.lifecycle == Lifecycle::Archived
+            && Self::page(after, &item.id) == *page);
+        let item = copies.next()?;
+        if copies.next().is_some() { return None; }
+        let today = item.membership.previous_parent.as_ref()?;
+        let space = before.spaces.iter().find(|s| s.today == *today)?;
+        if after.spaces.iter().any(|s| s.id == space.id) { return None; }
+        let rows = w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
+        if rows.get(&Key::v1("space", &space.id))?.operation.verb != Verb::Delete { return None; }
+        let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let raw: Option<String> = db.query_row("SELECT body FROM journal WHERE kind='item' AND id=?1 ORDER BY seq LIMIT 1",
+            [&item.id], |r| r.get(0)).optional().unwrap().flatten();
+        let opened: Item = serde_json::from_str(&raw?).unwrap();
+        let ItemKind::Tab { url, .. } = opened.kind else { return None };
+        (opened.lifecycle == Lifecycle::Open && opened.membership.parent.as_ref() == Some(today)
+            && (opened.title, url.to_string()) == *page).then(|| item.id.clone())
+    }
+
     /// A tab a window shows comes back under a new ID when another Mac deletes it.
     /// It becomes a notice only when this Mac has no space left for its profile.
     fn keeps_shown_tabs(&self, mac: &str, w: &WorkspaceStore, before: &ararat_core::model::Workspace) {
@@ -1591,7 +1684,8 @@ impl Losses {
             if self.reasons.get(&id).into_iter().flatten().all(|r| r.mac == mac) { continue; }
             let page = Self::page(before, &id);
             let now = Self::shown(after).into_iter().find(|(w, _)| *w == window).map(|(_, id)| id)
-                .filter(|new| !before.items.contains_key(new) && Self::page(after, new) == page);
+                .filter(|new| !before.items.contains_key(new) && Self::page(after, new) == page)
+                .or_else(|| self.reopened_then_archived(mac, w, before, after, &page));
             let owner = before.items[&id].profile_id;
             let homeless = !after.spaces.iter().any(|s| after.logical_profile_id(s.profile.directory()) == owner);
             let told = homeless && w.store.with_replica(|r| Ok(r.notices().iter()
@@ -1656,14 +1750,12 @@ fn recorded(losses: &mut Losses, mac: &'static str, w: &WorkspaceStore, clear: b
 #[test]
 #[ignore]
 fn clear_keeps_a_tab_restored_by_a_peer_until_confirmed_again() {
-    let (a, mac, _dir, group, peer, other) = pair();
+    let (a, mac, dir, group, peer, other) = pair();
     let (b, x) = (&peer.0, gone_tab(&a, "x"));
     advance(61_000);
     converge(&a, &mac, &group, &peer, &other);
     let mut losses = Losses::default();
-    losses.keys = Some(ararat_core::sync::crypto::item::ItemKeys::new(&group.secrets.content, group.epoch.group(), 1));
-    losses.observe("A", &mac);
-    losses.observe("B", &other);
+    losses.observe_pair(&dir, &group, &mac, &other);
     recorded(&mut losses, "A", &a, false, |a| { a.archive_item("w".into(), x.clone()).unwrap(); });
     recorded(&mut losses, "A", &a, false, |a| { a.restore_item("w".into(), x.clone(), None).unwrap(); gone_tab(a, "y"); });
     advance(61_000);
@@ -1747,6 +1839,7 @@ fn random_edits() {
     let acts = if seed < 10_000 { 14 } else { 17 };
     let clears = seed >= 1_000_000;
     let mut losses = Losses::default();
+    losses.databases = [("A", dir.join("a.sqlite")), ("B", dir.join("b.sqlite")), ("C", dir.join("middle.sqlite"))].into();
     let mut undo: Vec<(&str, Arc<crate::ClearTodayUndo>)> = vec![];
     import_data(&a, little());
     import(&a, 100, "pin-named");
@@ -1781,9 +1874,7 @@ fn random_edits() {
         advance(61_000);
         assert_eq!(drain(&a, &mac, &group), 0);
         assert_eq!(drain(&peer.0, &other, &peer.1), 0);
-        losses.keys = Some(ararat_core::sync::crypto::item::ItemKeys::new(&group.secrets.content, group.epoch.group(), 1));
-        losses.observe("A", &mac);
-        losses.observe("B", &other);
+        losses.observe_pair(&dir, &group, &mac, &other);
         let join_step = rng.gen_range(3..27);
         let mut middle: Option<(AdmittedPeer, Arc<Mac>)> = None;
         for step in 0..30 {
@@ -1833,7 +1924,7 @@ fn random_edits() {
                 };
                 let name = format!("n{seed}-{step}-{}", rng.gen_range(0..1_000_000));
                 let mut cleared = vec![];
-                let act = if clears && rng.gen_bool(0.35) { rng.gen_range(25..31) } else if rng.gen_bool(0.35) { rng.gen_range(17..25) } else { rng.gen_range(0..acts) };
+                let act = if clears && rng.gen_bool(0.35) { rng.gen_range(25..32) } else if rng.gen_bool(0.35) { rng.gen_range(17..25) } else { rng.gen_range(0..acts) };
                 let item = if rng.gen_bool(0.5) {
                     pick(&live, &mut rng)
                 } else {
@@ -2018,6 +2109,18 @@ fn random_edits() {
                         trail.push(format!("archive again {id}"));
                         w.archive_item("w".into(), id).map(|_| ())
                     }
+                    31 => {
+                        use ararat_core::model::ItemKind;
+                        let splits = live.iter().filter(|id| matches!(view.items[*id].kind, ItemKind::Split { .. })
+                            && view.children(id).iter().any(|child| matches!(child.kind, ItemKind::Tab { .. })
+                                && !view.is_archived(&child.id))).cloned().collect();
+                        let id = pick(&splits, &mut rng);
+                        let panes: Vec<_> = view.children(&id).into_iter()
+                            .filter(|child| matches!(child.kind, ItemKind::Tab { .. }) && !view.is_archived(&child.id))
+                            .map(|child| child.id.clone()).collect();
+                        trail.push(format!("archive panes {id} {panes:?}"));
+                        panes.into_iter().try_for_each(|pane| w.archive_item("w".into(), pane).map(|_| ()))
+                    }
                     30 => {
                         let splits = live.iter().filter(|id| matches!(view.items[*id].kind, ararat_core::model::ItemKind::Split { .. })).cloned().collect();
                         let id = pick(&splits, &mut rng);
@@ -2144,9 +2247,10 @@ fn random_edits() {
             losses.drain("B", &peer.0, &other, &peer.1);
         }
         converge(&a, &mac, &group, &peer, &other);
+        for store in [&a, &peer.0] { empty_split::assert_populated(store); }
+        losses.check_clears(&a, &mac, &group, &peer, &other);
         mac.hook.lock().unwrap().take();
         other.hook.lock().unwrap().take();
-        losses.check_clears(&a, &mac, &group, &peer, &other);
         eprintln!("settled by reason {:?}", losses.kept);
         eprintln!("removal reasons={} restores={}", losses.reasons.len(), losses.restores.len());
         advance(61_000);
@@ -2159,6 +2263,7 @@ fn random_edits() {
             losses.drain("B", &peer.0, &other, &peer.1);
             assert_eq!(drain(&joined.0, &third, &joined.1), 0);
         }
+        for store in [&a, &peer.0, &joined.0] { empty_split::assert_populated(store); }
         same_contents(&a, &joined.0);
         let targets = |w: &WorkspaceStore| {
             let view = w.store.replica_local().unwrap();
@@ -2201,6 +2306,7 @@ fn random_edits() {
         let shown = a.store.replica_local().unwrap();
         reset_absent(&a, &mac, &group, &peer, &other, Some((&c, &third)));
         losses.received("A", &a, &shown, 0);
+        for store in [&a, &peer.0, &c.0] { empty_split::assert_populated(store); }
         same_contents(&a, &c.0);
         assert_eq!(targets(&a), targets(&c.0));
         let kinds = ["archive", "favorites", "split", "folder", "profile"];
@@ -9700,7 +9806,7 @@ fn clear_after_parent_changes_profile() {
 #[test]
 #[ignore]
 fn clear_after_peer_moves_the_deleted_folder() {
-    let (a, mac, _dir, group, peer, other) = pair();
+    let (a, mac, dir, group, peer, other) = pair();
     let b = &peer.0;
     let w = || "w".to_string();
     for space in ["west", "east"] {
@@ -9715,9 +9821,7 @@ fn clear_after_peer_moves_the_deleted_folder() {
     converge(&a, &mac, &group, &peer, &other);
 
     let mut losses = Losses::default();
-    losses.keys = Some(ararat_core::sync::crypto::item::ItemKeys::new(&group.secrets.content, group.epoch.group(), 1));
-    losses.observe("A", &mac);
-    losses.observe("B", &other);
+    losses.observe_pair(&dir, &group, &mac, &other);
     b.move_item(w(), folder.clone(), "west:pinned".into(), 0, false).unwrap();
     advance(61_000);
     assert_eq!(drain(b, &other, &peer.1), 0);
@@ -9746,3 +9850,123 @@ fn clear_after_peer_moves_the_deleted_folder() {
         assert_live(store, &outside);
     }
 }
+
+#[test]
+#[ignore]
+fn shown_tab_cleared_before_join_and_space_deletion() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let w = || "w".to_string();
+    a.create_space_in_profile(w(), "East".into(), "east".into(), "Default".into()).unwrap();
+    a.show_space(w(), "east".into()).unwrap();
+    gone_tab(&a, "other");
+    a.show_space(w(), "home".into()).unwrap();
+    let id = gone_tab(&a, "watch");
+    converge(&a, &mac, &group, &peer, &other);
+    let b = &peer.0;
+    b.show_space(w(), "east".into()).unwrap();
+    b.move_item(w(), id.clone(), "east:today".into(), 0, false).unwrap();
+    b.select_item(w(), id.clone()).unwrap();
+    let mut losses = Losses::default();
+    losses.databases.insert("B", dir.join("b.sqlite"));
+    let before = b.store.replica_local().unwrap();
+    assert!(Losses::shown(&before).contains(&(w(), id.clone())));
+    a.archive_item(w(), id.clone()).unwrap();
+    recorded(&mut losses, "A", &a, true, |_| {});
+    assert!(losses.reasons.contains_key(&id));
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let (c, third) = second(&dir, "middle");
+    let joined = admit(&a, &mac, &group, &c, &third, dir.join("before-middle").display().to_string());
+    install(&joined, &third).unwrap();
+    assert_eq!(drain(&c, &third, &joined.1), 0);
+    a.live_delete_space(w(), "east".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    advance(61_000);
+    assert_eq!(losses.drain("B", b, &other, &peer.1), 0);
+    let after = b.store.replica_local().unwrap();
+    assert!(!after.items.contains_key(&id));
+    let copy = losses.reopened_then_archived("B", b, &before, &after, &Losses::page(&before, &id)).unwrap();
+    assert!(b.snapshot(w()).archive.iter().any(|row| row.id == copy));
+    eprintln!("B reopened {id} as {copy} in east and archived it");
+}
+
+#[test]
+#[ignore]
+fn clear_restored_split_after_closing_panes() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let mut losses = Losses::default();
+    losses.observe_pair(&dir, &group, &mac, &other);
+    for keep in [true, false] {
+        let x = gone_tab(&a, "left");
+        let pair = a.add_split_pane("w".into(), x.clone(), crate::SplitSide::Right).unwrap();
+        gone_tab(&a, "outside");
+        for id in [&x, &pair.pane, &pair.split] { a.archive_item("w".into(), id.clone()).unwrap(); }
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        assert!(a.snapshot("w".into()).archive.iter().any(|row| row.id == pair.split));
+        recorded(&mut losses, "A", &a, true, |_| {});
+        assert!(!a.snapshot("w".into()).archive.iter().any(|row| row.id == pair.split));
+        recorded(&mut losses, "A", &a, false, |w| { w.restore_item("w".into(), pair.split.clone(), None).unwrap(); });
+        if keep {
+            recorded(&mut losses, "A", &a, false, |w| { w.rename_tab("w".into(), x.clone(), "Edited".into()).unwrap(); });
+        }
+        advance(61_000);
+        assert_eq!(losses.drain("A", &a, &mac, &group), 0);
+        assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+        for store in [&a, &peer.0] {
+            assert_eq!(item_exists(store, &pair.split), keep);
+            assert_eq!(item_exists(store, &x), keep);
+            assert!(!item_exists(store, &pair.pane));
+        }
+        losses.check_clears(&a, &mac, &group, &peer, &other);
+        assert!(!item_exists(&a, &pair.split));
+    }
+}
+
+fn split_check(join: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let w = || "w".to_string();
+    let mut losses = Losses::default();
+    losses.observe_pair(&dir, &group, &mac, &other);
+    let x = gone_tab(&a, "left");
+    let pair = a.add_split_pane(w(), x.clone(), crate::SplitSide::Right).unwrap();
+    let split = pair.split.clone();
+    let p = a.add_split_pane(w(), x.clone(), crate::SplitSide::Right).unwrap().pane;
+    gone_tab(&a, "outside");
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for id in [&x, &pair.pane, &p, &split] { a.archive_item(w(), id.clone()).unwrap(); }
+    recorded(&mut losses, "A", &a, true, |_| {});
+    recorded(&mut losses, "A", &a, false, |a| { a.restore_item(w(), split.clone(), None).unwrap(); });
+    let mut moved = p.clone();
+    recorded(&mut losses, "B", b, false, |b| {
+        if join {
+            moved = b.add_split_pane(w(), x.clone(), crate::SplitSide::Right).unwrap().pane;
+        } else {
+            b.separate_pane(w(), p.clone()).unwrap();
+        }
+    });
+    advance(61_000);
+    assert_eq!(losses.drain("B", b, &other, &peer.1), 0);
+    advance(61_000);
+    assert_eq!(losses.drain("A", &a, &mac, &group), 0);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, b] {
+        let view = store.store.replica_local().unwrap();
+        assert_eq!(view.items.contains_key(&split), join);
+        let expected = if join { &split } else { &view.space_of(&moved).unwrap().today };
+        assert_eq!(view.items[&moved].membership.parent.as_ref(), Some(expected));
+        assert_eq!(view.is_archived(&moved), !join);
+        empty_split::assert_populated(store);
+    }
+}
+
+#[test]
+#[ignore]
+fn split_check_allows_a_pane_a_peer_moved_out() { split_check(false); }
+#[test]
+#[ignore]
+fn split_check_catches_a_late_pane_left_behind() { split_check(true); }
