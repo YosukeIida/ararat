@@ -61,11 +61,14 @@ curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/
   --data "SELECT * FROM ararat_sync_errors ORDER BY timestamp DESC LIMIT 50"
 ```
 
-`index1` is always `sync-relay-error`. In order, `blob1` through `blob4` give the method, route template, exception type and diagnostic. The relay replaces free text with `Exception message omitted` unless it recognizes a SQLite code or `Invalid URL`. Read the JSON booleans in `blob5` for retry eligibility (`retryable`), overload (`overloaded`) and Durable Object reset (`durableObjectReset`). Only explicit `true` sets a flag. Match the first available frame in `blob6` through `blob8` to the deployed build using `function (file:line:column)`.
+`index1` is always `sync-relay-error`. In order, `blob1` through `blob4` give the method, route template, exception type and diagnostic. The relay replaces free text with `Exception message omitted` unless it recognizes a SQLite code or `Invalid URL`. Read the JSON booleans in `blob5` for retry eligibility (`retryable`), overload (`overloaded`) and Durable Object reset (`durableObjectReset`). Only explicit `true` sets a flag. Read the available frames in `blob6` through `blob8` in order. Skip shared functions such as `requireThat` and `id`. Match the first remaining caller to the deployed build using `function (file:line:column)`.
 
 ### Verify stored fields before production deployment
 
 1. Obtain owner approval for the private measurement deployment. In `server/`, [check the deployment environment](../server/README.md#check-the-deployment-environment) and confirm that `ararat-sync-measure` is unused. Use the measurement account and deployment credentials with remote binding access. Keep workers.dev, preview URLs and domains disabled.
+
+   In the Cloudflare dashboard, check that Workers Analytics Engine is enabled for each deployment account. If it is disabled, Cloudflare rejects deployments that include the `ERRORS` binding with code `10089`. Ask the account administrator to enable Analytics Engine and confirm access before retrying the deployment.
+
 2. For this check only, set `observability.enabled` to `false` in `cloudflare.config.ts` and set `RETIREMENT_NOTICES` to `bindings.text(measure ? '{"invalid":"A"}' : "{}")`. This malformed proof triggers an explicit 500 before authentication. Check the dry run for `ararat-sync-measure` and `ERRORS` bound to `ararat_sync_errors_measure` before deploying.
 
 ```sh

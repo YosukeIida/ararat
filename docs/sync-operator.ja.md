@@ -61,11 +61,14 @@ curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/
   --data "SELECT * FROM ararat_sync_errors ORDER BY timestamp DESC LIMIT 50"
 ```
 
-`index1`は固定値`sync-relay-error`である．`blob1`から`blob4`には順にメソッド，経路のテンプレート，例外の型，診断情報が入る．既知のSQLiteコードと`Invalid URL`以外の文は`Exception message omitted`に置換する．`blob5`のJSONには再試行の可否（`retryable`），過負荷（`overloaded`），Durable Objectのリセット（`durableObjectReset`）が真偽値で入る．各属性が明示的に`true`の場合だけ真になる．`blob6`から`blob8`に発生位置がある場合は，先頭の`関数名 (ファイル名:行:列)`を配備したビルドと照合する．
+`index1`は固定値`sync-relay-error`である．`blob1`から`blob4`には順にメソッド，経路のテンプレート，例外の型，診断情報が入る．既知のSQLiteコードと`Invalid URL`以外の文は`Exception message omitted`に置換する．`blob5`のJSONには再試行の可否（`retryable`），過負荷（`overloaded`），Durable Objectのリセット（`durableObjectReset`）が真偽値で入る．各属性が明示的に`true`の場合だけ真になる．`blob6`から`blob8`に発生位置がある場合は，`requireThat`や`id`などの共通関数を飛ばし，最初の呼び出し元の`関数名 (ファイル名:行:列)`を配備したビルドと照合する．
 
 ### 本番配備前に保存行を確認する
 
-1. 計測用Workerの配備についてownerの承認を得る．`server/`で[配備環境を確認](../server/README.md#check-the-deployment-environment)し，`ararat-sync-measure`が未使用であることを確認する．計測用アカウントと，配備とリモートバインディングの権限を持つトークンを使う．workers.dev，プレビューURL，独自ドメインは無効のままにする．
+1. 計測用Workerの配備についてownerの承認を得る．`server/`で[配備前の環境確認](../server/README.ja.md#配備前の環境確認)を済ませ，`ararat-sync-measure`が未使用であることを確認する．計測用アカウントと，配備とリモートバインディングの権限を持つトークンを使う．workers.dev，プレビューURL，独自ドメインは無効のままにする．
+
+   Cloudflareのダッシュボードで，配備先のアカウントごとにWorkers Analytics Engineが有効か確認する．無効の場合，Cloudflareは`ERRORS`バインディングを含む配備をコード`10089`で拒否する．この場合はアカウント管理者に有効化を依頼し，利用できることを確認してから配備を再試行する．
+
 2. 今回の確認に限り，`cloudflare.config.ts`の`observability.enabled`を`false`に，`RETIREMENT_NOTICES`を`bindings.text(measure ? '{"invalid":"A"}' : "{}")`に変更する．不正な証明により認証前に明示的な500が発生する．配備前にdry runでWorker名が`ararat-sync-measure`，`ERRORS`の接続先が`ararat_sync_errors_measure`であることを確認する．
 
 ```sh
