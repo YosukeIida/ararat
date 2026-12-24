@@ -4,7 +4,7 @@ title: '同期: フォルダを削除した直後の Clear Archive で，中の�
 status: To Do
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-24T07:46:15Z'
+updated_date: '2026-12-24T13:03:06Z'
 labels: []
 dependencies: []
 priority: high
@@ -46,4 +46,9 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 2026-12-24（574，588）: 種 1094026（9 回中 6 回）と 1094135（5 回中 1 回）．A が分割を Archive に入れて Clear し，送る．B が知らずに同じ分割へペインを足し，それを Archive に入れて，送る前に Clear すると，タブが残る．消失ではない．前からの物か，一覧に見えるか，もう一度で消えるかは確認中．項目の ID が毎回変わるので，同じ種でも結果は回ごとに変わる．
 
 2026-12-24（575）: 種 1094026 は前からの物．残ったタブは両方の Mac の Archive に見え，どちらからでも，もう一度の Clear で両方から消えた．Clear から外れた差は，B 自身の membership.parent と previous_parent だけで，ほかの形（retention と hlc）と欄が違う．直す時は両方を見る．率は 1094026 が 9 回中 6 回，1094135 が 8 回中 1 回（後者が同じ形かは未確認）．Preview には入れず，統合は 47399bee．
+
+乱数（a1109c72，seed 1094326 と 1094412）で消え残りを 2 件確認した．どちらも Preview（89db42e0）で同じ操作の順で起き，両方の Mac の Archive に見え，2 度目の Clear で消える．ほかのタブは消えていない．
+型 1（新しい）: 未送信の新しいペインを分割に足し，分割を Archive に入れて Clear する．その間に，ほかの Mac が Space を削除していると，送信の時の親の修復でペインが独立した Archive の行になり，確認した内容と一致しないので削除の対象から外れる．retention は関係しない．
+型 2（1094026 と同じ）: 共有側の親は削除済みの分割，手元の親は Today．
+固定した試験は refs/orch/kept-1094326 の clear_unsent_pane_after_peer_deletes_its_space と clear_pane_after_peer_clears_its_split（今の版では失敗する）．直しと一緒に入れる．
 <!-- SECTION:NOTES:END -->
