@@ -359,6 +359,35 @@ fn reflected_ops(image: &Image, local: &Workspace, pending: &BTreeSet<Key>, refr
     Ok(ops)
 }
 
+fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Workspace) -> Result<()> {
+    let retired = |profile: &crate::model::Profile| {
+        before.logical_profile_id(profile.directory()).is_some_and(|id| after.retired_profiles.contains(&id))
+    };
+    let save = |message: String| tx.execute("INSERT INTO sync_profile_removals(message) VALUES(?1)", [message]);
+    for space in &before.spaces {
+        if retired(&space.profile) && !after.spaces.iter().any(|s| s.id == space.id) {
+            save(format!("The Space “{}” was removed. Its tabs are in Archive.", space.title))?;
+        }
+    }
+    for (id, stored) in &before.routing_rules {
+        let rule = &stored.rule;
+        if after.routing_rules.contains_key(id)
+            || !(retired(&rule.profile) || rule.destination.little_window_profile().is_some_and(retired))
+        {
+            continue;
+        }
+        let conditions = rule.conditions.iter().map(|condition| {
+            let style = match condition.style {
+                crate::routing::MatchStyle::Contains => "Contains",
+                crate::routing::MatchStyle::Equals => "Is equal to",
+            };
+            format!("{style} “{}”", condition.text)
+        }).collect::<Vec<_>>().join(" or ");
+        save(format!("Route removed: {conditions}."))?;
+    }
+    Ok(())
+}
+
 fn activate(
     db: &Connection,
     pins: &dyn PinStorage,
@@ -406,6 +435,7 @@ fn activate(
             let ops = reflected_ops(image, &local, &pending, &refresh)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
+            save_profile_removals(&tx, &local, &workspace)?;
             let mut repairs = image.repair_pending(&mut workspace, &incoming)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;

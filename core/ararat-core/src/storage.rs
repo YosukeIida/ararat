@@ -57,6 +57,7 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_reset (id INTEGER PRIMARY KEY CHECK(id = 1), manifest BLOB NOT NULL);
 DROP TRIGGER IF EXISTS dismiss_legacy_sync_notice;
+CREATE TABLE IF NOT EXISTS sync_profile_removals (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS legacy_sync_notice (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
 CREATE TABLE IF NOT EXISTS sync_range_limit (
@@ -262,6 +263,20 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn profile_removals(&self) -> Result<Vec<(i64, String)>, StoreError> {
+        self.sync_transaction(|tx| {
+            let mut query = tx.prepare("SELECT id, message FROM sync_profile_removals ORDER BY id")?;
+            Ok(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn dismiss_profile_removals(&self, through: i64) -> Result<(), StoreError> {
+        self.sync_transaction(move |tx| {
+            tx.execute("DELETE FROM sync_profile_removals WHERE id <= ?1", [through])?;
+            Ok(())
+        })
+    }
+
     pub fn replica_notices(&self) -> Result<(u64, Vec<crate::sync::replica::Notice>), StoreError> {
         self.sync_transaction(crate::sync::replica::saved_notices)
     }

@@ -295,6 +295,8 @@ public struct WorkspaceSyncStatus: Sendable {
     }
     public fileprivate(set) var resetReview: SyncResetReview?
     public fileprivate(set) var matched: String?
+    public fileprivate(set) var profileRemovals: SyncProfileRemovals?
+    public fileprivate(set) var profileRemovalsError: String?
     fileprivate struct Restores {
         var notice: SyncRestoreNotice?
         var readError: String?
@@ -641,6 +643,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let invitationLifetime: Duration
     @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
     @MainActor private var displayed = WorkspaceSyncStatus()
+    @MainActor private var removalRead: Task<Void, Never>?
     @MainActor private var restoreRead: Task<Void, Never>?
     @MainActor private(set) var pendingRead: Task<Void, Never>?
     @MainActor private var progressRead: Task<Void, Never>?
@@ -741,6 +744,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         receive(.status(displayed))
         refreshDisplayedPending()
         refreshRestoreNotice()
+        refreshProfileRemovals()
         queue.async {
             self.checkDisabled()
             let events = [self.pendingPreview, self.visiblePairApproval].compactMap { $0 }
@@ -751,6 +755,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     @MainActor private var archiveObservers: [UUID: @MainActor (Bool) -> Void] = [:]
+    @MainActor private var removalRevision: UInt64 = 0
     @MainActor private var archiveRevision: UInt64 = 0
 
     @MainActor package func observeArchive(id: UUID, _ receive: (@MainActor (Bool) -> Void)?) {
@@ -789,6 +794,29 @@ public final class WorkspaceSync: @unchecked Sendable {
             archiveReaders.removeFirst()
             if !archiveReaders.isEmpty { readNextArchiveExpiry() }
         }
+    }
+
+    @MainActor private func refreshProfileRemovals() {
+        removalRead?.cancel()
+        removalRead = Task {
+            let result = await Task.detached { [store] in
+                Result { try store.syncProfileRemovals() }
+            }.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let notice):
+                displayed.profileRemovals = notice
+                displayed.profileRemovalsError = nil
+            case .failure(let error):
+                displayed.profileRemovalsError = message(error)
+            }
+            notify(.status(displayed))
+        }
+    }
+
+    public func dismissProfileRemovals(through: Int64) throws {
+        try store.dismissSyncProfileRemovals(through: through)
+        DispatchQueue.main.async { self.refreshProfileRemovals() }
     }
 
     @MainActor private func refreshRestoreNotice() {
@@ -906,6 +934,13 @@ public final class WorkspaceSync: @unchecked Sendable {
                 restoreRead?.cancel()
             } else {
                 next.restores = displayed.restores
+            }
+            next.profileRemovals = displayed.profileRemovals
+            next.profileRemovalsError = displayed.profileRemovalsError
+            let installs = store.syncInstallCount()
+            if installs != removalRevision && !observers.isEmpty {
+                removalRevision = installs
+                refreshProfileRemovals()
             }
             let revision = store.archiveInstallCount()
             let archiveChanged = next.showsArchiveExpiry != displayed.showsArchiveExpiry || revision != archiveRevision

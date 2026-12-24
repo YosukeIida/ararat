@@ -495,6 +495,16 @@ struct SyncSettingsPane: View {
                         .accessibilityHint(Text(verbatim: matched))
                 }
             }
+            if let notice = model.status.profileRemovals {
+                card("Changes after a profile was deleted") {
+                    Text(verbatim: notice.message).textSelection(.enabled)
+                    Button("OK") { model.run { try $0.dismissProfileRemovals(through: notice.through) } }
+                        .accessibilityHint(Text(verbatim: notice.message))
+                }
+            }
+            if let error = model.status.profileRemovalsError {
+                Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+            }
             if model.status.showsArchiveExpiry {
                 card("Archived tabs", disableWhenBusy: false) {
                     Text("Kept for 1 year")
