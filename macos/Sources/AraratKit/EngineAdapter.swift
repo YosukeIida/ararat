@@ -45,7 +45,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
     public let session: WorkspaceSession
     public let isPrivate: Bool
-    private var queue: DispatchQueue { session.queue }
+    private var queue: WorkspaceQueue { session.queue }
     private var store: WorkspaceStore? {
         get { session.store }
         set { session.store = newValue }
@@ -59,7 +59,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private var selectionClosed: Bool { closeStateLock.withLock { closeStarted } }
     private func setSelectionClosed(_ closed: Bool) { closeStateLock.withLock { closeStarted = closed } }
     private var selectionGeneration = 0
-    private var initialPrivateRequests: [(generation: Int?, work: DispatchWorkItem)]?
+    private var initialPrivateRequests: [(generation: Int?, work: () -> Void)]?
     private var selectionRequest: (item: String, space: String?, url: String, wholeSplit: Bool, restoring: Bool, generation: Int, command: String?, resolved: Bool, activated: Bool, previous: String?, lone: String?)?
     private var deferredSelection: (() -> Void)?
     private var restoringSelection = false
@@ -542,7 +542,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         let retry = tab != nil
         let now = ProcessInfo.processInfo.systemUptime
         guard let pending = switcherThumbnails.scheduleReserve(key, now: now, minimumDelay: delay, retry: retry) else { return false }
-        queue.asyncAfter(deadline: .now() + pending.delay) { [weak self, weak tab] in
+        queue.asyncAfter(deadline: .now() + pending.delay, owner: self) { [weak self, weak tab] in
             guard let self, !self.selectionClosed else { return }
             let eligible = self.store?.switcherThumbnailSpaces(windowId: self.windowID).contains {
                 $0.id == key.scope.space && $0.profile == key.scope.profile && $0.items.contains(key.item)
@@ -703,11 +703,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     private func enqueueTabRequest(generation: Int? = nil, _ work: @escaping () -> Void) {
         precondition(Thread.isMainThread)
-        let request = DispatchWorkItem(block: work)
         if initialPrivateRequests != nil {
-            initialPrivateRequests?.append((generation, request))
+            initialPrivateRequests?.append((generation, work))
         } else {
-            queue.async(execute: request)
+            queue.async(owner: self, execute: work)
         }
     }
 
@@ -716,7 +715,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         initialPrivateRequests = nil
         guard !selectionClosed else { return }
         for request in requests where request.generation == nil || request.generation == selectionGeneration {
-            queue.async(execute: request.work)
+            queue.async(owner: self, execute: request.work)
         }
     }
 
@@ -1660,6 +1659,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         queue.sync {
             do { try store?.flush() } catch { report(error) }
         }
+        WorkspaceQueue.drain()
     }
 
     public func closeWindow(_ host: any ARWindowHostAPI) {

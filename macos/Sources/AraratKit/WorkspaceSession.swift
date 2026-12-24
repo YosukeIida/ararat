@@ -1,12 +1,96 @@
 import AppKit
 import AraratEngineAPI
 
+public struct WorkspaceQueue: Sendable {
+    fileprivate let serial = DispatchQueue(label: "Ararat.workspace")
+    private static let jobs = Jobs()
+
+    private final class Job: @unchecked Sendable {
+        weak var owner: EngineAdapter?
+        var running: EngineAdapter?
+        var work: (() -> Void)?
+
+        init(_ owner: EngineAdapter?, _ work: @escaping () -> Void) {
+            self.owner = owner
+            self.work = work
+        }
+
+        func run() {
+            running = owner
+            work?()
+            jobs.finish(self)
+        }
+    }
+
+    private final class Jobs: @unchecked Sendable {
+        let active = DispatchGroup()
+        private let lock = NSLock()
+        private var finished: [Job] = []
+
+        func finish(_ job: Job) {
+            let first = lock.withLock {
+                finished.append(job)
+                return finished.count == 1
+            }
+            if first { DispatchQueue.main.async { self.releaseFinished() } }
+        }
+
+        func releaseFinished(wait: Bool = false) {
+            precondition(Thread.isMainThread)
+            while true {
+                if wait { active.wait() }
+                var batch: [Job] = []
+                lock.withLock { swap(&batch, &finished) }
+                if batch.isEmpty { return }
+                for job in batch {
+                    job.work = nil
+                    job.running = nil
+                }
+            }
+        }
+    }
+
+    public func sync<T>(execute work: () throws -> T) rethrows -> T {
+        try serial.sync(execute: work)
+    }
+
+    @preconcurrency public func async(execute work: @escaping @Sendable () -> Void) {
+        async(owner: nil, execute: work)
+    }
+
+    func async(owner: EngineAdapter?, execute work: @escaping () -> Void) {
+        submit(Job(owner, work))
+    }
+
+    func asyncAfter(deadline: DispatchTime, owner: EngineAdapter, execute work: @escaping () -> Void) {
+        let job = Job(owner, work)
+        DispatchQueue.main.asyncAfter(deadline: deadline) { submit(job) }
+    }
+
+    private func submit(_ job: Job) {
+        serial.async(group: Self.jobs.active) { job.run() }
+    }
+
+    fileprivate func asyncAfter(deadline: DispatchTime, execute work: @escaping () -> Void) {
+        let job = Job(nil, work)
+        serial.asyncAfter(deadline: deadline) {
+            Self.jobs.active.enter()
+            job.run()
+            Self.jobs.active.leave()
+        }
+    }
+
+    package static func drain() { jobs.releaseFinished(wait: true) }
+    package func suspend() { serial.suspend() }
+    package func resume() { serial.resume() }
+}
+
 public final class WorkspaceSession: @unchecked Sendable {
     private final class WeakAdapter {
         weak var value: EngineAdapter?
         init(_ value: EngineAdapter) { self.value = value }
     }
-    public let queue = DispatchQueue(label: "Ararat.workspace")
+    public let queue = WorkspaceQueue()
     @MainActor lazy var downloadResults = DownloadResults()
     public var store: WorkspaceStore?
     public private(set) var workspaceSync: WorkspaceSync?
@@ -260,7 +344,7 @@ public final class WorkspaceSession: @unchecked Sendable {
     }
 
     public func drainHistoryPurges() {
-        dispatchPrecondition(condition: .onQueue(queue))
+        dispatchPrecondition(condition: .onQueue(queue.serial))
         do {
             guard let store else { return }
             let pending = try store.pendingHistoryPurges().filter { inFlight.insert($0.id).inserted }
