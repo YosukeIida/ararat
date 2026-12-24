@@ -501,26 +501,9 @@ impl Image {
         for clear in self
             .queue
             .iter()
-            .filter(|i| matches!(i.action, Action::Clear) && !i.ops.is_empty())
+            .filter(|i| i.action.clear() && !i.ops.is_empty())
         {
-            let mut clear = clear.clone();
-            let mut changed = false;
-            for (op, before) in clear.ops.iter().zip(&mut clear.before) {
-                if let Some((_, _, _, last, _)) = changes.get(&op.key).and_then(|v| v.last())
-                    && last.body == *before
-                    && let Some(new) = all.ops.iter().find(|o| o.key == op.key)
-                    && let (Some(old), Some(body)) = (before.as_deref(), new.body.as_deref())
-                    && old != body
-                    && Self::same_clear_item(&op.key, old, body)?
-                {
-                    *before = new.body.clone();
-                    changed = true;
-                }
-            }
-            if changed {
-                clear.id = crypto::random()?;
-            }
-            ordered.push_back(clear);
+            ordered.push_back(clear.clone());
         }
         for (old, new) in self.queue.iter().zip(&mut ordered) {
             if old.ops == new.ops
@@ -818,7 +801,7 @@ pub(in crate::sync) fn import_conflict(
             &keys,
             pending,
             millis / 1000,
-            matches!(pending.action, Action::Clear).then_some(before),
+            pending.action.clear().then_some(before),
         )?;
         if ops.is_empty() {
             continue;

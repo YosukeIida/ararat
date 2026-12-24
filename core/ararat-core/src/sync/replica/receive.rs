@@ -475,14 +475,15 @@ impl Replica<'_> {
         replacement: Option<Option<Vec<u8>>>,
     ) -> Result<()> {
         let pin = &self.image.pin;
-        let epoch = natural(&tuple::<6>(&pin.manifest()?.scope)?[3])?;
+        let pinned = pin.manifest()?;
+        let epoch = natural(&tuple::<6>(&pinned.scope)?[3])?;
         if let Some((revision, hash)) = self.image.receipt {
             let raw = pages
                 .proofs
                 .first()
                 .ok_or_else(|| invalid("Missing committed proof"))?;
             let proof = decode(raw, LOG_LIMIT)?;
-            if revision != self.image.revision()? + 1
+            if revision != pinned.revision + 1
                 || hash_value("manifest", &tuple::<2>(&proof)?[1]) != hash
             {
                 self.conflict(pages.proofs.clone())?;
@@ -499,6 +500,8 @@ impl Replica<'_> {
         let mut committed = self.image.receipt.is_some();
         let mut local_dot = None;
         let mut removed = 0;
+        let mut written = BTreeSet::new();
+        let mut foreign = BTreeSet::new();
         let mut latest = BTreeMap::new();
         let mut state = self.state().clone();
         let mut history = BTreeMap::new();
@@ -514,7 +517,7 @@ impl Replica<'_> {
             }
             let slot = batch.slot(&key)?;
             if slot.author == candidate.pin.stored.local && self.image.receipt.is_none_or(|r| r.0 != rev) {
-                if rev != self.image.revision()? + 1 || !self.image.matches_commit(&proof)? {
+                if rev != pinned.revision + 1 || !self.image.matches_commit(&proof)? {
                     self.inspect_copy_proof(&proof)?;
                     return Err(invalid("Unrecognized local commit"));
                 }
@@ -530,8 +533,12 @@ impl Replica<'_> {
             let deps = dots(epoch, &batch.dependencies)?;
             state.advance_verified(dot, &deps, batch.clock)?;
             history.insert(dot, (batch.clock, deps));
+            let own = committed && rev == pinned.revision + 1;
             for write in list(&batch.writes)? {
                 let [id, desc] = tuple(write)?;
+                if !own {
+                    written.insert(fixed::<32>(id)?);
+                }
                 latest.insert(
                     fixed::<32>(id)?,
                     (rev, desc.clone(), key, dot, slot.operation),
@@ -614,6 +621,9 @@ impl Replica<'_> {
                 }
             }
             check_item_clock(&entries, dot, &history)?;
+            if kind == "item" && written.contains(&id) {
+                foreign.insert(name.to_owned());
+            }
             changed.insert(name.to_owned());
             state.replace_verified(entries, kind, name)?;
         }
@@ -633,7 +643,6 @@ impl Replica<'_> {
             self.image.attempt = None;
             if let Some(sent) = self.image.queue.pop_front() {
                 local_clear = self.image.committed_clear(&sent, local_dot);
-                self.image.update_clear_preconditions(&sent)?;
                 released.extend(sent.ops.into_iter().map(|op| op.key));
             }
         }
@@ -642,9 +651,16 @@ impl Replica<'_> {
             for intent in &mut self.image.queue {
                 intent.expires = 0;
             }
+        } else if self.image.attempt.is_some()
+            && let Some(first) = self.image.queue.front_mut()
+            && first.action.clear()
+        {
+            self.image.attempt = None;
+            first.expires = 0;
         }
         self.persist_anchored(Change::Receive {
             rotated: false,
+            foreign,
             local_clear,
             removed,
             state: &old_state,
@@ -656,59 +672,40 @@ impl Replica<'_> {
 
 impl Image {
     pub(super) fn committed_clear(&self, sent: &Intent, dot: Option<merge::Dot>) -> BTreeSet<Key> {
-        if !matches!(sent.action, Action::Clear) { return BTreeSet::new(); }
+        if !sent.action.clear() { return BTreeSet::new(); }
         sent.ops.iter().filter(|op| self.state.winning().get(&op.key).is_some_and(|entry|
             entry.operation.verb == Verb::Delete && Some(entry.dot) == dot
         )).map(|op| op.key.clone()).collect()
     }
 
-    pub(super) fn same_clear_item(key: &Key, raw: &[u8], current: &[u8]) -> Result<bool> {
-        let (Some(records::Body::Item(mut expected)), Some(records::Body::Item(actual))) =
-            (records::parse(key, raw)?, records::parse(key, current)?)
-        else {
-            return Ok(false);
-        };
-        expected.membership.hlc = actual.membership.hlc.clone();
-        Ok(expected == actual)
-    }
-
-    pub(super) fn update_clear_preconditions(&mut self, sent: &Intent) -> Result<()> {
-        if !self.queue.iter().any(|i| matches!(i.action, Action::Clear)) {
+    pub(super) fn protect_clear(&mut self, old: &State, foreign: &BTreeSet<String>) -> Result<()> {
+        if foreign.is_empty() || !self.queue.iter().any(|i| i.action.clear()) {
             return Ok(());
         }
-        let sent = sent
-            .ops
-            .iter()
-            .map(|op| (&op.key, &op.body))
-            .collect::<BTreeMap<_, _>>();
-        for clear in self.queue.iter_mut().filter(|i| matches!(i.action, Action::Clear)) {
-            let mut changed = false;
-            for (op, before) in clear.ops.iter().zip(&mut clear.before) {
-                let key = &op.key;
-                let Some(raw) = before.as_deref() else {
-                    continue;
-                };
-                if sent.get(key).copied() != Some(&*before) {
-                    continue;
+        let pending: BTreeMap<_, _> = self.queue.iter().filter(|i| !i.action.clear())
+            .flat_map(|i| &i.ops).filter(|op| op.key.kind == "item")
+            .map(|op| (&op.key, op.body.as_deref())).collect();
+        let mut protected = BTreeSet::new();
+        for id in self.waiting_clear() {
+            for (state, prefer_pending) in [(old, false), (&self.state, false), (old, true), (&self.state, true)] {
+                let mut at = id.clone();
+                let mut seen = BTreeSet::new();
+                while seen.insert(at.clone()) {
+                    if foreign.contains(&at) {
+                        protected.insert(id.clone());
+                        break;
+                    }
+                    let key = Key::v1("item", &at);
+                    let shared = state.winning().get(&key).map(|e| e.operation.body.as_deref());
+                    let queued = pending.get(&key).copied();
+                    let raw = if prefer_pending { queued.or(shared) } else { shared.or(queued) }.flatten();
+                    let Some(raw) = raw else { break };
+                    let item: records::ItemBody = serde_json::from_slice(raw)?;
+                    let Some(parent) = item.membership.parent else { break };
+                    at = parent;
                 }
-                let Some(entry) = self.state.winning().get(key) else {
-                    continue;
-                };
-                let Some(current) = entry.operation.body.as_deref() else {
-                    continue;
-                };
-                if entry.dot.device != self.pin.stored.local || raw == current {
-                    continue;
-                }
-                if Self::same_clear_item(key, raw, current)? {
-                    *before = Some(current.to_vec());
-                    changed = true;
-                }
-            }
-            if changed {
-                clear.id = crypto::random()?;
             }
         }
-        Ok(())
+        self.exclude_clear(&protected)
     }
 }

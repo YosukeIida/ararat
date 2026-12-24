@@ -145,7 +145,7 @@ impl Image {
             let current = self.state.winning().get(&op.key);
             let raw = current.and_then(|e| e.operation.body.as_deref());
             if let Some(view) = &view {
-                if !view.is_archived(&op.key.id) || raw.is_none() || before.as_deref() != raw {
+                if !view.is_archived(&op.key.id) || raw.is_none() {
                     continue;
                 }
             }
@@ -600,7 +600,7 @@ impl Replica<'_> {
         local: &Workspace,
         now: u64,
     ) -> BuildResult<Option<Prepared>> {
-        let view = if matches!(intent.action, Action::Clear) {
+        let view = if intent.action.clear() {
             let pending = self
                 .image
                 .queue
@@ -1016,7 +1016,7 @@ impl Replica<'_> {
             if number(issued)? > signing_time {
                 signing_time = client.fresh_time()?;
             }
-            let guard = if matches!(self.image.queue[0].action, Action::Clear) {
+            let guard = if self.image.queue[0].action.clear() {
                 if expires <= signing_time {
                     continue;
                 }
