@@ -25,7 +25,10 @@ test("only explicit ararat-production serves the signed production origin", () =
   assert.equal(relay.env.GROUP_LIMIT.simple.limit, 240);
   assert.equal(relay.workersDev, false);
   assert.equal(relay.previewUrls, false);
-  assert.equal(relay.observability.enabled, true);
+  assert.equal(relay.observability.enabled, false);
+  assert.equal(relay.env.ERRORS.type, "analytics-engine-dataset");
+  assert.equal(relay.env.ERRORS.name, "ararat_sync_errors");
+  assert.equal(staging.ERRORS, undefined);
   assert.equal(relay.observability.logs.invocationLogs, false);
   assert.equal(relay.env.ORIGIN.value, "https://ararat-sync.iodine2.net");
   assert.equal(relay.env.DEPLOYMENT_GENERATION.value, "RnDk0yCloqEok7QnDsFYqg");
@@ -52,6 +55,7 @@ test("load instrumentation is isolated from staging and production", () => {
   assert.equal(measure.env.GROUP_LIMIT.simple.limit, 240);
   assert.equal(worker("staging").env.SOURCE_LIMIT.simple.limit, 120);
   assert.equal(worker("checkpoint-test").env.SOURCE_LIMIT.simple.limit, 120);
+  assert.equal(measure.env.ERRORS.name, "ararat_sync_errors_measure");
   assert.equal(measure.entrypoint, "./test/measure.ts");
   assert.equal(measure.workersDev, false);
   assert.equal(measure.previewUrls, false);
