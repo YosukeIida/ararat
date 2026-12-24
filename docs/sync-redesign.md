@@ -168,13 +168,14 @@ Before discarding a restore, read the tab name and saved URL from local state. S
 In Settings › Sync, show the oldest notice about a restore or move in its own card beside the reset notification. Keep it available offline, when sync stops and during a device change. Use the following text.
 
 - Remote deletion — “{title}” was deleted on another Mac before your change was sent.
+- Local Clear Archive — “{title}” was already being deleted from Archive when you restored it.
 - Retry deadline — “{title}” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.
 
 “OK” dismisses only the displayed notice. For a valid HTTP or HTTPS URL with a host, also offer “Open in New Tab”. Only this button opens the saved URL. Create an ordinary tab with a fresh ID and dismiss the notice only after the tab has been saved and opened. Keep the notice on failure. With two or more notices, show “1 of {n}” and “Dismiss All”. Dismiss only the notices included in that count, without confirmation. Keep any later arrivals. After dismissal, show the next notice and the remaining count. “Discard and Match” produces only the reset notification and preserves existing restore notices.
 
 Even with 500 notices, show one at a time starting with “1 of 500”. There is no list or option to open all tabs at once. “Dismiss All” also removes the titles and URLs of the dismissed notices.
 
-Use “Tab deleted on another Mac” for a remote deletion and “Restore not completed” for the 23-day retry deadline. Keep “Sync” for a completed reset. Always show the saved URL as selectable text. Truncate long URLs in the middle and provide the full URL in the tooltip and VoiceOver label. On click, choose an available regular window or open one. Show “Couldn’t open the tab. Try again.” on failure. Show errors from opening or dismissing in the notice card even while sync is paused.
+Use “Tab permanently deleted” for a restore lost to Clear Archive on this Mac. Use “Tab deleted on another Mac” for a remote deletion and “Restore not completed” for the 23-day retry deadline. Keep “Sync” for a completed reset. Always show the saved URL as selectable text. Truncate long URLs in the middle and provide the full URL in the tooltip and VoiceOver label. On click, choose an available regular window or open one. Show “Couldn’t open the tab. Try again.” on failure. Show errors from opening or dismissing in the notice card even while sync is paused.
 
 ### Return after absence
 
@@ -257,6 +258,7 @@ Use the destination eligibility rules for Today and relay-time expiry rules for 
 - If a move out of a folder is held, wait for the move before sending the change that archives that folder or any enclosing folder. Continue sending unrelated edits.
 - Order equal fractional keys by ID. When key_between lacks a strict interval, check both bounds, reassign the affected run and insert. Split a run only when it exceeds a limit, as described in §6. Hold an indivisible move that exceeds a limit and show the reason.
 - Freeze confirmed Clear Archive IDs using fresh relay time for timer-only entries. Recheck eligibility before each bounded batch, preserving renewals, restores and later additions. Persist progress and operation IDs. Resume after conflict, crash or quota reset.
+- When a local edit takes an item out of Archive, record its ID in the same transaction. Exclude it from earlier unsigned Clear Archive requests, including children restored with a folder or split. Archiving it again requires a new confirmation to delete it. Import edits after reserving a slot, before signing and saving the request. Retry a signed request unchanged. If it is rejected, apply restores before signing again. If this Mac’s accepted deletion removes a restored tab, save a notice even if the user archived it again.
 
 For removal, phrase change and recovery rotation keep the existing exclusion closure, explicit review, self-removal prohibition and surviving sponsor rules. Verify before freezing, reserve the day and bytes, then freeze roster and final head by lease and verify the final delta. Generate independent epoch and recovery secrets. Canonically serialize all current live state including causal metadata. Re-encrypt in new names and chunks. Persist stage ID, signed index, encrypted bytes and progress before upload. Resume identical chunks, check contiguous indices, lengths and hashes, and review again after a lost freeze. If Ararat quit while the change was in progress, read its state again after each sync until one completes with the relay. Later syncs do not read it again.
 
