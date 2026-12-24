@@ -1,10 +1,10 @@
 ---
 id: TASK-142
 title: Space を消した Mac と，その Space のタブを Archive へ移した Mac の間で，編集が保留のまま残らないようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T04:10:12Z'
-updated_date: '2026-12-24T02:05:29Z'
+updated_date: '2026-12-24T02:55:20Z'
 labels: []
 dependencies:
   - TASK-118
@@ -51,4 +51,6 @@ ordinal: 148000
 2026-12-23（審査 64 と決定 328）: 差し戻し 2 点．(1) 削除の送信待ちの間に，ほかの Mac が先に同期した移動と保存期限を古い内容で上書きする → 送る直前に見直し，予約までの間の受信にも対応する．(2) Space を続けて消すと送信が 10〜20 回になる → 1 回に入る時は削除と一緒に送る．固定の試験に，フレーズでの復旧と Space の削除，再参加の後にもう一度戻したタブが古い期限を過ぎても残ることを足す．プロファイルをまたぐ同時の移動の確認は不要．再参加で「Archive から戻す」編集が失われる問題は TASK-151 で直す．
 
 2026-12-24: develop に統合（730a6f07，be39f101）．根拠は ~/.config/herdr-agent-team/ararat/reports の syncheld-1-task142（旧版の実行ファイルが作った保留を開く），syncheld-7，syncrecover-review-72，syncbusy-review-2-88．画面は design の VM の確認が残る．
+
+2026-12-24 VM（v13）: 片方が Space を消し，もう片方がその Space のタブを別の Space へ移した場合，タブは両方の Mac で Archive に入り，復元すると移した先に戻った．
 <!-- SECTION:NOTES:END -->

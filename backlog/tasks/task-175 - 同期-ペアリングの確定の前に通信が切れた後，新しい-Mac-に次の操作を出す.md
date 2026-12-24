@@ -1,0 +1,24 @@
+---
+id: TASK-175
+title: '同期: ペアリングの確定の前に通信が切れた後，新しい Mac に次の操作を出す'
+status: To Do
+assignee: []
+created_date: '2026-12-24T02:54:58Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 181000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+両方で承認した後，グループに入る確定の前に通信が切れると，元の Mac はペアリングを中断し「create a new invitation」と案内する．新しい Mac は，通信が戻って中継に届いていても「Can’t reach the sync server…」と Retry を出したまま待ち続け，Retry では進まない（中継は 401 を返し，確定の送信を繰り返す）．Cancel Pairing の後に新しい招待で参加し直す必要があるが，画面からは分からない．VM（01b3a68c）で確認．Preview では既知の問題に手順を書く．実施は Preview の後（ロードマップの段階 3）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 通信が戻った後は，通信の失敗の文を消し，元の Mac の確定を待っていることを出す
+- [ ] #2 元の Mac が中断した時，または一定の時間が過ぎた時は，Cancel Pairing と新しい招待を案内する
+- [ ] #3 通信が短く切れただけの時は，操作なしでペアリングが続く方法があるかを調べ，結果を記録する
+<!-- AC:END -->

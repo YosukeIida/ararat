@@ -1,0 +1,23 @@
+---
+id: TASK-173
+title: 文字の上の右クリックでも，ページの翻訳を選べるようにする
+status: To Do
+assignee: []
+created_date: '2026-12-24T02:36:02Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 179000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-152 で，何も無い所の右クリックには Translate to … が出る．文字の上を右クリックすると macOS の動作でその単語が選ばれ，選択用のメニューになって翻訳が出ない．オーナーが「右クリックをすると translate が出てこない」と報告した場面は，文字の上だった可能性がある（未確認）．VM（v13，優先する言語が英語・日本語，英語のページ）で確認した．実施は Preview の後（ロードマップの段階 2）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 文字の上を右クリックして単語が選ばれた時も，選択用のメニューにページの翻訳（Translate to …，翻訳の後は Show Original）が出て，ページ全体が翻訳される
+- [ ] #2 出る条件と翻訳先は，何も無い所の右クリックと同じ．リンク，画像，入力欄の上のメニューは変わらない
+<!-- AC:END -->
