@@ -1474,6 +1474,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var emptyMenuEnabled: [NSNumber] = []
   var emptyRestore: [String: Any] = [:]
   var emptyRestorePassed = false
+  var emptyMenuPages = [(40012, "chrome://downloads/"), (40022, "chrome://extensions/"), (40013, "chrome://settings/")]
   var emptyRowsBefore: Set<String> = []
   var linkMenuObserver: NSObjectProtocol?
   private var linkMenuEndObserver: NSObjectProtocol?
@@ -4846,6 +4847,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       timeoutValues["close_run"] = profileCloseFinal
     }
     if mode == "empty" {
+      timeoutValues["pending_menu_page"] = emptyMenuPages.first?.1
       timeoutValues["empty_windows_probe"] = emptyProbe
       timeoutValues["menu_items_validated"] = emptyMenuCount
       timeoutValues["enabled_command_ids"] = emptyMenuEnabled
@@ -5658,7 +5660,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       NSApp.sendAction(regularAction, to: regular.target, from: regular)
       NSApp.sendAction(incognitoAction, to: host.window(), from: incognito)
     } else if browserCheckPhase == 21 {
-      let opened = children.filter { $0.host?.window().isVisible == true }
+      let opened = children.filter { $0.host?.hasBrowser() == true }
       guard opened.count == 2, opened.filter(\.isPrivateWindow).count == 1,
             opened.allSatisfy({ $0.host?.profileDirectory() == host.profileDirectory() }),
             host.window().isVisible, host.tabs().isEmpty else { return }
@@ -5669,9 +5671,30 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let menu = host.checkEmptyMenuValidation()
       emptyMenuCount = (menu["validated"] as? NSNumber)?.uintValue ?? 0
       emptyMenuEnabled = menu["enabled_command_ids"] as? [NSNumber] ?? []
+      browserCheckPhase = 23
+    } else if browserCheckPhase == 23, host.hasBrowser(), host.tabs().isEmpty, host.window().isKeyWindow {
+      if let (tag, url) = emptyMenuPages.first {
+        guard let item = NSApp.mainMenu?.items.compactMap({ $0.submenu?.item(withTag: tag) }).first,
+              let action = item.action, NSApp.sendAction(action, to: host.window(), from: item) else {
+          finishBrowserCheck(ok: false, values: ["missing_menu_action": url])
+          return
+        }
+        browserCheckPhase = 24
+        return
+      }
       emptyRowsBefore = Set(snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.map(\.id))
       browserCheckPhase = 3
       host.checkMenuCommand(false)
+    } else if browserCheckPhase == 24, let (_, url) = emptyMenuPages.first,
+              let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.url.hasPrefix(url),
+              let item = tab.itemId, snapshot.selectedId == item, host.activeItemId() == item,
+              host.checkPagePresentation(tab.liveId)["presented"] as? Bool == true {
+      emptyMenuPages.removeFirst()
+      browserCheckPhase = 25
+      host.checkCloseAllTabs()
+    } else if browserCheckPhase == 25, !host.hasBrowser() {
+      host.checkEnsureEmptyBrowser()
+      browserCheckPhase = 23
     } else if browserCheckPhase == 3, host.hasBrowser(), commandPresenter?.controller.isOpen == true {
       guard host.tabs().isEmpty else { finishBrowserCheck(ok: false, values: ["new_tab_created_early": true]); return }
       commandPresenter?.close()
