@@ -3768,6 +3768,8 @@ fn removed_destination(case: &str) {
         "nested_move" | "deleted_folder_late" => {
             move_to(&kept, folder);
             if case == "deleted_folder_late" {
+                b.select_item("w".into(), kept.clone()).unwrap();
+                assert_eq!(b.store.replica_local().unwrap().selected("w"), Some(kept.as_str()));
                 advance(61_000);
                 assert_eq!(drain(b, &other, &peer.1), 0);
             }
@@ -3811,16 +3813,27 @@ fn removed_destination(case: &str) {
     if case == "deleted_space_late_favorite" { move_to(&id, "gone:favorites"); }
     advance(61_000);
     converge(&a, &mac, &group, &peer, &other);
-    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    let (late, third) = late_join(&a, &mac, &dir, &group, false);
     let first = a.store.replica_local().unwrap();
     for w in [&a, b, &late.0] {
         let view = w.store.replica_local().unwrap();
         assert!(view.items.contains_key(&id));
-        assert_eq!(view.is_archived(&id), case != "deleted_folder_late");
+        assert!(view.is_archived(&id));
         assert_eq!(view.items[&id].membership.parent, first.items[&id].membership.parent);
         if case.starts_with("deleted_space_late") {
             assert!(restore_target(&first, &id).is_some());
             assert_eq!(restore_target(&view, &id), restore_target(&first, &id));
+        }
+    }
+    if case == "deleted_folder_late" {
+        assert_ne!(b.store.replica_local().unwrap().selected("w"), Some(id.as_str()));
+        b.restore_item("w".into(), id.clone(), None).unwrap();
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        assert_eq!(drain(&late.0, &third, &late.1), 0);
+        for w in [&a, b, &late.0] {
+            let view = w.store.replica_local().unwrap();
+            assert!(view.space_of(&id).is_some() && !view.is_archived(&id));
         }
     }
 }
@@ -4170,7 +4183,7 @@ fn move_out_before_deletion() {
     }
 }
 
-fn inside_removed_folder(split: bool) {
+fn inside_removed_folder(split: bool, pending: bool) {
     let (a, mac, dir, group, peer, other) = pair();
     let b = &peer.0;
     let kept = gone_tab(&a, "kept");
@@ -4178,39 +4191,59 @@ fn inside_removed_folder(split: bool) {
     let panes = split.then(|| a.add_split_pane("w".into(), kept.clone(), crate::SplitSide::Right).unwrap());
     advance(61_000);
     converge(&a, &mac, &group, &peer, &other);
-    if let Some(s) = &panes {
+    let mut children = vec![kept.clone()];
+    let parent = if let Some(s) = &panes {
+        children.push(s.pane.clone());
         b.move_item("w".into(), s.split.clone(), "outer".into(), 0, false).unwrap();
+        s.split.clone()
     } else {
-        b.create_folder("w".into(), "inner".into(), "Inner".into(), "outer".into(), 0, vec![]).unwrap();
-    }
+        b.create_folder("w".into(), "inner".into(), "Inner".into(), "outer".into(), 0, vec![kept.clone()]).unwrap();
+        "inner".into()
+    };
     a.delete_folder("w".into(), "outer".into()).unwrap();
     advance(61_000);
     assert_eq!(drain(b, &other, &peer.1), 0);
     assert_eq!(drain(&a, &mac, &group), 0);
-    let (id, parent) = if let Some(s) = panes {
-        assert_eq!(drain(b, &other, &peer.1), 0);
-        (b.add_split_pane("w".into(), s.pane, crate::SplitSide::Right).unwrap().pane, s.split)
-    } else {
-        b.move_item("w".into(), kept.clone(), "inner".into(), 0, false).unwrap();
-        (kept, "inner".into())
-    };
+    if pending {
+        children.push(b.add_split_pane("w".into(), kept.clone(), crate::SplitSide::Right).unwrap().pane);
+    }
     advance(61_000);
     converge(&a, &mac, &group, &peer, &other);
-    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    let (late, third) = late_join(&a, &mac, &dir, &group, false);
+    let listed = if split { &parent } else { &kept };
     for w in [&a, b, &late.0] {
         let view = w.store.replica_local().unwrap();
-        assert_eq!(view.items[&id].membership.parent.as_ref(), Some(&parent));
-        assert!(!view.is_archived(&id));
+        assert!(view.is_archived(&parent));
+        assert!(view.archive().iter().any(|item| &item.id == listed));
+        for id in &children {
+            assert!(view.is_archived(id));
+            assert_eq!(view.items[id].membership.parent.as_ref(), Some(&parent));
+        }
+    }
+    b.restore_item("w".into(), listed.clone(), None).unwrap();
+    if split {
+        children.push(b.add_split_pane("w".into(), kept.clone(), crate::SplitSide::Right).unwrap().pane);
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(drain(&late.0, &third, &late.1), 0);
+    for w in [&a, b, &late.0] {
+        let view = w.store.replica_local().unwrap();
+        assert!(view.items.contains_key(&parent));
+        for id in &children {
+            assert!(view.items.contains_key(id) && !view.is_archived(id));
+            if split { assert_eq!(view.items[id].membership.parent.as_ref(), Some(&parent)); }
+        }
     }
 }
 
 #[test]
 #[ignore]
-fn split_in_removed_folder() { inside_removed_folder(true); }
+fn split_in_removed_folder() { inside_removed_folder(true, false); }
 
 #[test]
 #[ignore]
-fn inner_in_removed_folder() { inside_removed_folder(false); }
+fn inner_in_removed_folder() { inside_removed_folder(false, false); }
 
 #[test]
 #[ignore]
@@ -9970,3 +10003,127 @@ fn split_check_allows_a_pane_a_peer_moved_out() { split_check(false); }
 #[test]
 #[ignore]
 fn split_check_catches_a_late_pane_left_behind() { split_check(true); }
+
+fn undone_archive_after_its_new_space_was_deleted(undo: bool, unseen: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    a.create_space("w".into(), "Stays".into(), "stays".into()).unwrap();
+    a.show_space("w".into(), "stays".into()).unwrap();
+    let id = gone_tab(&a, "wanted");
+    if !unseen { a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap(); }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    other.lag.store(2_000, SeqCst);
+    let away = unseen.then(|| {
+        let away = late_join(&a, &mac, &dir, &group, false);
+        away.1.ahead.store(3_000, SeqCst);
+        away
+    });
+    if undo {
+        b.show_space("w".into(), "stays".into()).unwrap();
+        let today = b.live_archive_today("w".into(), "stays".into(), None).unwrap();
+        b.undo_clear_today("w".into(), today.batch.unwrap()).unwrap();
+    } else {
+        b.archive_item("w".into(), id.clone()).unwrap();
+        b.restore_item("w".into(), id.clone(), None).unwrap();
+    }
+    b.show_space("w".into(), "stays".into()).unwrap();
+    b.select_item("w".into(), id.clone()).unwrap();
+    if unseen { a.create_space("w".into(), "Gone".into(), "gone".into()).unwrap(); }
+    a.move_item("w".into(), id.clone(), "gone:today".into(), 0, false).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    a.live_delete_space("w".into(), "gone".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, third) = away.unwrap_or_else(|| late_join(&a, &mac, &dir, &group, false));
+    third.ahead.store(3_000, SeqCst);
+    assert_eq!(drain(&late.0, &third, &late.1), 0);
+    let check = |w: &WorkspaceStore| {
+        let view = w.store.replica_local().unwrap();
+        assert!(view.archive().iter().any(|i| i.id == id));
+        let (at, retention) = retention_row(w, &id);
+        assert_eq!(at, Some(view.items[&id].lifecycle_changed_at));
+        assert_eq!(retention, None);
+        assert!(!w.store.with_replica(|r| r.archive_retention(&view, NOW.load(SeqCst))).unwrap().deadlines.contains_key(&id));
+        at
+    };
+    assert_ne!(b.store.replica_local().unwrap().selected("w"), Some(id.as_str()));
+    let at = check(&a);
+    let head = relay_head(&mac, &group).0;
+    for (w, m, g) in [(&a, &mac, &group), (b, &other, &peer.1), (&late.0, &third, &late.1)] {
+        advance(63_000);
+        assert_eq!(drain(w, m, g), 0);
+        assert_eq!(check(w), at);
+    }
+    assert_eq!(relay_head(&mac, &group).0, head);
+    same_contents(&a, &late.0);
+    if unseen {
+        let (c, recovery) = second(&dir, "phrase");
+        stage_recovery(&c, &recovery, &group, dir.join("before-phrase").display().to_string(), vec![]).unwrap();
+        let mut keys = finish_phrase_install(&c, &recovery);
+        settle_copy(&c, &recovery, &mut keys);
+        assert_eq!(check(&c), at);
+        return;
+    }
+    if undo {
+        let spare = gone_tab(&a, "spare");
+        a.archive_item("w".into(), spare.clone()).unwrap();
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        a.delete_archive_item("w".into(), spare).unwrap();
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+        reset_absent(&a, &mac, &group, &peer, &other, Some((&late, &third)));
+        assert_eq!(check(b), at);
+        let preview = b.replica_clear_archive_preview("w".into()).unwrap();
+        assert!(preview.iter().any(|row| row.id == id));
+        b.confirm_replica_clear_archive("w".into(), preview).unwrap();
+    } else {
+        late.0.restore_item("w".into(), id.clone(), None).unwrap();
+        advance(61_000);
+        assert_eq!(drain(&late.0, &third, &late.1), 0);
+        converge(&a, &mac, &group, &peer, &other);
+        for w in [&a, b, &late.0] {
+            let view = w.store.replica_local().unwrap();
+            assert!(view.space_of(&id).is_some() && !view.is_archived(&id));
+        }
+        late.0.move_item("w".into(), id.clone(), "stays:pinned".into(), 0, false).unwrap();
+        advance(61_000);
+        assert_eq!(drain(&late.0, &third, &late.1), 0);
+        converge(&a, &mac, &group, &peer, &other);
+        for w in [&a, b, &late.0] {
+            let view = w.store.replica_local().unwrap();
+            assert!(!view.is_archived(&id));
+            assert_eq!(view.items[&id].membership.parent.as_deref(), Some("stays:pinned"));
+        }
+        a.archive_item("w".into(), id.clone()).unwrap();
+        advance(61_000);
+        converge(&a, &mac, &group, &peer, &other);
+        assert_eq!(drain(&late.0, &third, &late.1), 0);
+        a.delete_archive_item("w".into(), id.clone()).unwrap();
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    assert_eq!(drain(&late.0, &third, &late.1), 0);
+    for w in [&a, b, &late.0] { assert!(!item_exists(w, &id)); }
+}
+
+#[test]
+#[ignore]
+fn clear_today_undone_after_the_tab_moved_to_a_deleted_space() { undone_archive_after_its_new_space_was_deleted(true, false); }
+
+#[test]
+#[ignore]
+fn restore_after_the_tab_moved_to_a_deleted_space() { undone_archive_after_its_new_space_was_deleted(false, false); }
+
+#[test]
+#[ignore]
+fn pending_pane_in_removed_folder() { inside_removed_folder(true, true); }
+
+#[test]
+#[ignore]
+fn live_undo_never_saw_the_space() { undone_archive_after_its_new_space_was_deleted(true, true); }

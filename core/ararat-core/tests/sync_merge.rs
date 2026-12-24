@@ -2,7 +2,7 @@ mod sync_support;
 mod sync_world;
 
 use ararat_core::{
-    model::{Hlc, Lifecycle, Membership},
+    model::{Hlc, Membership},
     sync::{
         merge::LogState,
         records::{ItemBody, ItemBodyKind, ItemState, SpaceBody},
@@ -133,11 +133,11 @@ fn parent_delete_and_concurrent_child_create_converge_in_both_orders() {
             apply(&mut state, &epoch, event, 100);
         }
         let view = state.workspace(&bindings).unwrap();
-        assert_eq!(view.items["child"].lifecycle, Lifecycle::Unloaded);
-        assert_eq!(
-            view.items["child"].membership.parent.as_deref(),
-            Some("place:today")
-        );
+        assert!(view.is_archived("child"));
+        assert_eq!(view.items["child"].membership.parent, None);
+        let mut restored = view.clone();
+        restored.restore_item("w", "child").unwrap();
+        assert_eq!(restored.items["child"].membership.parent.as_deref(), Some("place:today"));
         assert_eq!(
             state.winners()[&Key::v1("item", "child")]
                 .operation
@@ -1312,8 +1312,11 @@ fn space_deletion_archives_a_concurrent_tab_even_with_another_today_in_either_or
             apply(&mut state, &epoch, event, 100);
         }
         let unknown = state.workspace(&bindings).unwrap();
-        assert_eq!(unknown.items["new"].membership.parent.as_deref(), Some("other:today"));
         let view = state.workspace(&before).unwrap();
+        assert_eq!(unknown.items["new"], view.items["new"]);
+        let mut restored = unknown;
+        restored.restore_item("w", "new").unwrap();
+        assert_eq!(restored.items["new"].membership.parent.as_deref(), Some("other:today"));
         assert_eq!(view.spaces.len(), 1);
         assert!(view.is_archived("new"));
         let archived = &view.items["new"];

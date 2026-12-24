@@ -1210,3 +1210,129 @@ fn clear_packet_includes_the_last_pane_and_parent_at_the_limit() -> Result<()> {
     assert!(!packet.fits(&mac.image.pin, remaining + 1)?);
     Ok(())
 }
+
+#[cfg(test)]
+fn removed_space_workspace() -> (Workspace, Key) {
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://wanted.test").unwrap();
+    let key = Key::v1("item", ws.selected("w").unwrap());
+    (ws, key)
+}
+
+#[test]
+fn preview_live_row_under_removed_arc_root_has_one_archive_time() -> Result<()> {
+    let (ws, key) = removed_space_workspace();
+    let (imported, _) = crate::import::arc_sidebar(
+        include_str!("../../../tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None,
+    ).unwrap();
+    let gone = imported.spaces.iter().find(|s| s.id == "space-work").unwrap();
+    let mut ops = vec![];
+    for (k, mut body) in records::project(&ws)? {
+        if k == key {
+            let mut item: records::ItemBody = serde_json::from_slice(&body)?;
+            item.membership.parent = Some(gone.today.clone());
+            body = serde_json::to_vec(&item)?;
+            item.retention = Some(1);
+            ops.extend(records::expand(&Operation {
+                key: Key::v1("item", "stale-retention"), verb: Verb::Create, body: Some(serde_json::to_vec(&item)?),
+            }, None)?);
+        }
+        ops.extend(records::expand(&Operation { key: k, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    let mut state = State::default();
+    let dot = merge::Dot { epoch: 1, device: [3; 32], incarnation: [4; 16], seq: 1 };
+    let clock = Clock { millis: 12345, counter: 0, device: dot.device };
+    state.merge_verified(dot, &[], clock, ops)?;
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.image.state = state;
+    for (n, received) in [11, 99999, 500000].into_iter().enumerate() {
+        let mut local = ws.clone();
+        if n == 0 {
+            let container = imported.items[&gone.today].clone();
+            local.items.insert(container.id.clone(), container);
+        } else if n == 2 {
+            local.items.remove(&key.id);
+        }
+        if let Some(tab) = local.items.get_mut(&key.id) { tab.lifecycle_changed_at = received; }
+        let view = mac.workspace(&local)?;
+        assert!(view.is_archived(&key.id), "Mac {n}");
+        assert_eq!(view.items[&key.id].lifecycle_changed_at, clock.millis);
+        assert_eq!(view.items[&key.id].membership.parent, None);
+        assert_eq!(mac.workspace(&view)?.items[&key.id], view.items[&key.id]);
+        assert!(view.is_archived("stale-retention"));
+        assert!(mac.archive_retention(&view, received)?.deadlines.is_empty());
+    }
+    let view = mac.workspace(&ws)?;
+    let mut restored = view.clone();
+    restored.restore_item("w", &key.id).unwrap();
+    let restore = changes(&view, &restored, &BTreeSet::new(), None)?.unwrap();
+    let keys = ItemKeys::new(&[2; 32], [42; 16], 1);
+    let (clock, ops) = mac.image.operations(&keys, &restore, 100, None)?;
+    let (next, _) = mac.image.next_position(&mac.image.pin.manifest()?)?;
+    mac.image.state.merge_verified(next, &[dot], clock, ops)?;
+    for local in [&view, &restored, &ws] {
+        let after = mac.workspace(local)?;
+        assert!(!after.is_archived(&key.id));
+        assert_eq!(after.items[&key.id].membership.parent.as_deref(), Some("home:today"));
+    }
+    Ok(())
+}
+
+#[test]
+fn restore_rebased_onto_removed_space_preserves_the_shared_archive() -> Result<()> {
+    use crate::sync::transport::{Request, Response, Transport};
+    struct Offline;
+    impl Transport for Offline {
+        fn execute(&self, _: Request) -> Result<Response> { unreachable!() }
+    }
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let (local, key) = removed_space_workspace();
+    let mut before = local.clone();
+    before.archive_item(&key.id).unwrap();
+    let mut shared = before.clone();
+    let tab = shared.items.get_mut(&key.id).unwrap();
+    tab.membership.parent = Some("arc-list-42".into());
+    tab.lifecycle_changed_at = 12345;
+    let seed = [45; 32];
+    let client = Client::new(&Offline, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new(seed))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let mut parent = mac.image.pin.manifest()?;
+    mac.queue_workspace(&Workspace::default(), &shared)?;
+    mac.settle_captures(now)?;
+    let mut publish = mac.image.queue.pop_front().unwrap();
+    let op = publish.ops.iter_mut().find(|op| op.key == key).unwrap();
+    let mut archived: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+    archived.retention = Some(12345);
+    op.body = Some(serde_json::to_vec(&archived)?);
+    let (dot, deps) = mac.image.next_position(&parent)?;
+    let (clock, ops) = mac.image.operations(&session.keys, &publish, now, None)?;
+    mac.image.state.merge_verified(dot, &deps, clock, ops)?;
+    parent.positions = array([array([bytes(dot.device), bytes(dot.incarnation), uint(dot.seq), bytes([0; 32])])]);
+    mac.image.pin.stored.signed = encode(&parent.sign(&seed)?);
+    let mut restore = changes(&before, &local, &BTreeSet::new(), None)?.unwrap();
+    for i in (0..restore.ops.len()).rev() { if restore.ops[i].key != key { restore.remove_op(i); } }
+    assert_eq!(restore.ops.len(), 1);
+    let packet = mac.build(&session, &restore, &local, now + 1)?.unwrap();
+    let [id, descriptor] = tuple(&list(&packet.writes)?[0])?;
+    let (generation, version, _, deleted) = fields(descriptor)?;
+    let header = ItemHeader { author: dot.device, operation: restore.id, id: fixed(id)?, generation, version, deleted };
+    let row = session.keys.open(&public_key(&seed), &header, &list(&packet.rows)?[0])?;
+    let [_, _, entries] = tuple(&row)?;
+    let (next, deps) = mac.image.next_position(&parent)?;
+    let entries = list(entries)?.iter().map(receive::parse_entry).collect::<Result<Vec<_>>>()?;
+    let ops = entries.into_iter().filter(|e| e.dot == next).map(|e| e.operation).collect();
+    mac.image.state.merge_verified(next, &deps, packet.clock, ops)?;
+    let item: records::ItemBody = serde_json::from_slice(mac.image.state.winning()[&key].operation.body.as_ref().unwrap())?;
+    assert_eq!((item.state, item.archived_at, item.retention), (records::ItemState::Archived, Some(12345), None));
+    Ok(())
+}
