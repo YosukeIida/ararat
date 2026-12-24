@@ -211,24 +211,84 @@ impl Image {
             {
                 updated.body = Some(serde_json::to_vec(&item).map_err(Error::from)?);
             }
-            ops.extend(records::expand(&updated, raw).map_err(BuildError::Validation)?);
+            ops.push(updated);
         }
-        if let Some((local, _)) = view && !ops.is_empty() {
+        if let Some((local, _)) = view && !matches!(intent.action, Action::EmptySplits) && !ops.is_empty() {
             let deleted: HashSet<_> = ops.iter().filter(|op| op.key.kind == "item" && op.verb == Verb::Delete)
                 .map(|op| op.key.id.clone()).collect();
             for id in self.empty_splits(local, &deleted, Some(intent.id))? {
                 let key = Key::v1("item", &id);
-                let raw = self.state.winning()[&key].operation.body.as_deref();
-                let op = Operation { key, verb: Verb::Delete, body: None };
-                ops.extend(records::expand(&op, raw).map_err(BuildError::Validation)?);
+                ops.push(Operation { key, verb: Verb::Delete, body: None });
             }
         }
-        for (key, before, item, _) in self.unseen_items(intent, clock.millis)? {
+        for (key, _, item, _) in self.unseen_items(intent, clock.millis)? {
             let updated = Operation { key, verb: Verb::Put, body: Some(serde_json::to_vec(&item).map_err(Error::from)?) };
-            ops.extend(records::expand(&updated, Some(&before)).map_err(BuildError::Validation)?);
+            ops.push(updated);
         }
-        Ok((clock, ops))
+        if let Some((local, _)) = view {
+            self.place_children_after_deletion(local, &mut ops, clock)?;
+        }
+        let mut fields = Vec::new();
+        for op in ops {
+            let raw = self.state.winning().get(&op.key).and_then(|row| row.operation.body.as_deref());
+            fields.extend(records::expand(&op, raw).map_err(BuildError::Validation)?);
+        }
+        Ok((clock, fields))
     }
+
+    fn place_children_after_deletion(&self, local: &Workspace, ops: &mut Vec<Operation>, clock: Clock) -> Result<()> {
+        let rows = self.state.winning();
+        let mut removed = HashSet::new();
+        for op in ops.iter().filter(|op| op.key.kind == "item" && op.verb == Verb::Delete) {
+            if let Some(raw) = rows.get(&op.key).and_then(|row| row.operation.body.as_deref())
+                && let Some(records::Body::Item(parent)) = records::parse(&op.key, raw)?
+                && matches!(parent.kind, records::ItemBodyKind::Folder | records::ItemBodyKind::Split { .. })
+            {
+                removed.insert(op.key.id.clone());
+            }
+        }
+        if removed.is_empty() { return Ok(()); }
+        let edited: BTreeMap<_, _> = ops.iter().enumerate().map(|(i, op)| (op.key.clone(), i)).collect();
+        let mut children = Vec::new();
+        for key in rows.keys().chain(edited.keys().filter(|key| !rows.contains_key(key))).filter(|key| key.kind == "item") {
+            let index = edited.get(key).copied();
+            let op = index.map(|i| &ops[i]).unwrap_or_else(|| &rows[key].operation);
+            if let Some(raw) = &op.body
+                && let Some(records::Body::Item(item)) = records::parse(key, raw)?
+                && item.state == records::ItemState::Live
+                && item.membership.parent.as_ref().is_some_and(|p| removed.contains(p))
+            {
+                children.push((key.clone(), index, item));
+            }
+        }
+        if children.is_empty() { return Ok(()); }
+        let mut view = local.clone();
+        for action in self.state.materialization_of(local, local, &BTreeSet::new(), None, true)? {
+            view.apply(&action);
+        }
+        for op in ops.iter() {
+            for action in records::reflect(local, &view, &op.key, op.body.as_deref(), &BTreeSet::new(), clock.millis)? {
+                view.apply(&action);
+            }
+        }
+        view.repair_tree();
+        let projected = records::project(&view)?;
+        for (key, index, mut item) in children {
+            let fixed: records::ItemBody = serde_json::from_slice(projected.get(&key).ok_or_else(|| invalid("Missing repaired child"))?)?;
+            item.membership = fixed.membership;
+            item.membership.hlc = crate::model::Hlc { millis: clock.millis, counter: clock.counter, node: hex(&clock.device) };
+            item.state = fixed.state;
+            item.archived_at = fixed.archived_at;
+            let body = Some(serde_json::to_vec(&item)?);
+            if let Some(i) = index {
+                ops[i].body = body;
+            } else {
+                ops.push(Operation { key, verb: Verb::Put, body });
+            }
+        }
+        Ok(())
+    }
+
     fn build(
         &self,
         keys: &ItemKeys,
@@ -668,7 +728,7 @@ impl Replica<'_> {
             None
         };
         let parent = self.image.pin.manifest()?;
-        let check = intent.check_splits() && !matches!(intent.action, Action::EmptySplits);
+        let check = intent.check_splits();
         let stored = if check && self.db.table_exists(None, "records").map_err(Error::from)? { Some(self.local_workspace()?) } else { None };
         let build = |edit| self.image.build(&s.keys, Some(&s.client.signing), &parent, edit, now, check.then_some((stored.as_ref().unwrap_or(local), view.as_ref())));
         let result = build(intent);
@@ -1377,8 +1437,10 @@ fn deleting_folder_places_its_new_shared_child_in_today() -> Result<()> {
     let (clock, ops) = mac.image.operations(&keys, &remove, now + 1, Some((&deleted, None)))?;
     let prior = dot;
     dot.seq += 1;
-    mac.image.state.merge_verified(dot, &[prior], clock, ops)?;
-    let view = mac.image.state.workspace(&deleted)?;
+    let next = mac.image.state.merged_verified(dot, &[prior], clock, ops)?;
+    next.check_changes(&mac.image.state, clock)?;
+    next.check_sent(&mac.image.state, clock)?;
+    let view = next.workspace(&deleted)?;
     assert!(!view.items.contains_key("folder"));
     assert_eq!(view.items[&tab.id].membership.parent.as_ref(), Some(&today));
     assert!(!view.is_archived(&tab.id));
