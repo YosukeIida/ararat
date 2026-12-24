@@ -4,7 +4,7 @@ title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear A
 status: To Do
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-24T04:09:34Z'
+updated_date: '2026-12-24T04:37:49Z'
 labels: []
 dependencies: []
 priority: high
@@ -67,4 +67,6 @@ ordinal: 165000
 2026-12-24（543，544）: 自分の Mac の期限切れの削除に署名した後で戻したタブが消えると，通知は出るが，文が「deleted on another Mac」と事実と違う．期限切れの時の文を足す．
 
 2026-12-24（555）: Space が 1 つも無い時に，消えたタブの通知の Open in New Tab を押すと「Couldn't open the tab. Try again.」と出て，Space を作れば開けることが分からない．この時だけ「Couldn't open the tab. Create a space, then try again.」にする．
+
+2026-12-24（558，559）: Clear Archive の送信の前に同期から外された Mac では，待っていた項目が DB に残ったまま Archive の一覧から隠れ，次の Clear の対象にもならない．旧方式は，外された時に待ちを解除していた．参加し直しても前の Clear は送られず，項目が Archive に再び出る．失う物は無い．直し: 外された時に待ちの Clear を解除し，項目を一覧に戻す．
 <!-- SECTION:NOTES:END -->
