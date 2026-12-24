@@ -51,6 +51,7 @@ struct Credentials {
 pub enum SyncRestoreLoss {
     RemoteDeletion,
     RetryDeadline,
+    LocalClear,
 }
 
 #[derive(uniffi::Record)]
@@ -76,6 +77,7 @@ fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
         reason: match reason {
             RestoreLoss::RemoteDeletion => SyncRestoreLoss::RemoteDeletion,
             RestoreLoss::RetryDeadline => SyncRestoreLoss::RetryDeadline,
+            RestoreLoss::LocalClear => SyncRestoreLoss::LocalClear,
         },
     })
 }

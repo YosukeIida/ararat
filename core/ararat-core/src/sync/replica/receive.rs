@@ -497,6 +497,7 @@ impl Replica<'_> {
             None => candidate.pin.member(writer),
         };
         let mut committed = self.image.receipt.is_some();
+        let mut local_dot = None;
         let mut removed = 0;
         let mut latest = BTreeMap::new();
         let mut state = self.state().clone();
@@ -525,6 +526,7 @@ impl Replica<'_> {
                 incarnation: slot.incarnation,
                 seq: slot.sequence,
             };
+            if slot.author == candidate.pin.stored.local { local_dot = Some(dot); }
             let deps = dots(epoch, &batch.dependencies)?;
             state.advance_verified(dot, &deps, batch.clock)?;
             history.insert(dot, (batch.clock, deps));
@@ -625,10 +627,12 @@ impl Replica<'_> {
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
         let mut released = BTreeSet::new();
+        let mut local_clear = BTreeSet::new();
         if committed {
             self.image.receipt = None;
             self.image.attempt = None;
             if let Some(sent) = self.image.queue.pop_front() {
+                local_clear = self.image.committed_clear(&sent, local_dot);
                 self.image.update_clear_preconditions(&sent)?;
                 released.extend(sent.ops.into_iter().map(|op| op.key));
             }
@@ -641,6 +645,7 @@ impl Replica<'_> {
         }
         self.persist_anchored(Change::Receive {
             rotated: false,
+            local_clear,
             removed,
             state: &old_state,
             map: &old_map,
@@ -650,6 +655,13 @@ impl Replica<'_> {
 }
 
 impl Image {
+    pub(super) fn committed_clear(&self, sent: &Intent, dot: Option<merge::Dot>) -> BTreeSet<Key> {
+        if !matches!(sent.action, Action::Clear) { return BTreeSet::new(); }
+        sent.ops.iter().filter(|op| self.state.winning().get(&op.key).is_some_and(|entry|
+            entry.operation.verb == Verb::Delete && Some(entry.dot) == dot
+        )).map(|op| op.key.clone()).collect()
+    }
+
     pub(super) fn same_clear_item(key: &Key, raw: &[u8], current: &[u8]) -> Result<bool> {
         let (Some(records::Body::Item(mut expected)), Some(records::Body::Item(actual))) =
             (records::parse(key, raw)?, records::parse(key, current)?)

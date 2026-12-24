@@ -113,6 +113,8 @@ enum Action {
     Capture {
         reading: Option<super::clock::Reading>,
         archived: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        restored: BTreeSet<String>,
     },
     Edit,
     Clear,
@@ -370,6 +372,23 @@ impl Image {
             self.imported = ordinal;
             self.queue.push_back(intent);
         }
+        let mut restored = BTreeSet::new();
+        let signed = usize::from(self.attempt.is_some());
+        for intent in self.queue.iter_mut().skip(signed).rev() {
+            if let Action::Capture { restored: ids, .. } = &intent.action {
+                restored.extend(ids.iter().cloned());
+            }
+            if !matches!(intent.action, Action::Clear) || restored.is_empty() { continue; }
+            let count = intent.ops.len();
+            for i in (0..count).rev() {
+                if restored.contains(&intent.ops[i].key.id) { intent.remove_op(i); }
+            }
+            if intent.ops.len() != count {
+                intent.id = crypto::random()?;
+                intent.expires = 0;
+            }
+        }
+        self.queue.retain(|i| !matches!(i.action, Action::Clear) || !i.ops.is_empty());
         Ok(())
     }
     fn waiting_clear(&self) -> HashSet<String> {
@@ -611,16 +630,21 @@ impl<'a> Replica<'a> {
         self.persist_anchored(change, None, check)
     }
 
-    fn persist_anchored(&mut self, mut change: Change, replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
+    fn persist_anchored(&mut self, change: Change, replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) -> Result<()> {
         let old = self.anchor.take();
         if matches!(change, Change::Receive { .. }) {
             self.import_pending()?;
         }
         let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
-        if let Change::Receive { state, released, .. } = &mut change {
+        self.persist_transaction(tx, old, change, replacement, check)
+    }
+
+    fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
+        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
+        if let Change::Receive { state, released, local_clear, .. } = &mut change {
             self.image.import_pending(&tx)?;
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
-            self.image.notify_deleted_tabs(state, &tx)?;
+            self.image.notify_deleted_tabs(state, &tx, local_clear)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
         }
         if self.image.queue.is_empty() && self.image.attempt.is_none() {
@@ -1127,6 +1151,7 @@ fn changes(
             Action::Capture {
                 reading,
                 archived,
+                restored: BTreeSet::new(),
             }
         },
         local: BTreeMap::new(),
@@ -1148,7 +1173,18 @@ pub(super) fn capture(
     after: &Workspace,
     reading: Option<super::clock::Reading>,
 ) -> Result<()> {
-    if let Some(intent) = changes(before, after, &super::store::local_keys(db)?, reading)? {
+    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, reading.clone())? {
+        let returned = |id: &str| after.items.contains_key(id) && before.is_archived(id) && !after.is_archived(id);
+        if intent.ops.iter().any(|op| op.key.kind == "item" && returned(&op.key.id)) {
+            let ids: BTreeSet<_> = waiting_clear(db)?.into_iter().filter(|id| returned(id)).collect();
+            if !ids.is_empty() {
+                if let Action::Capture { restored, .. } = &mut intent.action {
+                    *restored = ids;
+                } else {
+                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids };
+                }
+            }
+        }
         enqueue_captured(db, &intent)?;
     }
     Ok(())
@@ -1191,18 +1227,13 @@ fn saved_image(db: &Connection) -> Result<(Image, Vec<Group>)> {
 }
 
 pub(crate) fn saved_notices(db: &rusqlite::Transaction<'_>) -> Result<(u64, Vec<Notice>)> {
-    let (image, _) = saved_image(db)?;
+    let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica ORDER BY slot LIMIT 1", [], |row| row.get(0))?;
+    let (image, _, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
     Ok((image.restore_offset, image.notices))
 }
 
 pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
-    let (mut image, ids) = saved_image(db)?;
-    for id in ids {
-        let intent = journal::load_intent(db, id)?;
-        if matches!(intent.action, Action::Clear) { image.queue.push_back(intent); }
-    }
-    image.import_pending(db)?;
-    Ok(image.waiting_clear())
+    Ok(pending_image(db)?.waiting_clear())
 }
 
 #[derive(Debug)]
@@ -1213,12 +1244,16 @@ pub struct PendingCounts {
 }
 
 pub(crate) fn pending_count(db: &rusqlite::Transaction<'_>) -> Result<PendingCounts> {
+    Ok(pending_image(db)?.pending_counts())
+}
+
+fn pending_image(db: &Connection) -> Result<Image> {
     let (mut image, ids) = saved_image(db)?;
     for id in ids {
         image.queue.push_back(journal::load_intent(db, id)?);
     }
     image.import_pending(db)?;
-    Ok(image.pending_counts())
+    Ok(image)
 }
 
 fn captured(db: &Connection, after: i64) -> Result<Vec<(i64, Intent)>> {

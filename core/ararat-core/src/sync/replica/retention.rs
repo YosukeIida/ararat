@@ -295,7 +295,7 @@ fn filter_exempt_folders(
 
 impl Intent {
     fn settle(&mut self, now: u64, current: Option<crate::sync::clock::Reading>) -> Result<()> {
-        let Action::Capture { reading, archived } = &mut self.action else {
+        let Action::Capture { reading, archived, .. } = &mut self.action else {
             return Ok(());
         };
         let millis = now.saturating_mul(1000);

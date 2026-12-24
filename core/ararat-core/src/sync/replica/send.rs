@@ -382,7 +382,7 @@ impl Image {
 }
 
 impl Replica<'_> {
-    fn sign(&self, s: &Session<'_>, p: Prepared, ticket: Value, floor: u64) -> Result<Vec<u8>> {
+    fn sign(&self, s: &Session<'_>, p: Prepared, ticket: Value, floor: u64, now: u64) -> Result<Vec<u8>> {
         let parent = self.image.pin.manifest()?;
         let revision = parent
             .revision
@@ -390,10 +390,6 @@ impl Replica<'_> {
             .ok_or_else(|| invalid("Revision exhausted"))?;
         let seed = &s.client.signing;
         let key = public_key(seed);
-        let mut now = s.client.request_time(s.seconds)?;
-        if number(&tuple::<6>(&ticket)?[2])? > now {
-            now = s.client.fresh_time()?;
-        }
         p.slot
             .check(&key, &ticket, &ticket, now, self.image.pin.hash(), revision)?;
         if floor < self.image.pin.floor || floor >= revision {
@@ -981,14 +977,42 @@ impl Replica<'_> {
                     continue;
                 }
             }
-            if natural(&tuple::<6>(ticket)?[3])? <= client.request_time(seconds)? {
+            let [_, _, issued, expires, _, _] = tuple::<6>(ticket)?;
+            let expires = natural(expires)?;
+            if expires <= client.request_time(seconds)? {
                 continue;
             }
-            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), floor)?);
+            let mut signing_time = client.request_time(seconds)?;
+            if number(issued)? > signing_time {
+                signing_time = client.fresh_time()?;
+            }
+            let guard = if matches!(self.image.queue[0].action, Action::Clear) {
+                if expires <= signing_time {
+                    continue;
+                }
+                let id = self.image.queue[0].id;
+                let old = self.anchor.take();
+                let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
+                self.image.import_pending(&tx)?;
+                if self.image.queue.front().map(|intent| intent.id) != Some(id) {
+                    tx.rollback()?;
+                    self.anchor = old;
+                    if let Reply::Wait(t) = s.post(self.db, "release", encode(ticket))? {
+                        return Ok(Progress::Wait(t));
+                    }
+                    continue;
+                }
+                Some((tx, old))
+            } else { None };
+            self.image.attempt = Some(self.sign(&s, p, ticket.clone(), floor, signing_time)?);
             if let Some(schedule) = &mut pace {
                 schedule.sent(self.db, now, cost, expiry)?;
             }
-            self.save()?;
+            if let Some((tx, old)) = guard {
+                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()))?;
+            } else {
+                self.save()?;
+            }
         }
     }
 }

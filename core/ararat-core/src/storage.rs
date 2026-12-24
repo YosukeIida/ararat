@@ -233,7 +233,14 @@ impl ClearQueue {
         let now = Some(conn.total_changes());
         let mut seen = self.changes.lock().unwrap();
         if *seen == now { return; }
-        if crate::sync::replica::installed(conn).unwrap_or(false) { return; }
+        if crate::sync::replica::installed(conn).unwrap_or(false) {
+            if !self.ids.lock().unwrap().is_empty()
+                && let Ok(ids) = crate::sync::replica::waiting_clear(conn) {
+                *self.ids.lock().unwrap() = Arc::new(ids);
+                *seen = now;
+            }
+            return;
+        }
         let ids = crate::sync::store::waiting_clear(conn, pins);
         *seen = now.filter(|_| ids.is_ok());
         *self.ids.lock().unwrap() = Arc::new(ids.unwrap_or_default());
