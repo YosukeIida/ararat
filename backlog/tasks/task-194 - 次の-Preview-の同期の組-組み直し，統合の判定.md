@@ -4,7 +4,7 @@ title: '次の Preview の同期の組: 組み直し，統合の判定'
 status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:19Z'
-updated_date: '2026-12-24T21:01:33Z'
+updated_date: '2026-12-24T22:15:46Z'
 labels:
   - unit:sync-bundle
 dependencies:
@@ -39,4 +39,8 @@ ordinal: 200000
 2026-12-25: develop の上に決めた順で組み直した（pstack/sync-set/work，558ed240）．104 の差分は元と行数まで一致．
 - core の tests/archive.rs の 2 件が，空の分割の変更から失敗していた．試験データに空の分割が残っていたためで，試験の commit で直した．
 - 次: 1097353 を 5 回，1097480〜1097519，Rust と npm の全試験（judge.sh で順に流す）→ Swift，2 万タブ，1096000〜1096499 → VM
+
+2026-12-25: 558ed240 の判定．1097353 を 5 回と 1097480〜1097519 の 40 種は失敗 0．Rust の全試験は合格 1439，失敗 2（auto_archive の local_times_replay_…，store の deleting_an_archive_entry_…）．子（Codex）が原因を調べている
+
+2026-12-25: Rust の 2 件は，試験データに空の分割が残っていたため．空の分割の試験の commit に入れて組み直した（8e872fb8．製品は 558ed240 と同じ）．Rust 1441 件が合格．次: VM の確認が終わったら，検証の子が Rust，npm，Swift，2 万タブを流す
 <!-- SECTION:NOTES:END -->
