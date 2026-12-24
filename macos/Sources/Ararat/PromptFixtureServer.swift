@@ -727,7 +727,11 @@ final class PromptFixtureServer {
     if (marker) { topText.append(' ' + marker); below.append(' ' + marker); }
     const link = document.querySelector('a'), original = article.innerHTML, text = below.textContent;
     let y, clicked = false;
-    addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
+    document.querySelector('#page-menu-target').addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
+    addEventListener('contextmenu', event => {
+      if (!marker && document.title === 'translation-ready' &&
+          (event.target !== topText || !getSelection().toString().trim())) document.title = 'translation-missed-word';
+    });
     link.addEventListener('click', () => { clicked = true; });
     addEventListener('hashchange', () => { if (location.hash === '#follow') link.click(); });
     function frame() {
