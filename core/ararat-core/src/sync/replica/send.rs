@@ -1446,3 +1446,70 @@ fn deleting_folder_places_its_new_shared_child_in_today() -> Result<()> {
     assert!(!view.is_archived(&tab.id));
     Ok(())
 }
+
+#[cfg(test)]
+struct OfflineSend;
+
+#[cfg(test)]
+impl crate::sync::transport::Transport for OfflineSend {
+    fn execute(&self, _: crate::sync::transport::Request) -> Result<crate::sync::transport::Response> {
+        unreachable!()
+    }
+}
+
+#[cfg(test)]
+fn apply_shared_edit(mac: &mut Replica<'_>, keys: &ItemKeys, edit: &Intent, now: u64) -> Result<()> {
+    let mut manifest = mac.image.pin.manifest()?;
+    let (dot, deps) = mac.image.next_position(&manifest)?;
+    let (clock, ops) = mac.image.operations(keys, edit, now, None)?;
+    mac.image.state.merge_verified(dot, &deps, clock, ops)?;
+    manifest.positions = array([array([bytes(dot.device), bytes(dot.incarnation), uint(dot.seq), bytes([0; 32])])]);
+    mac.image.pin.stored.signed = encode(&manifest.sign(&[45; 32])?);
+    Ok(())
+}
+
+#[cfg(test)]
+fn sent_item(packet: &Prepared, keys: &ItemKeys, id: &str) -> Result<records::ItemBody> {
+    let name = keys.name("item", id);
+    for (write, row) in list(&packet.writes)?.iter().zip(list(&packet.rows)?) {
+        let [key, descriptor] = tuple(write)?;
+        if fixed::<32>(key)? != name { continue; }
+        let (generation, version, _, deleted) = fields(descriptor)?;
+        let header = ItemHeader { author: packet.slot.author, operation: packet.slot.operation, id: name, generation, version, deleted };
+        let opened = keys.open(&public_key(&[45; 32]), &header, row)?;
+        let [_, _, entries] = tuple(&opened)?;
+        let mut state = State::default();
+        for raw in list(entries)? {
+            let entry = receive::parse_entry(raw)?;
+            state.entries.entry(entry.operation.key.clone()).or_default().push(entry);
+        }
+        return Ok(serde_json::from_slice(state.winning()[&Key::v1("item", id)].operation.body.as_ref().unwrap())?);
+    }
+    Err(invalid("Missing sent item"))
+}
+
+#[test]
+fn moving_a_tab_after_its_destination_folder_was_deleted_sends_today() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let (mut original, tab) = removed_space_workspace();
+    original.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+    let mut deleted = original.clone();
+    deleted.delete_folder("folder").unwrap();
+    let mut moved = original.clone();
+    moved.move_item(&tab.id, "folder", 0, false).unwrap();
+    for (i, (before, after)) in [(&Workspace::default(), &original), (&original, &deleted)].into_iter().enumerate() {
+        apply_shared_edit(&mut mac, &session.keys, &changes(before, after, &BTreeSet::new(), None)?.unwrap(), now + i as u64)?;
+    }
+    let edit = changes(&original, &moved, &BTreeSet::new(), None)?.unwrap();
+    let packet = mac.build(&session, &edit, &moved, now + 2)?.unwrap();
+    let item = sent_item(&packet, &session.keys, &tab.id)?;
+    assert_eq!(item.state, records::ItemState::Live);
+    assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
+    Ok(())
+}
