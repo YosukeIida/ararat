@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "open_page_test.rs"]
+mod open_page;
+
 fn named(n: usize, folder: &str, added: &[String]) -> serde_json::Value {
     use serde_json::json;
     let mut data: serde_json::Value =
@@ -1201,6 +1204,8 @@ fn delete_during_restore(a: &WorkspaceStore, mac: &Arc<Mac>, group: &SyncGroupAc
     drain(a, mac, group);
     drain(b, other, &peer.1);
     b.restore_item("w".into(), id.clone(), None).unwrap();
+    let ops = b.workspace.lock().unwrap().clear_selection("w");
+    b.store.write_confirmed(ops).unwrap();
     a.delete_archive_item("w".into(), id.clone()).unwrap();
     converge(a, mac, group, peer, other);
     assert!(!tabs(b).contains(&id));

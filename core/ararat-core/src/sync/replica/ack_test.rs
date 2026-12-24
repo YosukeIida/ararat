@@ -1360,3 +1360,17 @@ fn replacement_checks_keep_a_changed_roster_apart_from_bad_data() {
         assert_eq!(convert(VerifyError::Fork).0, bad);
     }
 }
+
+#[test]
+fn old_staged_image_without_page_preservation_resumes() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    db.execute("UPDATE sync_replica SET slot=1", [])?;
+    let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica WHERE slot=1", [], |r| r.get(0))?;
+    assert!(!raw.windows(b"open_pages".len()).any(|w| w == b"open_pages"));
+    let reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.pending(), 0);
+    assert_eq!(db.query_row("SELECT slot FROM sync_replica", [], |r| r.get::<_, i64>(0))?, 0);
+    Ok(())
+}

@@ -4152,8 +4152,9 @@ mod restore_notices {
             self.0.compare_and_set(old, new)
         }
     }
-    fn store_case(during: bool, crash: Option<bool>, expiry: bool) -> (Vec<Notice>, bool, bool) {
+    fn store_case(during: bool, crash: Option<bool>, expiry: bool, selected: bool) -> (Vec<Notice>, bool, bool) {
         let (mut ws, _) = archive_fixture();
+        let other = tab(&mut ws, "https://other.test", "Other");
         let id = tab(&mut ws, "https://due.test", "Notes");
         let live = ws.clone();
         ws.archive_item(&id).unwrap();
@@ -4182,7 +4183,10 @@ mod restore_notices {
         drop(store);
         let (store, mut local) = Store::open_pinned(&path, None, own.clone()).unwrap();
         assert!(local.is_archived(&id));
-        let ops = local.restore_item("w", &id).unwrap();
+        let mut ops = local.restore_item("w", &id).unwrap();
+        if !selected {
+            ops.extend(local.select_item("w", &other).unwrap());
+        }
         if !during {
             store.write_confirmed(ops.clone()).unwrap();
         }
@@ -4209,12 +4213,29 @@ mod restore_notices {
         }
         let result = store.with_replica(|r| r.sync(&c, &CONTENT, &CONTENT, at + 1, 128, &local));
         assert_eq!(result.is_err(), crash.is_some());
-        store
+        let check = |view: &Workspace| {
+            use ararat_core::model::{ItemKind, Lifecycle};
+            assert!(!view.items.contains_key(&id));
+            let pages: Vec<_> = view.items.values().filter(|item|
+                matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://due.test")
+            ).collect();
+            assert_eq!(pages.len(), usize::from(selected));
+            if selected {
+                let page = pages[0];
+                assert_eq!(page.lifecycle, Lifecycle::Open);
+                assert!(!view.is_archived(&page.id));
+                assert_eq!(view.selected("w"), Some(page.id.as_str()));
+                Some(page.id.clone())
+            } else {
+                assert_eq!(view.selected("w"), Some(other.as_str()));
+                None
+            }
+        };
+        let recreated = store
             .with_replica(|r| {
-                assert_eq!(r.notices().len(), 1);
+                assert_eq!(r.notices().len(), usize::from(!selected));
                 assert_eq!(r.archive_removals()?, usize::from(expiry));
-                assert!(!r.local_workspace()?.items.contains_key(&id));
-                Ok(())
+                Ok(check(&r.local_workspace()?))
             })
             .unwrap();
         store
@@ -4238,12 +4259,13 @@ mod restore_notices {
         drop(hook);
         drop(store);
         let (_, ws) = Store::open_pinned(&path, None, own).unwrap();
+        assert_eq!(check(&ws), recreated);
         (notices, shared, ws.items.contains_key(&id))
     }
     #[test]
     fn store_removes_the_tab() {
         for expiry in [false, true] {
-            let (n, shared, local) = store_case(false, None, expiry);
+            let (n, shared, local) = store_case(false, None, expiry, false);
             assert_eq!(n.len(), 1);
             assert!(!shared && !local);
         }
@@ -4251,7 +4273,7 @@ mod restore_notices {
     #[test]
     fn store_restore_during_receive() {
         for expiry in [false, true] {
-            let (n, shared, local) = store_case(true, None, expiry);
+            let (n, shared, local) = store_case(true, None, expiry, false);
             assert_eq!(n.len(), 1);
             assert!(!shared && !local);
         }
@@ -4462,9 +4484,20 @@ mod restore_notices {
     }
 
     #[test]
+    fn selected_restore_is_recreated_once_across_pin_failures() {
+        for expiry in [false, true] {
+            for crash in [None, Some(false), Some(true)] {
+                let (notices, shared, local) = store_case(false, crash, expiry, true);
+                assert!(notices.is_empty());
+                assert!(!shared && !local);
+            }
+        }
+    }
+
+    #[test]
     fn crash_around_the_pin_write() {
         for after in [false, true] {
-            let (n, shared, local) = store_case(false, Some(after), true);
+            let (n, shared, local) = store_case(false, Some(after), true, false);
             assert_eq!(n.len(), 1);
             assert!(!shared && !local);
         }
