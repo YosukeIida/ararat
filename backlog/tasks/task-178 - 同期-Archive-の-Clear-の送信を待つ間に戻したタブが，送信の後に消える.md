@@ -4,6 +4,7 @@ title: '同期: Archive の Clear の送信を待つ間に戻したタブが，�
 status: To Do
 assignee: []
 created_date: '2026-12-24T03:48:29Z'
+updated_date: '2026-12-24T03:55:41Z'
 labels: []
 dependencies: []
 priority: high
@@ -24,3 +25,9 @@ Clear Today か Archive Tabs Below → Clear Archive → 5 秒以内に Undo と
 - [ ] #4 戻していない項目は，今と同じに全部消える
 - [ ] #5 実画面で Undo の経路を確認する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-24: develop の db7b5aa4 でも再現（Clear Today の 3 件，Archive Tabs Below の 1 件．どちらも両方の Mac の DB から消える）．random_edits は全部の Mac の一致だけを見ていたため，この消失を見つけられなかった．項目ごとに消えてよい理由を記録し，理由の無い消失を失敗とする検査を足す（544）．
+<!-- SECTION:NOTES:END -->
