@@ -6846,3 +6846,183 @@ fn retired_rule_target_invite() { retired_rule_case("invite", true); }
 #[test]
 #[ignore]
 fn retired_rule_target_phrase() { retired_rule_case("phrase", true); }
+
+#[test]
+#[ignore]
+fn random_retired_profile() {
+    let seed = std::env::var("ARARAT_RANDOM_SEED").unwrap_or_else(|_| "91550".into()).parse::<u64>().unwrap();
+    retired_profile_edits(seed, AfterDeletion::Rejoin);
+}
+
+#[test]
+#[ignore]
+fn retired_profile_reset_without_edits() {
+    retired_profile_edits(91550, AfterDeletion::Reset);
+}
+
+#[test]
+#[ignore]
+fn retired_profile_cancel_keeps_offline_tab() {
+    retired_profile_edits(91550, AfterDeletion::Cancel);
+}
+
+#[test]
+#[ignore]
+fn retired_profile_rotation_without_removal() {
+    retired_profile_edits(91550, AfterDeletion::Rotate);
+}
+
+enum AfterDeletion { Rejoin, Reset, Cancel, Rotate }
+
+fn retired_profile_edits(seed: u64, action: AfterDeletion) {
+    use crate::{Destination, Profile, SpaceTarget};
+    random_pace(seed);
+    let mut rng = Dice(seed.wrapping_mul(7919).wrapping_add(1));
+    let phrase = rng.gen_bool(0.5);
+    let sent = rng.gen_bool(0.5);
+    let restart = rng.gen_range(0..3);
+    let delete_first = rng.gen_bool(0.5);
+    let count = rng.gen_range(1..5);
+    let rename = rng.gen_bool(0.5);
+    eprintln!("phrase={phrase} sent={sent} restart={restart} delete_first={delete_first} count={count} rename={rename}");
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 1, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let (mut b, old, _) = peer;
+    let w = || "w".to_owned();
+    let v = b.store.replica_local().unwrap();
+    let owner = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    let deleted = v.logical_profile_id(&owner).unwrap();
+    if delete_first { delete_named_profile(&a); }
+    b.create_space_in_profile(w(), "Extra".into(), "extra".into(), owner.clone()).unwrap();
+    b.show_space(w(), "extra".into()).unwrap();
+    let items: Vec<_> = (0..count).map(|n| gone_tab(&b, &format!("extra-{n}"))).collect();
+    let rule = |id: &str| pending_rule(id, Profile::Named(owner.clone()), Destination::Space(SpaceTarget::Space("extra".into())));
+    b.add_rule(w(), rule("first")).unwrap();
+    if !delete_first { delete_named_profile(&a); }
+    if sent {
+        advance(61_000);
+        assert_eq!(drain(&b, &other, &old), 0);
+    }
+    b.rename_space(w(), "extra".into(), "Changed".into()).unwrap();
+    let mut edited = rule("first");
+    edited.conditions[0].text = "changed.test".into();
+    b.edit_rule(w(), edited).unwrap();
+    b.add_rule(w(), rule("second")).unwrap();
+    let tab = items[rng.gen_range(0..count) as usize].clone();
+    if rename {
+        b.rename_tab(w(), tab.clone(), "Edited".into()).unwrap();
+    } else {
+        b.set_tab_url(w(), tab.clone(), "https://edited.test/".into()).unwrap();
+    }
+    b.store.flush().unwrap();
+    let mut expected = tabs(&b);
+    let reopen = |b: Arc<WorkspaceStore>| { drop(b); open(&dir.join("b.sqlite"), other.clone()) };
+    if restart == 0 { b = reopen(b); }
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&b, &other, &old), 0);
+    if restart == 1 { b = reopen(b); }
+    assert_eq!(drain(&a, &mac, &group), 0);
+    if !matches!(action, AfterDeletion::Rejoin) {
+        assert!(sent && count > 1);
+        let check = |w: &WorkspaceStore, ids: &[String]| {
+            let mut actual = tabs(w);
+            actual.sort();
+            assert_eq!(actual, ids);
+        };
+        expected.sort();
+        check(&a, &expected);
+        check(&b, &expected);
+        if matches!(action, AfterDeletion::Rotate) {
+            switch_epoch(&a, &mac, &group);
+            let mut ka = group.credential_bytes().unwrap();
+            let mut kb = old.credential_bytes().unwrap();
+            settle_copy(&a, &mac, &mut ka);
+            settle_copy(&b, &other, &mut kb);
+            assert!(restore_replica_group(kb, other.clone()).unwrap().epoch_number() > old.epoch_number());
+        } else {
+            let cancel = matches!(action, AfterDeletion::Cancel);
+            if cancel {
+                expected.push(gone_tab(&b, "offline"));
+                b.store.flush().unwrap();
+            }
+            let later = gone_tab(&a, "later");
+            advance(61_000);
+            assert_eq!(drain(&a, &mac, &group), 0);
+            for days in [15, 16] {
+                advance(days * 86_400_000);
+                assert_eq!(drain(&a, &mac, &group), 0);
+            }
+            let start = other.log.lock().unwrap().len();
+            let step = b.run_replica_sync(old.credential_bytes().unwrap(), other.clone(), true, false).unwrap();
+            let SyncReplicaProgress::Review { review } = step.progress else { panic!("expected reset") };
+            assert!(matches!(review.reason, SyncResetReason::ClockConflict));
+            assert_eq!(review.edits, u64::from(cancel));
+            if cancel {
+                expected.sort();
+                check(&b, &expected);
+                b = reopen(b);
+                check(&b, &expected);
+                assert_eq!(b.replica_pending().unwrap().edits, 1);
+                return;
+            }
+            expected.push(later);
+            expected.sort();
+            b.confirm_replica_reset(review).unwrap();
+            assert_eq!(drain(&b, &other, &old), 0);
+            assert!(other.log.lock().unwrap()[start..].iter().any(|r| r.2.ends_with("/page") && r.3 == 200));
+            assert_eq!(drain(&a, &mac, &group), 0);
+        }
+        check(&a, &expected);
+        check(&b, &expected);
+        same_contents(&a, &b);
+        return;
+    }
+    let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
+    if restart == 2 { b = reopen(b); }
+    let joined = readmit_rule_peer(&a, &mac, &current, &b, &other, dir.join("rejoin").display().to_string(), phrase);
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &current), 0);
+    let (c, third) = second(&dir, "third");
+    expected.extend(tabs(&c));
+    expected.sort();
+    let late = admit(&a, &mac, &current, &c, &third, dir.join("third-backup").display().to_string());
+    install(&late, &third).unwrap();
+    for _ in 0..3 {
+        advance(61_000);
+        assert_eq!(drain(&c, &third, &late.1), 0);
+        assert_eq!(drain(&a, &mac, &current), 0);
+        assert_eq!(drain(&b, &other, &joined), 0);
+    }
+    let mut copies = None;
+    for store in [&a, &b, &c] {
+        let v = store.store.replica_local().unwrap();
+        assert!(v.retired_profiles.contains(&deleted));
+        let mut actual = tabs(store);
+        actual.sort();
+        assert!(expected.iter().all(|id| actual.binary_search(id).is_ok()));
+        let task_167_copies: Vec<_> = actual.into_iter().filter(|id| expected.binary_search(id).is_err()).map(|id| {
+            let copy = &v.items[&id];
+            assert!(sent && id.starts_with("sync-") && v.is_archived(&id) && v.space_of(&id).is_none());
+            assert!(items.iter().any(|source| {
+                let original = &v.items[source];
+                original.profile_id == Some(deleted) && original.kind == copy.kind && original.title == copy.title
+            }));
+            (id, copy.kind.clone(), copy.title.clone())
+        }).collect();
+        assert!(task_167_copies.len() < items.len());
+        assert_eq!(copies.get_or_insert_with(|| task_167_copies.clone()), &task_167_copies);
+        assert!(items.iter().all(|id| v.is_archived(id)));
+        assert!(!v.spaces.iter().any(|s| s.id == "extra" || s.id == "named"));
+        assert!(store.routing().rules.is_empty());
+        if rename {
+            assert_eq!(v.items[&tab].title.as_deref(), Some("Edited"));
+        } else {
+            assert!(matches!(&v.items[&tab].kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://edited.test/"));
+        }
+    }
+    same_workspace(&a, &b);
+    same_workspace(&a, &c);
+}
