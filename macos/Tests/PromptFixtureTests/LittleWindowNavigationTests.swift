@@ -23,6 +23,11 @@ import Testing
     let value = LittleWindowTestWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
     var navigated: [String] = []
     var commands: [String] = []
+    var pageFocus: [Bool] = []
+    @objc(focusLittleWindowPageReverse:) func focusPage(_ reverse: Bool) -> Bool {
+        pageFocus.append(reverse)
+        return value.makeFirstResponder(nil)
+    }
     @objc(runCommand:) func runCommand(_ command: String) -> Bool { commands.append(command); return true }
     var pageURL = "https://example.test/"
     var opened: [String] = []
@@ -73,6 +78,58 @@ import Testing
         openedProfiles.append(profile)
         return true
     }
+}
+
+@Test @MainActor
+func littleWindowTabTraversal() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let host = LittleWindowNavigationHost()
+    let api = try #require(host as? any ARWindowHostAPI)
+    let popup = PopupHost()
+    popup.host = api
+    popup.rootView.addSubview(popup.card)
+    let window = host.value
+    window.contentView = popup.rootView
+    let origin = Runtime(windowID: "origin")
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default",
+                                            frame: .zero, url: nil, commandBarVisible: false)
+    let previous = URLFieldButton.fullKeyboardAccess
+    defer {
+        URLFieldButton.fullKeyboardAccess = previous
+        controller.close()
+        popup.littleWindow = nil
+    }
+    let delegate: any ARWindowHostDelegate = popup
+    let bar = controller.bar
+    bar.model.pageURL = "about:blank"
+    window.contentView?.layoutSubtreeIfNeeded()
+    @MainActor func tab(_ reverse: Bool) throws -> Bool {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: reverse ? .shift : [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+        return controller.filterKeyDown(event) == nil
+    }
+    URLFieldButton.fullKeyboardAccess = { false }
+    #expect(delegate.windowHost?(api, takeLittleWindowFocus: false) != true)
+    URLFieldButton.fullKeyboardAccess = { true }
+    #expect(try !tab(false))
+    let stops = ["Profile", "Address", "Extensions", "Choose a space"]
+    for reverse in [false, true] {
+        try #require(delegate.windowHost?(api, takeLittleWindowFocus: reverse) == true)
+        for label in reverse ? Array(stops.reversed()) : stops {
+            let button = try #require(window.firstResponder as? NSButton)
+            #expect(button.accessibilityLabel()?.hasPrefix(label) == true)
+            #expect(try tab(reverse))
+        }
+    }
+    #expect(host.pageFocus == [false, true])
+    bar.profileEnabled = false
+    bar.model.updateHistory(active: "a", tabs: [["live_id": "a", "canGoBack": true]])
+    try #require(delegate.windowHost?(api, takeLittleWindowFocus: false) == true)
+    #expect((window.firstResponder as? NSButton)?.accessibilityLabel() == "Back")
+    #expect(try tab(false))
+    #expect((window.firstResponder as? NSButton)?.accessibilityLabel()?.hasPrefix("Address") == true)
 }
 
 @Test @MainActor
