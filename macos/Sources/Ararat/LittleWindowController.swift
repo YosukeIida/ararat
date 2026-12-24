@@ -34,7 +34,7 @@ extension PopupHost {
 /// workspace row; Open in moves it into a space as a Today tab with its contents (the §4.6
 /// handoff) and closes this window.
 @MainActor
-final class LittleWindowController: NSObject, NSPopoverDelegate {
+final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     enum Source {
         case user, page
 
@@ -285,8 +285,9 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         _ = popup.host?.runCommand(forward ? "little_forward" : "little_back")
     }
 
-    func update() {
+    func update(extensionActionsChanged: Bool = false) {
         refreshModel()
+        if extensionActionsChanged { refreshExtensions() }
     }
 
     // MARK: - Actions
@@ -417,7 +418,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = Self.panelController(panel)
-        popover.contentSize = NSSize(width: panel.checkWidth, height: panel.checkHeight)
+        popover.contentSize = panel.contentSize
         popover.show(relativeTo: bar.convert(bar.checkExtensionsFrame, to: popup.rootView), of: popup.rootView, preferredEdge: .minY)
         extensionPopover = popover
         extensionPanel = panel
@@ -426,10 +427,36 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     private var extensionPopover: NSPopover?
     private var extensionPanel: LittleWindowExtensionsPanel?
+    private weak var trackingExtensionMenu: NSMenu?
+    private weak var extensionPopoverAwaitingRefresh: NSPopover?
     var checkExtensionPanel: LittleWindowExtensionsPanel? { extensionPopover?.isShown == true ? extensionPanel : nil }
+
+    private func refreshExtensions() {
+        guard profileSwitch != .closed, let popover = extensionPopover, popover.isShown,
+              let panel = extensionPanel, let host = popup.host else { return }
+        if trackingExtensionMenu != nil {
+            extensionPopoverAwaitingRefresh = popover
+            return
+        }
+        panel.update(items: host.extensionActions(withIconSize: 16).compactMap(ExtensionActionItem.init))
+        if popover.contentSize != panel.contentSize { popover.contentSize = panel.contentSize }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        trackingExtensionMenu = menu
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard trackingExtensionMenu === menu else { return }
+        trackingExtensionMenu = nil
+        let pending = extensionPopoverAwaitingRefresh
+        extensionPopoverAwaitingRefresh = nil
+        if let pending, pending === extensionPopover { refreshExtensions() }
+    }
 
     private func extensionMenu(_ item: ExtensionActionItem) -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         menu.autoenablesItems = false
         let pin = NSMenuItem(title: item.pinned ? "Unpin" : "Pin", action: #selector(menuPinExtension(_:)), keyEquivalent: "")
         pin.target = self
@@ -861,6 +888,7 @@ private final class LittleWindowToastView: NSView {
 @MainActor
 final class LittleWindowExtensionsPanel: NSView {
     private let row = ExtensionActionsRow()
+    private let emptyLabel = NSTextField(labelWithString: "No extensions")
     var onOpen: ((ExtensionActionItem, ExtensionActionButton) -> Void)? {
         didSet { row.onOpen = { [weak self] item, button in self?.onOpen?(item, button) } }
     }
@@ -872,22 +900,32 @@ final class LittleWindowExtensionsPanel: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 152, height: 44))
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyLabel.textColor = .secondaryLabelColor
+        addSubview(emptyLabel)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            row.heightAnchor.constraint(equalToConstant: 32),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            emptyLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-        row.update(items: items)
-        row.columns = 4
+        update(items: items)
         setAccessibilityLabel("Extensions")
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    var checkWidth: CGFloat { 152 }
-    var checkHeight: CGFloat { 44 }
+    var contentSize: NSSize { NSSize(width: 152, height: max(32, row.requiredHeight) + 12) }
+
+    func update(items: [ExtensionActionItem]) {
+        row.update(items: items)
+        row.isHidden = items.isEmpty
+        emptyLabel.isHidden = !items.isEmpty
+    }
+
     var checkItems: [String] { row.items.map(\.id) }
     func checkManage(_ id: String) -> Bool {
         guard let button = row.checkButton(id), let menu = button.menuProvider?(button.item, button),

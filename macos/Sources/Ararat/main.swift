@@ -593,7 +593,10 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   }
   func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {}
   func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { updateBar(host) }
-  func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) { littleWindow?.update() }
+  func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) {
+    guard host === self.host else { return }
+    littleWindow?.update(extensionActionsChanged: true)
+  }
   func windowHostClosingAllCancelled(_ host: any ARWindowHostAPI) {}
   func windowHostBrowsersOnlyClosed(_ host: any ARWindowHostAPI) {}
   func windowHostWillBeginClosing(_ host: any ARWindowHostAPI) {}
