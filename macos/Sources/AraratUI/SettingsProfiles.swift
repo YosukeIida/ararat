@@ -70,11 +70,11 @@ extension SettingsModel {
     }
 
     func profileLabel(_ directory: String) -> String {
-        let name = profileDisplayName(directory)
-        if snapshot.profiles.contains(where: { $0.directory != directory && $0.name == name }) {
-            return "\(name) (\(directory))"
-        }
-        return name
+        disambiguatedProfileLabel(
+            directory: directory,
+            name: profileDisplayName(directory),
+            otherNames: snapshot.profiles.compactMap { $0.directory == directory ? nil : $0.name }
+        )
     }
 
     func spacesInProfile(_ directory: String) -> [SpaceSnapshot] {

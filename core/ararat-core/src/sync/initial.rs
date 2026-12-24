@@ -235,6 +235,8 @@ pub struct Preview {
     pub markers: Vec<Key>,
     pub rebound: BTreeSet<Key>,
     pub(super) source: Vec<(Key, Vec<u8>)>,
+    #[serde(skip)]
+    retired_profile_labels: BTreeMap<String, String>,
     pub(super) batches: Vec<Vec<Operation>>,
     pub(super) remote: Vec<(Key, Vec<u8>)>,
     pub(super) original_exclusions: BTreeSet<Key>,
@@ -523,6 +525,7 @@ fn preview_state(
         }
     }
     check_directories(local, &shown, &choices, &mapping, &mut conflicts)?;
+    let mut retired_profile_labels = BTreeMap::new();
     for key in source
         .keys()
         .filter(|key| !original_exclusions.contains(*key))
@@ -530,6 +533,16 @@ fn preview_state(
         let loses_schema = !held.contains(key) && remote.opaque_key(key);
         let retired_binding = key.kind == "profile_name"
             && shown.contains_key(&Key::v1("profile_deletion", &mapping.profile(&key.id)));
+        if retired_binding && !loses_schema
+            && let Some(directory) = review_local.bound_directory(ProfileId(wire::unhex(&key.id)?))
+        {
+            let name = review_local.profile_display_name(directory);
+            let other_names = review_local.profile_directories().into_iter()
+                .filter(|other| *other != directory)
+                .map(|other| review_local.profile_display_name(other));
+            let label = crate::model::profile_label(directory, name, other_names);
+            retired_profile_labels.insert(key.id.clone(), label);
+        }
         if loses_schema || retired_binding {
             conflicts.push(Conflict {
                 key: key.clone(),
@@ -954,6 +967,7 @@ fn preview_state(
         markers: markers.into_iter().collect(),
         rebound,
         source: original.into_iter().collect(),
+        retired_profile_labels,
         batches,
         remote: shown.into_iter().collect(),
         original_exclusions,

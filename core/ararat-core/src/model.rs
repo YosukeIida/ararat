@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 #[cfg(any(test, feature = "test-counts"))]
 thread_local! {
@@ -42,6 +43,18 @@ pub struct ProfileName {
     pub name: String,
     #[serde(default)]
     pub user_renamed: bool,
+}
+
+pub fn profile_label<'a>(
+    directory: &str,
+    name: &str,
+    other_names: impl IntoIterator<Item = &'a str>,
+) -> String {
+    if other_names.into_iter().any(|other| other.nfd().eq(name.nfd())) {
+        format!("{name} ({directory})")
+    } else {
+        name.to_owned()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
