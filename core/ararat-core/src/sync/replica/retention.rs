@@ -15,6 +15,7 @@ pub struct ArchiveRetention {
 
 impl Replica<'_> {
     pub(super) fn settle_captures(&mut self, now: u64) -> Result<()> {
+        keep_folder_exemptions(&mut self.image.queue, &self.image.state)?;
         let mut corrections: BTreeMap<_, (_, Option<Vec<u8>>)> = BTreeMap::new();
         let mut changed = false;
         for intent in &mut self.image.queue {
@@ -205,6 +206,91 @@ impl Replica<'_> {
         });
         Ok(true)
     }
+}
+
+pub(super) fn keep_folder_exemptions(queue: &mut VecDeque<Intent>, state: &State) -> Result<()> {
+    let Some(last) = queue.iter().rposition(|intent| {
+        matches!(intent.action, Action::Capture { .. })
+            && intent.ops.iter().any(|op| op.verb == Verb::Delete && op.key.kind == "item")
+    }) else { return Ok(()) };
+    let mut pending = BTreeMap::new();
+    for (index, intent) in queue.iter_mut().enumerate().take(last + 1) {
+        if let Action::Capture { archived, .. } = &mut intent.action {
+            let current = |id: &str| -> Result<Option<(ItemBody, bool)>> {
+                let key = Key::v1("item", id);
+                let (raw, captured) = pending.get(id).copied().unwrap_or_else(|| {
+                    (state.winning().get(&key).and_then(|e| e.operation.body.as_deref()), false)
+                });
+                let Some(raw) = raw else { return Ok(None) };
+                let item: ItemBody = serde_json::from_slice(raw)?;
+                let started = captured || item.retention.is_some();
+                Ok(Some((item, started)))
+            };
+            if filter_exempt_folders(&intent.ops, &intent.before, archived, current)? {
+                intent.id = crypto::random()?;
+            }
+        }
+        if index == last { break; }
+        for op in &intent.ops {
+            let captured = matches!(&intent.action, Action::Capture { archived, .. } if archived.contains(&op.key.id));
+            if op.key.kind == "item" && (captured || intent.local.contains_key(&op.key)) {
+                pending.insert(op.key.id.as_str(), (op.body.as_deref(), captured));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn filter_exempt_folders(
+    ops: &[Operation],
+    before: &[Option<Vec<u8>>],
+    archived: &mut BTreeSet<String>,
+    current: impl Fn(&str) -> Result<Option<(ItemBody, bool)>>,
+) -> Result<bool> {
+    let mut folders = BTreeMap::new();
+    for (op, prior) in ops.iter().zip(before) {
+        if op.key.kind == "item" && op.verb == Verb::Delete && let Some(raw) = prior {
+            let item: ItemBody = serde_json::from_slice(raw)?;
+            if matches!(item.kind, records::ItemBodyKind::Folder) {
+                folders.insert(op.key.id.as_str(), item);
+            }
+        }
+    }
+    let mut exempt = BTreeSet::new();
+    for (&id, folder) in &folders {
+        let mut ancestor = id.to_owned();
+        let mut seen = BTreeSet::new();
+        while seen.insert(ancestor.clone()) {
+            let (item, started) = match folders.get(ancestor.as_str()) {
+                Some(item) => (item.clone(), item.state == records::ItemState::Archived
+                    && current(&ancestor)?.is_some_and(|(_, started)| started)),
+                None => match current(&ancestor)? {
+                    Some(found) => found,
+                    None => break,
+                },
+            };
+            if item.profile != folder.profile { break; }
+            if item.state == records::ItemState::Archived {
+                if !started { exempt.insert(id); }
+                break;
+            }
+            let Some(parent) = item.membership.parent else { break };
+            ancestor = parent;
+        }
+    }
+    if exempt.is_empty() { return Ok(false); }
+    let count = archived.len();
+    for (op, prior) in ops.iter().zip(before) {
+        if op.key.kind == "item" && archived.contains(&op.key.id) && let Some(raw) = prior {
+            let item: ItemBody = serde_json::from_slice(raw)?;
+            if let Some(parent) = item.membership.parent.as_deref()
+                && exempt.contains(parent) && folders[parent].profile == item.profile
+            {
+                archived.remove(&op.key.id);
+            }
+        }
+    }
+    Ok(archived.len() != count)
 }
 
 impl Intent {

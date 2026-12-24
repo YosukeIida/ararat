@@ -601,6 +601,7 @@ impl<'a> Replica<'a> {
         let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
         if let Change::Receive { state, released, .. } = &mut change {
             self.image.import_pending(&tx)?;
+            retention::keep_folder_exemptions(&mut self.image.queue, state)?;
             self.image.notify_deleted_restores(state)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
         }
