@@ -4,7 +4,7 @@ title: 'Little Window: 新しいタブで開くリンクを同じ Little Window 
 status: Review
 assignee: []
 created_date: '2026-12-23T18:33:05Z'
-updated_date: '2026-12-24T20:42:34Z'
+updated_date: '2026-12-24T21:04:36Z'
 labels:
   - unit:little-window-links
 dependencies: []
@@ -46,4 +46,6 @@ owner の決定（2026-12-24）．target=_blank のリンクは本体のタブ�
 - 本体に Browser が無いと⌘クリックのリンクが開かなかった → 作成を要求してから待つ．
 - 残す: 1 つ目のタブができる前に次のリンクを⌘クリックすると，先のリンクが知らせなしで消える．
 VM で見る: リンク先の window.opener が無いこと，本体のタブを全部閉じた後の⌘クリック
+
+2026-12-25: 親の直しを Codex が確認し，統合を止める指摘は無し（reports/review-160-fix.txt）．Swift 34 件が合格．残りは engine の build と VM．積んだ事: 試験用の偽の host は，Browser を作る待ちの間に窓を閉じた時を試せない
 <!-- SECTION:NOTES:END -->
