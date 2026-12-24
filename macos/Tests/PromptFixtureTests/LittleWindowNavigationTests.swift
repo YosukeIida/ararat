@@ -114,7 +114,7 @@ func littleWindowTabTraversal() throws {
     #expect(delegate.windowHost?(api, takeLittleWindowFocus: false) != true)
     URLFieldButton.fullKeyboardAccess = { true }
     #expect(try !tab(false))
-    let stops = ["Profile", "Address", "Extensions", "Choose a space"]
+    let stops = ["Profile", "Address", "Copy Link", "Extensions", "Choose a space"]
     for reverse in [false, true] {
         try #require(delegate.windowHost?(api, takeLittleWindowFocus: reverse) == true)
         for label in reverse ? Array(stops.reversed()) : stops {
@@ -125,11 +125,17 @@ func littleWindowTabTraversal() throws {
     }
     #expect(host.pageFocus == [false, true])
     bar.profileEnabled = false
+    bar.model.pageURL = nil
+    bar.model.passwordOfferTitle = "Save password"
     bar.model.updateHistory(active: "a", tabs: [["live_id": "a", "canGoBack": true]])
     try #require(delegate.windowHost?(api, takeLittleWindowFocus: false) == true)
     #expect((window.firstResponder as? NSButton)?.accessibilityLabel() == "Back")
     #expect(try tab(false))
     #expect((window.firstResponder as? NSButton)?.accessibilityLabel()?.hasPrefix("Address") == true)
+    #expect(try tab(false))
+    #expect(window.firstResponder === controller.checkPasswordOfferButton)
+    #expect(try tab(false))
+    #expect((window.firstResponder as? NSButton)?.accessibilityLabel() == "Extensions")
 }
 
 @Test @MainActor
