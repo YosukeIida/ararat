@@ -177,6 +177,14 @@ Even with 500 notices, show one at a time starting with “1 of 500”. There is
 
 Use “Tab permanently deleted” for a restore lost to Clear Archive on this Mac. Use “Tab deleted on another Mac” for a remote deletion and “Restore not completed” for the 23-day retry deadline. Keep “Sync” for a completed reset. Always show the saved URL as selectable text. Truncate long URLs in the middle and provide the full URL in the tooltip and VoiceOver label. On click, choose an available regular window or open one. Show “Couldn’t open the tab. Try again.” on failure. Show errors from opening or dismissing in the notice card even while sync is paused.
 
+### Spaces and routes removed after profile deletion
+
+In Settings › Sync, show the local name of each removed Space and tell the user its tabs are in Archive. Identify each removed Air Traffic Control route by its match types and URL conditions. The first sync review separately names the deleted profile and explains how to continue setup.
+
+When applying a sync change, compare the local workspace before and after the change. Save a notice only when a Space or route disappears and its profile has been deleted. This includes a removed route whose Little Window destination used that profile. Pending edits can delay removal until a later transaction. Save the notice in the transaction that removes the entry. Replaying the change finds no entry to remove.
+
+Opening an existing workspace creates the empty local SQLite table `sync_profile_removals` if absent. Earlier removals have no saved names. Pending entries still produce notices when removed. Each row holds one message and an increasing ID. Keep the messages across restarts. **OK** deletes rows through the last displayed ID so later arrivals remain. These rows never enter shared records or reach the relay.
+
 ### Return after absence
 
 On a periodic poll that sends an ACK, the Mac signs the contact time after verifying the head and installing the matching state and pin. This includes confirming an already current pin even when a restore blocks the ACK. Authentication alone and interrupted catch-up do not qualify. Send at most one report per poll with the piggybacked ACK, even if hints triggered several fetches. For a newer valid signed time, the DO records the earlier of that time and receipt time in the ACK row. Keep the signed report and accepted time per incarnation across rotations so replay cannot extend the deadline. Keep the member on the roster.
