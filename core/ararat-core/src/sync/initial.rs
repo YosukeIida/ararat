@@ -388,18 +388,8 @@ fn preview_state(
             })?);
         }
     }
-    if heads.is_none() && !local.routing_rules.is_empty() {
-        let targets = super::merge::References::new(&source.iter().filter(|(k, _)| k.kind == "space").map(|(k, v)| (k, v.as_slice())).collect())?;
-        for (key, raw) in source.iter_mut().filter(|(k, _)| k.kind == "routing_rule" && !shown.contains_key(*k)) {
-            if let Some(Body::RoutingRule(mut rule)) = records::parse(key, raw)?
-                && matches!(rule.destination, Target::Space { .. }) && !targets.target(&rule.destination, Some(&rule.profile)) {
-                rule.destination = Target::MostRecent;
-                *raw = serde_json::to_vec(&rule)?;
-            }
-        }
-    }
-    let local_version = review_version(&source, Some(local))?;
-    let original = source.clone();
+    let review_local = local;
+    let mut original = source.clone();
     let held: BTreeSet<_> = held.blocked.iter().filter(|key| {
         remote.opaque_key(key)
             || previous.is_none_or(|preview| preview.held.contains(*key))
@@ -663,7 +653,21 @@ fn preview_state(
         }
         mapping.ids.insert(id.clone(), mapped);
     }
-    let local_changes = rebind_keys(&local_rebind, &local_owners, &source)?;
+    if heads.is_none() && !local.routing_rules.is_empty() {
+        let targets = super::merge::References::new(&source.iter().filter(|(k, _)| k.kind == "space").map(|(k, v)| (k, v.as_slice())).collect())?;
+        for (key, raw) in original.iter_mut().filter(|(k, _)| k.kind == "routing_rule") {
+            if let Some(Body::RoutingRule(mut rule)) = records::parse(key, raw)?
+                && let Target::Space { id } = &rule.destination
+                && !targets.target(&rule.destination, Some(&rule.profile))
+                && local_rebind.get(id).is_none_or(|p| *p != mapping.profile(&rule.profile))
+                && !matches!(shown.get(key).map(|v| records::parse(key, v)).transpose()?.flatten(),
+                    Some(Body::RoutingRule(shared)) if shared.destination == mapping.target(rule.destination.clone())) {
+                rule.destination = Target::MostRecent;
+                *raw = serde_json::to_vec(&rule)?;
+            }
+        }
+    }
+    let local_changes = rebind_keys(&local_rebind, &local_owners, if heads.is_none() { &original } else { &source })?;
     mapping.record_profiles = local_changes
         .into_iter()
         .map(|(key, (_, profile))| (key, profile))
@@ -769,6 +773,8 @@ fn preview_state(
         let new_item = key.kind == "item" && mapping.ids.contains_key(&key.id);
         let body = if new_item {
             &detached[key]
+        } else if heads.is_none() && key.kind == "routing_rule" {
+            &original[key]
         } else {
             body
         };
@@ -915,7 +921,7 @@ fn preview_state(
     let approved_content = digest(&serde_json::to_vec(&(
         &mapping,
         &choices,
-        local_version,
+        review_version(&original, Some(review_local))?,
         &held,
         deleted.iter().filter(|key| key.kind != "last_selected").collect::<Vec<_>>(),
         &conflicts,
