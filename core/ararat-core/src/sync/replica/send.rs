@@ -1563,3 +1563,59 @@ fn deleting_the_visible_space_before_the_foreign_space_keeps_archive_retention()
     assert_eq!(item.retention, Some((now + 1) * 1000));
     Ok(())
 }
+
+#[test]
+fn oversized_folder_deletion_sends_children_before_removing_the_folder() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let now = 1_800_000_000;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], now, 128)?;
+    let (mut local, tab) = removed_space_workspace();
+    local.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+    let mut shared = local.clone();
+    for i in 0..200 {
+        let mut child = local.items[&tab.id].clone();
+        child.id = format!("child-{i}");
+        child.title = Some("a".repeat(8192));
+        child.membership.parent = Some("folder".into());
+        shared.items.insert(child.id.clone(), child);
+    }
+    apply_shared_edit(&mut mac, &session.keys, &changes(&Workspace::default(), &shared, &BTreeSet::new(), None)?.unwrap(), now)?;
+    let mut deleted = local.clone();
+    deleted.delete_folder("folder").unwrap();
+    mac.queue_workspace(&local, &deleted)?;
+    let mut partial = false;
+    while let Some(intent) = mac.image.queue.front().cloned() {
+        assert!(intent.plan.sendable(), "deletion is held");
+        let packet = mac.build(&session, &intent, &deleted, now + 1)?.unwrap();
+        if !packet.fits(&mac.image.pin, 0)? {
+            mac.partition(&session.keys, &packet, &deleted, now + 1)?;
+            continue;
+        }
+        let manifest = mac.image.pin.manifest()?;
+        let (dot, deps) = mac.image.next_position(&manifest)?;
+        let (clock, ops) = mac.image.operations(&session.keys, &intent, now + 1, Some((&deleted, None)))?;
+        mac.image.state.merge_verified(dot, &deps, clock, ops)?;
+        let mut manifest = manifest;
+        manifest.positions = array([array([bytes(dot.device), bytes(dot.incarnation), uint(dot.seq), bytes([0; 32])])]);
+        mac.image.pin.stored.signed = encode(&manifest.sign(&[45; 32])?);
+        mac.image.queue.pop_front();
+        let view = mac.workspace(&deleted)?;
+        let remaining = view.children("folder").len();
+        if remaining > 0 {
+            assert!(view.items.contains_key("folder"));
+            assert_eq!(remaining + view.children("home:today").len(), 201);
+            partial |= remaining < 200;
+        } else if !view.items.contains_key("folder") {
+            assert_eq!(view.children("home:today").len(), 201);
+        }
+        mac.persist(Change::Install)?;
+        mac = Replica::open(&db, &pins)?;
+    }
+    assert!(partial);
+    assert!(!mac.workspace(&deleted)?.items.contains_key("folder"));
+    Ok(())
+}
