@@ -118,6 +118,7 @@ pub struct Mac {
     on_read: Mutex<Option<Box<dyn Fn() + Send>>>,
     pins: Mutex<Option<Vec<u8>>>,
     lose_reply: Mutex<Option<String>>,
+    commit_bodies: Mutex<Option<Vec<Vec<u8>>>>,
     admission_timeout: std::sync::atomic::AtomicBool,
     interrupt_pin: std::sync::atomic::AtomicBool,
     forget: std::sync::atomic::AtomicBool,
@@ -214,6 +215,9 @@ impl SyncPlatform for Mac {
         })
     }
     fn request(&self, mut q: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        if q.url.ends_with("/commit") && let Some(bodies) = self.commit_bodies.lock().unwrap().as_mut() {
+            bodies.push(q.body.clone());
+        }
         if let Some((route, status)) = *self.old_relay.lock().unwrap()
             && q.url.contains("/v2/") && q.url.ends_with(&format!("/{route}"))
         {
@@ -2732,6 +2736,7 @@ fn creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>) {
     let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
     group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap();
     assert_eq!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap().pending, 0);
+    split_test::no_live_item_under_a_removed_space(&a);
     (a, mac, dir, group)
 }
 
@@ -6914,6 +6919,7 @@ fn replace_copy_after_sync(lost: bool, rotate: bool, synced: bool) {
     assert_eq!(run().pending, 0);
     assert_eq!(run().pending, 0);
     assert_eq!(third(peer_keys).pending, 0);
+    split_test::no_live_item_under_a_removed_space(&restored);
     assert!(tabs(&b).contains(&created) && tabs(&b).contains(&prior));
     assert!(!tabs(&b).contains(&local));
     assert!(matches!(original(), Err(CoreError::Sync { message, kind: crate::SyncFailureKind::ReviewRequired })
@@ -7524,6 +7530,7 @@ fn recover_through_ffi(rotate: bool, changed: bool) {
     assert!(mac.recovery_read().unwrap().is_none());
     let bytes = mac.installed.lock().unwrap().clone().unwrap();
     let b = open(&path, mac.clone());
+    split_test::no_live_item_under_a_removed_space(&b);
     let notice = || b.unseen_recovery_phrase(bytes.clone(), mac.clone()).unwrap();
     assert_eq!(notice().is_some(), rotate);
     if let Some(n) = notice() {
@@ -7750,6 +7757,8 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
     assert_eq!(run().unwrap().pending, 0);
     a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
     assert!(tabs(&a).contains(&local));
+    split_test::no_live_item_under_a_removed_space(&a);
+    split_test::no_live_item_under_a_removed_space(&b);
     if let Some(id) = unsent { assert!(tabs(&b).contains(&id) && tabs(&a).contains(&id)); }
     if !another {
         let state = a.store.replica_local().unwrap();
