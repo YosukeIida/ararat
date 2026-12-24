@@ -3944,9 +3944,20 @@ fn delete_around_archived_folder(outward: bool, action: &str) {
         assert!(matches!(before.items[id].lifecycle, Lifecycle::Open | Lifecycle::Unloaded));
     }
     let original = retention_row(&a, &old);
+    let ancestor = retention_row(&a, "nested").1;
     advance(86_400_000);
+    let deletion = NOW.load(SeqCst);
+    let mut concurrent = None;
     match action {
-        "folder" => { a.delete_folder("w".into(), "parent".into()).unwrap(); }
+        "folder" | "same" | "inner" => {
+            a.delete_folder("w".into(), "parent".into()).unwrap();
+            if action != "folder" {
+                advance(61_000);
+                let folder = if action == "same" { "parent" } else { "nested" };
+                b.delete_folder("w".into(), folder.into()).unwrap();
+                concurrent = Some(b.store.replica_local().unwrap().items[&tab].lifecycle_changed_at);
+            }
+        }
         "space" | "profile" => {
             a.live_delete_space("w".into(), "keep".into()).unwrap();
             if action == "profile" {
@@ -3989,16 +4000,23 @@ fn delete_around_archived_folder(outward: bool, action: &str) {
             assert_eq!(view.items[id].profile_id, before.items[id].profile_id);
         }
         if action == "expiry" { assert!(!view.items.contains_key(&old)); }
-        if action == "folder" {
+        if matches!(action, "folder" | "same" | "inner") {
+            assert_eq!(ancestor.is_some(), outward);
             assert_eq!(retention_row(w, &old), original);
             for id in [&tab, &split.split] {
                 let item = &view.items[id];
                 assert_eq!(item.lifecycle, Lifecycle::Archived);
                 assert_eq!(item.membership.parent, None);
-                assert_eq!(item.lifecycle_changed_at, changed.items[&tab].lifecycle_changed_at);
+                assert!(item.lifecycle_changed_at == changed.items[&tab].lifecycle_changed_at
+                    || concurrent == Some(item.lifecycle_changed_at));
                 let (at, marker) = retention_row(w, id);
                 assert_eq!(at, Some(item.lifecycle_changed_at));
-                assert!(marker.unwrap() > original.1.unwrap());
+                assert_eq!((at, marker), retention_row(&a, id));
+                if outward {
+                    assert!(marker == Some(deletion) || concurrent.is_some() && marker == Some(deletion + 61_000));
+                } else {
+                    assert_eq!(marker, None);
+                }
             }
             for id in [&pane, &split.pane] {
                 assert_eq!(view.items[id].membership.parent.as_ref(), Some(&split.split));
@@ -4086,4 +4104,155 @@ fn invalid_edit_holds_the_deletion() {
     assert!(!view.spaces.iter().any(|s| s.id == "gone"));
     assert!(!view.items.contains_key(&id));
     same_contents(&a, b);
+}
+
+#[test]
+#[ignore]
+fn delete_same_folder_concurrently() { delete_around_archived_folder(true, "same"); }
+
+#[test]
+#[ignore]
+fn delete_inner_folder_concurrently() { delete_around_archived_folder(true, "inner"); }
+
+fn exempt_folder(subfolder: bool, siblings: usize) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>) {
+    FIXED_TIME.store(true, SeqCst);
+    let w = || "w".to_owned();
+    let (a, mac, dir) = populated_workspace(3);
+    a.register_regular_profiles(vec!["Default".into(), "Profile 1".into()]).unwrap();
+    let load = |json: &str| {
+        assert!(a.import_arc_sidebar(w(), json.into(), None, None, None, None, None).unwrap().workspace_refusal.is_none());
+    };
+    load(include_str!("../../tests/folder/outer.json"));
+    a.live_delete_space(w(), "space-x".into()).unwrap();
+    load(include_str!("../../tests/folder/without-inner.json"));
+    let mut data: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/folder/new-profile.json")).unwrap();
+    let items = data["sidebar"]["containers"][1]["items"].as_array_mut().unwrap();
+    if subfolder {
+        items[5]["childrenIds"] = serde_json::json!(["arc-tab", "sub"]);
+        items[9]["parentID"] = serde_json::json!("sub");
+        items.extend([serde_json::json!("sub"), serde_json::json!({
+            "id":"sub","parentID":"arc-inner","childrenIds":["arc-new"],"title":"Sub","data":{"list":{}}
+        })]);
+    }
+    for i in 0..siblings {
+        let id = serde_json::json!(format!("ordinary-{i}"));
+        items[3]["childrenIds"].as_array_mut().unwrap().push(id.clone());
+        items.extend([id.clone(), serde_json::json!({
+            "id":id,"parentID":"arc-outer","childrenIds":[],
+            "data":{"tab":{"savedURL":format!("https://ordinary.test/{i}")}}
+        })]);
+    }
+    load(&data.to_string());
+    let backup = dir.join("before").display().to_string();
+    let g = a.prepare_replica_genesis(loopback().into(), GENERATION.to_vec(), backup.clone(), "{}".into()).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    let group = g.confirm_replica_provision(public_key(&OPERATOR).to_vec(), proof, mac.clone()).unwrap();
+    let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
+    group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap();
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let before = a.store.replica_local().unwrap();
+    assert!(before.is_archived("arc-new"));
+    assert_eq!(before.items["arc-new"].lifecycle, ararat_core::model::Lifecycle::Unloaded);
+    (a, mac, dir, group)
+}
+
+#[test]
+#[ignore]
+fn exempt_parent_stays() {
+    let (a, mac, _, group) = exempt_folder(true, 0);
+    a.delete_folder("w".into(), "sub".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert!(a.store.replica_local().unwrap().items.contains_key("arc-inner"));
+    assert_eq!(retention_row(&a, "arc-new").1, None);
+}
+
+#[test]
+#[ignore]
+fn exempt_tab_restored_then_archived() {
+    let (a, mac, _, group) = exempt_folder(false, 0);
+    a.delete_folder("w".into(), "arc-outer".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(retention_row(&a, "arc-new").1, None);
+    a.restore_item("w".into(), "arc-new".into(), None).unwrap();
+    a.archive_item("w".into(), "arc-new".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert!(retention_row(&a, "arc-new").1.is_some());
+}
+
+fn concurrent_exempt_deletion(held: bool) {
+    let (a, mac, dir, group) = exempt_folder(false, if held { 500 } else { 1 });
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    install(&peer, &other).unwrap();
+    converge(&a, &mac, &group, &peer, &other);
+    if held {
+        let pinned = "home:pinned".to_owned();
+        let mut live = a.workspace.lock().unwrap();
+        let profile = live.logical_profile_id("Default");
+        let mut ops = vec![];
+        for item in live.items.values() {
+            if matches!(item.id.as_str(), "arc-outer" | "arc-inner" | "arc-new")
+                || item.id.starts_with("ordinary-")
+            {
+                let mut item = item.clone();
+                item.profile_id = profile;
+                if item.id == "arc-outer" {
+                    item.membership.parent = Some(pinned.clone());
+                }
+                ops.push(Op::Put(Record::Item(item)));
+            }
+        }
+        for op in &ops { live.apply(op); }
+        a.store.write_confirmed(ops).unwrap();
+        drop(live);
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 1);
+    }
+    b.delete_folder("w".into(), "arc-outer".into()).unwrap();
+    advance(61_000);
+    a.delete_folder("w".into(), "arc-outer".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &peer.1), 0);
+    converge(&a, &mac, &group, &peer, &other);
+    for store in [&a, &b] {
+        let view = store.store.replica_local().unwrap();
+        assert!(!view.items.contains_key("arc-outer"));
+        assert!(view.is_archived("arc-new") && view.is_archived("ordinary-0"));
+        assert_eq!(retention_row(store, "arc-new").1, None);
+        assert!(retention_row(store, "ordinary-0").1.is_some());
+    }
+}
+
+#[test]
+#[ignore]
+fn both_delete_exempt_folder() { concurrent_exempt_deletion(false); }
+
+#[test]
+#[ignore]
+fn both_delete_exempt_folder_during_hold() { concurrent_exempt_deletion(true); }
+
+#[test]
+#[ignore]
+fn delete_folder_keeps_an_exempt_tab() {
+    let w = || "w".to_owned();
+    let (a, mac, _, group) = exempt_folder(false, 0);
+    a.delete_folder(w(), "arc-outer".into()).unwrap();
+    let new = gone_tab(&a, "new");
+    a.archive_item(w(), new.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(retention_row(&a, "arc-new").1, None);
+    assert!(retention_row(&a, &new).1.is_some());
+    for _ in 0..27 {
+        advance(14 * 86_400_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    }
+    let view = a.store.replica_local().unwrap();
+    assert!(view.is_archived("arc-new"));
+    assert!(!view.items.contains_key(&new));
 }
