@@ -57,6 +57,9 @@ import Testing
     var pages: [PopupNavigationTab] = []
     @objc(tabs) func tabs() -> [Any] { pages }
     @objc(setProfileDirectory:) func setProfileDirectory(_ profile: String) -> Bool { true }
+    var extensions: [[String: Any]] = []
+    @objc(extensionActionsWithIconSize:)
+    func extensionActions(withIconSize size: UInt) -> [[String: Any]] { extensions }
     @objc(extensionManagementURL:) func extensionManagementURL(_ id: String) -> String? { "chrome://extensions/?id=\(id)" }
     @objc(navigationTarget) func navigationTarget() -> NSDictionary? { nil }
     @objc(navigateLittleWindow:) func navigateLittleWindow(_ url: String) -> Bool { navigated.append(url); pageURL = url; return true }
@@ -66,6 +69,36 @@ import Testing
         openedProfiles.append(profile)
         return true
     }
+}
+
+@Test @MainActor
+func littleWindowExtensionsRefreshAfterOpening() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let host = LittleWindowNavigationHost()
+    host.profile = "Profile 1"
+    let api = try #require(host as? any ARWindowHostAPI)
+    let popup = PopupHost()
+    popup.host = api
+    popup.rootView.addSubview(popup.card)
+    host.value.contentView = popup.rootView
+    let origin = Runtime(windowID: "origin")
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: host.profile,
+                                            frame: .zero, url: nil, commandBarVisible: false)
+    host.value.animationBehavior = .none
+    host.value.orderFront(nil)
+    defer {
+        controller.close()
+        popup.littleWindow = nil
+        host.value.orderOut(nil)
+    }
+
+    controller.bar.checkClickExtensions()
+    try #require(controller.checkExtensionPanel?.checkItems == [])
+
+    host.extensions = [["id": "loaded-extension", "enabled": true]]
+    popup.extensionActionsChanged(forWindowHost: api)
+    #expect(controller.checkExtensionPanel?.checkItems == ["loaded-extension"])
 }
 
 @Test @MainActor
