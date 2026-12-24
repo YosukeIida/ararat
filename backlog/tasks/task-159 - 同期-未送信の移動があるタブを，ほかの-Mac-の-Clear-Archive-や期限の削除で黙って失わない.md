@@ -4,7 +4,7 @@ title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear A
 status: To Do
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-24T04:44:51Z'
+updated_date: '2026-12-24T04:46:19Z'
 labels: []
 dependencies: []
 priority: high
@@ -71,4 +71,6 @@ ordinal: 165000
 2026-12-24（558，559）: Clear Archive の送信の前に同期から外された Mac では，待っていた項目が DB に残ったまま Archive の一覧から隠れ，次の Clear の対象にもならない．旧方式は，外された時に待ちを解除していた．参加し直しても前の Clear は送られず，項目が Archive に再び出る．失う物は無い．直し: 外された時に待ちの Clear を解除し，項目を一覧に戻す．
 
 2026-12-24（560）: 相手がフォルダを削除し，受信前に手元で中のタブを Archive から戻すと，両方の Mac で Archive に入り，通知は無い．DB には残り，受信の後にもう一度戻せば Today に残る．旧方式での同じ順は未確認．
+
+2026-12-24（新しい損失の検査で発見）: Space を削除した直後に Clear Archive すると，確認の一覧に出ていた項目が Archive に残ることがある．もう一度 Clear すれば消える．TASK-178 の前からある．条件は未特定で，決まった手順では再現しない．
 <!-- SECTION:NOTES:END -->
