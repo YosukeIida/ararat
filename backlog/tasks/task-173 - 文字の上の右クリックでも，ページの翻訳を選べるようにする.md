@@ -4,9 +4,9 @@ title: 文字の上の右クリックでも，ページの翻訳を選べるよ�
 status: Review
 assignee: []
 created_date: '2026-12-24T02:36:02Z'
-updated_date: '2026-12-24T22:47:10Z'
+updated_date: '2026-12-24T23:22:54Z'
 labels:
-  - unit:text-menu-translate
+  - unit:text-menu-translate-check-fix
 dependencies:
   - TASK-191
 references:

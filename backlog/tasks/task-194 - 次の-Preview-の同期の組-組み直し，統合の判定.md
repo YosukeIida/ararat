@@ -4,9 +4,9 @@ title: '次の Preview の同期の組: 組み直し，統合の判定'
 status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:19Z'
-updated_date: '2026-12-24T23:20:08Z'
+updated_date: '2026-12-24T23:22:54Z'
 labels:
-  - unit:sync-bundle
+  - unit:sync-set
 dependencies:
   - TASK-193
 references:

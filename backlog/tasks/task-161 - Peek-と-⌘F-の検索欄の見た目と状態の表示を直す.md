@@ -4,7 +4,7 @@ title: Peek と ⌘F の検索欄の見た目と状態の表示を直す
 status: Review
 assignee: []
 created_date: '2026-12-23T18:33:06Z'
-updated_date: '2026-12-24T20:23:13Z'
+updated_date: '2026-12-24T23:22:56Z'
 labels: []
 dependencies: []
 priority: medium
@@ -39,4 +39,6 @@ owner の決定（2026-12-24）．いまの画面: ~/.config/herdr-agent-team/ar
 残りは画面の確認だけ．画面の確認をまとめる task で見る
 
 実装済み．レビューの子は動いていない．残りは VM での画面の確認で，TASK-195 でまとめて行う（未着手）
+
+2026-12-25: 統合は済み．画面の確認だけが残り，誰も担当していなかった．097・173・197 の VM の確認で一緒に見る
 <!-- SECTION:NOTES:END -->

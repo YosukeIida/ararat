@@ -1,12 +1,12 @@
 ---
 id: TASK-097
 title: キーボードナビゲーションが入のとき，Clear Archive の確認の Tab の輪を一覧も通して回す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-18T09:13:35Z'
-updated_date: '2026-12-24T22:47:43Z'
+updated_date: '2026-12-24T23:22:55Z'
 labels:
-  - unit:clear-archive-tab-loop
+  - unit:clear-archive-tab-loop-fix
 dependencies: []
 references:
   - >-
@@ -39,4 +39,6 @@ design の前面の VM（focusring-design-2.md）: キーボードナビゲー�
 2026-12-25: 直し直した（3f77cbc5）．AppKit のキーの順に頼らず，このシートの Tab だけを受け取って次の部品へ移す．親が差分を読み，問題なし．検証の子が Swift の試験を流している．次は VM
 
 2026-12-25: 検証の子が Swift 41 件を流して合格（3f77cbc5）．次は VM
+
+直しと Swift の試験は済み．engine の build の後，検証の子が VM で見直す
 <!-- SECTION:NOTES:END -->

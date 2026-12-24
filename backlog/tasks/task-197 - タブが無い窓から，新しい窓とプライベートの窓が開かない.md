@@ -1,12 +1,12 @@
 ---
 id: TASK-197
 title: タブが無い窓から，新しい窓とプライベートの窓が開かない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-updated_date: '2026-12-24T22:45:29Z'
+updated_date: '2026-12-24T23:22:56Z'
 labels:
-  - unit:empty-window-new-window
+  - unit:empty-window-tabs-fix
 dependencies: []
 references:
   - >-
@@ -47,4 +47,6 @@ ordinal: 203000
 2026-12-25: VM で新しい窓とプライベートの窓は合格．Delete Browsing Data，Downloads，Extensions はタブが選ばれず本文が空のまま．検査 empty は phase 21 で時間切れ．新しい子（Codex）が直している
 
 2026-12-25: 直した（e2feba11）．画面が空の間は選択中のタブを伝えない処理が原因．検査 empty は，検査中に窓が表示されないことを見落としていた．親が差分を読み，問題なし．次は engine の build と VM
+
+直しと Swift の試験は済み．engine の build の後，検証の子が VM で見直す
 <!-- SECTION:NOTES:END -->

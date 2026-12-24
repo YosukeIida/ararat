@@ -4,9 +4,9 @@ title: Show Recovery Phrase で本人確認が通らないときに，理由を�
 status: Review
 assignee: []
 created_date: '2026-12-18T06:35:27Z'
-updated_date: '2026-12-24T21:16:50Z'
+updated_date: '2026-12-24T23:22:53Z'
 labels:
-  - unit:recovery-phrase-auth
+  - unit:recovery-phrase-auth-fix
 dependencies: []
 references:
   - >-
