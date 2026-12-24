@@ -763,7 +763,7 @@ impl Replica<'_> {
                     for action in records::reflect(local, &workspace, &op.key, Some(&merged), &BTreeSet::new(), 0)? {
                         workspace.apply(&action);
                     }
-                    self.image.state.repair_replica(&mut workspace)?;
+                    workspace.repair_tree();
                     if let Some(fixed) = records::project(&workspace)?.remove(&op.key) {
                         op.body = Some(fixed);
                         changed = true;
@@ -826,7 +826,15 @@ impl Replica<'_> {
             }
         }
         if !ancestors.is_empty() {
-            let projected = records::project(&self.workspace(local)?)?;
+            let mut workspace = self.workspace(local)?;
+            for key in &ancestors {
+                let raw = self.image.state.winning().get(key).and_then(|e| e.operation.body.as_deref());
+                for action in records::reflect(local, &workspace, key, raw, &BTreeSet::new(), 0)? {
+                    workspace.apply(&action);
+                }
+            }
+            workspace.repair_tree();
+            let projected = records::project(&workspace)?;
             for key in ancestors {
                 if repaired.ops.iter().any(|op| op.key == key) { continue; }
                 let Some(body) = projected.get(&key) else { continue };
