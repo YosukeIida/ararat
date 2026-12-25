@@ -357,6 +357,11 @@ final class SyncSettingsModel: ObservableObject {
         phrase = nil
     }
 
+    func repair(_ damage: SyncLocalDamage) {
+        closePhraseReveal()
+        run { try $0.repairSync(damage) }
+    }
+
     func finishPhrase(saved: Bool) {
         guard saved, !busy, let phrase else { return }
         self.phrase = nil
@@ -530,6 +535,88 @@ extension SyncResetReview {
     }
 }
 
+private struct PhraseRevealStatus: View {
+    @ObservedObject var model: SyncSettingsModel
+
+    var body: some View {
+        switch model.phraseReveal {
+        case .authenticating:
+            HStack {
+                ProgressView("Waiting for authentication…").controlSize(.small)
+                Button("Cancel", action: model.cancelPhraseAuthentication)
+                    .accessibilityLabel("Cancel recovery phrase authentication")
+            }
+        case .reading:
+            ProgressView("Loading the recovery phrase…").controlSize(.small)
+        case .waitingForOperation:
+            Text("Wait for the current sync operation to finish, then choose Show Recovery Phrase again.")
+        case .failed(let reason):
+            Text(verbatim: reason).foregroundStyle(.red).textSelection(.enabled)
+        case .loadFailed(let message, let syncRequired):
+            Text(verbatim: message).foregroundStyle(.red).textSelection(.enabled)
+            if syncRequired {
+                Button("Sync Now") { model.run { $0.retry() } }
+                    .disabled(model.busy || model.status.receiving)
+            }
+        case .idle:
+            EmptyView()
+        }
+    }
+}
+
+private struct PhraseSheet: ViewModifier {
+    @ObservedObject var model: SyncSettingsModel
+    var enabled = true
+    @State private var phraseStored = false
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(get: { enabled && model.phrase != nil }, set: { if !$0 { model.phrase = nil } })) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Recovery phrase").font(.title2)
+                Text("Store these 24 words somewhere you can access if you lose every synced Mac.")
+                if let phrase = model.phrase {
+                    Text(phrase.words).font(.system(.body, design: .monospaced)).textSelection(.disabled)
+                        .accessibilityIdentifier("sync-recovery-words")
+                }
+                Toggle("I saved all 24 words in order", isOn: $phraseStored)
+                Button("Done") { model.finishPhrase(saved: phraseStored) }
+                    .disabled(!phraseStored || model.busy).keyboardShortcut(.defaultAction)
+            }
+            .padding(24).frame(width: 480)
+            .onDisappear { phraseStored = false }
+        }
+    }
+}
+
+struct SyncRepairConfirmation: View {
+    @ObservedObject var model: SyncSettingsModel
+    let damage: SyncLocalDamage
+    let close: () -> Void
+
+    var body: some View {
+        SyncDeviceConfirmation(title: "Repair sync on this Mac?", action: "Repair", destructive: damage != .position, confirm: {
+            close()
+            model.repair(damage)
+        }, cancel: {
+            close()
+            model.closePhraseReveal()
+        }) {
+            Text(verbatim: damage.message)
+            if let notice = damage.phraseNotice(saved: model.status.phraseSaved) {
+                Text(verbatim: notice).background { SettingsMarker(id: "sync-repair-phrase-notice", text: notice) }
+                if model.status.phraseSaved {
+                    Button("Show Recovery Phrase", action: model.revealPhrase)
+                        .disabled(model.busy || model.status.receiving)
+                        .background { SettingsMarker(id: "sync-repair-phrase") }
+                    PhraseRevealStatus(model: model)
+                }
+            }
+            Text(verbatim: damage.consequence)
+        }
+        .modifier(PhraseSheet(model: model))
+    }
+}
+
 struct SyncSettingsPane: View {
 
 
@@ -545,7 +632,6 @@ struct SyncSettingsPane: View {
     @State private var operatorKey = ""
     @State private var pairingLink = ""
     @State private var pairingCode = ""
-    @State private var phraseStored = false
     @State private var confirmation: SyncResetReview?
     @State private var modal: Confirmation?
     @State private var confirmPairingExit = false
@@ -647,7 +733,8 @@ struct SyncSettingsPane: View {
                     }
                 }
             }
-            if model.status.recovery == .unavailable || model.status.resumingPairing && !model.status.setupAvailable {}
+            if model.status.damage != nil { operations }
+            else if model.status.recovery == .unavailable || model.status.resumingPairing && !model.status.setupAvailable {}
             else if let preview = model.preview { previewCard(preview) }
             else if model.rootMode == .recovery || model.rootMode == .newPhrase { recoverySetup }
             else if model.status.recovery.blocksSync || model.status.rotating || model.status.rotation == .review || model.status.restoredWriter != nil { operations }
@@ -709,21 +796,7 @@ struct SyncSettingsPane: View {
             if model.preview != nil && model.status.recoverySelection != nil { clearRecovery() }
         }
         .sheet(item: $modal, content: confirmationSheet)
-        .sheet(isPresented: Binding(get: { model.phrase != nil }, set: { if !$0 { model.phrase = nil } })) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Recovery phrase").font(.title2)
-                Text("Store these 24 words somewhere you can access if you lose every synced Mac.")
-                if let phrase = model.phrase {
-                    Text(phrase.words).font(.system(.body, design: .monospaced)).textSelection(.disabled)
-                        .accessibilityIdentifier("sync-recovery-words")
-                }
-                Toggle("I saved all 24 words in order", isOn: $phraseStored)
-                Button("Done") { model.finishPhrase(saved: phraseStored) }
-                    .disabled(!phraseStored || model.busy).keyboardShortcut(.defaultAction)
-            }
-            .padding(24).frame(width: 480)
-            .onDisappear { phraseStored = false }
-        }
+        .modifier(PhraseSheet(model: model, enabled: !repairing))
     }
 
     private var statusCard: some View {
@@ -901,28 +974,7 @@ struct SyncSettingsPane: View {
                 Button("Show Recovery Phrase", action: model.revealPhrase)
             }
             .disabled(model.busy || model.status.receiving)
-            switch model.phraseReveal {
-            case .authenticating:
-                HStack {
-                    ProgressView("Waiting for authentication…").controlSize(.small)
-                    Button("Cancel", action: model.cancelPhraseAuthentication)
-                        .accessibilityLabel("Cancel recovery phrase authentication")
-                }
-            case .reading:
-                ProgressView("Loading the recovery phrase…").controlSize(.small)
-            case .waitingForOperation:
-                Text("Wait for the current sync operation to finish, then choose Show Recovery Phrase again.")
-            case .failed(let reason):
-                Text(verbatim: reason).foregroundStyle(.red).textSelection(.enabled)
-            case .loadFailed(let message, let syncRequired):
-                Text(verbatim: message).foregroundStyle(.red).textSelection(.enabled)
-                if syncRequired {
-                    Button("Sync Now") { model.run { $0.retry() } }
-                        .disabled(model.busy || model.status.receiving)
-                }
-            case .idle:
-                EmptyView()
-            }
+            PhraseRevealStatus(model: model)
             Button("Change Recovery Phrase…") { reviewRotation([]) }.disabled(!canRotate)
         }
         .onDisappear {
@@ -1027,6 +1079,12 @@ struct SyncSettingsPane: View {
                     Button("Cancel Recovery", action: model.cancelRecovery)
                 }
             }
+        } else if let damage = status.damage {
+            card("Restore sync on this Mac") {
+                Text(verbatim: damage.message)
+                Button("Repair Sync…") { modal = .repair(damage) }
+                    .background { SettingsMarker(id: "sync-repair", text: damage.message) }
+            }
         } else if let writer = status.restoredWriter {
             card("Restore sync on this Mac") {
                 if let message = status.operationMessage { Text(verbatim: message) }
@@ -1072,12 +1130,17 @@ struct SyncSettingsPane: View {
         }
     }
 
+    private var repairing: Bool {
+        if case .repair = modal { true } else { false }
+    }
+
     private enum Confirmation: Identifiable {
         case rotation(SyncReplicaRotationReview)
         case join(WorkspaceSyncStatus.Removal, SyncInitialPreview)
         case replacement(WorkspaceSync.Replacement, Bool)
+        case repair(SyncLocalDamage)
         var id: Int {
-            switch self { case .rotation: 0; case .join: 1; case .replacement: 2 }
+            switch self { case .rotation: 0; case .join: 1; case .replacement: 2; case .repair: 3 }
         }
     }
 
@@ -1121,6 +1184,8 @@ struct SyncSettingsPane: View {
                 Text("The devices listed below will stop syncing. Save the new recovery phrase when recovery finishes.")
                 SyncRemovalSummary(removal)
             }
+        case .repair(let damage):
+            SyncRepairConfirmation(model: model, damage: damage) { modal = nil }
         case .replacement(let review, let pins):
             SyncDeviceConfirmation(title: review.title, action: review.discards ? "Discard and Match" : review.reset == nil ? "Replace" : "Match",
                                    destructive: review.discards, confirm: {

@@ -158,6 +158,7 @@ extension WorkspaceSyncStatus {
             return Self.changedReview
         default: break
         }
+        if let damage { return damage.message }
         if restoredWriter != nil {
             if let replacementCheckHeading { return replacementCheckHeading }
             if failureKind == .replacementHistoryNotCovered { return error }
@@ -180,6 +181,30 @@ extension WorkspaceSyncStatus {
             }
             return name.map { "Removing “\($0)”…" } ?? "Changing the recovery phrase…"
         }
+    }
+}
+
+extension SyncLocalDamage {
+    var message: String {
+        "Ararat can’t read some of the sync data saved on this Mac. " + (self == .position
+            ? "Your spaces, tabs and unsent edits stay on this Mac."
+            : "Your spaces and tabs stay on this Mac, including tabs you added.")
+    }
+
+    var consequence: String {
+        if self == .position {
+            return "Ararat will remove the damaged record. If asked, choose Review Replacement to sync again. If this Mac hasn’t synced for a long time, the next step may ask you to discard its unsent edits to match the sync group. Without this record, Ararat can’t tell whether the sync server is hiding newer changes."
+        }
+        let deleted = self == .state ? " Tabs you deleted on other Macs may also come back on all your Macs." : ""
+        let moved = self == .state ? "moved, archived or restored" : "moved or archived"
+        return "Ararat will remove any sync keys saved on this Mac. You’ll need another Mac in the group or the recovery phrase. If this is the only Mac in the group, you’ll need the recovery phrase. If your latest changes weren’t sent, tabs you \(moved) may appear twice, items you deleted may come back, and settings and shortcuts you reset may change back.\(deleted) Afterward, remove this Mac’s earlier entry under Devices."
+    }
+
+    func phraseNotice(saved: Bool) -> String? {
+        if self == .position { return nil }
+        return saved
+            ? "This Mac still has a recovery phrase saved. If you don’t have a copy, save it before you repair. If the phrase was changed on another Mac, the one saved here may no longer work."
+            : "Ararat can’t read a recovery phrase on this Mac. Use the copy you saved, or pair with another Mac in the group."
     }
 }
 

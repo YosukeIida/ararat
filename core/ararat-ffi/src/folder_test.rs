@@ -162,6 +162,36 @@ fn stay_in_split_after_reimport() {
 }
 
 #[test]
+fn reimport_keeps_space_container_ids() {
+    let (path, ws) = start("reimport-roots");
+    let roots = |ws: &WorkspaceStore| {
+        let workspace = ws.workspace.lock().unwrap();
+        let space = workspace.spaces.iter().find(|s| s.id == "space-x").unwrap();
+        (space.pinned.clone(), space.today.clone(), space.favorites.clone())
+    };
+    import(&ws, FIRST);
+    let before = roots(&ws);
+    assert_eq!(before.0, "pin-x");
+    assert_eq!(before.1, "day-x");
+    assert_eq!(before.2.as_deref(), Some("space-x:favorites"));
+    for json in [
+        OUTER,
+        WITHOUT_INNER,
+        NEW_PROFILE,
+        include_str!("../tests/folder/reversed.json"),
+        FIRST,
+    ] {
+        import(&ws, json);
+        assert_eq!(roots(&ws), before);
+    }
+    ws.store.flush().unwrap();
+    drop(ws);
+    let ws = reopen(&path);
+    import(&ws, OUTER);
+    assert_eq!(roots(&ws), before);
+}
+
+#[test]
 fn changed_profile_after_reimport() {
     let (path, ws) = start("profile");
     changed_import(&ws);

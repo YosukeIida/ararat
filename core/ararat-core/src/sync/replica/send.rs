@@ -167,6 +167,28 @@ impl Image {
         Ok(local.empty_splits(deleted, Some(&shared), &pending))
     }
 
+    fn rebased_edit(&self, op: &Operation, before: Option<Vec<u8>>, shared: Option<&[u8]>) -> Result<records::Edit> {
+        let mut after = op.body.clone();
+        if let (Some(old), Some(mut new), Some(current)) = (
+            item_body(&op.key, before.as_deref())?,
+            item_body(&op.key, after.as_deref())?,
+            item_body(&op.key, shared)?,
+        )
+            && old.membership.parent == new.membership.parent
+            && current.membership.parent != old.membership.parent
+            && current.membership.parent.as_ref().is_some_and(|parent| {
+                self.state
+                    .winning()
+                    .get(&Key::v1("item", parent))
+                    .is_none_or(|row| row.operation.verb != Verb::Delete)
+            })
+        {
+            new.membership = old.membership;
+            after = Some(serde_json::to_vec(&new)?);
+        }
+        records::Edit::between(op.key.clone(), before, after)
+    }
+
     fn operations(
         &self,
         keys: &ItemKeys,
@@ -212,7 +234,7 @@ impl Image {
             } else {
                 op.verb
             };
-            let edit = records::Edit::between(op.key.clone(), before.clone(), op.body.clone())?;
+            let edit = self.rebased_edit(op, before.clone(), raw)?;
             let mut updated = edit.operation(verb, clock, raw)?;
             if op.key.kind == "item"
                 && let Some(body) = &updated.body
@@ -791,7 +813,7 @@ impl Replica<'_> {
             let restoring = item.state == records::ItemState::Live
                 && former.as_ref().is_some_and(|row| row.state == records::ItemState::Archived);
             if accepted && !restoring { continue; }
-            let edit = records::Edit::between(op.key.clone(), before.clone(), op.body.clone())?;
+            let edit = self.image.rebased_edit(op, before.clone(), shared)?;
             let Some(merged) = edit.reapply(shared).map_err(records::ApplyError::error)? else { continue };
             let destination: records::ItemBody = serde_json::from_slice(&merged).map_err(Error::from)?;
             let inherited_restore_parent = restoring && former.as_ref().is_some_and(|row| row.membership.parent == destination.membership.parent);

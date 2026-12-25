@@ -4,7 +4,7 @@ title: '同期: 手元の確認用データが壊れて止まった Mac が，�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-updated_date: '2026-12-25T19:44:30Z'
+updated_date: '2026-12-25T22:09:25Z'
 labels:
   - unit:local-damage-exits
 dependencies: []
@@ -45,4 +45,12 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 2026-12-26: 単位 B のレビューは合格（reports/local-damage-repair-review-final.txt）．正常な途中の状態の誤判定は 360 件の試験で 0．フレーズでの復旧の途中だけは Membership と判定されるので，画面の側で出さない（必須）．単位 C（画面，仕上げ，仕様書）を子（Claude，local-damage-screen）に渡した．DeepSeek の環境では Swift を build できないため．残るまれな壊れ方は TASK-229 に分けた
 
 2026-12-26: 単位 A を develop に統合した．再確認は合格（reports/unreadable-record-recheck-final.txt）．残る点: 端末を外す復旧の記録を書き直した後，導入の前に preview.3 へ戻すと，復旧が進まない（新しい版に戻せば進む）．リリースノートに書く
+
+2026-12-26: 単位 C（画面，仕上げ，仕様書）が届いた（local-damage-screen，6347af47）．Swift の全試験（436 と 1117），中継 167 件が合格．検査は 5 万件で 2 回目から 1.6 秒．親が差分を読んだ．別の子（Claude）がレビュー中．VM で見る画面の一覧は reports/local-damage-screen-final.txt
+
+2026-12-26: 単位 C を develop に統合した．レビューは合格（reports/local-damage-screen-review-final.txt）．正常な Mac に操作が出る道は見つからない．公開の前の仕上げとして，鍵を消す前に復旧フレーズを控えられるようにすることと，確認の文の追加を子（Claude，repair-phrase-first）に渡した
+
+2026-12-26: 仕上げ（鍵を消す前に復旧フレーズを控える，確認の文，検査の繰り返しの抑制）を develop に統合した（17740227）．Swift の全試験と中継 145 件が合格．親が差分を読み，24 語が状態やログに残らないことを確かめた．残りは VM での画面の確認
+
+2026-12-26: VM（macOS 27）で確認した（reports/verify-vm-gate029-final.txt）．正常な Mac に修復は出ない．image の破損，行の欠落，anchor の破損，端末の鍵の欠落から，画面の操作だけで Up to date に戻り，未送信のタブも残った．修復の途中の強制終了からも戻れた．pin の破損は macOS が項目ごと捨てるので「pin が無い」道になり，戻れた
 <!-- SECTION:NOTES:END -->

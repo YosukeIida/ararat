@@ -1,0 +1,25 @@
+---
+id: TASK-230
+title: 並べ替えと移動の重なりの，残る小さい点
+status: To Do
+assignee: []
+created_date: '2026-12-25T21:23:06Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 236000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-227 のレビュー（reports/reorder-keeps-move-review-final.txt の (b)）で見つかった．1. 相手が入れたフォルダや分割を，自分が 1 回の同期で消し，同じタブを並べ替えると，タブは Today に残るが，自分の並びが失われる（send.rs の rebased_edit が，自分の未送信の削除を見ていない．docs/sync-protocol.md:78 の例外に反する）．2. 自分がタブを動かして元へ戻した編集が，送信の前に 1 つにまとまると並べ替えとみなされ，相手の移動が優先される．間に受信があると自分の場所が優先される．どちらを正とするかを規則に書く．3. docs/sync-protocol.md:199 の「後の側が勝つ」が今の動作と違う．4. 非同期の Store::write が断られると，断られた行が残り，後の保存も失敗する（今は届く道が無い）．5. 前からある: 保留中の復元に相手の削除が重なると，未送信が 1 件残り続ける（10 組）．再現の道具は data/task214/review-227-matrix.rs
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 1 の並びが残る．直す前に失敗する試験がある
+- [ ] #2 2 の規則が仕様書（日英）に書かれ，受信の時機で結果が変わらない
+- [ ] #3 3 の記述が今の動作と合う
+- [ ] #4 5 の原因が分かり，未送信が残り続けない
+<!-- AC:END -->

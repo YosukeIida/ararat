@@ -38,6 +38,13 @@ impl Credentials {
 }
 
 #[uniffi::export]
+pub fn sync_saved_phrase(bytes: Vec<u8>) -> Result<String, CoreError> {
+    let saved = Credentials::read(bytes)?;
+    let secrets = EpochSecrets { content: Zeroizing::new(saved.content), recovery: Zeroizing::new(saved.recovery) };
+    Ok(secrets.phrase()?.to_string())
+}
+
+#[uniffi::export]
 impl WorkspaceStore {
     pub fn review_replica_rotation(
         &self, bytes: Vec<u8>, lost: Vec<Vec<u8>>, platform: Arc<dyn SyncPlatform>,

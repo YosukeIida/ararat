@@ -77,6 +77,8 @@ pub struct Mac {
     page_limit: Mutex<Option<u64>>,
     on_read: Mutex<Option<Box<dyn Fn() + Send>>>,
     pins: Mutex<Option<Vec<u8>>>,
+    lock_pin: std::sync::atomic::AtomicBool,
+    forge: Mutex<Option<&'static str>>,
     lose_reply: Mutex<Option<String>>,
     commit_bodies: Mutex<Option<Vec<Vec<u8>>>>,
     admission_timeout: std::sync::atomic::AtomicBool,
@@ -155,6 +157,7 @@ impl SyncPlatform for Mac {
         true
     }
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
+        if self.lock_pin.load(SeqCst) { return Err(invalid("Keychain is locked")); }
         if let Some(check) = self.on_read.lock().unwrap().as_ref() {
             check();
         }
@@ -297,6 +300,43 @@ impl SyncPlatform for Mac {
         }
         let (status, body, retry_after) =
             send(&q.method, &q.url, q.headers.into_iter().collect(), &q.body);
+        let forge = self.forge.lock().unwrap().take();
+        if status == 200 && let Some(kind) = forge {
+            let tampered = match kind {
+                "roster" if q.url.contains("/bootstrap?") => {
+                    let mut reply = decode(&body, 2 * LOG_LIMIT).unwrap();
+                    let Value::Bytes(raw) = &mut reply.as_array_mut().unwrap()[2].as_array_mut().unwrap()[0] else { panic!() };
+                    *raw.last_mut().unwrap() ^= 1;
+                    Some(encode(&reply))
+                }
+                "batch" if q.url.ends_with("/page") => {
+                    let mut page = decode(&body, 2 * LOG_LIMIT).unwrap();
+                    let proofs = page.as_array_mut().unwrap()[1].as_array_mut().unwrap();
+                    let Value::Bytes(raw) = &mut proofs[0].as_array_mut().unwrap()[1] else { panic!() };
+                    let mut proof = decode(raw, LOG_LIMIT).unwrap();
+                    let Value::Bytes(signature) = &mut proof.as_array_mut().unwrap()[0].as_array_mut().unwrap()[1] else { panic!() };
+                    signature[0] ^= 1;
+                    *raw = encode(&proof);
+                    Some(encode(&page))
+                }
+                "ack" if q.url.ends_with("/ack") => {
+                    let mut reply = decode(&body, 2 * LOG_LIMIT).unwrap();
+                    let row = &mut reply.as_array_mut().unwrap()[0];
+                    if row.is_null() {
+                        None
+                    } else {
+                        let Value::Bytes(signature) = &mut row.as_array_mut().unwrap()[0].as_array_mut().unwrap()[1] else { panic!() };
+                        signature[0] ^= 1;
+                        Some(encode(&reply))
+                    }
+                }
+                _ => None,
+            };
+            if let Some(tampered) = tampered {
+                return Ok(SyncHttpResponse { status, retry_after, body: tampered });
+            }
+            *self.forge.lock().unwrap() = Some(kind);
+        }
         if q.url.ends_with("/time") { advance(self.time_delay.load(SeqCst)); }
         if q.url.ends_with("/page") && status == 429 {
             eprintln!("page HTTP 429 Retry-After={retry_after:?}");
@@ -9978,6 +10018,764 @@ fn expiry_flip() {
     let kb = installed.unwrap();
     let devices = restore_replica_group(kb, mac).unwrap().replica_devices().unwrap();
     assert_eq!(devices.len(), 1);
+}
+
+fn damage_pin_value(pin: &[u8]) -> Value { ciborium::from_reader(pin).unwrap() }
+fn damage_pin_bytes(value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    ciborium::into_writer(value, &mut out).unwrap();
+    out
+}
+fn damage_pin_field<'a>(value: &'a mut Value, name: &str) -> &'a mut Value {
+    let Value::Array(items) = value else { panic!("pin not array") };
+    let Value::Map(fields) = &mut items[1] else { panic!("pin not map") };
+    &mut fields.iter_mut().find(|(k, _)| k.as_text() == Some(name)).unwrap().1
+}
+fn damage_pin_field_value(value: &Value, name: &str) -> Value {
+    let mut copy = value.clone();
+    damage_pin_field(&mut copy, name).clone()
+}
+fn damage_flip_byte(value: &mut Value, index: usize) {
+    if let Value::Array(items) = value {
+        let n = u64::try_from(items[index].as_integer().unwrap()).unwrap();
+        items[index] = Value::Integer((n ^ 1).into());
+    } else if let Value::Bytes(bytes) = value {
+        bytes[index] ^= 1;
+    } else {
+        panic!("not mutable pin value");
+    }
+}
+
+fn damage_urls(store: &WorkspaceStore, part: &str) -> (usize, usize) {
+    let state = store.store.replica_local().unwrap();
+    let ids: Vec<_> = state.items.iter().filter(|(_, i)| matches!(&i.kind,
+        ararat_core::model::ItemKind::Tab { url, .. } if url.contains(part))).map(|(id, _)| id.clone()).collect();
+    let live = ids.iter().filter(|id| !state.is_archived(id)).count();
+    (live, ids.len() - live)
+}
+
+fn damage_join(b: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String) -> Vec<u8> {
+    damage_join_phrase(b, mac, group.recovery_phrase().unwrap(), backup)
+}
+
+fn damage_join_phrase(b: &Arc<WorkspaceStore>, mac: &Arc<Mac>, phrase: String, backup: String) -> Vec<u8> {
+    b.initial_sync_backup(backup.clone()).unwrap();
+    let action = start_replica_recovery(phrase, SyncDeployment {
+        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    }, mac.clone()).unwrap();
+    let preview = |choices| action.preview(backup.clone(), choices, vec![], mac.clone()).unwrap().initial;
+    let first = preview("{}".into());
+    let choices = if first.readiness { "{}".into() } else { map_profile(&first) };
+    let ready = preview(choices.clone());
+    assert!(ready.readiness, "{}", ready.preview_json);
+    action.confirm(b.clone(), SyncInitialApproval { backup, approval: ready.approval, choices, creator: false },
+        SyncReplicaRecoverySelection { lost: vec![], keep: vec![], reviewed: vec![] }, mac.clone()).unwrap();
+    for _ in 0..10 {
+        match b.advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => break,
+            _ => panic!("unexpected recovery review"),
+        }
+    }
+    mac.installed.lock().unwrap().clone().unwrap()
+}
+
+type DamagePeer = (Arc<WorkspaceStore>, Arc<Mac>, Arc<SyncGroupAction>, PathBuf, Vec<u8>, Vec<u8>, Vec<u8>);
+fn damage_peer() -> DamagePeer {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    for url in ["https://peerdel.test", "https://owndel.test", "https://shared.test"] {
+        a.create_tab("w".into(), url.into()).unwrap();
+    }
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    let find = |s: &WorkspaceStore, part: &str| s.store.replica_local().unwrap().items.iter().find(|(_, i)| matches!(&i.kind,
+        ararat_core::model::ItemKind::Tab { url, .. } if url.contains(part))).map(|(id, _)| id.clone()).unwrap();
+    let id = find(&b, "owndel");
+    b.archive_item("w".into(), id.clone()).unwrap();
+    b.delete_archive_item("w".into(), id).unwrap();
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    b.store.flush().unwrap();
+    let id = find(&a, "peerdel");
+    a.archive_item("w".into(), id.clone()).unwrap();
+    a.delete_archive_item("w".into(), id).unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    assert_eq!(damage_urls(&b, "owndel"), (0, 0));
+    let pin = other.pins.lock().unwrap().clone().unwrap();
+    drop(b);
+    (a, owner, group, dir, kb, ka, pin)
+}
+
+fn damage_open(dir: &std::path::Path, pin: Option<Vec<u8>>) -> (Arc<WorkspaceStore>, Arc<Mac>) {
+    let mac = Arc::new(Mac::default());
+    *mac.pins.lock().unwrap() = pin;
+    (open(&dir.join("b.sqlite"), mac.clone()), mac)
+}
+
+fn damage_edit(dir: &std::path::Path, sql: &str, column: &str, flip: Option<usize>) {
+    let db = rusqlite::Connection::open(dir.join("b.sqlite")).unwrap();
+    if let Some(i) = flip {
+        let mut raw: Vec<u8> = db.query_row(&format!("SELECT {column} FROM sync_replica WHERE slot=0"), [], |r| r.get(0)).unwrap();
+        let at = i % raw.len();
+        raw[at] ^= 1;
+        db.execute(sql, [raw]).unwrap();
+    } else {
+        db.execute(sql, []).unwrap();
+    }
+}
+
+fn damage_report(name: &str, a: &WorkspaceStore, b: &WorkspaceStore) {
+    for part in ["unsent", "shared"] {
+        assert_eq!(damage_urls(a, part), (1, 0), "{name}: a {part}");
+        assert_eq!(damage_urls(b, part), (1, 0), "{name}: b {part}");
+    }
+}
+
+fn damage_position(name: &str, damage: impl FnOnce(&std::path::Path, Vec<u8>) -> Vec<u8>, replace: bool) {
+    let (a, owner, _, dir, mut kb, mut ka, pin) = damage_peer();
+    let pin = damage(&dir, pin);
+    let (b, mac) = damage_open(&dir, Some(pin));
+    assert!(b.run_replica_sync(kb.clone(), mac.clone(), true, true).is_err(), "{name}");
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Position), "{name}");
+    let drop = b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).unwrap();
+    assert_eq!(drop, replace, "{name}");
+    if drop {
+        *mac.pins.lock().unwrap() = None;
+        assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None, "{name}");
+        let review = b.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+        assert!(review.reset.is_none(), "{name}");
+        kb = b.replace_replica_writer(kb, review, mac.clone()).unwrap();
+    } else {
+        assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None, "{name}");
+    }
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &mac, &mut kb);
+    assert_eq!(restore_replica_group(ka, owner).unwrap().replica_devices().unwrap().len(), 2, "{name}");
+    damage_report(name, &a, &b);
+    assert_eq!(damage_urls(&a, "owndel"), (0, 0), "{name}");
+    assert_eq!(damage_urls(&b, "peerdel"), (0, 0), "{name}");
+}
+
+fn damage_rejoin(name: &str, expected: SyncLocalDamage, keys: bool, damage: impl FnOnce(&std::path::Path, Vec<u8>) -> Vec<u8>, pair: bool) {
+    let (a, owner, _, dir, kb, mut ka, pin) = damage_peer();
+    let pin = damage(&dir, pin);
+    let (b, mac) = damage_open(&dir, Some(pin));
+    let credential = keys.then(|| kb.clone());
+    assert_eq!(b.replica_damage(credential.clone()).unwrap(), Some(expected), "{name}");
+    assert_eq!(b.replica_damage(None).unwrap(), Some(expected), "{name}");
+    if expected != SyncLocalDamage::Position && credential.is_some() {
+        assert!(b.repair_replica(credential, expected).is_err(), "{name} key first");
+        assert!(mac.pins.lock().unwrap().is_some(), "{name}");
+    }
+    drop(b);
+    let (b, mac) = damage_open(&dir, mac.pins.lock().unwrap().clone());
+    assert_eq!(b.replica_damage(None).unwrap(), Some(expected), "{name} after key");
+    assert!(b.repair_replica(None, expected).unwrap(), "{name}");
+    assert!(mac.pins.lock().unwrap().is_some(), "{name}");
+    drop(b);
+    let (b, mac) = damage_open(&dir, mac.pins.lock().unwrap().clone());
+    assert_eq!(b.replica_damage(None).unwrap(), Some(expected), "{name} after db");
+    assert!(b.repair_replica(None, expected).unwrap(), "{name} retry");
+    *mac.pins.lock().unwrap() = None;
+    assert_eq!(b.replica_damage(None).unwrap(), None, "{name}");
+    assert_eq!(b.replica_active(), expected == SyncLocalDamage::Membership, "{name}");
+    assert_eq!(b.missing_key_writer().unwrap().is_some(), expected == SyncLocalDamage::Membership, "{name}");
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let mut kb = if pair {
+        let joined = admit(&a, &owner, &current, &b, &mac, dir.join("again").display().to_string());
+        install(&joined, &mac).unwrap();
+        joined.1.credential_bytes().unwrap()
+    } else {
+        damage_join(&b, &mac, &current, dir.join("again").display().to_string())
+    };
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &mac, &mut kb);
+    assert_eq!(restore_replica_group(ka, owner).unwrap().replica_devices().unwrap().len(), 3, "{name}");
+    damage_report(name, &a, &b);
+}
+
+#[test]
+#[ignore]
+fn damage_position_pin_header() {
+    damage_position("pin header", |_, mut p| { p[0] ^= 1; p }, true);
+}
+
+#[test]
+#[ignore]
+fn damage_position_pin_members() {
+    damage_position("pin members", |_, p| {
+        let mut value = damage_pin_value(&p);
+        let Value::Array(members) = damage_pin_field(&mut value, "members") else { panic!() };
+        let Value::Array(member) = &mut members[0] else { panic!() };
+        damage_flip_byte(&mut member[0], 0);
+        damage_pin_bytes(&value)
+    }, true);
+}
+
+#[test]
+#[ignore]
+fn damage_position_anchor_column() {
+    damage_position("anchor", |d, p| { damage_edit(d, "UPDATE sync_replica SET anchor=?1", "anchor", Some(9)); p }, false);
+}
+
+#[test]
+#[ignore]
+fn damage_position_members_after_removal_uses_phrase() {
+    let (a, owner, _, dir, kb, mut ka, pin) = damage_peer();
+    let mut value = damage_pin_value(&pin);
+    let Value::Array(members) = damage_pin_field(&mut value, "members") else { panic!() };
+    let Value::Array(member) = &mut members[0] else { panic!() };
+    damage_flip_byte(&mut member[0], 0);
+    let device = sync_fixed(sync_credential_device(kb.clone()).unwrap()).unwrap();
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    remove_and_switch(&a, &owner, &current, &[device]);
+    settle_copy(&a, &owner, &mut ka);
+    let (b, mac) = damage_open(&dir, Some(damage_pin_bytes(&value)));
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Position));
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).unwrap());
+    *mac.pins.lock().unwrap() = None;
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+    assert!(b.review_replica_replacement(kb.clone(), mac.clone()).is_err());
+    assert!(b.replica_retired().unwrap());
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let mut kb = damage_join(&b, &mac, &current, dir.join("again").display().to_string());
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &mac, &mut kb);
+    assert_eq!(restore_replica_group(ka, owner).unwrap().replica_devices().unwrap().len(), 2);
+    damage_report("removed", &a, &b);
+}
+
+#[test]
+#[ignore]
+fn damage_old_pin_below_floor() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    let old = other.pins.lock().unwrap().clone().unwrap();
+    a.create_tab("w".into(), "https://later.test".into()).unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &other, &mut kb);
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    collect_through_head(&owner, &current, || {
+        settle_copy(&a, &owner, &mut ka);
+        settle_copy(&b, &other, &mut kb);
+    });
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    b.store.flush().unwrap();
+    drop(b);
+    let (b, mac) = damage_open(&dir, Some(old));
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Position));
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).unwrap());
+    *mac.pins.lock().unwrap() = None;
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+    let review = b.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    assert!(review.reset.is_none());
+    let mut kb = b.replace_replica_writer(kb, review, mac.clone()).unwrap();
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    assert_eq!(damage_urls(&a, "unsent"), (1, 0));
+    assert_eq!(damage_urls(&b, "unsent"), (1, 0));
+}
+
+#[test]
+#[ignore]
+fn damage_membership_keys_missing_phrase() {
+    damage_rejoin("keys phrase", SyncLocalDamage::Membership, false, |_, p| p, false);
+}
+
+#[test]
+#[ignore]
+fn damage_membership_keys_missing_pair() {
+    damage_rejoin("keys pair", SyncLocalDamage::Membership, false, |_, p| p, true);
+}
+
+#[test]
+#[ignore]
+fn damage_membership_outbox_corrupt() {
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin.clone()));
+    damage_edit(&dir, "UPDATE sync_outbox SET intent=X'00' WHERE ordinal=(SELECT max(ordinal) FROM sync_outbox WHERE status='state')", "", None);
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Membership));
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Membership).is_err());
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Membership));
+    assert!(b.repair_replica(None, SyncLocalDamage::Membership).unwrap());
+    assert_eq!(mac.pins.lock().unwrap().as_ref(), Some(&pin));
+    *mac.pins.lock().unwrap() = None;
+    assert_eq!(b.replica_damage(None).unwrap(), Some(SyncLocalDamage::Membership));
+    assert!(b.repair_replica(None, SyncLocalDamage::Membership).unwrap());
+    assert!(b.missing_key_writer().unwrap().is_some());
+}
+
+#[test]
+#[ignore]
+fn damage_state_image_phrase() {
+    damage_rejoin("image phrase", SyncLocalDamage::State, true,
+        |d, p| { damage_edit(d, "UPDATE sync_replica SET image=?1", "image", Some(0)); p }, false);
+}
+
+#[test]
+#[ignore]
+fn damage_state_image_pair() {
+    damage_rejoin("image pair", SyncLocalDamage::State, true,
+        |d, p| { damage_edit(d, "UPDATE sync_replica SET image=?1", "image", Some(0)); p }, true);
+}
+
+#[test]
+#[ignore]
+fn damage_state_row_missing() {
+    damage_rejoin("row missing", SyncLocalDamage::State, true,
+        |d, p| {
+            let db = rusqlite::Connection::open(d.join("b.sqlite")).unwrap();
+            let rows: i64 = db.query_row("SELECT count(*) FROM sync_rows", [], |r| r.get(0)).unwrap();
+            assert!(rows > 0);
+            db.execute("DELETE FROM sync_replica", []).unwrap();
+            p
+        }, false);
+}
+
+#[test]
+#[ignore]
+fn damage_state_journal_row() {
+    damage_rejoin("journal row", SyncLocalDamage::State, true,
+        |d, p| { damage_edit(d, "DELETE FROM sync_rows WHERE k=(SELECT max(k) FROM sync_rows)", "", None); p }, false);
+}
+
+fn damage_unexamined_field(field: &str) {
+    let (a, owner, _, dir, mut kb, mut ka, pin) = damage_peer();
+    let broken = if field == "attempt" {
+        let mut broken = pin.clone();
+        *broken.last_mut().unwrap() ^= 1;
+        broken
+    } else {
+        let mut value = damage_pin_value(&pin);
+        match field {
+            "digest" => {
+                let Value::Array(items) = &mut value else { panic!() };
+                damage_flip_byte(&mut items[0], 0);
+            }
+            "generation" => {
+                let value = damage_pin_field(&mut value, "generation");
+                let n = u64::try_from(value.as_integer().unwrap()).unwrap();
+                *value = Value::Integer((n ^ 1).into());
+            }
+            name => damage_flip_byte(damage_pin_field(&mut value, name), 0),
+        }
+        damage_pin_bytes(&value)
+    };
+    let (b, mac) = damage_open(&dir, Some(broken));
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None, "{field}");
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).is_err(), "{field}");
+    let review = b.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    assert!(review.reset.is_none(), "{field}");
+    kb = b.replace_replica_writer(kb, review, mac.clone()).unwrap();
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &mac, &mut kb);
+    assert_eq!(restore_replica_group(ka, owner).unwrap().replica_devices().unwrap().len(), 2, "{field}");
+    damage_report(field, &a, &b);
+}
+
+#[test]
+#[ignore]
+fn damage_pin_attempt_replaces() { damage_unexamined_field("attempt"); }
+
+#[test]
+#[ignore]
+fn damage_pin_digest_replaces() { damage_unexamined_field("digest"); }
+
+#[test]
+#[ignore]
+fn damage_pin_generation_replaces() { damage_unexamined_field("generation"); }
+
+#[test]
+#[ignore]
+fn damage_pin_directory_replaces() { damage_unexamined_field("directory"); }
+
+#[test]
+#[ignore]
+fn damage_pin_deletion_hash_replaces() { damage_unexamined_field("deletion_hash"); }
+
+#[test]
+#[ignore]
+fn damage_healthy_and_old_db() {
+    let (_a, _owner, _, dir, mut kb, _ka, pin) = damage_peer();
+    let (b, _) = damage_open(&dir, None);
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::State).is_err());
+    drop(b);
+    let mac = Arc::new(Mac::default());
+    *mac.pins.lock().unwrap() = Some(pin.clone());
+    let b = open(&dir.join("b.sqlite"), mac.clone());
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+    let backup = dir.join("damage-old.sqlite");
+    rusqlite::Connection::open(dir.join("b.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()]).unwrap();
+    settle_copy(&b, &mac, &mut kb);
+    let current = mac.pins.lock().unwrap().clone().unwrap();
+    assert_ne!(current, pin);
+    drop(b);
+    let restored = open(&backup, mac.clone());
+    assert_eq!(restored.replica_damage(Some(kb.clone())).unwrap(), None);
+    assert!(restored.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).is_err());
+}
+
+#[test]
+#[ignore]
+fn damage_repair_refuses_when_healthy() {
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin.clone()));
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+    for approved in [SyncLocalDamage::Position, SyncLocalDamage::Membership, SyncLocalDamage::State] {
+        assert!(b.repair_replica(Some(kb.clone()), approved).is_err());
+    }
+    assert_eq!(mac.pins.lock().unwrap().as_ref(), Some(&pin));
+    drop(b);
+    let mut broken = pin.clone();
+    broken[0] ^= 1;
+    let (b, mac) = damage_open(&dir, Some(broken));
+    assert_eq!(b.replica_damage(None).unwrap(), Some(SyncLocalDamage::Membership));
+    assert!(b.repair_replica(None, SyncLocalDamage::Position).is_err());
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Position));
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Membership).is_err());
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Position));
+    *mac.pins.lock().unwrap() = Some(pin.clone());
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).is_err());
+    assert_eq!(mac.pins.lock().unwrap().as_ref(), Some(&pin));
+}
+
+#[test]
+#[ignore]
+fn damage_interrupted_save_is_healthy() {
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin));
+    mac.refuse_pin.store(true, SeqCst);
+    assert!(b.run_replica_sync(kb.clone(), mac.clone(), true, true).is_err());
+    drop(b);
+    let (b, mac) = damage_open(&dir, mac.pins.lock().unwrap().clone());
+    let db = rusqlite::Connection::open(dir.join("b.sqlite")).unwrap();
+    let slot: i64 = db.query_row("SELECT max(slot) FROM sync_replica", [], |r| r.get(0)).unwrap();
+    assert_eq!(slot, 1);
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+    drop(db);
+    mac.refuse_pin.store(false, SeqCst);
+    b.run_replica_sync(kb.clone(), mac.clone(), true, true).unwrap();
+    b.create_tab("w".into(), "https://second.test".into()).unwrap();
+    b.store.flush().unwrap();
+    advance(61_000);
+    mac.interrupt_pin.store(true, SeqCst);
+    assert!(b.run_replica_sync(kb.clone(), mac.clone(), true, true).is_err());
+    let db = rusqlite::Connection::open(dir.join("b.sqlite")).unwrap();
+    let slot: i64 = db.query_row("SELECT max(slot) FROM sync_replica", [], |r| r.get(0)).unwrap();
+    assert_eq!(slot, 1);
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+}
+
+#[test]
+#[ignore]
+fn damage_fuzz_pin_bytes() {
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin.clone()));
+    let mut silent = 0;
+    for i in 0..pin.len() {
+        let mut bad = pin.clone();
+        bad[i] ^= 1;
+        *mac.pins.lock().unwrap() = Some(bad);
+        match b.replica_damage(Some(kb.clone())).unwrap() {
+            Some(SyncLocalDamage::Position) => (),
+            None => silent += 1,
+            other => panic!("pin byte {i}: {other:?}"),
+        }
+    }
+    assert!(silent > 0);
+    *mac.pins.lock().unwrap() = Some(pin);
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+}
+
+#[test]
+#[ignore]
+fn damage_locked_keychain_is_error() {
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin.clone()));
+    mac.lock_pin.store(true, SeqCst);
+    assert!(b.replica_damage(Some(kb.clone())).is_err());
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).is_err());
+    assert_eq!(mac.pins.lock().unwrap().as_ref(), Some(&pin));
+    mac.lock_pin.store(false, SeqCst);
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None);
+}
+
+fn damage_forged(kind: &'static str) {
+    let (a, owner, _, dir, mut kb, mut ka, pin) = damage_peer();
+    let mac = Arc::new(Mac::default());
+    *mac.pins.lock().unwrap() = Some(pin);
+    let b = open(&dir.join("b.sqlite"), mac.clone());
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &mac, &mut kb);
+    b.create_tab("w".into(), "https://forged-unsent.test".into()).unwrap();
+    b.store.flush().unwrap();
+    let edits = b.replica_pending().unwrap().edits;
+    assert!(edits > 0, "{kind}");
+    let pinned = mac.pins.lock().unwrap().clone();
+    match kind {
+        "roster" => {
+            let _ = b.schedule_replica(kb.clone(), mac.clone(), false).unwrap();
+            *mac.old_relay.lock().unwrap() = Some(("page", 401));
+            *mac.forge.lock().unwrap() = Some("roster");
+            let result = b.run_replica_sync(kb.clone(), mac.clone(), true, false);
+            mac.old_relay.lock().unwrap().take();
+            assert!(result.is_err(), "{kind}: {:?}", result.err());
+        }
+        "batch" => {
+            a.create_tab("w".into(), "https://forged-remote.test".into()).unwrap();
+            settle_copy(&a, &owner, &mut ka);
+            *mac.forge.lock().unwrap() = Some("batch");
+            let result = b.run_replica_sync(kb.clone(), mac.clone(), true, true);
+            assert!(result.is_err(), "{kind}: {:?}", result.err());
+        }
+        _ => {
+            let _ = b.schedule_replica(kb.clone(), mac.clone(), false).unwrap();
+            *mac.forge.lock().unwrap() = Some("ack");
+            let _ = b.run_replica_sync(kb.clone(), mac.clone(), true, false);
+        }
+    }
+    assert!(mac.forge.lock().unwrap().is_none(), "{kind}");
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), None, "{kind}");
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).is_err(), "{kind}");
+    if kind != "ack" {
+        assert!(mac.pins.lock().unwrap().as_ref() == pinned.as_ref(), "{kind}");
+    } else {
+        let now = mac.pins.lock().unwrap().clone();
+        let (Some(old), Some(new)) = (pinned.as_ref(), now.as_ref()) else { panic!("{kind}") };
+        let (mut old, mut new) = (damage_pin_value(old), damage_pin_value(new));
+        for name in ["local", "signed", "members", "directory", "deletion_hash"] {
+            assert_eq!(
+                damage_pin_field_value(&old, name), damage_pin_field_value(&new, name), "{kind} {name}"
+            );
+        }
+        let (Value::Array(old_items), Value::Array(new_items)) = (&mut old, &mut new) else { panic!() };
+        assert_eq!(old_items[2], new_items[2], "{kind} attempt");
+    }
+    assert_eq!(b.replica_pending().unwrap().edits, edits, "{kind}");
+}
+
+#[test]
+#[ignore]
+fn damage_forged_roster() { damage_forged("roster"); }
+
+#[test]
+#[ignore]
+fn damage_forged_batch() { damage_forged("batch"); }
+
+#[test]
+#[ignore]
+fn damage_forged_ack() { damage_forged("ack"); }
+
+fn damage_outbox(pair: bool) {
+    let (a, owner, _, dir, kb, mut ka, pin) = damage_peer();
+    damage_edit(&dir, "UPDATE sync_outbox SET intent=X'00' WHERE ordinal=(SELECT max(ordinal) FROM sync_outbox WHERE status='state')", "", None);
+    let (b, mac) = damage_open(&dir, Some(pin));
+    assert!(b.run_replica_sync(kb.clone(), mac.clone(), true, true).is_err());
+    assert_eq!(b.replica_damage(Some(kb)).unwrap(), Some(SyncLocalDamage::Membership));
+    assert!(b.repair_replica(None, SyncLocalDamage::Membership).unwrap());
+    *mac.pins.lock().unwrap() = None;
+    assert!(b.missing_key_writer().unwrap().is_some());
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let mut kb = if pair {
+        let joined = admit(&a, &owner, &current, &b, &mac, dir.join("again").display().to_string());
+        assert!(b.replica_retired().unwrap());
+        install(&joined, &mac).unwrap();
+        joined.1.credential_bytes().unwrap()
+    } else {
+        damage_join(&b, &mac, &current, dir.join("again").display().to_string())
+    };
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    settle_copy(&b, &mac, &mut kb);
+    assert_eq!(b.replica_damage(Some(kb)).unwrap(), None);
+    damage_report("outbox", &a, &b);
+}
+
+#[test]
+#[ignore]
+fn damage_outbox_resumes_with_phrase() { damage_outbox(false); }
+
+#[test]
+#[ignore]
+fn damage_outbox_resumes_with_pairing() { damage_outbox(true); }
+
+#[test]
+#[ignore]
+fn damage_unreadable_credentials_count_as_missing() {
+    let (_a, _owner, _, dir, _kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin.clone()));
+    let garbage = Some(vec![0]);
+    assert_eq!(b.replica_damage(garbage.clone()).unwrap(), Some(SyncLocalDamage::Membership));
+    assert!(b.repair_replica(garbage.clone(), SyncLocalDamage::Membership).is_err());
+    assert_eq!(mac.pins.lock().unwrap().as_ref(), Some(&pin));
+    let mut broken = pin;
+    broken[0] ^= 1;
+    *mac.pins.lock().unwrap() = Some(broken);
+    assert_eq!(b.replica_damage(garbage).unwrap(), Some(SyncLocalDamage::Membership));
+    assert!(b.repair_replica(None, SyncLocalDamage::Membership).unwrap());
+}
+
+#[test]
+#[ignore]
+fn damage_position_other_members_key() {
+    let (a, owner, _, dir, mut kb, mut ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin));
+    settle_copy(&b, &mac, &mut kb);
+    let pin = mac.pins.lock().unwrap().clone().unwrap();
+    let local = sync_credential_device(kb.clone()).unwrap();
+    let mut value = damage_pin_value(&pin);
+    let Value::Array(members) = damage_pin_field(&mut value, "members") else { panic!() };
+    let other = members.iter_mut().find_map(|member| {
+        let Value::Array(member) = member else { panic!() };
+        let key: Vec<u8> = member[0].as_array().unwrap().iter()
+            .map(|n| u8::try_from(n.as_integer().unwrap()).unwrap()).collect();
+        (ararat_core::sync::crypto::digest(&key).to_vec() != local).then_some(member)
+    }).unwrap();
+    damage_flip_byte(&mut other[0], 0);
+    *mac.pins.lock().unwrap() = Some(damage_pin_bytes(&value));
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Position));
+    assert!(b.repair_replica(Some(kb.clone()), SyncLocalDamage::Position).unwrap());
+    *mac.pins.lock().unwrap() = None;
+    let review = b.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    assert!(review.reset.is_none());
+    let mut kb = b.replace_replica_writer(kb, review, mac.clone()).unwrap();
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    damage_report("other member", &a, &b);
+}
+
+#[test]
+#[ignore]
+fn damage_position_foreign_group_pin() {
+    damage_position("foreign group", |d, _| {
+        let mac = Arc::new(Mac::default());
+        WorkspaceStore::open_replica_fixture(d.join("foreign.sqlite").display().to_string(), mac.clone()).unwrap();
+        mac.pins.lock().unwrap().clone().unwrap()
+    }, true);
+}
+
+#[test]
+#[ignore]
+fn damage_pin_with_another_devices_keys_is_membership() {
+    let (_a, _owner, _, dir, kb, ka, mut pin) = damage_peer();
+    pin[0] ^= 1;
+    let (b, _mac) = damage_open(&dir, Some(pin));
+    assert_eq!(b.replica_damage(Some(ka)).unwrap(), Some(SyncLocalDamage::Membership));
+    assert_eq!(b.replica_damage(Some(kb)).unwrap(), Some(SyncLocalDamage::Position));
+}
+
+#[test]
+#[ignore]
+fn damage_anchor_without_pin_is_membership() {
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    damage_edit(&dir, "UPDATE sync_replica SET anchor=?1", "anchor", Some(9));
+    let (b, mac) = damage_open(&dir, None);
+    assert_eq!(b.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::Membership));
+    *mac.pins.lock().unwrap() = Some(pin);
+    assert_eq!(b.replica_damage(Some(kb)).unwrap(), Some(SyncLocalDamage::Position));
+}
+
+#[test]
+#[ignore]
+fn damage_rows_read_failure_is_error() {
+    use std::io::{Seek, SeekFrom, Write};
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    let db = rusqlite::Connection::open(dir.join("b.sqlite")).unwrap();
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let root: i64 = db.query_row("SELECT rootpage FROM sqlite_master WHERE name='sync_rows'", [], |r| r.get(0)).unwrap();
+    let size: i64 = db.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    drop(db);
+    let (b, mac) = damage_open(&dir, Some(pin.clone()));
+    let mut file = std::fs::OpenOptions::new().write(true).open(dir.join("b.sqlite")).unwrap();
+    file.seek(SeekFrom::Start(((root - 1) * size) as u64)).unwrap();
+    file.write_all(&vec![0xff; size as usize]).unwrap();
+    drop(file);
+    assert!(b.replica_damage(Some(kb)).is_err());
+    assert!(b.repair_replica(None, SyncLocalDamage::Membership).is_err());
+    assert!(b.repair_replica(None, SyncLocalDamage::State).is_err());
+    assert_eq!(mac.pins.lock().unwrap().as_ref(), Some(&pin));
+}
+
+#[test]
+#[ignore]
+fn damage_outbox_read_failure_is_error() {
+    let (_a, _owner, _, dir, kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin.clone()));
+    damage_edit(&dir, "ALTER TABLE sync_outbox RENAME COLUMN intent TO unreadable", "", None);
+    assert!(b.replica_damage(Some(kb)).is_err());
+    assert!(b.repair_replica(None, SyncLocalDamage::Membership).is_err());
+    assert_eq!(mac.pins.lock().unwrap().as_ref(), Some(&pin));
+}
+
+#[test]
+#[ignore]
+fn damage_copy_of_interrupted_save_is_state() {
+    let (_a, _owner, _, dir, mut kb, _ka, pin) = damage_peer();
+    let (b, mac) = damage_open(&dir, Some(pin));
+    mac.refuse_pin.store(true, SeqCst);
+    assert!(b.run_replica_sync(kb.clone(), mac.clone(), true, true).is_err());
+    let old = dir.join("old");
+    std::fs::create_dir(&old).unwrap();
+    rusqlite::Connection::open(dir.join("b.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [old.join("b.sqlite").to_str().unwrap()]).unwrap();
+    mac.refuse_pin.store(false, SeqCst);
+    settle_copy(&b, &mac, &mut kb);
+    drop(b);
+    for pin in [mac.pins.lock().unwrap().clone(), None] {
+        let (copy, _) = damage_open(&old, pin);
+        assert_eq!(copy.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::State));
+    }
+}
+
+#[test]
+#[ignore]
+fn damage_only_mac_returns_with_its_saved_phrase() {
+    let (a, owner, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    a.create_tab("w".into(), "https://shared.test".into()).unwrap();
+    settle_copy(&a, &owner, &mut keys);
+    let id = group.epoch.group();
+    let pin = owner.pins.lock().unwrap().clone();
+    drop((a, group));
+    let lost = dir.join("lost");
+    std::fs::create_dir(&lost).unwrap();
+    let (b, mac) = damage_open(&lost, pin);
+    b.register_regular_profiles(vec!["Default".into()]).unwrap();
+    b.create_space("w".into(), "Fresh".into(), "fresh".into()).unwrap();
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    assert_eq!(b.replica_damage(Some(keys.clone())).unwrap(), Some(SyncLocalDamage::State));
+    assert!(sync_saved_phrase(keys[1..].to_vec()).is_err());
+    let phrase = sync_saved_phrase(keys).unwrap();
+    assert!(b.repair_replica(None, SyncLocalDamage::State).unwrap());
+    *mac.pins.lock().unwrap() = None;
+    let mut keys = damage_join_phrase(&b, &mac, phrase, dir.join("again").display().to_string());
+    settle_copy(&b, &mac, &mut keys);
+    let joined = restore_replica_group(keys.clone(), mac.clone()).unwrap();
+    assert!(joined.epoch.group() == id);
+    assert_eq!(joined.replica_devices().unwrap().len(), 2);
+    assert_eq!(b.replica_damage(Some(keys)).unwrap(), None);
+    assert_eq!(damage_urls(&b, "shared"), (1, 0));
+    assert_eq!(damage_urls(&b, "unsent"), (1, 0));
 }
 
 #[path = "replacement_test.rs"]

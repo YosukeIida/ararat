@@ -238,6 +238,9 @@ public struct WorkspaceSyncStatus: Sendable {
         }
     }
     public var restoredWriter: SyncRestoredWriter?
+    public fileprivate(set) var damage: SyncLocalDamage?
+    package fileprivate(set) var phraseSaved = false
+    fileprivate(set) var checkingDamage = false
     public var rotating = false {
         didSet { if rotating { canSetUp = false } }
     }
@@ -533,6 +536,8 @@ public struct WorkspaceSyncStatus: Sendable {
     }
 
     public var connectionStatus: String {
+        if checkingDamage { return "Checking sync data on this Mac…" }
+        if damage != nil { return "Sync can’t continue on this Mac" }
         if resetReview != nil { return "Sync stopped on this Mac" }
         if reset != nil || failureKind == .reviewRequired || rosterDeparture { return "Sync can’t continue on this Mac" }
         if restoredWriter?.removed == true && error == nil { return progress }
@@ -675,7 +680,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private let store: WorkspaceStore
-    private let platform: any SyncPlatform
+    private let platform: any SyncPinsSlot
     private let slot: any SyncCredentialSlot
     private let path: String
     private let userData: URL?
@@ -718,7 +723,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var pair: SyncPairPhase?
     private var pairDeadline: ContinuousClock.Instant?
 
-    init(store: WorkspaceStore, path: String, platform: any SyncPlatform,
+    init(store: WorkspaceStore, path: String, platform: any SyncPinsSlot,
          slot: any SyncCredentialSlot, userData: URL? = nil, invitationLifetime: Duration = .seconds(299),
          restoreGroup: (@Sendable (Data, any SyncPlatform) throws -> SyncGroupAction)? = nil,
          installed: @escaping () -> Void) {
@@ -948,7 +953,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func checkDisabled() {
         guard recoveryChecked || (try? platform.recoveryRead() == nil) == true,
               !status.recovery.blocksSync, !slot.hasSaved(.replicaRecovery), !status.resumingPairing, !store.replicaActive(), !SyncCredentialItem.enrollment.contains(where: slot.hasSaved) else { return }
-        guard !status.canSetUp else { return }
+        guard status.damage == nil, !findMissingDatabase(), !status.canSetUp else { return }
         let previous = status
         status = WorkspaceSyncStatus()
         status.error = previous.error
@@ -1464,12 +1469,13 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
-        guard !recoveryTick() else { return }
+        guard !recoveryTick(), status.damage == nil else { return }
         expirePairing()
         if status.expireWait(at: Date()) { emit(.status(status)) }
         guard pace.ready(at: now) else { return }
         let heartbeat = now >= nextPair
         if heartbeat { nextPair = now + .seconds(5) }
+        if heartbeat, damageUnread, findDamage() { return }
         func sendDue() -> Bool { scheduledSend.map { now >= $0 && now >= pace.writesAfter } ?? false }
         let due = status.active && (now >= pace.receive || now >= pace.edit || sendDue() || edited)
         guard heartbeat || force || flush || due else { return }
@@ -1506,7 +1512,10 @@ public final class WorkspaceSync: @unchecked Sendable {
                     return
                 }
                 try finishRejoin()
-            } catch { pairingFailed(error); return }
+            } catch {
+                if (try? store.replicaRetired()) == true || !findDamage(after: error) { pairingFailed(error) }
+                return
+            }
         }
         if store.replicaActive() {
             if status.canRejoin || status.restoredWriter != nil { return }
@@ -1538,7 +1547,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.replacementReason = approved.reason
                 do {
                     fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
-                } catch { status.recordFailure(error) }
+                } catch { if force || status.error != message(error), !findDamage(after: error) { status.recordFailure(error) } }
                 emit(.status(status))
                 return
             }
@@ -1583,6 +1592,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             return
         }
+        if findMissingDatabase() { return }
         if slot.activated, let saved = try? savedGroup, saved.replica == true {
             if let step = pendingJoin {
                 guard now >= joinRetry else { return }
@@ -1601,7 +1611,97 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     package struct ReplacementRequired: Error {}
 
+    private var pinsAbsent = false
+    private var damageUnread = false
+
+    private func findMissingDatabase() -> Bool {
+        guard !pinsAbsent, pair == nil, !store.replicaActive(), let absent = try? platform.pinRead() == nil else { return false }
+        pinsAbsent = absent
+        return !absent && findDamage()
+    }
+
+    private func findDamage(after error: Error) -> Bool {
+        if case CoreError.Sync(_, let kind) = error, kind != .other { return false }
+        return !message(error).hasPrefix("Relay ") && findDamage()
+    }
+
+    private func findDamage() -> Bool {
+        guard let damage = try? localDamage() else { return false }
+        if pair != nil || status.resumingPairing { stopPairing() }
+        closePreview()
+        markRetired()
+        status.canRejoin = false
+        status.canSetUp = false
+        status.rotation = .idle
+        status.rotationLimit = nil
+        status.resetReview = nil
+        status.retryAt = nil
+        status.error = nil
+        status.damage = damage
+        emit(.status(status))
+        return true
+    }
+
+    private func localDamage() throws -> SyncLocalDamage? {
+        damageUnread = true
+        try requireNoRecovery()
+        let pairing = try slot.read(.pairing)
+        let rejoin = try slot.read(.rejoin)
+        let pin = try platform.pinRead()
+        let credentials = try localCredentials()
+        damageUnread = false
+        guard pairing == nil, rejoin == nil || pin != nil else { return nil }
+        status.phraseSaved = (try? credentials.map { try syncSavedPhrase(bytes: $0) }) != nil
+        status.checkingDamage = true
+        emit(.status(status))
+        defer {
+            status.checkingDamage = false
+            emit(.status(status))
+        }
+        return try store.replicaDamage(credentials: credentials)
+    }
+
+    private func localCredentials() throws -> Data? {
+        guard let data = try slot.read(.rejoin) ?? slot.read(.group) else { return nil }
+        return (try? JSONDecoder().decode(SavedGroup.self, from: data))?.credentials ?? data
+    }
+
+    public func repairSync(_ approved: SyncLocalDamage) throws {
+        guard status.damage == approved else { throw invalid("The sync data changed.") }
+        do {
+            if try localDamage() == approved { try removeDamage(approved) }
+        } catch {
+            if (try? localDamage()) != approved {
+                status.damage = nil
+                status.active = true
+                status.recordFailure(error)
+            }
+            emit(.status(status))
+            throw error
+        }
+        status.damage = nil
+        group = nil
+        resumed = true
+        nextSync = .now
+        pace.retry(at: nextSync)
+        emit(.status(status))
+        tick(force: true)
+    }
+
+    private func removeDamage(_ damage: SyncLocalDamage) throws {
+        if damage != .position {
+            for item in [SyncCredentialItem.recoveryCandidate, .replacement, .rotation, .group, .rejoin] { try slot.remove(item) }
+        }
+        guard try store.repairReplica(credentials: damage == .position ? localCredentials() : nil, approved: damage) else { return }
+        if damage == .position, let data = try slot.read(.rejoin) {
+            try slot.installAdmission(JSONDecoder().decode(SavedGroup.self, from: data))
+            try slot.remove(.rejoin)
+        }
+        try platform.removePins()
+    }
+
     private func replicaFailure(_ error: Error) -> Error? {
+        if findDamage(after: error) { return nil }
         if (try? store.replicaRetired()) == true {
             markRetired()
         } else if message(error) == "Restored sync writer" {
@@ -2186,6 +2286,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 review = Replacement(try store.reviewReplicaReplacement(credentials: saved.credentials, platform: platform))
             }
         } catch {
+            if findDamage(after: error) { throw ReplacementRequired() }
             if (try? retiredAfterReplacement(saved.replacement)) == true { markRetired() }
             let error = replacementFailure(error)
             status.recordFailure(error)
@@ -2220,7 +2321,12 @@ public final class WorkspaceSync: @unchecked Sendable {
             throw invalid("No confirmed replacement.")
         }
         status.replacementReason = approved.reason
-        fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
+        do {
+            fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
+        } catch {
+            if findDamage(after: error) { throw ReplacementRequired() }
+            throw error
+        }
         status.checkPurpose = .replacement
         emit(.status(status))
         let before = store.syncInstallCount()
@@ -2248,6 +2354,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             nextSync = .now
             pace.retry(at: nextSync)
         } catch {
+            if findDamage(after: error) { throw ReplacementRequired() }
             var reviewAgain = false
             if (try? retiredAfterReplacement(approved)) == true {
                 markRetired()
@@ -2375,6 +2482,10 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func showPhrase() throws -> (words: String, notice: Data?) {
         try requireNoRecovery()
+        if status.damage != nil {
+            guard let credentials = try localCredentials() else { throw invalid("Device credentials are unavailable.") }
+            return (try syncSavedPhrase(bytes: credentials), nil)
+        }
         let notice: Data?
         if case let .unseen(hash) = status.rotation { notice = hash } else { notice = nil }
         do {
