@@ -167,6 +167,19 @@ impl Image {
         Ok(local.empty_splits(deleted, Some(&shared), &pending))
     }
 
+    fn parent_deleted(&self, parent: &str) -> bool {
+        let key = Key::v1("item", parent);
+        self.state
+            .winning()
+            .get(&key)
+            .is_some_and(|row| row.operation.verb == Verb::Delete)
+            || self
+                .queue
+                .iter()
+                .flat_map(|intent| &intent.ops)
+                .any(|op| op.key == key && op.verb == Verb::Delete)
+    }
+
     fn rebased_edit(&self, op: &Operation, before: Option<Vec<u8>>, shared: Option<&[u8]>) -> Result<records::Edit> {
         let mut after = op.body.clone();
         if let (Some(old), Some(mut new), Some(current)) = (
@@ -176,12 +189,7 @@ impl Image {
         )
             && old.membership.parent == new.membership.parent
             && current.membership.parent != old.membership.parent
-            && current.membership.parent.as_ref().is_some_and(|parent| {
-                self.state
-                    .winning()
-                    .get(&Key::v1("item", parent))
-                    .is_none_or(|row| row.operation.verb != Verb::Delete)
-            })
+            && current.membership.parent.as_ref().is_some_and(|parent| !self.parent_deleted(parent))
         {
             new.membership = old.membership;
             after = Some(serde_json::to_vec(&new)?);

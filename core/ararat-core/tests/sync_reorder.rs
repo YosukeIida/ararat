@@ -403,3 +403,68 @@ fn changing_space_identity_is_refused_before_it_can_block_sync() {
     assert!(synced.is_ok(), "{synced:?}");
     world.assert_both_still_send();
 }
+
+#[test]
+fn reordering_while_deleting_the_folder_the_other_mac_moved_the_tab_into_keeps_the_order() {
+    for one_write in [false, true] {
+        let (mut world, moved) = two_tabs("space");
+        world.macs[0]
+            .edit(|workspace| workspace.create_folder("f2", "F2", "start:pinned", 0, &[]).unwrap());
+        world.settle().unwrap();
+        world.macs[1].edit(|workspace| workspace.move_item(&moved, "f2", 0, false).unwrap());
+        world.send(1);
+        world.macs[0].edit(|workspace| {
+            let mut ops = reorder(workspace, &moved);
+            if one_write {
+                ops.extend(workspace.delete_folder("f2").unwrap());
+            }
+            ops
+        });
+        if !one_write {
+            world.macs[0].edit(|workspace| workspace.delete_folder("f2").unwrap());
+        }
+        let wanted = place(&world.macs[0].workspace, &moved);
+        assert_eq!(wanted.0, "start:today");
+        world.send(0);
+        both_show(&mut world, &moved, &wanted)
+            .unwrap_or_else(|error| panic!("one write {one_write}: {error}"));
+    }
+}
+
+#[test]
+fn reordering_while_dissolving_the_split_the_other_mac_moved_the_tab_into_keeps_the_order() {
+    for one_write in [false, true] {
+        let (mut world, moved, left) = {
+            let mut world = World::with_shared_spaces(&["start", "work"]);
+            let mac = &mut world.macs[0];
+            mac.edit(|workspace| workspace.show_space("w", "start").unwrap());
+            mac.open_tab("https://b.test");
+            let moved = mac.open_tab("https://a.test");
+            let left = mac.open_tab("https://l.test");
+            let right = mac.open_tab("https://r.test");
+            mac.edit(|workspace| {
+                workspace.make_split(&left, &right, SplitSide::Left).unwrap().0
+            });
+            world.settle().unwrap();
+            (world, moved, left)
+        };
+        world.macs[1]
+            .edit(|workspace| workspace.make_split(&moved, &left, SplitSide::Left).unwrap().0);
+        world.send(1);
+        world.macs[0].edit(|workspace| {
+            let mut ops = reorder(workspace, &moved);
+            if one_write {
+                ops.extend(workspace.separate_pane(&left).unwrap());
+            }
+            ops
+        });
+        if !one_write {
+            world.macs[0].edit(|workspace| workspace.separate_pane(&left).unwrap());
+        }
+        let wanted = place(&world.macs[0].workspace, &moved);
+        assert_eq!(wanted.0, "start:today");
+        world.send(0);
+        both_show(&mut world, &moved, &wanted)
+            .unwrap_or_else(|error| panic!("one write {one_write}: {error}"));
+    }
+}
