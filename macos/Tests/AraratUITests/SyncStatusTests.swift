@@ -499,6 +499,7 @@ private func statusDatabasePath() throws -> String {
     let ui = mac.appendingPathComponent("Sources/AraratUI")
     let controls = try String(contentsOf: ui.appendingPathComponent("SyncSettingsPane.swift"), encoding: .utf8)
     #expect(!FileManager.default.fileExists(atPath: ui.appendingPathComponent("SyncHeldEdits.swift").path))
+    #expect(controls.contains(#"card("Restore sync on this Mac")"#))
     let join = try #require(controls.components(separatedBy: "case .join(let removal, let preview):").last?
         .components(separatedBy: "case .replacement(let review").first)
     #expect(join.contains("SyncRemovalSummary(removal)") && !join.contains("keep"))
@@ -660,7 +661,7 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     status.checkPurpose = .replacement
     status.check?.target = 800
     status.check?.checked = 512
-    #expect(status.historyHeading == "Checking history before replacing this Mac’s key…")
+    #expect(status.historyHeading == "Checking sync history…")
     #expect(status.historyDetail == "512 of 800 changes checked.")
 }
 
@@ -2223,7 +2224,7 @@ func restoredWriterInterruptsRotation(route: String) async throws {
     store.recordPolls = true
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let reason = "Restored sync writer"
-    let notice = "This Mac appears to be a restored copy. Review the replacement to sync again."
+    let notice = "This Mac was restored from a backup. It can’t send edits yet. Review the replacement to reconnect this Mac."
     let lost = route == "phrase" ? [] : [Data([3])]
     let first = make()
     let review = try first.reviewRotation(lost: lost)
@@ -2283,7 +2284,7 @@ func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick()
     try await waitUntil { model.status.restoredWriter != nil }
-    #expect(model.status.operationMessage == "This Mac appears to be a restored copy. Review the replacement to sync again.")
+    #expect(model.status.operationMessage == "This Mac was restored from a backup. It can’t send edits yet. Review the replacement to reconnect this Mac.")
     let old = try #require(model.status.restoredWriter?.device)
     let keep = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
         candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
@@ -2335,6 +2336,8 @@ func manualReplacementRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
+    var spoken: [String] = []
+    model.announceOperation = { spoken.append($0) }
     model.attach()
     defer { model.detach() }
     store.recordPolls = true
@@ -2342,11 +2345,18 @@ func manualReplacementRetry() async throws {
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick()
     try await waitUntil { model.status.restoredWriter != nil }
+    let history = "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing."
+    store.reviewError = .Sync(message: "Missing verified manifest", kind: .replacementHistoryNotCovered)
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.failureKind == .replacementHistoryNotCovered }
+    #expect(model.status.operationMessage == history && spoken.last == history)
+    #expect(syncErrorText(model.status) == nil && !model.status.retriesAutomatically)
     let preview = "The local or remote inputs need a new preview approval"
     store.reviewError = .Sync(message: preview, kind: .joinChanged)
     #expect(throws: CoreError.self) { try sync.reviewReplacement() }
-    try await waitUntil { model.status.error != nil }
-    #expect(model.status.failureKind == .joinChanged)
+    try await waitUntil { model.status.failureKind == .joinChanged }
+    #expect(spoken.contains("Checking sync history…"))
+    #expect(model.status.operationMessage != "Checking sync history…")
     #expect(model.status.error == "The sync group changed. Try again.")
     #expect(SyncSettingsPane.statusMessage(preview, pairing: true).contains("Review Workspace Merge"))
     store.reviewError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: 60))
@@ -2357,9 +2367,13 @@ func manualReplacementRetry() async throws {
     let old = try #require(model.status.restoredWriter?.device)
     let review = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
         candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
+    spoken.removeAll()
     store.replacementError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
     #expect(throws: CoreError.self) { try sync.confirmReplacement(review) }
     try await waitUntil { model.status.failureKind == .temporaryNetwork }
+    #expect(spoken.contains("Checking sync history…"))
+    #expect(model.status.operationMessage != "Checking sync history…")
+    #expect(model.status.operationMessage != history)
     #expect(syncErrorText(model.status) == "Can’t reach the sync server. Check your internet connection and try syncing again.")
     for delay: UInt64 in [61, 3599, 3601, 86400] {
         store.replacementError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: delay))
@@ -2425,7 +2439,7 @@ func failedReplacementChecksExplainHowToSyncAgain() async throws {
                                ("Sync stopped pending reset", text), ("Conflicting sync history", text),
                                ("database or disk is full", "database or disk is full"), ("Relay request failed", "Relay request failed"),
                                ("Replacement head changed", changed), ("Missing replacement rotation proofs", changed), ("Unknown roster revision", changed),
-                               ("Invalid saved sync state", fallback), ("Relay returned HTTP 404", "Relay returned HTTP 404"),
+                               ("Missing verified manifest", fallback), ("Invalid saved sync state", fallback), ("Relay returned HTTP 404", "Relay returned HTTP 404"),
                                ("store failed: Restore the missing profile folder “Sync-1” in User Data, then click Retry.", "Restore the missing profile folder “Sync-1” in User Data, then click Resume Replacement."),
                                ("store failed: A new profile folder disappeared or is no longer empty. Retry will create fresh folders.", "A new profile folder disappeared or is no longer empty. Resume Replacement will create fresh folders."),
                                ("store failed: Could not create an empty profile. No space left on device.", "Could not create an empty profile. No space left on device.")] {

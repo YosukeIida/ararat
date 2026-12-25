@@ -159,11 +159,13 @@ extension WorkspaceSyncStatus {
         default: break
         }
         if restoredWriter != nil {
+            if let replacementCheckHeading { return replacementCheckHeading }
+            if failureKind == .replacementHistoryNotCovered { return error }
             if reviewReplacementAgain {
                 return "This copy or the sync group changed. Review the replacement again."
             }
             if replacing { return "Replacing this Mac in Devices…" }
-            return replacementReason ?? "This Mac appears to be a restored copy. Review the replacement to sync again."
+            return replacementReason ?? "This Mac was restored from a backup. It can’t send edits yet. Review the replacement to reconnect this Mac."
         }
         switch rotation {
         case .idle: return nil

@@ -91,7 +91,13 @@ curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' 
 
 ## Macを使う方へ　同期の制限
 
-Macを外すときや同期用の鍵を交換するときは，残す各Macの Settings › Sync で「Last checked」の時刻が更新されるまで待ってください．更新後は，Connection が「Waiting to send」でも進めます．「Remove…」では鍵の交代と同時に新しいチェックポイントを作ります．「Confirm Writer Replacement」では，直近のチェックポイントに古い鍵の署名が残ることがあります．この場合，全台が同期済みでも，残った1台が履歴を検証して新しいチェックポイントを公開するまで，全台の送信が止まります．残すMacの少なくとも1台で，ネットワークに接続したままAraratを開いておいてください．復元したMacで「Review Workspace Merge」を終えても，送信は再開します．確認済みの最新のチェックポイントを再利用できるよう，鍵の交換が終わるまで編集を控えてください．編集は各Macに残り，その後に送信が再開します．
+Macを外すときは，残す各MacのSettings › Syncで「Last checked」の時刻が更新されるまで待ってください．更新後は，Connectionが「Waiting to send」でも「Remove…」をクリックできます．残すMacの少なくとも1台で，ネットワークに接続したままAraratを開いておいてください．
+
+バックアップから復元したMacでは，Settings › Syncで「Review Replacement…」をクリックします．「Replace」が表示されたら，「Previous device ID」と「New device ID」を確認して「Replace」をクリックします．未送信の編集はこのMacに残ります．
+
+「Match Sync Group…」が表示された場合は，バックアップが古いため，置き換えの際に未送信の編集を残せません．「Match Sync Group…」をクリックして，両方の端末IDを確認し，未送信の編集が何件あるかを確認します．0件なら「Match」が表示されます．「Discard and Match」で破棄した編集は復元できません．
+
+AraratがこのMacで確認済みの変更をすべて検証できなかった場合は，バックアップを保管し，別のMacで最新の編集を確認してから続行してください．「Resume Replacement」が表示されていれば，このボタンで置き換えを再開できます．
 
 受信が3秒続くと，Settings › Sync に「Receiving edits…」か「Waiting to send」と送信待ちの件数が表示されます．1,028件の試験で，公開までの時間は，残ったMacが同期済みなら試験時計で3.1秒，最新のチェックポイントを受け取っていなければ，未受信が最後の4件だけでも約3分でした．同期が始まるまで，さらに数分かかることがあります．上限の10万件近くで履歴をすべて確認すると，要求の頻度制限だけで計算上約5時間半かかります．実際の時間は状況によって変わります．
 

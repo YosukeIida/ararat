@@ -93,6 +93,7 @@ pub enum StoreFailure {
     GroupKeyChanged,
     JoinPending,
     JoinChanged,
+    ReplacementHistoryNotCovered,
     HistoryLimit(u64),
     Other,
 }
@@ -115,6 +116,10 @@ impl StoreError {
 
     pub fn join_changed() -> Self {
         Self("The local or remote inputs need a new preview approval".into(), StoreFailure::JoinChanged)
+    }
+
+    pub fn replacement_history_not_covered() -> Self {
+        Self("Replacement history does not cover the independent pin".into(), StoreFailure::ReplacementHistoryNotCovered)
     }
 
     pub fn network() -> Self {

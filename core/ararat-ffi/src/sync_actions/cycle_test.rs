@@ -6473,6 +6473,12 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
 }
 
 #[test]
+fn replacement_history_failure_reaches_settings() {
+    let error = CoreError::from(ararat_core::storage::StoreError::replacement_history_not_covered());
+    assert!(matches!(error, CoreError::Sync { kind: crate::SyncFailureKind::ReplacementHistoryNotCovered, .. }));
+}
+
+#[test]
 #[ignore]
 fn replica_replacement_collected() { replace_collected(false, false); }
 
@@ -6685,7 +6691,7 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
     let prior = copy.pins.lock().unwrap().replace(mac.pin_read().unwrap().unwrap());
     *copy.old_page.lock().unwrap() = Some(earlier.body);
     let error = restored.review_replica_replacement(keys.clone(), copy.clone()).err().unwrap();
-    assert!(error.to_string().contains("independent pin"), "{error}");
+    assert!(matches!(error, CoreError::Sync { kind: crate::SyncFailureKind::ReplacementHistoryNotCovered, .. }), "{error}");
     *copy.pins.lock().unwrap() = prior;
     let local = tabs(&restored);
     *copy.lose_reply.lock().unwrap() = Some("/membership".into());

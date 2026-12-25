@@ -38,6 +38,7 @@ pub enum SyncFailureKind {
     InterruptedAdmission,
     JoinPending,
     JoinChanged,
+    ReplacementHistoryNotCovered,
     ReviewRequired,
     Other,
 }
@@ -82,6 +83,7 @@ impl From<StoreError> for CoreError {
             StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
             StoreFailure::JoinPending => SyncFailureKind::JoinPending,
             StoreFailure::JoinChanged => SyncFailureKind::JoinChanged,
+            StoreFailure::ReplacementHistoryNotCovered => SyncFailureKind::ReplacementHistoryNotCovered,
             StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
