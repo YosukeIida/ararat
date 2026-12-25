@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T11:45:57Z'
+updated_date: '2026-12-25T12:27:24Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -50,4 +50,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 
 2026-12-25: 2 番目のまとまりが届いた（old-clear-removal，dd5a15c9．製品で約 140 行，試験で約 1,270 行の削除）．親が製品の差分を読んだ．同期なしの Clear の処理は同じ．消した試験 23 件が今の方式でも守られているかを，子（Claude）が照合している
 - DeepSeek の実績（13 件目，実装）: 1 回で完了．約 55 分
+
+2026-12-25: 2 番目のまとまりのレビュー（reports/old-clear-review.txt）: 統合を止める指摘は無し．消した試験 25 件のうち，今の方式で守る試験が無かった 4 つの動作の試験を，親が足した（0de426dc．移行の DELETE を外すと失敗することを確認）
 <!-- SECTION:NOTES:END -->

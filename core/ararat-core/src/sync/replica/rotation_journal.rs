@@ -126,11 +126,14 @@ impl Record {
         let blocked = || invalid("Finish the pending recovery first");
         let data = self.0.as_deref().and_then(|raw| raw.get(64..)).ok_or_else(blocked)?;
         let job: Job = unpack(data)?;
-        let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];
-        let parent = roster.revision(job.revision)?;
-        if parent.hash != job.tip || job.approval.is_none() {
+        if job.approval.is_none() {
             return Err(blocked());
         }
+        let parent = match roster.revision(job.revision) {
+            Ok(parent) if parent.hash == job.tip => parent,
+            _ => return Ok(false),
+        };
+        let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];
         let proposed = roster.with_proposal(job.revision, binary(entry)?)?;
         let (id, member) = proposed.tip().members.iter()
             .find(|(id, _)| !parent.members.contains_key(*id)).ok_or_else(blocked)?;
