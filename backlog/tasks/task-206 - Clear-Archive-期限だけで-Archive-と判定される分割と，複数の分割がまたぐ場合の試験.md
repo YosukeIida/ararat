@@ -1,12 +1,17 @@
 ---
 id: TASK-206
 title: 'Clear Archive: 期限だけで Archive と判定される分割と，複数の分割がまたぐ場合の試験'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T00:01:14Z'
-labels: []
+updated_date: '2026-12-25T00:41:47Z'
+labels:
+  - unit:clear-expired-split
 dependencies:
   - TASK-198
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/clear-expired-split.md
 priority: low
 ordinal: 212000
 ---
@@ -24,3 +29,9 @@ ordinal: 212000
 - [ ] #1 上の並びで，分割とペインが 3 つとも消える
 - [ ] #2 複数の分割や兄弟のペインが 64 件の境界をまたぐ試験が，アプリの経路（capture_clear）を通る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（OpenCode Go の DeepSeek V4.1 Flash 1214 max）に渡した．土台は TASK-198 の版．削除に関わるので，後で別の子がレビューする
+<!-- SECTION:NOTES:END -->
