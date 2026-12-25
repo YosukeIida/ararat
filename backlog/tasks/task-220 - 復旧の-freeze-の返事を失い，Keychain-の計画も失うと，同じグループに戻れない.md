@@ -1,10 +1,10 @@
 ---
 id: TASK-220
 title: 復旧の freeze の返事を失い，Keychain の計画も失うと，同じグループに戻れない
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T12:45:24Z'
-updated_date: '2026-12-25T14:16:24Z'
+updated_date: '2026-12-25T14:44:24Z'
 labels:
   - unit:recovery-late-add-exits
 dependencies:
@@ -21,9 +21,9 @@ ordinal: 226000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 期限を過ぎた後，フレーズとペアリングのどちらでも同じグループに戻れる
-- [ ] #2 期限の前は，今のまま待つように案内する
-- [ ] #3 手元のタブと未送信の編集が残る
+- [x] #1 期限を過ぎた後，フレーズとペアリングのどちらでも同じグループに戻れる
+- [x] #2 期限の前は，今のまま待つように案内する
+- [x] #3 手元のタブと未送信の編集が残る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -40,4 +40,6 @@ ordinal: 226000
 2026-12-25: 後戻り 2 件の直しが届いた（d45b0c1d，DeepSeek が 1 回で完了）．中継の試験 114 件が合格（子が流した）．判定の中心を守る試験も足した．子（Claude）が再確認中
 
 2026-12-25: 再確認（reports/recovery-late-add-recheck.txt）で，前の 2 件は直っていて，新しいフレーズの確定の途中で中断すると画面から抜けられない場面が 1 つ見つかった．親が条件を 1 つ足し，中断の試験と，同じ先頭では置き換えない試験を足した（外すと失敗することを確認）．次に全試験を流す
+
+��abort の段階で同じことが起きる場合は TASK-224 に分けた
 <!-- SECTION:NOTES:END -->

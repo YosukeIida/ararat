@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T14:28:30Z'
+updated_date: '2026-12-25T14:44:24Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -65,4 +65,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-25: 3 番目のまとまりが届いた（old-publication-removal-3，1e32289b．製品 696 行，試験で約 3,600 行の削除）．消した試験 46 件は今の試験との対応の表付きで，対応の無かった 7 件は今の入口に書き換えた．子（Claude）が照合している
 
 2026-12-25: 3 番目のレビュー（reports/old-publication-review.txt）: 製品を止める指摘は無し．対応表には誤りが多く，両方の Mac が同じ ID の行を持つ初回の参加を見る試験が失われていた．照合した子が書いた 9 件を足し，消したプロファイルの場合も加えた．前からある問題は TASK-222 と 223 に分けた．設計書の古い記述は子（DeepSeek，old-protocol-docs）が直している
+
+��3 番目のまとまり）．残りは，古い送受信とチェックポイント，write_local と store.rs の分岐，enable_sync と sync_enabled
 <!-- SECTION:NOTES:END -->
