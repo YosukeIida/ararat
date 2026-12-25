@@ -58,6 +58,8 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         didSet { bar.historyEnabled = !opening && profileSwitch == .idle }
     }
     private var pageTransferred = false
+    private let archiveWorkspace: WorkspaceAdapter?
+    var presentArchiveFailure: @MainActor (NSAlert) -> Void = { $0.runModal() }
     private var archivedOnClose = false
     private var lastPageURL: String?
     private var lastPageTitle = ""
@@ -103,6 +105,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         self.source = source
         self.popup = popup
         self.origin = origin
+        self.archiveWorkspace = origin.isPrivateWindow ? nil : origin.workspace
         self.profileName = profile
         self.initialURL = url
         self.commandBarVisible = commandBarVisible
@@ -738,12 +741,18 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     // MARK: - Closing
 
     private func archivePageOnClose() {
-        guard source == .user, !archivedOnClose, !pageTransferred, let origin, !origin.isPrivateWindow else { return }
+        guard source == .user, !archivedOnClose, !pageTransferred, let archiveWorkspace else { return }
         let url = pageTab?.url ?? lastPageURL ?? initialURL ?? ""
         guard !url.isEmpty, url != "about:blank" else { return }
         archivedOnClose = true
-        origin.workspace?.archiveLittleWindow(profile: profileName, url: url, title: pageTab?.title ?? lastPageTitle) { [weak origin] result in
+        archiveWorkspace.archiveLittleWindow(profile: profileName, url: url, title: pageTab?.title ?? lastPageTitle) { [weak origin, presentArchiveFailure] result in
             origin?.showResult(result)
+            if case .failure = result {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t save this page to Archive."
+                alert.informativeText = url
+                presentArchiveFailure(alert)
+            }
         }
     }
 

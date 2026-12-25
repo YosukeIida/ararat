@@ -321,6 +321,25 @@ func littleWindowNavigatesItsOwnPopupWithoutAWorkspaceTarget() {
     #expect(host.navigated == ["https://example.test/"])
 }
 
+@Test @MainActor
+func littleWindowReportsTheAddressWhenTheStoreIsUnavailable() async throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let origin = Runtime(windowID: "origin")
+    origin.workspace = WorkspaceAdapter(windowID: "origin")
+    let host = LittleWindowNavigationHost()
+    let popup = PopupHost()
+    popup.rootView.addSubview(popup.card)
+    popup.host = host as? any ARWindowHostAPI
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default",
+                                            frame: .zero, url: host.pageURL, commandBarVisible: false)
+    var address: String?
+    controller.presentArchiveFailure = { address = $0.informativeText }
+    NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: host.value)
+    try await waitUntil(interval: .milliseconds(10)) { address != nil }
+    #expect(address == host.pageURL)
+}
+
 @Test(arguments: [false, true]) @MainActor
 func littleWindowPersistenceAfterCloseAndRelaunch(pagePopup: Bool) throws {
     _ = NSApplication.shared
