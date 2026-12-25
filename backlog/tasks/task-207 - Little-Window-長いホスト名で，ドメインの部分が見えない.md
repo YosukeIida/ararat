@@ -4,8 +4,13 @@ title: 'Little Window: 長いホスト名で，ドメインの部分が見えな
 status: To Do
 assignee: []
 created_date: '2026-12-25T00:04:59Z'
+updated_date: '2026-12-25T00:07:19Z'
 labels: []
-dependencies: []
+dependencies:
+  - TASK-188
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/little-window-domain.md
 priority: high
 ordinal: 213000
 ---
@@ -20,3 +25,9 @@ Little Window のバーは，長いホスト名の末尾を省略するので，
 <!-- AC:BEGIN -->
 - [ ] #1 長いホスト名でも，登録ドメインの部分が必ず見える．Peek と同じ省略の仕方になる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+209 と一緒に 1 つの子に渡す．土台は 188 の版．枠が空いたら始める
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: '同期: ペアリングの確定の前に通信が切れた後，新し�
 status: Review
 assignee: []
 created_date: '2026-12-24T02:54:58Z'
-updated_date: '2026-12-25T00:00:09Z'
+updated_date: '2026-12-25T00:07:18Z'
 labels:
   - unit:pairing-next-step
 dependencies: []
@@ -34,4 +34,6 @@ ordinal: 181000
 2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
 
 2026-12-25: 実装が完了（b6f2efd7）．通信が戻れば待っていることを出し，招待が無効になれば取り消しと作り直しを案内する．元の Mac が中断した直後は中継から分からないので，招待の期限（5 分）までは待つ表示になる．親が差分を読み，問題なし．Swift の試験を流している．中継を使う確認（syncinvitation，syncsettings）は乱数の後
+
+2026-12-25: 検証の子が Swift 173 件を流して合格．残りは中継を使う確認（syncinvitation，syncsettings．乱数の後）
 <!-- SECTION:NOTES:END -->
