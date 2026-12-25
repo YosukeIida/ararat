@@ -4,7 +4,7 @@ title: 'Peek: バーのボタンにキーボードで移って押せるように
 status: Review
 assignee: []
 created_date: '2026-12-25T02:48:13Z'
-updated_date: '2026-12-25T03:10:24Z'
+updated_date: '2026-12-25T03:29:53Z'
 labels:
   - unit:peek-bar-keys
 dependencies: []
@@ -38,4 +38,6 @@ TASK-188 の VM の確認（reports/verify-vm-press-key.txt）で見つかった
 2026-12-25: 実装が完了（c1efad0f）．Tab の移動とスペースの処理を Little Window と共通にした．親が差分を読み，問題なし．残りは Swift，engine の build，VM（Open as Tab が AX の一覧に出るかを含む）
 
 2026-12-25: after-sync-3 に統合．Swift の全試験 1529 件のうち，不合格はこの単位の新しい試験 1 件だけ．AppKit は NSButton の cell をアクセシビリティの要素として出すのに，試験がボタン本体を見ていた（標準の NSButton でも同じ値）．試験を直し，関係する 18 件が合格（c2b5d5c6）．engine の build は，中継の全試験の後に始まる（design/as3-engine.sh）．その後に VM
+
+2026-12-25: engine の build が完了（after-sync-3，b707ec57）．子（Claude，VM g44）が画面を確認中
 <!-- SECTION:NOTES:END -->
