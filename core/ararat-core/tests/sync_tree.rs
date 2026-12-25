@@ -1159,6 +1159,23 @@ fn a_launch_repair_keeps_a_move_made_outside_the_outbox() {
 }
 
 #[test]
+fn a_little_window_closed_without_a_space_reaches_the_other_macs_archive() {
+    let mut world = World::new(2);
+    let profile = ararat_core::model::Profile::from_directory(SECOND);
+    world.macs[0].edit(|workspace| {
+        workspace.archive_little_window("w", &profile, OPENED, "Little").unwrap()
+    });
+    let id = tab(&world.macs[0].workspace, OPENED);
+    world.settle().unwrap();
+    world.reopen(1);
+    let remote = &world.macs[1].workspace;
+    assert_eq!(tab(remote, OPENED), id);
+    assert!(in_archive(remote, &id));
+    assert!(remote.archive_visible_in(&id, Some(&profile)));
+    assert!(!remote.archive_visible_in(&id, Some(&Default::default())));
+}
+
+#[test]
 fn a_tab_of_a_profile_without_spaces_stays_in_the_archive() {
     let mut world = shared_start(&[], &[]);
     world.macs[0].edit(|workspace| {
