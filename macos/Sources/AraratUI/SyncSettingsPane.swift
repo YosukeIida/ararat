@@ -379,6 +379,8 @@ struct SyncConnectionStatus: View {
 extension SyncRestoreNotice {
     var heading: String {
         switch reason {
+        case .localExpiry: "Tab expired in Archive"
+        case .automaticReset: "Tab lost during sync"
         case .localClear: "Tab permanently deleted"
         case .remoteDeletion: "Tab deleted on another Mac"
         case .retryDeadline: "Restore not completed"
@@ -387,6 +389,8 @@ extension SyncRestoreNotice {
 
     var message: String {
         switch reason {
+        case .localExpiry: "“\(title)” expired in Archive on this Mac before your change was sent."
+        case .automaticReset: "“\(title)” was missing from the shared workspace when this Mac synced. Your move wasn’t sent."
         case .localClear: "“\(title)” was already being deleted from Archive when you restored it."
         case .remoteDeletion: "“\(title)” was deleted on another Mac before your change was sent."
         case .retryDeadline: "“\(title)” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days."

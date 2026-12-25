@@ -1614,7 +1614,7 @@ fn pending_move_keeps_the_open_selected_tab_after_folder_deletion() -> Result<()
     apply_shared_edit(&mut mac, &session.keys, &removal, now + 1)?;
     let receive = |mac: &mut Replica<'_>, old: &State, released| {
         mac.persist(Change::Receive { rotated: false, state: old, map: &mac.image.map.clone(),
-            released, local_clear: BTreeSet::new(), foreign: BTreeSet::new(), removed: 0 })
+            released, local_deletions: BTreeMap::new(), foreign: BTreeSet::new(), removed: 0 })
     };
     receive(&mut mac, &old, BTreeSet::new())?;
     let check = |ws: &Workspace| {

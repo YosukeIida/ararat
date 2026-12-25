@@ -749,12 +749,23 @@ impl<'a> Replica<'a> {
 
     fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
         replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
-        if let Change::Receive { state, released, local_clear, foreign, .. } = &mut change {
+        if let Change::Receive { state, released, local_deletions, foreign, .. } = &mut change {
             self.image.import_pending(&tx)?;
             self.image.protect_clear(state, foreign)?;
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
-            self.image.notify_deleted_tabs(state, &tx, local_clear)?;
+            self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
+        }
+        let mut reset_moves = BTreeSet::new();
+        if matches!(change, Change::Reset) {
+            if matches!(self.image.recovery, Recovery::Matching { confirmed: false, .. }) {
+                reset_moves = self.image.pending_moves()?;
+            }
+            self.image.notices.push(Notice::Matched { discarded: self.pending() });
+            self.image.queue.clear();
+            self.image.attempt = None;
+            self.image.receipt = None;
+            self.image.recovery = Recovery::Normal;
         }
         if self.image.queue.is_empty() && self.image.attempt.is_none() {
             self.image.ack_limit = self.image.revision()?;
@@ -825,7 +836,7 @@ impl<'a> Replica<'a> {
         self.image.page_notice_start = None;
         self.image.open_pages = if preserve_pages && !matches!(refresh, journal::Refresh::None) && tx.table_exists(None, "records")? {
             self.image.page_notice_start = Some(self.saved_notice_count);
-            Some(self.image.prepare_open_pages(&tx, &refresh)?)
+            Some(self.image.prepare_open_pages(&tx, &refresh, &reset_moves)?)
         } else {
             None
         };

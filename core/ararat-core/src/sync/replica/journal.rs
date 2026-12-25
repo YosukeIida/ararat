@@ -13,7 +13,7 @@ pub(super) enum Change<'a> {
         state: &'a State,
         map: &'a Map,
         released: BTreeSet<Key>,
-        local_clear: BTreeSet<Key>,
+        local_deletions: BTreeMap<Key, RestoreLoss>,
         foreign: BTreeSet<String>,
         removed: usize,
     },

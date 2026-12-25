@@ -79,6 +79,8 @@ pub enum RestoreLoss {
     RemoteDeletion,
     RetryDeadline,
     LocalClear,
+    LocalExpiry,
+    AutomaticReset,
 }
 
 impl Notice {
@@ -112,7 +114,24 @@ impl Notice {
 }
 
 impl Image {
-    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_clear: &BTreeSet<Key>) -> Result<()> {
+    pub(super) fn pending_moves(&self) -> Result<BTreeSet<String>> {
+        let mut moved = BTreeSet::new();
+        for intent in &self.queue {
+            if !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.verb == Verb::Put
+                    && let Some(prior) = item_body(&op.key, before.as_deref())?
+                    && let Some(next) = item_body(&op.key, op.body.as_deref())?
+                    && prior.membership.parent != next.membership.parent
+                {
+                    moved.insert(op.key.id.clone());
+                }
+            }
+        }
+        Ok(moved)
+    }
+
+    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_deletions: &BTreeMap<Key, RestoreLoss>) -> Result<()> {
         let mut deleted = old.winning().iter().filter(|(key, entry)| {
             key.kind == "item"
                 && entry.operation.body.is_some()
@@ -122,29 +141,23 @@ impl Image {
             return Ok(());
         }
         let mut edits = BTreeMap::new();
-        let mut moved = BTreeSet::new();
+        let moved = self.pending_moves()?;
         for intent in &self.queue {
             for (op, before) in intent.ops.iter().zip(&intent.before) {
                 if op.key.kind == "item" {
-                    if matches!(intent.action, Action::Edit | Action::Capture { .. })
-                        && op.verb == Verb::Put
-                        && let Some(prior) = item_body(&op.key, before.as_deref())?
-                        && let Some(next) = item_body(&op.key, op.body.as_deref())?
-                        && prior.membership.parent != next.membership.parent
-                    {
-                        moved.insert(op.key.id.as_str());
-                    }
                     edits.entry(op.key.id.as_str()).or_insert_with(Vec::new).push((op, before));
                 }
             }
         }
-        let local = if (!moved.is_empty() || !local_clear.is_empty()) && db.table_exists(None, "records")? {
+        let local = if (!moved.is_empty() || local_deletions.values().any(|r| *r == RestoreLoss::LocalClear))
+            && db.table_exists(None, "records")?
+        {
             Some(crate::storage::load(db)?)
         } else {
             None
         };
         'deleted: for (key, _) in deleted {
-            let reason = if local_clear.contains(key) { RestoreLoss::LocalClear } else { RestoreLoss::RemoteDeletion };
+            let reason = local_deletions.get(key).copied().unwrap_or(RestoreLoss::RemoteDeletion);
             if reason == RestoreLoss::LocalClear
                 && self.queue.iter().any(|intent| matches!(&intent.action,
                     Action::Capture { restored, .. } if restored.contains(&key.id)))
@@ -1081,14 +1094,7 @@ impl Replica<'_> {
         self.image.map = candidate.map().clone();
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
-        self.image.notices.push(Notice::Matched {
-            discarded: self.pending(),
-        });
-        self.image.queue.clear();
-        self.image.attempt = None;
-        self.image.receipt = None;
         self.reset_roster = None;
-        self.image.recovery = Recovery::Normal;
         self.image.rotation_review = None;
         self.image.contact.installed = Some(contact);
         self.image.contact.pending = None;

@@ -60,6 +60,8 @@ pub enum SyncRestoreLoss {
     RemoteDeletion,
     RetryDeadline,
     LocalClear,
+    LocalExpiry,
+    AutomaticReset,
 }
 
 #[derive(uniffi::Record)]
@@ -92,6 +94,8 @@ fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
             RestoreLoss::RemoteDeletion => SyncRestoreLoss::RemoteDeletion,
             RestoreLoss::RetryDeadline => SyncRestoreLoss::RetryDeadline,
             RestoreLoss::LocalClear => SyncRestoreLoss::LocalClear,
+            RestoreLoss::LocalExpiry => SyncRestoreLoss::LocalExpiry,
+            RestoreLoss::AutomaticReset => SyncRestoreLoss::AutomaticReset,
         },
     })
 }

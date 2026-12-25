@@ -856,7 +856,9 @@ public final class WorkspaceSync: @unchecked Sendable {
     @MainActor public func finishRestore(_ notice: SyncRestoreNotice, all: Bool, opened: Bool = true) {
         guard opened else {
             displayed.restores.busy = false
-            displayed.restores.actionError = "Couldn’t open the tab. Try again."
+            displayed.restores.actionError = store.mostRecentSpace() == nil
+                ? "Couldn’t open the tab. Create a space, then try again."
+                : "Couldn’t open the tab. Try again."
             notify(.status(displayed))
             return
         }
