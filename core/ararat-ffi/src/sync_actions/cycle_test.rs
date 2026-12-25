@@ -2288,6 +2288,9 @@ fn large_import(n: usize, parent: bool) {
     }
 }
 
+#[path = "first_upload_test.rs"]
+mod first_upload_test;
+
 #[path = "split_test.rs"]
 mod split_test;
 

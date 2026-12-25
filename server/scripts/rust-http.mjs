@@ -11,6 +11,8 @@ if (!checkpoint && argument !== "--staging") throw new Error("Unexpected scenari
 const staging = argument === "--staging";
 const scenario = staging ? "staging" : "checkpoint";
 const tests = cycle ? large ? ["sync_actions::cycle_test::split_test::twenty_thousand_unnamed_tabs"] : [
+  "first_upload_test::phrase_during_first_upload",
+  "first_upload_test::phrase_during_first_upload_with_restart",
   "split_test::unnamed_tabs_install",
   "split_test::move_before_receiving_space_deletion",
   "split_test::restore_before_setup_requires_installed_replica",
