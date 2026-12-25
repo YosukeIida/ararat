@@ -1,10 +1,10 @@
 ---
 id: TASK-206
 title: 'Clear Archive: 期限だけで Archive と判定される分割と，複数の分割がまたぐ場合の試験'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T00:01:14Z'
-updated_date: '2026-12-25T00:41:47Z'
+updated_date: '2026-12-25T00:58:30Z'
 labels:
   - unit:clear-expired-split
 dependencies:
@@ -34,4 +34,7 @@ ordinal: 212000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（OpenCode Go の DeepSeek V4.1 Flash 1214 max）に渡した．土台は TASK-198 の版．削除に関わるので，後で別の子がレビューする
+
+2026-12-25: 実装が完了（a6eebba9．製品は 1 行）．関係する試験は全部合格と報告．子（Claude）がレビュー中
+- DeepSeek の実績（2 件目）: 直しは今のところ 0 回．約 18 分
 <!-- SECTION:NOTES:END -->
