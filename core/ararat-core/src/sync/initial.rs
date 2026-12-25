@@ -2681,11 +2681,12 @@ fn rejoining_a_restored_tab_reviews_concurrent_edits_and_survives_permanent_dele
     assert_ne!(new_id, id);
     assert!(review.added.contains(&Key::v1("item", &new_id)));
     let collected = preview(&State::default(), Some(&previous));
-    assert!(collected.added.contains(&key));
+    assert_eq!(collected.mapping.id(&id), new_id);
+    assert!(collected.added.contains(&Key::v1("item", &new_id)));
 }
 
 #[test]
-fn rejoining_only_drops_a_space_with_both_a_matching_record_and_a_tombstone() {
+fn rejoining_drops_unchanged_records_before_and_after_collection() {
     let mut local = Workspace::default();
     local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
     local.create_space("w", "Extra", "extra").unwrap();
@@ -2708,10 +2709,30 @@ fn rejoining_only_drops_a_space_with_both_a_matching_record_and_a_tombstone() {
     };
     assert_eq!(added(&local, &remote, Some(&previous)), 0);
     assert_eq!(added(&local, &remote, None), 2);
-    assert_eq!(added(&local, &State::default(), Some(&previous)), 2);
+    assert_eq!(added(&local, &State::default(), None), 2);
+    assert_eq!(added(&local, &State::default(), Some(&remote)), 2);
+    assert_eq!(added(&local, &State::default(), Some(&previous)), 0);
     let mut edited = local.clone();
     edited.rename_space("extra", "Edited").unwrap();
     assert_eq!(added(&edited, &remote, Some(&previous)), 1);
+    let mut with_new = edited.clone();
+    with_new.create_tab("w", "https://new.test/").unwrap();
+    let new = with_new.selected("w").unwrap();
+    let saved_space = |state| {
+        let preview = replica_preview([1; 16], &with_new, &Choices::default(), state, Some(&previous)).unwrap();
+        assert!(preview.ready());
+        let space = preview.mapping.id("extra");
+        assert_ne!(space, "extra");
+        let row = |key: Key| preview.batches.iter().flatten().find(|op| op.key == key).unwrap().body.as_deref().unwrap();
+        let saved: records::SpaceBody = serde_json::from_slice(row(Key::v1("space", &space))).unwrap();
+        assert_eq!(saved.title, "Edited");
+        assert_eq!(saved.favorites, Space::favorites_id(&space));
+        let tab: ItemBody = serde_json::from_slice(row(Key::v1("item", &preview.mapping.id(new)))).unwrap();
+        assert_eq!(tab.state, records::ItemState::Archived);
+        assert!(matches!(tab.kind, ItemBodyKind::Tab { url, .. } if url == "https://new.test/"));
+        (space, saved)
+    };
+    assert_eq!(saved_space(&remote), saved_space(&State::default()));
     let id = edited.selected("w").unwrap().to_owned();
     edited.rename_tab(&id, "New name").unwrap();
     let review = replica_preview([1; 16], &edited, &Choices::default(), &remote, Some(&previous)).unwrap();

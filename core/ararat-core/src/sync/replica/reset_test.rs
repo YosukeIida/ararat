@@ -2921,6 +2921,10 @@ fn check_join(a: &Admissions, next: Epoch, head: Value, rows: Value, deleted: bo
     } else {
         map.items.insert(fixed(id)?, desc);
     }
+    if !deleted {
+        let cut = HeadCut { revision: pin.manifest()?.revision, hash: pin.hash(), floor: 1 };
+        assert!(verify(&pin, &directory, Source::Pinned(Map::default()), &[], cut).is_err());
+    }
     let candidate = verify(
         &pin,
         &directory,
