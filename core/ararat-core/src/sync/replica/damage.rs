@@ -36,7 +36,7 @@ fn readable(db: &Connection, sql: &str) -> Result<()> {
     Ok(())
 }
 
-fn inspect(db: &Connection, saved: Option<&[u8]>, credential: Option<Device>) -> Result<Option<Found>> {
+fn inspect(db: &Connection, saved: Option<&[u8]>, credential: Option<Device>, verified: &VerifiedMap) -> Result<Option<Found>> {
     let state = || Ok(Some(Found { damage: LocalDamage::State, anchor: None, drop_pin: true }));
     if !installed(db)? {
         return if saved.is_some() { state() } else { Ok(None) };
@@ -53,7 +53,7 @@ fn inspect(db: &Connection, saved: Option<&[u8]>, credential: Option<Device>) ->
         readable(db, "SELECT ordinal,intent FROM sync_outbox WHERE status='state'")?;
     }
     let loaded = Rows::load(db, &raw).and_then(|(image, ..)| {
-        image.cache(None)?;
+        image.cache(Some(verified))?;
         let expected = image.anchor(&raw)?;
         Ok((image, expected))
     });
@@ -85,7 +85,7 @@ fn inspect(db: &Connection, saved: Option<&[u8]>, credential: Option<Device>) ->
 impl Store {
     pub fn replica_damage(&self, credential: Option<Device>) -> Result<Option<LocalDamage>> {
         self.with_replica_connection(|db, pins| {
-            Ok(inspect(db, pins.read()?.as_deref(), credential)?.map(|found| found.damage))
+            Ok(inspect(db, pins.read()?.as_deref(), credential, &self.verified_map)?.map(|found| found.damage))
         })
     }
 
@@ -94,10 +94,11 @@ impl Store {
             return Err(invalid("Remove the sync keys first"));
         }
         let pins = self.pins.clone().ok_or_else(|| invalid("Independent sync pins are required"))?;
+        let verified = self.verified_map.clone();
         let _connection = self.replica_db.lock().unwrap();
         let (drop_pin, active) = self.sync_transaction(move |tx| {
             let saved = pins.read()?;
-            let found = inspect(tx, saved.as_deref(), credential)?.filter(|found| found.damage == approved)
+            let found = inspect(tx, saved.as_deref(), credential, &verified)?.filter(|found| found.damage == approved)
                 .ok_or_else(|| super::super::Error("The sync data changed.".into(), StoreFailure::SyncReview))?;
             if found.damage == LocalDamage::State {
                 schema(tx)?;
