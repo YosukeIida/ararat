@@ -8027,6 +8027,90 @@ fn orphan_route(state: &str, pair: bool) {
     assert_eq!(copy.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
 }
 
+#[test]
+#[ignore]
+fn orphan_phrase_other_group_hash() { orphan_joins_other_group(false, true); }
+
+#[test]
+#[ignore]
+fn orphan_pair_other_group_hash() { orphan_joins_other_group(false, false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_other_group_revision() { orphan_joins_other_group(true, true); }
+
+#[test]
+#[ignore]
+fn orphan_pair_other_group_revision() { orphan_joins_other_group(true, false); }
+
+fn orphan_joins_other_group(higher: bool, phrase: bool) {
+    let (source_store, source_mac, dir, source_group) = creator();
+    let mut source_keys = source_group.credential_bytes().unwrap();
+    if higher {
+        settle_copy(&source_store, &source_mac, &mut source_keys);
+        for _ in 0..2 {
+            let current = restore_replica_group(source_keys.clone(), source_mac.clone()).unwrap();
+            switch_epoch(&source_store, &source_mac, &current);
+            settle_copy(&source_store, &source_mac, &mut source_keys);
+        }
+    }
+    let source = restore_replica_group(source_keys, source_mac.clone()).unwrap();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    stage_recovery(&b, &mac, &source, dir.join("first").display().to_string(), vec![]).unwrap();
+    let plan = mac.recovery_read().unwrap().unwrap();
+    mac.recovery_clear(plan).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let pending = || db.query_row("SELECT EXISTS(SELECT 1 FROM sync_rotation)", [], |r| r.get::<_, bool>(0)).unwrap();
+    assert!(pending());
+    let local = tabs(&b);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !local.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    let backup = dir.join("join").display().to_string();
+    SECOND_GROUP.store(true, SeqCst);
+    let (target, target_mac, _target_dir, target_group) = creator();
+    let mut kb = if phrase {
+        stage_recovery(&b, &mac, &target_group, backup, vec![]).unwrap();
+        drop(b);
+        let mut installed = None;
+        for _ in 0..20 {
+            match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
+                SyncReplicaRecoveryStep::Pending => (),
+                SyncReplicaRecoveryStep::Installed => {
+                    installed = mac.installed.lock().unwrap().clone();
+                    break;
+                }
+                _ => panic!("unexpected recovery step"),
+            }
+        }
+        installed.unwrap()
+    } else {
+        let joined = admit(&target, &target_mac, &target_group, &b, &mac, backup);
+        let keys = joined.1.credential_bytes().unwrap();
+        install(&joined, &mac).unwrap();
+        assert!(!pending());
+        drop(joined);
+        drop(b);
+        keys
+    };
+    let b = open(&path, mac.clone());
+    assert!(!pending());
+    assert!(local.iter().all(|id| tabs(&b).contains(id)));
+    assert!(tabs(&b).contains(&created));
+    let mut kt = target_group.credential_bytes().unwrap();
+    for _ in 0..2 {
+        settle_copy(&target, &target_mac, &mut kt);
+        settle_copy(&b, &mac, &mut kb);
+    }
+    SECOND_GROUP.store(false, SeqCst);
+    assert!(local.iter().all(|id| tabs(&target).contains(id)));
+    assert!(tabs(&target).contains(&created));
+    assert!(tabs(&b).contains(&created));
+    assert_eq!(tabs(&target).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
 fn cancel_recovery_case(rotate: bool, fault: &str) {
     let (_a, _owner, dir, group) = creator();
     let (b, mac) = second(&dir, "recover");
