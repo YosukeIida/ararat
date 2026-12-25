@@ -1,10 +1,10 @@
 ---
 id: TASK-188
 title: 'Little Window: Tab でページからバーへ移れるようにする'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T13:02:48Z'
-updated_date: '2026-12-25T02:20:02Z'
+updated_date: '2026-12-25T02:23:15Z'
 labels:
   - unit:little-window-tab-key
   - unit:little-window-press-key
@@ -42,4 +42,6 @@ macOS のキーボードナビゲーションを入れても，Tab と Shift-Tab
 2026-12-25: VM で，Tab の移動は合格．**不合格が 2 件**: バーのボタンをスペースで押せない．鍵のボタンのフォーカスの枠が見えない．続けて直す（envelopes/pstack/little-window-press-key.md．書く枠が空いたら Codex に出す．--worktree pstack/after-preview/work）
 
 2026-12-25: ボタンをキーで押せない件の直しを子（Codex）に渡した
+
+2026-12-25: ボタンをキーで押す直しが完了（7efb954d）．本体のサイドバーと同じスペースの処理を使い，鍵のボタンの枠もほかと同じにした．原因は推定なので，VM での確認が要る．Swift を流している
 <!-- SECTION:NOTES:END -->
