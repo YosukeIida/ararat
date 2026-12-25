@@ -781,20 +781,52 @@ impl Replica<'_> {
         floor: u64,
         sample: &mut Option<Contact>,
     ) -> Result<Option<Progress>> {
+        const RETRY_SLOT: i64 = i64::MIN;
+        let saved: Option<Vec<u8>> = self.db.query_row(
+            "SELECT data FROM sync_pages WHERE slot=?1", [RETRY_SLOT], |r| r.get(0),
+        ).optional()?;
+        let mut retry = saved.as_deref().map(unpack::<(u64, u64)>).transpose()?;
+        if let Some((_, until)) = retry && until != 0 && until > s.client.request_time(s.seconds)? {
+            return Err(invalid("Reset verification failed"));
+        }
         if let Some(progress) = self.release_attempt(s)? {
             return Ok(Some(progress));
         }
-        let mut invalid_saved = false;
-        match self.read_current(s, floor, sample, &mut invalid_saved) {
-            Err(error) if invalid_saved || error == crate::sync::Error::http(409) => {
-                self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
-                self.read_current(s, floor, sample, &mut false)
+        let mut restarted = false;
+        loop {
+            let mut rejected = false;
+            let result = self.read_current(s, floor, sample, retry.is_some(), &mut rejected);
+            if !rejected {
+                if !restarted && result == Err(crate::sync::Error::http(409)) {
+                    self.db.execute("DELETE FROM sync_pages WHERE slot < -1 AND slot != ?1", [RETRY_SLOT])?;
+                    restarted = true;
+                    continue;
+                }
+                return result;
             }
-            result => result,
+            let (delay, until) = match retry {
+                None => (0, 0),
+                Some((previous, _)) => {
+                    let delay = previous.saturating_mul(2).clamp(300, 6 * 3600);
+                    (delay, s.client.request_time(s.seconds)?.saturating_add(delay))
+                }
+            };
+            let tx = self.db.unchecked_transaction()?;
+            tx.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
+            tx.execute("INSERT INTO sync_pages VALUES(?1,?2)", params![RETRY_SLOT, pack(&(delay, until))?])?;
+            tx.commit()?;
+            if delay > 0 {
+                return Err(invalid("Reset verification failed"));
+            }
+            retry = Some((delay, until));
+            restarted = true;
         }
     }
 
-    fn read_current(&mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>, invalid_saved: &mut bool) -> Result<Option<Progress>> {
+    fn read_current(
+        &mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>,
+        mut retry_on_invalid: bool, rejected: &mut bool,
+    ) -> Result<Option<Progress>> {
         let base = self.image.directory.base;
         let request = array([text("start")]);
         let reply = match s.post(self.db, "page", encode(&request))? {
@@ -839,7 +871,6 @@ impl Replica<'_> {
         let mut pages = receive::Pages::default();
         pages.cursor = Some(array([bytes(base), uint(manifest.revision), uint(0), bytes([255; 32])]));
         let mut page = 0;
-        let mut reused = false;
         let latest = loop {
             let cursor = pages.cursor.clone().unwrap();
             page += 1;
@@ -866,11 +897,10 @@ impl Replica<'_> {
             };
             let current = &tuple::<6>(&reply)?[0];
             if saved.is_some() && current != head {
-                self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
                 return Err(crate::sync::Error::http(409));
             }
-            reused |= saved.is_some();
-            if pages.append(manifest.revision, &reply, 128).inspect_err(|_| *invalid_saved = reused)? {
+            retry_on_invalid |= saved.is_some();
+            if pages.append(manifest.revision, &reply, 128).inspect_err(|_| *rejected = retry_on_invalid)? {
                 break current.clone();
             }
             if saved.is_none() && current == head {
@@ -882,7 +912,7 @@ impl Replica<'_> {
         };
         let contact = self.sample(s, sample)?;
         self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None, None)
-            .inspect_err(|_| *invalid_saved = reused && matches!(self.image.recovery, Recovery::Matching { .. }))?;
+            .inspect_err(|_| *rejected = retry_on_invalid && matches!(self.image.recovery, Recovery::Matching { .. }))?;
         Ok(None)
     }
     pub(super) fn install_current(

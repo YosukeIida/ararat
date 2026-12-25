@@ -331,6 +331,8 @@ public struct WorkspaceSyncStatus: Sendable {
             WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:
             "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
+        case "Reset verification failed", "Invalid reset root":
+            "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later."
         case "Invalid proposed transition":
             "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again."
         case "Invalid collection floor":
@@ -473,6 +475,10 @@ public struct WorkspaceSyncStatus: Sendable {
         retriesAutomatically && (receiveStarted == nil || resetInterrupted)
     }
 
+    fileprivate var resetVerificationFailed: Bool {
+        error == "Reset verification failed" || error == "Invalid reset root"
+    }
+
     package var retriesAutomatically: Bool {
         guard restoredWriter == nil else { return false }
         switch failureKind {
@@ -482,7 +488,7 @@ public struct WorkspaceSyncStatus: Sendable {
             return active && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true
         case .other:
-            return active && (error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
+            return active && (resetVerificationFailed || error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
                 error == "Relay returned HTTP 409")
         case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
         }
@@ -1476,6 +1482,8 @@ public final class WorkspaceSync: @unchecked Sendable {
                 case .temporaryNetwork, .temporaryDatabase:
                     nextSync = now
                     _ = pace.connectionFailed(at: now, jitter: Double.random(in: 0...3))
+                case .other where status.resetVerificationFailed:
+                    nextSync = pace.failed(status.error, at: max(now, .now), jitter: Double.random(in: 0...3))
                 case .other where status.retriesAutomatically:
                     pace.received(at: max(now, .now), jitter: 0)
                     nextSync = pace.receive
