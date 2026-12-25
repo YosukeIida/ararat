@@ -484,3 +484,150 @@ fn auto_archive_retry_after_closing_a_pane() {
 fn auto_archive_retry_when_another_mac_archives_a_pane_during_the_outage() {
     retry_with_one_open_pane(PaneChange::ArchivedDuringOutage);
 }
+
+mod pending_pane {
+    use super::*;
+    use ararat_core::model::SplitSide;
+
+    fn paced(mac: &Mac, relay: &LocalState, at: u64) -> Result<Progress, StoreError> {
+        relay.relay_time.set(NOW + at);
+        let client = archive_client(relay, mac.key);
+        mac.store.with_replica(|r| {
+            let local = r.local_workspace()?;
+            r.schedule(NOW + at, false)?;
+            r.sync_with_clock(&client, &CONTENT, &CONTENT, relay.busy_ack_after.get().is_some(), true, &local, &mut None).sync
+        })
+    }
+
+    fn check(case: &str) {
+        let (relay, a, b, left) = pair();
+        let right = a.view().selected("w").unwrap().to_owned();
+        a.edit(|w| w.make_split(&left, &right, SplitSide::Right).unwrap().0);
+        if case == "space" {
+            a.edit(|w| w.create_space("w2", "Second", "two").unwrap());
+        }
+        if case == "nested" {
+            use ararat_core::model::{Op, Record};
+            a.edit(|w| w.create_tab("w", "https://outer.test").unwrap());
+            let outer = a.view().selected("w").unwrap().to_owned();
+            a.edit(|w| {
+                let mut inner = w.items[&w.outermost_split(&left).unwrap()].clone();
+                let (mut ops, change) = w.add_split_pane(&outer, SplitSide::Right).unwrap();
+                inner.membership.parent = Some(change.split);
+                ops.push(Op::Put(Record::Item(inner)));
+                ops
+            });
+        }
+        paced(&a, &relay, 61).unwrap();
+        paced(&b, &relay, 62).unwrap();
+        let split = b.view().outermost_split(&left).unwrap();
+        let today = b.view().spaces[0].today.clone();
+        if case == "restore" {
+            b.edit(|w| w.archive_item(&split).unwrap());
+            paced(&b, &relay, 150).unwrap();
+            b.edit(|w| w.restore_item("w", &split).unwrap());
+        }
+        let pane = if case == "drag" {
+            b.edit(|w| w.create_tab("w", "https://drag.test").unwrap());
+            b.view().selected("w").unwrap().to_owned()
+        } else {
+            let mut local = b.view();
+            let (mut ops, added) = local.add_split_pane(&left, SplitSide::Right).unwrap();
+            ops.extend(local.select_item("w", &added.pane).unwrap());
+            b.store.write_confirmed(ops).unwrap();
+            added.pane
+        };
+        match case {
+            "archive" => b.edit(|w| w.archive_item(&split).unwrap()),
+            "reorder" => b.edit(|w| w.move_pane(&pane, false).unwrap()),
+            "drag" | "rejoin" => {
+                if case == "rejoin" {
+                    b.edit(|w| w.separate_pane(&pane).unwrap());
+                }
+                b.edit(|w| w.make_split(&pane, &left, SplitSide::Right).unwrap().0);
+            }
+            "reopen" => {
+                b.edit(|w| w.close_item(&pane).unwrap());
+                relay.interrupt_commit.set(true);
+                assert_eq!(paced(&b, &relay, 150).unwrap_err().0, "offline");
+                b.edit(|w| w.restore_item("w", &pane).unwrap());
+            }
+            "undo" => {
+                let (ops, batch) = b.view().clear_today("home").unwrap();
+                b.store.write_confirmed(ops).unwrap();
+                b.edit(|w| w.undo_clear_today("w", &batch, None).unwrap());
+            }
+            "restore" | "add" | "rename" | "nested" | "space" => {}
+            _ => unreachable!(),
+        }
+        if case != "restore" {
+            a.edit(|w| w.archive_item(&split).unwrap());
+            if case == "space" {
+                a.edit(|w| w.delete_space("home").unwrap());
+            }
+            paced(&a, &relay, 250).unwrap();
+        }
+        if case == "rename" {
+            relay.busy_ack_after.set(Some(1));
+            assert_eq!(paced(&b, &relay, 500).unwrap_err(), StoreError::http(429));
+            assert_eq!(b.view().items[&pane].membership.parent.as_ref(), Some(&today));
+            b.edit(|w| w.rename_tab(&pane, "Mine").unwrap());
+        }
+        paced(&b, &relay, 1000).unwrap();
+        if case == "reopen" {
+            b.edit(|w| w.create_tab("w", "https://later.test").unwrap());
+            let later = b.view().selected("w").unwrap().to_owned();
+            paced(&b, &relay, 1400).unwrap();
+            paced(&a, &relay, 1500).unwrap();
+            assert!(a.view().items.contains_key(&later));
+        }
+        paced(&a, &relay, 2000).unwrap();
+        if case == "add" {
+            assert_eq!(b.view().selected("w"), Some(pane.as_str()));
+        }
+        for view in [b.view(), a.view()] {
+            assert_eq!(view.is_archived(&split), case != "restore");
+            assert_eq!(view.is_archived(&left), case != "restore");
+            assert_eq!(view.is_archived(&pane), matches!(case, "archive" | "space"));
+            if case == "space" { continue; }
+            let parent = if matches!(case, "archive" | "restore") { &split } else { &today };
+            assert_eq!(view.items[&pane].membership.parent.as_ref(), Some(parent));
+            if case == "rename" {
+                assert_eq!(view.items[&pane].title.as_deref(), Some("Mine"));
+            }
+        }
+    }
+
+    #[test]
+    fn add() { check("add"); }
+
+    #[test]
+    fn archived_outer_split() { check("nested"); }
+
+    #[test]
+    fn deleted_space() { check("space"); }
+
+    #[test]
+    fn archive() { check("archive"); }
+
+    #[test]
+    fn reorder() { check("reorder"); }
+
+    #[test]
+    fn rejoin() { check("rejoin"); }
+
+    #[test]
+    fn drag() { check("drag"); }
+
+    #[test]
+    fn reopen() { check("reopen"); }
+
+    #[test]
+    fn restore() { check("restore"); }
+
+    #[test]
+    fn undo() { check("undo"); }
+
+    #[test]
+    fn rename() { check("rename"); }
+}
