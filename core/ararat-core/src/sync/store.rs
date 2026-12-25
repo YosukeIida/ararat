@@ -2387,7 +2387,7 @@ pub(super) fn bind_directories(
     storage::write_ops(tx, &ops, false)
 }
 
-fn deleted_items(state: &LogState) -> BTreeSet<String> {
+fn deleted_items(state: &super::merge::State) -> BTreeSet<String> {
     let opaque = state.opaque_keys();
     state.winning().iter().filter_map(|(key, entry)| {
         (key.schema == 1 && key.kind == "item" && entry.operation.verb == Verb::Delete
@@ -2396,13 +2396,23 @@ fn deleted_items(state: &LogState) -> BTreeSet<String> {
 }
 
 fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &LogState, mut after: Workspace) -> Result<Workspace> {
+    cleanup_removed_items(tx, before, state, &pending_keys(tx)?, &mut after)?;
+    Ok(after)
+}
+
+pub(super) fn cleanup_removed_items(
+    tx: &Transaction<'_>,
+    before: &Workspace,
+    state: &super::merge::State,
+    pending: &BTreeSet<Key>,
+    after: &mut Workspace,
+) -> Result<()> {
     let mut removed: Vec<_> = before.items.values()
         .filter(|item| (matches!(item.kind, ItemKind::Tab { .. }) || before.folder_collapsed.contains_key(&item.id))
             && !after.items.contains_key(&item.id))
         .map(|item| item.id.clone()).collect();
-    if removed.is_empty() { return Ok(after); }
+    if removed.is_empty() { return Ok(()); }
     let deleted = deleted_items(state);
-    let pending = pending_keys(tx)?;
     removed.retain(|id| deleted.contains(id) && !pending.contains(&Key::v1("item", id)));
     let ops: Vec<_> = before.archive_delete_ops(&removed).into_iter().filter(|op| match op {
         Op::Put(Record::HistoryPurge { .. }) => true,
@@ -2414,7 +2424,7 @@ fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &LogStat
         storage::write_ops(tx, &ops, false)?;
         for op in &ops { after.apply(op); }
     }
-    Ok(after)
+    Ok(())
 }
 
 fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) -> Result<Workspace> {

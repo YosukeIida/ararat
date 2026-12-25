@@ -1809,9 +1809,16 @@ impl Workspace {
                 Op::Delete(crate::model::Kind::Item, id) => (self.items.get(id)?, *deleted_at.get_or_insert_with(|| self.lifecycle_time())),
                 _ => return None,
             };
-            if !matches!(item.kind, ItemKind::Tab { .. }) || self.item_profile_is_blocked(&item.id) { return None; }
-            let profile = self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id)).cloned()
-                .or_else(|| self.archive_display_profile(&item.id))?;
+            if !matches!(item.kind, ItemKind::Tab { .. }) { return None; }
+            let profile = if matches!(op, Op::Delete(..)) && self.item_profile_is_retired(&item.id) {
+                let directory = self.bound_directory(item.profile_id?)?;
+                if self.profile_deletions.contains_key(directory) { return None; }
+                Profile::from_directory(directory)
+            } else {
+                if self.item_profile_is_blocked(&item.id) { return None; }
+                self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id)).cloned()
+                    .or_else(|| self.archive_display_profile(&item.id))?
+            };
             let random = std::collections::hash_map::RandomState::new();
             let id = format!("{:016x}{:016x}", random.hash_one(0u8), random.hash_one(1u8));
             Some((id, profile, item.id.clone(), changed_at))
