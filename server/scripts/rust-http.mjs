@@ -201,6 +201,7 @@ const tests = cycle ? large ? ["sync_actions::cycle_test::split_test::twenty_tho
   "recovery_switch_limit_after_commit",
   "recovery_add_limit_unknown",
   "recovery_switch_limit_unknown",
+  "recovery_restart_late_add",
   "recovery_restart_check_add",
   "recovery_restart_check_rotate",
   "recovery_restart_abort_add",

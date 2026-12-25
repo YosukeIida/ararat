@@ -6852,6 +6852,59 @@ fn update_recovery_title(a: &WorkspaceStore) {
 
 #[test]
 #[ignore]
+fn recovery_restart_late_add() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let reopen = || open(&dir.join("recover.sqlite"), mac.clone());
+    let resume = || reopen().advance_replica_recovery(None, mac.clone());
+    let backup = |name| dir.join(name).display().to_string();
+    stage_recovery(&b, &mac, &group, backup("first"), vec![]).unwrap();
+    drop(b);
+    mac.hold_switch.store(true, SeqCst);
+    assert!(resume().is_err());
+    let held = mac.held_switch.lock().unwrap().take().unwrap();
+    let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(stage_recovery(&reopen(), &mac, &group, backup("stop"), lost).is_err());
+    assert!(!mac.stop_after_plan.load(SeqCst));
+    let saved = mac.recovery_read().unwrap().unwrap();
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Review));
+    assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    assert_eq!(mac.request(held).unwrap().status, 200);
+
+    for stop in [&mac.refuse_credentials, &mac.stop_after_plan] {
+        stop.store(true, SeqCst);
+        assert!(resume().is_err());
+        assert!(!stop.load(SeqCst));
+    }
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::NeedsApproval { .. }));
+    let backup = backup("updated");
+    reopen().initial_sync_backup(backup.clone()).unwrap();
+    let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
+    let initial = reopen().preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let approval = SyncInitialApproval { backup, choices, approval: initial.approval, creator: false };
+    mac.interrupt_pin.store(true, SeqCst);
+    assert!(reopen().advance_replica_recovery(Some(approval), mac.clone()).is_err());
+    assert!(!mac.interrupt_pin.load(SeqCst));
+    for stop in [&mac.refuse_install, &mac.refuse_clear] {
+        stop.store(true, SeqCst);
+        assert!(resume().is_err());
+        assert!(!stop.load(SeqCst));
+    }
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Installed));
+    assert!(mac.recovery_read().unwrap().is_none());
+    let mut keys = mac.installed.lock().unwrap().clone().unwrap();
+    assert_eq!(restore_replica_group(keys.clone(), mac.clone()).unwrap().replica_devices().unwrap().len(), 2);
+    settle_copy(&reopen(), &mac, &mut keys);
+    settle_copy(&reopen(), &mac, &mut keys);
+    settle_copy(&a, &owner, &mut group.credential_bytes().unwrap());
+    assert_eq!(a.store.replica_local().unwrap().items.values().filter(|item| matches!(&item.kind,
+        ararat_core::model::ItemKind::Tab { url, .. } if url.trim_end_matches('/') == "https://recover.test")).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
 fn recovery_restart_check_add() { interrupted_plan("check_add"); }
 
 #[test]
