@@ -1,10 +1,10 @@
 ---
 id: TASK-200
 title: 30 日以上離れた Mac が自動で作り直した時も，失ったタブを知らせる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T23:48:37Z'
-updated_date: '2026-12-25T00:36:31Z'
+updated_date: '2026-12-25T00:45:51Z'
 labels:
   - unit:lost-tab-notices-2
 dependencies:
@@ -44,4 +44,6 @@ owner に聞いていること: A. 今のままか，B. 失ったタブの題名
 - 限界: 新しい理由の知らせが残ったまま v0.0.11-preview.1 に戻すと，同期できない．リリースノートに書く
 
 2026-12-25: 仕上げを子（Codex）に渡した
+
+2026-12-25: 仕上げが完了（lost-tab-notices-2）．復元しただけのタブと新しいタブも知らせ，残ったタブの知らせは外す．途中で終了した時の再開の処理が変わったので，子（Claude）がもう一度レビュー中
 <!-- SECTION:NOTES:END -->

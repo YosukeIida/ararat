@@ -1,10 +1,10 @@
 ---
 id: TASK-159
 title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear Archive や期限の削除で黙って失わない'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-25T00:36:31Z'
+updated_date: '2026-12-25T00:45:51Z'
 labels:
   - unit:lost-tab-notices-2
 dependencies:
@@ -106,4 +106,6 @@ ordinal: 165000
 - 限界: 新しい理由の知らせが残ったまま v0.0.11-preview.1 に戻すと，同期できない．リリースノートに書く
 
 2026-12-25: 仕上げを子（Codex）に渡した
+
+2026-12-25: 仕上げが完了（lost-tab-notices-2）．復元しただけのタブと新しいタブも知らせ，残ったタブの知らせは外す．途中で終了した時の再開の処理が変わったので，子（Claude）がもう一度レビュー中
 <!-- SECTION:NOTES:END -->
