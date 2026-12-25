@@ -4,7 +4,7 @@ title: 同じリンクの規則がある時に，参加の確認で「このMac�
 status: Review
 assignee: []
 created_date: '2026-12-24T23:48:42Z'
-updated_date: '2026-12-25T00:41:47Z'
+updated_date: '2026-12-25T00:49:40Z'
 labels:
   - unit:join-same-rule
 dependencies: []
@@ -23,7 +23,7 @@ ordinal: 209000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 どちらを選んでも参加できる
+- [x] #1 どちらを選んでも参加できる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -32,4 +32,7 @@ ordinal: 209000
 2026-12-25: 子（OpenCode Go の DeepSeek V4.1 Flash 1214 max）に渡した．owner の指示で，難しくない実装をこのモデルに任せる最初の 1 件
 
 2026-12-25: 実装が完了（bfbb590c．製品は 1 か所）．所要は約 14 分．新しい試験を含む 138 件が合格．画面では，同期する前の Mac で Arc を取り込み直した時に起こり得る．親が差分を読み，問題なし．別の子（Claude）が確かめている
+
+2026-12-25: 別の子（Claude）が，直しの前後を 2,016 通り比べて確かめた（reports/verify-203.txt）．止まっていた 122 通りが全部通り，新しく止まる場合は無い．指定した 118 件が合格．仕様書の文も合わせた．残りは統合．
+- 変わる動き: 手元の規則と行き先の Space が別のプロファイルの時，66 通りで，規則の行き先が「最近の Space」に変わる（うち 26 通りは質問が 1 つ増える）．データは失わず，今の規則の扱いと合うので，このままにする
 <!-- SECTION:NOTES:END -->
