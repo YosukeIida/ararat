@@ -28,7 +28,6 @@ mod initial_publish;
 pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
 mod rebase;
 mod review;
-pub use initial_publish::{InitialRole, Publication, PublicationStep};
 pub(crate) use rebase::stored_repair;
 pub(crate) use review::retry_after_update;
 use rebase::{rebase_intents, repair_local, replay};
