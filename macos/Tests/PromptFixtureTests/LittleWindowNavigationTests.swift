@@ -15,6 +15,7 @@ import Testing
     @objc dynamic var url = "https://private.test/page"
     @objc dynamic var title = "Page"
     @objc dynamic var liveId = "active"
+    @objc var registrableDomain: String? { nil }
     @objc var passwordOffer: ARPasswordOfferState { ARPasswordOfferState() }
 }
 
