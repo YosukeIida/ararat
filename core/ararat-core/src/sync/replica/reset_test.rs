@@ -4629,27 +4629,33 @@ fn clear_prunes_inherited_tabs_but_keeps_explicit_archives() -> Result<()> {
 
 #[test]
 fn reset_limits_invalid_pages_across_restarts() -> Result<()> {
-    struct Broken(PagesRelay, Cell<usize>, Cell<bool>);
+    struct Broken {
+        inner: PagesRelay,
+        requests: Cell<usize>,
+        corrupt: Cell<bool>,
+    }
     impl Transport for Broken {
         fn execute(&self, r: Request) -> Result<Response> {
-            self.1.set(self.1.get() + 1);
+            if !r.url.ends_with("/page") { return self.inner.execute(r); }
+            self.requests.set(self.requests.get() + 1);
             let req = decode(&r.body, LOG_LIMIT)?;
-            if !self.2.get() || req == array([text("start")]) {
-                return self.0.execute(r);
+            if !self.corrupt.get() || req == array([text("start")]) {
+                return self.inner.execute(r);
             }
             let cursor = &tuple::<3>(&req)?[0];
             let last = fixed::<32>(&tuple::<4>(cursor)?[3])?[0];
             let next = last.wrapping_add(1);
-            let key = bytes([next; 32]);
-            let rows = if next == 50 {
+            let done = next == 50;
+            let key = bytes([if done { 255 } else { next }; 32]);
+            let rows = if done {
                 array([])
             } else {
                 array([array([uint(2), key.clone(), bytes([])])])
             };
             Ok(Response { status: 200, body: encode(&array([
-                self.0.head.clone(), array([]), rows,
-                array([bytes(self.0.base), uint(2), uint(2), key]),
-                Value::Bool(next == 50), Value::Null,
+                self.inner.head.clone(), array([]), rows,
+                array([bytes(self.inner.base), uint(2), uint(2), key]),
+                Value::Bool(done), Value::Null,
             ])) })
         }
     }
@@ -4664,32 +4670,36 @@ fn reset_limits_invalid_pages_across_restarts() -> Result<()> {
         mac.image.recovery = Recovery::Matching { floor: 2, edits: 1, confirmed: true };
         mac.save()?;
     }
-    let relay = Broken(pages(2, successor()?.1), Cell::new(0), Cell::new(true));
+    let relay = Broken {
+        inner: pages(2, successor()?.1),
+        requests: Cell::new(0),
+        corrupt: Cell::new(true),
+    };
     let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
-    let run = |elapsed| -> Result<Option<Progress>> {
+    let run = |elapsed| -> Result<Progress> {
         let db = Connection::open(file.path())?;
         let mut mac = Replica::open(&db, &pins)?;
         assert_eq!((mac.pending(), mac.image.revision()?), (1, 1));
-        let session = mac.image.session(&client, &READ, &READ, sample(31).relay + elapsed, 128)?;
-        mac.match_current(&session, 2, &mut Some(sample(31)))
+        relay.inner.time.set(sample(31).relay + elapsed);
+        mac.sync(&client, &READ, &READ, relay.inner.time.get(), 128, &Workspace::default())
     };
-    assert!(matches!(run(0)?, Some(Progress::Wait(_))));
-    assert_eq!(relay.1.get(), 48);
-    assert!(matches!(run(61)?, Some(Progress::Wait(_))));
-    assert_eq!(relay.1.get(), 96);
+    assert!(matches!(run(0)?, Progress::Wait(_)));
+    assert_eq!(relay.requests.get(), 48);
+    assert!(matches!(run(61)?, Progress::Wait(_)));
+    assert_eq!(relay.requests.get(), 96);
     let failed = invalid("Reset verification failed");
     assert_eq!(run(122), Err(failed.clone()));
-    assert_eq!(relay.1.get(), 106);
+    assert_eq!(relay.requests.get(), 106);
     assert_eq!(run(421), Err(failed.clone()));
-    assert_eq!(relay.1.get(), 106);
-    assert!(matches!(run(422)?, Some(Progress::Wait(_))));
+    assert_eq!(relay.requests.get(), 106);
+    assert!(matches!(run(422)?, Progress::Wait(_)));
     assert_eq!(run(483), Err(failed.clone()));
-    assert_eq!(relay.1.get(), 159);
-    relay.2.set(false);
+    assert_eq!(relay.requests.get(), 159);
+    relay.corrupt.set(false);
     assert_eq!(run(1082), Err(failed));
-    assert_eq!(relay.1.get(), 159);
-    assert_eq!(run(1083)?, None);
-    assert_eq!(relay.1.get(), 161);
+    assert_eq!(relay.requests.get(), 159);
+    assert_eq!(run(1083)?, Progress::Current);
+    assert_eq!(relay.requests.get(), 162);
     let db = Connection::open(file.path())?;
     assert_eq!(Replica::open(&db, &pins)?.image.revision()?, 2);
     Ok(())
