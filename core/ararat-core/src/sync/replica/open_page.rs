@@ -31,7 +31,7 @@ impl Image {
             .find(|n| matches!(n, Notice::RestoreDiscarded { key: k, .. } if k == key))
     }
 
-    pub(super) fn prepare_open_pages(&mut self, tx: &Connection, refresh: &journal::Refresh, reset_moves: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>> {
+    pub(super) fn prepare_open_pages(&mut self, tx: &Connection, refresh: &journal::Refresh, reset_changes: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>> {
         if let journal::Refresh::Keys(keys) = refresh
             && !keys.iter().any(|k| k.kind == "item" && self.deleted_elsewhere(k))
         {
@@ -40,7 +40,7 @@ impl Image {
         let mut local = crate::storage::load(tx)?;
         let mut pages = selected(&local);
         pages.retain(|id, _| local.items[id].lifecycle == Lifecycle::Open && self.deleted_elsewhere(&Key::v1("item", id)));
-        if pages.is_empty() && reset_moves.is_empty() { return Ok(pages); }
+        if pages.is_empty() && reset_changes.is_empty() { return Ok(pages); }
         let incoming = captured(tx, self.imported)?;
         let pending = pending_keys(tx, self, &incoming)?;
         let (missing, _) = store::sync_profiles(&self.state, &local, &pending)?;
@@ -55,13 +55,15 @@ impl Image {
         for op in reflected_ops(self, &local, &pending, refresh)? { after.apply(&op); }
         self.repair_pending(&mut after, &incoming)?;
         pages.retain(|id, _| !after.items.contains_key(id));
-        if !reset_moves.is_empty() {
+        let has_url = |kind: &ItemKind| matches!(kind, ItemKind::Tab { url, .. }
+            if !matches!(url.trim(), "" | "about:blank" | "chrome://newtab" | crate::edit::NEW_TAB_PAGE));
+        if !reset_changes.is_empty() {
             for item in local.items.values() {
-                if matches!(item.kind, ItemKind::Tab { .. })
+                if has_url(&item.kind)
                     && !after.items.contains_key(&item.id)
                     && !pages.contains_key(&item.id)
                     && !local.is_archived(&item.id)
-                    && local.ancestors(&item.id).any(|parent| reset_moves.contains(&parent.id))
+                    && local.ancestors(&item.id).any(|parent| reset_changes.contains(&parent.id))
                     && let Some(body) = records::project_item(item.clone(), &local)
                 {
                     self.notices.push(Notice::restore(Key::v1("item", &item.id), Some(body), RestoreLoss::AutomaticReset));
@@ -82,11 +84,24 @@ impl Image {
         for (id, windows) in &pages {
             let key = Key::v1("item", id);
             let item = &local.items[id];
-            if self.page_notice(&key).is_none() && after.sync_page_destination(item, windows).is_none() {
+            if (reset_changes.is_empty() || has_url(&item.kind))
+                && self.page_notice(&key).is_none() && after.sync_page_destination(item, windows).is_none()
+            {
                 self.notices.push(Notice::restore(key, records::project_item(item.clone(), &local), RestoreLoss::RemoteDeletion));
             }
         }
         Ok(pages)
+    }
+
+    pub(super) fn remove_preserved_notices(&mut self, pending: &BTreeSet<Key>, local: &Workspace) -> bool {
+        let Some(start) = self.page_notice_start else { return false };
+        let count = self.notices.len();
+        let mut added = self.notices.split_off(start);
+        added.retain(|n| !matches!(n, Notice::RestoreDiscarded {
+            key, reason: RestoreLoss::AutomaticReset, ..
+        } if pending.contains(key) || !local.items.contains_key(&key.id) || local.is_archived(&key.id)));
+        self.notices.extend(added);
+        self.notices.len() != count
     }
 
     pub(super) fn keep_open_pages(&self, staged: &BTreeMap<String, Vec<String>>, local: &Workspace, after: &mut Workspace, now: u64) -> Vec<Op> {

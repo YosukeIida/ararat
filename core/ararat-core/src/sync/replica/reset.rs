@@ -114,21 +114,26 @@ impl Notice {
 }
 
 impl Image {
-    pub(super) fn pending_moves(&self) -> Result<BTreeSet<String>> {
-        let mut moved = BTreeSet::new();
+    pub(super) fn pending_tab_changes(&self, reset: bool) -> Result<BTreeSet<String>> {
+        let mut changed = BTreeSet::new();
         for intent in &self.queue {
             if !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
             for (op, before) in intent.ops.iter().zip(&intent.before) {
-                if op.verb == Verb::Put
-                    && let Some(prior) = item_body(&op.key, before.as_deref())?
-                    && let Some(next) = item_body(&op.key, op.body.as_deref())?
-                    && prior.membership.parent != next.membership.parent
-                {
-                    moved.insert(op.key.id.clone());
-                }
+                if op.key.kind != "item" { continue; }
+                let include = match op.verb {
+                    Verb::Create | Verb::Restore => reset,
+                    Verb::Put => {
+                        let Some(prior) = item_body(&op.key, before.as_deref())? else { continue };
+                        let Some(next) = item_body(&op.key, op.body.as_deref())? else { continue };
+                        prior.membership.parent != next.membership.parent
+                            || reset && prior.state == records::ItemState::Archived && next.state == records::ItemState::Live
+                    }
+                    _ => false,
+                };
+                if include { changed.insert(op.key.id.clone()); }
             }
         }
-        Ok(moved)
+        Ok(changed)
     }
 
     pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_deletions: &BTreeMap<Key, RestoreLoss>) -> Result<()> {
@@ -141,7 +146,7 @@ impl Image {
             return Ok(());
         }
         let mut edits = BTreeMap::new();
-        let moved = self.pending_moves()?;
+        let moved = self.pending_tab_changes(false)?;
         for intent in &self.queue {
             for (op, before) in intent.ops.iter().zip(&intent.before) {
                 if op.key.kind == "item" {

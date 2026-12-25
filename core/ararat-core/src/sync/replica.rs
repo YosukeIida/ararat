@@ -391,8 +391,9 @@ fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Works
 fn activate(
     db: &Connection,
     pins: &dyn PinStorage,
-    image: &Image,
-    anchor: &[u8],
+    image: &mut Image,
+    rows: &mut Rows,
+    anchor: &mut Vec<u8>,
     prior: Option<Vec<u8>>,
     refresh: journal::Refresh,
 ) -> Result<()> {
@@ -401,7 +402,7 @@ fn activate(
         tx.query_row("SELECT anchor FROM sync_replica WHERE slot=1", [], |r| {
             r.get(0)
         })?;
-    if staged != anchor {
+    if staged != *anchor {
         return Err(invalid("Stale sync journal"));
     }
     if tx.table_exists(None, "records")? {
@@ -421,6 +422,20 @@ fn activate(
                 }
             }
             let mut local = crate::storage::load(&tx)?;
+            if matches!(refresh, journal::Refresh::Reset)
+                && !incoming.is_empty()
+                && image.remove_preserved_notices(&pending, &local)
+            {
+                let saved = pins.read()?;
+                if saved.as_ref() != Some(anchor) && saved != prior {
+                    return Err(invalid("Restored sync writer"));
+                }
+                let raw = rows.stage(&tx, image, Change::Control, &refresh)?;
+                *anchor = image.anchor(&raw)?;
+                tx.execute("UPDATE sync_replica SET image=?1,anchor=?2,prior=?3 WHERE slot=1", params![raw, *anchor, saved])?;
+                tx.commit()?;
+                return activate(db, pins, image, rows, anchor, saved, refresh);
+            }
             let (missing, existing) = super::store::sync_profiles(&image.state, &local, &pending)?;
             if !missing.is_empty() || !existing.is_empty() {
                 let names = pins.allocate_profiles(
@@ -451,11 +466,11 @@ fn activate(
         }
     }
     let saved = pins.read()?;
-    if saved.as_deref() != Some(anchor) {
+    if saved.as_ref() != Some(anchor) {
         if saved != prior {
             return Err(invalid("Restored sync writer"));
         }
-        pins.compare_and_set(prior.as_deref(), &anchor)?;
+        pins.compare_and_set(prior.as_deref(), anchor)?;
     }
     tx.execute(
         "UPDATE OR REPLACE sync_replica SET slot=0,prior=NULL WHERE slot=1",
@@ -684,15 +699,15 @@ impl<'a> Replica<'a> {
     fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool) -> Result<Self> {
         schema(db)?;
         let tx = db.unchecked_transaction()?;
-        let (slot, raw, anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
+        let (slot, raw, mut anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
             "SELECT slot,image,anchor,prior FROM sync_replica ORDER BY slot DESC LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor)?;
+        let (mut image, mut rows, refresh, cache) = Image::load(&tx, &raw, &anchor)?;
         tx.commit()?;
         if slot == 1 {
-            activate(db, pins, &image, &anchor, prior, refresh)?;
+            activate(db, pins, &mut image, &mut rows, &mut anchor, prior, refresh)?;
         }
         if !restoring && (pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)?) {
             return Err(invalid("Restored sync writer"));
@@ -756,10 +771,10 @@ impl<'a> Replica<'a> {
             self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
         }
-        let mut reset_moves = BTreeSet::new();
+        let mut reset_changes = BTreeSet::new();
         if matches!(change, Change::Reset) {
             if matches!(self.image.recovery, Recovery::Matching { confirmed: false, .. }) {
-                reset_moves = self.image.pending_moves()?;
+                reset_changes = self.image.pending_tab_changes(true)?;
             }
             self.image.notices.push(Notice::Matched { discarded: self.pending() });
             self.image.queue.clear();
@@ -836,12 +851,12 @@ impl<'a> Replica<'a> {
         self.image.page_notice_start = None;
         self.image.open_pages = if preserve_pages && !matches!(refresh, journal::Refresh::None) && tx.table_exists(None, "records")? {
             self.image.page_notice_start = Some(self.saved_notice_count);
-            Some(self.image.prepare_open_pages(&tx, &refresh, &reset_moves)?)
+            Some(self.image.prepare_open_pages(&tx, &refresh, &reset_changes)?)
         } else {
             None
         };
         let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
-        let anchor = self.image.anchor(&raw)?;
+        let mut anchor = self.image.anchor(&raw)?;
         tx.execute(
             "INSERT INTO sync_replica VALUES(1,?1,?2,?3)",
             params![raw, anchor, prior],
@@ -859,7 +874,7 @@ impl<'a> Replica<'a> {
         if self.image.open_pages.is_some() && let Some(edit) = AFTER_PAGE_STAGE.take() {
             edit();
         }
-        activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
+        activate(self.db, self.pins, &mut self.image, &mut self.rows, &mut anchor, prior, refresh)?;
         self.saved_notice_count = self.image.notices.len();
         self.anchor = Some(anchor);
         Ok(())
