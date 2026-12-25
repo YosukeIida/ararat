@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T04:32:25Z'
+updated_date: '2026-12-25T04:33:48Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -38,4 +38,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 - DeepSeek の実績（6 件目，調査）: 1 回で完了．約 13 分
 
 2026-12-25: まとまりを after-sync-4 に合わせられたので，統合を待たずに，それを土台にして子（Codex）に渡した
+
+2026-12-25: 子が，古い方式を有効にする公開の入口を 1 つ見つけて止まった（sync_check.rs:83 の open_sync_pins_fixture）．使うのは LegacyCleanupTests だけで，製品からの呼び出しは無い．古い DB を作る試験の入口として残し，続けてもらった．DeepSeek の調査の『Swift からの呼び出し無し』は，この点で不正確だった
 <!-- SECTION:NOTES:END -->
