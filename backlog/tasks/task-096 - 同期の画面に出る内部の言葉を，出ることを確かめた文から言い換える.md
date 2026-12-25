@@ -1,11 +1,16 @@
 ---
 id: TASK-096
 title: 同期の画面に出る内部の言葉を，出ることを確かめた文から言い換える
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-18T07:01:59Z'
-labels: []
+updated_date: '2026-12-25T02:23:40Z'
+labels:
+  - unit:sync-internal-words
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/sync-internal-words.md
 ordinal: 102000
 ---
 
@@ -21,3 +26,9 @@ ordinal: 102000
 - [ ] #2 出ると確かめた文は，内部の言葉（pins，fence，incarnation，writer，roster，epoch など）を含まない文で表示される
 - [ ] #3 出ないと確かめた文は一覧から外れている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 画面に出る文と出ない文を分ける調査を子（DeepSeek．読むだけ）に渡した
+<!-- SECTION:NOTES:END -->
