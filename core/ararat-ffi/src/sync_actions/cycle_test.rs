@@ -95,6 +95,8 @@ pub struct Mac {
     refuse_install: std::sync::atomic::AtomicBool,
     refuse_pin: std::sync::atomic::AtomicBool,
     hide_deletions: AtomicU64,
+    hide_deletions_persistent: AtomicU64,
+    hidden_deletions: AtomicUsize,
     boundary: Mutex<Option<Value>>,
     stale_boundary: Mutex<Option<Value>>,
     reported_floor: Mutex<Option<(u64, Value)>>,
@@ -369,18 +371,25 @@ impl SyncPlatform for Mac {
             page.as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[4] = uint(revision);
             return Ok(SyncHttpResponse { status, retry_after, body: encode(&page) });
         }
-        let hidden = self.hide_deletions.load(SeqCst);
+        let hidden_once = self.hide_deletions.load(SeqCst);
+        let hidden = hidden_once.max(self.hide_deletions_persistent.load(SeqCst));
         if hidden > 0 && status == 200 && q.url.ends_with("/page") {
             let mut page = decode(&body, 2 * LOG_LIMIT).unwrap();
-            let rows = page.as_array_mut().unwrap()[2].as_array_mut().unwrap();
-            let count = rows.len();
-            rows.retain(|row| {
-                let row = row.as_array().unwrap();
-                let value = decode(row[2].as_bytes().unwrap(), LOG_LIMIT).unwrap();
-                let deleted = value.as_array().unwrap()[0].as_array().unwrap()[3].as_bool().unwrap();
-                !deleted || u64::try_from(row[0].as_integer().unwrap()).unwrap() > hidden
-            });
-            if rows.len() < count { self.hide_deletions.store(0, SeqCst); }
+            if let Some(fields) = page.as_array_mut() && fields.len() == 6 {
+                let rows = fields[2].as_array_mut().unwrap();
+                let count = rows.len();
+                rows.retain(|row| {
+                    let row = row.as_array().unwrap();
+                    let value = decode(row[2].as_bytes().unwrap(), LOG_LIMIT).unwrap();
+                    let deleted = value.as_array().unwrap()[0].as_array().unwrap()[3].as_bool().unwrap();
+                    !deleted || u64::try_from(row[0].as_integer().unwrap()).unwrap() > hidden
+                });
+                let removed = count - rows.len();
+                if removed > 0 {
+                    self.hidden_deletions.fetch_add(removed, SeqCst);
+                    if hidden_once > 0 { self.hide_deletions.store(0, SeqCst); }
+                }
+            }
             return Ok(SyncHttpResponse { status, retry_after, body: encode(&page) });
         }
         if q.url.contains("/bootstrap?after=") {
@@ -1902,6 +1911,102 @@ fn approved_join_survives_continuous_edits() {
     left.sort();
     right.sort();
     assert_eq!(left, right);
+}
+
+#[test]
+#[ignore]
+fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
+    let (a, mac, dir, group) = creator();
+    let owner = group.credential_bytes().unwrap();
+    let gone = archived(&a, "https://review.test/hidden-join");
+    a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap();
+    a.confirm_replica_clear_archive("w".into(), vec![crate::ClearArchiveItem { id: gone.clone(), label: String::new() }]).unwrap();
+    assert_eq!(a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap().pending, 0);
+    assert!(!tabs(&a).contains(&gone));
+
+    let (b, other) = second(&dir, "b");
+    let backup = dir.join("before-b").display().to_string();
+    other.hide_deletions_persistent.store(u64::MAX, SeqCst);
+    stage_recovery(&b, &other, &group, backup, vec![]).unwrap();
+    let hidden_before_install = other.hidden_deletions.load(SeqCst);
+    let keys = finish_phrase_install(&b, &other);
+    assert!(hidden_before_install > 0);
+    assert!(other.hidden_deletions.load(SeqCst) > hidden_before_install);
+    assert!(b.replica_active());
+    assert!(!tabs(&b).contains(&gone));
+    eprintln!(
+        "join: hidden={} before_install={} pending={}",
+        other.hidden_deletions.load(SeqCst),
+        hidden_before_install,
+        b.replica_pending().unwrap().edits
+    );
+
+    advance(61_000);
+    let before_a = tabs(&a);
+    a.create_tab("w".into(), "https://review.test/after-join".into()).unwrap();
+    let a_added = tabs(&a).into_iter().find(|id| !before_a.contains(id)).unwrap();
+    let cycle = a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    eprintln!("A sends after join: pending={}", cycle.pending);
+
+    advance(61_000);
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert!(cycle.installed);
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&b).contains(&a_added));
+    eprintln!("B receives after join: pending={}", cycle.pending);
+
+    advance(61_000);
+    let before_b = tabs(&b);
+    b.create_tab("w".into(), "https://review.test/from-b".into()).unwrap();
+    let b_added = tabs(&b).into_iter().find(|id| !before_b.contains(id)).unwrap();
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    eprintln!("B sends after receive: pending={}", cycle.pending);
+
+    other.hide_deletions_persistent.store(0, SeqCst);
+    advance(61_000);
+    let before_a = tabs(&a);
+    a.create_tab("w".into(), "https://review.test/after-hiding".into()).unwrap();
+    let later_a = tabs(&a).into_iter().find(|id| !before_a.contains(id)).unwrap();
+    let cycle = a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&a).contains(&b_added));
+    eprintln!("A sends after hiding stops: pending={}", cycle.pending);
+
+    advance(61_000);
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert!(cycle.installed);
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&b).contains(&later_a));
+    eprintln!("B receives after hiding stops: pending={}", cycle.pending);
+
+    advance(61_000);
+    let before_b = tabs(&b);
+    b.create_tab("w".into(), "https://review.test/from-b-after".into()).unwrap();
+    let later_b = tabs(&b).into_iter().find(|id| !before_b.contains(id)).unwrap();
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    eprintln!("B sends after hiding stops: pending={}", cycle.pending);
+
+    advance(61_000);
+    let cycle = a.run_replica_sync(owner, mac, false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&a).contains(&later_b));
+    let mut left = tabs(&a);
+    let mut right = tabs(&b);
+    left.sort();
+    right.sort();
+    assert_eq!(left, right);
+    assert!(!left.contains(&gone));
+    eprintln!("final: left={} right={} gone=false", left.len(), right.len());
 }
 
 #[test]
