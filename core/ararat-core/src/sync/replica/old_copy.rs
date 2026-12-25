@@ -92,12 +92,14 @@ impl Replica<'_> {
             )?;
             anchor.check_authority(epoch.roster())?;
             let after = anchor.manifest()?.revision;
-            if saved.local != self.image.pin.stored.local
-                || self.head_conflicts(&anchor, &pin)?
-                || after <= floor && self.head_conflicts(&anchor, &boundary)?
-                || after <= revision && self.image.pin.manifest_hash(after)? != anchor.hash()
-            {
+            if saved.local != self.image.pin.stored.local {
                 return Err(invalid("Replacement conflicts with independent pin"));
+            }
+            if self.head_conflicts(&anchor, &pin)?
+                || after <= floor && self.head_conflicts(&anchor, &boundary)?
+                || after <= revision && self.image.pin.verified_manifest_hash(after)? != Some(anchor.hash())
+            {
+                return Err(StoreError::replacement_history_not_covered());
             }
             pin.stored.generation = saved.generation;
             pinned = (after >= floor).then(|| (after, anchor.hash()));
@@ -166,8 +168,8 @@ impl Replica<'_> {
             successor,
         )
         .map_err(super::transitions::continuity_error)?;
-        if let Some((revision, hash)) = pinned && anchor.manifest_hash(revision)? != hash {
-            return Err(invalid("Replacement conflicts with independent pin"));
+        if let Some((revision, hash)) = pinned && anchor.verified_manifest_hash(revision)? != Some(hash) {
+            return Err(StoreError::replacement_history_not_covered());
         }
         pin.ancestors.extend(anchor.ancestors);
         if pin

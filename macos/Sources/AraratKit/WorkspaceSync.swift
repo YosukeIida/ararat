@@ -509,7 +509,7 @@ public struct WorkspaceSyncStatus: Sendable {
         case .other:
             return active && (resetVerificationFailed || error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
                 error == "Relay returned HTTP 409")
-        case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
+        case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged, .replacementHistoryNotCovered: return false
         }
     }
 
@@ -2077,6 +2077,9 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func replacementFailure(_ error: Error) -> Error {
         guard let failure = error as? CoreError, let reason = failure.storeMessage else { return error }
+        if case .Sync(_, .replacementHistoryNotCovered) = failure {
+            return CoreError.Sync(message: "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing.", kind: .replacementHistoryNotCovered)
+        }
         if case let .Sync(_, .relayBusy(seconds)) = failure {
             let message: String
             if let seconds, seconds > 60, let time = SyncRotationLimit(retryAfter: seconds).retryTime {
@@ -2142,6 +2145,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         if saved.replacement != nil && status.replacementReason == nil { throw invalid("Finish replacing this Mac first.") }
         let review: Replacement
+        if status.failureKind == .replacementHistoryNotCovered { status.error = nil }
         status.checkPurpose = .replacement
         emit(.status(status))
         defer {
