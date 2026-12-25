@@ -1891,6 +1891,7 @@ fn rejoin_selection(split: bool) -> Result<()> {
 
 #[test]
 fn rejoin_reordering_a_folder_does_not_restore_a_deleted_pane() -> Result<()> {
+    use crate::sync::initial::{Choice, Resolution, replica_preview};
     let mut base = rejoin_workspace();
     let tab = base.selected("w").unwrap().to_owned();
     let split = base.add_split_pane(&tab, crate::model::SplitSide::Right).unwrap().1;
@@ -1906,7 +1907,13 @@ fn rejoin_reordering_a_folder_does_not_restore_a_deleted_pane() -> Result<()> {
     let mut remote = prior.clone();
     publish_rejoin(&mut remote, &base, &shared, 2, None)?;
     base.move_item("folder", "extra:pinned", 1, false).unwrap();
-    let review = crate::sync::initial::replica_preview([1; 16], &base, &Default::default(), &remote, Some(&prior))?;
+    let preview = |choices: &_| replica_preview([1; 16], &base, choices, &remote, Some(&prior));
+    let mut choices = preview(&Default::default())?.choices;
+    choices.values.push(Resolution {
+        key: Key::v1("item", "folder"), field: "membership".into(), choice: Choice::Local,
+    });
+    let review = preview(&choices)?;
+    assert!(review.ready());
     assert!(!review.added.contains(&Key::v1("item", &review.mapping.id(&tab))));
     Ok(())
 }
@@ -2098,6 +2105,7 @@ fn rejoin_keeps_both_copies_when_only_the_shared_split_was_archived() -> Result<
     use crate::sync::initial::replica_preview;
     let mut local = rejoin_workspace();
     let tab = local.selected("w").unwrap().to_owned();
+    let standalone = local.clone();
     let split = local.add_split_pane(&tab, crate::model::SplitSide::Right).unwrap().1;
     let mut prior = State::default();
     publish_rejoin(&mut prior, &Workspace::default(), &local, 1, None)?;
@@ -2110,6 +2118,11 @@ fn rejoin_keeps_both_copies_when_only_the_shared_split_was_archived() -> Result<
     for id in [&tab, &split.pane, &split.split] {
         assert!(review.added.contains(&Key::v1("item", &review.mapping.id(id))));
     }
+    let mut before_split = State::default();
+    publish_rejoin(&mut before_split, &Workspace::default(), &standalone, 1, None)?;
+    let joined = replica_preview([1; 16], &standalone, &Default::default(), &remote, Some(&before_split))?;
+    assert!(joined.ready());
+    assert!(joined.added.contains(&Key::v1("item", &joined.mapping.id(&tab))));
     local.move_item(&tab, "extra:pinned", 0, false).unwrap();
     let moved = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
     assert!(moved.ready());
@@ -2441,6 +2454,13 @@ fn rejoin_edited_split(edit: &str) -> Result<()> {
     let review = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
     assert!(review.ready());
     let root = review.mapping.id(&split.split);
+    let op = review.batches.iter().flatten().find(|op| op.key == Key::v1("item", &root)).unwrap();
+    let body: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+    assert_eq!(body.membership.parent.as_deref(), Some("extra:today"));
+    if edit == "width" {
+        let records::ItemBodyKind::Split { width_factors, .. } = body.kind else { panic!() };
+        assert_eq!(width_factors, vec![(review.mapping.id(&ids[0]), 0.3), (review.mapping.id(&ids[1]), 0.7)]);
+    }
     for id in ids {
         let key = Key::v1("item", &review.mapping.id(&id));
         let op = review.batches.iter().flatten().find(|op| op.key == key).unwrap();
