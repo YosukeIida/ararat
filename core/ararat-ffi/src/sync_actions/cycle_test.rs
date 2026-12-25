@@ -10055,8 +10055,12 @@ fn damage_urls(store: &WorkspaceStore, part: &str) -> (usize, usize) {
 }
 
 fn damage_join(b: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction, backup: String) -> Vec<u8> {
+    damage_join_phrase(b, mac, group.recovery_phrase().unwrap(), backup)
+}
+
+fn damage_join_phrase(b: &Arc<WorkspaceStore>, mac: &Arc<Mac>, phrase: String, backup: String) -> Vec<u8> {
     b.initial_sync_backup(backup.clone()).unwrap();
-    let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
+    let action = start_replica_recovery(phrase, SyncDeployment {
         origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
     }, mac.clone()).unwrap();
     let preview = |choices| action.preview(backup.clone(), choices, vec![], mac.clone()).unwrap().initial;
@@ -10741,6 +10745,37 @@ fn damage_copy_of_interrupted_save_is_state() {
         let (copy, _) = damage_open(&old, pin);
         assert_eq!(copy.replica_damage(Some(kb.clone())).unwrap(), Some(SyncLocalDamage::State));
     }
+}
+
+#[test]
+#[ignore]
+fn damage_only_mac_returns_with_its_saved_phrase() {
+    let (a, owner, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    a.create_tab("w".into(), "https://shared.test".into()).unwrap();
+    settle_copy(&a, &owner, &mut keys);
+    let id = group.epoch.group();
+    let pin = owner.pins.lock().unwrap().clone();
+    drop((a, group));
+    let lost = dir.join("lost");
+    std::fs::create_dir(&lost).unwrap();
+    let (b, mac) = damage_open(&lost, pin);
+    b.register_regular_profiles(vec!["Default".into()]).unwrap();
+    b.create_space("w".into(), "Fresh".into(), "fresh".into()).unwrap();
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    assert_eq!(b.replica_damage(Some(keys.clone())).unwrap(), Some(SyncLocalDamage::State));
+    assert!(sync_saved_phrase(keys[1..].to_vec()).is_err());
+    let phrase = sync_saved_phrase(keys).unwrap();
+    assert!(b.repair_replica(None, SyncLocalDamage::State).unwrap());
+    *mac.pins.lock().unwrap() = None;
+    let mut keys = damage_join_phrase(&b, &mac, phrase, dir.join("again").display().to_string());
+    settle_copy(&b, &mac, &mut keys);
+    let joined = restore_replica_group(keys.clone(), mac.clone()).unwrap();
+    assert!(joined.epoch.group() == id);
+    assert_eq!(joined.replica_devices().unwrap().len(), 2);
+    assert_eq!(b.replica_damage(Some(keys)).unwrap(), None);
+    assert_eq!(damage_urls(&b, "shared"), (1, 0));
+    assert_eq!(damage_urls(&b, "unsent"), (1, 0));
 }
 
 #[path = "replacement_test.rs"]
