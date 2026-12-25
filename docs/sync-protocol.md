@@ -158,7 +158,9 @@ When a removed Mac rejoins the same group, the preview compares its local record
 
 If another Mac archives an unchanged item or moves it before deleting its original space, the preview keeps only the shared copy. It checks the placement of parent folders and splits because moving a parent also moves its tabs. A tab can inherit its archived status from a parent.
 
-If the local archive record identifies automatic expiry, the preview ignores that transition from live to archived when comparing records. An otherwise unchanged tab follows the shared state, including deletion. A manual archive counts as an edit. The preview never infers automatic expiry from a timestamp.
+If the nearest archive record on the item or its ancestors identifies automatic expiry, the preview ignores that transition from live to archived when comparing records. An otherwise unchanged tab follows the shared state, including deletion. A manual archive counts as an edit. The preview never infers automatic expiry from a timestamp.
+
+The preview treats a split and its panes as one unit. If the user edits the split or a pane, or adds, removes, or reorders panes, the preview keeps the split and all its remaining panes.
 
 A tab restored into a new local space keeps its shared ID if the matching item still exists. The preview asks about conflicting locations and URLs. It clears the old retention marker on the shared archive entry, including a parent split that no longer exists locally after a pane moved.
 
