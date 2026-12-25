@@ -356,7 +356,7 @@ public struct WorkspaceSyncStatus: Sendable {
     package static let devicesChanged = "Devices changed. Review the list again before continuing."
     package static func knownStatusMessage(_ error: String, rotating: Bool = false, recovery: Bool = false) -> String? {
         if recovery { return recoveryPhraseMessage(error) }
-        switch error {
+        return switch error {
         case "Rotation review does not match verified roster":
             WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:

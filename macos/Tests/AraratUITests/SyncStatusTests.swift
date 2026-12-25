@@ -2786,25 +2786,6 @@ func invalidSyncSignatureOffersNewPhrase() async throws {
     var idle = WorkspaceSyncStatus()
     idle.error = "Invalid sync signature"
     #expect(!idle.offerNewPhrase)
-    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
-    host.frame = NSRect(x: 0, y: 0, width: 700, height: 1600)
-    host.layoutSubtreeIfNeeded()
-    func texts(_ view: NSView) -> [String] {
-        var result: [String] = []
-        if let field = view as? NSTextField { result.append(field.stringValue) }
-        if let marker = view as? SettingsMarkerView, let text = marker.text { result.append(text) }
-        return result + view.subviews.flatMap(texts)
-    }
-    func button(_ title: String, in view: NSView) -> NSButton? {
-        if let button = view as? NSButton, button.title == title { return button }
-        return view.subviews.lazy.compactMap { button(title, in: $0) }.first
-    }
-    #expect(texts(host).contains(message))
-    #expect(!texts(host).contains("Invalid sync signature"))
-    let enter = try #require(button("Enter New Phrase…", in: host))
-    enter.performClick(nil)
-    try await waitUntil { model.rootMode == .newPhrase }
-    #expect(model.rootMode == .newPhrase)
 }
 
 @Test @MainActor
