@@ -3,7 +3,7 @@ mod sync_support;
 mod sync_world;
 
 use ararat_core::{
-    model::{Id, Op, SplitSide, Workspace},
+    model::{Id, ItemKind, Op, SplitSide, Workspace},
     sync::wire::Key,
 };
 
@@ -535,5 +535,53 @@ fn moving_a_tab_away_and_back_while_held_keeps_the_other_macs_move_with_or_witho
                 panic!("one write {one_write}, intervening receive {intervening_receive}: {error}")
             });
         }
+    }
+}
+
+#[test]
+fn a_recreated_page_keeps_its_oversized_title_until_the_user_shortens_it() {
+    let (mut world, moved) = two_tabs("space");
+    world.macs[0].edit(|workspace| workspace.archive_item(&moved).unwrap());
+    world.settle().unwrap();
+    let huge = format!("data:text/html,{}", "x".repeat(1_049_000));
+    world.macs[0].edit(|workspace| workspace.rename_tab(&moved, &huge).unwrap());
+    world.sync(0).unwrap();
+    world.macs[0].edit(|workspace| workspace.restore_item("w", &moved).unwrap());
+    world.macs[1].edit(|workspace| workspace.delete_archive_item(&moved).unwrap());
+    world.send(1);
+    world.send(0);
+    assert!(!world.macs[0].workspace.items.contains_key(&moved));
+    let again: Vec<_> = world.macs[0]
+        .workspace
+        .items
+        .values()
+        .filter(|item| matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://a.test"))
+        .map(|item| item.id.clone())
+        .collect();
+    assert_eq!(again.len(), 1);
+    let recreated = again[0].clone();
+    assert_eq!(
+        world.macs[0].workspace.items[&recreated].title.as_deref(),
+        Some(huge.as_str())
+    );
+    assert_eq!(world.macs[0].workspace.selected("w"), Some(recreated.as_str()));
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    let other = world.macs[0]
+        .workspace
+        .items
+        .values()
+        .find(|item| matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://b.test"))
+        .unwrap()
+        .id
+        .clone();
+    world.macs[0].edit(|workspace| workspace.rename_tab(&other, "Other").unwrap());
+    world.send(0);
+    world.receive(1).unwrap();
+    assert_eq!(world.macs[1].workspace.items[&other].title.as_deref(), Some("Other"));
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    world.macs[0].edit(|workspace| workspace.rename_tab(&recreated, "Fits").unwrap());
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.items[&recreated].title.as_deref(), Some("Fits"));
     }
 }
