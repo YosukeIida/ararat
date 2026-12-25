@@ -4,7 +4,7 @@ title: '同期: 別の Mac が Archive に入れた分割に足したペイン�
 status: Review
 assignee: []
 created_date: '2026-12-24T04:19:28Z'
-updated_date: '2026-12-25T03:01:34Z'
+updated_date: '2026-12-25T03:09:01Z'
 labels:
   - unit:pane-added-split-3
 dependencies: []
@@ -44,4 +44,6 @@ A が分割を Archive に入れて送り，まだ受信していない B がそ
 2026-12-25: 作り直した（7a6eeaed）．製品の変更は 48 行，1 ファイル．前の問題を含む 11 の場面が通り，sync_http 187 件，sync::replica 158 件が合格と報告．子（Claude）がレビュー中
 
 2026-12-25: 3 回目のレビュー（reports/review-184c.txt）: 同期の停止，編集の消失，編集の積み上がりは無し．自分で，または自動で Archive に入れたペインが Today に戻る場面が 2 つ残ったので，レビューの子が確かめた条件を 1 つ足した（受信の前に手元で Archive にあれば動かさない）．2 つの場面は，足す前に失敗し，足した後は 13 の場面が全部通る．全体の試験を流している
+
+2026-12-25: 条件を足した版（061294d4）で，sync_http 189 件，sync::replica 158 件が合格．after-sync-3 に統合済み．残りは中継の全試験と乱数
 <!-- SECTION:NOTES:END -->
