@@ -47,13 +47,15 @@ impl Mac {
         self.store.write_confirmed(ops).unwrap();
     }
     fn sync(&self, relay: &LocalState, at: u64) {
+        self.try_sync(relay, at).unwrap();
+    }
+    fn try_sync(&self, relay: &LocalState, at: u64) -> Result<Progress, StoreError> {
         let c = archive_client(relay, self.key);
         self.store
             .with_replica(|r| {
                 let l = r.local_workspace()?;
                 r.sync(&c, &CONTENT, &CONTENT, at, 128, &l)
             })
-            .unwrap();
     }
     fn clear(&self) {
         let ids: HashSet<String> = self.view().archive().iter().map(|i| i.id.clone()).collect();
@@ -307,4 +309,178 @@ fn activity_reopened_tab_reaches_the_other_mac_before_auto_archive() {
     b.sync(&relay, NOW + 131);
     assert!(!b.view().is_archived(&id));
     assert_eq!(b.view().selected("w"), Some(id.as_str()));
+}
+
+fn retry_after(relay: &LocalState, a: &Mac, b: &Mac, edit: impl FnOnce()) -> usize {
+    relay.interrupt_commit.set(true);
+    assert_eq!(a.try_sync(relay, NOW + 100).unwrap_err().0, "offline");
+    edit();
+    b.sync(relay, NOW + 200);
+    relay.restarts.set(0);
+    let before = relay.commits.borrow().len();
+    a.sync(relay, NOW + 300);
+    b.sync(relay, NOW + 301);
+    relay.commits.borrow().len() - before
+}
+
+#[test]
+fn interrupted_auto_archive_keeps_the_tab_selected_on_another_mac() {
+    let (relay, a, b, _) = pair();
+    let id = sync_idle_tab(&relay, &a, &b);
+    let late = a.view().last_selected[&id] + 14 * 3_600_000;
+    a.edit(|w| w.auto_archive(late).unwrap());
+    assert!(a.view().is_archived(&id));
+    retry_after(&relay, &a, &b, || {
+        b.edit(|w| w.select_item_at("w", &id, late).unwrap());
+    });
+    assert!(!b.view().is_archived(&id));
+    assert_eq!(b.view().selected("w"), Some(id.as_str()));
+    assert!(!a.view().is_archived(&id));
+}
+
+#[test]
+fn accepted_auto_archive_survives_a_lost_reply_once() {
+    let (relay, a, b, id) = pair();
+    let late = a.view().last_selected[&id] + 13 * 3_600_000;
+    a.edit(|w| w.auto_archive(late).unwrap());
+    let before = relay.commits.borrow().len();
+    relay.lose_commit_reply.set(true);
+    assert_eq!(a.try_sync(&relay, NOW + 100).unwrap_err().0, "reply lost");
+    assert_eq!(relay.commits.borrow().len(), before + 1);
+    relay.restarts.set(0);
+    a.sync(&relay, NOW + 200);
+    b.sync(&relay, NOW + 201);
+    a.sync(&relay, NOW + 300);
+    assert_eq!(relay.commits.borrow().len(), before + 1);
+    assert!(a.view().is_archived(&id));
+    assert!(b.view().is_archived(&id));
+}
+
+#[test]
+fn interrupted_explicit_archive_still_applies_after_selection() {
+    let (relay, a, b, id) = pair();
+    let late = a.view().last_selected[&id] + 13 * 3_600_000;
+    a.edit(|w| w.archive_item(&id).unwrap());
+    retry_after(&relay, &a, &b, || {
+        b.edit(|w| w.select_item_at("w", &id, late).unwrap());
+    });
+    assert!(b.view().is_archived(&id));
+}
+
+#[test]
+fn interrupted_auto_archive_respects_a_move_into_a_folder() {
+    let (relay, a, b, id) = pair();
+    let late = a.view().last_selected[&id] + 13 * 3_600_000;
+    a.edit(|w| w.auto_archive(late).unwrap());
+    retry_after(&relay, &a, &b, || {
+        b.edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, std::slice::from_ref(&id)).unwrap());
+    });
+    for mac in [&a, &b] {
+        assert!(!mac.view().is_archived(&id));
+        assert_eq!(mac.view().items[&id].membership.parent.as_deref(), Some("folder"));
+    }
+}
+
+fn sync_idle_tab(relay: &LocalState, a: &Mac, b: &Mac) -> String {
+    let mut idle = String::new();
+    a.edit(|w| {
+        let mut ops = w.create_tab("w", "https://idle.test").unwrap();
+        idle = w.selected("w").unwrap().to_owned();
+        ops.extend(w.create_tab("w", "https://current.test").unwrap());
+        ops.extend(w.stamp_selection(&idle, w.last_selected[&idle] - 14 * 3_600_000));
+        ops
+    });
+    a.sync(relay, NOW + 50);
+    b.sync(relay, NOW + 51);
+    idle
+}
+
+#[test]
+fn interrupted_auto_archive_keeps_an_active_split_and_archives_the_idle_tab() {
+    let (relay, a, b, left) = pair();
+    let right = a.view().selected("w").unwrap().to_owned();
+    a.edit(|w| w.make_split(&left, &right, ararat_core::model::SplitSide::Right).unwrap().0);
+    let split = a.view().outermost_split(&left).unwrap();
+    let idle = sync_idle_tab(&relay, &a, &b);
+    let late = a.view().last_selected[&left] + 13 * 3_600_000;
+    a.edit(|w| w.auto_archive(late).unwrap());
+    assert!(a.view().is_archived(&split));
+    assert!(a.view().is_archived(&idle));
+    let sent = retry_after(&relay, &a, &b, || {
+        b.edit(|w| w.select_item_at("w", &left, late).unwrap());
+        b.edit(|w| w.rename_tab(&idle, "still idle").unwrap());
+    });
+    assert_eq!(sent, 1);
+    for mac in [&a, &b] {
+        let w = mac.view();
+        assert!(!w.is_archived(&split));
+        assert!(!w.is_archived(&left));
+        assert!(!w.is_archived(&right));
+        assert!(w.is_archived(&idle));
+        assert_eq!(w.items[&idle].title.as_deref(), Some("still idle"));
+    }
+}
+
+#[test]
+fn interrupted_auto_archive_uses_the_new_profile_interval() {
+    use ararat_core::model::ArchiveAfter;
+
+    let (relay, a, b, _) = pair();
+    let id = sync_idle_tab(&relay, &a, &b);
+    let now = a.view().last_selected[&id] + 14 * 3_600_000;
+    a.edit(|w| w.auto_archive(now).unwrap());
+    assert!(a.view().is_archived(&id));
+    retry_after(&relay, &a, &b, || {
+        b.edit(|w| w.set_archive_after(w.spaces[0].profile.clone(), ArchiveAfter::Hours24));
+    });
+    assert!(!b.view().is_archived(&id));
+}
+
+enum PaneChange {
+    ArchivedBefore,
+    ClosedBefore,
+    ArchivedDuringOutage,
+}
+
+fn retry_with_one_open_pane(change: PaneChange) {
+    let (relay, a, b, left) = pair();
+    let right = a.view().selected("w").unwrap().to_owned();
+    a.edit(|w| w.make_split(&left, &right, ararat_core::model::SplitSide::Right).unwrap().0);
+    let idle = sync_idle_tab(&relay, &a, &b);
+    if !matches!(change, PaneChange::ArchivedDuringOutage) {
+        b.edit(|w| if matches!(change, PaneChange::ClosedBefore) {
+            w.close_item(&right).unwrap()
+        } else {
+            w.archive_item(&right).unwrap()
+        });
+        b.sync(&relay, NOW + 60);
+        a.sync(&relay, NOW + 61);
+    }
+    let now = a.view().last_selected[&idle] + 14 * 3_600_000;
+    a.edit(|w| w.auto_archive(now).unwrap());
+    assert!(a.view().is_archived(&idle));
+    retry_after(&relay, &a, &b, || {
+        if matches!(change, PaneChange::ArchivedDuringOutage) {
+            b.edit(|w| w.archive_item(&right).unwrap());
+        }
+        b.edit(|w| w.rename_tab(&left, "from B").unwrap());
+    });
+    assert_eq!(a.view().items[&left].title.as_deref(), Some("from B"));
+    assert!(b.view().is_archived(&idle));
+    assert_eq!(a.store.with_replica(|r| Ok(r.pending())).unwrap(), 0);
+}
+
+#[test]
+fn auto_archive_retry_after_archiving_a_pane() {
+    retry_with_one_open_pane(PaneChange::ArchivedBefore);
+}
+
+#[test]
+fn auto_archive_retry_after_closing_a_pane() {
+    retry_with_one_open_pane(PaneChange::ClosedBefore);
+}
+
+#[test]
+fn auto_archive_retry_when_another_mac_archives_a_pane_during_the_outage() {
+    retry_with_one_open_pane(PaneChange::ArchivedDuringOutage);
 }

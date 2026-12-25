@@ -683,11 +683,31 @@ impl Image {
     }
 
     pub(super) fn cancel_stale_archives(&mut self, local: &Workspace, foreign: &BTreeSet<String>, released: &mut BTreeSet<Key>) -> Result<()> {
-        let roots: BTreeSet<_> = foreign.iter().flat_map(|id| local.ancestors(id))
-            .filter(|row| row.archive.as_ref().is_some_and(|a| a.source == "automatic"))
-            .map(|row| &row.id).collect();
-        if roots.is_empty() { return Ok(()); }
-        for intent in self.queue.iter_mut().skip(usize::from(self.attempt.is_some())) {
+        let automatic = |row: &&crate::model::Item| row.archive.as_ref().is_some_and(|a| a.source == "automatic");
+        let changed: BTreeSet<_> = foreign.iter().flat_map(|id| local.ancestors(id))
+            .filter(automatic).map(|row| &row.id).collect();
+        let mut stale = BTreeSet::new();
+        if self.attempt.is_some() && let Some(first) = self.queue.front() {
+            stale.extend(first.ops.iter()
+                .filter(|op| op.key.kind == "item" && op.verb == Verb::Put)
+                .filter_map(|op| local.items.get(&op.key.id))
+                .filter(automatic).map(|row| &row.id));
+            if !stale.is_empty() {
+                let mut received = self.state.workspace(local)?;
+                received.repair_tree();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default().as_millis() as u64;
+                for op in received.auto_archive(now).map_err(|e| invalid(&e.0))? {
+                    if let crate::model::Op::Put(crate::model::Record::Item(row)) = op {
+                        stale.remove(&row.id);
+                    }
+                }
+            }
+        }
+        if changed.is_empty() && stale.is_empty() { return Ok(()); }
+        for (index, intent) in self.queue.iter_mut().enumerate() {
+            let signed = index == 0 && self.attempt.is_some();
+            let roots = if signed { &stale } else { &changed };
             for i in (0..intent.ops.len()).rev() {
                 let op = &intent.ops[i];
                 if op.verb != Verb::Put || !roots.contains(&op.key.id) { continue; }
@@ -695,6 +715,7 @@ impl Image {
                 let Some(mut after) = item_body(&op.key, op.body.as_deref())? else { continue };
                 if before.state != records::ItemState::Live || after.state != records::ItemState::Archived { continue; }
                 if after.archived_at != Some(local.items[&op.key.id].lifecycle_changed_at) { continue; }
+                if signed { self.attempt = None; }
                 if let Action::Capture { archived, .. } = &mut intent.action {
                     archived.remove(&op.key.id);
                 }
