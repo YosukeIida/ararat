@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod local_state;
 pub mod opaque_peer;
 #[path = "../fixtures/temp_db.rs"]
 mod temp_db;
