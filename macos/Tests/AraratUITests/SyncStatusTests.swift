@@ -2762,6 +2762,52 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
 }
 
 @Test @MainActor
+func invalidSyncSignatureOffersNewPhrase() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.cancellable = false
+    let message = "Ararat can’t read the unfinished recovery on this Mac. Enter your recovery phrase again to continue. Your edits stay on this Mac."
+    store.recoverySteps = [.failure(.Store(message: "Invalid sync signature")), .success(.pending)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var announced: [String] = []
+    model.announceOperation = { announced.append($0) }
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.offerNewPhrase }
+    #expect(model.status.error == message)
+    #expect(model.status.operationMessage == message)
+    #expect(model.status.recovery == .pending && !model.status.canCancelRecovery)
+    #expect(announced.contains(message) && !announced.contains("Invalid sync signature"))
+    #expect(WorkspaceSyncStatus.knownStatusMessage("Invalid sync signature") == nil)
+    #expect(SyncSettingsPane.statusMessage("Invalid sync signature") == "Invalid sync signature")
+    var idle = WorkspaceSyncStatus()
+    idle.error = "Invalid sync signature"
+    #expect(!idle.offerNewPhrase)
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    host.frame = NSRect(x: 0, y: 0, width: 700, height: 1600)
+    host.layoutSubtreeIfNeeded()
+    func texts(_ view: NSView) -> [String] {
+        var result: [String] = []
+        if let field = view as? NSTextField { result.append(field.stringValue) }
+        if let marker = view as? SettingsMarkerView, let text = marker.text { result.append(text) }
+        return result + view.subviews.flatMap(texts)
+    }
+    func button(_ title: String, in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.title == title { return button }
+        return view.subviews.lazy.compactMap { button(title, in: $0) }.first
+    }
+    #expect(texts(host).contains(message))
+    #expect(!texts(host).contains("Invalid sync signature"))
+    let enter = try #require(button("Enter New Phrase…", in: host))
+    enter.performClick(nil)
+    try await waitUntil { model.rootMode == .newPhrase }
+    #expect(model.rootMode == .newPhrase)
+}
+
+@Test @MainActor
 func recoveryCancellationWaitsOffMainThreadAndCanRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot

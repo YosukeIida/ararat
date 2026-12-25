@@ -8111,6 +8111,64 @@ fn orphan_joins_other_group(higher: bool, phrase: bool) {
     assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
 }
 
+#[test]
+#[ignore]
+fn recovery_old_record_new_phrase() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    drop(b);
+    let old_path = dir.join("old.sqlite");
+    rusqlite::Connection::open(&path).unwrap()
+        .execute("VACUUM INTO ?1", [old_path.to_str().unwrap()]).unwrap();
+    let old = rusqlite::Connection::open(&old_path).unwrap()
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    let saved = mac.recovery_read().unwrap().unwrap();
+    mac.recovery_clear(saved).unwrap();
+    let b = open(&path, mac.clone());
+    stage_recovery(&b, &mac, &group, dir.join("second").display().to_string(), vec![]).unwrap();
+    let newer = rusqlite::Connection::open(&path).unwrap()
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    assert_ne!(old, newer);
+    drop(b);
+    rusqlite::Connection::open(&path).unwrap()
+        .execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [&old]).unwrap();
+    let b = open(&path, mac.clone());
+    let resumed = b.advance_replica_recovery(None, mac.clone());
+    assert!(matches!(&resumed, Err(CoreError::Store { message }) if message == "Invalid sync signature"), "{:?}", resumed.err());
+    drop(b);
+    let b = open(&path, mac.clone());
+    stage_recovery(&b, &mac, &group, dir.join("again").display().to_string(), vec![]).unwrap();
+    drop(b);
+    let mut installed = None;
+    for _ in 0..20 {
+        match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let b = open(&path, mac.clone());
+    let mut ka = group.credential_bytes().unwrap();
+    for _ in 0..2 {
+        settle_copy(&a, &owner, &mut ka);
+        settle_copy(&b, &mac, &mut kb);
+    }
+    assert!(tabs(&b).contains(&created));
+    assert!(tabs(&a).contains(&created));
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
 fn cancel_recovery_case(rotate: bool, fault: &str) {
     let (_a, _owner, dir, group) = creator();
     let (b, mac) = second(&dir, "recover");
