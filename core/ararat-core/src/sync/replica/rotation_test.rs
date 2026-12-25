@@ -275,6 +275,31 @@ fn rotation_preserves_frontiers_and_rejects_incomplete_uploads() -> Result<()> {
 }
 
 #[test]
+fn unreadable_rotation_record_reports_local_damage() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let writer = Replica::open(&db, &pins)?;
+    let job = sample_job(Value::Null);
+    Record::default().save(&writer, &OLD, &job, true)?;
+    let signer = crypto::public_key(&OLD);
+    let mut raw: Vec<u8> = db.query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get(0))?;
+    raw[0] ^= 1;
+    db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [&raw])?;
+    let error = Record::load(&db)?.job(&signer).err().unwrap();
+    assert_eq!(error.0, "Unreadable sync record");
+    let data = pack(&job)?;
+    let mut damaged = crypto::sign(&OLD, &crypto::item::statement("local-rotation", &bytes(&data))).to_vec();
+    damaged.extend(b"not cbor");
+    db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [&damaged])?;
+    let error = Record::load(&db)?.job(&signer).err().unwrap();
+    assert_eq!(error.0, "Unreadable sync record");
+    let relay = crypto::verify(&crypto::public_key(&NEW), &array([uint(1)]), &[0; 64]).err().unwrap();
+    assert_eq!(relay.0, "Invalid sync signature");
+    Ok(())
+}
+
+#[test]
 #[ignore]
 fn measure_base() -> Result<()> {
     let tabs = std::env::var("TABS").unwrap().parse().unwrap();
