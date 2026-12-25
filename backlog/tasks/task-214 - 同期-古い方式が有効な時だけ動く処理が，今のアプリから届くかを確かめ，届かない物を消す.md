@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T18:31:17Z'
+updated_date: '2026-12-25T18:40:23Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -77,4 +77,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 4-1（チェックポイント）が届いた（old-checkpoint-removal，6ae4e491，製品 481 行の純減．試験の削除は無し）．親が差分を読み，問題なし．TASK-225 と合わせて統合する．4-3 の前の準備として，古い試験の土台（sync_world）を今の同期に差し替え，本文を変えずに動かす作業を子（DeepSeek，world-on-replica）に渡した
 
 ��4-1 チェックポイント）
+
+2026-12-26: 古い試験の土台を今の同期に差し替える試みの結果（reports/world-on-replica.txt）: sync_tree，sync_no_space，sync_shortcuts の 50 件のうち，24 件は本文のまま通る，14 件は古い仕組みだけを見る，12 件は落ちる．製品の修復の 1 行を外すと 3 件が落ちる．落ちた 12 件とほかの file で試した 8 件が，仕様の違いか今の同期の不具合かを，子（Claude，world-failures）が判定している
 <!-- SECTION:NOTES:END -->
