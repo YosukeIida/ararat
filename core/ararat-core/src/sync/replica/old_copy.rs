@@ -20,7 +20,7 @@ pub(super) struct CopyCut {
 impl Store {
     pub fn copy_reset_inputs(&self, old: Device) -> Result<CopyReset> {
         self.with_replica_connection(|db, pins| {
-            let replica = Replica::load_writer(db, pins, true)?;
+            let replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             if replica.image.pin.stored.local != old {
                 return Err(invalid("Restored writer changed"));
             }

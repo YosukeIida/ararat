@@ -1250,7 +1250,7 @@ impl Store {
 
     pub fn check_replica_writer(&self, client: &Client<'_>, epoch: &Epoch, content: &Digest) -> Result<(Device, Option<CopyReset>)> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true)?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             replica.set_reset_roster(epoch.roster())?;
             replica.ensure_running()?;
             let cut = replica.copy_cut(client, epoch, content, None)?;
@@ -1269,7 +1269,7 @@ impl Store {
         approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true)?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             replica.ensure_running()?;
             let cut = replica.copy_cut(client, epoch, content, None)?;
             if cut.as_ref().map(|c| c.review) != approved {
@@ -1303,7 +1303,7 @@ impl Store {
         approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true)?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             let new = digest(&crypto::public_key(&client.signing));
             if epoch.roster().replacement_for(old) != Some(new) {
                 return Err(invalid("Missing signed replacement"));

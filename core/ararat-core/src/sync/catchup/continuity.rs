@@ -87,6 +87,12 @@ pub struct CachedMap {
     pub(in crate::sync) tree: Tree,
 }
 
+impl CachedMap {
+    pub(in crate::sync) fn matches(&self, map: &Map) -> bool {
+        self.map == *map
+    }
+}
+
 pub enum Source<'a> {
     Cached(&'a CachedMap),
     Pinned(Map),
