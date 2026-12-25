@@ -1,16 +1,16 @@
 ---
 id: TASK-184
 title: '同期: 別の Mac が Archive に入れた分割に足したペインを，Today に残す'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T04:19:28Z'
-updated_date: '2026-12-25T01:49:22Z'
+updated_date: '2026-12-25T02:06:34Z'
 labels:
-  - unit:pane-added-split
+  - unit:pane-added-split-2
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pane-added-to-archived-split.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pane-added-split-2.md
 priority: medium
 ordinal: 190000
 ---
@@ -33,4 +33,7 @@ A が分割を Archive に入れて送り，まだ受信していない B がそ
 2026-12-25: 子（Codex）に渡した．土台は TASK-211 の版
 
 2026-12-25: 実装が完了（d49b64c2）．アプリの経路で再現し，直した．足したペインは Today に残り，元のペインは Archive に残る．子（Claude）がレビュー中
+
+2026-12-25: レビュー（reports/review-184.txt）で，統合を止める指摘が 1 件: この Mac でも同じ分割を Archive に入れた時，足したペインだけが Today に戻る．足したペインを並べ替えた時に直しが効かない件と一緒に，子（Codex）が直している
+- 直さない: ペインが先に中継へ届いた後に，それを知らない Mac が分割を Archive に入れた時は，ペインも Archive に入る（前からある．戻せる）
 <!-- SECTION:NOTES:END -->
