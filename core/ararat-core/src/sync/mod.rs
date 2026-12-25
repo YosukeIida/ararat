@@ -1,4 +1,3 @@
-pub(crate) mod archive;
 pub mod catchup;
 pub mod clock;
 pub mod crypto;

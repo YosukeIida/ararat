@@ -1785,3 +1785,433 @@ fn installing_a_backup_with_a_previous_state_over_a_fresh_store_requires_new_app
     assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
     Ok(())
 }
+
+fn rejoin_workspace() -> Workspace {
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    shared.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    shared.create_space("w", "Home", "home").unwrap();
+    shared.create_space("w", "Extra", "extra").unwrap();
+    shared.create_tab("w", "https://rejoin.test/").unwrap();
+    shared
+}
+
+fn publish_rejoin(state: &mut State, before: &Workspace, after: &Workspace, seq: u64, retained: Option<&str>) -> Result<()> {
+    use crate::sync::initial::{publication_operations, remote_records};
+    let device = [1; 32];
+    let clock = Clock { millis: seq, counter: 0, device };
+    let current = remote_records(state);
+    let mut ops = changes(before, after, &BTreeSet::new(), None)?.unwrap().ops;
+    if let Some(id) = retained {
+        let tab = ops.iter_mut().find(|op| op.key == Key::v1("item", id)).unwrap();
+        let mut body: records::ItemBody = serde_json::from_slice(tab.body.as_ref().unwrap())?;
+        body.retention = Some(NOW * 1000 - 364 * 86_400_000);
+        tab.body = Some(serde_json::to_vec(&body)?);
+    }
+    let mut fields = vec![];
+    for op in publication_operations(ops, &current, clock)? {
+        fields.extend(records::expand(&op, current.get(&op.key).map(Vec::as_slice))?);
+    }
+    state.merge_verified(Dot { epoch: 1, device, seq }.into(), &[], clock, fields)
+}
+
+fn rejoin_tab(delete: bool, restore: bool) -> Result<()> {
+    let mut shared = rejoin_workspace();
+    let id = shared.selected("w").unwrap().to_owned();
+    if restore { shared.archive_item(&id).unwrap(); }
+    let folder_child = (!delete).then(|| {
+        shared.create_tab("w", "https://folder.test/").unwrap();
+        let child = shared.selected("w").unwrap().to_owned();
+        shared.create_folder("folder", "Folder", "extra:pinned", 0, std::slice::from_ref(&child)).unwrap();
+        child
+    });
+    let nested = (delete && restore).then(|| {
+        shared.create_tab("w", "https://already-archived.test/").unwrap();
+        let archived = shared.selected("w").unwrap().to_owned();
+        shared.archive_item(&archived).unwrap();
+        shared.create_tab("w", "https://inside.test/").unwrap();
+        let inside = shared.selected("w").unwrap().to_owned();
+        shared.create_folder("folder", "Folder", "extra:pinned", 0, std::slice::from_ref(&inside)).unwrap();
+        shared.create_tab("w", "https://pane.test/").unwrap();
+        let pane = shared.selected("w").unwrap().to_owned();
+        let (_, split) = shared.add_split_pane(&pane, crate::model::SplitSide::Right).unwrap();
+        shared.create_tab("w", "https://renamed.test/").unwrap();
+        (inside, pane, split, shared.selected("w").unwrap().to_owned(), archived)
+    });
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &shared, 1, restore.then_some(&id))?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(shared.to_ops())?;
+    let map = Map::default();
+    {
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, map.clone(), state.clone())?;
+    }
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let mut local = store.replica_local()?;
+    let before = shared.clone();
+    if delete {
+        shared.delete_space("extra").unwrap();
+    } else {
+        shared.delete_folder("folder").unwrap();
+    }
+    publish_rejoin(&mut state, &before, &shared, 2, None)?;
+    if restore {
+        store.write_confirmed(local.restore_item("w", &id).unwrap())?;
+    }
+    let extra = if let Some((_, _, _, renamed, _)) = &nested {
+        store.write_confirmed(local.rename_tab(renamed, "Edited").unwrap())?;
+        store.write_confirmed(local.create_tab("w", "https://new.test/").unwrap())?;
+        Some(local.selected("w").unwrap().to_owned())
+    } else { None };
+    store.with_replica(|mac| {
+        if restore { assert!(!mac.image.queue.is_empty()); }
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    drop(store);
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    assert!(store.replica_retired()?);
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (m, directory, _) = initial();
+    let other = public_key(&[46; 32]);
+    let pin = StatePin::from_trusted(
+        &encode(&m.sign(&A)?), vec![(public_key(&A), [1; 16]), (other, [2; 16])], &directory, digest(&other),
+    )?;
+    let creator = Creator { pairing: None, pin, directory, map, state, group: [42; 16], client: &client };
+    let choices = Default::default();
+    let preview = creator.preview(&backup, &choices)?;
+    assert!(preview.ready(), "{:?}", preview.review()?);
+    creator.install_as(&store, &backup, &choices, preview.approved_content, Some(&[]))?;
+    let view = store.replica_local()?;
+    view.check_tree().unwrap();
+    if restore {
+        let after = NOW * 1000 + 2 * 86_400_000;
+        let retention = store.with_replica(|mac| mac.archive_retention(&view, after))?;
+        assert_eq!(retention.deadlines.get(&id), None);
+        let projected = records::project(&view)?;
+        for op in preview.batches.iter().flatten().filter(|op| op.key.kind == "item") {
+            let mut expected: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            let actual: records::ItemBody = serde_json::from_slice(&projected[&op.key])?;
+            expected.membership.hlc = actual.membership.hlc.clone();
+            expected.retention = None;
+            assert_eq!(actual, expected);
+        }
+    }
+    assert_eq!(view.spaces.len(), shared.spaces.len());
+    assert!(view.items.contains_key(&id));
+    assert_eq!(view.is_archived(&id), delete);
+    if delete {
+        assert_eq!(view.selected("w"), None);
+        assert_ne!(view.windows["w"].shown_space.as_deref(), Some("extra"));
+    }
+    if let Some(child) = folder_child {
+        assert!(!view.items.contains_key("folder"));
+        assert!(view.is_archived(&child));
+    }
+    let count = if nested.is_some() { 9 } else { 2 };
+    let review = preview.review()?;
+    let expected = format!("Remove or archive on this Mac · {count}");
+    assert!(review["summary"].as_array().unwrap().iter().any(|row| row == &expected));
+    if let Some((inside, pane, split, renamed, archived)) = nested {
+        for item in [archived, inside, pane, split.split, split.pane, renamed.clone(), extra.unwrap()] {
+            assert!(view.items.contains_key(&item) && view.is_archived(&item), "{item}");
+        }
+        assert_eq!(view.items[&renamed].title.as_deref(), Some("Edited"));
+    }
+    assert_eq!(view.items.values().filter(|i| matches!(i.kind, crate::model::ItemKind::Tab { .. })).count(), if delete && restore { 7 } else if delete { 1 } else { 2 });
+    Ok(())
+}
+
+#[test]
+fn rejoin_skips_a_deleted_space_and_its_unchanged_tab() -> Result<()> {
+    rejoin_tab(true, false)
+}
+
+#[test]
+fn rejoin_keeps_an_unsent_restore_in_a_surviving_space() -> Result<()> {
+    rejoin_tab(false, true)
+}
+
+#[test]
+fn rejoin_archives_unsent_edits_in_a_deleted_space() -> Result<()> {
+    rejoin_tab(true, true)
+}
+
+#[test]
+fn rejoin_restored_tabs_after_space_deletion() -> Result<()> {
+    use crate::sync::initial::{Choice, Choices, Resolution, replica_preview};
+    for split in [false, true] {
+        let mut base = rejoin_workspace();
+        let tab = base.selected("w").unwrap().to_owned();
+        let root = if split {
+            base.add_split_pane(&tab, crate::model::SplitSide::Right).unwrap().1.split
+        } else {
+            tab.clone()
+        };
+        base.archive_item(&root).unwrap();
+        let mut prior = State::default();
+        publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+        for edit in ["restore", "rename", "new space", "move home", "move new"] {
+            let moved = edit.starts_with("move");
+            if moved && !split { continue; }
+            let mut local = base.clone();
+            if matches!(edit, "new space" | "move new") {
+                local.create_space("w", "Fresh", "fresh").unwrap();
+            }
+            local.restore_item("w", &root).unwrap();
+            match edit {
+                "rename" => { local.rename_tab(&tab, "Edited").unwrap(); }
+                "move home" => { local.move_item(&tab, "home:pinned", 0, false).unwrap(); }
+                "move new" => { local.move_item(&tab, "fresh:pinned", 0, false).unwrap(); }
+                _ => {}
+            }
+            for change in ["restore", "delete", "rename", "add"] {
+                if !moved && change != "restore" { continue; }
+                let mut shared = base.clone();
+                match change {
+                    "rename" => { shared.rename_tab(&tab, "Shared").unwrap(); }
+                    "add" => { shared.create_tab("w", "https://new.test/").unwrap(); }
+                    _ => {}
+                }
+                shared.delete_space("extra").unwrap();
+                let mut remote = prior.clone();
+                publish_rejoin(&mut remote, &base, &shared, 2, None)?;
+                if change == "restore" {
+                    let before = shared.clone();
+                    shared.restore_item("w", &root).unwrap();
+                    publish_rejoin(&mut remote, &before, &shared, 3, None)?;
+                }
+                let preview = |choices: &Choices| {
+                    replica_preview([1; 16], &local, choices, &remote, Some(&prior))
+                };
+                let review = preview(&Default::default())?;
+                if !review.ready() {
+                    assert_eq!(review.conflicts.len(), 1);
+                    let question = &review.conflicts[0];
+                    assert_eq!(question.field, "membership");
+                    for choice in [Choice::Local, Choice::Remote] {
+                        let mut answers = review.choices.clone();
+                        answers.values.push(Resolution {
+                            key: question.key.clone(), field: question.field.clone(), choice,
+                        });
+                        assert!(preview(&answers)?.ready(), "{split} {edit} {change}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejoin_requires_both_parent_deletion_and_shared_archive_to_drop_a_live_tab() -> Result<()> {
+    use crate::sync::initial::replica_preview;
+    let local = rejoin_workspace();
+    let id = local.selected("w").unwrap();
+    for (previous, delete, archive, keep) in [
+        ("same", true, true, false),
+        ("same", true, false, true),
+        ("same", false, true, true),
+        ("missing", true, true, true),
+        ("other roots", true, true, true),
+        ("other profile", true, true, true),
+        ("other kind", true, true, true),
+    ] {
+        let mut old = local.clone();
+        match previous {
+            "missing" => { old.items.remove(id); }
+            "other roots" => { old.spaces.iter_mut().find(|s| s.id == "extra").unwrap().pinned = "old".into(); }
+            "other profile" | "other kind" => {
+                old.archive_item(id).unwrap();
+                let item = old.items.get_mut(id).unwrap();
+                if previous == "other profile" {
+                    item.profile_id = Some(crate::model::ProfileId([5; 16]));
+                } else {
+                    item.kind = crate::model::ItemKind::Folder;
+                }
+            }
+            _ => {}
+        }
+        let mut prior = State::default();
+        publish_rejoin(&mut prior, &Workspace::default(), &old, 1, None)?;
+        let mut shared = local.clone();
+        if !archive {
+            shared.move_item(id, "home:pinned", 0, false).unwrap();
+        }
+        if delete {
+            shared.delete_space("extra").unwrap();
+        } else {
+            shared.archive_item(id).unwrap();
+        }
+        let mut remote = State::default();
+        publish_rejoin(&mut remote, &Workspace::default(), &local, 1, None)?;
+        publish_rejoin(&mut remote, &local, &shared, 2, None)?;
+        let review = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
+        assert!(review.ready());
+        assert_eq!(review.added.contains(&Key::v1("item", &review.mapping.id(id))), keep,
+            "previous={previous}, delete={delete}, archive={archive}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rejoin_infers_deletions_only_from_a_current_manifest_of_the_same_group() -> Result<()> {
+    let local = rejoin_workspace();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &local, 1, None)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("backup.sqlite");
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(local.to_ops())?;
+    let (mut m, directory, mut pin) = initial();
+    m.parent = Some(pin.hash());
+    m.revision = 2;
+    pin.stored.signed = encode(&m.sign(&A)?);
+    Replica::install(&Connection::open(&path)?, &Pins::default(), pin.clone(), directory, Map::default(), prior)?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    for (group, revision, epoch, expected) in [
+        (42, 1, 1, 2), (42, 2, 1, 0), (42, 2, 2, 2), (42, 3, 2, 0), (43, 3, 1, 2),
+    ] {
+        let mut head = m.clone();
+        head.revision = revision;
+        if revision == 1 { head.parent = None; }
+        head.scope = array([uint(2), bytes([43; 16]), bytes([group; 16]), uint(epoch), uint(1), bytes([9; 32])]);
+        pin.stored.signed = encode(&head.sign(&A)?);
+        let creator = Creator {
+            pairing: None, pin: pin.clone(), directory: initial().1, map: Map::default(),
+            state: State::default(), group: [group; 16], client: &client,
+        };
+        let preview = creator.preview(&path, &Default::default())?;
+        assert_eq!(preview.added.iter().filter(|k| k.kind == "space").count(), expected,
+            "group={group}, revision={revision}, epoch={epoch}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rejoin_does_not_drop_local_items_after_conflicting_history() -> Result<()> {
+    let local = rejoin_workspace();
+    let id = local.selected("w").unwrap().to_owned();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &local, 1, None)?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (mut m, _, mut pin) = initial();
+    m.parent = Some(pin.hash());
+    m.revision = 2;
+    pin.stored.signed = encode(&m.sign(&A)?);
+    let mut head = m.clone();
+    head.parent = Some(pin.hash());
+    head.revision = 3;
+    let mut remote_pin = pin.clone();
+    remote_pin.stored.signed = encode(&head.sign(&A)?);
+    for forked in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("backup.sqlite");
+        crate::storage::Store::open(&path).unwrap().0.write_confirmed(local.to_ops())?;
+        let pins = Pins::default();
+        {
+            let db = Connection::open(&path)?;
+            let (_, directory, _) = initial();
+            Replica::install(&db, &pins, pin.clone(), directory, Map::default(), prior.clone())?;
+            if forked {
+                let mut mac = Replica::open(&db, &pins)?;
+                mac.conflict(vec![])?;
+            }
+        }
+        let creator = Creator {
+            pairing: None, pin: remote_pin.clone(), directory: initial().1, map: Map::default(),
+            state: State::default(), group: [42; 16], client: &client,
+        };
+        let preview = creator.preview(&path, &Default::default())?;
+        assert!(preview.ready());
+        let space = Key::v1("space", &preview.mapping.id("home"));
+        let tab = Key::v1("item", &preview.mapping.id(&id));
+        assert_eq!(preview.added.contains(&space), forked, "forked={forked}");
+        assert_eq!(preview.added.contains(&tab), forked, "forked={forked}");
+        if forked {
+            assert!(!preview.rejoin.removed.contains(&space), "forked={forked}");
+            assert!(!preview.rejoin.removed.contains(&tab), "forked={forked}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejoin_keeps_local_changes_after_collection() -> Result<()> {
+    use crate::sync::initial::replica_preview;
+    let mut base = rejoin_workspace();
+    let id = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://second.test/").unwrap();
+    let mut previous = State::default();
+    publish_rejoin(&mut previous, &Workspace::default(), &base, 1, None)?;
+    let mut remote = previous.clone();
+    remote.replace_verified(vec![], "item", &id)?;
+    for change in ["none", "title", "url", "order", "parent", "archive"] {
+        let mut local = base.clone();
+        match change {
+            "none" => {}
+            "title" => { local.rename_tab(&id, "Edited").unwrap(); }
+            "url" => { local.set_tab_url(&id, "https://edited.test/").unwrap(); }
+            "order" => { local.move_item(&id, "extra:today", 0, false).unwrap(); }
+            "parent" => { local.move_item(&id, "home:today", 0, false).unwrap(); }
+            "archive" => { local.archive_item(&id).unwrap(); }
+            _ => unreachable!(),
+        }
+        let preview = replica_preview([42; 16], &local, &Default::default(), &remote, Some(&previous))?;
+        assert!(preview.ready());
+        assert_eq!(preview.added.contains(&Key::v1("item", &preview.mapping.id(&id))), change != "none", "{change}");
+    }
+    let mut opaque = Key::v1("item", &id);
+    opaque.schema = 2;
+    let device = [1; 32];
+    remote.merge_verified(Dot { epoch: 1, device, seq: 2 }.into(), &[],
+        Clock { millis: 2, counter: 0, device },
+        vec![Operation { key: opaque, verb: Verb::Create, body: Some(b"{}".to_vec()) }])?;
+    let preview = replica_preview([42; 16], &base, &Default::default(), &remote, Some(&previous))?;
+    assert!(preview.conflicts.iter().any(|c| c.key.id == id && c.field == "schema"));
+    Ok(())
+}
+
+#[test]
+fn rejoin_keeps_unsent_children_in_today_unless_the_space_is_deleted() -> Result<()> {
+    let mut local = rejoin_workspace();
+    let id = local.selected("w").unwrap().to_owned();
+    local.create_folder("folder", "Folder", "extra:pinned", 0, std::slice::from_ref(&id)).unwrap();
+    let mut previous = State::default();
+    publish_rejoin(&mut previous, &Workspace::default(), &local, 1, None)?;
+    let mut shared = local.clone();
+    shared.delete_folder("folder").unwrap();
+    let mut retained = previous.clone();
+    publish_rejoin(&mut retained, &local, &shared, 2, None)?;
+    let mut collected = retained.clone();
+    collected.replace_verified(vec![], "item", "folder")?;
+    local.rename_tab(&id, "Edited").unwrap();
+    local.create_tab("w", "https://new.test/").unwrap();
+    let new = local.selected("w").unwrap().to_owned();
+    local.move_item(&new, "folder", 0, false).unwrap();
+    for (remote, expected) in [
+        (&retained, records::ItemState::Live),
+        (&collected, records::ItemState::Live),
+        (&State::default(), records::ItemState::Archived),
+    ] {
+        let preview = crate::sync::initial::replica_preview(
+            [42; 16], &local, &Default::default(), remote, Some(&previous),
+        )?;
+        assert!(preview.ready());
+        for child in [&id, &new] {
+            let key = Key::v1("item", &preview.mapping.id(child));
+            let op = preview.batches.iter().flatten().find(|op| op.key == key).unwrap();
+            let body: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            assert_eq!(body.state, expected);
+            if expected == records::ItemState::Live {
+                assert_eq!(body.membership.parent.as_deref(), Some("extra:today"));
+            }
+        }
+    }
+    Ok(())
+}
