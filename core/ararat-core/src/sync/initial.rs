@@ -11,7 +11,7 @@ use super::{
     Result,
     crypto::digest,
     invalid,
-    merge::LogState,
+    merge::{LogState, State},
     records::{self, Body, ItemBody, ItemBodyKind, Projection, Target},
     wire::{self, Clock, Digest, Dot, Head, Key, LOG_LIMIT, Log, MAX_MEMBERS, Operation, Verb},
 };
@@ -346,7 +346,7 @@ pub(super) fn preview_with_mapping(
     previous: Option<&Preview>,
     held: &HeldKeys,
 ) -> Result<Preview> {
-    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()))
+    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None)
 }
 
 fn preview_state(
@@ -357,6 +357,7 @@ fn preview_state(
     previous: Option<&Preview>,
     held: &HeldKeys,
     heads: Option<Vec<Head>>,
+    previous_state: Option<&State>,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
@@ -709,7 +710,26 @@ fn preview_state(
         let collides = remote_items.contains_key(id)
             || remote_owners.contains_key(id)
             || deleted.contains(&key);
-        let compatible = remote_items.get(id).is_some_and(|peer| {
+        let same_retired_tab = if let Some(previous) = previous_state
+            && matches!(item.kind, ItemBodyKind::Tab { .. })
+            && item.state == records::ItemState::Archived
+            && local.space_of(id).is_none()
+            && remote_refs.retired.contains(&item.profile)
+            && source.contains_key(&Key::v1("profile_deletion", &item.profile))
+            && previous.winning().contains_key(&Key::v1("profile_deletion", &item.profile))
+            && let Some(raw) = previous.winning().get(&key).and_then(|e| e.operation.body.as_deref())
+            && let Some(Body::Item(old)) = records::parse(&key, raw)?
+            && old.profile == item.profile && matches!(old.kind, ItemBodyKind::Tab { .. })
+        {
+            match remote_items.get(id) {
+                Some(peer) => peer.profile == item.profile && peer.state == records::ItemState::Live
+                    && matches!(peer.kind, ItemBodyKind::Tab { .. }),
+                None => deleted.contains(&key) && old.kind == item.kind && old.title == item.title,
+            }
+        } else {
+            false
+        };
+        let compatible = same_retired_tab || remote_items.get(id).is_some_and(|peer| {
             let archived = inherited_archive(item, &local_items);
             if std::mem::discriminant(&peer.kind) != std::mem::discriminant(&item.kind)
                 || item.state != peer.state
@@ -1663,7 +1683,7 @@ pub fn creator_preview(
     local: &Workspace,
     choices: &Choices,
 ) -> Result<Preview> {
-    replica_preview(group, local, choices, &super::merge::State::default())
+    replica_preview(group, local, choices, &super::merge::State::default(), None)
 }
 
 pub(super) fn replica_preview(
@@ -1671,6 +1691,7 @@ pub(super) fn replica_preview(
     local: &Workspace,
     choices: &Choices,
     state: &super::merge::State,
+    previous_state: Option<&State>,
 ) -> Result<Preview> {
     let mut repaired = local.clone();
     repaired.repair_tree();
@@ -1682,6 +1703,7 @@ pub(super) fn replica_preview(
         None,
         &HeldKeys::default(),
         None,
+        previous_state,
     )
 }
 
@@ -2013,7 +2035,7 @@ fn joining_with_a_shared_rule_of_another_owner_profile_accepts_either_choice() {
                 ]),
                 ..Default::default()
             };
-            let preview = replica_preview([1; 16], &local, &choices, &state).unwrap();
+            let preview = replica_preview([1; 16], &local, &choices, &state, None).unwrap();
             for conflict in &preview.conflicts {
                 choices.values.push(Resolution {
                     key: conflict.key.clone(),
@@ -2021,7 +2043,7 @@ fn joining_with_a_shared_rule_of_another_owner_profile_accepts_either_choice() {
                     choice: choice.clone(),
                 });
             }
-            let result = replica_preview([1; 16], &local, &choices, &state)
+            let result = replica_preview([1; 16], &local, &choices, &state, None)
                 .unwrap_or_else(|error| panic!("{little} {choice:?}: {error:?}"));
             assert!(result.ready(), "{little} {choice:?}: {:?}", result.conflicts);
             let mut merged = remote_records(&state);
@@ -2135,7 +2157,7 @@ fn rejoining_preserves_tabs_archived_by_profile_deletion() {
     let mut local = state.workspace(&Workspace::default()).unwrap();
     assert!(local.is_archived(&id));
     for _ in 0..3 {
-        let review = replica_preview([1; 16], &local, &Choices::default(), &state).unwrap();
+        let review = replica_preview([1; 16], &local, &Choices::default(), &state, Some(&state)).unwrap();
         assert!(review.ready(), "{:?}", review.conflicts);
         assert_eq!(review.mapping.id(&id), id);
         assert!(!review.added.iter().any(|key| key.kind == "item"));

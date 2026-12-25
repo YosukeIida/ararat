@@ -107,14 +107,23 @@ impl<'a> Creator<'a> {
         })
     }
 
-    fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest)> {
+    fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest, Option<Vec<u8>>)> {
         self.review_at(backup, choices, self.pin.hash())
     }
 
-    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest)> {
-        let local = read_backup(backup)?;
+    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<Vec<u8>>)> {
+        let db = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let local = storage::load(&db)?;
+        let previous = if !local.retired_profiles.is_empty() && installed(&db)? {
+            let (image, anchor) = installed_image(&db)?;
+            let group = fixed::<16>(&tuple::<6>(&image.pin.manifest()?.scope)?[2])?;
+            (group == self.group).then_some((image.state, anchor))
+        } else {
+            None
+        };
+        let (state, anchor) = previous.unzip();
         let baseline = version(&local)?;
-        let mut preview = initial::replica_preview(self.group, &local, choices, &self.state)?;
+        let mut preview = initial::replica_preview(self.group, &local, choices, &self.state, state.as_ref())?;
         preview.approved_content = digest(&pack(&(
             head,
             self.pairing.map(|(anchor, _)| anchor),
@@ -122,7 +131,7 @@ impl<'a> Creator<'a> {
             baseline,
             preview.approved_content,
         ))?);
-        Ok((preview, baseline))
+        Ok((preview, baseline, anchor))
     }
 
     pub fn preview(&self, backup: &Path, choices: &Choices) -> Result<Preview> {
@@ -142,7 +151,7 @@ impl<'a> Creator<'a> {
     pub(super) fn install_as(
         self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, change: Change<'_>,
     ) -> Result<()> {
-        let (mut preview, baseline) = self.review(backup, choices)?;
+        let (mut preview, baseline, anchor) = self.review(backup, choices)?;
         let recovering = matches!(change, Change::Recover);
         let changed = || if self.pairing.is_some() || recovering {
             storage::StoreError::join_changed()
@@ -175,6 +184,7 @@ impl<'a> Creator<'a> {
             independent = Some(pins.read()?);
             true
         } else { false };
+        if anchor.is_some() && anchor != replica.anchor { return Err(changed()); }
         replica.image.contact.installed = Some(replica.contact(seconds));
         let mut pending = preview.local_only.clone();
         let edit = crypto::random()?;
@@ -261,17 +271,22 @@ pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<I
     Ok(retired_for(db, pins, None)?.map(|(image, _)| image))
 }
 
+fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
+    let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
+        "SELECT image, anchor FROM sync_replica WHERE slot=0 AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=1)",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (image, ..) = Image::load(db, &raw, &anchor)?;
+    Ok((image, anchor))
+}
+
 fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>) -> Result<Option<(Image, Option<Device>)>> {
     if !installed(db)? {
         if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
         return Ok(None);
     }
-    let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
-        "SELECT image, anchor FROM sync_replica WHERE slot=0 AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=1)",
-        [], |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (mut image, anchor) = installed_image(db)?;
     let saved = pins.read()?;
-    let (mut image, ..) = Image::load(db, &raw, &anchor)?;
     if saved.as_ref() == Some(&anchor) && (image.removed || image.replaced_by.is_some()) {
         return Ok(Some((image, None)));
     }
