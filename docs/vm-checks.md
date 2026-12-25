@@ -521,6 +521,16 @@ It resizes the window with Peek open, verifies that the veil consumes
 a click outside the preview, and checks the floating sidebar, command bar,
 and Find above Peek. C1 also checks that the veil covers both panes of a split.
 
+In fullscreen, C1 checks that the selected pane's ring sits above the page
+and below Peek. The ring passes clicks through, so a hit test alone misses
+a line across the address and page text. After Escape, the ring must still
+outline the source pane.
+
+For a visual check, open Peek in a narrow split. Check the exposed edges
+of the ring through the veil and the address and text inside the card.
+Switch panes, resize the split, switch tabs and return. Repeat in light
+and dark appearances with Increase Contrast both on and off.
+
 Both compositors run the [Peek page request matrix](research/peek.md#requests-from-a-peek-page).
 Each case checks that the app responds, the card is present or dismissed as
 expected, and the hint is shown only for requests that require it. The fixture
@@ -1166,6 +1176,22 @@ On capture success, all five fields are `true` and `screenshot` matches
 `false` in that order. If visibility times out, `visible=false` records the
 last sample and all five fields are `null`. Check the `.err` trace for the
 phase reached when `restore_bubble_capture` is absent.
+
+## Reopening Find
+
+`screen-keyboard` closes Find on an ordinary tab and reopens it with the
+same query. The old result must clear on close. The fixture must return
+three matches again before navigation.
+
+Ordinary tabs and Peek both use Chromium's `FindBarController::Show`.
+With a prefilled query and no selected text, Chromium can count matches
+without selecting one. Check that the count stays blank until the final
+reply. Expect `3 matches` with no selection and `1 of 3` when Return
+selects the first match. A final zero count displays `Not found`.
+
+`FindBarTests.swift` checks the element, notification name and payload
+sent to the accessibility API. It also checks that repeated results stay
+silent. This test does not verify VoiceOver audio.
 
 ## Optional Find spinner observation
 
