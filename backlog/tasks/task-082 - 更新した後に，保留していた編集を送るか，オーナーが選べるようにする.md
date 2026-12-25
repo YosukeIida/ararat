@@ -4,6 +4,7 @@ title: 更新した後に，保留していた編集を送るか，オーナー�
 status: To Do
 assignee: []
 created_date: '2026-12-17T16:10:33Z'
+updated_date: '2026-12-25T17:07:30Z'
 labels: []
 dependencies: []
 priority: medium
@@ -21,3 +22,9 @@ ordinal: 88000
 - [ ] #1 更新した後，保留していた編集ごとに，送るか共有側の値を使うかを選べる
 - [ ] #2 ページの移動だけの保留は聞かれず，共有側の値になる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 今の方式には，新しい形式の編集を保留する仕組みが無い．形式 2 を書く版を作る時に，今の方式の設計として考え直す
+<!-- SECTION:NOTES:END -->

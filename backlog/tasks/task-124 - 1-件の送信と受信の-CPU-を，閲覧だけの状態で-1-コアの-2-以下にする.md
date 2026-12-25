@@ -4,7 +4,7 @@ title: 1 件の送信と受信の CPU を，閲覧だけの状態で 1 コアの
 status: To Do
 assignee: []
 created_date: '2026-12-22T08:57:12Z'
-updated_date: '2026-12-24T19:38:24Z'
+updated_date: '2026-12-25T17:07:30Z'
 labels:
   - unit:sync-open-cost
 dependencies:
@@ -42,4 +42,6 @@ ordinal: 130000
 2026-12-23: 案を syncperf-plan-1.md にまとめ，design が決めた（design-to-orch-perf-210.md）．c（送信の予定の計算だけを，全行を開かずに行う）を今，b（検証済みのツリーの使い回し）と e（確定が済んだ予約）は Preview の後に 1 つずつ．状態の全体をメモリに持つ案と，閲覧の変更をまとめる案は採らない．c は単位 12 の完成に間に合わなければ待たない．題名が毎分 49 回変わる場合は，b と e の後に 500 タブの値と一緒に測って決める．#4 は単位 12 の 14 の後．
 
 2026-12-25: 今は子に渡していないので To Do に戻した．残りは受け入れ条件のとおり
+
+2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 今の方式にそのまま当たる．一歩目の候補は，送る物が無い時も全行を読む schedule_replica（session.rs，replica/pace.rs）
 <!-- SECTION:NOTES:END -->
