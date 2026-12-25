@@ -426,6 +426,59 @@ fn local_only(op: &Op) -> bool {
     }
 }
 
+fn stored_body(tx: &Transaction<'_>, kind: Kind, id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT body FROM records WHERE kind = ?1 AND id = ?2",
+            params![kind.as_str(), id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn selection_view(tx: &Transaction<'_>, ops: &[Op]) -> Result<Option<Workspace>> {
+    let mut selected_items = BTreeSet::new();
+    let mut new_items = BTreeMap::new();
+    for op in ops {
+        match op {
+            Op::Put(Record::Window(_)) | Op::Delete(Kind::Window, _)
+            | Op::Put(Record::FolderState { .. }) | Op::Delete(Kind::FolderState, _) => {}
+            Op::Put(Record::LastSelected { item, .. }) => { selected_items.insert(item.clone()); }
+            Op::Delete(Kind::LastSelected, id) => { selected_items.insert(id.clone()); }
+            Op::Put(Record::Item(item)) => { new_items.insert(item.id.clone(), item.clone()); }
+            _ => return Ok(None),
+        }
+    }
+    let mut view = Workspace::default();
+    for id in &selected_items {
+        if let Some(body) = stored_body(tx, Kind::LastSelected, id)? {
+            let Ok(record) = Record::parse(Kind::LastSelected, id, &body) else { return Ok(None); };
+            view.apply(&Op::Put(record));
+        }
+    }
+    let mut loaded_items = BTreeSet::new();
+    for (id, new) in &new_items {
+        let Some(body) = stored_body(tx, Kind::Item, id)? else { return Ok(None); };
+        let Ok(Record::Item(old)) = Record::parse(Kind::Item, id, &body) else { return Ok(None); };
+        let mut normalized = old.clone();
+        normalized.lifecycle = new.lifecycle;
+        normalized.lifecycle_changed_at = new.lifecycle_changed_at;
+        if old.lifecycle != Lifecycle::Unloaded || new.lifecycle != Lifecycle::Open || normalized != *new {
+            return Ok(None);
+        }
+        view.apply(&Op::Put(Record::Item(old)));
+        loaded_items.insert(id.clone());
+    }
+    for id in selected_items {
+        if loaded_items.contains(&id) { continue; }
+        if let Some(body) = stored_body(tx, Kind::Item, &id)? {
+            let Ok(record @ Record::Item(_)) = Record::parse(Kind::Item, &id, &body) else { return Ok(None); };
+            view.apply(&Op::Put(record));
+        }
+    }
+    Ok(Some(view))
+}
+
 pub(crate) fn write(
     tx: &Transaction<'_>,
     ops: &[Op],
@@ -435,13 +488,27 @@ pub(crate) fn write(
         if ops.iter().all(local_only) {
             return storage::write_ops(tx, ops, true);
         }
-        let before = storage::load(tx)?;
-        storage::write_ops(tx, ops, true)?;
-        return super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()));
+        if let Some(before) = selection_view(tx, ops)? {
+            let mut after = before.clone();
+            for op in ops { after.apply(op); }
+            storage::write_ops(tx, ops, true)?;
+            return super::replica::capture(tx, &before, &after, storage.and_then(|p| p.clock()));
+        }
+        return write_captured(tx, ops, storage);
     }
     write_edits(tx, ops, storage)?;
     if ops.iter().all(local_only) { return Ok(()); }
     prune_clear(tx, storage, None)
+}
+
+pub(in crate::sync) fn write_captured(
+    tx: &Transaction<'_>,
+    ops: &[Op],
+    storage: Option<&dyn PinStorage>,
+) -> Result<()> {
+    let before = storage::load(tx)?;
+    storage::write_ops(tx, ops, true)?;
+    super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()))
 }
 
 fn queued_clear(db: &Connection) -> Result<Vec<String>> {
