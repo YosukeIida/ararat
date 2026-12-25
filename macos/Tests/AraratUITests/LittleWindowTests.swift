@@ -112,13 +112,14 @@ func littleWindowBarLaysOutTheBoardsBand() throws {
 
     let longHost = Array(repeating: String(repeating: "a", count: 50), count: 3).joined(separator: ".") + ".example.com"
     model.pageURL = "https://\(longHost)/page"
+    model.registrableDomain = "example.com"
     bar.model = model
     bar.layoutSubtreeIfNeeded()
     let longFrames = bar.checkButtonFrames
     let address = try #require(bar.subviews.compactMap { $0 as? NSTextField }.first)
     let longGroup = try #require(longFrames["glyph"]).union(try #require(longFrames["address"]))
     #expect(address.stringValue == longHost)
-    #expect(address.lineBreakMode == .byTruncatingTail)
+    #expect(address.lineBreakMode == .byTruncatingHead)
     #expect(address.frame.width < address.intrinsicContentSize.width)
     #expect(longGroup.minX >= profile.maxX + 16)
     #expect(longGroup.maxX <= copy.minX - 16)
@@ -147,6 +148,7 @@ func littleWindowAddressUsesTheAvailableWidthAndAppearsOnce() throws {
     var model = LittleWindowBarModel()
     model.profileName = "Default"
     model.pageURL = "https://accounts.example.com/path"
+    model.registrableDomain = "example.com"
     model.spaces = [.init(id: "work", title: "Work")]
     let address = try #require(bar.subviews.compactMap { $0 as? NSTextField }.first)
     for offer in [false, true] {
@@ -164,25 +166,17 @@ func littleWindowAddressUsesTheAvailableWidthAndAppearsOnce() throws {
                 #expect(address.frame.width >= min(space, address.intrinsicContentSize.width) - 1)
                 #expect(address.frame.width > 100)
             }
-            let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in" })
-            #expect(open.isHidden == (width < 640))
+            let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in Work" })
+            #expect(!open.isHidden)
             let buttons = bar.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
-                .sorted { $0.frame.minX < $1.frame.minX }
-            for (left, right) in zip(buttons, buttons.dropFirst()) {
-                #expect(left.frame.maxX <= right.frame.minX)
+            for (index, button) in buttons.enumerated() {
+                for other in buttons.dropFirst(index + 1) {
+                    #expect(!button.frame.intersects(other.frame))
+                }
             }
             #expect(buttons.allSatisfy { bar.bounds.contains($0.frame) && !$0.frame.isEmpty })
             #expect(!bar.backButton.isHidden && !bar.forwardButton.isHidden && !bar.addressButton.isHidden)
             #expect(bar.checkPasswordOfferButton.isHidden == !offer)
-            #expect(address.frame.width >= (width == 240 && offer ? 40 : 72))
-            if width == 400 && !offer {
-                #expect(profile.width <= 28)
-                #expect(buttons.contains { $0.toolTip == "Extensions" })
-            }
-            if width == 480 {
-                #expect(profile.width > 28)
-                #expect(buttons.contains { $0.toolTip == "Copy Link" })
-            }
             if width <= 320 {
                 #expect(!buttons.contains { $0.toolTip == "Copy Link" || $0.toolTip == "Extensions" })
                 #expect(profile.width <= 28)
@@ -191,16 +185,7 @@ func littleWindowAddressUsesTheAvailableWidthAndAppearsOnce() throws {
                 #expect(bar.addressButton.toolTip?.contains("HTTPS") == true)
                 #expect(bar.addressButton.accessibilityLabel()?.contains("HTTPS") == true)
             }
-            let font = try #require(address.font)
-            let host = address.stringValue
-            let usable = address.cell?.drawingRect(forBounds: address.bounds).width ?? 0
-            let displayed = (0...host.count).reversed().compactMap { length -> String? in
-                let text = String(host.prefix(length)) + (length < host.count ? "…" : "")
-                return (text as NSString).size(withAttributes: [.font: font]).width <= usable ? text : nil
-            }.first ?? ""
-            #expect(!displayed.isEmpty)
-            print("Little Window measured=\(displayed) usable=\(usable)")
-            print("Little Window width=\(width) password=\(offer) address=\(address.frame.width) profile=\(profile.width)")
+            #expect(try visibleText(address).hasSuffix("example.com"))
         }
     }
     let children = NSAccessibility.unignoredChildren(from: bar.accessibilityChildren() ?? [])
@@ -212,17 +197,107 @@ func littleWindowAddressUsesTheAvailableWidthAndAppearsOnce() throws {
     #expect(parts.first?.accessibilityRole() == .button)
 }
 
+@MainActor
+private func visibleText(_ field: NSTextField) throws -> String {
+    let font = try #require(field.font)
+    let width = try #require(field.cell).drawingRect(forBounds: field.bounds).width
+    let text = field.stringValue
+    for length in (0...text.count).reversed() {
+        let candidate = length == text.count ? text : field.lineBreakMode == .byTruncatingHead
+            ? "…" + String(text.suffix(length)) : String(text.prefix(length)) + "…"
+        if (candidate as NSString).size(withAttributes: [.font: font]).width <= width {
+            return candidate
+        }
+    }
+    return ""
+}
+
+@Test @MainActor
+func littleWindowShowsTheSiteAndSpaceTogether() throws {
+    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 640, height: 48))
+    let address = try #require(bar.subviews.compactMap { $0 as? NSTextField }.first)
+    let space = String(repeating: "Research ", count: 15) + "Archive"
+    var model = LittleWindowBarModel()
+    model.spaces = [.init(id: "work", title: space)]
+    for profile in ["Default", String(repeating: "Personal", count: 12)] {
+        model.profileName = profile
+        for offer in [nil, "Save Password…"] {
+            model.passwordOfferTitle = offer
+            for width: CGFloat in [640, 480, 400, 320, 240, 800] {
+                bar.setFrameSize(NSSize(width: width, height: 48))
+                let prefix = "trusted.com." + String(repeating: "w", count: 63)
+                model.pageURL = "https://\(prefix).example.co.uk:8443/trusted.com"
+                model.registrableDomain = "example.co.uk"
+                bar.model = model
+                bar.layoutSubtreeIfNeeded()
+                let displayed = try visibleText(address)
+                #expect(displayed.hasPrefix("…") && displayed.hasSuffix(".example.co.uk"))
+                let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in " + space })
+                #expect(open.toolTip == "Open in " + space && !open.isHidden)
+                let title = try #require(open.subviews.compactMap { $0 as? NSTextField }.first)
+                #expect(title.lineBreakMode == .byTruncatingTail)
+                let visible = try visibleText(title)
+                #expect(open.bounds.contains(title.frame) && !title.isHidden)
+                #expect(visible.hasPrefix("Open in R") && visible.hasSuffix("…"))
+                #expect(!open.frame.intersects(bar.addressButton.frame))
+                #expect(bar.checkPasswordOfferButton.isHidden == (offer == nil))
+            }
+        }
+    }
+    model.spaces = [.init(id: "work", title: "Work")]
+    for url in ["https://127.0.0.1:8443/", "https://[2001:db8::1]:9443/", "https://مثال.إختبار/",
+                "https://例え.テスト/", "file:///tmp/report.pdf", "chrome://settings/"] {
+        model.pageURL = url
+        model.registrableDomain = nil
+        bar.model = model
+        bar.layoutSubtreeIfNeeded()
+        let content = URLFieldContent(url: url, hasTab: true)
+        #expect(try visibleText(address) == content.text)
+        #expect(address.lineBreakMode == (content.isHost ? .byTruncatingHead : .byTruncatingTail))
+    }
+}
+
+@Test @MainActor
+func littleWindowWrapsAnOversizedRegisteredLabel() throws {
+    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 480, height: 48))
+    var model = LittleWindowBarModel()
+    let domain = String(repeating: "w", count: 63) + ".com"
+    model.pageURL = "https://\(domain):8080/"
+    model.registrableDomain = domain
+    model.spaces = [.init(id: "work", title: "Work")]
+    bar.model = model
+    bar.setFrameSize(NSSize(width: 480, height: bar.intrinsicContentSize.height))
+    bar.layoutSubtreeIfNeeded()
+    let address = try #require(bar.subviews.compactMap { $0 as? NSTextField }.first)
+    #expect(address.stringValue == domain)
+    #expect(address.lineBreakMode == .byCharWrapping)
+    #expect(address.frame.height >= 2 * 13)
+    #expect(bar.bounds.contains(address.frame))
+    #expect(!bar.addressButton.frame.intersects(bar.checkOpenFrame))
+    bar.setFrameSize(NSSize(width: 1200, height: 48))
+    bar.layoutSubtreeIfNeeded()
+    #expect(bar.intrinsicContentSize.height == 48)
+    #expect(try visibleText(address) == domain)
+}
+
 @Test @MainActor
 func littleWindowKeepsTheDestinationWhenOnlyTheKeyHintNeedsToHide() throws {
-    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 640, height: 48))
+    let bar = LittleWindowBarView(frame: NSRect(x: 0, y: 0, width: 800, height: 48))
     var model = LittleWindowBarModel()
     model.profileName = "Personal"
     model.pageURL = "https://accounts.example.com/"
     model.spaces = [.init(id: "read", title: "Reading List"), .init(id: "work", title: "Work")]
-    let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in" })
+    bar.model = model
+    let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in Reading List" })
     let arrow = try #require(bar.subviews.first { $0.accessibilityLabel()?.hasPrefix("Choose a space") == true })
     let labels = open.subviews.compactMap { $0 as? NSTextField }
     let caps = try #require(labels.first { $0.stringValue == "⌘O" })
+    bar.layoutSubtreeIfNeeded()
+    while !caps.isHidden && bar.frame.width > 480 {
+        bar.setFrameSize(NSSize(width: bar.frame.width - 4, height: 48))
+        bar.layoutSubtreeIfNeeded()
+    }
+    bar.setFrameSize(NSSize(width: bar.frame.width + 4, height: 48))
     for offer in [false, true, false] {
         model.passwordOfferTitle = offer ? "Save Password…" : nil
         bar.model = model
@@ -240,6 +315,7 @@ func littleWindowKeepsTheDestinationWhenOnlyTheKeyHintNeedsToHide() throws {
     }
     model.defaultSpaceID = "work"
     bar.model = model
+    #expect(open.accessibilityLabel() == "Open in Work" && open.toolTip == "Open in Work")
     #expect(arrow.toolTip == "Choose a space. ⌘O opens in Work")
     #expect(arrow.accessibilityLabel() == arrow.toolTip)
     model.spaces = []
@@ -437,19 +513,19 @@ func littleWindowButtonsClearPointerColorWhenHidden() throws {
     model.passwordOfferTitle = "Save Password…"
     bar.model = model
     bar.layout()
-    let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in" })
+    let extensions = try #require(bar.subviews.first { $0.accessibilityLabel() == "Extensions" })
     let save = try #require(bar.subviews.compactMap { $0 as? URLFieldButton }.first { $0.role == .passwordOffer })
     let event = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
         timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-    try #require(!open.isHidden && !save.isHidden)
-    let plain = open.layer?.backgroundColor
-    open.mouseEntered(with: event)
-    #expect(open.layer?.backgroundColor != plain)
+    try #require(!extensions.isHidden && !save.isHidden)
+    let plain = extensions.layer?.backgroundColor
+    extensions.mouseEntered(with: event)
+    #expect(extensions.layer?.backgroundColor != plain)
     save.mouseEntered(with: event)
     save.isPressed = true
-    bar.setFrameSize(NSSize(width: 480, height: 48))
+    bar.setFrameSize(NSSize(width: 320, height: 48))
     bar.layout()
-    #expect(open.isHidden)
+    #expect(extensions.isHidden)
     model.passwordOfferTitle = nil
     bar.model = model
     #expect(save.isHidden)
@@ -457,9 +533,9 @@ func littleWindowButtonsClearPointerColorWhenHidden() throws {
     model.passwordOfferTitle = "Save Password…"
     bar.model = model
     bar.layout()
-    #expect(!save.isHidden && !open.isHidden)
+    #expect(!save.isHidden && !extensions.isHidden)
     #expect(!save.isHovered && !save.isPressed)
-    #expect(open.layer?.backgroundColor == plain)
+    #expect(extensions.layer?.backgroundColor == plain)
 }
 
 @Test @MainActor

@@ -25,7 +25,7 @@
    "members": [{"identifier": "toggle_sidebar"}, {"identifier": "back"}, {"identifier": "forward"}, {"identifier": "reload"}, {"identifier": "menu"}]},
   {"source": "D-LittleWindow.dc.html", "capture": "little-window-bar", "kind": "contains",
    "container": {"class": "LittleWindowBarView"},
-   "members": [{"label": "Back"}, {"label": "Forward"}, {"label": "Profile"}, {"identifier": "little-address"}, {"label": "Copy Link"}, {"label": "Extensions"}, {"label": "Open in"}, {"identifier": "little-space-menu"}]},
+   "members": [{"label": "Back"}, {"label": "Forward"}, {"label": "Profile"}, {"identifier": "little-address"}, {"label": "Copy Link"}, {"label": "Extensions"}, {"identifier": "little-open"}, {"identifier": "little-space-menu"}]},
   {"source": "C-Downloads.dc.html", "capture": "downloads-popover-complete", "kind": "contains",
    "members": [{"class": "NSTextField", "label": "Downloads"}, {"class": "NSButton", "label": "Open in Library"}, {"class": "DownloadRowView"}]},
   {"source": "mock-decisions.md:91", "capture": "settings-general-general", "kind": "contains",

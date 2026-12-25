@@ -1046,6 +1046,95 @@ The check waits 0.2 seconds during menu tracking before each capture. Verify tha
 `command_bar_ime` are true and `failed_conditions` is empty. A successful capture
 alone does not verify which menu is visible.
 
+## Little Window site and destination
+
+Use a disposable VM with a local HTTP server on port 8080. Serve a test
+page with a login form and a submit button. Use dummy credentials only.
+Map the following host to loopback in the guest.
+
+```text
+trusted.com.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.co.uk
+```
+
+1. Give the default Space a name that starts with **Research** and continues
+   for at least 80 characters. Open the test page in a Little Window.
+   Resize from 800 to 640 to 480 pt. Repeat with a long profile name.
+   Check that the address ends in **.example.co.uk**. The ellipsis belongs
+   at the start. Compare the host with Peek and a private popup. All three
+   omit the port. Press Command-L to check the complete URL.
+2. Hover over **Open in** and focus it with VoiceOver. Both must give the
+   full destination. The button must show the start of **Research** even
+   when the rest is truncated. Choose another default Space in Settings
+   and verify the label, tooltip, and spoken name change together.
+3. Submit the login form. Dismiss the save prompt without declining it.
+   While the password button is present, check both labels again. Use
+   the button to reopen the prompt. Repeat the resize with the offer gone.
+4. From a click handler on the test page, call
+   `window.open(location.href, "_blank", "popup,width=240,height=320")`.
+   Resize through 320 and 400 pt. Check that the address and password
+   button stay clear of the history, profile, and destination buttons.
+   Tab through the visible controls in both directions.
+5. Repeat with a host made of 63 lowercase w characters followed by
+   `.test`. At 480 pt the full host should wrap above the controls.
+   Widen the window until the address fits on one line. The bar should
+   return to 48 pt. Compare `127.0.0.1`, `[::1]`, `例え.テスト`, and
+   `مثال.إختبار` with Peek, including on error pages.
+
+The bar reserves the width of the registrable domain, the preceding dot
+and ellipsis when needed, and enough of the Space name to identify the
+destination. Chromium supplies the domain for the visible URL, including
+private registries. The bar measures the full host when the suffix cannot
+be matched, so an IP address or a single label stays intact.
+
+As space runs out, the shortcut hint goes first, then the end of the Space
+name. The profile collapses to its dot because its menu still identifies
+it. Copy Link and Extensions yield next, then the margins and address
+symbol. The password offer stays available because it reopens a pending
+prompt. The bar separates the address and controls into two rows before
+either label loses its reserved space. Page requests below 240 pt use a
+240 pt window to fit the controls. If the domain alone exceeds the address
+row, the bar grows into the page area to show the whole host.
+
+## Little Window keyboard navigation
+
+Use a disposable VM. Serve this HTML and a second page containing only
+`<p>Empty</p>` over loopback. Use the same profile and window size on the
+TASK-160 build and the candidate. Record the focus order with Keyboard
+navigation off in both builds. Also compare the main window and Peek with
+the setting on. These sequences should match across builds.
+
+```html
+<input value="First">
+<iframe srcdoc="<input value='Inner 1'><input value='Inner 2'>"></iframe>
+<input value="Trap" onkeydown="if(event.key==='Tab'){event.preventDefault();this.value='Handled'}">
+<input value="Last">
+```
+
+Turn on **System Settings > Keyboard > Keyboard navigation**. Open the first
+page in a new Little Window. Use physical Tab and Shift-Tab presses.
+
+1. Click Last and press Tab. The focus ring moves to Profile when both
+   history buttons are disabled. Continue through Address, Copy Link,
+   Extensions, Open in, and Choose a space. The next Tab puts the caret
+   in First. Type a character to verify that the page receives input.
+2. From First, press Shift-Tab. Expect Choose a space, the other buttons
+   in reverse order, then Last. Reverse direction halfway through the bar
+   and check that each press moves one stop.
+3. Navigate to the second page. Back now precedes Profile. With no page
+   controls, leaving the bar focuses the page. The next press reenters
+   the bar at the corresponding end. Repeat backwards. Go back and check
+   that Forward replaces Back. Resize a page-created narrow popup and
+   verify that hidden controls never receive the ring.
+4. From First, Tab visits Inner 1, Inner 2, then Trap. From Trap, either
+   direction changes its value to Handled and keeps the caret there.
+   Click Inner 2 and verify Shift-Tab visits Inner 1 and First before
+   entering the bar.
+
+Blink sends `TakeFocus` after it exhausts the page. The native bar selects
+each responder explicitly because AppKit key view order alone failed in
+the Clear Archive VM check. The main window still passes traversal to
+Chromium Views, which has no Tab route to the AppKit sidebar.
+
 ## Little Window profile switching
 
 In `screen-little-window@windows`, `profile_switch` checks that one Little Window

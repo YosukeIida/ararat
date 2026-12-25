@@ -1,0 +1,11 @@
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -920,4 +920,6 @@
++bool (*g_ararat_take_little_window_focus)(content::WebContents*, bool) = nullptr;
++
+ bool BrowserWebContentsDelegate::TakeFocus(content::WebContents* source,
+                                            bool reverse) {
+-  return false;
++  return g_ararat_take_little_window_focus && g_ararat_take_little_window_focus(source, reverse);
+ }
