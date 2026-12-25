@@ -11,7 +11,7 @@ use super::{
     Result,
     crypto::digest,
     invalid,
-    merge::LogState,
+    merge::{LogState, State},
     records::{self, Body, ItemBody, ItemBodyKind, Projection, Target},
     wire::{self, Clock, Digest, Dot, Head, Key, LOG_LIMIT, Log, MAX_MEMBERS, Operation, Verb},
 };
@@ -235,6 +235,8 @@ pub struct Preview {
     pub markers: Vec<Key>,
     pub rebound: BTreeSet<Key>,
     pub(super) source: Vec<(Key, Vec<u8>)>,
+    #[serde(skip)]
+    retired_profile_labels: BTreeMap<String, String>,
     pub(super) batches: Vec<Vec<Operation>>,
     pub(super) remote: Vec<(Key, Vec<u8>)>,
     pub(super) original_exclusions: BTreeSet<Key>,
@@ -346,7 +348,7 @@ pub(super) fn preview_with_mapping(
     previous: Option<&Preview>,
     held: &HeldKeys,
 ) -> Result<Preview> {
-    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()))
+    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None)
 }
 
 fn preview_state(
@@ -357,6 +359,7 @@ fn preview_state(
     previous: Option<&Preview>,
     held: &HeldKeys,
     heads: Option<Vec<Head>>,
+    previous_state: Option<&State>,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
@@ -523,6 +526,7 @@ fn preview_state(
         }
     }
     check_directories(local, &shown, &choices, &mapping, &mut conflicts)?;
+    let mut retired_profile_labels = BTreeMap::new();
     for key in source
         .keys()
         .filter(|key| !original_exclusions.contains(*key))
@@ -530,6 +534,16 @@ fn preview_state(
         let loses_schema = !held.contains(key) && remote.opaque_key(key);
         let retired_binding = key.kind == "profile_name"
             && shown.contains_key(&Key::v1("profile_deletion", &mapping.profile(&key.id)));
+        if retired_binding && !loses_schema
+            && let Some(directory) = review_local.bound_directory(ProfileId(wire::unhex(&key.id)?))
+        {
+            let name = review_local.profile_display_name(directory);
+            let other_names = review_local.profile_directories().into_iter()
+                .filter(|other| *other != directory)
+                .map(|other| review_local.profile_display_name(other));
+            let label = crate::model::profile_label(directory, name, other_names);
+            retired_profile_labels.insert(key.id.clone(), label);
+        }
         if loses_schema || retired_binding {
             conflicts.push(Conflict {
                 key: key.clone(),
@@ -661,7 +675,8 @@ fn preview_state(
                 && !targets.target(&rule.destination, Some(&rule.profile))
                 && local_rebind.get(id).is_none_or(|p| *p != mapping.profile(&rule.profile))
                 && !matches!(shown.get(key).map(|v| records::parse(key, v)).transpose()?.flatten(),
-                    Some(Body::RoutingRule(shared)) if shared.destination == mapping.target(rule.destination.clone())) {
+                    Some(Body::RoutingRule(shared)) if shared.destination == mapping.target(rule.destination.clone())
+                        && shared.profile == mapping.profile(&rule.profile)) {
                 rule.destination = Target::MostRecent;
                 *raw = serde_json::to_vec(&rule)?;
             }
@@ -708,9 +723,30 @@ fn preview_state(
         let collides = remote_items.contains_key(id)
             || remote_owners.contains_key(id)
             || deleted.contains(&key);
-        let compatible = remote_items.get(id).is_some_and(|peer| {
-            let archived = inherited_archive(item, &local_items);
-            if std::mem::discriminant(&peer.kind) != std::mem::discriminant(&item.kind)
+        let archived = collides && inherited_archive(item, &local_items);
+        let kind = std::mem::discriminant(&item.kind);
+        let same_retired_item = if let Some(previous) = previous_state
+            && archived
+            && local.space_of(id).is_none()
+            && remote_refs.retired.contains(&item.profile)
+            && source.contains_key(&Key::v1("profile_deletion", &item.profile))
+            && previous.winning().contains_key(&Key::v1("profile_deletion", &item.profile))
+            && let Some(raw) = previous.winning().get(&key).and_then(|e| e.operation.body.as_deref())
+            && let Some(Body::Item(old)) = records::parse(&key, raw)?
+            && old.profile == item.profile && std::mem::discriminant(&old.kind) == kind
+        {
+            match remote_items.get(id) {
+                Some(peer) => peer.profile == item.profile && peer.state == records::ItemState::Live
+                    && std::mem::discriminant(&peer.kind) == kind,
+                None => deleted.contains(&key) && item.state == records::ItemState::Archived
+                    && matches!(item.kind, ItemBodyKind::Tab { .. })
+                    && old.kind == item.kind && old.title == item.title,
+            }
+        } else {
+            false
+        };
+        let compatible = same_retired_item || remote_items.get(id).is_some_and(|peer| {
+            if std::mem::discriminant(&peer.kind) != kind
                 || item.state != peer.state
                 || archived != inherited_archive(peer, remote_items)
                 || mapping.record_profile(&key, &item.profile)
@@ -802,9 +838,9 @@ fn preview_state(
             }
             if !remote_items.contains_key(&key_after.id)
                 && let Some(parent) = item.membership.parent.as_ref()
-                && let Some(row) = remote_items.get(parent)
-                && !remote_refs.placement(parent, row)
+                && remote_items.contains_key(parent)
                 && local.is_archived(&key.id)
+                && !remote_refs.accepts(&key_after.id, &Body::Item(item.clone()), None)
             {
                 item.membership.previous_parent = item.membership.parent.take();
                 item.state = records::ItemState::Archived;
@@ -954,6 +990,7 @@ fn preview_state(
         markers: markers.into_iter().collect(),
         rebound,
         source: original.into_iter().collect(),
+        retired_profile_labels,
         batches,
         remote: shown.into_iter().collect(),
         original_exclusions,
@@ -1662,7 +1699,7 @@ pub fn creator_preview(
     local: &Workspace,
     choices: &Choices,
 ) -> Result<Preview> {
-    replica_preview(group, local, choices, &super::merge::State::default())
+    replica_preview(group, local, choices, &super::merge::State::default(), None)
 }
 
 pub(super) fn replica_preview(
@@ -1670,6 +1707,7 @@ pub(super) fn replica_preview(
     local: &Workspace,
     choices: &Choices,
     state: &super::merge::State,
+    previous_state: Option<&State>,
 ) -> Result<Preview> {
     let mut repaired = local.clone();
     repaired.repair_tree();
@@ -1681,6 +1719,7 @@ pub(super) fn replica_preview(
         None,
         &HeldKeys::default(),
         None,
+        previous_state,
     )
 }
 
@@ -1942,7 +1981,7 @@ fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
     let ops = records::project(shared)
         .unwrap()
         .into_iter()
-        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "item"))
+        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "profile_deletion" | "item" | "routing_rule"))
         .map(|(key, raw)| Operation {
             key,
             verb: if seq == 1 { Verb::Create } else { Verb::Put },
@@ -1965,6 +2004,82 @@ fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
                 .collect(),
         },
     });
+}
+
+#[test]
+fn joining_with_a_shared_rule_of_another_owner_profile_accepts_either_choice() {
+    use crate::model::{Op, Profile, ProfileName};
+    use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
+    let make = |default: [u8; 16], named: [u8; 16], owner: Profile, destination: Destination| {
+        let mut workspace = Workspace::default();
+        for (directory, id) in [("Default", default), ("Profile 1", named)] {
+            workspace.profile_names.insert(directory.into(), ProfileName {
+                name: directory.into(),
+                user_renamed: false,
+            });
+            workspace.profile_bindings.insert(directory.into(), ProfileId(id));
+        }
+        for op in workspace.create_space_in_profile_ops("Space", "named", "Default").unwrap() {
+            workspace.apply(&op);
+        }
+        workspace.apply(&Op::Put(Record::RoutingRule {
+            order: crate::order::key_between(None, None),
+            rule: Rule {
+                id: "probe".into(),
+                conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "probe.test".into() }],
+                destination,
+                profile: owner,
+            },
+        }));
+        workspace
+    };
+    for little in [false, true] {
+        let destination = if little {
+            Destination::LittleWindow(Profile::Default)
+        } else {
+            Destination::Space(SpaceTarget::Space("named".into()))
+        };
+        for choice in [Choice::Local, Choice::Remote] {
+            let local = make([1; 16], [2; 16], Profile::Named("Profile 1".into()), destination.clone());
+            let shared = make([3; 16], [4; 16], Profile::Default, destination.clone());
+            let mut state = LogState::default();
+            publish_for_preview(&mut state, &shared, 1);
+            let mut choices = Choices {
+                profiles: BTreeMap::from([
+                    (wire::hex(&[1; 16]), wire::hex(&[3; 16])),
+                    (wire::hex(&[2; 16]), wire::hex(&[4; 16])),
+                ]),
+                ..Default::default()
+            };
+            let preview = replica_preview([1; 16], &local, &choices, &state, None).unwrap();
+            for conflict in &preview.conflicts {
+                choices.values.push(Resolution {
+                    key: conflict.key.clone(),
+                    field: conflict.field.clone(),
+                    choice: choice.clone(),
+                });
+            }
+            let result = replica_preview([1; 16], &local, &choices, &state, None)
+                .unwrap_or_else(|error| panic!("{little} {choice:?}: {error:?}"));
+            assert!(result.ready(), "{little} {choice:?}: {:?}", result.conflicts);
+            let mut merged = remote_records(&state);
+            for op in result.batches.iter().flatten() {
+                merged.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            let key = Key::v1("routing_rule", "probe");
+            let Some(Body::RoutingRule(rule)) = records::parse(&key, &merged[&key]).unwrap() else {
+                panic!("missing rule");
+            };
+            assert_eq!(rule.profile, if choice == Choice::Local { wire::hex(&[4; 16]) } else { wire::hex(&[3; 16]) }, "{little} {choice:?}");
+            let expected = match (little, &choice) {
+                (true, _) => Target::LittleWindow { profile: wire::hex(&[3; 16]) },
+                (false, Choice::Remote) => Target::Space { id: "named".into() },
+                (false, Choice::Local) => Target::MostRecent,
+                (false, Choice::KeepBoth) => unreachable!(),
+            };
+            assert_eq!(rule.destination, expected, "{little} {choice:?}");
+        }
+    }
 }
 
 #[test]
@@ -2042,4 +2157,325 @@ fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
             assert_eq!(actual, wanted, "{case} {choice:?}");
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn retired_tab() -> (LogState, Workspace, String) {
+    let profile = ProfileId([4; 16]);
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), profile);
+    shared.create_space("w", "Extra", "extra").unwrap();
+    shared.create_tab("w", "https://example.test/").unwrap();
+    let id = shared.selected("w").unwrap().to_owned();
+    shared.retired_profiles.insert(profile);
+    let mut state = LogState::default();
+    publish_for_preview(&mut state, &shared, 1);
+    let local = state.workspace(&Workspace::default()).unwrap();
+    assert!(local.is_archived(&id));
+    (state, local, id)
+}
+
+#[test]
+fn rejoining_preserves_tabs_archived_by_profile_deletion() {
+    let (state, mut local, id) = retired_tab();
+    for _ in 0..3 {
+        let review = replica_preview([1; 16], &local, &Choices::default(), &state, Some(&state)).unwrap();
+        assert!(review.ready(), "{:?}", review.conflicts);
+        assert_eq!(review.mapping.id(&id), id);
+        assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"));
+        local = state.workspace(&local).unwrap();
+        assert!(local.is_archived(&id));
+        assert_eq!(local.items.values().filter(|i| matches!(i.kind, ItemKind::Tab { .. })).count(), 1);
+    }
+}
+
+#[test]
+fn matching_url_and_id_without_a_shared_record_preserves_both_tabs() {
+    let (state, mut local, id) = retired_tab();
+    local.items.get_mut(&id).unwrap().title = Some("Only here".into());
+    let (other, _, _) = retired_tab();
+    let review = replica_preview([1; 16], &local, &Choices::default(), &state, Some(&other)).unwrap();
+    assert!(review.ready());
+    let copy = review.mapping.id(&id);
+    assert_ne!(copy, id);
+    let op = review.batches.iter().flatten().find(|op| op.key == Key::v1("item", &copy)).unwrap();
+    let tab: ItemBody = serde_json::from_slice(op.body.as_ref().unwrap()).unwrap();
+    assert_eq!(tab.title.as_deref(), Some("Only here"));
+    assert_eq!(tab.state, records::ItemState::Archived);
+}
+
+#[test]
+fn rejoining_a_retired_profile_honors_the_url_choice() {
+    let (state, mut local, id) = retired_tab();
+    let ItemKind::Tab { url, .. } = &mut local.items.get_mut(&id).unwrap().kind else { unreachable!() };
+    *url = "https://edited.test/".into();
+    let preview = |choices: &Choices| replica_preview([1; 16], &local, choices, &state, Some(&state)).unwrap();
+    let question = preview(&Choices::default());
+    assert_eq!(question.conflicts.len(), 1);
+    assert!(question.conflicts[0].keep_both);
+    for choice in [Choice::Local, Choice::Remote, Choice::KeepBoth] {
+        let mut choices = question.choices.clone();
+        choices.values.push(Resolution { key: Key::v1("item", &id), field: "kind.url".into(), choice });
+        let review = preview(&choices);
+        assert!(review.ready(), "{:?}", review.conflicts);
+        let mut merged = remote_records(&state);
+        for op in review.batches.iter().flatten() {
+            merged.insert(op.key.clone(), op.body.clone().unwrap());
+        }
+        let mut urls: Vec<_> = items(&merged).unwrap().into_values().map(|item| {
+            let ItemBodyKind::Tab { url, .. } = item.kind else { unreachable!() };
+            url
+        }).collect();
+        urls.sort();
+        match choice {
+            Choice::Local => assert_eq!(urls, ["https://edited.test/"]),
+            Choice::Remote => assert_eq!(urls, ["https://example.test/"]),
+            Choice::KeepBoth => assert_eq!(urls, ["https://edited.test/", "https://example.test/"]),
+        }
+    }
+}
+
+#[test]
+fn rejoining_respects_a_remote_deletion_unless_the_archived_tab_was_edited() {
+    let (state, previous, id) = retired_tab();
+    let mut remote = (*state).clone();
+    let key = Key::v1("item", &id);
+    let delete = Operation { key: key.clone(), verb: Verb::Delete, body: None };
+    let device = [2; 32];
+    remote.merge_verified(
+        Dot { epoch: 1, device, seq: 1 }.into(), &[],
+        Clock { millis: 2, counter: 0, device },
+        records::expand(&delete, Some(&remote_records(&state)[&key])).unwrap(),
+    ).unwrap();
+    let preview = |local| replica_preview([1; 16], local, &Choices::default(), &remote, Some(&state)).unwrap();
+    let review = preview(&previous);
+    assert!(review.ready());
+    assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"));
+    assert!(!remote.workspace(&previous).unwrap().items.contains_key(&id));
+    let mut edited = previous.clone();
+    edited.items.get_mut(&id).unwrap().title = Some("Local edit".into());
+    assert!(preview(&edited).added.iter().any(|key| key.kind == "item" && key.id != id));
+}
+
+#[test]
+fn rejoining_keeps_a_live_tab_of_another_profile_separate() {
+    let (previous, local, id) = retired_tab();
+    let mut shared = local.clone();
+    shared.profile_bindings.insert("Default".into(), ProfileId([5; 16]));
+    shared.create_space("w", "New", "new").unwrap();
+    let tab = shared.items.get_mut(&id).unwrap();
+    tab.profile_id = Some(ProfileId([5; 16]));
+    tab.lifecycle = crate::model::Lifecycle::Open;
+    tab.membership.parent = Some("new:today".into());
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &shared, 1);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    assert!(review.added.contains(&Key::v1("item", &review.mapping.id(&id))));
+    assert_ne!(review.mapping.id(&id), id);
+}
+
+#[test]
+fn rejoining_keeps_the_shared_placement_of_an_already_archived_tab() {
+    let (previous, mut local, id) = retired_tab();
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &local, 1);
+    local.items.get_mut(&id).unwrap().membership.previous_parent = Some("other:pinned".into());
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    assert!(review.ready(), "{:?}", review.conflicts);
+    assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"));
+}
+
+#[test]
+fn rejoining_preserves_archived_folders_splits_and_their_ordered_tabs() {
+    for split in [false, true] {
+        let profile = ProfileId([4; 16]);
+        let mut shared = Workspace::default();
+        shared.profile_bindings.insert("Default".into(), profile);
+        shared.create_space("w", "Extra", "extra").unwrap();
+        let tabs = ["one", "two"].map(|name| {
+            shared.create_tab("w", &format!("https://{name}.test/")).unwrap();
+            let id = shared.selected("w").unwrap().to_owned();
+            shared.move_item(&id, "extra:pinned", 0, false).unwrap();
+            id
+        });
+        let parent = if split {
+            shared.make_split(&tabs[1], &tabs[0], crate::model::SplitSide::Right).unwrap().1.split
+        } else {
+            shared.create_folder("folder", "Folder", "extra:pinned", 0, &tabs).unwrap();
+            "folder".into()
+        };
+        let children = |ws: &Workspace| ws.children(&parent).iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let order = children(&shared);
+        assert_eq!(order.len(), 2);
+        shared.retired_profiles.insert(profile);
+        let mut previous = LogState::default();
+        publish_for_preview(&mut previous, &shared, 1);
+        let mut local = previous.workspace(&Workspace::default()).unwrap();
+        for _ in 0..3 {
+            let review = replica_preview([1; 16], &local, &Choices::default(), &previous, Some(&previous)).unwrap();
+            assert!(review.ready(), "{:?}", review.conflicts);
+            assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"), "split={split}");
+            local = previous.workspace(&local).unwrap();
+            assert!(local.is_archived(&parent));
+            assert_eq!(children(&local), order);
+            assert_eq!(local.items.values().filter(|i| matches!(i.kind, ItemKind::Tab { .. })).count(), 2);
+        }
+        local.items.get_mut(&tabs[0]).unwrap().title = Some("Local".into());
+        shared.items.get_mut(&tabs[1]).unwrap().title = Some("Shared".into());
+        let mut remote = LogState::default();
+        publish_for_preview(&mut remote, &shared, 1);
+        let merged_items = |review: &Preview| {
+            assert!(review.ready(), "{:?}", review.conflicts);
+            let mut merged = remote_records(&remote);
+            for op in review.batches.iter().flatten() {
+                merged.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            items(&merged).unwrap()
+        };
+        let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+        let rows = merged_items(&review);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[&tabs[0]].title.as_deref(), Some("Local"));
+        assert_eq!(rows[&tabs[1]].title.as_deref(), Some("Shared"));
+        for id in &tabs {
+            assert_eq!(rows[id].membership.parent.as_ref(), Some(&parent));
+        }
+
+        let ItemKind::Tab { url, .. } = &mut local.items.get_mut(&tabs[0]).unwrap().kind else { unreachable!() };
+        *url = "https://edited.test/".into();
+        let preview = |choices: &Choices| replica_preview([1; 16], &local, choices, &remote, Some(&previous)).unwrap();
+        let question = preview(&Choices::default());
+        assert_eq!(question.conflicts.len(), 1);
+        assert!(question.conflicts[0].keep_both);
+        let mut choices = question.choices;
+        choices.values.push(Resolution { key: Key::v1("item", &tabs[0]), field: "kind.url".into(), choice: Choice::KeepBoth });
+        let keep = preview(&choices);
+        let rows = merged_items(&keep);
+        let original = items(&remote_records(&remote)).unwrap();
+        assert_eq!(rows.len(), original.len() + 1);
+        let copy = &rows[&keep.mapping.id(&tabs[0])];
+        assert_eq!(copy.state, records::ItemState::Archived);
+        assert!(matches!(&copy.kind, ItemBodyKind::Tab { url, .. } if url == "https://edited.test/"));
+        for id in tabs {
+            assert_eq!(rows[&id], original[&id]);
+        }
+    }
+}
+
+#[cfg(test)]
+fn deleted_item_remote(state: &State, key: &Key) -> State {
+    let mut remote = state.clone();
+    let delete = Operation { key: key.clone(), verb: Verb::Delete, body: None };
+    let device = [2; 32];
+    remote
+        .merge_verified(
+            Dot { epoch: 1, device, seq: 1 }.into(),
+            &[],
+            Clock { millis: 2, counter: 0, device },
+            records::expand(&delete, Some(&remote_records(state)[key])).unwrap(),
+        )
+        .unwrap();
+    remote
+}
+
+#[test]
+fn rejoining_keeps_a_tab_that_only_inherits_archive_after_a_remote_deletion() {
+    let profile = ProfileId([4; 16]);
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), profile);
+    shared.create_space("w", "Extra", "extra").unwrap();
+    shared.create_tab("w", "https://example.test/").unwrap();
+    let tab = shared.selected("w").unwrap().to_owned();
+    shared.move_item(&tab, "extra:pinned", 0, false).unwrap();
+    shared.create_folder("folder", "Folder", "extra:pinned", 0, &[tab.clone()]).unwrap();
+    shared.retired_profiles.insert(profile);
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &shared, 1);
+    let local = previous.workspace(&Workspace::default()).unwrap();
+    let before = items(&records::project(&local).unwrap()).unwrap();
+    assert_eq!(before[&tab].state, records::ItemState::Live);
+    assert_eq!(before["folder"].state, records::ItemState::Archived);
+    let key = Key::v1("item", &tab);
+    let remote = deleted_item_remote(&previous, &key);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&tab);
+    assert_ne!(mapped, tab);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
+}
+
+#[test]
+fn rejoining_keeps_deleted_archived_folders_and_splits_separate() {
+    for split in [false, true] {
+        let (_, base_local, id) = retired_tab();
+        let mut local = base_local;
+        local.items.get_mut(&id).unwrap().kind = if split {
+            ItemKind::Split { orientation: crate::model::Orientation::Horizontal, width_factors: vec![] }
+        } else {
+            ItemKind::Folder
+        };
+        let mut previous = LogState::default();
+        publish_for_preview(&mut previous, &local, 1);
+        let key = Key::v1("item", &id);
+        let remote = deleted_item_remote(&previous, &key);
+        let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+        let mapped = review.mapping.id(&id);
+        assert_ne!(mapped, id, "split={split}");
+        assert!(review.added.contains(&Key::v1("item", &mapped)), "split={split}");
+    }
+}
+
+#[test]
+fn rejoining_does_not_match_an_archived_tab_from_a_previous_profile() {
+    let (_, base_local, id) = retired_tab();
+    let new_profile = ProfileId([5; 16]);
+    let mut previous_local = base_local.clone();
+    previous_local.retired_profiles.insert(new_profile);
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &previous_local, 1);
+    let mut local = base_local;
+    local.retired_profiles.insert(new_profile);
+    local.items.get_mut(&id).unwrap().profile_id = Some(new_profile);
+    let key = Key::v1("item", &id);
+    let remote = deleted_item_remote(&previous, &key);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&id);
+    assert_ne!(mapped, id);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
+}
+
+#[test]
+fn rejoining_does_not_match_an_archived_tab_from_a_previous_record_of_another_kind() {
+    let (_, local, id) = retired_tab();
+    let mut previous_workspace = local.clone();
+    previous_workspace.items.get_mut(&id).unwrap().kind = ItemKind::Folder;
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &previous_workspace, 1);
+    let mut remote_workspace = local.clone();
+    let tab = remote_workspace.items.get_mut(&id).unwrap();
+    tab.lifecycle = crate::model::Lifecycle::Open;
+    tab.archive = None;
+    tab.membership.parent = Some("extra:today".into());
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &remote_workspace, 1);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&id);
+    assert_ne!(mapped, id);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
+}
+
+#[test]
+fn rejoining_does_not_match_an_archived_tab_with_a_live_shared_record_of_another_kind() {
+    let (previous, local, id) = retired_tab();
+    let mut remote_workspace = local.clone();
+    let peer = remote_workspace.items.get_mut(&id).unwrap();
+    peer.kind = ItemKind::Folder;
+    peer.lifecycle = crate::model::Lifecycle::Open;
+    peer.archive = None;
+    peer.membership.parent = Some("extra:today".into());
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &remote_workspace, 1);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&id);
+    assert_ne!(mapped, id);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
 }

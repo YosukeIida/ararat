@@ -49,9 +49,55 @@ Ararat で **Export public provisioning request…** を選び，書き出した
 
 操作名が廃止を示す `retire` であることと4項目の値を確認してから，確認行を全文入力する．標準出力にはグループ ID をキー，CBOR ファイル全体を値とする JSON オブジェクトが出る．キーと値はどちらもパディングなしの base64url である．Worker の `RETIREMENT_NOTICES` には過去の通知を残し，今回の項目を追加する．署名の時点では中継サーバーの設定は変わらない．通知を公開すると該当する世代の同期が停止する．以降は[同期プロトコルの廃止手順](sync-protocol.ja.md#デプロイ廃止置き換え)に従う．
 
+## 中継のエラーを調べる
+
+Cloudflareがコンソールの記録にグループIDを含む要求URLを付加する場合があるため，本番ではWorkers Logsを無効にする．中継は想定外の例外と明示的な`HttpError(500)`を，要求ごとに1件，Workers Analytics Engineの`ararat_sync_errors`に記録する．[保存期間は3か月](https://developers.cloudflare.com/analytics/analytics-engine/limits/)である．書き込みに失敗しても応答は変わらない．例外処理の前に強制終了すると記録は残らない．サンプリングで個別の障害を確認できない場合もある．
+
+対象のアカウントIDを`CLOUDFLARE_ACCOUNT_ID`に，そのアカウントの**Account Analytics Read**権限を持つトークンを`ANALYTICS_READ_TOKEN`に設定する．[SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/)で取得した`timestamp`を障害の発生時刻と照合する．過去の障害を調べる場合は検索期間を指定する．
+
+```sh
+curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/analytics_engine/sql" \
+  -H "Authorization: Bearer $ANALYTICS_READ_TOKEN" \
+  --data "SELECT * FROM ararat_sync_errors ORDER BY timestamp DESC LIMIT 50"
+```
+
+`index1`は固定値`sync-relay-error`である．`blob1`から`blob4`には順にメソッド，経路のテンプレート，例外の型，診断情報が入る．既知のSQLiteコードと`Invalid URL`以外の文は`Exception message omitted`に置換する．`blob5`のJSONには再試行の可否（`retryable`），過負荷（`overloaded`），Durable Objectのリセット（`durableObjectReset`）が真偽値で入る．各属性が明示的に`true`の場合だけ真になる．`blob6`から`blob8`に発生位置がある場合は，`requireThat`や`id`などの共通関数を飛ばし，最初の呼び出し元の`関数名 (ファイル名:行:列)`を配備したビルドと照合する．
+
+### 本番配備前に保存行を確認する
+
+1. 計測用Workerの配備についてownerの承認を得る．`server/`で[配備前の環境確認](../server/README.ja.md#配備前の環境確認)を済ませ，`ararat-sync-measure`が未使用であることを確認する．計測用アカウントと，配備とリモートバインディングの権限を持つトークンを使う．workers.dev，プレビューURL，独自ドメインは無効のままにする．
+
+   Cloudflareのダッシュボードで，配備先のアカウントごとにWorkers Analytics Engineが有効か確認する．無効の場合，Cloudflareは`ERRORS`バインディングを含む配備をコード`10089`で拒否する．この場合はアカウント管理者に有効化を依頼し，利用できることを確認してから配備を再試行する．
+
+2. 今回の確認に限り，`cloudflare.config.ts`の`observability.enabled`を`false`に，`RETIREMENT_NOTICES`を`bindings.text(measure ? '{"invalid":"A"}' : "{}")`に変更する．不正な証明により認証前に明示的な500が発生する．配備前にdry runでWorker名が`ararat-sync-measure`，`ERRORS`の接続先が`ararat_sync_errors_measure`であることを確認する．
+
+```sh
+export MEASURE_ORIGIN=https://ararat-sync-measure.invalid
+npm exec -- cf deploy --dry-run --mode measure
+npm exec -- cf deploy --mode measure
+npm exec -- vite --mode measure-probe --port 18760
+```
+
+3. 別の端末でUTC時刻を記録し，試験用の要求を1回送信する．HTTP 500が返り，`Retry-After`がないことを確認する．
+
+```sh
+curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' \
+  -H 'Ararat-Auth-Device: probe-device' --data 'probe-body' \
+  http://127.0.0.1:18760/v2/groups/AAAAAAAAAAAAAAAAAAAAAA/epochs/123/commit
+```
+
+4. 上記のSQLを`SELECT * FROM ararat_sync_errors_measure ORDER BY timestamp DESC LIMIT 50`に変更し，取り込み後に実行する．新しい行は1件で，`POST`，`/v2/groups/:group/epochs/:epoch/commit`，`HttpError`，`Exception message omitted`が入り，真偽値はすべて偽になる．`dataset`，`timestamp`，`_sample_interval`，インデックス，未使用の列，追加のメタデータを含む全列を確認する．行の欠落や重複がある場合，または実際のURL，グループID，エポック番号，IP，ヘッダー，本文，鍵など利用者の特定につながる値がある場合は本番配備を中止する．
+5. 成否にかかわらずローカルのプローブを停止し，アカウントを確認して`npm exec -- cf workers delete ararat-sync-measure`で計測用Workerを削除する．一時的な設定変更だけを元に戻す．試験の行は3か月間残るものとして扱う．本番配備には別途ownerの承認を得る．
+
 ## Macを使う方へ　同期の制限
 
-Macを外すときや同期用の鍵を交換するときは，先に残す各Macの Settings › Sync で「Up to date」と表示されるまで待ってください．「Remove…」では鍵の交代と同時に新しいチェックポイントを作ります．「Confirm Writer Replacement」では，直近のチェックポイントに古い鍵の署名が残ることがあります．この場合，全台が「Up to date」でも，残った1台が履歴を検証して新しいチェックポイントを公開するまで，全台の送信が止まります．残すMacの少なくとも1台で，ネットワークに接続したままAraratを開いておいてください．復元したMacで「Review Workspace Merge」を終えても，送信は再開します．確認済みの最新のチェックポイントを再利用できるよう，鍵の交換が終わるまで編集を控えてください．編集は各Macに残り，その後に送信が再開します．
+Macを外すときは，残す各MacのSettings › Syncで「Last checked」の時刻が更新されるまで待ってください．更新後は，Connectionが「Waiting to send」でも「Remove…」をクリックできます．残すMacの少なくとも1台で，ネットワークに接続したままAraratを開いておいてください．
+
+バックアップから復元したMacでは，Settings › Syncで「Review Replacement…」をクリックします．「Replace」が表示されたら，「Previous device ID」と「New device ID」を確認して「Replace」をクリックします．未送信の編集はこのMacに残ります．
+
+「Match Sync Group…」が表示された場合は，バックアップが古いため，置き換えの際に未送信の編集を残せません．「Match Sync Group…」をクリックして，両方の端末IDを確認し，未送信の編集が何件あるかを確認します．0件なら「Match」が表示されます．「Discard and Match」で破棄した編集は復元できません．
+
+AraratがこのMacで確認済みの変更をすべて検証できなかった場合は，バックアップを保管し，別のMacで最新の編集を確認してから続行してください．「Resume Replacement」が表示されていれば，このボタンで置き換えを再開できます．
 
 受信が3秒続くと，Settings › Sync に「Receiving edits…」か「Waiting to send」と送信待ちの件数が表示されます．1,028件の試験で，公開までの時間は，残ったMacが同期済みなら試験時計で3.1秒，最新のチェックポイントを受け取っていなければ，未受信が最後の4件だけでも約3分でした．同期が始まるまで，さらに数分かかることがあります．上限の10万件近くで履歴をすべて確認すると，要求の頻度制限だけで計算上約5時間半かかります．実際の時間は状況によって変わります．
 

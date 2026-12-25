@@ -60,6 +60,20 @@ pub enum SyncRestoreLoss {
     RemoteDeletion,
     RetryDeadline,
     LocalClear,
+    LocalExpiry,
+    AutomaticReset,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncProfileRemovals {
+    pub through: i64,
+    pub message: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncNotices {
+    pub restore: Option<SyncRestoreNotice>,
+    pub not_removed: Vec<Vec<u8>>,
 }
 
 #[derive(uniffi::Record)]
@@ -74,7 +88,7 @@ pub struct SyncRestoreNotice {
 fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
     let mut losses = notices.iter().filter_map(|notice| match notice {
         Notice::RestoreDiscarded { title, url, reason, .. } => Some((title, url, reason)),
-        Notice::Matched { .. } => None,
+        Notice::Matched { .. } | Notice::NotRemoved { .. } => None,
     });
     let (title, url, reason) = losses.next()?;
     Some(SyncRestoreNotice {
@@ -86,6 +100,8 @@ fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
             RestoreLoss::RemoteDeletion => SyncRestoreLoss::RemoteDeletion,
             RestoreLoss::RetryDeadline => SyncRestoreLoss::RetryDeadline,
             RestoreLoss::LocalClear => SyncRestoreLoss::LocalClear,
+            RestoreLoss::LocalExpiry => SyncRestoreLoss::LocalExpiry,
+            RestoreLoss::AutomaticReset => SyncRestoreLoss::AutomaticReset,
         },
     })
 }
@@ -384,7 +400,7 @@ impl WorkspaceStore {
         };
         let matched = |notices: &[Notice]| notices.iter().find_map(|notice| match notice {
             Notice::Matched { discarded } => Some(*discarded as u64),
-            Notice::RestoreDiscarded { .. } => None,
+            Notice::RestoreDiscarded { .. } | Notice::NotRemoved { .. } => None,
         });
         self.store.poll_replica(&client, &credentials.content, &read, credentials.epoch, periodic, |receive| {
             let replica = match receive {
@@ -495,9 +511,31 @@ impl WorkspaceStore {
         Ok(self.store.with_replica(|replica| replica.dismiss_archive_removals(shown as usize))?)
     }
 
-    pub fn replica_restore_notice(&self) -> Result<Option<SyncRestoreNotice>, CoreError> {
+    pub fn sync_profile_removals(&self) -> Result<Option<SyncProfileRemovals>, CoreError> {
+        let rows = self.store.profile_removals()?;
+        let Some(&(through, _)) = rows.last() else { return Ok(None) };
+        Ok(Some(SyncProfileRemovals {
+            through,
+            message: rows.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n"),
+        }))
+    }
+
+    pub fn dismiss_sync_profile_removals(&self, through: i64) -> Result<(), CoreError> {
+        Ok(self.store.dismiss_profile_removals(through)?)
+    }
+
+    pub fn replica_notices(&self) -> Result<SyncNotices, CoreError> {
         let (first, notices) = self.store.replica_notices()?;
-        Ok(restore_notice(first, &notices))
+        let not_removed = notices.iter().find_map(|notice| match notice {
+            Notice::NotRemoved { devices } => Some(devices.iter().map(|id| id.to_vec()).collect()),
+            _ => None,
+        }).unwrap_or_default();
+        Ok(SyncNotices { restore: restore_notice(first, &notices), not_removed })
+    }
+
+    pub fn dismiss_replica_not_removed(&self, devices: Vec<Vec<u8>>) -> Result<(), CoreError> {
+        let devices = device_ids(devices)?;
+        Ok(self.store.with_replica(|replica| replica.dismiss_not_removed(&devices))?)
     }
 
     pub fn dismiss_replica_restores(&self, first: u64, count: u64) -> Result<Option<SyncRestoreNotice>, CoreError> {

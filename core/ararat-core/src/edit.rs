@@ -5,7 +5,7 @@ use crate::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Profile, ProfileDele
 pub const HISTORY_LIMIT: usize = 50;
 
 // The New Tab page a new split pane opens: the same page a fresh window's tab shows.
-const NEW_TAB_PAGE: &str = "chrome://newtab/";
+pub(crate) const NEW_TAB_PAGE: &str = "chrome://newtab/";
 
 // What a split op built, for the caller that opens and focuses the pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -812,7 +812,7 @@ impl Workspace {
         for (offset, id) in descendants.iter().enumerate() {
             if next.items.get(id).is_some_and(|item| matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))
                 && !next.is_archived(id) {
-                ops.extend(next.finish_listed_item(id, true, changed_at, Some((&outline, start + offset)))?);
+                ops.extend(next.finish_listed_item(id, true, "tabs", changed_at, Some((&outline, start + offset)))?);
             }
         }
         let mut cleanup = Vec::new();
@@ -1161,22 +1161,21 @@ impl Workspace {
     pub fn archive_little_window(&mut self, window: &str, profile: &Profile, url: &str, title: &str) -> Result<Vec<Op>, EditError> {
         if self.profile_deletions.contains_key(profile.directory()) { return Ok(Vec::new()); }
         if self.is_private() || url.is_empty() || url == "about:blank" { return Ok(Vec::new()); }
-        let space = self.recent_space_for_profile(window, profile)
+        let today = self.recent_space_for_profile(window, profile)
             .and_then(|id| self.spaces.iter().find(|space| space.id == id))
-            .ok_or_else(|| EditError("no space for Little Window profile".into()))?;
+            .map(|space| &space.today);
+        if today.is_none() && !self.is_regular_profile(profile.directory()) {
+            return Err(EditError("unknown Little Window profile".into()));
+        }
+        let first = today.and_then(|parent| self.children(parent).first().copied());
         let item = crate::model::Item {
             id: self.fresh_id(),
             profile_id: self.logical_profile_id(profile.directory()),
             title: None,
             membership: crate::model::Membership {
-                parent: Some(space.today.clone()),
+                parent: today.cloned(),
                 previous_parent: None,
-                order: crate::order::key_between(
-                    None,
-                    self.children(&space.today)
-                        .first()
-                        .map(|item| item.membership.order.as_str()),
-                ),
+                order: crate::order::key_between(None, first.map(|item| item.membership.order.as_str())),
                 hlc: Default::default(),
             },
             kind: ItemKind::Tab {
@@ -1189,7 +1188,7 @@ impl Workspace {
                 profile: profile.clone(),
                 source: "littleArc".into(),
                 group: None,
-                source_today: Some(space.today.clone()),
+                source_today: today.cloned(),
             }),
         };
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
@@ -1623,7 +1622,7 @@ impl Workspace {
         let mut next = self.clone();
         let mut ops = Vec::new();
         for position in positions {
-            ops.extend(next.finish_listed_item(&outline[position].1.id, true, now, Some((&outline, position)))?);
+            ops.extend(next.finish_listed_item(&outline[position].1.id, true, "tabs", now, Some((&outline, position)))?);
         }
         let items = ops.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Archived && item.lifecycle_changed_at == now => Some(item.clone()),
@@ -1679,10 +1678,10 @@ impl Workspace {
 
     fn finish_item(&mut self, id: &str, archive: bool, changed_at: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
-        self.finish_listed_item(id, archive, changed_at, None)
+        self.finish_listed_item(id, archive, "tabs", changed_at, None)
     }
 
-    fn finish_listed_item(&mut self, id: &str, archive: bool, changed_at: u64,
+    fn finish_listed_item(&mut self, id: &str, archive: bool, source: &str, changed_at: u64,
         listed: Option<(&[(usize, &Item, bool)], usize)>) -> Result<Vec<Op>, EditError> {
         let item = self.items.get(id).ok_or_else(|| EditError(format!("unknown item {id}")))?;
         if !matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }) || self.is_archived(id) {
@@ -1734,7 +1733,7 @@ impl Workspace {
                 changed.lifecycle_changed_at = changed_at;
                 if today {
                     changed.archive = Some(crate::model::ArchiveInfo {
-                        profile: self.item_profile(id).cloned().unwrap_or_default(), source: "tabs".into(),
+                        profile: self.item_profile(id).cloned().unwrap_or_default(), source: source.into(),
                         group: None, source_today: Some(space.today.clone()),
                     });
                 }
@@ -1809,9 +1808,16 @@ impl Workspace {
                 Op::Delete(crate::model::Kind::Item, id) => (self.items.get(id)?, *deleted_at.get_or_insert_with(|| self.lifecycle_time())),
                 _ => return None,
             };
-            if !matches!(item.kind, ItemKind::Tab { .. }) || self.item_profile_is_blocked(&item.id) { return None; }
-            let profile = self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id)).cloned()
-                .or_else(|| self.archive_display_profile(&item.id))?;
+            if !matches!(item.kind, ItemKind::Tab { .. }) { return None; }
+            let profile = if matches!(op, Op::Delete(..)) && self.item_profile_is_retired(&item.id) {
+                let directory = self.bound_directory(item.profile_id?)?;
+                if self.profile_deletions.contains_key(directory) { return None; }
+                Profile::from_directory(directory)
+            } else {
+                if self.item_profile_is_blocked(&item.id) { return None; }
+                self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id)).cloned()
+                    .or_else(|| self.archive_display_profile(&item.id))?
+            };
             let random = std::collections::hash_map::RandomState::new();
             let id = format!("{:016x}{:016x}", random.hash_one(0u8), random.hash_one(1u8));
             Some((id, profile, item.id.clone(), changed_at))
@@ -2052,6 +2058,20 @@ impl Workspace {
         Ok((next, first, next_expiry))
     }
 
+    pub fn refresh_selected_today(&mut self, now: u64) -> Vec<Op> {
+        if self.is_private() { return Vec::new(); }
+        let mut ops = Vec::new();
+        for id in self.archive_selection_protection() {
+            if self.items.get(&id).is_some_and(|i| matches!(i.kind, ItemKind::Tab { .. }))
+                && self.list_for(&id).is_some_and(|(_, today)| today)
+                && self.last_selected.get(&id).is_none_or(|at| now.saturating_sub(*at) >= 3_600_000)
+            {
+                ops.extend(self.stamp_selection(&id, now));
+            }
+        }
+        ops
+    }
+
     pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
         let protected = self.archive_selection_protection();
@@ -2101,7 +2121,7 @@ impl Workspace {
                     skip = position + 1 + members.count();
                     last
                 } else if let Some(at) = expired.get(item.id.as_str()) { *at } else { continue; };
-                ops.extend(self.finish_listed_item(&item.id, true, now, Some((&outline, position)))?);
+                ops.extend(self.finish_listed_item(&item.id, true, "automatic", now, Some((&outline, position)))?);
             }
         }
         Ok(ops)

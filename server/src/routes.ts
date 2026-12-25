@@ -1,6 +1,6 @@
 import type { Relay } from "./relay";
 import {
-  base64url, chunkBytes, controlBytes, decimal, hash, id, logBytes, now, requireThat, validSignature,
+  HttpError, base64url, chunkBytes, controlBytes, decimal, failure, hash, id, logBytes, now, requireThat, validSignature,
   type Bytes,
 } from "./wire";
 
@@ -14,6 +14,7 @@ export interface Env {
   SERVING: string;
   RETIREMENT_NOTICES: string;
   METRICS?: string;
+  ERRORS?: AnalyticsEngineDataset;
 }
 
 type Target = { target: string };
@@ -93,6 +94,17 @@ export function route(request: Request, origin: string): Route {
   const limits = /^epochs\/([0-9]+)\/limits$/.exec(rest);
   requireThat(limits && method === "GET" && !url.search, 404);
   return { ...scope, kind: "limits", epoch: decimal(limits[1], 1n) };
+}
+
+export function requestFailure(error: unknown, request: Request, dataset?: AnalyticsEngineDataset): Response {
+  if (!dataset || (error instanceof HttpError && error.status !== 500)) return failure(error);
+  let target: Route;
+  try {
+    target = route(request, new URL(request.url).origin);
+  } catch {
+    return failure(error, { dataset, request });
+  }
+  return failure(error, { dataset, request, kind: target.kind });
 }
 
 export interface Proof {

@@ -81,7 +81,7 @@ pub struct SyncReplicaRecoverySelection {
 pub enum SyncReplicaRecoveryStep {
     Pending,
     Review,
-    NeedsApproval { initial: SyncInitialPreview },
+    NeedsApproval { initial: SyncInitialPreview, not_removed: Vec<Vec<u8>> },
     Installed,
     Cancelled,
 }
@@ -334,7 +334,7 @@ impl WorkspaceStore {
 
     pub fn preview_recovered_merge(&self, backup: String, choices: String, platform: Arc<dyn SyncPlatform>) -> Result<SyncInitialPreview, CoreError> {
         match self.resume_recovery(None, Some((backup, choices)), false, false, platform)? {
-            SyncReplicaRecoveryStep::NeedsApproval { initial } => Ok(initial),
+            SyncReplicaRecoveryStep::NeedsApproval { initial, .. } => Ok(initial),
             _ => Err(invalid("Recovery changed.")),
         }
     }
@@ -458,10 +458,11 @@ impl WorkspaceStore {
                 }
                 RecoveryStep::Joined(done) => done,
             };
+            let not_removed = done.not_removed.iter().map(|id| id.to_vec()).collect();
             if let Some((backup, choices)) = preview {
                 let preview = done.preview(&client, &mut JoinDownload::default(), Path::new(&backup), &parse_json(&choices)?)
                     .map_err(CoreError::rotation)?;
-                return Ok(SyncReplicaRecoveryStep::NeedsApproval { initial: summary(&preview)? });
+                return Ok(SyncReplicaRecoveryStep::NeedsApproval { initial: summary(&preview)?, not_removed });
             }
             if let Some(a) = approval {
                 if a.creator {
@@ -507,6 +508,7 @@ impl WorkspaceStore {
             drop(local);
             if matches!(result, Err(StoreError(_, StoreFailure::JoinChanged))) {
                 return Ok(SyncReplicaRecoveryStep::NeedsApproval {
+                    not_removed,
                     initial: summary(
                         &done
                             .preview(&client, &mut download, path, &choices)

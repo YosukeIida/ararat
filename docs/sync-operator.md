@@ -49,9 +49,55 @@ First verify and export the last usable workspace. Retain each Mac's local copy.
 
 Check the retirement action and all four fields before entering the confirmation line. The tool also prints one JSON object. Its key is the group ID and its value is the entire CBOR proof, both in unpadded base64url. Merge this entry into the Worker's `RETIREMENT_NOTICES`. Preserve earlier notices. Publishing the notice fences the matching generation. Signing alone changes no deployment. Follow the [retirement procedure](sync-protocol.md#deployment-retirement-and-replacement).
 
+## Investigate relay errors
+
+Production disables Workers Logs because Cloudflare can attach the request URL, including the group ID, to console entries. The relay writes one point per unexpected exception or explicit `HttpError(500)` to the Workers Analytics Engine dataset `ararat_sync_errors`. [Cloudflare retains points for three months](https://developers.cloudflare.com/analytics/analytics-engine/limits/). A failed write leaves the response unchanged. Forced termination before error handling leaves no point. Sampling can also hide individual failures.
+
+Set `CLOUDFLARE_ACCOUNT_ID` and use a token with **Account Analytics Read** for that account as `ANALYTICS_READ_TOKEN`. Query the [SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/) and compare `timestamp` with the incident time. Adjust the time range for older incidents.
+
+```sh
+curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/analytics_engine/sql" \
+  -H "Authorization: Bearer $ANALYTICS_READ_TOKEN" \
+  --data "SELECT * FROM ararat_sync_errors ORDER BY timestamp DESC LIMIT 50"
+```
+
+`index1` is always `sync-relay-error`. In order, `blob1` through `blob4` give the method, route template, exception type and diagnostic. The relay replaces free text with `Exception message omitted` unless it recognizes a SQLite code or `Invalid URL`. Read the JSON booleans in `blob5` for retry eligibility (`retryable`), overload (`overloaded`) and Durable Object reset (`durableObjectReset`). Only explicit `true` sets a flag. Read the available frames in `blob6` through `blob8` in order. Skip shared functions such as `requireThat` and `id`. Match the first remaining caller to the deployed build using `function (file:line:column)`.
+
+### Verify stored fields before production deployment
+
+1. Obtain owner approval for the private measurement deployment. In `server/`, [check the deployment environment](../server/README.md#check-the-deployment-environment) and confirm that `ararat-sync-measure` is unused. Use the measurement account and deployment credentials with remote binding access. Keep workers.dev, preview URLs and domains disabled.
+
+   In the Cloudflare dashboard, check that Workers Analytics Engine is enabled for each deployment account. If it is disabled, Cloudflare rejects deployments that include the `ERRORS` binding with code `10089`. Ask the account administrator to enable Analytics Engine and confirm access before retrying the deployment.
+
+2. For this check only, set `observability.enabled` to `false` in `cloudflare.config.ts` and set `RETIREMENT_NOTICES` to `bindings.text(measure ? '{"invalid":"A"}' : "{}")`. This malformed proof triggers an explicit 500 before authentication. Check the dry run for `ararat-sync-measure` and `ERRORS` bound to `ararat_sync_errors_measure` before deploying.
+
+```sh
+export MEASURE_ORIGIN=https://ararat-sync-measure.invalid
+npm exec -- cf deploy --dry-run --mode measure
+npm exec -- cf deploy --mode measure
+npm exec -- vite --mode measure-probe --port 18760
+```
+
+3. In another terminal, note the UTC time and send one synthetic request. Expect HTTP 500 without `Retry-After`.
+
+```sh
+curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' \
+  -H 'Ararat-Auth-Device: probe-device' --data 'probe-body' \
+  http://127.0.0.1:18760/v2/groups/AAAAAAAAAAAAAAAAAAAAAA/epochs/123/commit
+```
+
+4. Run the SQL command above with `SELECT * FROM ararat_sync_errors_measure ORDER BY timestamp DESC LIMIT 50`. Allow time for ingestion. Expect one new row with `POST`, `/v2/groups/:group/epochs/:epoch/commit`, `HttpError`, `Exception message omitted` and three false flags. Check every column, including `dataset`, `timestamp`, `_sample_interval`, the index, unused fields and any extra metadata. Stop production rollout if the row is missing, duplicated, or contains a literal URL, group, epoch value, IP, header, body, key or other identifying data.
+5. Even if the check fails, stop the local probe, verify the account and remove the temporary Worker with `npm exec -- cf workers delete ararat-sync-measure`. Undo only the temporary config edits. Treat test rows as retained for three months. Obtain separate owner approval before production deployment.
+
 ## Sync limits for Mac owners
 
-Before removing a Mac or replacing its sync key, wait for **Up to date** in Settings › Sync on each Mac you plan to keep. **Remove…** creates a new checkpoint as part of key rotation. **Confirm Writer Replacement** can leave the latest checkpoint signed by the old key. In that case, even if all Macs were up to date, sending pauses on all Macs until one verifies the history and publishes a new checkpoint. Leave Ararat open and online on a remaining Mac. Finishing **Review Workspace Merge** on the restored Mac also lets sending resume. Avoid further edits until the key is replaced so Ararat can reuse the latest verified checkpoint. Edits stay on each Mac and sync resumes afterwards.
+Before removing a Mac, wait for **Last checked** to update in Settings › Sync on each Mac you plan to keep. You can then click **Remove…** even if Connection shows **Waiting to send**. Leave Ararat open and online on a remaining Mac.
+
+On a Mac restored from a backup, open Settings › Sync and click **Review Replacement…**. If you see **Replace**, check **Previous device ID** and **New device ID**, then click **Replace**. This Mac keeps its unsent edits.
+
+If you see **Match Sync Group…**, the backup is too old to keep unsent edits during replacement. Click **Match Sync Group…** and review both device IDs and the number of unsent edits. **Match** appears if there are none. **Discard and Match** permanently discards those edits.
+
+If Ararat cannot verify previously seen changes, keep your backup and check your latest edits on another Mac before continuing. If you see **Resume Replacement**, click it when you are ready to continue.
 
 If receiving takes longer than three seconds, Settings › Sync shows **Receiving edits…** or **Waiting to send** with the number of queued edits. In a test with 1,028 entries, publishing took 3.1 seconds on a simulated clock if the remaining Mac was up to date, but about three minutes if it had missed the latest checkpoint, even by just four entries. It can take a few more minutes before that sync starts. Near the 100,000-entry limit, the request rate alone implies about five and a half hours for a full check. Actual times vary.
 

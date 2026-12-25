@@ -29,13 +29,19 @@ package struct PageOverlayColors {
 }
 
 @MainActor
-package final class PageOverlayButton: NSButton {
+package final class PageOverlayButton: SpacePressButton {
     private let focus = CALayer()
     private var hover: NSTrackingArea?
     private var inside = false { didSet { needsDisplay = true } }
     package var shortcut = ""
     package var takesInitialFocus = false
-    package override var acceptsFirstResponder: Bool { takesInitialFocus || super.acceptsFirstResponder }
+    override var handlesSpace: Bool { superview is PeekBarView && URLFieldButton.fullKeyboardAccess() }
+
+    package override var acceptsFirstResponder: Bool {
+        if takesInitialFocus { return true }
+        guard handlesSpace else { return super.acceptsFirstResponder }
+        return isEnabled && !refusesFirstResponder && NSApp.currentEvent?.type != .leftMouseDown
+    }
 
     package override init(frame: NSRect) {
         super.init(frame: frame)

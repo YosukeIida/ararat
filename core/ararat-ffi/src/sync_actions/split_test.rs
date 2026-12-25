@@ -83,6 +83,7 @@ fn move_folder(a: &WorkspaceStore, container: &str) {
 fn repeated_import() {
     let (a, _, _, _, _, _) = pair();
     import(&a, 500, "pin-named");
+    let before = a.store.replica_local().unwrap();
     assert!(
         a.import_arc_sidebar(
             "w".into(),
@@ -98,6 +99,7 @@ fn repeated_import() {
         .unwrap()
         .contains("too large")
     );
+    assert_eq!(a.store.replica_local().unwrap().items, before.items);
 }
 
 pub(super) fn import(a: &WorkspaceStore, n: usize, parent: &str) {
@@ -2978,14 +2980,14 @@ fn quiet_receive_after_dismissing_a_restore_reloads_once() {
     let (store, g, _) = &peer;
     advance(61_000);
     let full = store.run_replica_sync(g.credential_bytes().unwrap(), other.clone(), true, false).unwrap();
-    let shown = store.replica_restore_notice().unwrap().unwrap();
+    let shown = store.replica_notices().unwrap().restore.unwrap();
     let quiet = quiet_receive(store, &other, g);
     assert_eq!((quiet.pending, quiet.pending_items, quiet.sealed), (full.pending, full.pending_items, full.sealed));
     assert!(full.limit.is_none());
     assert_eq!((quiet.matched, quiet.devices, quiet.group), (full.matched, full.devices, full.group));
     let counts = store.replica_pending().unwrap();
     assert_eq!((counts.edits, counts.items, counts.sealed), (0, 0, 0));
-    let again = store.replica_restore_notice().unwrap().unwrap();
+    let again = store.replica_notices().unwrap().restore.unwrap();
     assert_eq!((shown.first, shown.count, shown.url), (again.first, again.count, again.url));
     assert!(store.dismiss_replica_restores(shown.first, shown.count).unwrap().is_none());
     let before = FULL_RECEIVES.get();
@@ -2993,7 +2995,7 @@ fn quiet_receive_after_dismissing_a_restore_reloads_once() {
     assert!(matches!(first.progress, SyncReplicaProgress::Current));
     assert_eq!(FULL_RECEIVES.get(), before + 1);
     quiet_receive(store, &other, g);
-    assert!(store.replica_restore_notice().unwrap().is_none());
+    assert!(store.replica_notices().unwrap().restore.is_none());
 }
 
 #[test]
@@ -4011,7 +4013,7 @@ fn reset_missing_row(repeat: bool) {
     advance(61_000);
     let resumed = run();
     if repeat {
-        assert_eq!(resumed.err().unwrap().to_string(), error);
+        assert!(resumed.err().unwrap().to_string().contains("Reset verification failed"));
     } else {
         assert_eq!(resumed.unwrap().pending, 0);
         same_contents(&a, &b);
@@ -7133,6 +7135,13 @@ fn retired_pending_space(edit: &str, paced: bool) {
     }
     assert_eq!(drain(b, &other, &peer.1), 0);
     converge(&a, &mac, &group, &peer, &other);
+    if new {
+        let notice = b.sync_profile_removals().unwrap().unwrap();
+        assert_eq!(notice.message.matches("Changed").count(), 1);
+        assert!(notice.message.contains("Archive") && !notice.message.contains("Kept"));
+        b.dismiss_sync_profile_removals(notice.through).unwrap();
+        assert!(b.sync_profile_removals().unwrap().is_none());
+    }
     let (late, _) = late_join(&a, &mac, &dir, &group, false);
     for store in [&a, b, &late.0] {
         let view = store.store.replica_local().unwrap();
@@ -7529,6 +7538,9 @@ fn retired_rule_case(action: &str, target_only: bool) {
     }
     assert_eq!(drain(&b, &other, &old), 0);
     assert_eq!(drain(&a, &mac, &group), 0);
+    let message = b.sync_profile_removals().unwrap().map(|notice| notice.message).unwrap_or_default();
+    assert_eq!(message.matches("new.test").count(), usize::from(!target_only));
+    assert!(!message.contains("probe.test"));
     if action == "restart" { return; }
     let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
     if action == "create" {
@@ -7699,12 +7711,20 @@ fn retired_profile_edits(seed: u64, action: AfterDeletion) {
         same_contents(&a, &b);
         return;
     }
-    let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
-    if restart == 2 { b = reopen(b); }
-    let joined = readmit_rule_peer(&a, &mac, &current, &b, &other, dir.join("rejoin").display().to_string(), phrase);
-    advance(61_000);
-    assert_eq!(drain(&b, &other, &joined), 0);
-    assert_eq!(drain(&a, &mac, &current), 0);
+    let (mut current, mut joined) = (group, old);
+    expected.sort();
+    for round in 0..3 {
+        current = remove_rule_peer(&a, &mac, &current, &b, &other, &joined);
+        if round == 0 && restart == 2 { b = reopen(b); }
+        let backup = dir.join(format!("rejoin-{round}")).display().to_string();
+        joined = readmit_rule_peer(&a, &mac, &current, &b, &other, backup, round == 2 && phrase);
+        advance(61_000);
+        assert_eq!(drain(&b, &other, &joined), 0);
+        assert_eq!(drain(&a, &mac, &current), 0);
+        let mut actual = tabs(&b);
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
     let (c, third) = second(&dir, "third");
     expected.extend(tabs(&c));
     expected.sort();
@@ -7716,24 +7736,12 @@ fn retired_profile_edits(seed: u64, action: AfterDeletion) {
         assert_eq!(drain(&a, &mac, &current), 0);
         assert_eq!(drain(&b, &other, &joined), 0);
     }
-    let mut copies = None;
     for store in [&a, &b, &c] {
         let v = store.store.replica_local().unwrap();
         assert!(v.retired_profiles.contains(&deleted));
         let mut actual = tabs(store);
         actual.sort();
-        assert!(expected.iter().all(|id| actual.binary_search(id).is_ok()));
-        let task_167_copies: Vec<_> = actual.into_iter().filter(|id| expected.binary_search(id).is_err()).map(|id| {
-            let copy = &v.items[&id];
-            assert!(sent && id.starts_with("sync-") && v.is_archived(&id) && v.space_of(&id).is_none());
-            assert!(items.iter().any(|source| {
-                let original = &v.items[source];
-                original.profile_id == Some(deleted) && original.kind == copy.kind && original.title == copy.title
-            }));
-            (id, copy.kind.clone(), copy.title.clone())
-        }).collect();
-        assert!(task_167_copies.len() < items.len());
-        assert_eq!(copies.get_or_insert_with(|| task_167_copies.clone()), &task_167_copies);
+        assert_eq!(actual, expected);
         assert!(items.iter().all(|id| v.is_archived(id)));
         assert!(!v.spaces.iter().any(|s| s.id == "extra" || s.id == "named"));
         assert!(store.routing().rules.is_empty());
@@ -7764,6 +7772,37 @@ fn clear_archive_ids(w: &WorkspaceStore) -> Vec<String> {
 fn assert_live(w: &WorkspaceStore, id: &str) {
     let view = w.store.replica_local().unwrap();
     assert!(view.items.contains_key(id) && !view.is_archived(id), "{id} must stay open");
+}
+
+#[test]
+#[ignore]
+fn large_clear_split_after_lost_reply() {
+    let (a, mac, dir, group, peer, other) = pair();
+    a.show_space("w".into(), "home".into()).unwrap();
+    let left = gone_tab(&a, "left");
+    let right = gone_tab(&a, "right");
+    let split = a.make_split("w".into(), right, left, crate::SplitSide::Right).unwrap().split;
+    a.archive_item("w".into(), split.clone()).unwrap();
+    for i in 0..63 {
+        let id = gone_tab(&a, &format!("tab-{i}"));
+        a.archive_item("w".into(), id).unwrap();
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let ids = clear_archive_ids(&a);
+    assert_eq!(ids.len(), 66);
+    assert_eq!(ids[63], split);
+    advance(61_000);
+    mac.lose_reply.lock().unwrap().replace("/commit".into());
+    assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+    assert!(mac.lose_reply.lock().unwrap().is_none());
+    let a = restart(a, &dir, &mac);
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        let view = w.store.replica_local().unwrap();
+        assert!(ids.iter().all(|id| !view.items.contains_key(id)));
+    }
 }
 
 fn clear_pending_pane(signed: bool) {
@@ -7818,7 +7857,7 @@ fn notices_during_first_install() {
     assert_eq!(drain(&a, &mac, &group), 0);
     let db = rusqlite::Connection::open(dir.join("a.sqlite")).unwrap();
     assert_eq!(db.execute("UPDATE sync_replica SET slot=1 WHERE slot=0", []).unwrap(), 1);
-    assert!(a.replica_restore_notice().unwrap().is_none());
+    assert!(a.replica_notices().unwrap().restore.is_none());
 }
 
 fn clear_pending(mode: &str) {
@@ -7940,7 +7979,7 @@ fn clear_pending(mode: &str) {
         assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
         assert_eq!(db.query_row("SELECT COUNT(*) FROM sync_replica WHERE slot=1", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         assert!(a.store.replica_local().unwrap().items.contains_key(&tab));
-        assert!(a.replica_restore_notice().unwrap().is_none());
+        assert!(a.replica_notices().unwrap().restore.is_none());
         db.execute_batch("DROP TRIGGER interrupt").unwrap();
         a = restart(a, &dir, &mac);
     } else if !mode.starts_with("signed") { advance(61_000); }
@@ -7974,7 +8013,7 @@ fn clear_pending(mode: &str) {
     let mut reopened = None;
     if signed {
         a = restart(a, &dir, &mac);
-        let notice = a.replica_restore_notice().unwrap().unwrap();
+        let notice = a.replica_notices().unwrap().restore.unwrap();
         assert_eq!(notice.title, "https://keep.test/");
         assert_eq!(notice.url.as_deref(), Some("https://keep.test/"));
         assert!(matches!(notice.reason, SyncRestoreLoss::LocalClear));
@@ -7983,7 +8022,7 @@ fn clear_pending(mode: &str) {
         advance(61_000);
         assert_eq!(drain(&a, &mac, &group), 0);
     } else {
-        assert!(a.replica_restore_notice().unwrap().is_none());
+        assert!(a.replica_notices().unwrap().restore.is_none());
     }
     if let Some((p,o)) = &others { converge(&a, &mac, &group, p, o); }
     for store in std::iter::once(&a).chain(others.iter().map(|(p,_)| &p.0)) {
@@ -8089,7 +8128,7 @@ fn clear_pending_arc_reimport() {
     for w in [&a, &peer.0] {
         let db = w.store.replica_local().unwrap();
         assert!(db.items.contains_key("small") && !db.is_archived("small"));
-        assert!(w.replica_restore_notice().unwrap().is_none());
+        assert!(w.replica_notices().unwrap().restore.is_none());
     }
 }
 
@@ -8152,7 +8191,7 @@ fn space_reimport(sent: bool, cleared: bool, extra: usize) {
     converge(&a, &mac, &group, &peer, &other);
     for store in [&a, &peer.0] {
         assert_eq!(places(store), wanted);
-        assert!(store.replica_restore_notice().unwrap().is_none());
+        assert!(store.replica_notices().unwrap().restore.is_none());
     }
 }
 
@@ -8246,7 +8285,7 @@ fn row_delete_restore() {
     for store in [&a, &peer.0] {
         let db = store.store.replica_local().unwrap();
         assert!(db.items.contains_key(&id) && !db.is_archived(&id));
-        assert!(store.replica_restore_notice().unwrap().is_none());
+        assert!(store.replica_notices().unwrap().restore.is_none());
     }
 }
 
@@ -10243,4 +10282,70 @@ fn expiry_other_profile() {
     assert_eq!(counts("w"), (1, 0));
     a.restore_item(w(), id, None).unwrap();
     assert_eq!(counts("w"), (0, 0));
+}
+
+#[test]
+#[ignore]
+fn lost_direct_archive_expiry() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let remote = gone_tab(&a, "remote");
+    let local = gone_tab(&a, "local");
+    let untouched = gone_tab(&a, "untouched");
+    let rest = gone_tab(&a, "rest");
+    for id in [&remote, &local, &untouched] { a.archive_item("w".into(), id.clone()).unwrap(); }
+    converge(&a, &mac, &group, &peer, &other);
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    let pin = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "home").unwrap().pinned.clone();
+    a.restore_item("w".into(), remote.clone(), None).unwrap();
+    a.move_item("w".into(), remote.clone(), pin, 0, false).unwrap();
+    a.select_item("w".into(), rest).unwrap();
+    advance(2 * 86_400_000);
+    other.lose_reply.lock().unwrap().replace("/commit".into());
+    let b = &peer.0;
+    assert!(b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false).is_err());
+    assert!(other.lose_reply.lock().unwrap().is_none());
+    b.restore_item("w".into(), local.clone(), None).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        for id in [&local, &remote, &untouched] { assert!(!item_exists(store, id)); }
+    }
+    assert_eq!(discarded_reasons(&a), [format!("{remote} RemoteDeletion")]);
+    assert_eq!(discarded_reasons(b), [format!("{local} LocalExpiry")]);
+    assert!(discarded_reasons(&late.0).is_empty());
+}
+
+#[test]
+#[ignore]
+fn lost_reimport_before_profile_deletion() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 2, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let old = a.store.replica_local().unwrap().items["tab-00000"].profile_id;
+    import(&a, 2, "pin-default");
+    assert_ne!(a.store.replica_local().unwrap().items["tab-00000"].profile_id, old);
+    delete_named_profile(&a);
+    let b = &peer.0;
+    let directory = b.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    b.create_space_in_profile("w".into(), "Other".into(), "other".into(), directory).unwrap();
+    b.show_space("w".into(), "other".into()).unwrap();
+    b.live_delete_space("w".into(), "named".into()).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    let cleared = clear_archive_ids(b);
+    for id in ["tab-00000", "tab-00001"] { assert!(cleared.iter().any(|key| key == id)); }
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        for id in ["tab-00000", "tab-00001"] { assert!(!item_exists(store, id)); }
+    }
+    let mut notices = lost_notices(&a);
+    notices.sort();
+    assert_eq!(notices, ["tab-00000", "tab-00001"].map(|id|
+        (format!("Article number {id}"), format!("https://example.com/articles/{id}"))));
+    for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
 }

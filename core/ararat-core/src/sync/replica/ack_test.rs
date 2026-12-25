@@ -700,6 +700,21 @@ fn highest_matches_both_revision_and_hash() -> Result<()> {
     Ok(())
 }
 #[test]
+fn missing_ack_history_is_not_a_replacement_failure() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let (manifest, _, pin) = initial();
+    let ack = signed("ack", &A, array([
+        manifest.scope, bytes([1; 16]), uint(2), bytes([0; 32]), uint(NOW),
+    ]));
+    let row = array([ack.clone(), ack, uint(NOW)]);
+    assert_eq!(mac.inherit_receipt(&pin, &row, false), Err(invalid("Missing verified manifest")));
+    Ok(())
+}
+
+#[test]
 fn highest_requires_local_signature() -> Result<()> {
     assert_eq!(
         check_highest(1, initial().2.hash(), [46; 32])?,
@@ -1402,5 +1417,371 @@ fn version_twelve_pending_edit_survives_schema_upgrade() -> Result<()> {
     assert_eq!(pins.read()?, anchor);
     assert!(!store.sync_update_notice()?);
     assert_eq!(ws.spaces[0].id, "pending");
+    Ok(())
+}
+
+#[test]
+fn warm_writer_checks_rows_and_pin_after_another_connection_writes() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Connection::open(file.path())?;
+    let other = Connection::open(file.path())?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let verified = VerifiedMap::default();
+    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    assert_eq!(open()?.pending(), 0);
+    other.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+    )?;
+    assert!(Replica::open(&other, &pins)?.queue(vec![edit("pending")], vec![]).is_err());
+    other.execute_batch("DROP TRIGGER interrupt")?;
+    assert_eq!(open()?.pending(), 1);
+    let anchor = pins.read()?.unwrap();
+    pins.compare_and_set(Some(&anchor), &[1])?;
+    assert!(open().is_err());
+    pins.compare_and_set(Some(&[1]), &anchor)?;
+    assert_eq!(open()?.pending(), 1);
+    other.execute("DELETE FROM sync_rows", [])?;
+    assert!(open().is_err());
+    Ok(())
+}
+
+#[test]
+fn warm_writer_rejects_a_changed_descriptor_under_the_same_signed_root() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let verified = VerifiedMap::default();
+    let (mut head, dir, _) = initial();
+    let id = [7; 32];
+    let desc = |hash| crypto::item::descriptor([1; 16], [2; 16], hash, false);
+    let mut tree = Tree::default();
+    tree.set(id, Some(&desc([3; 32])))?;
+    head.root = state_root(tree.root(), dir.base, &[]);
+    let pin = StatePin::from_trusted(
+        &encode(&head.sign(&A)?), vec![(public_key(&A), [1; 16])], &dir, head.signer,
+    )?;
+    let map = Map { items: BTreeMap::from([(id, desc([3; 32]))]), bitmap: vec![] };
+    Replica::install(&db, &pins, pin, dir, map, State::default())?;
+    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    let mut writer = open()?;
+    writer.image.map.items.insert(id, desc([4; 32]));
+    writer.persist(Change::Reset)?;
+    assert_eq!(open().err().unwrap(), invalid("Invalid verified cache"));
+    Ok(())
+}
+
+fn tree_builds() -> usize {
+    crate::sync::catchup::continuity::TREE_BUILDS.with(|count| count.get())
+}
+
+fn map_pin(map: &Map, dir: &Directory, parent: Option<Digest>, revision: u64) -> Result<StatePin> {
+    let mut tree = Tree::default();
+    for (&id, desc) in &map.items {
+        tree.set(id, Some(desc))?;
+    }
+    let (mut manifest, _, _) = initial();
+    manifest.revision = revision;
+    manifest.parent = parent;
+    manifest.root = state_root(tree.root(), dir.base, &map.bitmap);
+    manifest.transition = [11; 32];
+    StatePin::from_trusted(
+        &encode(&manifest.sign(&A)?),
+        vec![(public_key(&A), [1; 16])],
+        dir,
+        manifest.signer,
+    )
+}
+
+fn receive_map(mac: &mut Replica<'_>, map: Map, pin: StatePin, dir: &Directory) -> Result<()> {
+    let old_state = mac.image.state.clone();
+    let old_map = mac.image.map.clone();
+    let target = HeadCut {
+        revision: pin.manifest()?.revision,
+        hash: pin.hash(),
+        floor: pin.floor,
+    };
+    let candidate = continuity::verify(&pin, dir, continuity::Source::Pinned(map), &[], target)
+        .map_err(|_| invalid("Invalid verified cache"))?;
+    mac.image.map = candidate.map().clone();
+    mac.cache = candidate.cache;
+    mac.image.pin = candidate.pin;
+    mac.persist_anchored(
+        Change::Receive {
+            rotated: false,
+            state: &old_state,
+            map: &old_map,
+            released: BTreeSet::new(),
+            local_deletions: BTreeMap::new(),
+            foreign: BTreeSet::new(),
+            removed: 0,
+        },
+        None,
+        |_| Ok(()),
+    )
+}
+
+fn changed_receive(mac: &mut Replica<'_>) -> Result<(Map, StatePin, Directory)> {
+    let (_, dir, _) = initial();
+    let mut map = mac.image.map.clone();
+    map.items.insert(
+        [7; 32],
+        crypto::item::descriptor([1; 16], [2; 16], [3; 32], false),
+    );
+    let pin = map_pin(
+        &map,
+        &dir,
+        Some(mac.image.pin.hash()),
+        mac.image.pin.manifest()?.revision + 1,
+    )?;
+    Ok((map, pin, dir))
+}
+
+#[test]
+fn receive_updates_the_stored_verified_map_without_rebuilding_the_tree() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let verified = VerifiedMap::default();
+    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    let mut mac = open()?;
+    let (map, pin, dir) = changed_receive(&mut mac)?;
+    receive_map(&mut mac, map.clone(), pin, &dir)?;
+    drop(mac);
+    let before = tree_builds();
+    let reopened = open()?;
+    assert_eq!(reopened.image.map, map);
+    assert_eq!(tree_builds(), before);
+    Ok(())
+}
+
+#[test]
+fn interrupted_receive_leaves_the_verified_map_alone() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let verified = VerifiedMap::default();
+    let mut mac = Replica::load_writer(&db, &pins, false, Some(&verified))?;
+    let old_map = mac.image.map.clone();
+    let (map, pin, dir) = changed_receive(&mut mac)?;
+    db.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+    )?;
+    assert!(receive_map(&mut mac, map.clone(), pin, &dir).is_err());
+    let cached = verified.lock().unwrap().clone().unwrap();
+    assert!(cached.matches(&old_map));
+    assert!(!cached.matches(&map));
+    Ok(())
+}
+
+struct LatePins {
+    pins: Pins,
+    reads: std::sync::atomic::AtomicUsize,
+    pass: std::sync::atomic::AtomicUsize,
+}
+impl PinStorage for LatePins {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        let reads = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if reads > self.pass.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(Some(vec![1]));
+        }
+        self.pins.read()
+    }
+    fn compare_and_set(&self, old: Option<&[u8]>, new: &[u8]) -> Result<()> {
+        self.pins.compare_and_set(old, new)
+    }
+}
+
+#[test]
+fn pin_mismatch_receive_leaves_the_verified_map_alone() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let late = LatePins {
+        pins: Pins::default(),
+        reads: Default::default(),
+        pass: usize::MAX.into(),
+    };
+    let (_, dir, pin) = initial();
+    Replica::install(&db, &late, pin, dir, Map::default(), State::default())?;
+    let verified = VerifiedMap::default();
+    late.reads.store(0, std::sync::atomic::Ordering::SeqCst);
+    late.pass.store(1, std::sync::atomic::Ordering::SeqCst);
+    let mut mac = Replica::load_writer(&db, &late, false, Some(&verified))?;
+    let old_map = mac.image.map.clone();
+    let (map, pin, dir) = changed_receive(&mut mac)?;
+    late.pass.store(2, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        receive_map(&mut mac, map.clone(), pin, &dir).err(),
+        Some(invalid("Restored sync writer"))
+    );
+    let cached = verified.lock().unwrap().clone().unwrap();
+    assert!(cached.matches(&old_map));
+    assert!(!cached.matches(&map));
+    Ok(())
+}
+
+#[test]
+fn warm_writer_rejects_a_changed_bitmap_even_with_a_reused_tree() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let (_, base_dir, _) = initial();
+    let id = [7; 32];
+    let desc = crypto::item::descriptor([1; 16], [1; 16], [1; 32], false);
+    let dir = Directory {
+        base: base_dir.base,
+        entries: vec![(id, desc.clone(), None)],
+    };
+    let old_map = Map {
+        items: BTreeMap::from([(id, desc)]),
+        bitmap: vec![0],
+    };
+    let old_pin = map_pin(&old_map, &dir, None, 1)?;
+    let mut changed = old_map.clone();
+    changed.bitmap = vec![128];
+    let changed_pin = map_pin(&changed, &dir, None, 1)?;
+    let target = HeadCut {
+        revision: changed_pin.manifest()?.revision,
+        hash: changed_pin.hash(),
+        floor: changed_pin.floor,
+    };
+    let candidate = continuity::verify(
+        &changed_pin,
+        &dir,
+        continuity::Source::Pinned(changed),
+        &[],
+        target,
+    )
+    .map_err(|_| invalid("Invalid verified cache"))?;
+    Replica::install(&db, &pins, old_pin, dir, old_map, State::default())?;
+    let mut writer = Replica::open(&db, &pins)?;
+    writer.image.map.bitmap = vec![128];
+    writer.persist(Change::Reset)?;
+    drop(writer);
+    let verified = VerifiedMap::default();
+    *verified.lock().unwrap() = Some(std::sync::Arc::new(candidate.cache));
+    let before = tree_builds();
+    assert_eq!(
+        Replica::load_writer(&db, &pins, false, Some(&verified)).err(),
+        Some(invalid("Invalid verified cache"))
+    );
+    assert_eq!(tree_builds(), before);
+    assert_eq!(
+        Replica::open(&db, &pins).err(),
+        Some(invalid("Invalid verified cache"))
+    );
+    assert_eq!(tree_builds(), before + 1);
+    Ok(())
+}
+
+#[test]
+fn only_the_previous_group_can_match_an_archived_tab_from_the_backup() -> Result<()> {
+    let backup = tempfile::NamedTempFile::new()?;
+    drop(crate::storage::Store::open(backup.path()).unwrap());
+    let db = Connection::open(backup.path())?;
+    let (state, _, id) = crate::sync::initial::retired_tab();
+    let (_, directory, pin) = initial();
+    let map = Map { items: BTreeMap::new(), bitmap: vec![] };
+    Replica::install(&db, &Pins::default(), pin, directory, map.clone(), (*state).clone())?;
+    assert!(crate::storage::load(&db)?.is_archived(&id));
+    let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let mut creator = Creator {
+        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+    };
+    let review = creator.preview(backup.path(), &Default::default())?;
+    assert_eq!(review.mapping.id(&id), id);
+    creator.group = [99; 16];
+    let review = creator.preview(backup.path(), &Default::default())?;
+    assert_ne!(review.mapping.id(&id), id);
+    Ok(())
+}
+
+struct Clocked;
+impl Transport for Clocked {
+    fn execute(&self, _: Request) -> Result<Response> {
+        Ok(Response { status: 200, body: encode(&array([uint(NOW), bytes([43; 16])])) })
+    }
+}
+
+fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    drop(crate::storage::Store::open(&path).unwrap());
+    let (state, _, id) = crate::sync::initial::retired_tab();
+    let map = Map { items: BTreeMap::new(), bitmap: vec![] };
+    {
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, map.clone(), (*state).clone())?;
+        let mut mac = Replica::open(&db, &*pins)?;
+        mac.image.removed = true;
+        mac.image.notices.push(Notice::RestoreDiscarded {
+            key: Key::v1("item", "x"), title: "t".into(), url: None, reason: RestoreLoss::RemoteDeletion,
+        });
+        mac.save()?;
+    }
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    assert!(store.replica_retired()?);
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (m, directory, _) = initial();
+    let other = public_key(&[46; 32]);
+    let pin = StatePin::from_trusted(
+        &encode(&m.sign(&A)?), vec![(public_key(&A), [1; 16]), (other, [2; 16])], &directory, digest(&other),
+    )?;
+    let creator = Creator {
+        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+    };
+    let choices = Default::default();
+    let approval = creator.preview(&backup, &choices)?.approved_content;
+    store.with_replica(change)?;
+    assert!(store.replica_backup_matches(&backup)?);
+    let result = creator.install_as(&store, &backup, &choices, approval, Some(&[]));
+    assert!(store.replica_local()?.is_archived(&id));
+    result
+}
+
+#[test]
+fn rejoin_after_dismissing_a_restore_notice_keeps_the_approval() -> Result<()> {
+    rejoin_after_backup(|mac| mac.dismiss_restores(mac.restore_offset(), 1))
+}
+
+#[test]
+fn rejoin_after_the_previous_state_changes_requires_new_approval() {
+    let result = rejoin_after_backup(|mac| {
+        mac.image.state.high_water.counter += 1;
+        mac.save()
+    });
+    assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
+}
+
+#[test]
+fn installing_a_backup_with_a_previous_state_over_a_fresh_store_requires_new_approval() -> Result<()> {
+    let backup_dir = tempfile::tempdir()?;
+    let backup = backup_dir.path().join("backup.sqlite");
+    drop(crate::storage::Store::open(&backup).unwrap());
+    let (state, _, _) = crate::sync::initial::retired_tab();
+    let (_, directory, pin) = initial();
+    let map = Map { items: BTreeMap::new(), bitmap: vec![] };
+    {
+        let db = Connection::open(&backup)?;
+        Replica::install(&db, &Pins::default(), pin, directory, map.clone(), (*state).clone())?;
+    }
+    let backup_workspace = crate::storage::load(&Connection::open(&backup)?)?;
+    let target_dir = tempfile::tempdir()?;
+    let target_path = target_dir.path().join("local.sqlite");
+    let (store, _) = crate::storage::Store::open_pinned(&target_path, None, std::sync::Arc::new(Pins::default())).unwrap();
+    store.write_confirmed(backup_workspace.to_ops())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let creator = Creator {
+        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+    };
+    let choices = Default::default();
+    let approval = creator.preview(&backup, &choices)?.approved_content;
+    let result = creator.install_as(&store, &backup, &choices, approval, Some(&[]));
+    assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
     Ok(())
 }

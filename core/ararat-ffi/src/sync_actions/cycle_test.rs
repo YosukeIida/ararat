@@ -1531,7 +1531,7 @@ fn cancel_interrupted_install_then_pair_again() {
         let path = dir.join(format!("{name}.sqlite"));
         let b = if reopen { drop(b); open(&path, other.clone()) } else { b };
         assert!(b.replica_active());
-        assert!(b.replica_restore_notice().unwrap().is_none());
+        assert!(b.replica_notices().unwrap().restore.is_none());
         assert_eq!(b.pending_replica_installation().unwrap().unwrap(), sync_credential_device(credentials.clone()).unwrap());
         assert!(other.pins.lock().unwrap().is_none());
         b.create_tab("w".into(), format!("https://{name}.test/later")).unwrap();
@@ -2287,6 +2287,9 @@ fn large_import(n: usize, parent: bool) {
         );
     }
 }
+
+#[path = "first_upload_test.rs"]
+mod first_upload_test;
 
 #[path = "split_test.rs"]
 mod split_test;
@@ -3211,19 +3214,19 @@ fn discarded_restore_does_not_report_a_workspace_match() {
     let (store, group, _) = &peer;
     let cycle = store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
     assert_eq!((cycle.pending, cycle.matched), (0, None));
-    let shown = store.replica_restore_notice().unwrap().unwrap();
+    let shown = store.replica_notices().unwrap().restore.unwrap();
     assert_eq!(shown.count, 1);
     assert!(matches!(shown.reason, SyncRestoreLoss::RemoteDeletion));
     assert_eq!(shown.url.as_deref(), Some("https://restore.test"));
     assert_eq!(shown.title, "https://restore.test");
     split_test::lose_restore(&a, &first, &owner, &peer, &mac);
-    assert_eq!(store.replica_restore_notice().unwrap().unwrap().count, 2);
+    assert_eq!(store.replica_notices().unwrap().restore.unwrap().count, 2);
     let next = store.dismiss_replica_restores(shown.first, shown.count).unwrap().unwrap();
     assert_eq!(next.count, 1);
     assert_ne!(shown.first, next.first);
     assert_eq!(store.dismiss_replica_restores(shown.first, 1).unwrap().unwrap().first, next.first);
     assert!(store.dismiss_replica_restores(next.first, 1).unwrap().is_none());
-    assert!(store.replica_restore_notice().unwrap().is_none());
+    assert!(store.replica_notices().unwrap().restore.is_none());
 }
 
 type RosterReply = Box<dyn Fn(&SyncHttpRequest) -> (u16, Value) + Send + Sync>;
@@ -4374,7 +4377,7 @@ fn pending_restore(receive: bool, expire: bool) {
     assert_eq!(run().pending, 0);
     assert_eq!(run().pending, 0);
     assert_eq!(deadline(&b), None);
-    assert_eq!(b.replica_restore_notice().unwrap().is_some(), expire);
+    assert_eq!(b.replica_notices().unwrap().restore.is_some(), expire);
     let name = ararat_core::sync::crypto::item::ItemKeys::new(&current.secrets.content, current.epoch.group(), 2).name("future", "undo");
     let reports = reports.lock().unwrap();
     fn array(v: &Value) -> &[Value] { v.as_array().unwrap() }
@@ -5989,6 +5992,34 @@ fn rotation_follow_keeps_base_on_admission() {
 
 #[test]
 #[ignore]
+fn rotation_during_title_changes() {
+    let (a, mac, _, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    let sync = |flush| a.run_replica_sync(keys.clone(), mac.clone(), false, flush).unwrap();
+    for n in 0..=4 {
+        advance(5000);
+        update_page_title(&a, &format!("Reading {n}"));
+        let cycle = sync(n >= 3);
+        assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+        assert_eq!(cycle.pending > 0, n != 0);
+    }
+    let review = a.review_replica_rotation(keys.clone(), vec![], mac.clone()).unwrap();
+    a.prepare_replica_rotation(keys.clone(), review, vec![], mac.clone()).unwrap();
+    for n in 5..15 {
+        advance(5000);
+        update_page_title(&a, &format!("Reading {n}"));
+        if matches!(a.advance_replica_rotation(keys.clone(), false, mac.clone()).unwrap(),
+            SyncReplicaRotation::Installing) { break; }
+    }
+    let SyncReplicaProgress::Rotated { credentials } = sync(true).progress else { panic!() };
+    let installed = a.run_replica_sync(credentials, mac, false, true).unwrap();
+    assert!(matches!(installed.progress, SyncReplicaProgress::Current));
+    assert_eq!(installed.pending, 0);
+}
+
+#[test]
+#[ignore]
 fn replica_rotation_actions() {
     let (a, mac, dir, group) = creator();
     let old = group.credential_bytes().unwrap();
@@ -6442,6 +6473,12 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
 }
 
 #[test]
+fn replacement_history_failure_reaches_settings() {
+    let error = CoreError::from(ararat_core::storage::StoreError::replacement_history_not_covered());
+    assert!(matches!(error, CoreError::Sync { kind: crate::SyncFailureKind::ReplacementHistoryNotCovered, .. }));
+}
+
+#[test]
 #[ignore]
 fn replica_replacement_collected() { replace_collected(false, false); }
 
@@ -6654,7 +6691,7 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
     let prior = copy.pins.lock().unwrap().replace(mac.pin_read().unwrap().unwrap());
     *copy.old_page.lock().unwrap() = Some(earlier.body);
     let error = restored.review_replica_replacement(keys.clone(), copy.clone()).err().unwrap();
-    assert!(error.to_string().contains("independent pin"), "{error}");
+    assert!(matches!(error, CoreError::Sync { kind: crate::SyncFailureKind::ReplacementHistoryNotCovered, .. }), "{error}");
     *copy.pins.lock().unwrap() = prior;
     let local = tabs(&restored);
     *copy.lose_reply.lock().unwrap() = Some("/membership".into());
@@ -6840,14 +6877,71 @@ fn recovery_rotation_new_head_lost_reply() { recovery_edit(false, true, true); }
 #[ignore]
 fn recovery_rotation_new_content() { recovery_edit(true, false, true); }
 
-fn update_recovery_title(a: &WorkspaceStore) {
+fn update_page_title(a: &WorkspaceStore, title: &str) {
     let mut w = a.workspace.lock().unwrap();
     let mut item = w.items.values().find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).unwrap().clone();
     let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else { unreachable!() };
-    *saved_title = Some("Updated".into());
+    *saved_title = Some(title.into());
     let op = Op::Put(Record::Item(item));
     w.apply(&op);
     a.store.write_confirmed(vec![op]).unwrap();
+}
+
+#[test]
+#[ignore]
+fn recovery_restart_late_add() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let reopen = || open(&dir.join("recover.sqlite"), mac.clone());
+    let resume = || reopen().advance_replica_recovery(None, mac.clone());
+    let backup = |name| dir.join(name).display().to_string();
+    stage_recovery(&b, &mac, &group, backup("first"), vec![]).unwrap();
+    drop(b);
+    mac.hold_switch.store(true, SeqCst);
+    assert!(resume().is_err());
+    let held = mac.held_switch.lock().unwrap().take().unwrap();
+    let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(stage_recovery(&reopen(), &mac, &group, backup("stop"), lost.clone()).is_err());
+    assert!(!mac.stop_after_plan.load(SeqCst));
+    let saved = mac.recovery_read().unwrap().unwrap();
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Review));
+    assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    assert_eq!(mac.request(held).unwrap().status, 200);
+
+    for stop in [&mac.refuse_credentials, &mac.stop_after_plan] {
+        stop.store(true, SeqCst);
+        assert!(resume().is_err());
+        assert!(!stop.load(SeqCst));
+    }
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::NeedsApproval { not_removed, .. } if not_removed == lost));
+    let backup = backup("updated");
+    reopen().initial_sync_backup(backup.clone()).unwrap();
+    let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
+    let initial = reopen().preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let approval = SyncInitialApproval { backup, choices, approval: initial.approval, creator: false };
+    mac.interrupt_pin.store(true, SeqCst);
+    assert!(reopen().advance_replica_recovery(Some(approval), mac.clone()).is_err());
+    assert!(!mac.interrupt_pin.load(SeqCst));
+    for stop in [&mac.refuse_install, &mac.refuse_clear] {
+        stop.store(true, SeqCst);
+        assert!(resume().is_err());
+        assert!(!stop.load(SeqCst));
+    }
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Installed));
+    assert!(mac.recovery_read().unwrap().is_none());
+    let mut keys = mac.installed.lock().unwrap().clone().unwrap();
+    assert_eq!(restore_replica_group(keys.clone(), mac.clone()).unwrap().replica_devices().unwrap().len(), 2);
+    assert_eq!(reopen().replica_notices().unwrap().not_removed, lost);
+    assert!(reopen().unseen_recovery_phrase(keys.clone(), mac.clone()).unwrap().is_none());
+    reopen().dismiss_replica_not_removed(lost).unwrap();
+    assert!(reopen().replica_notices().unwrap().not_removed.is_empty());
+    settle_copy(&reopen(), &mac, &mut keys);
+    settle_copy(&reopen(), &mac, &mut keys);
+    settle_copy(&a, &owner, &mut group.credential_bytes().unwrap());
+    assert_eq!(a.store.replica_local().unwrap().items.values().filter(|item| matches!(&item.kind,
+        ararat_core::model::ItemKind::Tab { url, .. } if url.trim_end_matches('/') == "https://recover.test")).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
 }
 
 #[test]
@@ -6917,7 +7011,7 @@ fn interrupted_plan(case: &str) {
     }
     let current = if case == "refresh" {
         advance(61_000);
-        update_recovery_title(&a);
+        update_page_title(&a, "Updated");
         a.run_replica_sync(group.credential_bytes().unwrap(), owner, true, true).unwrap();
         mac.stop_after_plan.store(true, SeqCst);
         assert!(next().is_err());
@@ -6976,7 +7070,7 @@ fn recovery_edit(changed: bool, lose: bool, rotate: bool) {
     if changed {
         a.create_tab("w".into(), "https://changed.test/".into()).unwrap();
     } else {
-        update_recovery_title(&a);
+        update_page_title(&a, "Updated");
     }
     a.run_replica_sync(group.credential_bytes().unwrap(), owner, true, true).unwrap();
     let route = if rotate { "/switch" } else { "/devices" };
@@ -8824,3 +8918,29 @@ fn old_boundary(follower: bool) {
 
 #[path = "replacement_test.rs"]
 mod replacement_test;
+
+#[test]
+#[ignore]
+fn archive_open_cost() {
+    let stores = [2000, 10000].map(|n| {
+        let (a, mac, dir) = populated_workspace(n);
+        a.clear_today("w".into(), "home".into()).unwrap();
+        ararat_core::sync::replica::install_archive_fixture(&a.store, &a.workspace.lock().unwrap()).unwrap();
+        let ids = a.replica_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(ids.len(), n);
+        (a, mac, dir, ids)
+    });
+    for i in 0..5 {
+        for (a, _, _, ids) in &stores {
+            let id = ids[i].id.clone();
+            let t = std::time::Instant::now();
+            a.store.with_replica(|_| Ok(())).unwrap();
+            let open = t.elapsed();
+            let t = std::time::Instant::now();
+            a.delete_archive_row("w".into(), id.clone()).unwrap();
+            let delete = t.elapsed();
+            assert!(a.store.waiting_clear().contains(&id));
+            eprintln!("sample {} {} {}", ids.len(), open.as_micros(), delete.as_micros());
+        }
+    }
+}

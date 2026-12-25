@@ -19,6 +19,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
+pub(crate) type VerifiedMap = std::sync::Mutex<Option<std::sync::Arc<CachedMap>>>;
+
 mod base;
 mod open_page;
 mod transitions;
@@ -229,6 +231,7 @@ struct Image {
 pub struct Replica<'a> {
     db: &'a Connection,
     pins: &'a dyn PinStorage,
+    verified: Option<&'a VerifiedMap>,
     anchor: Option<Vec<u8>>,
     saved_notice_count: usize,
     image: Image,
@@ -303,6 +306,48 @@ fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>>
 }
 
 impl Image {
+    fn move_new_panes(&self, local: &Workspace, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
+        use crate::model::{ItemKind, Op, Record};
+        use records::ItemState;
+
+        let mut edits = BTreeMap::new();
+        for intent in self.queue.iter().chain(incoming.iter().map(|(_, intent)| intent)) {
+            if intent.plan == Plan::Archive || !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.key.kind == "item" {
+                    edits.entry(&op.key).or_insert((before, op)).1 = op;
+                }
+            }
+        }
+        let mut moved = Vec::new();
+        let state = |key: &Key, raw: Option<&[u8]>| -> Result<_> { Ok(item_body(key, raw)?.map(|i| i.state)) };
+        'pane: for (key, (before, last)) in &edits {
+            if before.is_some() || self.state.winning().contains_key(key) || local.is_archived(&key.id) { continue; }
+            let Some(tab) = item_body(key, last.body.as_deref())? else { continue };
+            if !matches!(tab.kind, records::ItemBodyKind::Tab { .. }) || tab.state != ItemState::Live { continue; }
+            let Some(space) = view.space_of(&key.id) else { continue };
+            let mut archived = false;
+            for split in view.ancestors(&key.id).skip(1).take_while(|i| matches!(i.kind, ItemKind::Split { .. })) {
+                let parent = Key::v1("item", &split.id);
+                if let Some((before, last)) = edits.get(&parent)
+                    && state(&parent, before.as_deref())? != state(&parent, last.body.as_deref())?
+                {
+                    continue 'pane;
+                }
+                if let Some(entry) = self.state.winning().get(&parent) {
+                    archived |= state(&parent, entry.operation.body.as_deref())? == Some(ItemState::Archived);
+                }
+            }
+            if archived {
+                let today = space.today.clone();
+                let Some(item) = view.items.get_mut(&key.id) else { continue };
+                item.membership.previous_parent = item.membership.parent.replace(today);
+                moved.push(Op::Put(Record::Item(item.clone())));
+            }
+        }
+        Ok(moved)
+    }
+
     fn repair_pending(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
         let mut reattach = BTreeSet::new();
         for intent in self.queue.iter().chain(incoming.iter().map(|(_, intent)| intent)) {
@@ -359,6 +404,35 @@ fn reflected_ops(image: &Image, local: &Workspace, pending: &BTreeSet<Key>, refr
     Ok(ops)
 }
 
+fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Workspace) -> Result<()> {
+    let retired = |profile: &crate::model::Profile| {
+        before.logical_profile_id(profile.directory()).is_some_and(|id| after.retired_profiles.contains(&id))
+    };
+    let save = |message: String| tx.execute("INSERT INTO sync_profile_removals(message) VALUES(?1)", [message]);
+    for space in &before.spaces {
+        if retired(&space.profile) && !after.spaces.iter().any(|s| s.id == space.id) {
+            save(format!("The Space “{}” was removed. Its tabs are in Archive.", space.title))?;
+        }
+    }
+    for (id, stored) in &before.routing_rules {
+        let rule = &stored.rule;
+        if after.routing_rules.contains_key(id)
+            || !(retired(&rule.profile) || rule.destination.little_window_profile().is_some_and(retired))
+        {
+            continue;
+        }
+        let conditions = rule.conditions.iter().map(|condition| {
+            let style = match condition.style {
+                crate::routing::MatchStyle::Contains => "Contains",
+                crate::routing::MatchStyle::Equals => "Is equal to",
+            };
+            format!("{style} “{}”", condition.text)
+        }).collect::<Vec<_>>().join(" or ");
+        save(format!("Route removed: {conditions}."))?;
+    }
+    Ok(())
+}
+
 fn activate(
     db: &Connection,
     pins: &dyn PinStorage,
@@ -406,12 +480,18 @@ fn activate(
             let ops = reflected_ops(image, &local, &pending, &refresh)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
-            let mut repairs = image.repair_pending(&mut workspace, &incoming)?;
+            save_profile_removals(&tx, &local, &workspace)?;
+            let mut repairs = image.move_new_panes(&local, &mut workspace, &incoming)?;
+            if !repairs.is_empty() {
+                super::store::write(&tx, &repairs, Some(pins))?;
+            }
+            repairs.extend(image.repair_pending(&mut workspace, &incoming)?);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, now);
             repairs.extend(protected);
             crate::storage::write_ops(&tx, &repairs, false)?;
+            super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, &mut workspace)?;
             if let Some(pages) = &image.open_pages {
                 let edits = image.keep_open_pages(pages, &local, &mut workspace, now);
                 if !edits.is_empty() {
@@ -506,9 +586,9 @@ impl Image {
         }
     }
 
-    fn queue_clear(&mut self, ids: &[String]) -> Result<()> {
+    fn queue_clear(&mut self, ids: &[String], view: &Workspace) -> Result<()> {
         let mut seen = self.waiting_clear();
-        let ops: Vec<_> = ids
+        let mut ops: Vec<_> = ids
             .iter()
             .filter(|id| seen.insert((*id).clone()))
             .map(|id| Operation {
@@ -517,6 +597,7 @@ impl Image {
                 body: None,
             })
             .collect();
+        ops.sort_by_cached_key(|op| std::cmp::Reverse(view.ancestors(&op.key.id).count()));
         let edit = crypto::random()?;
         for chunk in ops.chunks(64) {
             self.queue.push_back(Intent {
@@ -534,12 +615,12 @@ impl Image {
         }
         Ok(())
     }
-    fn load(db: &Connection, raw: &[u8], anchor: &[u8]) -> Result<(Self, Rows, journal::Refresh, CachedMap)> {
+    fn load(db: &Connection, raw: &[u8], anchor: &[u8], verified: Option<&VerifiedMap>) -> Result<(Self, Rows, journal::Refresh, CachedMap)> {
         let (image, rows, refresh) = Rows::load(db, raw)?;
         if image.anchor(raw)? != anchor {
             return Err(invalid("Damaged sync journal"));
         }
-        let cache = image.cache()?;
+        let cache = image.cache(verified)?;
         Ok((image, rows, refresh, cache))
     }
     fn anchor(&self, raw: &[u8]) -> Result<Vec<u8>> {
@@ -563,21 +644,24 @@ impl Image {
     fn revision(&self) -> Result<u64> {
         Ok(self.pin.manifest()?.revision)
     }
-    fn cache(&self) -> Result<CachedMap> {
+    fn cache(&self, verified: Option<&VerifiedMap>) -> Result<CachedMap> {
         let target = HeadCut {
             revision: self.revision()?,
             hash: self.pin.hash(),
             floor: self.pin.floor,
         };
-        verify(
-            &self.pin,
-            &self.directory,
-            Source::Pinned(self.map.clone()),
-            &[],
-            target,
-        )
-        .map(|c| c.cache)
-        .map_err(|_| invalid("Invalid verified cache"))
+        let prior = verified.and_then(|slot| slot.lock().unwrap().clone())
+            .filter(|cache| cache.matches(&self.map));
+        let source = match prior.as_deref() {
+            Some(cache) => Source::Cached(cache),
+            None => Source::Pinned(self.map.clone()),
+        };
+        let candidate = verify(&self.pin, &self.directory, source, &[], target)
+            .map_err(|_| invalid("Invalid verified cache"))?;
+        if prior.is_none() && let Some(slot) = verified {
+            *slot.lock().unwrap() = Some(std::sync::Arc::new(candidate.cache.clone()));
+        }
+        Ok(candidate.cache)
     }
 }
 impl<'a> Replica<'a> {
@@ -626,10 +710,11 @@ impl<'a> Replica<'a> {
             imported: 0,
             expiry_retry: 0,
         };
-        let cache = image.cache()?;
+        let cache = image.cache(None)?;
         Ok(Self {
             db,
             pins,
+            verified: None,
             anchor: None,
             saved_notice_count: image.notices.len(),
             image,
@@ -648,10 +733,10 @@ impl<'a> Replica<'a> {
         })
     }
     pub fn open(db: &'a Connection, pins: &'a dyn PinStorage) -> Result<Self> {
-        Self::load_writer(db, pins, false)
+        Self::load_writer(db, pins, false, None)
     }
 
-    fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool) -> Result<Self> {
+    pub(crate) fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool, verified: Option<&'a VerifiedMap>) -> Result<Self> {
         schema(db)?;
         let tx = db.unchecked_transaction()?;
         let (slot, raw, anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
@@ -659,7 +744,7 @@ impl<'a> Replica<'a> {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor)?;
+        let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor, verified)?;
         tx.commit()?;
         if slot == 1 {
             activate(db, pins, &image, &anchor, prior, refresh)?;
@@ -670,6 +755,7 @@ impl<'a> Replica<'a> {
         let mut replica = Self {
             db,
             pins,
+            verified,
             anchor: Some(anchor),
             rows,
             saved_notice_count: image.notices.len(),
@@ -719,12 +805,28 @@ impl<'a> Replica<'a> {
 
     fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
         replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
-        if let Change::Receive { state, released, local_clear, foreign, .. } = &mut change {
+        if let Change::Receive { state, released, local_deletions, foreign, .. } = &mut change {
             self.image.import_pending(&tx)?;
             self.image.protect_clear(state, foreign)?;
+            if (!foreign.is_empty() || self.image.attempt.is_some())
+                && !self.image.queue.is_empty() && tx.table_exists(None, "records")?
+            {
+                self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released)?;
+            }
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
-            self.image.notify_deleted_tabs(state, &tx, local_clear)?;
+            self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
+        }
+        let mut reset_changes = BTreeSet::new();
+        if matches!(change, Change::Reset) {
+            if matches!(self.image.recovery, Recovery::Matching { confirmed: false, .. }) {
+                reset_changes = self.image.pending_tab_changes(true)?;
+            }
+            self.image.notices.push(Notice::Matched { discarded: self.pending() });
+            self.image.queue.clear();
+            self.image.attempt = None;
+            self.image.receipt = None;
+            self.image.recovery = Recovery::Normal;
         }
         if self.image.queue.is_empty() && self.image.attempt.is_none() {
             self.image.ack_limit = self.image.revision()?;
@@ -795,7 +897,7 @@ impl<'a> Replica<'a> {
         self.image.page_notice_start = None;
         self.image.open_pages = if preserve_pages && !matches!(refresh, journal::Refresh::None) && tx.table_exists(None, "records")? {
             self.image.page_notice_start = Some(self.saved_notice_count);
-            Some(self.image.prepare_open_pages(&tx, &refresh)?)
+            Some(self.image.prepare_open_pages(&tx, &refresh, &reset_changes)?)
         } else {
             None
         };
@@ -819,6 +921,14 @@ impl<'a> Replica<'a> {
             edit();
         }
         activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
+        if let Some(verified) = self.verified
+            && self.cache.matches(&self.image.map)
+        {
+            let mut slot = verified.lock().unwrap();
+            if !slot.as_ref().is_some_and(|cache| cache.matches(&self.image.map)) {
+                *slot = Some(std::sync::Arc::new(self.cache.clone()));
+            }
+        }
         self.saved_notice_count = self.image.notices.len();
         self.anchor = Some(anchor);
         Ok(())
@@ -895,7 +1005,7 @@ impl<'a> Replica<'a> {
         self.save()
     }
     pub fn clear_archive(&mut self, ids: &[String]) -> Result<()> {
-        self.image.queue_clear(ids)?;
+        self.image.queue_clear(ids, &self.image.shared_tree(&[])?)?;
         self.save()
     }
     fn membership_staged(&self) -> Result<bool> {
@@ -1294,6 +1404,7 @@ pub(super) fn capture(
 pub(crate) fn capture_clear(
     db: &Connection,
     pins: &dyn PinStorage,
+    verified: &VerifiedMap,
     window: &str,
     ids: &HashSet<String>,
     single_row: bool,
@@ -1305,7 +1416,7 @@ pub(crate) fn capture_clear(
     if slot != 0 || pins.read()?.as_ref() != Some(&anchor) {
         return Err(invalid("Stale sync writer"));
     }
-    let (mut image, _, _, _) = Image::load(db, &raw, &anchor)?;
+    let (mut image, _, _, _) = Image::load(db, &raw, &anchor, Some(verified))?;
     image.import_pending(db)?;
     let mut local = crate::storage::load(db)?;
     let profile = local.shown_space(window)
@@ -1321,7 +1432,7 @@ pub(crate) fn capture_clear(
         return Ok(false);
     }
     let prior = image.queue.len();
-    image.queue_clear(&archived)?;
+    image.queue_clear(&archived, &local)?;
     for intent in image.queue.iter().skip(prior) {
         enqueue_captured(db, intent)?;
     }
@@ -1393,4 +1504,44 @@ impl Replica<'_> {
         clear.id = crypto::random()?;
         self.save()
     }
+}
+
+#[cfg(feature = "test-counts")]
+pub fn install_archive_fixture(store: &crate::storage::Store, workspace: &Workspace) -> Result<()> {
+    let seed = [45; 32];
+    let public = crypto::public_key(&seed);
+    let device = digest(&public);
+    let keys = ItemKeys::new(&[44; 32], [42; 16], 1);
+    let dot = merge::Dot { epoch: 1, device, incarnation: [1; 16], seq: 1 };
+    let clock = Clock { millis: 1796000000000, counter: 0, device };
+    let mut state = State::default();
+    let mut map = Map::default();
+    let mut tree = Tree::default();
+    for (key, body) in records::project(workspace)? {
+        let verb = if matches!(key.kind.as_str(), "item" | "space") { Verb::Create } else { Verb::Put };
+        let op = records::Edit::between(key, None, Some(body))?.operation(verb, clock, None)?;
+        for operation in records::expand(&op, None)? {
+            let id = keys.name(family(&operation.key), &operation.key.id);
+            let entry = merge::Entry { dot, clock, operation, generation: None, dependencies: BTreeMap::new() };
+            map.items.entry(id).or_insert_with(|| crypto::item::descriptor([1; 16], [2; 16], id, false));
+            state.entries.insert(entry.operation.key.clone(), vec![entry]);
+        }
+    }
+    for (&id, desc) in &map.items {
+        tree.set(id, Some(desc))?;
+    }
+    let dir = Directory { base: [8; 32], entries: vec![] };
+    let m = Manifest {
+        scope: array([uint(2), bytes([43; 16]), bytes([42; 16]), uint(1), uint(1), bytes([9; 32])]),
+        revision: 2,
+        positions: array([array([bytes(device), bytes(dot.incarnation), uint(1), bytes([7; 32])])]),
+        root: state_root(tree.root(), dir.base, &[]),
+        transition: [7; 32],
+        parent: Some([6; 32]),
+        signer: device,
+    };
+    let pin = StatePin::from_trusted(&encode(&m.sign(&seed)?), vec![(public, dot.incarnation)], &dir, device)?;
+    store.with_replica_connection(|db, pins| Replica::install(db, pins, pin, dir, map, state))?;
+    store.replica_active.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
 }

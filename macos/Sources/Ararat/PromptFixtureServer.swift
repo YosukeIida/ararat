@@ -726,12 +726,20 @@ final class PromptFixtureServer {
     const marker = new URL(location.href).searchParams.get('private');
     if (marker) { topText.append(' ' + marker); below.append(' ' + marker); }
     const link = document.querySelector('a'), original = article.innerHTML, text = below.textContent;
-    let y, clicked = false;
-    addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
+    let y, clicked = false, wordSelected = false;
+    document.querySelector('#page-menu-target').addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
+    addEventListener('contextmenu', event => {
+      if (marker || document.title !== 'translation-ready') return;
+      setTimeout(() => {
+        const selection = getSelection();
+        wordSelected = event.target === topText && topText.contains(selection.anchorNode) && selection.toString().trim() !== '';
+        if (!wordSelected) document.title = 'translation-missed-word';
+      }, 0);
+    });
     link.addEventListener('click', () => { clicked = true; });
     addEventListener('hashchange', () => { if (location.hash === '#follow') link.click(); });
     function frame() {
-      if (document.title === 'translation-ready' && topText.textContent !== text && below.textContent === text &&
+      if ((marker || wordSelected) && document.title === 'translation-ready' && topText.textContent !== text && below.textContent === text &&
           topText.getBoundingClientRect().bottom > 0) document.title = 'translation-drawn';
       if (document.title === 'translation-drawn' && clicked && location.hash === '#below' &&
           below.textContent !== text && below.getBoundingClientRect().top < innerHeight) {

@@ -2,6 +2,11 @@ use super::*;
 use crate::sync::store;
 use crate::model::{ItemKind, Lifecycle, Op, Record};
 
+fn has_url(kind: &ItemKind) -> bool {
+    matches!(kind, ItemKind::Tab { url, .. }
+        if !matches!(url.trim(), "" | "about:blank" | "chrome://newtab" | crate::edit::NEW_TAB_PAGE))
+}
+
 fn selected(local: &Workspace) -> BTreeMap<String, Vec<String>> {
     let mut pages = BTreeMap::<String, Vec<String>>::new();
     for (window, state) in &local.windows {
@@ -31,7 +36,7 @@ impl Image {
             .find(|n| matches!(n, Notice::RestoreDiscarded { key: k, .. } if k == key))
     }
 
-    pub(super) fn prepare_open_pages(&mut self, tx: &Connection, refresh: &journal::Refresh) -> Result<BTreeMap<String, Vec<String>>> {
+    pub(super) fn prepare_open_pages(&mut self, tx: &Connection, refresh: &journal::Refresh, reset_changes: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>> {
         if let journal::Refresh::Keys(keys) = refresh
             && !keys.iter().any(|k| k.kind == "item" && self.deleted_elsewhere(k))
         {
@@ -39,8 +44,9 @@ impl Image {
         }
         let mut local = crate::storage::load(tx)?;
         let mut pages = selected(&local);
-        pages.retain(|id, _| local.items[id].lifecycle == Lifecycle::Open && self.deleted_elsewhere(&Key::v1("item", id)));
-        if pages.is_empty() { return Ok(pages); }
+        pages.retain(|id, _| matches!(local.items[id].lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+            && self.deleted_elsewhere(&Key::v1("item", id)));
+        if pages.is_empty() && reset_changes.is_empty() { return Ok(pages); }
         let incoming = captured(tx, self.imported)?;
         let pending = pending_keys(tx, self, &incoming)?;
         let (missing, _) = store::sync_profiles(&self.state, &local, &pending)?;
@@ -55,6 +61,19 @@ impl Image {
         for op in reflected_ops(self, &local, &pending, refresh)? { after.apply(&op); }
         self.repair_pending(&mut after, &incoming)?;
         pages.retain(|id, _| !after.items.contains_key(id));
+        if !reset_changes.is_empty() {
+            for item in local.items.values() {
+                if has_url(&item.kind)
+                    && !after.items.contains_key(&item.id)
+                    && !pages.contains_key(&item.id)
+                    && !local.is_archived(&item.id)
+                    && local.ancestors(&item.id).any(|parent| reset_changes.contains(&parent.id))
+                    && let Some(body) = records::project_item(item.clone(), &local)
+                {
+                    self.notices.push(Notice::restore(Key::v1("item", &item.id), Some(body), RestoreLoss::AutomaticReset));
+                }
+            }
+        }
         let mut added = self.notices.split_off(self.page_notice_start.unwrap_or_default());
         added.retain_mut(|notice| {
             if let Notice::RestoreDiscarded { key, reason, .. } = notice
@@ -69,7 +88,9 @@ impl Image {
         for (id, windows) in &pages {
             let key = Key::v1("item", id);
             let item = &local.items[id];
-            if self.page_notice(&key).is_none() && after.sync_page_destination(item, windows).is_none() {
+            if (reset_changes.is_empty() || has_url(&item.kind))
+                && self.page_notice(&key).is_none() && after.sync_page_destination(item, windows).is_none()
+            {
                 self.notices.push(Notice::restore(key, records::project_item(item.clone(), &local), RestoreLoss::RemoteDeletion));
             }
         }
@@ -89,15 +110,17 @@ impl Image {
                 let notice = self.page_notice(&key);
                 let saved = matches!(notice, Some(n @ Notice::RestoreDiscarded { reason, .. })
                     if *n == Notice::restore(key.clone(), records::project_item(item.clone(), local), *reason));
-                if !saved && (staged.contains_key(&id) || item.lifecycle == Lifecycle::Open) {
+                if !saved && (staged.contains_key(&id) || matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)) {
                     if notice.is_none() && !local.is_archived(&id)
                         && let Ok(Some(created)) = after.recreate_sync_page(item.clone(), &windows, now)
                     {
                         ops.extend(created);
                         continue;
                     }
-                    let profile = local.archive_display_profile(&id).unwrap_or_default();
-                    ops.push(after.archive_sync_page(item.clone(), profile, now));
+                    if has_url(&item.kind) {
+                        let profile = local.archive_display_profile(&id).unwrap_or_default();
+                        ops.push(after.archive_sync_page(item.clone(), profile, now));
+                    }
                 }
             } else if !after.is_archived(&id) {
                 continue;

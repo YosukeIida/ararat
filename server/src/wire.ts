@@ -1,4 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
+import type { Route } from "./routes";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 export type Value = null | boolean | bigint | string | Bytes | Value[];
@@ -170,13 +171,108 @@ export function raw(bytes: Bytes, status = 200): Response {
   });
 }
 
-export function failure(error: unknown): Response {
-  const full = error instanceof Error && /\bSQLITE_FULL\b/.test(error.message);
-  const status = error instanceof HttpError ? error.status : full ? 507 : 500;
+const groupPath = "/v2/groups/:group";
+const epochPath = groupPath + "/epochs/:epoch";
+const httpMethods = new Set(["GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"]);
+const routeShapes: Record<Route["kind"], string> = {
+  time: "/v1/time",
+  retired: "/v1/retired/:group",
+  create: "/v2/groups",
+  recovery: "/v2/recovery/:locator",
+  prepare: "/v2/recovery/:locator/prepare",
+  recover: "/v2/recovery/:locator/devices",
+  pair: "/v2/pair/:pair",
+  "pair-create": groupPath + "/pair/:pair",
+  bootstrap: groupPath + "/bootstrap",
+  membership: groupPath + "/membership",
+  freeze: groupPath + "/freeze",
+  upload: groupPath + "/upload",
+  renew: groupPath + "/renew",
+  abort: groupPath + "/abort",
+  switch: groupPath + "/switch",
+  slot: epochPath + "/slot",
+  commit: epochPath + "/commit",
+  release: epochPath + "/release",
+  page: epochPath + "/page",
+  "state-ack": epochPath + "/ack",
+  base: epochPath + "/base",
+  limits: epochPath + "/limits",
+};
 
+function stackLocations(error: Error): string[] | undefined {
+  const previous = Error.prepareStackTrace;
+  const locations: string[] = [];
+  const prepare: typeof Error.prepareStackTrace = (owner, frames) => {
+    if (owner !== error) return previous?.(owner, frames);
+    for (const frame of frames.slice(0, 3)) {
+      const source = frame.getFileName()?.replace(/^file:\/\//, "");
+      if (!source || source.includes(":") || frame.isEval()) continue;
+      const file = source.match(/(?:^|[/\\])([\w.-]+\.[cm]?[jt]s)$/)?.[1];
+      const line = frame.getLineNumber();
+      const column = frame.getColumnNumber();
+      const name = frame.getFunctionName();
+      if (file && line && column && (!name || /^[\w$.#]+$/.test(name))) {
+        locations.push(`${name ?? "<anonymous>"} (${file}:${line}:${column})`);
+      }
+    }
+    return previous ? previous(owner, frames) : locations.join("\n");
+  };
+  if (!Reflect.set(Error, "prepareStackTrace", prepare)) return;
+  try {
+    void error.stack;
+    if (locations.length) return locations;
+  } catch {
+    return;
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(Error, "prepareStackTrace");
+    else Error.prepareStackTrace = previous;
+  }
+}
+
+interface FailureContext {
+  dataset: AnalyticsEngineDataset;
+  request: Request;
+  kind?: Route["kind"];
+}
+
+function recordFailure(error: unknown, message: string, full: boolean, { dataset, request, kind }: FailureContext) {
+  const name = error instanceof HttpError ? "HttpError" : [TypeError, SyntaxError, RangeError, ReferenceError, URIError, DOMException, Error]
+    .find(type => error instanceof type)?.name ?? "NonError";
+  const sqlite = /\bSQLITE_(?:BUSY|LOCKED|CONSTRAINT|CORRUPT|ERROR|IOERR|READONLY|MISUSE)\b(?=\s*(?:\(extended:|$))/.exec(message)?.[0];
+  const diagnostic = full ? "SQLITE_FULL" : sqlite ?? (message === "Invalid URL" ? "Invalid URL" : "Exception message omitted");
+  const flags = typeof error === "object" && error !== null ? error : {};
+  const locations = error instanceof Error ? stackLocations(error) : undefined;
+  dataset.writeDataPoint({
+    indexes: ["sync-relay-error"],
+    blobs: [
+      httpMethods.has(request.method) ? request.method : "other",
+      kind ? routeShapes[kind] : "unknown",
+      name,
+      diagnostic,
+      JSON.stringify({
+        retryable: "retryable" in flags && flags.retryable === true,
+        overloaded: "overloaded" in flags && flags.overloaded === true,
+        durableObjectReset: "durableObjectReset" in flags && flags.durableObjectReset === true,
+      }),
+      ...(locations ?? []),
+    ],
+  });
+}
+
+export function failure(error: unknown, context?: FailureContext): Response {
+  const message = error instanceof Error ? error.message : "";
+  const full = /\bSQLITE_FULL\b/.test(message);
+  const status = error instanceof HttpError ? error.status : full ? 507 : 500;
   const retry = error instanceof HttpError ? error.retry : null;
   const response = cbor([BigInt(status), retry], status);
   if (retry !== null) response.headers.set("Retry-After", String(retry));
+  if (context && (!(error instanceof HttpError) || status === 500)) {
+    try {
+      recordFailure(error, message, full, context);
+    } catch {
+      return response;
+    }
+  }
   return response;
 }
 
@@ -189,7 +285,7 @@ export async function boundedBody(request: Request, max: number): Promise<Bytes>
   let size = 0;
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch(() => { throw new HttpError(408); });
       if (done) break;
       size += value.length;
       requireThat(size <= max, 413);

@@ -1165,10 +1165,11 @@ impl Replica<'_> {
             let (_, saved, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(raw)?;
             let signed = decode(&saved.signed, LOG_LIMIT)?;
             let revision = natural(&tuple::<7>(&tuple::<2>(&signed)?[0])?[1])?;
-            if saved.local != self.image.pin.stored.local
-                || pin.manifest_hash(revision)? != hash_value("manifest", &signed)
-            {
+            if saved.local != self.image.pin.stored.local {
                 return Err(invalid("Replacement conflicts with independent pin"));
+            }
+            if pin.verified_manifest_hash(revision)? != Some(hash_value("manifest", &signed)) {
+                return Err(StoreError::replacement_history_not_covered());
             }
             pin.stored.generation = pin.stored.generation.max(saved.generation);
         }
@@ -1250,7 +1251,7 @@ impl Store {
 
     pub fn check_replica_writer(&self, client: &Client<'_>, epoch: &Epoch, content: &Digest) -> Result<(Device, Option<CopyReset>)> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true)?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             replica.set_reset_roster(epoch.roster())?;
             replica.ensure_running()?;
             let cut = replica.copy_cut(client, epoch, content, None)?;
@@ -1269,7 +1270,7 @@ impl Store {
         approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true)?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             replica.ensure_running()?;
             let cut = replica.copy_cut(client, epoch, content, None)?;
             if cut.as_ref().map(|c| c.review) != approved {
@@ -1303,7 +1304,7 @@ impl Store {
         approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true)?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             let new = digest(&crypto::public_key(&client.signing));
             if epoch.roster().replacement_for(old) != Some(new) {
                 return Err(invalid("Missing signed replacement"));

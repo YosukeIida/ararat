@@ -1,0 +1,192 @@
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -565,2 +565,4 @@ bool BrowserWebContentsDelegate::ShouldShowStaleContentOnEviction(
+ 
++bool (*g_ararat_open_command_link)(content::WebContents*, const content::OpenURLParams&) = nullptr;
++
+ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+@@ -627,2 +629,9 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+ 
++  if (params.ararat_command_link && params.user_gesture && !params.post_data &&
++      params.triggering_event_info == blink::mojom::TriggeringEventInfo::kFromTrustedEvent &&
++      params.disposition == WindowOpenDisposition::kNewBackgroundTab &&
++      !params.url.SchemeIs("chrome-extension") && !navigation_handle_callback &&
++      g_ararat_open_command_link && g_ararat_open_command_link(source, params))
++    return nullptr;
++
+   chrome::ConfigureTabGroupForNavigation(popup_delegate->nav_params());
+@@ -751,3 +760,4 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+       fullscreen_controller->IsFullscreenForBrowser() &&
+-      !targeting_different_display) {
++      !targeting_different_display &&
++      !window_features.ararat_little_popup) {
+     disposition = WindowOpenDisposition::kNewForegroundTab;
+@@ -756,2 +766,6 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+ 
++  if (window_features.ararat_little_popup &&
++      disposition == WindowOpenDisposition::kNewForegroundTab)
++    disposition = WindowOpenDisposition::kNewPopup;
++
+   // At this point the |new_contents| is beyond the popup blocker, but we use
+diff --git a/content/browser/renderer_host/navigator.cc b/content/browser/renderer_host/navigator.cc
+--- a/content/browser/renderer_host/navigator.cc
++++ b/content/browser/renderer_host/navigator.cc
+@@ -1085,3 +1085,3 @@ void Navigator::RequestOpenURL(
+     bool has_rel_opener,
+-    bool started_by_ad) {
++    bool started_by_ad, bool ararat_command_link) {
+   // Note: This can be called for subframes (even when OOPIFs are not possible)
+@@ -1168,2 +1168,3 @@ void Navigator::RequestOpenURL(
+   params.href_translate = href_translate;
++  params.ararat_command_link = ararat_command_link;
+   params.has_rel_opener = has_rel_opener;
+diff --git a/content/browser/renderer_host/navigator.h b/content/browser/renderer_host/navigator.h
+--- a/content/browser/renderer_host/navigator.h
++++ b/content/browser/renderer_host/navigator.h
+@@ -143,3 +143,3 @@ class CONTENT_EXPORT Navigator {
+       bool has_rel_opener,
+-      bool started_by_ad);
++      bool started_by_ad, bool ararat_command_link = false);
+ 
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -406,2 +406,3 @@ namespace content {
+ 
++bool (*g_ararat_is_little_window)(WebContents*) = nullptr;
+ bool (*g_ararat_open_link_peek)(WebContents*, const OpenURLParams&) = nullptr;
+@@ -10751,3 +10752,3 @@ void RenderFrameHostImpl::OpenURL(blink::mojom::OpenURLParamsPtr params) {
+       params->href_translate, std::move(blob_url_loader_factory),
+-      params->has_rel_opener, params->started_by_ad);
++      params->has_rel_opener, params->started_by_ad, params->ararat_command_link);
+ }
+@@ -11000,2 +11001,15 @@ void RenderFrameHostImpl::CreateNewWindow(
+ 
++  const bool little_window = params->window_container_type == mojom::WindowContainerType::NORMAL &&
++      !params->features->is_split && !params->features->ararat_download_link &&
++      GetLastCommittedOrigin().scheme() != "chrome-extension" &&
++      !params->target_url.SchemeIs("chrome-extension") && g_ararat_is_little_window &&
++      g_ararat_is_little_window(WebContents::FromRenderFrameHost(this));
++  params->features->ararat_blank_link = little_window && IsInPrimaryMainFrame() &&
++      params->features->ararat_blank_link && params->opener_suppressed &&
++      !frame_tree_node()->opener() &&
++      !params->is_form_submission && !params->form_submission_post_data &&
++      params->disposition == WindowOpenDisposition::kNewForegroundTab &&
++      params->consumes_user_activation;
++  params->features->ararat_little_popup = little_window;
++
+   // Windows opened with noopener have nothing to clone, so their namespace is
+@@ -11059,2 +11073,7 @@ void RenderFrameHostImpl::CreateNewWindow(
+ 
++  if (params->features->ararat_blank_link && new_frame_tree == frame_tree()) {
++    std::move(callback).Run(mojom::CreateNewWindowStatus::kReuse, nullptr);
++    return;
++  }
++
+   if (is_new_browsing_instance || !new_frame_tree) {
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -5832,2 +5832,5 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+ 
++  if (params.features->ararat_blank_link)
++    return &GetPrimaryFrameTree();
++
+   // Create the new web contents. This will automatically create the new
+diff --git a/content/public/browser/page_navigator.h b/content/public/browser/page_navigator.h
+--- a/content/public/browser/page_navigator.h
++++ b/content/public/browser/page_navigator.h
+@@ -42,2 +42,3 @@ class WebContents;
+ struct OpenURLParams;
++CONTENT_EXPORT extern bool (*g_ararat_is_little_window)(WebContents*);
+ CONTENT_EXPORT extern bool (*g_ararat_open_link_peek)(WebContents*,
+@@ -205,2 +206,3 @@ struct CONTENT_EXPORT OpenURLParams {
+   bool has_rel_opener = false;
++  bool ararat_command_link = false;
+ 
+diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -6244,2 +6244,3 @@ void RenderFrameImpl::OpenURL(std::unique_ptr<blink::WebNavigationInfo> info) {
+       info->initiator_frame_is_ad || info->is_ad_script_in_stack;
++  params->ararat_command_link = info->ararat_command_link;
+   params->has_rel_opener = info->has_rel_opener;
+@@ -7180,2 +7181,5 @@ WebView* RenderFrameImpl::CreateNewWindow(
+   params->features = ConvertWebWindowFeaturesToMojoWindowFeatures(features);
++  params->features->ararat_blank_link = features.ararat_blank_link &&
++      !request.IsNull() && request.HttpMethod().Equals("GET");
++  params->features->ararat_download_link = features.ararat_download_link;
+   params->features->ararat_primary_link = features.ararat_primary_link;
+diff --git a/third_party/blink/public/mojom/frame/remote_frame.mojom b/third_party/blink/public/mojom/frame/remote_frame.mojom
+--- a/third_party/blink/public/mojom/frame/remote_frame.mojom
++++ b/third_party/blink/public/mojom/frame/remote_frame.mojom
+@@ -171,2 +171,3 @@ struct OpenURLParams {
+   bool has_rel_opener = false;
++  bool ararat_command_link = false;
+ 
+diff --git a/third_party/blink/public/mojom/window_features/window_features.mojom b/third_party/blink/public/mojom/window_features/window_features.mojom
+--- a/third_party/blink/public/mojom/window_features/window_features.mojom
++++ b/third_party/blink/public/mojom/window_features/window_features.mojom
+@@ -35,2 +35,5 @@ struct WindowFeatures {
+     bool ararat_primary_link = false;
++    bool ararat_little_popup = false;
++    bool ararat_blank_link = false;
++    bool ararat_download_link = false;
+ 
+diff --git a/third_party/blink/public/web/web_navigation_params.h b/third_party/blink/public/web/web_navigation_params.h
+--- a/third_party/blink/public/web/web_navigation_params.h
++++ b/third_party/blink/public/web/web_navigation_params.h
+@@ -115,2 +115,3 @@ struct BLINK_EXPORT WebNavigationInfo {
+   bool has_transient_user_activation = false;
++  bool ararat_command_link = false;
+   bool ararat_primary_link = false;
+diff --git a/third_party/blink/public/web/web_window_features.h b/third_party/blink/public/web/web_window_features.h
+--- a/third_party/blink/public/web/web_window_features.h
++++ b/third_party/blink/public/web/web_window_features.h
+@@ -54,2 +54,4 @@ struct WebWindowFeatures {
+   bool ararat_primary_link = false;
++  bool ararat_blank_link = false;
++  bool ararat_download_link = false;
+ 
+diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+--- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+@@ -666,2 +666,3 @@ void LocalFrameClientImpl::BeginNavigation(
+   navigation_info->triggering_event_info = triggering_event_info;
++  navigation_info->ararat_command_link = request.IsAraratCommandLink();
+   navigation_info->ararat_primary_link = request.IsAraratPrimaryLink();
+diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
+--- a/third_party/blink/renderer/core/html/html_anchor_element.cc
++++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
+@@ -432,5 +432,9 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
+   frame_request.SetInputStartTime(platform_time_stamp);
+-  if (ararat_primary_link) {
++  if (ararat_primary_link || FastHasAttribute(html_names::kDownloadAttr)) {
+     auto features = frame_request.GetWindowFeatures();
+-    features.ararat_primary_link = frame->IsOutermostMainFrame();
++    features.ararat_primary_link = ararat_primary_link && frame->IsOutermostMainFrame();
++    features.ararat_blank_link = features.ararat_primary_link &&
++        EqualIgnoringAsciiCase(target, "_blank") && !AnchorElementUtils::HasRel(link_relations_, kRelationOpener) &&
++        navigation_policy == kNavigationPolicyCurrentTab;
++    features.ararat_download_link = FastHasAttribute(html_names::kDownloadAttr);
+     frame_request.SetFeaturesForWindowOpen(features);
+@@ -550,2 +554,6 @@ void HTMLAnchorElementBase::HandleClick(MouseEvent& event) {
+       !FastHasAttribute(html_names::kDownloadAttr);
++  request.SetAraratCommandLink(event.isTrusted() && event.metaKey() &&
++      !event.ctrlKey() && !event.shiftKey() && !event.altKey() &&
++      event.button() == static_cast<int16_t>(WebPointerProperties::Button::kLeft) &&
++      !FastHasAttribute(html_names::kDownloadAttr));
+   base::OnceClosure navigate_closure = blink::BindOnce(
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_request.h b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_request.h
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
+@@ -272,2 +272,4 @@ class PLATFORM_EXPORT ResourceRequestHead {
+   void SetHasUserGesture(bool);
++  bool IsAraratCommandLink() const { return ararat_command_link_; }
++  void SetAraratCommandLink(bool value) { ararat_command_link_ = value; }
+   bool IsAraratPrimaryLink() const { return ararat_primary_link_; }
+@@ -681,2 +683,3 @@ class PLATFORM_EXPORT ResourceRequestHead {
+   bool has_user_gesture_ : 1;
++  bool ararat_command_link_ = false;
+   bool ararat_primary_link_ = false;

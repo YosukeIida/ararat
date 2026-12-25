@@ -27,6 +27,11 @@ pub fn command_bar_pasted_text(text: String) -> String {
     ararat_core::command_bar::pasted_text(&text)
 }
 
+#[uniffi::export]
+pub fn disambiguated_profile_label(directory: String, name: String, other_names: Vec<String>) -> String {
+    ararat_core::model::profile_label(&directory, &name, other_names.iter().map(String::as_str))
+}
+
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum SyncFailureKind {
     TemporaryNetwork,
@@ -38,6 +43,7 @@ pub enum SyncFailureKind {
     InterruptedAdmission,
     JoinPending,
     JoinChanged,
+    ReplacementHistoryNotCovered,
     ReviewRequired,
     Other,
 }
@@ -82,6 +88,7 @@ impl From<StoreError> for CoreError {
             StoreFailure::TemporaryNetwork => SyncFailureKind::TemporaryNetwork,
             StoreFailure::JoinPending => SyncFailureKind::JoinPending,
             StoreFailure::JoinChanged => SyncFailureKind::JoinChanged,
+            StoreFailure::ReplacementHistoryNotCovered => SyncFailureKind::ReplacementHistoryNotCovered,
             StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
@@ -1665,7 +1672,10 @@ impl WorkspaceStore {
     pub fn live_auto_archive(&self, window_id: String, now: u64) -> Result<Option<LiveBatch>, CoreError> {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
-        let (ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
+        let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
+        if self.store.replica_active() {
+            ops.extend(workspace.refresh_selected_today(now));
+        }
         if ops.is_empty() { return Ok(None); }
         self.store.write(ops);
         self.store.flush()?;

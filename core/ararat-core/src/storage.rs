@@ -57,6 +57,7 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_reset (id INTEGER PRIMARY KEY CHECK(id = 1), manifest BLOB NOT NULL);
 DROP TRIGGER IF EXISTS dismiss_legacy_sync_notice;
+CREATE TABLE IF NOT EXISTS sync_profile_removals (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS legacy_sync_notice (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
 CREATE TABLE IF NOT EXISTS sync_range_limit (
@@ -92,6 +93,7 @@ pub enum StoreFailure {
     GroupKeyChanged,
     JoinPending,
     JoinChanged,
+    ReplacementHistoryNotCovered,
     HistoryLimit(u64),
     Other,
 }
@@ -114,6 +116,10 @@ impl StoreError {
 
     pub fn join_changed() -> Self {
         Self("The local or remote inputs need a new preview approval".into(), StoreFailure::JoinChanged)
+    }
+
+    pub fn replacement_history_not_covered() -> Self {
+        Self("Replacement history does not cover the independent pin".into(), StoreFailure::ReplacementHistoryNotCovered)
     }
 
     pub fn network() -> Self {
@@ -248,6 +254,7 @@ impl ClearQueue {
 }
 
 pub struct Store {
+    pub(crate) verified_map: Arc<crate::sync::replica::VerifiedMap>,
     pub(crate) last_receive: Mutex<crate::sync::replica::PollCache>,
     pub(crate) replica_db: Mutex<Option<Connection>>,
     pub(crate) replica_active: AtomicBool,
@@ -262,6 +269,20 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn profile_removals(&self) -> Result<Vec<(i64, String)>, StoreError> {
+        self.sync_transaction(|tx| {
+            let mut query = tx.prepare("SELECT id, message FROM sync_profile_removals ORDER BY id")?;
+            Ok(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn dismiss_profile_removals(&self, through: i64) -> Result<(), StoreError> {
+        self.sync_transaction(move |tx| {
+            tx.execute("DELETE FROM sync_profile_removals WHERE id <= ?1", [through])?;
+            Ok(())
+        })
+    }
+
     pub fn replica_notices(&self) -> Result<(u64, Vec<crate::sync::replica::Notice>), StoreError> {
         self.sync_transaction(crate::sync::replica::saved_notices)
     }
@@ -271,7 +292,7 @@ impl Store {
     }
 
     pub fn with_replica<T>(&self, run: impl FnOnce(&mut crate::sync::replica::Replica<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
-        self.with_replica_connection(|db, pins| run(&mut crate::sync::replica::Replica::open(db, pins)?))
+        self.with_replica_connection(|db, pins| run(&mut crate::sync::replica::Replica::load_writer(db, pins, false, Some(&self.verified_map))?))
     }
 
     pub(crate) fn with_replica_connection<T>(&self, run: impl FnOnce(&Connection, &dyn PinStorage) -> Result<T, StoreError>) -> Result<T, StoreError> {
@@ -303,7 +324,8 @@ impl Store {
 
     pub fn queue_replica_clear(&self, window: String, ids: HashSet<String>, single_row: bool) -> Result<bool, StoreError> {
         let pins = self.pins.clone().ok_or_else(|| StoreError::new("Independent sync pins are required".into()))?;
-        let queued = self.sync_transaction(move |tx| crate::sync::replica::capture_clear(tx, pins.as_ref(), &window, &ids, single_row))?;
+        let verified = self.verified_map.clone();
+        let queued = self.sync_transaction(move |tx| crate::sync::replica::capture_clear(tx, pins.as_ref(), &verified, &window, &ids, single_row))?;
         if queued { self.refresh_replica_clear()?; }
         Ok(queued)
     }
@@ -456,11 +478,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.

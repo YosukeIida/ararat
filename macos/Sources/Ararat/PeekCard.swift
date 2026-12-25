@@ -4,22 +4,14 @@ import AraratKit
 import AraratUI
 import QuartzCore
 
-private final class PeekAddress: NSTextField {
-    override func accessibilityValue() -> String? { toolTip }
-}
-
 @MainActor
 final class PeekCard: NSView {
     private let card = NSView()
     private let clippingView = NSView()
-    private let bar = NSView()
+    let bar = PeekBarView(frame: .zero)
     private let page = NSView()
     private let hint = NSTextField(labelWithString: "Open as Tab to use this")
-    let address: NSTextField = PeekAddress(labelWithString: "")
-    private let back = PageOverlayButton(frame: .zero)
-    private let forward = PageOverlayButton(frame: .zero)
-    private let promote = PageOverlayButton(frame: .zero)
-    private let close = PageOverlayButton(frame: .zero)
+    var address: NSTextField { bar.address }
     private var failure: PageFailureView?
     private weak var nativePage: NSView?
     private var web: (any ARPeekAPI)?
@@ -28,8 +20,6 @@ final class PeekCard: NSView {
     private let divider = NSView()
     private var fraction: CGFloat = 0
     private var security = "none"
-    var onDismiss: (() -> Void)?
-    var onPromote: (() -> Void)?
     var reduceOpeningMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     override init(frame: NSRect) {
@@ -57,33 +47,8 @@ final class PeekCard: NSView {
         hint.alignment = .center
         hint.lineBreakMode = .byTruncatingTail
         hint.isHidden = true
-        for (button, symbol, label, action) in [
-            (back, "chevron.left", "Back", #selector(goBack)),
-            (forward, "chevron.right", "Forward", #selector(goForward)),
-            (close, "xmark", "Close Peek", #selector(dismiss)),
-        ] {
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
-                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-            button.imagePosition = .imageOnly
-            button.target = self
-            button.action = action
-            button.toolTip = label
-            button.setAccessibilityLabel(label)
-            bar.addSubview(button)
-        }
-        close.identifier = NSUserInterfaceItemIdentifier("peek-close")
-        promote.identifier = NSUserInterfaceItemIdentifier("peek-open-as-tab")
-        close.takesInitialFocus = true
-        promote.title = "Open as Tab"
-        promote.shortcut = "⌘O"
-        promote.toolTip = "Open as Tab (⌘O)"
-        promote.setAccessibilityLabel("Open as Tab")
-        promote.setAccessibilityHelp("⌘O")
-        promote.target = self
-        promote.action = #selector(openAsTab)
-        bar.addSubview(promote)
-        address.setAccessibilityLabel("Preview address")
-        address.font = .systemFont(ofSize: 13)
+        bar.onBack = { [weak self] in self?.web?.goBack() }
+        bar.onForward = { [weak self] in self?.web?.goForward() }
         bar.addSubview(connection)
         divider.wantsLayer = true
         bar.addSubview(divider)
@@ -92,7 +57,6 @@ final class PeekCard: NSView {
         progress.setAccessibilityRole(.progressIndicator)
         progress.setAccessibilityLabel("Loading")
         bar.addSubview(progress)
-        bar.addSubview(address)
         updateColors()
     }
 
@@ -118,7 +82,7 @@ final class PeekCard: NSView {
     func updateBar(url: String, security: String, progress value: Double) {
         let content = URLFieldContent(url: url, hasTab: true)
         address.stringValue = content.text
-        address.lineBreakMode = content.isHost ? .byTruncatingHead : .byTruncatingTail
+        address.lineBreakMode = content.lineBreakMode
         address.toolTip = url
         if self.security != security || connection.image == nil {
             self.security = security
@@ -139,30 +103,34 @@ final class PeekCard: NSView {
             failure?.uncover(restoreFocus: false)
             failure?.removeFromSuperview()
             failure = nil
-            if nativePage?.superview === page { nativePage?.removeFromSuperview() }
+            bar.close.nextKeyView = nil
+            if nativePage?.superview === page {
+                nativePage?.nextKeyView = nil
+                nativePage?.removeFromSuperview()
+            }
             web = preview
             alphaValue = 1
             nativePage = preview?.view
             if let nativePage {
                 page.addSubview(nativePage)
                 nativePage.isHidden = false
-                nativePage.nextKeyView = back
-                back.nextKeyView = forward
-                forward.nextKeyView = promote
-                promote.nextKeyView = close
-                close.nextKeyView = nativePage
+                nativePage.nextKeyView = bar.back
+                bar.back.nextKeyView = bar.forward
+                bar.forward.nextKeyView = bar.promote
+                bar.promote.nextKeyView = bar.close
+                bar.close.nextKeyView = nativePage
             }
         }
         hint.isHidden = preview?.showsOpenAsTabHint != true
         guard let web else { return }
         updateBar(url: web.url, security: web.security, progress: web.failed ? 0 : web.loadProgress)
-        back.isEnabled = web.canGoBack
-        forward.isEnabled = web.canGoForward
+        bar.back.isEnabled = web.canGoBack
+        bar.forward.isEnabled = web.canGoForward
         if web.failed {
             if failure == nil {
                 let failure = PageFailureView(frame: page.bounds)
                 failure.onReload = { [weak self] in self?.web?.reload() }
-                failure.onClose = { [weak self] in self?.dismiss() }
+                failure.onClose = { [weak self] in self?.bar.onDismiss?() }
                 failure.update(crashed: true, error: 0, host: URL(string: web.url)?.host ?? "", archive: false)
                 page.addSubview(failure)
                 self.failure = failure
@@ -209,8 +177,8 @@ final class PeekCard: NSView {
         }
     }
 
-    func focusCloseForLoading() -> Bool { window?.makeFirstResponder(close) == true }
-    var closeHasFocus: Bool { window?.firstResponder === close }
+    func focusCloseForLoading() -> Bool { window?.makeFirstResponder(bar.close) == true }
+    var closeHasFocus: Bool { window?.firstResponder === bar.close }
 
     override func layout() {
         super.layout()
@@ -226,19 +194,13 @@ final class PeekCard: NSView {
         page.frame = NSRect(x: 0, y: 0, width: width, height: pageHeight)
         if nativePage?.superview === page { nativePage?.frame = page.bounds }
         failure?.frame = page.bounds
-        back.frame = NSRect(x: 6, y: 4, width: 28, height: 28)
-        forward.frame = NSRect(x: 38, y: 4, width: 28, height: 28)
-        close.frame = NSRect(x: width - 34, y: 4, width: 28, height: 28)
-        let buttonWidth = promote.labelWidth
-        promote.frame = NSRect(x: close.frame.minX - 4 - buttonWidth, y: 4, width: buttonWidth, height: 28)
         connection.frame = NSRect(x: 76, y: 10, width: 16, height: 16)
-        address.frame = NSRect(x: 96, y: 9, width: max(0, promote.frame.minX - 106), height: 18)
         divider.frame = NSRect(x: 0, y: 0, width: width, height: 1)
         progress.frame = NSRect(x: 0, y: 0, width: width * fraction, height: 2)
     }
 
     override func mouseDown(with event: NSEvent) {
-        if !card.frame.contains(convert(event.locationInWindow, from: nil)) { dismiss() }
+        if !card.frame.contains(convert(event.locationInWindow, from: nil)) { bar.onDismiss?() }
     }
 
     func containsFocus(in window: NSWindow) -> Bool {
@@ -246,11 +208,6 @@ final class PeekCard: NSView {
         return responder.isDescendant(of: self)
     }
 
-    @objc private func goBack() { web?.goBack() }
-    @objc private func goForward() { web?.goForward() }
-    @objc private func openAsTab() { onPromote?() }
-    @objc private func dismiss() { onDismiss?() }
-
     var checkShowsHint: Bool { !hint.isHidden && hint.window != nil }
-    var checkOpenAsTabButton: NSButton { promote }
+    var checkOpenAsTabButton: NSButton { bar.promote }
 }

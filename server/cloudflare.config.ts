@@ -82,8 +82,14 @@ export default defineConfig(({ mode }) => {
       compatibilityDate,
       workersDev: false,
       previewUrls: false,
-      observability: { enabled: staging || measure || !!rehearsal, logs: { invocationLogs: staging || measure || !!rehearsal, headSamplingRate: 1 } },
+      observability: {
+        enabled: staging || measure || !!rehearsal,
+        logs: { invocationLogs: staging || measure || !!rehearsal, headSamplingRate: 1 },
+      },
       env: {
+        ...((production || measure) && {
+          ERRORS: bindings.analyticsEngineDataset({ name: production ? "ararat_sync_errors" : "ararat_sync_errors_measure" }),
+        }),
         DEPLOYMENT_GENERATION: bindings.text(generation),
         ORIGIN: bindings.text(origin),
         OPERATOR_PUBLIC_KEY: bindings.text(key),

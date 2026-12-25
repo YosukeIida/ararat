@@ -5,7 +5,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
     public let field = NSTextField()
     private let icon = NSImageView()
     private let divider = NSView()
-    var checkAnnouncement: ((String) -> Void)?
+    var postAccessibility: ToastPresentation.Post = NSAccessibility.post(element:notification:userInfo:)
 
     package static func frame(in page: NSRect, flipped: Bool) -> NSRect {
         let width = min(380, max(0, page.width - 16))
@@ -198,13 +198,22 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
     private func updateResultPresentation() {
         let hasQuery = !field.stringValue.isEmpty
         let notFound = hasQuery && matches == 0 && finalUpdate
-        let result = notFound ? "Not found" : (hasQuery && !searching && matches > 0 ? "\(max(0, ordinal)) of \(matches)" : "")
+        let result: String
+        if isHidden || !hasQuery || !finalUpdate || matches < 0 {
+            result = ""
+        } else if notFound {
+            result = "Not found"
+        } else if ordinal > 0 && ordinal <= matches {
+            result = "\(ordinal) of \(matches)"
+        } else {
+            result = matches == 1 ? "1 match" : "\(matches) matches"
+        }
         let colors = PageOverlayColors(effectiveAppearance)
         count.textColor = notFound ? colors.warning : colors.secondary
         if result != count.stringValue {
             count.stringValue = result
-            if !isHidden && !result.isEmpty {
-                ToastPresentation.announce(result, from: count, checking: checkAnnouncement)
+            if !result.isEmpty {
+                ToastPresentation.announce(result, from: count, post: postAccessibility)
             }
         }
         previous.isEnabled = hasQuery && !notFound

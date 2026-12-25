@@ -87,7 +87,7 @@ impl Store {
             let prior = last.anchor.take();
             #[cfg(feature = "test-counts")]
             FULL_RECEIVES.set(FULL_RECEIVES.get() + 1);
-            let mut replica = Replica::open(db, pins)?;
+            let mut replica = Replica::load_writer(db, pins, false, Some(&self.verified_map))?;
             replica.checked_copy = last.checked_copy && replica.anchor == prior;
             replica.first_page = first_page.filter(|_| replica.anchor == prior);
             replica.rotation_download = std::mem::take(&mut last.rotation);

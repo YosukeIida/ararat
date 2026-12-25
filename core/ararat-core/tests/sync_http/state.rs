@@ -40,6 +40,9 @@ fn start(db: &Connection, pins: &MemoryPins, key: Digest) {
     install_floor(db, pins, key, 0);
 }
 fn install_floor(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64) {
+    install_members(db, pins, key, floor, &[A, B]);
+}
+fn install_members(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64, members: &[Digest]) {
     use ararat_core::sync::catchup::continuity::{HeadCut, Source, verify};
     let directory = Directory {
         base: [8; 32],
@@ -47,7 +50,7 @@ fn install_floor(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64) {
     };
     let pin = StatePin::from_trusted(
         &initial(),
-        vec![(public_key(&A), [1; 16]), (public_key(&B), [2; 16])],
+        members.iter().enumerate().map(|(i, k)| (public_key(k), [i as u8 + 1; 16])).collect(),
         &directory,
         device(&key),
     )
@@ -731,6 +734,7 @@ fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
 #[derive(Default)]
 struct LocalState {
     interrupt_commit: Cell<bool>,
+    busy_ack_after: Cell<Option<usize>>,
     lose_commit_reply: Cell<bool>,
     expiry_refusal: Cell<Option<Value>>,
     time_reads: Cell<u32>,
@@ -889,7 +893,25 @@ impl Transport for LocalState {
                 ]);
                 array([ticket, head, uint(0)])
             }
+            "ack" => {
+                match self.busy_ack_after.take() {
+                    Some(0) => return Err(StoreError::http(429)),
+                    Some(n) => self.busy_ack_after.set(Some(n - 1)),
+                    None => {}
+                }
+                array([Value::Null, Value::Null])
+            }
             "commit" => {
+                if let Some(i) = commits.iter().position(|v| *v == value) {
+                    return Ok(Response {
+                        status: 200,
+                        body: encode(&array([uint(first + i as u64 + 1), bytes(request_digest(&r.body).unwrap())])),
+                    });
+                }
+                let manifest = &tuple::<2>(&tuple::<2>(&value)[0])[1];
+                if tuple::<7>(&tuple::<2>(manifest)[0])[1] != uint(rev + 1) {
+                    return Ok(retry(409, Value::Null));
+                }
                 if self.interrupt_commit.take() {
                     return Err(StoreError::new("offline".into()));
                 }
@@ -3706,6 +3728,26 @@ mod restore_notices {
                 .collect()
         }
     }
+    #[test]
+    fn little_window_reaches_the_peer_with_no_spaces_on_either_mac() {
+        let mut before = Workspace::default();
+        before.profile_bindings.insert("Default".into(), PROFILE);
+        before.profile_names.insert(
+            "Default".into(),
+            ProfileName { name: "Home".into(), user_renamed: true },
+        );
+        let pair = Pair::new(&before);
+        let mut closed = before.clone();
+        closed.archive_little_window("w", &Default::default(), "https://little.test", "Little").unwrap();
+        let id = closed.archive()[0].id.clone();
+        pair.edits(&[before.clone(), closed.clone()]);
+        pair.sync(true, NOW + 2, &closed);
+        pair.sync(false, NOW + 3, &before);
+        let peer = Replica::open(&pair.b, &pair.pb).unwrap().workspace(&before).unwrap();
+        assert_eq!(peer.archive()[0].id, id);
+        assert_eq!(peer.archive()[0].display_title(), "Little");
+    }
+
     fn calm(ws: &mut Workspace) {
         ws.last_selected.clear();
     }
@@ -4065,6 +4107,93 @@ mod restore_notices {
         let mac = Replica::open(&p.a, &p.pa).unwrap();
         assert_eq!(mac.pending(), 1);
         assert!(mac.state().winners().contains_key(&edit("return").key));
+    }
+
+    #[test]
+    fn large_clear_keeps_deleted_panes_off_both_macs_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(&dir.path().join("preview")).unwrap();
+        for (count, offset) in [
+            (65, 0), (65, 62), (66, 0), (66, 62), (66, 63),
+            (129, 0), (129, 62), (129, 63), (129, 126),
+        ] {
+            let (mut ws, template) = archive_fixture();
+            let left = tab(&mut ws, "https://left.test", "Left");
+            let right = tab(&mut ws, "https://right.test", "Right");
+            ws.make_split(&right, &left, SplitSide::Right).unwrap();
+            let split = ws.outermost_split(&left).unwrap();
+            ws.archive_item(&split).unwrap();
+            let time = ws.items[&split].lifecycle_changed_at;
+            let original = ws.items.remove(&template).unwrap();
+            for i in 0..count - 3 {
+                let mut item = original.clone();
+                item.id = format!("tab-{i}");
+                item.lifecycle_changed_at = if i < offset { time + 1 } else { time - 1 };
+                ws.items.insert(item.id.clone(), item);
+            }
+            calm(&mut ws);
+            let ids = store.replica_clear_preview(ws.clone(), Some(&ws.spaces[0].profile));
+            assert_eq!(ids.len(), count);
+            assert_eq!(ids[offset], split);
+            let p = Pair::new(&ws);
+            let start = p.relay.commits.borrow().len();
+            let mut writer = Replica::open(&p.a, &p.pa).unwrap();
+            writer.clear_archive(&ids).unwrap();
+            p.relay.lose_commit_reply.set(true);
+            let client = SyncClient::new(&p.relay, loopback(), GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+            assert_eq!(writer.sync(&client, &CONTENT, &CONTENT, NOW + 2, 128, &ws).unwrap_err().0, "reply lost");
+            drop(writer);
+            p.relay.restarts.set(0);
+            p.sync(true, NOW + 3, &ws);
+            p.sync(false, NOW + 4, &ws);
+            let mut written = std::collections::HashSet::new();
+            for commit in &p.relay.commits.borrow()[start..] {
+                assert!(encode(commit).len() <= LOG_LIMIT);
+                for write in commit_fields(commit)[5].as_array().unwrap() {
+                    assert!(written.insert(tuple::<2>(write)[0].as_bytes().unwrap().clone()));
+                }
+            }
+            assert_eq!(written.len(), count);
+            for mac in [Replica::open(&p.a, &p.pa).unwrap(), Replica::open(&p.b, &p.pb).unwrap()] {
+                let view = mac.workspace(&ws).unwrap();
+                for id in &ids {
+                    assert!(!view.items.contains_key(id), "{count} IDs, split at {offset}, retained {id}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_clear_removes_nested_folders_and_spares_an_unlisted_pane() {
+        let (mut ws, template) = archive_fixture();
+        let original = ws.items.remove(&template).unwrap();
+        for i in 0..61 {
+            let mut item = original.clone();
+            item.id = format!("tab-{i}");
+            ws.items.insert(item.id.clone(), item);
+        }
+        ws.create_folder("outer", "Outer", "home:pinned", 0, &[]).unwrap();
+        ws.create_folder("sub", "Sub", "outer", 0, &[]).unwrap();
+        let outer = ws.items.get_mut("outer").unwrap();
+        outer.lifecycle = ararat_core::model::Lifecycle::Archived;
+        outer.archive = original.archive;
+        let left = tab(&mut ws, "https://left.test", "Left");
+        let right = tab(&mut ws, "https://right.test", "Right");
+        ws.make_split(&right, &left, SplitSide::Right).unwrap();
+        let split = ws.outermost_split(&left).unwrap();
+        ws.archive_item(&split).unwrap();
+        calm(&mut ws);
+        let mut ids: Vec<_> = (0..61).map(|i| format!("tab-{i}")).collect();
+        ids.extend([split, left, "outer".into(), "sub".into()]);
+        let p = Pair::new(&ws);
+        Replica::open(&p.a, &p.pa).unwrap().clear_archive(&ids).unwrap();
+        p.sync(true, NOW + 2, &ws);
+        p.sync(false, NOW + 3, &ws);
+        for mac in [Replica::open(&p.a, &p.pa).unwrap(), Replica::open(&p.b, &p.pb).unwrap()] {
+            let view = mac.workspace(&ws).unwrap();
+            assert_eq!(view.items[&right].membership.parent.as_deref(), Some("home:today"));
+            assert!(ids.iter().all(|id| !view.items.contains_key(id)));
+        }
     }
 
     #[test]

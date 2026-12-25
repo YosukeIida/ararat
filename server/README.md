@@ -12,6 +12,18 @@ The dev server binds `http://127.0.0.1:8787`. Each start uses an empty local SQL
 
 The regular `npm test` run receives and installs 260 unnamed tabs. To run the same check with 20,000 tabs, run `node scripts/rust-http.mjs --large-cycle`.
 
+### Add a Rust relay test
+
+Mark the test with `#[ignore]` so Cargo skips it until the local Worker is ready. The runner reads `--list --ignored` from each test binary before it splits the work.
+
+| Cargo target | Module for relay tests |
+| --- | --- |
+| `-p ararat-core --lib` | `sync::replica::ack_test` |
+| `-p ararat-core --test sync_http` | `state` |
+| `-p ararat-ffi --lib` | `sync_actions::cycle_test` |
+
+Run `npm test`. The runner includes new tests in these modules automatically. For a test that needs a separate run, record its full name and reason in [rust-http.mjs](scripts/rust-http.mjs). An unclassified name, a stale exclusion, or an exact match that runs zero tests fails the suite.
+
 ## Check the deployment environment
 
 Before each dry run and deployment, check that the shell has none of the following variables. If the configuration reports `Unset NAME`, run `unset NAME` with the indicated name and repeat the dry run. An empty value also blocks the command.

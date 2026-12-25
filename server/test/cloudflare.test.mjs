@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import config from "../cloudflare.config.ts";
+import { relayTests, requireOnePass } from "../scripts/relay-tests.mjs";
 
 const worker = mode => config({ mode, isPreview: false }).worker;
 
@@ -24,6 +25,11 @@ test("only explicit ararat-production serves the signed production origin", () =
   assert.equal(relay.env.GROUP_LIMIT.simple.limit, 240);
   assert.equal(relay.workersDev, false);
   assert.equal(relay.previewUrls, false);
+  assert.equal(relay.observability.enabled, false);
+  assert.equal(relay.env.ERRORS.type, "analytics-engine-dataset");
+  assert.equal(relay.env.ERRORS.name, "ararat_sync_errors");
+  assert.equal(staging.ERRORS, undefined);
+  assert.equal(relay.observability.logs.invocationLogs, false);
   assert.equal(relay.env.ORIGIN.value, "https://ararat-sync.iodine2.net");
   assert.equal(relay.env.DEPLOYMENT_GENERATION.value, "RnDk0yCloqEok7QnDsFYqg");
   assert.equal(relay.env.OPERATOR_PUBLIC_KEY.value, key);
@@ -49,6 +55,7 @@ test("load instrumentation is isolated from staging and production", () => {
   assert.equal(measure.env.GROUP_LIMIT.simple.limit, 240);
   assert.equal(worker("staging").env.SOURCE_LIMIT.simple.limit, 120);
   assert.equal(worker("checkpoint-test").env.SOURCE_LIMIT.simple.limit, 120);
+  assert.equal(measure.env.ERRORS.name, "ararat_sync_errors_measure");
   assert.equal(measure.entrypoint, "./test/measure.ts");
   assert.equal(measure.workersDev, false);
   assert.equal(measure.previewUrls, false);
@@ -175,4 +182,18 @@ test("only the private rehearsal Worker can receive a rehearsal", async () => {
     assert.equal(proxy.fetch(request, env).status, 302);
   }
   assert.equal(calls, 3);
+});
+
+test("the relay runs new ignored tests and reports unclassified or stale names", () => {
+  const list = "state::new: test\nstate::cost: test\n\n2 tests, 0 benchmarks\n";
+  const excluded = { "state::cost": "Measures storage." };
+  assert.deepEqual(relayTests(list, "state::", excluded), ["state::new"]);
+  assert.throws(() => relayTests("other::lost: test\n" + list, "state::", excluded), /other::lost/);
+  assert.throws(() => relayTests(list, "state::", { "state::gone": "Retired." }), /state::gone/);
+  assert.throws(() => relayTests(list, "state::", { "state::cost": " " }), /state::cost/);
+});
+
+test("a successful cargo exit with zero exact matches fails the relay run", () => {
+  requireOnePass("state::new", "test result: ok. 1 passed; 0 failed; 0 ignored;");
+  assert.throws(() => requireOnePass("state::new", "test result: ok. 0 passed; 0 failed; 0 ignored;"), /state::new/);
 });

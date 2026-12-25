@@ -2,13 +2,14 @@ use super::*;
 
 impl StatePin {
     pub(super) fn manifest_hash(&self, revision: u64) -> Result<Digest> {
+        self.verified_manifest_hash(revision)?.ok_or_else(|| invalid("Missing verified manifest"))
+    }
+
+    pub(super) fn verified_manifest_hash(&self, revision: u64) -> Result<Option<Digest>> {
         if revision == self.manifest()?.revision {
-            return Ok(self.hash());
+            return Ok(Some(self.hash()));
         }
-        self.ancestors
-            .get(&revision)
-            .copied()
-            .ok_or_else(|| invalid("Missing verified manifest"))
+        Ok(self.ancestors.get(&revision).copied())
     }
 
     pub(super) fn collect(&mut self, boundary: &Value) -> Result<()> {

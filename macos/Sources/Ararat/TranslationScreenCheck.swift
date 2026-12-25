@@ -87,10 +87,12 @@ extension Runtime {
             check.busy = true
             watchLinkMenu(title: title)
             check.menuDeadline = .now + .seconds(12)
-            sendLinkClick(tab, right: true, command: false, pointFromTop: TranslationScreenCheck.pageMenuPoint)
+            let point = browserCheckPhase == 2 ? NSPoint(x: 54, y: 38) : TranslationScreenCheck.pageMenuPoint
+            sendLinkClick(tab, right: true, command: false, pointFromTop: point)
             browserCheckPhase += 1
             check.busy = false
         }
+        if tab?.title == "translation-missed-word" { fail("right-click did not select body text"); return }
         if let deadline = check.menuDeadline {
             if let selected = linkMenuConfirmedTitle {
                 let translationItems = linkMenuItems.filter { $0.hasPrefix("Translate to ") || $0 == "Show Original" }

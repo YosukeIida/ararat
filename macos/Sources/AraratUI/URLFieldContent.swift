@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// D1/D2: what the URL field shows for the selected tab, as one rule with no view state.
 /// The board's content states (C-UrlField): a URL with a host shows the host; `file:` the file
@@ -103,6 +103,10 @@ public struct URLFieldContent: Equatable {
     public var isHost: Bool {
         if case .host = kind { return true }
         return false
+    }
+
+    public var lineBreakMode: NSLineBreakMode {
+        isHost ? .byTruncatingHead : .byTruncatingTail
     }
 
     /// What VoiceOver reads for the field; the placeholder text when there is nothing to show.

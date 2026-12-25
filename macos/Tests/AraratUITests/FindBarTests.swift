@@ -48,9 +48,14 @@ func findResultsShowTheTrailingCountAndDisableNavigationForEmptyOrMissingText() 
     view.layoutSubtreeIfNeeded()
     let colors = PageOverlayColors(view.effectiveAppearance)
     var announcements: [String] = []
-    view.checkAnnouncement = { announcements.append($0) }
     let count = try #require(view.subviews.compactMap { $0 as? NSTextField }
         .first { $0.identifier?.rawValue == "find-match-count" })
+    view.postAccessibility = { element, notification, info in
+        #expect(element === count)
+        #expect(notification == .announcementRequested)
+        #expect(info[.priority] as? Int == NSAccessibilityPriorityLevel.medium.rawValue)
+        announcements.append(info[.announcement] as? String ?? "")
+    }
     let spinner = try #require(view.subviews.compactMap { $0 as? NSProgressIndicator }.first)
     let buttons = view.subviews.compactMap { $0 as? NSButton }
     #expect(buttons.count == 3)
@@ -94,6 +99,33 @@ func findResultsShowTheTrailingCountAndDisableNavigationForEmptyOrMissingText() 
     #expect(announcements == ["Not found", "3 of 12", "4 of 12"])
     view.update(state: ["visible": true, "text": "", "matches": 0, "request_id": 9, "final_update": true])
     #expect(count.stringValue.isEmpty && buttons.map(\.isEnabled) == [false, false, true])
+}
+
+@Test @MainActor
+func reopenedFindAnnouncesOnlyFinalResultsAndUsesTheSelectedPosition() throws {
+    let view = FindBarView()
+    let count = try #require(view.subviews.compactMap { $0 as? NSTextField }
+        .first { $0.identifier?.rawValue == "find-match-count" })
+    var announcements: [String] = []
+    view.postAccessibility = { _, _, info in announcements.append(info[.announcement] as? String ?? "") }
+    @MainActor func update(_ request: Int, _ matches: Int, _ ordinal: Int, final: Bool = true, visible: Bool = true) {
+        view.update(state: ["visible": visible, "text": "apple", "request_id": request,
+                            "matches": matches, "ordinal": ordinal, "final_update": final])
+    }
+    update(1, 3, 2)
+    update(-1, 0, 0, final: false, visible: false)
+    update(-1, 0, 0, final: false)
+    #expect(count.stringValue.isEmpty)
+    update(2, 3, 0, final: false)
+    #expect(count.stringValue.isEmpty)
+    update(2, 3, 0)
+    #expect(count.stringValue == "3 matches")
+    update(2, 3, 0)
+    update(3, 3, 1)
+    #expect(count.stringValue == "1 of 3")
+    update(4, 1, 0)
+    update(5, 0, 0)
+    #expect(announcements == ["2 of 3", "3 matches", "1 of 3", "1 match", "Not found"])
 }
 
 @Test @MainActor

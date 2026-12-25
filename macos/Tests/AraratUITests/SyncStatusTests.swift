@@ -1,6 +1,7 @@
 import SQLite3
 import AppKit
 import CryptoKit
+import LocalAuthentication
 import SwiftUI
 import Foundation
 import Testing
@@ -8,6 +9,9 @@ import Testing
 @testable import AraratUI
 
 private final class StatusStore: WorkspaceStore, @unchecked Sendable {
+    var recentSpace: String? = "home"
+    override func mostRecentSpace() -> String? { recentSpace }
+
     private var expiryCalls: [String] = []
     private var subtractions: [UInt64] = []
     var expiryWindows: [String] { lock.withLock { expiryCalls } }
@@ -141,8 +145,14 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
         rotation = cancel ? .idle : .unseen(hash: Data([8]))
         return cancel ? .idle : .installing
     }
+    var phraseError: CoreError?
+    var expectedPhraseNotice: Data? = Data([8])
+    private var phraseReadCount = 0
+    var phraseReads: Int { lock.withLock { phraseReadCount } }
     override func replicaPhrase(bytes: Data, notice: Data?, platform: SyncPlatform) throws -> String {
-        guard notice == Data([8]) else { throw CoreError.Store(message: "Unexpected notice") }
+        lock.withLock { phraseReadCount += 1 }
+        if let phraseError { throw phraseError }
+        guard notice == expectedPhraseNotice else { throw CoreError.Store(message: "Unexpected notice") }
         return "fixture"
     }
     override func replicaPhraseSeen(hash: Data) throws {
@@ -163,11 +173,20 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     private var reads = 0
     var restoreReads: Int { lock.withLock { reads } }
 
-    override func replicaRestoreNotice() throws -> SyncRestoreNotice? {
+    private var retainedDevices: [Data] = []
+    var notRemoved: [Data] {
+        get { lock.withLock { retainedDevices } }
+        set { lock.withLock { retainedDevices = newValue } }
+    }
+    override func dismissReplicaNotRemoved(devices: [Data]) throws {
+        if devices == notRemoved { notRemoved = [] }
+    }
+
+    override func replicaNotices() throws -> SyncNotices {
         precondition(!Thread.isMainThread)
         lock.withLock { reads += 1 }
         if let readFailure { throw readFailure }
-        return loss
+        return SyncNotices(restore: loss, notRemoved: notRemoved)
     }
 
     override func dismissReplicaRestores(first: UInt64, count: UInt64) throws -> SyncRestoreNotice? {
@@ -487,6 +506,7 @@ private func statusDatabasePath() throws -> String {
     let ui = mac.appendingPathComponent("Sources/AraratUI")
     let controls = try String(contentsOf: ui.appendingPathComponent("SyncSettingsPane.swift"), encoding: .utf8)
     #expect(!FileManager.default.fileExists(atPath: ui.appendingPathComponent("SyncHeldEdits.swift").path))
+    #expect(controls.contains(#"card("Restore sync on this Mac")"#))
     let join = try #require(controls.components(separatedBy: "case .join(let removal, let preview):").last?
         .components(separatedBy: "case .replacement(let review").first)
     #expect(join.contains("SyncRemovalSummary(removal)") && !join.contains("keep"))
@@ -648,7 +668,7 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     status.checkPurpose = .replacement
     status.check?.target = 800
     status.check?.checked = 512
-    #expect(status.historyHeading == "Checking history before replacing this Mac’s key…")
+    #expect(status.historyHeading == "Checking sync history…")
     #expect(status.historyDetail == "512 of 800 changes checked.")
 }
 
@@ -928,7 +948,7 @@ func approveAgainAfterSyncRecovers() async throws {
         #expect(model.pairing && model.pairApproval == identity)
         #expect(model.invite?.code == "12345678")
         #expect(channel.approvals == 0)
-        #expect(model.status.approvalNotice == "This Mac isn’t up to date yet. Click Approve Pairing again when Connection shows Up to date.")
+        #expect(model.status.approvalNotice == "This Mac is still syncing. When this message disappears, click Approve Pairing again.")
         if scenario == "cancel" {
             try sync.cancelPairing()
             try await waitUntil { !model.pairing }
@@ -1251,6 +1271,25 @@ func replicaSchedulesEditsAndWake() async throws {
 }
 
 @Test @MainActor
+func ownerEditAdvancesTheNextVisitSend() throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.unsent = 1
+    store.progress = .wait(retryAtSeconds: 1300, relayNowSeconds: 1000)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    store.unsent = 2
+    store.sent = []
+    store.progress = .current
+    sync.tick(edited: true, now: start + .seconds(1))
+    sync.tick(now: start + .seconds(3))
+    #expect(store.sent == [])
+    sync.tick(now: start + .seconds(4))
+    #expect(store.sent == [2])
+}
+
+@Test @MainActor
 func flushSendsDuringEditWindow() throws {
     let (path, platform, store, slot) = try statusParts()
     store.recordPolls = true
@@ -1503,6 +1542,27 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
     }
 }
 
+@Test @MainActor
+func syncProfileRemovalsKeepLaterArrivals() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    var db: OpaquePointer?
+    #expect(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    #expect(sqlite3_exec(db, "INSERT INTO sync_profile_removals(message) VALUES('Travel'),('maps.test')", nil, nil, nil) == SQLITE_OK)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.profileRemovals?.message == "Travel\nmaps.test" }
+    let shown = try #require(model.status.profileRemovals)
+    #expect(sqlite3_exec(db, "INSERT INTO sync_profile_removals(message) VALUES('Work')", nil, nil, nil) == SQLITE_OK)
+    model.run { try $0.dismissProfileRemovals(through: shown.through) }
+    try await waitUntil { model.status.profileRemovals?.message == "Work" && !model.busy }
+    let next = try #require(model.status.profileRemovals)
+    model.run { try $0.dismissProfileRemovals(through: next.through) }
+    try await waitUntil { model.status.profileRemovals == nil && !model.busy }
+}
+
 @Test(arguments: [false, true]) @MainActor
 func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -1516,10 +1576,12 @@ func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     defer { model.detach() }
     sync.tick(now: .now)
     try await waitUntil { model.status.restoreNotice == notice && model.status.error == "Offline" }
+    let start = ContinuousClock.now
     let host = NSHostingView(rootView: SyncSettingsPane(model: model, openTab: { _, _ in Issue.record("Opened automatically") }))
     host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
     host.layoutSubtreeIfNeeded()
     #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
+    print("Sync pane with 500 notices, first layout: \(start.duration(to: .now))")
     if local {
         #expect(notice.heading == "Tab permanently deleted")
         #expect(notice.message == "“Notes” was already being deleted from Archive when you restored it.")
@@ -1665,6 +1727,7 @@ func restoreFailureIsVisibleEvenWhenPaused() async throws {
     for kind in ["normal", "review"] {
         let (path, platform, store, slot) = try statusParts()
         store.recordPolls = true
+        store.recentSpace = kind == "review" ? nil : "home"
         store.progress = kind == "review" ? .review(review: SyncResetReview(reason: .missingProofs, edits: 1, generation: 3)) : .current
         store.loss = SyncRestoreNotice(first: 0, count: 2, title: "Lost", url: "https://a.test/", reason: .remoteDeletion)
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1683,7 +1746,8 @@ func restoreFailureIsVisibleEvenWhenPaused() async throws {
         let before = height()
         model.openRestore(notice) { _, done in done(false) }
         try await waitUntil { height() > before }
-        #expect(model.status.restoreError == "Couldn’t open the tab. Try again.")
+        let expected = kind == "review" ? "Couldn’t open the tab. Create a space, then try again." : "Couldn’t open the tab. Try again."
+        #expect(model.status.restoreError == expected)
         store.dismissFailure = .Store(message: "Could not save")
         for all in [false, true] {
             model.dismissRestore(notice, all: all)
@@ -2167,7 +2231,7 @@ func restoredWriterInterruptsRotation(route: String) async throws {
     store.recordPolls = true
     let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
     let reason = "Restored sync writer"
-    let notice = "This Mac appears to be a restored copy. Review the replacement to sync again."
+    let notice = "This Mac was restored from a backup. It can’t send edits yet. Review the replacement to reconnect this Mac."
     let lost = route == "phrase" ? [] : [Data([3])]
     let first = make()
     let review = try first.reviewRotation(lost: lost)
@@ -2227,7 +2291,7 @@ func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick()
     try await waitUntil { model.status.restoredWriter != nil }
-    #expect(model.status.operationMessage == "This Mac appears to be a restored copy. Review the replacement to sync again.")
+    #expect(model.status.operationMessage == "This Mac was restored from a backup. It can’t send edits yet. Review the replacement to reconnect this Mac.")
     let old = try #require(model.status.restoredWriter?.device)
     let keep = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
         candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
@@ -2279,6 +2343,8 @@ func manualReplacementRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
+    var spoken: [String] = []
+    model.announceOperation = { spoken.append($0) }
     model.attach()
     defer { model.detach() }
     store.recordPolls = true
@@ -2286,11 +2352,18 @@ func manualReplacementRetry() async throws {
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick()
     try await waitUntil { model.status.restoredWriter != nil }
+    let history = "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing."
+    store.reviewError = .Sync(message: "Missing verified manifest", kind: .replacementHistoryNotCovered)
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.failureKind == .replacementHistoryNotCovered }
+    #expect(model.status.operationMessage == history && spoken.last == history)
+    #expect(syncErrorText(model.status) == nil && !model.status.retriesAutomatically)
     let preview = "The local or remote inputs need a new preview approval"
     store.reviewError = .Sync(message: preview, kind: .joinChanged)
     #expect(throws: CoreError.self) { try sync.reviewReplacement() }
-    try await waitUntil { model.status.error != nil }
-    #expect(model.status.failureKind == .joinChanged)
+    try await waitUntil { model.status.failureKind == .joinChanged }
+    #expect(spoken.contains("Checking sync history…"))
+    #expect(model.status.operationMessage != "Checking sync history…")
     #expect(model.status.error == "The sync group changed. Try again.")
     #expect(SyncSettingsPane.statusMessage(preview, pairing: true).contains("Review Workspace Merge"))
     store.reviewError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: 60))
@@ -2301,9 +2374,13 @@ func manualReplacementRetry() async throws {
     let old = try #require(model.status.restoredWriter?.device)
     let review = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
         candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
+    spoken.removeAll()
     store.replacementError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
     #expect(throws: CoreError.self) { try sync.confirmReplacement(review) }
     try await waitUntil { model.status.failureKind == .temporaryNetwork }
+    #expect(spoken.contains("Checking sync history…"))
+    #expect(model.status.operationMessage != "Checking sync history…")
+    #expect(model.status.operationMessage != history)
     #expect(syncErrorText(model.status) == "Can’t reach the sync server. Check your internet connection and try syncing again.")
     for delay: UInt64 in [61, 3599, 3601, 86400] {
         store.replacementError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: delay))
@@ -2369,7 +2446,7 @@ func failedReplacementChecksExplainHowToSyncAgain() async throws {
                                ("Sync stopped pending reset", text), ("Conflicting sync history", text),
                                ("database or disk is full", "database or disk is full"), ("Relay request failed", "Relay request failed"),
                                ("Replacement head changed", changed), ("Missing replacement rotation proofs", changed), ("Unknown roster revision", changed),
-                               ("Invalid saved sync state", fallback), ("Relay returned HTTP 404", "Relay returned HTTP 404"),
+                               ("Missing verified manifest", fallback), ("Invalid saved sync state", fallback), ("Relay returned HTTP 404", "Relay returned HTTP 404"),
                                ("store failed: Restore the missing profile folder “Sync-1” in User Data, then click Retry.", "Restore the missing profile folder “Sync-1” in User Data, then click Resume Replacement."),
                                ("store failed: A new profile folder disappeared or is no longer empty. Retry will create fresh folders.", "A new profile folder disappeared or is no longer empty. Resume Replacement will create fresh folders."),
                                ("store failed: Could not create an empty profile. No space left on device.", "Could not create an empty profile. No space left on device.")] {
@@ -2540,6 +2617,38 @@ func recoveryRefusalAndReviewSurviveRestart() async throws {
     #expect(try slot.read() == original)
     #expect(try slot.recoveryRead() == nil)
     #expect(store.polls.isEmpty && store.steps.isEmpty)
+}
+
+@Test @MainActor
+func recoveryShowsMacNotRemovedUntilOK() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    let devices = [Data(repeating: 0xab, count: 32)]
+    let initial = SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}")
+    store.recoverySteps = [.success(.needsApproval(initial: initial, notRemoved: devices)), .success(.installed)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    sync.tick()
+    try await waitUntil { model.status.recoveryAction == .reviewMerge }
+    let message = "Mac ababababab was not removed. In Devices, click Remove…"
+    #expect(model.status.notRemovedMessage == "Mac ababababab was not removed. When recovery finishes, you can remove it in Devices.")
+    #expect(model.status.removal == nil)
+    store.notRemoved = devices
+    store.removedDuringRecovery = true
+    try sync.resumeRecovery()
+    try await waitUntil { model.status.recovery == .installed && model.status.notRemovedMessage == message }
+    #expect(model.status.phraseNotice == nil)
+    #expect(model.status.rotation == .idle)
+    model.detach()
+    let reopened = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
+    reopened.attach()
+    defer { reopened.detach() }
+    try await waitUntil { reopened.status.notRemovedMessage == message }
+    reopened.run { try $0.dismissNotRemoved(devices) }
+    try await waitUntil { reopened.status.notRemovedMessage == nil && !reopened.busy }
+    #expect(store.notRemoved.isEmpty)
 }
 
 @Test @MainActor
@@ -3117,7 +3226,7 @@ func recoveryCardWaitsForCancelAndOffersRetryAfterRestart() async throws {
 }
 
 @Test(arguments: [SyncReplicaRecoveryStep.pending, .installed, .needsApproval(initial:
-    SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}"))]) @MainActor
+    SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}"), notRemoved: [])]) @MainActor
 func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot
@@ -3134,6 +3243,7 @@ func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async thro
     try await waitUntil { !model.busy }
     if case .needsApproval = step {
         #expect(model.status.recoveryAction == .reviewMerge)
+        #expect(model.status.notRemovedMessage == nil)
     } else {
         if step == .pending { sync.tick() }
         try await waitUntil { model.status.recovery == .installed }
@@ -3370,6 +3480,242 @@ func rotationPreparationNetworkFailureLeavesTheRosterAlone() async throws {
     #expect(model.error == "Relay request failed" && model.status.rotation == .idle)
 }
 
+@MainActor
+private final class PhraseAuthenticationFixture: RecoveryPhraseAuthentication {
+    var available = true
+    var availabilityError: Error?
+    var replies: [@Sendable (Bool, Error?) -> Void] = []
+    var invalidations = 0
+
+    func availability() -> (available: Bool, error: Error?) { (available, availabilityError) }
+    func authenticate(reply: @escaping @Sendable (Bool, Error?) -> Void) { replies.append(reply) }
+    func invalidate() { invalidations += 1 }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func recoveryPhraseAuthenticationPreflightShowsReason(hasError: Bool) throws {
+    let (path, platform, store, slot) = try statusParts()
+    let context = PhraseAuthenticationFixture()
+    context.available = false
+    let reason = LAError(.notInteractive)
+    if hasError { context.availabilityError = reason }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
+    model.revealPhrase()
+    guard case .failed(let message) = model.phraseReveal else {
+        Issue.record("Show Recovery Phrase did not explain why authentication is unavailable")
+        return
+    }
+    #expect(message == (hasError ? reason.localizedDescription : "This Mac can’t authenticate you."))
+    #expect(context.replies.isEmpty && !model.busy && model.error == nil)
+    #expect(model.phrase == nil && store.phraseReads == 0)
+}
+
+@Test(arguments: [true, false]) @MainActor
+func recoveryPhraseAuthenticationIgnoresLateSuccess(closePane: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.expectedPhraseNotice = nil
+    let first = PhraseAuthenticationFixture()
+    let second = PhraseAuthenticationFixture()
+    var contexts = [first, second]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { contexts.removeFirst() })
+    model.revealPhrase()
+    model.revealPhrase()
+    let reply = try #require(first.replies.first)
+    try #require(first.replies.count == 1 && contexts.count == 1)
+    guard case .authenticating = model.phraseReveal else {
+        Issue.record("The pending request is missing its authentication status")
+        return
+    }
+    #expect(model.busy && store.phraseReads == 0 && model.phrase == nil)
+    if closePane { model.detach() }
+    else { model.cancelPhraseAuthentication() }
+    #expect(first.invalidations == 1 && !model.busy)
+
+    model.revealPhrase()
+    reply(true, nil)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async {
+            sync.perform({ _ in }) { _ in continuation.resume() }
+        }
+    }
+    #expect(model.busy && model.phrase == nil && store.phraseReads == 0)
+    let retry = try #require(second.replies.first)
+    retry(true, nil)
+    try await waitUntil { !model.busy }
+    #expect(model.phrase?.words == "fixture" && store.phraseReads == 1)
+}
+
+@MainActor
+private func phraseWindow(_ model: SyncSettingsModel) -> NSWindow {
+    let window = SettingsWindow(contentRect: NSRect(x: -20000, y: -20000, width: 700, height: 900),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.animationBehavior = .none
+    window.contentViewController = NSHostingController(rootView: SyncSettingsPane(model: model))
+    window.orderFront(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    return window
+}
+
+@Test(arguments: ["Relay request failed", "The initial group changed. Review the workspace again."]) @MainActor
+func recoveryPhraseReadFailure(reason: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.expectedPhraseNotice = nil
+    store.phraseError = .Store(message: reason)
+    let context = PhraseAuthenticationFixture()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
+    var spoken: [String] = []
+    model.announceOperation = { spoken.append($0) }
+    model.status.active = true
+    model.revealPhrase()
+    let reply = try #require(context.replies.first)
+    reply(true, nil)
+    try await waitUntil { !model.busy }
+    let changed = reason != "Relay request failed"
+    let expected = changed ? "The recovery phrase changed again. Sync this Mac before showing it."
+        : "Can’t reach the sync server. Check your internet connection and try syncing again."
+    #expect(spoken == [expected])
+    #expect(model.phrase == nil && store.phraseReads == 1)
+    guard case .loadFailed(let message, let syncRequired) = model.phraseReveal else {
+        Issue.record("The read failure was missing from Devices")
+        return
+    }
+    #expect(message == expected && syncRequired == changed)
+    model.status.lastVerified = Date()
+    guard case .idle = model.phraseReveal else { Issue.record("The failure survived a successful sync"); return }
+}
+
+@Test @MainActor
+func recoveryPhraseWaitEndsWithTheOperation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let context = PhraseAuthenticationFixture()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { context })
+    let resume = DispatchSemaphore(value: 0)
+    defer { resume.signal() }
+    model.run { _ in _ = resume.wait(timeout: .now() + 5) }
+    model.revealPhrase()
+    let reply = try #require(context.replies.first)
+    reply(true, nil)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+    guard case .waitingForOperation = model.phraseReveal else {
+        Issue.record("The operation blocking the read was not explained")
+        return
+    }
+    #expect(model.busy && store.phraseReads == 0)
+    resume.signal()
+    try await waitUntil { !model.busy }
+    guard case .idle = model.phraseReveal else { Issue.record("Still asking the user to wait"); return }
+}
+
+@Test @MainActor
+func recoveryPhraseAuthenticationEndsWhenDevicesDisappears() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.expectedPhraseNotice = nil
+    store.recordPolls = true
+    let context = PhraseAuthenticationFixture()
+    let retry = PhraseAuthenticationFixture()
+    var contexts = [context, retry]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { contexts.removeFirst() })
+    let window = phraseWindow(model)
+    defer { window.close(); model.detach() }
+    model.attach()
+    sync.tick()
+    try await waitUntil { model.status.membershipAvailable }
+    window.contentView?.layoutSubtreeIfNeeded()
+    model.revealPhrase()
+    let reply = try #require(context.replies.first)
+    model.status.rotating = true
+    try await waitUntil { !model.busy }
+    #expect(!model.busy && context.invalidations == 1)
+    reply(true, nil)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async {
+            sync.perform({ _ in }) { _ in continuation.resume() }
+        }
+    }
+    #expect(model.phrase == nil && store.phraseReads == 0)
+    model.status.rotating = false
+    window.contentView?.layoutSubtreeIfNeeded()
+    model.revealPhrase()
+    let success = try #require(retry.replies.first)
+    success(true, nil)
+    try await waitUntil { window.attachedSheet != nil }
+    model.status.active = false
+    window.contentView?.layoutSubtreeIfNeeded()
+    await Task.yield()
+    #expect(model.phrase?.words == "fixture")
+}
+
+private final class PhraseCreationGroup: SyncGroupAction, @unchecked Sendable {
+    override func replicaPreview(backup: String, choices: String, platform: SyncPlatform) throws -> SyncInitialPreview {
+        let encoded = try SyncSettingsChoices().json()
+        return SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{\"choices\":\(encoded)}")
+    }
+
+    override func installReplica(workspace: WorkspaceStore, backup: String, approval: Data,
+                                 choices: String, platform: SyncPlatform) throws {}
+
+    override func deployment() -> SyncDeployment {
+        SyncDeployment(origin: "https://relay.test", generation: Data(count: 16), operator: Data(count: 32))
+    }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func recoveryPhraseAuthenticationCanRetryAfterCreation(closeWindow: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.expectedPhraseNotice = nil
+    let data = try #require(try slot.read(.group))
+    let original = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data)
+    let backup = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("before.sqlite").path
+    try store.initialSyncBackup(path: backup)
+    let saved = WorkspaceSync.SavedGroup(credentials: original.credentials, backup: backup, creator: true, replica: true)
+    try slot.save(JSONEncoder().encode(saved), as: .group)
+    let group = PhraseCreationGroup(noHandle: .init())
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
+                             restoreGroup: { _, _ in group }, installed: {})
+    let first = PhraseAuthenticationFixture()
+    let second = PhraseAuthenticationFixture()
+    var contexts = [first, second]
+    let model = SyncSettingsModel(sync: sync, makePhraseAuthentication: { contexts.removeFirst() })
+    let window = phraseWindow(model)
+    defer { if window.isVisible { window.close() } }
+    model.attach()
+    defer { model.detach() }
+    model.run({ try $0.preview(choices: "{}") })
+    try await waitUntil { model.preview != nil && !model.busy }
+    model.approvePreview()
+    if closeWindow {
+        window.close()
+        try await waitUntil { model.preview == nil }
+        #expect(first.replies.isEmpty && !model.busy && store.phraseReads == 0)
+        return
+    }
+    try await waitUntil { first.replies.count == 1 && model.preview == nil }
+    let failure = LAError(.authenticationFailed)
+    let reply = try #require(first.replies.first)
+    reply(false, failure)
+    try await waitUntil { !model.busy }
+    guard case .failed(let message) = model.phraseReveal else {
+        Issue.record("The authentication failure after creation did not explain how it ended")
+        return
+    }
+    #expect(message == failure.localizedDescription && model.error == nil)
+    #expect(model.status.active && model.phrase == nil && store.phraseReads == 0)
+
+    model.revealPhrase()
+    let retry = try #require(second.replies.first)
+    retry(true, nil)
+    try await waitUntil { !model.busy }
+    #expect(model.phrase?.words == "fixture" && store.phraseReads == 1)
+}
+
 @Test(arguments: ["done", "unchecked", "escape", "close", "quit", "changed"]) @MainActor
 func phraseNoticeFollowsTheDisplayedHash(exit: String) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -3527,9 +3873,24 @@ func cancelRecoveryWithChangedPhrase() async throws {
     #expect(status.movedNotice == nil)
     #expect(SyncSettingsPane.statusMessage("Sync group is full") == "This group already has 8 Macs. Remove one under Devices, then create a new invitation.")
     #expect(SyncSettingsPane.statusMessage("Recovery needs a free slot or an explicit removal") == "This group already has 8 Macs. Select a Mac you no longer use, then continue.")
-    for reason in ["The pairing invitation expired.", "This invitation expired before admission could be verified."] {
-        #expect(SyncSettingsPane.statusMessage(reason, pairing: true) == reason)
-    }
+    let expired = "The pairing invitation expired."
+    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == expired)
+}
+
+@Test func approvedPairingWaitsOnlyWhileTheInvitationCanStillWork() {
+    var status = WorkspaceSyncStatus()
+    status.resumingPairing = true
+    status.error = "Relay request failed"
+    #expect(status.canRetry && status.pairingWaitMessage == nil)
+    status.error = nil
+    #expect(!status.canRetry)
+    #expect(status.pairingWaitMessage == "Waiting for your other Mac to finish pairing.")
+    status.error = WorkspaceSyncStatus.invitationUnavailable
+    #expect(!status.canRetry && status.pairingWaitMessage == nil)
+    #expect(status.error == "This invitation is no longer valid. Click Cancel Pairing, then create a new invitation on your other Mac.")
+    status.error = nil
+    status.setupAvailable = true
+    #expect(status.pairingWaitMessage == nil)
 }
 
 @Test @MainActor
@@ -3768,6 +4129,25 @@ func invalidProposedTransitionRetry() async throws {
     #expect(message == "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again.")
 }
 
+@Test(arguments: ["Reset verification failed", "Invalid reset root"]) @MainActor
+func resetVerificationFailureMessage(_ reason: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.pollError = .Sync(message: reason, kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == reason && !model.status.receiving }
+    #expect(syncErrorText(model.status) == "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later.")
+    #expect(model.status.canRetryAutomatically)
+    store.pollError = nil
+    sync.tick(now: .now + .seconds(305))
+    try await waitUntil { model.status.error == nil && model.status.membershipAvailable }
+    #expect(store.polls.count == 2)
+}
+
 @Test @MainActor
 func signedRosterDepartureFloorMessage() async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -3952,4 +4332,13 @@ func archiveExpirySwitchesProfileWithoutWaiting() async throws {
     store.expiryGate.signal()
     await withCheckedContinuation { done in sync.perform({ _ in () }) { _ in done.resume() } }
     #expect(store.expiryWindows == ["w", "w"])
+}
+
+@Test func lostTabReasonsIdentifyExpiryAndAutomaticMatching() {
+    let expiry = SyncRestoreNotice(first: 0, count: 1, title: "Notes", url: nil, reason: .localExpiry)
+    #expect(expiry.heading == "Tab expired in Archive")
+    #expect(expiry.message == "“Notes” expired in Archive on this Mac before your change was sent.")
+    let reset = SyncRestoreNotice(first: 1, count: 1, title: "Trip", url: nil, reason: .automaticReset)
+    #expect(reset.heading == "Tab lost during sync")
+    #expect(reset.message == "“Trip” was lost during sync before this Mac could send your changes.")
 }

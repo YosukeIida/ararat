@@ -1160,3 +1160,377 @@ fn delayed_clear_renamed_behind_held_edit() {
 fn delayed_clear_renamed_held_tab() {
     delayed_clear(Delay::HeldTab)
 }
+
+fn viewing(split: bool) -> (Workspace, String) {
+    let mut w = seed();
+    w.create_space("w", "Home", "home").unwrap();
+    w.set_archive_after(Profile::Default, ArchiveAfter::Hours12);
+    w.create_tab("w", "https://left.test").unwrap();
+    let id = w.selected("w").unwrap().to_owned();
+    if split {
+        w.create_tab("w", "https://right.test").unwrap();
+        let right = w.selected("w").unwrap().to_owned();
+        w.make_split(&id, &right, ararat_core::model::SplitSide::Right).unwrap();
+    }
+    w.select_item_at("w", &id, NOW * 1000).unwrap();
+    (w, id)
+}
+
+fn update_rows(relay: &LocalState, start: usize) -> usize {
+    relay.commits.borrow()[start..].iter().map(|commit| {
+        let writes = commit_fields(commit)[5].as_array().unwrap();
+        assert!(!writes.is_empty());
+        6 + 2 * writes.len()
+    }).sum()
+}
+
+#[test]
+#[ignore = "24 hours of commits across four groups"]
+fn activity_viewing_day() {
+    for split in [false, true] {
+        for n in [2, 5] {
+            let relay = LocalState::default();
+            relay.restarts.set(1);
+            let keys = &[A, B, [50; 32], [51; 32], [52; 32]][..n];
+            let mut peers = Vec::new();
+            for &key in keys {
+                let p = Peer { db: Connection::open_in_memory().unwrap(), pins: MemoryPins::default() };
+                install_members(&p.db, &p.pins, key, 0, keys);
+                let (w, id) = viewing(split);
+                p.edit(&Workspace::default(), &w);
+                p.sync(&relay, key, NOW, &w).unwrap();
+                peers.push((p, key, w, id));
+            }
+            let start = relay.commits.borrow().len();
+            for hour in 1..=24 {
+                let t = NOW + hour * 3600;
+                relay.relay_time.set(t);
+                for (p, key, w, id) in &mut peers {
+                    let before = w.clone();
+                    assert!(w.refresh_selected_today((t - 1) * 1000).is_empty());
+                    assert_eq!(w.refresh_selected_today(t * 1000).len(), if split { 2 } else { 1 });
+                    p.edit(&before, w);
+                    let mut r = Replica::open(&p.db, &p.pins).unwrap();
+                    let due = r.schedule(t, false).unwrap().unwrap();
+                    assert!(due <= t + 3);
+                    let client = archive_client(&relay, *key);
+                    if let Progress::Wait(at) = r.sync(&client, &CONTENT, &CONTENT, due, 128, w).unwrap() {
+                        assert!(at <= t + 5, "{at} at {t}");
+                        r.sync(&client, &CONTENT, &CONTENT, at, 128, w).unwrap();
+                    }
+                    assert_eq!(r.pending(), 0);
+                    let mut remote = r.workspace(w).unwrap();
+                    remote.windows.clear();
+                    remote.auto_archive(t * 1000).unwrap();
+                    assert!(remote.items.contains_key(id));
+                    assert!(remote.archive().is_empty());
+                }
+            }
+            let rows = update_rows(&relay, start);
+            eprintln!("writers={n} split={split} rows={rows}");
+            assert_eq!(rows, n * 24 * if split { 10 } else { 8 });
+            let (p, key, _, _) = &peers[0];
+            let mut remote = p.sync(&relay, *key, NOW + 86460, &seed()).unwrap();
+            remote.windows.clear();
+            let last = (NOW + 86400) / 60 * 60_000;
+            remote.auto_archive(last + 43_200_000).unwrap();
+            for (_, _, _, id) in &peers { assert!(!remote.is_archived(id)); }
+            remote.auto_archive(last + 43_200_001).unwrap();
+            for (_, _, _, id) in &peers { assert!(remote.is_archived(id)); }
+        }
+    }
+}
+
+fn page_title(w: &mut Workspace, id: &str, t: u64) {
+    let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut w.items.get_mut(id).unwrap().kind else { panic!() };
+    *saved_title = Some(t.to_string());
+}
+
+#[test]
+fn activity_titles_survive_reopen_and_share_owner_edits() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (a, b) = (Peer::new(A), Peer::new(B));
+    let (mut w, id) = viewing(false);
+    a.edit(&Workspace::default(), &w);
+    a.sync(&relay, A, NOW, &w).unwrap();
+    let start = relay.commits.borrow().len();
+    let open = || Replica::open(&a.db, &a.pins).unwrap();
+    let mut r = open();
+    for elapsed in (5..=615).step_by(5) {
+        let before = w.clone();
+        page_title(&mut w, &id, elapsed);
+        r.queue_workspace(&before, &w).unwrap();
+        let t = NOW + elapsed;
+        let due = r.schedule(t, false).unwrap().unwrap();
+        if due <= t {
+            r.sync(&archive_client(&relay, A), &CONTENT, &CONTENT, t, 128, &w).unwrap();
+        }
+    }
+    assert_eq!(update_rows(&relay, start), 24);
+    drop(r);
+    let due = open().schedule(NOW + 620, true).unwrap().unwrap();
+    assert_eq!(due, NOW + 905);
+    a.sync(&relay, A, due, &w).unwrap();
+    let seen = b.sync(&relay, B, due + 1, &seed()).unwrap();
+    assert_eq!(seen.items[&id].kind, w.items[&id].kind);
+    for i in 1..=3 {
+        let t = due + 10 * i;
+        let before = w.clone();
+        page_title(&mut w, &id, t);
+        a.edit(&before, &w);
+        assert!(open().schedule(t, false).unwrap().unwrap() > t + 3);
+        let before = w.clone();
+        match i {
+            1 => w.rename_tab(&id, "owner").unwrap(),
+            2 => w.set_tab_url(&id, "https://new.test").unwrap(),
+            _ => w.archive_item(&id).unwrap(),
+        };
+        a.edit(&before, &w);
+        assert_eq!(open().schedule(t, false).unwrap(), Some(t + 3));
+        a.sync(&relay, A, t + 3, &w).unwrap();
+        let seen = b.sync(&relay, B, t + 4, &seed()).unwrap();
+        assert_eq!(seen.items[&id].kind, w.items[&id].kind);
+        assert_eq!(seen.items[&id].title, w.items[&id].title);
+        assert_eq!(seen.is_archived(&id), i == 3);
+    }
+}
+
+#[test]
+fn activity_edits_while_a_commit_is_unconfirmed_get_a_fresh_window() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    let w = seed();
+    r.queue(vec![edit("first")], vec![]).unwrap();
+    r.schedule(NOW, false).unwrap();
+    relay.interrupt_commit.set(true);
+    assert!(r.sync(&client, &CONTENT, &CONTENT, NOW + 10, 128, &w).is_err());
+    assert_eq!(r.send_status().unwrap().pending.sealed, 1);
+    r.queue(vec![edit("second")], vec![]).unwrap();
+    assert_eq!(r.schedule(NOW + 11, false).unwrap(), Some(NOW + 14));
+    assert_eq!(r.sync(&client, &CONTENT, &CONTENT, NOW + 11, 128, &w).unwrap(), Progress::Wait(NOW + 14));
+    r.queue(vec![edit("third")], vec![]).unwrap();
+    assert_eq!(r.schedule(NOW + 12, false).unwrap(), Some(NOW + 15));
+    r.sync(&client, &CONTENT, &CONTENT, NOW + 15, 128, &w).unwrap();
+    assert_eq!(r.pending(), 0);
+    assert_eq!(relay.commits.borrow().len(), 2);
+}
+
+#[test]
+#[ignore = "17,280 page title changes"]
+fn activity_title_day() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let (mut w, id) = viewing(false);
+    a.edit(&Workspace::default(), &w);
+    a.sync(&relay, A, NOW, &w).unwrap();
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    let start = relay.commits.borrow().len();
+    let mut sent = 0;
+    let b = Peer::new(B);
+    for elapsed in (5..=86400).step_by(5) {
+        let before = w.clone();
+        page_title(&mut w, &id, elapsed);
+        r.queue_workspace(&before, &w).unwrap();
+        let t = NOW + elapsed;
+        if r.schedule(t, false).unwrap().unwrap() <= t {
+            relay.relay_time.set(t);
+            r.sync(&archive_client(&relay, A), &CONTENT, &CONTENT, t, 128, &w).unwrap();
+            if r.pending() == 0 {
+                assert!(sent == 0 || elapsed - sent >= 300);
+                sent = elapsed;
+            }
+        }
+        if elapsed % 21600 == 0 {
+            b.sync(&relay, B, t, &seed()).unwrap();
+        }
+    }
+    let rows = update_rows(&relay, start);
+    eprintln!("title rows={rows}");
+    assert!((1..=5000).contains(&rows));
+    a.sync(&relay, A, NOW + 86700, &w).unwrap();
+    let seen = b.sync(&relay, B, NOW + 86701, &seed()).unwrap();
+    assert_eq!(seen.items[&id].kind, w.items[&id].kind);
+}
+
+#[test]
+fn activity_edit_during_commit_waits_for_the_next_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let pins = Arc::new(Names::default());
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    start(&Connection::open(&path).unwrap(), &pins.0, A);
+    drop(store);
+    let (store, mut w) = Store::open_pinned(&path, None, pins).unwrap();
+    let binding = w.bind_profile("Default", PROFILE).unwrap();
+    w.apply(&binding);
+    let mut ops = vec![binding];
+    ops.extend(w.create_space("w", "Home", "home").unwrap());
+    store.write_confirmed(ops).unwrap();
+    let mut next = Some(w.create_tab("w", "https://next.test").unwrap());
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let hook = Interleave {
+        relay: &relay,
+        on: "/commit",
+        f: RefCell::new(Box::new(|| {
+            if let Some(ops) = next.take() { store.write_confirmed(ops).unwrap(); }
+        })),
+    };
+    store.with_replica(|r| {
+        r.schedule(NOW, false)?;
+        let client = archive_client(&hook, A);
+        let result = r.sync(&client, &CONTENT, &CONTENT, NOW + 10, 128, &w)?;
+        assert_eq!(result, Progress::Wait(NOW + 13), "commits={} pending={}", relay.commits.borrow().len(), r.pending());
+        assert_eq!(relay.commits.borrow().len(), 1);
+        r.sync(&client, &CONTENT, &CONTENT, NOW + 13, 128, &w)?;
+        assert_eq!(r.pending(), 0);
+        assert_eq!(relay.commits.borrow().len(), 2);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn activity_titles_leave_the_verified_group_current() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let (mut w, id) = viewing(false);
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    r.queue_workspace(&Workspace::default(), &w).unwrap();
+    r.schedule(NOW, false).unwrap();
+    r.sync(&client, &CONTENT, &CONTENT, NOW + 3, 128, &w).unwrap();
+    for elapsed in (5..=30).step_by(5) {
+        let before = w.clone();
+        page_title(&mut w, &id, elapsed);
+        r.queue_workspace(&before, &w).unwrap();
+        relay.relay_time.set(NOW + elapsed);
+        assert_eq!(r.schedule(NOW + elapsed, false).unwrap(), Some(NOW + 303));
+        let flush = elapsed >= 20;
+        let cycle = r.sync_with_clock(&client, &CONTENT, &CONTENT, false, flush, &w, &mut None);
+        assert_eq!(cycle.sync.unwrap(), Progress::Current);
+        assert!(r.pending() > 0);
+    }
+    assert_eq!(relay.commits.borrow().len(), 1);
+}
+
+#[test]
+fn activity_titles_with_a_held_edit_leave_the_group_current() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let (mut w, id) = viewing(false);
+    w.create_tab("w", "https://large.test").unwrap();
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    r.queue_workspace(&Workspace::default(), &w).unwrap();
+    r.schedule(NOW, false).unwrap();
+    r.sync(&client, &CONTENT, &CONTENT, NOW + 3, 128, &w).unwrap();
+    let before = w.clone();
+    let large = w.selected("w").unwrap().to_owned();
+    w.items.get_mut(&large).unwrap().title = Some("x".repeat(LOG_LIMIT + 1));
+    r.queue_workspace(&before, &w).unwrap();
+    r.schedule(NOW + 3, false).unwrap();
+    r.sync(&client, &CONTENT, &CONTENT, NOW + 6, 128, &w).unwrap();
+    assert_eq!(r.send_status().unwrap().limit, Some(Limit::Oversized));
+    let start = relay.commits.borrow().len();
+    for elapsed in (5..=1200).step_by(5) {
+        let before = w.clone();
+        page_title(&mut w, &id, elapsed);
+        r.queue_workspace(&before, &w).unwrap();
+        let t = NOW + 3 + elapsed;
+        r.schedule(t, false).unwrap();
+        if elapsed % 15 == 0 {
+            relay.relay_time.set(t);
+            assert_eq!(r.sync(&client, &CONTENT, &CONTENT, t, 128, &w).unwrap(), Progress::Current);
+            assert_eq!(relay.commits.borrow().len() - start, elapsed as usize / 300);
+        }
+    }
+    assert_eq!(r.send_status().unwrap().limit, Some(Limit::Oversized));
+}
+
+#[test]
+fn activity_title_does_not_delay_a_signed_rename() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let (mut w, id) = viewing(false);
+    a.edit(&Workspace::default(), &w);
+    a.sync(&relay, A, NOW, &w).unwrap();
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    let before = w.clone();
+    w.rename_tab(&id, "owner").unwrap();
+    r.queue_workspace(&before, &w).unwrap();
+    r.schedule(NOW + 100, false).unwrap();
+    relay.interrupt_commit.set(true);
+    assert!(r.sync(&client, &CONTENT, &CONTENT, NOW + 103, 128, &w).is_err());
+    let retry = NOW + 110;
+    assert_eq!(r.schedule(retry, false).unwrap(), Some(retry));
+    let before = w.clone();
+    page_title(&mut w, &id, retry);
+    r.queue_workspace(&before, &w).unwrap();
+    assert_eq!(r.schedule(retry, false).unwrap(), Some(retry));
+    r.sync(&client, &CONTENT, &CONTENT, retry, 128, &w).unwrap();
+    assert_eq!(r.send_status().unwrap().pending.sealed, 0);
+    assert!(r.pending() > 0);
+}
+
+#[test]
+fn activity_selection_at_one_hour_starts_an_edit_window() {
+    for minutes in [59, 60] {
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        let a = Peer::new(A);
+        let (mut w, id) = viewing(false);
+        let mut r = Replica::open(&a.db, &a.pins).unwrap();
+        r.queue_workspace(&Workspace::default(), &w).unwrap();
+        r.schedule(NOW, false).unwrap();
+        r.sync(&archive_client(&relay, A), &CONTENT, &CONTENT, NOW + 3, 128, &w).unwrap();
+        let before = w.clone();
+        w.select_item_at("w", &id, NOW * 1000 + minutes * 60_000).unwrap();
+        r.queue_workspace(&before, &w).unwrap();
+        let expected = if minutes == 60 { NOW + 13 } else { NOW + 303 };
+        assert_eq!(r.schedule(NOW + 10, false).unwrap(), Some(expected));
+    }
+}
+
+#[test]
+fn activity_rapid_selection_of_old_tabs() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let (mut w, _) = viewing(false);
+    let mut ids = Vec::new();
+    for n in 0..60 {
+        w.create_tab("w", &format!("https://tab.test/{n}")).unwrap();
+        ids.push(w.selected("w").unwrap().to_owned());
+    }
+    w.last_selected.values_mut().for_each(|at| *at = (NOW - 7200) * 1000);
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    r.queue_workspace(&Workspace::default(), &w).unwrap();
+    r.schedule(NOW, false).unwrap();
+    r.sync(&client, &CONTENT, &CONTENT, NOW + 3, 128, &w).unwrap();
+    let start = relay.commits.borrow().len();
+    for (i, id) in ids.iter().enumerate() {
+        let t = NOW + 10 + i as u64;
+        let before = w.clone();
+        w.select_item_at("w", id, t * 1000).unwrap();
+        r.queue_workspace(&before, &w).unwrap();
+        let due = r.schedule(t, false).unwrap().unwrap();
+        assert!(due <= t + 3);
+        if due <= t || i + 1 == ids.len() {
+            r.sync(&client, &CONTENT, &CONTENT, due, 128, &w).unwrap();
+            assert_eq!(r.pending(), 0);
+        }
+    }
+    let rows = update_rows(&relay, start);
+    eprintln!("60 selections commits={} rows={rows}", relay.commits.borrow().len() - start);
+    assert!(rows < 60 * 8);
+}

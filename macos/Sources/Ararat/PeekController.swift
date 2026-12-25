@@ -1,6 +1,7 @@
 import AppKit
 import AraratEngineAPI
 import AraratKit
+import AraratUI
 
 @MainActor
 final class PeekController {
@@ -25,8 +26,8 @@ final class PeekController {
 
     init(runtime: Runtime) {
         self.runtime = runtime
-        card.onDismiss = { [weak self] in self?.dismiss() }
-        card.onPromote = { [weak self] in self?.promote() }
+        card.bar.onDismiss = { [weak self] in self?.dismiss() }
+        card.bar.onPromote = { [weak self] in self?.promote() }
     }
 
     func connect(_ adapter: EngineAdapter) {
@@ -38,6 +39,12 @@ final class PeekController {
             self?.route(tab: tab, activation: activation, crossSite: crossSite, destination: destination) ?? .unhandled
         }
         adapter.onRetainPeek = { [weak self] page, source in self?.retain(page, source: source) ?? false }
+        adapter.onTakeFocusFromPeek = { [weak self] page, reverse in
+            guard let self, let current = self.presented, current.page === page,
+                  self.canTraverse(current), self.card.bar.moveFocus(from: nil, reverse: reverse) else { return false }
+            current.focusOnFirstPaint = false
+            return true
+        }
         adapter.onPeekStateChanged = { [weak self] in self?.refresh() }
         if preferencesObserver == nil {
             preferencesObserver = NotificationCenter.default.addObserver(
@@ -193,12 +200,29 @@ final class PeekController {
         if let preferencesObserver { NotificationCenter.default.removeObserver(preferencesObserver) }
     }
 
-    private func handle(_ event: NSEvent) -> Bool {
-        guard let runtime, let window = runtime.host?.window(), window === event.window, window.isKeyWindow,
+    private var keyboardWindow: NSWindow? {
+        guard let runtime, let window = runtime.host?.window(), window.isKeyWindow,
               window.attachedSheet == nil, NSApp.modalWindow == nil, runtime.commandPresenter == nil,
-              runtime.container?.findBar.isHidden != false,
+              runtime.container?.findBar.isHidden != false else { return nil }
+        return window
+    }
+
+    private func canTraverse(_ preview: Preview) -> Bool {
+        guard runtime?.hasUsableHost == true, let window = keyboardWindow, card.window === window,
+              let view = preview.page.view, view.window === window, view.isDescendant(of: card),
+              !view.isHiddenOrHasHiddenAncestor else { return false }
+        return !preview.closing && !previews.isPromoting(preview) && !preview.page.failed
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        guard let window = keyboardWindow, window === event.window,
               (window.firstResponder as? any NSTextInputClient)?.hasMarkedText() != true,
               let presented, !presented.page.hasModalDialog else { return false }
+        if event.keyCode == 48, canTraverse(presented),
+           card.bar.handleTab(event, focusPage: presented.page.focusPage(reverse:)) {
+            presented.focusOnFirstPaint = false
+            return true
+        }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
         if event.keyCode == 53, modifiers.isEmpty { dismiss(); return true }
         if modifiers == .command {

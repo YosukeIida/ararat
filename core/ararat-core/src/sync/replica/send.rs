@@ -243,7 +243,7 @@ impl Image {
         Ok((clock, fields))
     }
 
-    fn shared_tree(&self, edits: &[Operation]) -> Result<Workspace> {
+    pub(super) fn shared_tree(&self, edits: &[Operation]) -> Result<Workspace> {
         let mut tree = Workspace::default();
         for key in self.state.winning().keys().chain(edits.iter().map(|op| &op.key)) {
             if key.kind == "profile_name" && key.schema == 1 {
@@ -1032,7 +1032,7 @@ impl Replica<'_> {
                 && at > now && !flush
             {
                 schedule.save(self.db)?;
-                return Ok(Progress::Wait(at));
+                return Ok(schedule.wait_progress(now, at));
             }
             let Some((count, mut batch, prepared)) = self.pack(&s, local, now, pace.is_some())?
             else {
@@ -1322,7 +1322,7 @@ fn clear_packet_includes_the_last_pane_and_parent_at_the_limit() -> Result<()> {
     mac.image.state.merge_verified(dot, &deps, clock, ops)?;
     parent.positions = array([array([bytes(dot.device), bytes(dot.incarnation), uint(dot.seq), bytes([0; 32])])]);
     mac.image.pin.stored.signed = encode(&parent.sign(&seed)?);
-    mac.image.queue_clear(&[x, pair.pane])?;
+    mac.image.queue_clear(&[x, pair.pane], &ws)?;
     let packet = mac.build(&session, &mac.image.queue[0], &ws, now + 1)?.unwrap();
     assert_eq!(list(&packet.writes)?.len(), 3);
     let used = packet.overhead() + encode(&packet.reads).len() + encode(&packet.writes).len() + encode(&packet.rows).len();
@@ -1561,7 +1561,7 @@ fn staged_pane_placement_skips_a_split_spared_by_clear() -> Result<()> {
     }
     let initial = changes(&Workspace::default(), &shared, &BTreeSet::new(), None)?.unwrap();
     apply_shared_edit(&mut mac, &session.keys, &initial, now)?;
-    mac.image.queue_clear(std::slice::from_ref(&pair.split))?;
+    mac.image.queue_clear(std::slice::from_ref(&pair.split), &shared)?;
     let deletion = mac.image.queue[0].clone();
     let packet = mac.build(&session, &deletion, &shared, now + 1)?.unwrap();
     mac.partition(&session.keys, &packet, &shared, now + 1)?;
@@ -1614,7 +1614,7 @@ fn pending_move_keeps_the_open_selected_tab_after_folder_deletion() -> Result<()
     apply_shared_edit(&mut mac, &session.keys, &removal, now + 1)?;
     let receive = |mac: &mut Replica<'_>, old: &State, released| {
         mac.persist(Change::Receive { rotated: false, state: old, map: &mac.image.map.clone(),
-            released, local_clear: BTreeSet::new(), foreign: BTreeSet::new(), removed: 0 })
+            released, local_deletions: BTreeMap::new(), foreign: BTreeSet::new(), removed: 0 })
     };
     receive(&mut mac, &old, BTreeSet::new())?;
     let check = |ws: &Workspace| {

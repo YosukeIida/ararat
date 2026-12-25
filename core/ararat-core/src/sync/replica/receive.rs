@@ -637,12 +637,12 @@ impl Replica<'_> {
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
         let mut released = BTreeSet::new();
-        let mut local_clear = BTreeSet::new();
+        let mut local_deletions = BTreeMap::new();
         if committed {
             self.image.receipt = None;
             self.image.attempt = None;
             if let Some(sent) = self.image.queue.pop_front() {
-                local_clear = self.image.committed_clear(&sent, local_dot);
+                local_deletions = self.image.committed_deletions(&sent, local_dot);
                 released.extend(sent.ops.into_iter().map(|op| op.key));
             }
         }
@@ -661,7 +661,7 @@ impl Replica<'_> {
         self.persist_anchored(Change::Receive {
             rotated: false,
             foreign,
-            local_clear,
+            local_deletions,
             removed,
             state: &old_state,
             map: &old_map,
@@ -671,11 +671,71 @@ impl Replica<'_> {
 }
 
 impl Image {
-    pub(super) fn committed_clear(&self, sent: &Intent, dot: Option<merge::Dot>) -> BTreeSet<Key> {
-        if !sent.action.clear() { return BTreeSet::new(); }
+    pub(super) fn committed_deletions(&self, sent: &Intent, dot: Option<merge::Dot>) -> BTreeMap<Key, RestoreLoss> {
+        let reason = match sent.action {
+            Action::Expire(_) => RestoreLoss::LocalExpiry,
+            Action::Clear | Action::ConfirmedClear => RestoreLoss::LocalClear,
+            _ => return BTreeMap::new(),
+        };
         sent.ops.iter().filter(|op| self.state.winning().get(&op.key).is_some_and(|entry|
             entry.operation.verb == Verb::Delete && Some(entry.dot) == dot
-        )).map(|op| op.key.clone()).collect()
+        )).map(|op| (op.key.clone(), reason)).collect()
+    }
+
+    pub(super) fn cancel_stale_archives(&mut self, local: &Workspace, foreign: &BTreeSet<String>, released: &mut BTreeSet<Key>) -> Result<()> {
+        let automatic = |row: &&crate::model::Item| row.archive.as_ref().is_some_and(|a| a.source == "automatic");
+        let changed: BTreeSet<_> = foreign.iter().flat_map(|id| local.ancestors(id))
+            .filter(automatic).map(|row| &row.id).collect();
+        let mut stale = BTreeSet::new();
+        if self.attempt.is_some() && let Some(first) = self.queue.front() {
+            stale.extend(first.ops.iter()
+                .filter(|op| op.key.kind == "item" && op.verb == Verb::Put)
+                .filter_map(|op| local.items.get(&op.key.id))
+                .filter(automatic).map(|row| &row.id));
+            if !stale.is_empty() {
+                let mut received = self.state.workspace(local)?;
+                received.repair_tree();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default().as_millis() as u64;
+                for op in received.auto_archive(now).map_err(|e| invalid(&e.0))? {
+                    if let crate::model::Op::Put(crate::model::Record::Item(row)) = op {
+                        stale.remove(&row.id);
+                    }
+                }
+            }
+        }
+        if changed.is_empty() && stale.is_empty() { return Ok(()); }
+        for (index, intent) in self.queue.iter_mut().enumerate() {
+            let signed = index == 0 && self.attempt.is_some();
+            let roots = if signed { &stale } else { &changed };
+            for i in (0..intent.ops.len()).rev() {
+                let op = &intent.ops[i];
+                if op.verb != Verb::Put || !roots.contains(&op.key.id) { continue; }
+                let Some(before) = item_body(&op.key, intent.before[i].as_deref())? else { continue };
+                let Some(mut after) = item_body(&op.key, op.body.as_deref())? else { continue };
+                if before.state != records::ItemState::Live || after.state != records::ItemState::Archived { continue; }
+                if after.archived_at != Some(local.items[&op.key.id].lifecycle_changed_at) { continue; }
+                if signed { self.attempt = None; }
+                if let Action::Capture { archived, .. } = &mut intent.action {
+                    archived.remove(&op.key.id);
+                }
+                after.state = before.state.clone();
+                after.source_today.clone_from(&before.source_today);
+                after.archived_at = before.archived_at;
+                after.retention = before.retention;
+                released.insert(op.key.clone());
+                intent.local.remove(&op.key);
+                if after == before {
+                    intent.remove_op(i);
+                } else {
+                    intent.ops[i].body = Some(serde_json::to_vec(&after)?);
+                }
+                intent.id = crypto::random()?;
+                intent.expires = 0;
+            }
+        }
+        self.queue.retain(|i| !i.ops.is_empty());
+        Ok(())
     }
 
     pub(super) fn protect_clear(&mut self, old: &State, foreign: &BTreeSet<String>) -> Result<()> {

@@ -79,6 +79,27 @@ pub(super) fn plan(
 }
 
 impl Intent {
+    fn visits_only(&self) -> bool {
+        matches!(self.action, Action::Edit) && self.ops.iter().zip(&self.before).all(|(op, before)| {
+            if op.verb != Verb::Put || op.key.schema != 1 { return false; }
+            if op.key.kind == "last_selected" {
+                let minute = |raw: &[u8]| match records::parse(&op.key, raw) {
+                    Ok(Some(records::Body::LastSelected(at))) => Some(at),
+                    _ => None,
+                };
+                return matches!((before.as_deref().and_then(minute), op.body.as_deref().and_then(minute)),
+                    (Some(old), Some(new)) if new.saturating_sub(old) < 60);
+            }
+            let (Ok(Some(mut old)), Ok(Some(new))) = (
+                item_body(&op.key, before.as_deref()), item_body(&op.key, op.body.as_deref())
+            ) else { return false };
+            let (records::ItemBodyKind::Tab { saved_title, .. }, records::ItemBodyKind::Tab { saved_title: title, .. })
+                = (&mut old.kind, &new.kind) else { return false };
+            saved_title.clone_from(title);
+            old == new
+        })
+    }
+
     pub(super) fn sendable_edit(&self) -> bool {
         self.plan.sendable() && !self.edits.is_empty()
     }
@@ -182,14 +203,24 @@ impl Pace {
     }
 
     pub(super) fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
-        let Some(tail) = image.queue.iter().rfind(|i| i.sendable_edit()) else {
+        let mut queued = image.queue.iter().skip(usize::from(image.attempt.is_some()))
+            .rev().filter(|i| i.sendable_edit());
+        let Some(tail) = queued.clone().find(|i| !i.visits_only()) else {
+            if image.attempt.is_some() { return Some(now.max(self.jitter_until)); }
+            if queued.next().is_some() {
+                self.window = None;
+                return Some(self.last.saturating_add(300).max(now).max(self.jitter_until));
+            }
             self.window = None;
             self.limit = None;
             return None;
         };
-        let (id, first, latest) = self.window.unwrap_or((tail.id, now, now));
-        let latest = if tail.id == id { latest } else { now };
-        self.window = Some((tail.id, first, latest));
+        let edit = *tail.edits.keys().next().unwrap();
+        let (id, first, latest) = self.window
+            .filter(|(id, _, _)| queued.any(|i| i.edits.contains_key(id)))
+            .unwrap_or((edit, now, now));
+        let latest = if edit == id { latest } else { now };
+        self.window = Some((edit, first, latest));
         Some(
             first
                 .saturating_add(10)
@@ -223,7 +254,7 @@ impl Pace {
         let due = if expiry {
             Some(now)
         } else {
-            self.observe(&replica.image, now).map(|at| if flush { self.jitter_until } else { at })
+            self.observe(&replica.image, now).map(|at| if flush && self.window.is_some() { self.jitter_until } else { at })
         };
         let reset = midnight(now);
         if let Some(Limit::Capacity(at)) = self.limit
@@ -294,7 +325,15 @@ impl Pace {
             ) => at = at.max(t),
             None => {}
         }
-        Ok((at > now).then_some(Progress::Wait(at)))
+        Ok((at > now).then(|| self.wait_progress(now, at)))
+    }
+
+    pub(super) fn wait_progress(&self, now: u64, at: u64) -> Progress {
+        if self.limit.is_none() && self.jitter_until <= now && self.window.is_none() {
+            Progress::Current
+        } else {
+            Progress::Wait(at)
+        }
     }
 
     pub(super) fn refused(&mut self, limit: Limit) {

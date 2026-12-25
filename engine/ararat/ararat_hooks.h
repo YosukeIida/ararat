@@ -19,6 +19,9 @@ namespace content { class WebContents; }
 namespace content { class NavigationThrottleRegistry; }
 class GURL;
 extern base::OnceClosure (*g_ararat_quit_url)(base::OnceClosure);
+namespace content { struct OpenURLParams; }
+extern bool (*g_ararat_take_little_window_focus)(content::WebContents*, bool);
+extern bool (*g_ararat_open_command_link)(content::WebContents*, const content::OpenURLParams&);
 extern bool (*g_ararat_adopt_link_peek)(content::WebContents*, const GURL&,
                                       std::unique_ptr<content::WebContents>&);
 extern base::OnceClosure (*g_ararat_page_translation)(content::WebContents*, std::u16string&);
@@ -60,6 +63,8 @@ class BrowserWindow;
 extern BrowserWindow* (*g_ararat_create_browser_window)(
     BrowserWindowInterface*);
 extern bool (*g_ararat_is_window)(BrowserWindowInterface*);
+extern bool (*g_ararat_is_shown_browser)(BrowserWindowInterface*);
+extern BrowserWindowInterface* g_ararat_empty_menu_browser;
 
 // chrome/browser/chrome_content_browser_client.cc hands the browser main parts
 // it created to this hook, and our layer adds its own extra parts through it.

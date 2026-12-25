@@ -160,7 +160,7 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
 
 public struct WorkspaceSyncStatus: Sendable {
     public enum Recovery: Sendable, Equatable {
-        case idle, unavailable, pending, review, needsApproval(SyncInitialPreview), installed, cancelled
+        case idle, unavailable, pending, review, needsApproval(SyncInitialPreview, notRemoved: [Data]), installed, cancelled
 
         public var blocksSync: Bool {
             switch self {
@@ -202,6 +202,14 @@ public struct WorkspaceSyncStatus: Sendable {
     public var reviewingPublication = false
     public var setupAvailable = false
     public var membershipAvailable = false
+    package static let invitationUnavailable = "This invitation is no longer valid. Click Cancel Pairing, then create a new invitation on your other Mac."
+
+    package var pairingWaitMessage: String? {
+        guard !setupAvailable else { return nil }
+        if !resumingPairing { return "Waiting for the other Mac." }
+        return error == nil ? "Waiting for your other Mac to finish pairing." : nil
+    }
+
     public var resumingPairing = false {
         didSet {
             if resumingPairing && canSetUp {
@@ -264,12 +272,15 @@ public struct WorkspaceSyncStatus: Sendable {
         guard checkingHistory, !sendPaused, !stalled else { return text }
         return text + (one ? ". It’ll be sent when the check finishes." : ". They’ll be sent when the check finishes.")
     }
+    package var replacementCheckHeading: String? {
+        checkPurpose == .replacement ? "Checking sync history…" : nil
+    }
     var historyHeading: String? {
         guard let check else { return nil }
         switch checkPurpose {
         case .receive: return check.step == "short" ? nil : "Checking history…"
         case .recovery: return "Checking history for recovery…"
-        case .replacement: return "Checking history before replacing this Mac’s key…"
+        case .replacement: return replacementCheckHeading
         }
     }
     public var historyDetail: String? {
@@ -295,13 +306,20 @@ public struct WorkspaceSyncStatus: Sendable {
     }
     public fileprivate(set) var resetReview: SyncResetReview?
     public fileprivate(set) var matched: String?
+    public fileprivate(set) var profileRemovals: SyncProfileRemovals?
+    public fileprivate(set) var profileRemovalsError: String?
     fileprivate struct Restores {
         var notice: SyncRestoreNotice?
+        var notRemoved: [Data] = []
         var readError: String?
         var actionError: String?
         var busy = false
     }
     fileprivate var restores = Restores()
+    public var notRemoved: [Data] {
+        if case .needsApproval(_, let ids) = recovery { return ids }
+        return recovery.blocksSync ? [] : restores.notRemoved
+    }
     public var restoreNotice: SyncRestoreNotice? { restores.notice }
     public var restoreBusy: Bool { restores.busy }
     public var restoreError: String? { restores.actionError }
@@ -331,6 +349,8 @@ public struct WorkspaceSyncStatus: Sendable {
             WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:
             "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
+        case "Reset verification failed", "Invalid reset root":
+            "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later."
         case "Invalid proposed transition":
             "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again."
         case "Invalid collection floor":
@@ -461,6 +481,7 @@ public struct WorkspaceSyncStatus: Sendable {
 
     fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
+        if error == Self.invitationUnavailable { return false }
         if failureKind == .reviewRequired { return active && error == Self.historyConflict && receiveStarted == nil }
         if case .relayBusy = failureKind, retriesAutomatically { return false }
         if error != nil && (resumingPairing || active && failureKind == .other) {
@@ -473,6 +494,10 @@ public struct WorkspaceSyncStatus: Sendable {
         retriesAutomatically && (receiveStarted == nil || resetInterrupted)
     }
 
+    fileprivate var resetVerificationFailed: Bool {
+        error == "Reset verification failed" || error == "Invalid reset root"
+    }
+
     package var retriesAutomatically: Bool {
         guard restoredWriter == nil else { return false }
         switch failureKind {
@@ -482,9 +507,9 @@ public struct WorkspaceSyncStatus: Sendable {
             return active && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true
         case .other:
-            return active && (error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
+            return active && (resetVerificationFailed || error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
                 error == "Relay returned HTTP 409")
-        case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
+        case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged, .replacementHistoryNotCovered: return false
         }
     }
 
@@ -641,6 +666,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let invitationLifetime: Duration
     @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
     @MainActor private var displayed = WorkspaceSyncStatus()
+    @MainActor private var removalRead: Task<Void, Never>?
     @MainActor private var restoreRead: Task<Void, Never>?
     @MainActor private(set) var pendingRead: Task<Void, Never>?
     @MainActor private var progressRead: Task<Void, Never>?
@@ -740,7 +766,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard let receive else { return }
         receive(.status(displayed))
         refreshDisplayedPending()
-        refreshRestoreNotice()
+        refreshNotices()
+        refreshProfileRemovals()
         queue.async {
             self.checkDisabled()
             let events = [self.pendingPreview, self.visiblePairApproval].compactMap { $0 }
@@ -751,6 +778,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     @MainActor private var archiveObservers: [UUID: @MainActor (Bool) -> Void] = [:]
+    @MainActor private var removalRevision: UInt64 = 0
     @MainActor private var archiveRevision: UInt64 = 0
 
     @MainActor package func observeArchive(id: UUID, _ receive: (@MainActor (Bool) -> Void)?) {
@@ -791,15 +819,40 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    @MainActor private func refreshRestoreNotice() {
-        restoreRead?.cancel()
-        restoreRead = Task {
+    @MainActor private func refreshProfileRemovals() {
+        removalRead?.cancel()
+        removalRead = Task {
             let result = await Task.detached { [store] in
-                Result { try store.replicaActive() ? store.replicaRestoreNotice() : nil }
+                Result { try store.syncProfileRemovals() }
             }.value
             guard !Task.isCancelled else { return }
             switch result {
             case .success(let notice):
+                displayed.profileRemovals = notice
+                displayed.profileRemovalsError = nil
+            case .failure(let error):
+                displayed.profileRemovalsError = message(error)
+            }
+            notify(.status(displayed))
+        }
+    }
+
+    public func dismissProfileRemovals(through: Int64) throws {
+        try store.dismissSyncProfileRemovals(through: through)
+        DispatchQueue.main.async { self.refreshProfileRemovals() }
+    }
+
+    @MainActor private func refreshNotices() {
+        restoreRead?.cancel()
+        restoreRead = Task {
+            let result = await Task.detached { [store] in
+                Result { try store.replicaActive() ? store.replicaNotices() : nil }
+            }.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let notices):
+                displayed.restores.notRemoved = notices?.notRemoved ?? []
+                let notice = notices?.restore
                 if notice?.first != displayed.restoreNotice?.first { displayed.restores.actionError = nil }
                 displayed.restores.notice = notice
                 displayed.restores.readError = nil
@@ -822,7 +875,9 @@ public final class WorkspaceSync: @unchecked Sendable {
     @MainActor public func finishRestore(_ notice: SyncRestoreNotice, all: Bool, opened: Bool = true) {
         guard opened else {
             displayed.restores.busy = false
-            displayed.restores.actionError = "Couldn’t open the tab. Try again."
+            displayed.restores.actionError = store.mostRecentSpace() == nil
+                ? "Couldn’t open the tab. Create a space, then try again."
+                : "Couldn’t open the tab. Try again."
             notify(.status(displayed))
             return
         }
@@ -838,6 +893,11 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             notify(.status(displayed))
         }
+    }
+
+    public func dismissNotRemoved(_ devices: [Data]) throws {
+        try store.dismissReplicaNotRemoved(devices: devices)
+        DispatchQueue.main.async { self.refreshNotices() }
     }
 
     public func dismissMatch() throws {
@@ -900,12 +960,20 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             pendingRead?.cancel()
             pendingRead = nil
+            let recovered = next.recovery == .installed && displayed.recovery != .installed
             let changed = next.receiveStarted != displayed.receiveStarted
             if !changed { next.check = displayed.check }
             if next.canSetUp && !store.replicaActive() {
                 restoreRead?.cancel()
             } else {
                 next.restores = displayed.restores
+            }
+            next.profileRemovals = displayed.profileRemovals
+            next.profileRemovalsError = displayed.profileRemovalsError
+            let installs = store.syncInstallCount()
+            if installs != removalRevision && !observers.isEmpty {
+                removalRevision = installs
+                refreshProfileRemovals()
             }
             let revision = store.archiveInstallCount()
             let archiveChanged = next.showsArchiveExpiry != displayed.showsArchiveExpiry || revision != archiveRevision
@@ -915,11 +983,9 @@ public final class WorkspaceSync: @unchecked Sendable {
                 for receive in archiveObservers.values { receive(next.showsArchiveExpiry) }
             }
             refreshDisplayedPending()
-            if changed {
-                watchProgress()
-                if next.receiveStarted == nil && !observers.isEmpty {
-                    refreshRestoreNotice()
-                }
+            if changed { watchProgress() }
+            if (recovered || (changed && next.receiveStarted == nil)) && !observers.isEmpty {
+                refreshNotices()
             }
             notify(.status(displayed))
         } else {
@@ -1174,7 +1240,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 } else {
                     status.recovery = .review
                 }
-            case .needsApproval(let initial): status.recovery = .needsApproval(initial)
+            case .needsApproval(let initial, let ids): status.recovery = .needsApproval(initial, notRemoved: ids)
             case .installed:
                 status = WorkspaceSyncStatus()
                 status.previousDevice = previous
@@ -1395,7 +1461,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         }
         if slot.hasSaved(.pairing) {
-            guard ContinuousClock.now >= nextSync else { return }
+            guard status.error != WorkspaceSyncStatus.invitationUnavailable, ContinuousClock.now >= nextSync else { return }
             do { try resumePairing() } catch { pairingFailed(error) }
             return
         }
@@ -1459,6 +1525,9 @@ public final class WorkspaceSync: @unchecked Sendable {
                 if !resumed, status.resetReview == nil, edited || (!receive && scheduledSend == nil), try store.replicaPending().edits > 0 {
                     let delay = try store.scheduleReplica(bytes: savedGroup.credentials, platform: platform, resumed: false)
                     scheduledSend = delay.map { now + .seconds(Double($0)) }
+                    if sendRetry != nil, let scheduledSend {
+                        pace.writesAfter = min(pace.writesAfter, scheduledSend)
+                    }
                 }
                 guard receive || sendDue() || (flush && scheduledSend != nil) else { return }
                 try tickReplica(at: now, flush: flush, periodic: !flush && !force && now >= pace.poll)
@@ -1476,6 +1545,8 @@ public final class WorkspaceSync: @unchecked Sendable {
                 case .temporaryNetwork, .temporaryDatabase:
                     nextSync = now
                     _ = pace.connectionFailed(at: now, jitter: Double.random(in: 0...3))
+                case .other where status.resetVerificationFailed:
+                    nextSync = pace.failed(status.error, at: max(now, .now), jitter: Double.random(in: 0...3))
                 case .other where status.retriesAutomatically:
                     pace.received(at: max(now, .now), jitter: 0)
                     nextSync = pace.receive
@@ -1706,7 +1777,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func resumePreview() throws {
-        if case .needsApproval(let initial) = status.recovery {
+        if case .needsApproval(let initial, _) = status.recovery {
             reviewChanged = true
             let choices = try Self.recoveredChoices(initial)
             recoveryProfiles = try Self.recoveryDirectories(choices)
@@ -2006,6 +2077,9 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func replacementFailure(_ error: Error) -> Error {
         guard let failure = error as? CoreError, let reason = failure.storeMessage else { return error }
+        if case .Sync(_, .replacementHistoryNotCovered) = failure {
+            return CoreError.Sync(message: "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing.", kind: .replacementHistoryNotCovered)
+        }
         if case let .Sync(_, .relayBusy(seconds)) = failure {
             let message: String
             if let seconds, seconds > 60, let time = SyncRotationLimit(retryAfter: seconds).retryTime {
@@ -2071,7 +2145,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         if saved.replacement != nil && status.replacementReason == nil { throw invalid("Finish replacing this Mac first.") }
         let review: Replacement
-        defer { emit(.status(status)) }
+        if status.failureKind == .replacementHistoryNotCovered { status.error = nil }
+        status.checkPurpose = .replacement
+        emit(.status(status))
+        defer {
+            status.checkPurpose = .receive
+            emit(.status(status))
+        }
         do {
             if let approved = saved.replacement {
                 review = Replacement(try store.refreshReplicaReplacement(credentials: saved.credentials, review: approved.review, platform: platform))
@@ -2115,9 +2195,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         status.replacementReason = approved.reason
         fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
+        status.checkPurpose = .replacement
         emit(.status(status))
         let before = store.syncInstallCount()
         defer {
+            status.checkPurpose = .receive
             if store.syncInstallCount() != before { installed() }
             emit(.status(status))
         }
@@ -2383,6 +2465,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             if status.resumingPairing { closePreview() }
             try slot.save(JSONEncoder().encode(cancellation), as: .pairing)
+            if status.error == WorkspaceSyncStatus.invitationUnavailable { status.error = nil }
             return try finishCancellation(cancellation)
         }
         stopPairing()
@@ -2463,7 +2546,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             guard status.devices.count < 8 else { return interruptPairing(invalid("Sync group is full")) }
             do { try requirePairingWriter() }
             catch {
-                status.approvalNotice = "This Mac isn’t up to date yet. Click Approve Pairing again when Connection shows Up to date."
+                status.approvalNotice = "This Mac is still syncing. When this message disappears, click Approve Pairing again."
                 emit(.status(status))
                 return
             }
@@ -2579,23 +2662,38 @@ public final class WorkspaceSync: @unchecked Sendable {
         let device = try SyncDeviceAction.restorePairingCredential(bytes: saved.device)
         status.resumingPairing = true
         emit(.status(status))
-        let action: SyncGroupAction
-        do {
-            action = try device.finishPairing(workspace: store, origin: saved.origin, generation: saved.generation,
-                                             operator: saved.operatorKey, rendezvous: saved.rendezvous, platform: platform)
-        } catch CoreError.Store(let message) where ["Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 404"].contains(message) {
-            let now = try device.pairingSeconds(deployment: deployment, platform: platform)
-            guard now < saved.expires else { throw invalid("This invitation expired before admission could be verified.") }
-            try device.pairingSend(deployment: deployment, rendezvous: saved.rendezvous, slot: saved.slot, ordinal: 4,
-                                   payload: saved.message, platform: platform)
-            nextSync = .now.advanced(by: .seconds(5))
+        func admission() throws -> SyncGroupAction? {
+            do {
+                return try device.finishPairing(workspace: store, origin: saved.origin, generation: saved.generation,
+                                                operator: saved.operatorKey, rendezvous: saved.rendezvous, platform: platform)
+            } catch CoreError.Store(let message) where ["Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 404"].contains(message) {
+                return nil
+            }
+        }
+
+        var action = try admission()
+        status.retryAt = nil
+        if action == nil {
+            if try device.pairingSeconds(deployment: deployment, platform: platform) < saved.expires {
+                do {
+                    try device.pairingSend(deployment: deployment, rendezvous: saved.rendezvous, slot: saved.slot, ordinal: 4,
+                                           payload: saved.message, platform: platform)
+                    status.error = nil
+                    nextSync = .now.advanced(by: .seconds(5))
+                    return
+                } catch CoreError.Store("Relay returned HTTP 404") {}
+            }
+            action = try admission()
+        }
+        guard let action else {
+            status.error = WorkspaceSyncStatus.invitationUnavailable
             return
         }
+        status.error = nil
         backup = saved.backup
         creator = false
         do {
             _ = try preparePreview(action, choices: "{}")
-            status.error = nil
         } catch {
             try deferJoin(.preview("{}", nil), error, now: .now)
         }

@@ -107,14 +107,20 @@ impl<'a> Creator<'a> {
         })
     }
 
-    fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest)> {
+    fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest, Option<State>)> {
         self.review_at(backup, choices, self.pin.hash())
     }
 
-    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest)> {
-        let local = read_backup(backup)?;
+    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<State>)> {
+        let db = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let local = storage::load(&db)?;
+        let previous = if !local.retired_profiles.is_empty() && installed(&db)? {
+            installed_image(&db)?.0.state_for_group(self.group)?
+        } else {
+            None
+        };
         let baseline = version(&local)?;
-        let mut preview = initial::replica_preview(self.group, &local, choices, &self.state)?;
+        let mut preview = initial::replica_preview(self.group, &local, choices, &self.state, previous.as_ref())?;
         preview.approved_content = digest(&pack(&(
             head,
             self.pairing.map(|(anchor, _)| anchor),
@@ -122,7 +128,7 @@ impl<'a> Creator<'a> {
             baseline,
             preview.approved_content,
         ))?);
-        Ok((preview, baseline))
+        Ok((preview, baseline, previous))
     }
 
     pub fn preview(&self, backup: &Path, choices: &Choices) -> Result<Preview> {
@@ -136,14 +142,15 @@ impl<'a> Creator<'a> {
         choices: &Choices,
         approval: Digest,
     ) -> Result<()> {
-        self.install_as(store, backup, choices, approval, Change::Install)
+        self.install_as(store, backup, choices, approval, None)
     }
 
     pub(super) fn install_as(
-        self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, change: Change<'_>,
+        self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, recovery: Option<&[Device]>,
     ) -> Result<()> {
-        let (mut preview, baseline) = self.review(backup, choices)?;
-        let recovering = matches!(change, Change::Recover);
+        let (mut preview, baseline, previous) = self.review(backup, choices)?;
+        let recovering = recovery.is_some();
+        let change = if recovering { Change::Recover } else { Change::Install };
         let changed = || if self.pairing.is_some() || recovering {
             storage::StoreError::join_changed()
         } else {
@@ -166,15 +173,22 @@ impl<'a> Creator<'a> {
         store.flush()?;
         let mut replica =
             Replica::new_install(db, pins, self.pin, self.directory, self.map, self.state)?;
+        if let Some(devices) = recovery.filter(|ids| !ids.is_empty()) {
+            replica.image.notices.push(Notice::NotRemoved { devices: devices.to_vec() });
+        }
         let mut independent = None;
         let prior = if installed(db)? {
             let old = retired(db, pins)?.ok_or_else(changed)?;
-            if self.pairing.is_none() && !matches!(change, Change::Recover) { return Err(changed()); }
+            if self.pairing.is_none() && !recovering { return Err(changed()); }
             old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
             replica.anchor = Some(db.query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| r.get(0))?);
             independent = Some(pins.read()?);
+            if previous.is_some() && previous != old.state_for_group(self.group)? { return Err(changed()); }
             true
-        } else { false };
+        } else {
+            if previous.is_some() { return Err(changed()); }
+            false
+        };
         replica.image.contact.installed = Some(replica.contact(seconds));
         let mut pending = preview.local_only.clone();
         let edit = crypto::random()?;
@@ -261,17 +275,22 @@ pub(super) fn retired(db: &Connection, pins: &dyn PinStorage) -> Result<Option<I
     Ok(retired_for(db, pins, None)?.map(|(image, _)| image))
 }
 
+fn installed_image(db: &Connection) -> Result<(Image, Vec<u8>)> {
+    let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
+        "SELECT image, anchor FROM sync_replica WHERE slot=0 AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=1)",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (image, ..) = Image::load(db, &raw, &anchor, None)?;
+    Ok((image, anchor))
+}
+
 fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device>) -> Result<Option<(Image, Option<Device>)>> {
     if !installed(db)? {
         if pins.read()?.is_some() { return Err(invalid("Missing replica for independent pin")); }
         return Ok(None);
     }
-    let (raw, anchor): (Vec<u8>, Vec<u8>) = db.query_row(
-        "SELECT image, anchor FROM sync_replica WHERE slot=0 AND NOT EXISTS (SELECT 1 FROM sync_replica WHERE slot=1)",
-        [], |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (mut image, anchor) = installed_image(db)?;
     let saved = pins.read()?;
-    let (mut image, ..) = Image::load(db, &raw, &anchor)?;
     if saved.as_ref() == Some(&anchor) && (image.removed || image.replaced_by.is_some()) {
         return Ok(Some((image, None)));
     }
@@ -316,6 +335,11 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
 }
 
 impl Image {
+    fn state_for_group(self, group: Group) -> Result<Option<State>> {
+        let prior = fixed::<16>(&tuple::<6>(&self.pin.manifest()?.scope)?[2])?;
+        Ok((prior == group).then_some(self.state))
+    }
+
     pub(super) fn check_previous_group(&self, roster: &Roster) -> Result<bool> {
         let prior = self.pin.manifest()?;
         let same = fixed::<16>(&tuple::<6>(&prior.scope)?[2])? == roster.group;
@@ -374,7 +398,7 @@ impl Store {
             return Ok(false);
         }
         self.with_replica_connection(|db, pins| {
-            let writer = Replica::load_writer(db, pins, true)?;
+            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             let local = writer.image.pin.stored.local;
             let restored = candidate.is_none() && roster.succeeds(old, local);
             if !restored && roster.tip().members.contains_key(&removed) { return Ok(false); }
@@ -390,7 +414,7 @@ impl Store {
 
     pub fn remember_replacement(&self, epoch: &Epoch, entries: &[Vec<u8>], old: Device, new: Device) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let writer = Replica::load_writer(db, pins, true)?;
+            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             if writer.image.pin.stored.local == new { return Ok(()); }
             if writer.image.pin.stored.local != old || epoch.roster().replacement_for(old) != Some(new) {
                 return Err(invalid("Missing signed replacement"));

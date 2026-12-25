@@ -42,10 +42,12 @@ fn deleted_while_open(windows: &[&str], renamed: bool, split: bool, one_row: boo
     assert_eq!(drain(b, &other, &peer.1), 0);
 
     let made = copies(b, url);
-    assert!(b.replica_restore_notice().unwrap().is_none());
+    assert!(b.replica_notices().unwrap().restore.is_none());
     assert_eq!(made.len(), 1, "the open page is kept once");
     assert_ne!(made[0], id);
     let view = b.store.replica_local().unwrap();
+    assert!(view.history_purges.values().any(|(_, item, _)| item == &id));
+    assert!(view.history_purges.values().all(|(_, item, _)| item != &made[0]));
     let space = view.space_of(&made[0]).unwrap();
     assert_eq!(view.items[&made[0]].membership.parent.as_ref(), Some(&space.today));
     assert_eq!(view.outline(&space.today)[0].1.id, made[0]);
@@ -66,7 +68,7 @@ fn interrupt_install(b: &WorkspaceStore, peer: &AdmittedPeer, other: &Arc<Mac>, 
 }
 
 fn interrupt_with_selection(b: &WorkspaceStore, peer: &AdmittedPeer, other: &Arc<Mac>, dir: &std::path::Path, id: &str, selected: &str) {
-    let old = b.replica_restore_notice().unwrap().map(|n| (n.first, n.count, n.url));
+    let old = b.replica_notices().unwrap().restore.map(|n| (n.first, n.count, n.url));
     let db = rusqlite::Connection::open(dir.join("b.sqlite")).unwrap();
     db.execute_batch(&format!("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
         WHEN NOT EXISTS(SELECT 1 FROM records WHERE kind='item' AND id='{id}')
@@ -76,7 +78,7 @@ fn interrupt_with_selection(b: &WorkspaceStore, peer: &AdmittedPeer, other: &Arc
     let local = b.store.replica_local().unwrap();
     assert!(local.items.contains_key(id));
     assert_eq!(local.selected("w"), Some(selected));
-    assert_eq!(b.replica_restore_notice().unwrap().map(|n| (n.first, n.count, n.url)), old);
+    assert_eq!(b.replica_notices().unwrap().restore.map(|n| (n.first, n.count, n.url)), old);
     db.execute_batch("DROP TRIGGER interrupt").unwrap();
 }
 
@@ -116,11 +118,13 @@ fn an_archive_received_first_clears_the_selection() {
     drain(&a, &mac, &group);
     drain(b, &other, &peer.1);
     assert_eq!(b.store.replica_local().unwrap().selected("w"), None);
+    assert!(b.pending_history_purges().unwrap().iter().all(|p| p.item != id));
     clear(&a, &id);
     advance(61_000);
     drain(&a, &mac, &group);
     drain(b, &other, &peer.1);
     assert!(copies(b, "https://page.test/").is_empty());
+    assert_eq!(b.pending_history_purges().unwrap().iter().filter(|p| p.item == id).count(), 1);
 }
 
 #[test]
@@ -167,14 +171,14 @@ fn staged_notice(navigate: bool, rename: bool) {
     assert_eq!(drain(b, &other, &peer.1), 0);
     assert!(b.store.replica_local().unwrap().spaces.is_empty());
     assert!(copies(b, "https://mine.test/").is_empty());
-    let notice = b.replica_restore_notice().unwrap().unwrap();
+    let notice = b.replica_notices().unwrap().restore.unwrap();
     assert_eq!(notice.count, 1);
     assert_eq!(notice.title, "Local name");
     assert_eq!(notice.url.as_deref(), Some("https://mine.test/"));
     assert!(matches!(notice.reason, crate::sync_actions::session::SyncRestoreLoss::RemoteDeletion));
     let b = open(&dir.join("b.sqlite"), other.clone());
     assert_eq!(drain(&b, &other, &peer.1), 0);
-    let again = b.replica_restore_notice().unwrap().unwrap();
+    let again = b.replica_notices().unwrap().restore.unwrap();
     assert_eq!((again.first, again.count, again.url), (notice.first, 1, notice.url.clone()));
     b.create_space(w(), "New".into(), "new".into()).unwrap();
     b.show_space(w(), "new".into()).unwrap();
@@ -194,7 +198,7 @@ fn staged_notice(navigate: bool, rename: bool) {
             assert_eq!(drain(&reopened, &other, &peer.1), 0);
             assert_eq!(drain(&a, &mac, &group), 0);
             assert_eq!(pages(&reopened), archive);
-            assert_eq!(reopened.replica_restore_notice().unwrap().unwrap().count, 1);
+            assert_eq!(reopened.replica_notices().unwrap().restore.unwrap().count, 1);
         }
         let reopened = open(&dir.join("b.sqlite"), other.clone());
         reopened.restore_item(w(), row.id.clone(), None).unwrap();
@@ -266,7 +270,7 @@ fn interrupted_receive_keeps_only_the_selected_tab() {
         assert_ne!(ids[0], id);
         assert_eq!(b.store.replica_local().unwrap().selected("w"), Some(ids[0].as_str()));
         assert!(copies(&b, "https://hidden.test/").is_empty());
-        assert!(b.replica_restore_notice().unwrap().is_none());
+        assert!(b.replica_notices().unwrap().restore.is_none());
     }
 }
 
@@ -276,7 +280,7 @@ fn restored_and_open_gets_a_new_tab_only() { restore_selected(true); }
 
 #[test]
 #[ignore]
-fn restored_and_selected_but_unloaded_gets_a_notice_only() { restore_selected(false); }
+fn restored_and_selected_but_unloaded_gets_a_new_tab_only() { restore_selected(false); }
 
 fn restore_selected(opened: bool) {
     use ararat_core::model::Lifecycle;
@@ -297,15 +301,10 @@ fn restore_selected(opened: bool) {
     advance(61_000);
     converge(&a, &mac, &group, &peer, &other);
     assert!(!b.store.replica_local().unwrap().items.contains_key(&id));
-    assert_eq!(copies(b, url).len(), usize::from(opened));
-    let notice = b.replica_restore_notice().unwrap();
-    if opened {
-        assert!(notice.is_none());
-    } else {
-        let notice = notice.unwrap();
-        assert_eq!(notice.count, 1);
-        assert_eq!(notice.url.as_deref(), Some(url));
-    }
+    let tabs = copies(b, url);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(b.store.replica_local().unwrap().selected("w"), Some(tabs[0].as_str()));
+    assert!(b.replica_notices().unwrap().restore.is_none());
 }
 
 #[test]
@@ -331,7 +330,7 @@ fn retired_profile_uses_another_space_before_a_notice() {
     let view = b.store.replica_local().unwrap();
     assert_eq!(view.selected("w"), Some(made[0].as_str()));
     assert_eq!(view.space_of(&made[0]).unwrap().profile.directory(), "Default");
-    assert!(b.replica_restore_notice().unwrap().is_none());
+    assert!(b.replica_notices().unwrap().restore.is_none());
 }
 
 #[test]
@@ -552,7 +551,7 @@ fn gap_edit(mode: &str) {
         assert!(!view.items.contains_key(&id));
         let kept: Vec<_> = view.items.values().filter(|item| matches!(&item.kind,
             ItemKind::Tab { url, .. } if url == "https://page.test/" || url == "https://edited.test/")).collect();
-        let notice = b.replica_restore_notice().unwrap();
+        let notice = b.replica_notices().unwrap().restore;
         if mode == "restored_unselected" {
             assert!(kept.is_empty());
             let notice = notice.unwrap();
@@ -715,7 +714,7 @@ fn repeat_page_deletion(remote: bool, no_destination: bool) {
         drain(b, &other, &peer.1);
         drain(&a, &mac, &group);
     }
-    let old = b.replica_restore_notice().unwrap().unwrap();
+    let old = b.replica_notices().unwrap().restore.unwrap();
     assert_eq!(old.count, 1);
     assert!(matches!((remote, old.reason), (true, SyncRestoreLoss::RemoteDeletion) | (false, SyncRestoreLoss::LocalClear)));
     assert!(!b.store.replica_local().unwrap().items.contains_key("small"));
@@ -746,7 +745,7 @@ fn repeat_page_deletion(remote: bool, no_destination: bool) {
         assert_eq!(drain(&b, &other, &peer.1), 0);
         assert_eq!(drain(&a, &mac, &group), 0);
     }
-    let notice = b.replica_restore_notice().unwrap().unwrap();
+    let notice = b.replica_notices().unwrap().restore.unwrap();
     assert_eq!(notice.url, old.url);
     assert_eq!(notice.count, 1 + u64::from(no_destination));
     for store in [&a, &b] {
@@ -762,4 +761,54 @@ fn repeat_page_deletion(remote: bool, no_destination: bool) {
     if no_destination {
         assert_eq!(lost_notices(&b), [("Current".into(), url.into())]);
     }
+}
+
+#[test]
+#[ignore]
+fn lost_moved_split_and_open_tabs() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let target = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "home").unwrap().pinned.clone();
+    a.create_space(w(), "Gone".into(), "gone".into()).unwrap();
+    a.show_space(w(), "gone".into()).unwrap();
+    let left = gone_tab(&a, "left");
+    let right = gone_tab(&a, "right");
+    let split = a.make_split(w(), right.clone(), left.clone(), crate::SplitSide::Right).unwrap().split;
+    let background = gone_tab(&a, "background");
+    let selected = gone_tab(&a, "selected");
+    converge(&a, &mac, &group, &peer, &other);
+    for id in [&split, &background, &selected] {
+        a.move_item(w(), id.clone(), target.clone(), 0, false).unwrap();
+    }
+    a.show_space(w(), "home".into()).unwrap();
+    a.select_item(w(), background.clone()).unwrap();
+    a.select_item(w(), selected.clone()).unwrap();
+    let view = a.store.replica_local().unwrap();
+    assert_eq!(view.selected("w"), Some(selected.as_str()));
+    assert_eq!(view.items[&background].lifecycle, ararat_core::model::Lifecycle::Open);
+    b.live_delete_space(w(), "gone".into()).unwrap();
+    b.show_space(w(), "home".into()).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    clear(b, &background);
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let a = restart(a, &dir, &mac);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    let made = copies(&a, "https://selected.test/");
+    assert_eq!(made.len(), 1);
+    assert_ne!(made[0], selected);
+    let mut notices = discarded_reasons(&a);
+    let mut expected = [&left, &right, &background].map(|id| format!("{id} RemoteDeletion"));
+    notices.sort();
+    expected.sort();
+    assert_eq!(notices, expected);
+    for store in [&a, b, &late.0] {
+        assert_eq!(copies(store, "https://selected.test/"), made);
+        for id in [&left, &right, &background, &selected] { assert!(!item_exists(store, id)); }
+        for name in ["left", "right", "background"] { assert!(copies(store, &format!("https://{name}.test/")).is_empty()); }
+    }
+    for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
 }

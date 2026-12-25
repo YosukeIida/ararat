@@ -734,14 +734,14 @@ impl Replica<'_> {
         self.image.handoff = Some((scope, hash, handoff));
         self.image.attempt = None;
         self.image.receipt = None;
-        let mut local_clear = BTreeSet::new();
+        let mut local_deletions = BTreeMap::new();
         if committed {
             let sent = self
                 .image
                 .queue
                 .pop_front()
                 .ok_or_else(|| invalid("Missing committed intent"))?;
-            local_clear = self.image.committed_clear(&sent, local_dot);
+            local_deletions = self.image.committed_deletions(&sent, local_dot);
         }
         for intent in &mut self.image.queue {
             intent.expires = 0;
@@ -758,7 +758,7 @@ impl Replica<'_> {
         self.reset_roster = None;
         self.admission = None;
         self.persist_anchored(Change::Receive {
-            state: &state, map: &map, released: BTreeSet::new(), local_clear, foreign, removed: 0, rotated: true,
+            state: &state, map: &map, released: BTreeSet::new(), local_deletions, foreign, removed: 0, rotated: true,
         }, replacement, |tx| {
             if successor.is_none() { Self::check_rotation(tx, installation.map(|v| v.0))?; }
             tx.execute("UPDATE sync_pace SET reservation=NULL, schedule=CASE WHEN schedule IS NOT NULL THEN ?1 END", [pack(&pace::Pace::default())?])?;
