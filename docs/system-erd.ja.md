@@ -270,7 +270,7 @@ erDiagram
 | 表 | 列 | 意味 |
 | --- | --- | --- |
 | `sync_initial_publish` | `only_row` | 唯一の行を識別する値（1） |
-| `sync_initial_publish` | `body` | 初回送信の再開に使う JSON．プレビュー，選択内容，リース，進捗，バックアップ先などを保持する |
+| `sync_initial_publish` | `body` | 旧版が残した再開用のJSON．更新時にバックアップ先を読み，行を削除する |
 | `sync_initial_edit` | `ordinal` | 初回送信中に加えた編集の再生順 |
 | `sync_initial_edit` | `body` | 統合したワークスペースを適用するときにキーを割り当て直す編集の JSON 配列 |
 | `sync_local_key` | `kind` | この ID を送信対象から外すために記録した同期キーの種別 |

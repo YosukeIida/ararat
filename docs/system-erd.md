@@ -272,7 +272,7 @@ erDiagram
 | Table | Column | Meaning |
 | --- | --- | --- |
 | `sync_initial_publish` | `only_row` | Singleton key (1) |
-| `sync_initial_publish` | `body` | JSON state for resuming publication, including the preview, choices, lease, cursor, and backup path |
+| `sync_initial_publish` | `body` | Resume state left by an older version. The upgrade reads its backup path and deletes the row. |
 | `sync_initial_edit` | `ordinal` | Replay order for edits made during initial publication |
 | `sync_initial_edit` | `body` | JSON array of edits to remap when installing the merged workspace |
 | `sync_local_key` | `kind` | Sync key type excluded from publication for this ID |
