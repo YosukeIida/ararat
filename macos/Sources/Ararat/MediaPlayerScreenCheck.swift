@@ -389,7 +389,7 @@ extension Runtime {
                 guard let item = first.itemId else { throw failure("unmapped media tab") }
                 mediaStep("creating split")
                 let split = await withCheckedContinuation { reply in
-                    adapter.makeSplit(dragged: away.id, target: item, side: .right) { reply.resume(returning: $0) }
+                    adapter.makeSplit(dragged: away.id, target: item, side: .right) { reply.resume(returning: $0 != nil) }
                 }
                 guard split else { throw failure("create split") }
                 try await expect("visible sibling excluded") {

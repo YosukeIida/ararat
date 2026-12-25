@@ -957,8 +957,8 @@ extension Runtime {
             check.report("beforeunload_stay_keeps_row", space.today.map(\.id) == check.stayRowOrder)
             guard let other = row("today-c") else { return }
             step(42)
-            adapter?.makeSplit(dragged: other.id, target: check.commandWId, side: .right) { made in
-                if !made { check.report("clear_today_stay_keeps_one_pane_split", false) }
+            adapter?.makeSplit(dragged: other.id, target: check.commandWId, side: .right) { snapshot in
+                if snapshot == nil { check.report("clear_today_stay_keeps_one_pane_split", false) }
             }
         case 42:
             guard let core = sidebarCheckCore(), let space = core.spaces.first(where: { $0.id == core.shownSpaceId }),
