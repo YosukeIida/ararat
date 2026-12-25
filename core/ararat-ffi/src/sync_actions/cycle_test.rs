@@ -7650,15 +7650,14 @@ fn orphan_recovery(case: &str) {
     }
     let saved = record();
     mac.recovery_clear(plan).unwrap();
+    if case == "freeze" {
+        assert!(matches!(stage_recovery(&open_b(), &mac, &group, dir.join("early").display().to_string(), vec![]),
+            Err(CoreError::Store { message }) if message == "Finish the pending recovery first"));
+        assert!(mac.recovery_read().unwrap().is_none() && saved == record());
+    }
     let mut ka = group.credential_bytes().unwrap();
     settle_copy(&a, &owner, &mut ka);
     let mut current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
-    if case == "freeze" {
-        assert!(matches!(stage_recovery(&open_b(), &mac, &current, dir.join("early").display().to_string(), vec![]),
-            Err(CoreError::Store { message }) if message == "Finish the pending recovery first"));
-        assert!(mac.recovery_read().unwrap().is_none() && saved == record());
-        advance(61_000);
-    }
     if case == "joined" || case == "broken" {
         assert!(stage_recovery(&open_b(), &mac, &current, dir.join("denied").display().to_string(), vec![]).is_err());
         assert!(mac.recovery_read().unwrap().is_none());
