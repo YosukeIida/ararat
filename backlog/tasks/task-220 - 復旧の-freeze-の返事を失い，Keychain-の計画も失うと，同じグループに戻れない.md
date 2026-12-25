@@ -1,10 +1,12 @@
 ---
 id: TASK-220
 title: 復旧の freeze の返事を失い，Keychain の計画も失うと，同じグループに戻れない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T12:45:24Z'
-labels: []
+updated_date: '2026-12-25T13:08:23Z'
+labels:
+  - unit:recovery-late-add-exits
 dependencies:
   - TASK-140
 priority: medium
@@ -23,3 +25,9 @@ ordinal: 226000
 - [ ] #2 期限の前は，今のまま待つように案内する
 - [ ] #3 手元のタブと未送信の編集が残る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 213 と 220 を 1 つの子（Codex，recovery-late-add-exits）に渡した
+<!-- SECTION:NOTES:END -->
