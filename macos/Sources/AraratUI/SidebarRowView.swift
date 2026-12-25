@@ -744,6 +744,10 @@ final class SidebarRowView: NSView {
             } else { action(row) }
         }
     }
+    func cancelPress() {
+        trackingPress = false
+        pressed = false
+    }
     override func otherMouseUp(with event: NSEvent) {
         if event.buttonNumber == 2 && acceptsKeyboardFocus && (row.kind == .tab || (row.kind == .split && !pinned)) { onClose?(row.id) }
     }
