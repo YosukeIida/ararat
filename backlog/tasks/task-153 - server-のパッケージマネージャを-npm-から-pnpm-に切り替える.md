@@ -1,11 +1,12 @@
 ---
 id: TASK-153
 title: server/ のパッケージマネージャを npm から pnpm に切り替える
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T14:11:12Z'
-updated_date: '2026-12-24T20:24:00Z'
-labels: []
+updated_date: '2026-12-25T10:37:50Z'
+labels:
+  - unit:server-pnpm
 dependencies:
   - TASK-186
   - TASK-194
@@ -34,3 +35,9 @@ Node は残す（cf は Bun のランタイムに対応していない）．パ�
 - [ ] #5 pnpm install --frozen-lockfile の後，中継サーバーの試験が失敗 0 件．各 mode の cf deploy --dry-run の Worker の設定が切り替え前と同じで，デプロイ前の環境変数の検査も効く
 - [ ] #6 server/.gitignore の /.wrangler/ を削除する．cf が読む WRANGLER_ で始まる環境変数の検査は残す
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 待っていた公開が済んだので，子（DeepSeek）に渡した
+<!-- SECTION:NOTES:END -->
