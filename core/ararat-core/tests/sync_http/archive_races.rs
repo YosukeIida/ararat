@@ -1393,3 +1393,109 @@ fn activity_edit_during_commit_waits_for_the_next_batch() {
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn activity_titles_leave_the_verified_group_current() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let (mut w, id) = viewing(false);
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    r.queue_workspace(&Workspace::default(), &w).unwrap();
+    r.schedule(NOW, false).unwrap();
+    r.sync(&client, &CONTENT, &CONTENT, NOW + 3, 128, &w).unwrap();
+    for elapsed in (5..=30).step_by(5) {
+        let before = w.clone();
+        page_title(&mut w, &id, elapsed);
+        r.queue_workspace(&before, &w).unwrap();
+        relay.relay_time.set(NOW + elapsed);
+        assert_eq!(r.schedule(NOW + elapsed, false).unwrap(), Some(NOW + 303));
+        let flush = elapsed >= 20;
+        let cycle = r.sync_with_clock(&client, &CONTENT, &CONTENT, false, flush, &w, &mut None);
+        assert_eq!(cycle.sync.unwrap(), Progress::Current);
+        assert!(r.pending() > 0);
+    }
+    assert_eq!(relay.commits.borrow().len(), 1);
+}
+
+#[test]
+fn activity_title_does_not_delay_a_signed_rename() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let (mut w, id) = viewing(false);
+    a.edit(&Workspace::default(), &w);
+    a.sync(&relay, A, NOW, &w).unwrap();
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    let before = w.clone();
+    w.rename_tab(&id, "owner").unwrap();
+    r.queue_workspace(&before, &w).unwrap();
+    r.schedule(NOW + 100, false).unwrap();
+    relay.interrupt_commit.set(true);
+    assert!(r.sync(&client, &CONTENT, &CONTENT, NOW + 103, 128, &w).is_err());
+    let retry = NOW + 110;
+    assert_eq!(r.schedule(retry, false).unwrap(), Some(retry));
+    let before = w.clone();
+    page_title(&mut w, &id, retry);
+    r.queue_workspace(&before, &w).unwrap();
+    assert_eq!(r.schedule(retry, false).unwrap(), Some(retry));
+    r.sync(&client, &CONTENT, &CONTENT, retry, 128, &w).unwrap();
+    assert_eq!(r.send_status().unwrap().pending.sealed, 0);
+    assert!(r.pending() > 0);
+}
+
+#[test]
+fn activity_selection_at_one_hour_starts_an_edit_window() {
+    for minutes in [59, 60] {
+        let relay = LocalState::default();
+        relay.restarts.set(1);
+        let a = Peer::new(A);
+        let (mut w, id) = viewing(false);
+        let mut r = Replica::open(&a.db, &a.pins).unwrap();
+        r.queue_workspace(&Workspace::default(), &w).unwrap();
+        r.schedule(NOW, false).unwrap();
+        r.sync(&archive_client(&relay, A), &CONTENT, &CONTENT, NOW + 3, 128, &w).unwrap();
+        let before = w.clone();
+        w.select_item_at("w", &id, NOW * 1000 + minutes * 60_000).unwrap();
+        r.queue_workspace(&before, &w).unwrap();
+        let expected = if minutes == 60 { NOW + 13 } else { NOW + 303 };
+        assert_eq!(r.schedule(NOW + 10, false).unwrap(), Some(expected));
+    }
+}
+
+#[test]
+fn activity_rapid_selection_of_old_tabs() {
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let a = Peer::new(A);
+    let client = archive_client(&relay, A);
+    let (mut w, _) = viewing(false);
+    let mut ids = Vec::new();
+    for n in 0..60 {
+        w.create_tab("w", &format!("https://tab.test/{n}")).unwrap();
+        ids.push(w.selected("w").unwrap().to_owned());
+    }
+    w.last_selected.values_mut().for_each(|at| *at = (NOW - 7200) * 1000);
+    let mut r = Replica::open(&a.db, &a.pins).unwrap();
+    r.queue_workspace(&Workspace::default(), &w).unwrap();
+    r.schedule(NOW, false).unwrap();
+    r.sync(&client, &CONTENT, &CONTENT, NOW + 3, 128, &w).unwrap();
+    let start = relay.commits.borrow().len();
+    for (i, id) in ids.iter().enumerate() {
+        let t = NOW + 10 + i as u64;
+        let before = w.clone();
+        w.select_item_at("w", id, t * 1000).unwrap();
+        r.queue_workspace(&before, &w).unwrap();
+        let due = r.schedule(t, false).unwrap().unwrap();
+        assert!(due <= t + 3);
+        if due <= t || i + 1 == ids.len() {
+            r.sync(&client, &CONTENT, &CONTENT, due, 128, &w).unwrap();
+            assert_eq!(r.pending(), 0);
+        }
+    }
+    let rows = update_rows(&relay, start);
+    eprintln!("60 selections commits={} rows={rows}", relay.commits.borrow().len() - start);
+    assert!(rows < 60 * 8);
+}

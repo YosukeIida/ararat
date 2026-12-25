@@ -176,3 +176,21 @@ fn activity_before_unseen_timer_and_clear() {
         if restore { assert_eq!(b.view().items[&id].title.as_deref(), Some("keep")); }
     }
 }
+
+#[test]
+fn activity_reopened_tab_reaches_the_other_mac_before_auto_archive() {
+    let (relay, a, b, id) = pair();
+    let late = a.view().last_selected[&id] + 12 * 3_600_000 + 120_000;
+    let due = |at| b.store.with_replica(|r| r.schedule(at, false)).unwrap().unwrap();
+    b.edit(|w| w.create_tab("w", "https://z.test").unwrap());
+    b.sync(&relay, due(NOW + 100));
+    b.edit(|w| w.select_item_at("w", &id, late).unwrap());
+    assert_eq!(due(NOW + 110), NOW + 113);
+    b.sync(&relay, NOW + 113);
+    a.sync(&relay, NOW + 116);
+    a.edit(|w| w.auto_archive(late).unwrap());
+    a.sync(&relay, NOW + 120);
+    b.sync(&relay, NOW + 131);
+    assert!(!b.view().is_archived(&id));
+    assert_eq!(b.view().selected("w"), Some(id.as_str()));
+}

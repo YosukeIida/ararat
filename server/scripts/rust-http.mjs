@@ -244,7 +244,7 @@ const tests = cycle ? large ? ["sync_actions::cycle_test::split_test::twenty_tho
   "bad_page_signature_retries_without_review", "fork_stops_scheduling_and_reports_conflicting_history",
   "discarded_restore_does_not_report_a_workspace_match",
   "authorization_after_removal", "rotated_roster_after_unauthorized_page",
-  "rotation_after_lost_commit", "rotation_after_unsent_commit", "rotation_after_saved_receipt", "sponsor_installs_before_clearing_rotation", "sponsor_installs_after_lost_switch", "rotation_during_pairing", "pairing_after_two_rotations_with_deletion", "rotation_resumes_after_disconnect_and_daily_limit", "rotation_restarts_after_second_switch", "rotation_page_budget_resumes_at_midnight",
+  "rotation_during_title_changes", "rotation_after_lost_commit", "rotation_after_unsent_commit", "rotation_after_saved_receipt", "sponsor_installs_before_clearing_rotation", "sponsor_installs_after_lost_switch", "rotation_during_pairing", "pairing_after_two_rotations_with_deletion", "rotation_resumes_after_disconnect_and_daily_limit", "rotation_restarts_after_second_switch", "rotation_page_budget_resumes_at_midnight",
   "collected_rotation_without_edits", "collected_rotation_replaces_old_confirmation",
   "ordinary_commit_before_rotation_preserves_edits", "reset_after_collected_rotation", "replica_replacement_before_rotation",
   "replica_replacement_after_lost_reply", "replica_replacement_without_pins",

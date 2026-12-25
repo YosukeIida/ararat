@@ -5989,6 +5989,34 @@ fn rotation_follow_keeps_base_on_admission() {
 
 #[test]
 #[ignore]
+fn rotation_during_title_changes() {
+    let (a, mac, _, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    a.schedule_replica(keys.clone(), mac.clone(), true).unwrap();
+    let sync = |flush| a.run_replica_sync(keys.clone(), mac.clone(), false, flush).unwrap();
+    for n in 0..=4 {
+        advance(5000);
+        update_page_title(&a, &format!("Reading {n}"));
+        let cycle = sync(n >= 3);
+        assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+        assert_eq!(cycle.pending > 0, n != 0);
+    }
+    let review = a.review_replica_rotation(keys.clone(), vec![], mac.clone()).unwrap();
+    a.prepare_replica_rotation(keys.clone(), review, vec![], mac.clone()).unwrap();
+    for n in 5..15 {
+        advance(5000);
+        update_page_title(&a, &format!("Reading {n}"));
+        if matches!(a.advance_replica_rotation(keys.clone(), false, mac.clone()).unwrap(),
+            SyncReplicaRotation::Installing) { break; }
+    }
+    let SyncReplicaProgress::Rotated { credentials } = sync(true).progress else { panic!() };
+    let installed = a.run_replica_sync(credentials, mac, false, true).unwrap();
+    assert!(matches!(installed.progress, SyncReplicaProgress::Current));
+    assert_eq!(installed.pending, 0);
+}
+
+#[test]
+#[ignore]
 fn replica_rotation_actions() {
     let (a, mac, dir, group) = creator();
     let old = group.credential_bytes().unwrap();
@@ -6840,11 +6868,11 @@ fn recovery_rotation_new_head_lost_reply() { recovery_edit(false, true, true); }
 #[ignore]
 fn recovery_rotation_new_content() { recovery_edit(true, false, true); }
 
-fn update_recovery_title(a: &WorkspaceStore) {
+fn update_page_title(a: &WorkspaceStore, title: &str) {
     let mut w = a.workspace.lock().unwrap();
     let mut item = w.items.values().find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).unwrap().clone();
     let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else { unreachable!() };
-    *saved_title = Some("Updated".into());
+    *saved_title = Some(title.into());
     let op = Op::Put(Record::Item(item));
     w.apply(&op);
     a.store.write_confirmed(vec![op]).unwrap();
@@ -6917,7 +6945,7 @@ fn interrupted_plan(case: &str) {
     }
     let current = if case == "refresh" {
         advance(61_000);
-        update_recovery_title(&a);
+        update_page_title(&a, "Updated");
         a.run_replica_sync(group.credential_bytes().unwrap(), owner, true, true).unwrap();
         mac.stop_after_plan.store(true, SeqCst);
         assert!(next().is_err());
@@ -6976,7 +7004,7 @@ fn recovery_edit(changed: bool, lose: bool, rotate: bool) {
     if changed {
         a.create_tab("w".into(), "https://changed.test/".into()).unwrap();
     } else {
-        update_recovery_title(&a);
+        update_page_title(&a, "Updated");
     }
     a.run_replica_sync(group.credential_bytes().unwrap(), owner, true, true).unwrap();
     let route = if rotate { "/switch" } else { "/devices" };
