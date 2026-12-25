@@ -16,8 +16,8 @@ func peekBarTraversesVisibleButtonsAndPressesOnce() throws {
     window.contentView = bar
     let buttons = [bar.back, bar.forward, bar.promote, bar.close]
     for (button, name) in zip(buttons, ["Back", "Forward", "Open as Tab", "Close Peek"]) {
-        #expect(button.isAccessibilityElement())
-        #expect(button.accessibilityRole() == .button)
+        let cell = try #require(NSAccessibility.unignoredDescendant(of: button) as? NSButtonCell)
+        #expect(cell.accessibilityRole() == .button)
         #expect(button.accessibilityLabel() == name)
     }
     var actions: [String] = []
