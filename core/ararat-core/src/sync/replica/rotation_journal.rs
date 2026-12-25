@@ -1,5 +1,5 @@
 use super::*;
-use crate::sync::{membership::DeviceKeys, transport::Bootstrap};
+use crate::sync::{membership::DeviceKeys, transport::{Bootstrap, MAX_ROTATION_LEASE_FROM_SIGNATURE}};
 
 #[derive(Serialize, Deserialize, PartialEq)]
 pub(super) enum Phase {
@@ -123,6 +123,9 @@ impl Record {
 
     pub(super) fn verify_orphan(&self, roster: &Roster, seconds: u64, lost: &[Device]) -> Result<bool> {
         let blocked = || invalid("Finish the pending recovery first");
+        let expired = |expires: u64| {
+            seconds >= expires || expires > seconds.saturating_add(MAX_ROTATION_LEASE_FROM_SIGNATURE)
+        };
         let raw = self.0.as_deref().ok_or_else(blocked)?;
         let Some(data) = raw.get(64..) else { return Ok(false) };
         let Ok(job) = unpack::<Job>(data) else { return Ok(false) };
@@ -134,20 +137,23 @@ impl Record {
             _ => return Ok(false),
         };
         if let Ok(next) = roster.revision(job.revision.saturating_add(1))
-            && let Some((id, member)) = next.members.iter()
+            && let Some((id, _)) = next.members.iter()
                 .find(|(id, member)| !parent.members.contains_key(*id) && member.seal == job.seal)
         {
             if !roster.admitted_by_recovery(id) { return Err(blocked()); }
-            if self.job(&member.sign).is_err() || !roster.tip().members.contains_key(id) { return Ok(false); }
+            if !roster.tip().members.contains_key(id) { return Ok(false); }
             if lost.contains(id) { return Ok(true); }
             return Err(invalid(&format!(
                 "Earlier recovery joined {}", crate::sync::transport::base64url(id)
             )));
         }
-        if matches!(job.phase, Phase::Freeze | Phase::Abort(_)) && tuple::<2>(&job.body).is_ok() {
-            return if seconds >= job.expires { Ok(false) } else { Err(blocked()) };
+        if matches!(job.phase, Phase::Freeze | Phase::Abort(_)) && matches!(job.shape(), Ok(JobBody::Short)) {
+            return if expired(job.expires) { Ok(false) } else { Err(blocked()) };
         }
-        let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];
+        let entry = match job.shape() {
+            Ok(JobBody::Full([entry, ..])) => entry,
+            _ => return Err(blocked()),
+        };
         let Ok(proposed) = roster.with_proposal(job.revision, binary(entry)?) else { return Ok(false) };
         let (id, member) = proposed.tip().members.iter()
             .find(|(id, _)| !parent.members.contains_key(*id)).ok_or_else(blocked)?;
@@ -156,7 +162,7 @@ impl Record {
         }
         if self.job(&member.sign).is_err() { return Ok(false); }
         if roster.admission_hash(id).is_none() && job.phase != Phase::Committed && (job.tip != roster.tip().hash
-            || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) {
+            || job.lost.is_empty() || job.expires > 0 && expired(job.expires)) {
             return Ok(false);
         }
         Err(blocked())
@@ -285,7 +291,23 @@ pub(super) fn chunk(db: &Connection, n: usize, expected: &Value, rejoin: bool) -
     Ok(raw)
 }
 
+pub(super) enum JobBody<'a> {
+    Short,
+    Digest(&'a Value),
+    Full(&'a [Value; 7]),
+}
+
 impl Job {
+    pub(super) fn shape(&self) -> Result<JobBody<'_>> {
+        if tuple::<2>(&self.body).is_ok() {
+            return Ok(JobBody::Short);
+        }
+        if let Ok([digest, _, _]) = tuple::<3>(&self.body) {
+            return Ok(JobBody::Digest(digest));
+        }
+        tuple::<7>(&self.body).map(JobBody::Full)
+    }
+
     pub fn review(
         client: &Client<'_>,
         epoch: &Epoch,
