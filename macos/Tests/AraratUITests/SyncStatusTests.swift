@@ -499,6 +499,7 @@ private func statusDatabasePath() throws -> String {
     let ui = mac.appendingPathComponent("Sources/AraratUI")
     let controls = try String(contentsOf: ui.appendingPathComponent("SyncSettingsPane.swift"), encoding: .utf8)
     #expect(!FileManager.default.fileExists(atPath: ui.appendingPathComponent("SyncHeldEdits.swift").path))
+    #expect(controls.contains(#"card("Restore sync on this Mac")"#))
     let join = try #require(controls.components(separatedBy: "case .join(let removal, let preview):").last?
         .components(separatedBy: "case .replacement(let review").first)
     #expect(join.contains("SyncRemovalSummary(removal)") && !join.contains("keep"))
@@ -660,7 +661,7 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     status.checkPurpose = .replacement
     status.check?.target = 800
     status.check?.checked = 512
-    #expect(status.historyHeading == "Checking history before replacing this Mac’s key…")
+    #expect(status.historyHeading == "Checking sync history…")
     #expect(status.historyDetail == "512 of 800 changes checked.")
 }
 
@@ -2335,6 +2336,8 @@ func manualReplacementRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
+    var spoken: [String] = []
+    model.announceOperation = { spoken.append($0) }
     model.attach()
     defer { model.detach() }
     store.recordPolls = true
@@ -2346,6 +2349,8 @@ func manualReplacementRetry() async throws {
     store.reviewError = .Sync(message: preview, kind: .joinChanged)
     #expect(throws: CoreError.self) { try sync.reviewReplacement() }
     try await waitUntil { model.status.error != nil }
+    #expect(spoken.contains("Checking sync history…"))
+    #expect(model.status.operationMessage != "Checking sync history…")
     #expect(model.status.failureKind == .joinChanged)
     #expect(model.status.error == "The sync group changed. Try again.")
     #expect(SyncSettingsPane.statusMessage(preview, pairing: true).contains("Review Workspace Merge"))
@@ -2357,9 +2362,12 @@ func manualReplacementRetry() async throws {
     let old = try #require(model.status.restoredWriter?.device)
     let review = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
         candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
+    spoken.removeAll()
     store.replacementError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
     #expect(throws: CoreError.self) { try sync.confirmReplacement(review) }
     try await waitUntil { model.status.failureKind == .temporaryNetwork }
+    #expect(spoken.contains("Checking sync history…"))
+    #expect(model.status.operationMessage != "Checking sync history…")
     #expect(syncErrorText(model.status) == "Can’t reach the sync server. Check your internet connection and try syncing again.")
     for delay: UInt64 in [61, 3599, 3601, 86400] {
         store.replacementError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: delay))
