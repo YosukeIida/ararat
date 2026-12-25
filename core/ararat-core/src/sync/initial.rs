@@ -2310,18 +2310,40 @@ fn rejoining_preserves_archived_folders_splits_and_their_ordered_tabs() {
         shared.items.get_mut(&tabs[1]).unwrap().title = Some("Shared".into());
         let mut remote = LogState::default();
         publish_for_preview(&mut remote, &shared, 1);
+        let merged_items = |review: &Preview| {
+            assert!(review.ready(), "{:?}", review.conflicts);
+            let mut merged = remote_records(&remote);
+            for op in review.batches.iter().flatten() {
+                merged.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            items(&merged).unwrap()
+        };
         let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
-        assert!(review.ready(), "{:?}", review.conflicts);
-        let mut merged = remote_records(&remote);
-        for op in review.batches.iter().flatten() {
-            merged.insert(op.key.clone(), op.body.clone().unwrap());
-        }
-        let rows = items(&merged).unwrap();
+        let rows = merged_items(&review);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[&tabs[0]].title.as_deref(), Some("Local"));
         assert_eq!(rows[&tabs[1]].title.as_deref(), Some("Shared"));
+        for id in &tabs {
+            assert_eq!(rows[id].membership.parent.as_ref(), Some(&parent));
+        }
+
+        let ItemKind::Tab { url, .. } = &mut local.items.get_mut(&tabs[0]).unwrap().kind else { unreachable!() };
+        *url = "https://edited.test/".into();
+        let preview = |choices: &Choices| replica_preview([1; 16], &local, choices, &remote, Some(&previous)).unwrap();
+        let question = preview(&Choices::default());
+        assert_eq!(question.conflicts.len(), 1);
+        assert!(question.conflicts[0].keep_both);
+        let mut choices = question.choices;
+        choices.values.push(Resolution { key: Key::v1("item", &tabs[0]), field: "kind.url".into(), choice: Choice::KeepBoth });
+        let keep = preview(&choices);
+        let rows = merged_items(&keep);
+        let original = items(&remote_records(&remote)).unwrap();
+        assert_eq!(rows.len(), original.len() + 1);
+        let copy = &rows[&keep.mapping.id(&tabs[0])];
+        assert_eq!(copy.state, records::ItemState::Archived);
+        assert!(matches!(&copy.kind, ItemBodyKind::Tab { url, .. } if url == "https://edited.test/"));
         for id in tabs {
-            assert_eq!(rows[&id].membership.parent.as_ref(), Some(&parent));
+            assert_eq!(rows[&id], original[&id]);
         }
     }
 }
