@@ -167,7 +167,7 @@ impl Replica<'_> {
         let mut placements = packet.placements.clone();
         for (key, before, item, index) in self.image.unseen_items(deletion, now.saturating_mul(1000))? {
             let body = if item.state == records::ItemState::Live {
-                if visible.is_none() { visible = Some(records::project(&self.workspace(local)?)?); }
+                if visible.is_none() { visible = Some(records::project(&self.state().workspace_before_collapse(local)?)?); }
                 visible.as_mut().unwrap().remove(&key).ok_or_else(|| invalid("Missing repaired item"))?
             } else { serde_json::to_vec(&item)? };
             placements.push((key, before, body, index));
@@ -348,7 +348,7 @@ impl Image {
         local: &Workspace,
     ) -> Result<(BTreeSet<Key>, BTreeMap<String, Vec<String>>)> {
         self.queue.retain(|intent| intent.plan != Plan::Archive);
-        let mut view = self.state.workspace(local)?;
+        let mut view = self.state.workspace_before_collapse(local)?;
         let mut removed = BTreeSet::new();
         let Some(head) = self.queue.front() else {
             return Ok((removed, BTreeMap::new()));
