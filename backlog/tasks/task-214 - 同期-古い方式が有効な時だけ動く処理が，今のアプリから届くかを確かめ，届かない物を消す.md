@@ -1,16 +1,17 @@
 ---
 id: TASK-214
 title: '同期: 古い方式が有効な時だけ動く処理が，今のアプリから届くかを確かめ，届かない物を消す'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T01:52:28Z'
-labels: []
+updated_date: '2026-12-25T04:32:25Z'
+labels:
+  - unit:old-sync-removal
 dependencies:
   - TASK-172
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/old-sync-reach.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/old-sync-removal.md
 priority: low
 ordinal: 220000
 ---
@@ -35,4 +36,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 
 2026-12-25: DeepSeek の調査（reports/old-sync-reach.txt）．製品の入口から sync_configuration の行を書く処理は無く，0.0.9 と 0.0.10 の DB は移行で行が消える．sync_enabled が真の枝は，どれも製品から届かない．消す時は，旧 DB の移行とローカルのデータの保持を守る試験（legacy_tree_test，t4_old_database など）を残す．実装は，まとめている同期の仕事を統合した後に Codex へ出す（initial.rs，creator.rs が重なるため）
 - DeepSeek の実績（6 件目，調査）: 1 回で完了．約 13 分
+
+2026-12-25: まとまりを after-sync-4 に合わせられたので，統合を待たずに，それを土台にして子（Codex）に渡した
 <!-- SECTION:NOTES:END -->
