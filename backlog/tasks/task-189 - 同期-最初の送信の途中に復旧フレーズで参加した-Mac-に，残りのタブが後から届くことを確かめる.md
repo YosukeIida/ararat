@@ -1,11 +1,16 @@
 ---
 id: TASK-189
 title: '同期: 最初の送信の途中に復旧フレーズで参加した Mac に，残りのタブが後から届くことを確かめる'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T13:30:28Z'
-labels: []
+updated_date: '2026-12-25T00:18:03Z'
+labels:
+  - unit:join-during-first-upload
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/join-during-first-upload.md
 priority: medium
 ordinal: 195000
 ---
@@ -22,3 +27,9 @@ ordinal: 195000
 - [ ] #2 参加した Mac が，その間に届いていないタブを削除として送らない
 - [ ] #3 次の公開の文の既知の問題に，件数の目安と待ちを書いている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．試験だけの単位
+<!-- SECTION:NOTES:END -->

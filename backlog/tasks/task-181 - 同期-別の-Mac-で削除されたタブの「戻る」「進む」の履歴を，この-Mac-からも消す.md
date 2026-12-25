@@ -1,10 +1,10 @@
 ---
 id: TASK-181
 title: '同期: 別の Mac で削除されたタブの「戻る」「進む」の履歴を，この Mac からも消す'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T04:04:32Z'
-updated_date: '2026-12-25T00:00:09Z'
+updated_date: '2026-12-25T00:18:03Z'
 labels:
   - unit:remote-history-purge
 dependencies: []
@@ -33,4 +33,6 @@ ordinal: 187000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．削除を変えるので，後で別の子がレビューする
+
+2026-12-25: 実装が完了（d0e1b6ab）．完全な削除を受信した時に，履歴を消す予定を同じトランザクションで残す．旧版で残ったファイルは，見分けられないので消さない．子（Claude）がレビューと Swift の試験をしている．中継の試験は乱数の後
 <!-- SECTION:NOTES:END -->
