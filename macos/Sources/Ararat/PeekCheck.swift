@@ -1206,6 +1206,10 @@ final class PeekCheck {
             guard view.window === window, view.bounds.width >= min(360, page.bounds.width - 24),
                   overlay.convert(overlay.bounds, to: nil) == page.convert(page.bounds, to: nil) else { return false }
             guard let sibling else { return true }
+            guard let adapter = runtime.adapter, adapter.checkSplitFocus().ringAbovePage,
+                  let layers = page.superview?.subviews,
+                  let ringIndex = layers.firstIndex(of: adapter.checkSplitFocusRing),
+                  let overlayIndex = layers.firstIndex(of: overlay), ringIndex < overlayIndex else { return false }
             guard let sourceView = tab.view, let siblingView = tabs(host).first(where: { $0.itemId == sibling })?.view else { return false }
             return [sourceView, siblingView].allSatisfy { pane in
                 let point = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
@@ -1215,6 +1219,12 @@ final class PeekCheck {
         conditions[c2 ? "c2_single_pane" : "c1_split_source"] = true
         try key("\u{1b}", code: 53, in: window, trace: "dismiss fullscreen Peek")
         try await wait("Esc dismissed Peek in fullscreen") { runtime.peek.checkPresented == nil }
+        if sibling != nil {
+            try await wait("focus ring on source after dismissing Peek") {
+                guard let state = runtime.adapter?.checkSplitFocus() else { return false }
+                return state.ringAbovePage && state.ring == state.panes[source]
+            }
+        }
         conditions["escape_leaves_browser_fullscreen"] = window.styleMask.contains(.fullScreen)
         try await setFullscreen(false, in: window)
 

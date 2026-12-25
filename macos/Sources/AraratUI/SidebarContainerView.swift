@@ -34,10 +34,12 @@ public enum ToastPresentation {
         return icon
     }
 
-    public static func announce(_ message: String, from toast: NSView, checking: ((String) -> Void)?) {
+    public typealias Post = @MainActor (NSView, NSAccessibility.Notification, [NSAccessibility.NotificationUserInfoKey: Any]) -> Void
+
+    public static func announce(_ message: String, from toast: NSView, checking: ((String) -> Void)? = nil,
+                                post: Post = NSAccessibility.post(element:notification:userInfo:)) {
         checking?(message)
-        NSAccessibility.post(element: toast, notification: .announcementRequested,
-                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        post(toast, .announcementRequested, [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 }
 

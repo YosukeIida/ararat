@@ -5,7 +5,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
     public let field = NSTextField()
     private let icon = NSImageView()
     private let divider = NSView()
-    var checkAnnouncement: ((String) -> Void)?
+    var postAccessibility: ToastPresentation.Post = NSAccessibility.post(element:notification:userInfo:)
 
     package static func frame(in page: NSRect, flipped: Bool) -> NSRect {
         let width = min(380, max(0, page.width - 16))
@@ -204,7 +204,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
         if result != count.stringValue {
             count.stringValue = result
             if !isHidden && !result.isEmpty {
-                ToastPresentation.announce(result, from: count, checking: checkAnnouncement)
+                ToastPresentation.announce(result, from: count, post: postAccessibility)
             }
         }
         previous.isEnabled = hasQuery && !notFound
