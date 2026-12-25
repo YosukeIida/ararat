@@ -534,11 +534,26 @@ mod pending_pane {
             let mut local = b.view();
             let (mut ops, added) = local.add_split_pane(&left, SplitSide::Right).unwrap();
             ops.extend(local.select_item("w", &added.pane).unwrap());
+            if case == "oversized" {
+                use ararat_core::model::{ItemKind, Op, Record};
+                let mut item = local.items[&added.pane].clone();
+                item.kind = ItemKind::Tab { url: format!("data:text/plain,{}", "x".repeat(LOG_LIMIT + 1)), saved_title: None };
+                ops.push(Op::Put(Record::Item(item)));
+            }
             b.store.write_confirmed(ops).unwrap();
             added.pane
         };
         match case {
             "archive" => b.edit(|w| w.archive_item(&split).unwrap()),
+            "auto" => b.edit(|w| {
+                let mut ops = w.create_tab("w", "https://selected.test").unwrap();
+                ops.extend(w.auto_archive(w.last_selected[&pane] + 14 * 3_600_000).unwrap());
+                ops
+            }),
+            "oversized" => {
+                paced(&b, &relay, 200).unwrap();
+                b.edit(|w| w.archive_item(&split).unwrap());
+            }
             "reorder" => b.edit(|w| w.move_pane(&pane, false).unwrap()),
             "drag" | "rejoin" => {
                 if case == "rejoin" {
@@ -581,6 +596,13 @@ mod pending_pane {
             paced(&a, &relay, 1500).unwrap();
             assert!(a.view().items.contains_key(&later));
         }
+        if case == "oversized" {
+            a.edit(|w| w.create_tab("w", "https://later.test").unwrap());
+            paced(&a, &relay, 1400).unwrap();
+            paced(&b, &relay, 1800).unwrap();
+            assert!(b.view().is_archived(&pane));
+            return;
+        }
         paced(&a, &relay, 2000).unwrap();
         if case == "add" {
             assert_eq!(b.view().selected("w"), Some(pane.as_str()));
@@ -588,9 +610,9 @@ mod pending_pane {
         for view in [b.view(), a.view()] {
             assert_eq!(view.is_archived(&split), case != "restore");
             assert_eq!(view.is_archived(&left), case != "restore");
-            assert_eq!(view.is_archived(&pane), matches!(case, "archive" | "space"));
+            assert_eq!(view.is_archived(&pane), matches!(case, "archive" | "auto" | "space"));
             if case == "space" { continue; }
-            let parent = if matches!(case, "archive" | "restore") { &split } else { &today };
+            let parent = if matches!(case, "archive" | "auto" | "restore") { &split } else { &today };
             assert_eq!(view.items[&pane].membership.parent.as_ref(), Some(parent));
             if case == "rename" {
                 assert_eq!(view.items[&pane].title.as_deref(), Some("Mine"));
@@ -609,6 +631,12 @@ mod pending_pane {
 
     #[test]
     fn archive() { check("archive"); }
+
+    #[test]
+    fn automatic_archive() { check("auto"); }
+
+    #[test]
+    fn archive_while_the_new_pane_is_too_large_to_send() { check("oversized"); }
 
     #[test]
     fn reorder() { check("reorder"); }

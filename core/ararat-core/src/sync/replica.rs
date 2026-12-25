@@ -306,7 +306,7 @@ fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>>
 }
 
 impl Image {
-    fn move_new_panes(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
+    fn move_new_panes(&self, local: &Workspace, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
         use crate::model::{ItemKind, Op, Record};
         use records::ItemState;
 
@@ -322,7 +322,7 @@ impl Image {
         let mut moved = Vec::new();
         let state = |key: &Key, raw: Option<&[u8]>| -> Result<_> { Ok(item_body(key, raw)?.map(|i| i.state)) };
         'pane: for (key, (before, last)) in &edits {
-            if before.is_some() || self.state.winning().contains_key(key) { continue; }
+            if before.is_some() || self.state.winning().contains_key(key) || local.is_archived(&key.id) { continue; }
             let Some(tab) = item_body(key, last.body.as_deref())? else { continue };
             if !matches!(tab.kind, records::ItemBodyKind::Tab { .. }) || tab.state != ItemState::Live { continue; }
             let Some(space) = view.space_of(&key.id) else { continue };
@@ -481,7 +481,7 @@ fn activate(
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
             save_profile_removals(&tx, &local, &workspace)?;
-            let mut repairs = image.move_new_panes(&mut workspace, &incoming)?;
+            let mut repairs = image.move_new_panes(&local, &mut workspace, &incoming)?;
             if !repairs.is_empty() {
                 super::store::write(&tx, &repairs, Some(pins))?;
             }
