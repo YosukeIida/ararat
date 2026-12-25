@@ -661,7 +661,8 @@ fn preview_state(
                 && !targets.target(&rule.destination, Some(&rule.profile))
                 && local_rebind.get(id).is_none_or(|p| *p != mapping.profile(&rule.profile))
                 && !matches!(shown.get(key).map(|v| records::parse(key, v)).transpose()?.flatten(),
-                    Some(Body::RoutingRule(shared)) if shared.destination == mapping.target(rule.destination.clone())) {
+                    Some(Body::RoutingRule(shared)) if shared.destination == mapping.target(rule.destination.clone())
+                        && shared.profile == mapping.profile(&rule.profile)) {
                 rule.destination = Target::MostRecent;
                 *raw = serde_json::to_vec(&rule)?;
             }
@@ -1942,7 +1943,7 @@ fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
     let ops = records::project(shared)
         .unwrap()
         .into_iter()
-        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "item"))
+        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "item" | "routing_rule"))
         .map(|(key, raw)| Operation {
             key,
             verb: if seq == 1 { Verb::Create } else { Verb::Put },
@@ -1965,6 +1966,82 @@ fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
                 .collect(),
         },
     });
+}
+
+#[test]
+fn joining_with_a_shared_rule_of_another_owner_profile_accepts_either_choice() {
+    use crate::model::{Op, Profile, ProfileName};
+    use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
+    let make = |default: [u8; 16], named: [u8; 16], owner: Profile, destination: Destination| {
+        let mut workspace = Workspace::default();
+        for (directory, id) in [("Default", default), ("Profile 1", named)] {
+            workspace.profile_names.insert(directory.into(), ProfileName {
+                name: directory.into(),
+                user_renamed: false,
+            });
+            workspace.profile_bindings.insert(directory.into(), ProfileId(id));
+        }
+        for op in workspace.create_space_in_profile_ops("Space", "named", "Default").unwrap() {
+            workspace.apply(&op);
+        }
+        workspace.apply(&Op::Put(Record::RoutingRule {
+            order: crate::order::key_between(None, None),
+            rule: Rule {
+                id: "probe".into(),
+                conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "probe.test".into() }],
+                destination,
+                profile: owner,
+            },
+        }));
+        workspace
+    };
+    for little in [false, true] {
+        let destination = if little {
+            Destination::LittleWindow(Profile::Default)
+        } else {
+            Destination::Space(SpaceTarget::Space("named".into()))
+        };
+        for choice in [Choice::Local, Choice::Remote] {
+            let local = make([1; 16], [2; 16], Profile::Named("Profile 1".into()), destination.clone());
+            let shared = make([3; 16], [4; 16], Profile::Default, destination.clone());
+            let mut state = LogState::default();
+            publish_for_preview(&mut state, &shared, 1);
+            let mut choices = Choices {
+                profiles: BTreeMap::from([
+                    (wire::hex(&[1; 16]), wire::hex(&[3; 16])),
+                    (wire::hex(&[2; 16]), wire::hex(&[4; 16])),
+                ]),
+                ..Default::default()
+            };
+            let preview = replica_preview([1; 16], &local, &choices, &state).unwrap();
+            for conflict in &preview.conflicts {
+                choices.values.push(Resolution {
+                    key: conflict.key.clone(),
+                    field: conflict.field.clone(),
+                    choice: choice.clone(),
+                });
+            }
+            let result = replica_preview([1; 16], &local, &choices, &state)
+                .unwrap_or_else(|error| panic!("{little} {choice:?}: {error:?}"));
+            assert!(result.ready(), "{little} {choice:?}: {:?}", result.conflicts);
+            let mut merged = remote_records(&state);
+            for op in result.batches.iter().flatten() {
+                merged.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            let key = Key::v1("routing_rule", "probe");
+            let Some(Body::RoutingRule(rule)) = records::parse(&key, &merged[&key]).unwrap() else {
+                panic!("missing rule");
+            };
+            assert_eq!(rule.profile, if choice == Choice::Local { wire::hex(&[4; 16]) } else { wire::hex(&[3; 16]) }, "{little} {choice:?}");
+            let expected = match (little, &choice) {
+                (true, _) => Target::LittleWindow { profile: wire::hex(&[3; 16]) },
+                (false, Choice::Remote) => Target::Space { id: "named".into() },
+                (false, Choice::Local) => Target::MostRecent,
+                (false, Choice::KeepBoth) => unreachable!(),
+            };
+            assert_eq!(rule.destination, expected, "{little} {choice:?}");
+        }
+    }
 }
 
 #[test]
