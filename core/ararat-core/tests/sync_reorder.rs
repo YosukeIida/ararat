@@ -387,3 +387,19 @@ fn reordering_when_the_shared_parent_is_deleted_uses_the_current_rules() {
         assert!(mac.workspace.is_archived(&space_tab));
     }
 }
+
+#[test]
+fn changing_space_identity_is_refused_before_it_can_block_sync() {
+    let mut world = World::new(2);
+    let home = world.macs[0].workspace.spaces.iter().find(|space| space.id == "home");
+    let mut changed = home.unwrap().clone();
+    std::mem::swap(&mut changed.today, &mut changed.pinned);
+    let written = world.macs[0]
+        .store()
+        .write_confirmed(vec![Op::Put(ararat_core::model::Record::Space(changed))]);
+    assert_eq!(written.unwrap_err().0, "Cannot change entity identity");
+    world.reopen(0);
+    let synced = world.sync(0);
+    assert!(synced.is_ok(), "{synced:?}");
+    world.assert_both_still_send();
+}
