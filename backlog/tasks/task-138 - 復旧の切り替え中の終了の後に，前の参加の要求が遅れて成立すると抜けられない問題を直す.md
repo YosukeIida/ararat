@@ -1,16 +1,16 @@
 ---
 id: TASK-138
 title: 復旧の切り替え中の終了の後に，前の参加の要求が遅れて成立すると抜けられない問題を直す
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-23T00:06:26Z'
-updated_date: '2026-12-25T00:51:46Z'
+updated_date: '2026-12-25T01:01:45Z'
 labels:
-  - unit:recovery-late-join
+  - unit:recovery-late-join-2
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/recovery-late-join.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/recovery-late-join-2.md
 priority: medium
 ordinal: 144000
 ---
@@ -34,4 +34,6 @@ Stable の条件．参加だけの復旧の応答を失い，端末を外す復�
 2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
 
 2026-12-25: 実装が完了（ae275286）．再開の時に，署名済みの名簿と保存済みの要求を照合し，前の要求で参加できていれば，確認の画面から同期に戻る．前の要求で参加した時は，端末の削除は行われない．子（Claude）がレビュー中．中継の試験 recovery_restart_late_add は乱数の後
+
+2026-12-25: レビュー（reports/review-138.txt）で，外すと選んだ Mac がグループに残ったことを画面が伝えないと分かった．知らせを足し，参加だけの復旧の同じ行き止まりも直す．子（Codex）に渡した
 <!-- SECTION:NOTES:END -->

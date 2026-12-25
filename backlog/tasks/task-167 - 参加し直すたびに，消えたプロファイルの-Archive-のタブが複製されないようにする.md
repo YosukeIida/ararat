@@ -1,10 +1,10 @@
 ---
 id: TASK-167
 title: 参加し直すたびに，消えたプロファイルの Archive のタブが複製されないようにする
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-23T23:53:02Z'
-updated_date: '2026-12-25T00:45:51Z'
+updated_date: '2026-12-25T01:01:44Z'
 labels:
   - unit:rejoin-archive-copies
 dependencies: []
@@ -34,4 +34,6 @@ ordinal: 173000
 2026-12-24: design の決定（design-to-orch-484.md）．Stable の条件．直す案（未実装，15〜25 行）: 比べる時の共有側だけを，修復した後の配置にする（initial.rs の参加の確認）．全部の参加が通る所なので，Preview の直前には変えない．Preview の既知の問題に載せる．
 
 2026-12-25: 子（Codex）に渡した．土台は TASK-203 の版
+
+2026-12-25: 実装が完了（73669baa）．前に同じグループで共有した記録がある時だけ，同じタブとみなす．core 178 件，sync_initial 60 件，FFI 78 件が合格と報告．子（Claude）がレビュー中．中継の試験 random_retired_profile が残り
 <!-- SECTION:NOTES:END -->

@@ -1,18 +1,18 @@
 ---
 id: TASK-200
 title: 30 日以上離れた Mac が自動で作り直した時も，失ったタブを知らせる
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T23:48:37Z'
-updated_date: '2026-12-25T00:45:51Z'
+updated_date: '2026-12-25T01:01:44Z'
 labels:
-  - unit:lost-tab-notices-2
+  - unit:lost-tab-notices-3
 dependencies:
   - TASK-131
   - TASK-201
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/lost-tab-notices.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/lost-tab-notices-3.md
 priority: high
 ordinal: 206000
 ---
@@ -46,4 +46,6 @@ owner に聞いていること: A. 今のままか，B. 失ったタブの題名
 2026-12-25: 仕上げを子（Codex）に渡した
 
 2026-12-25: 仕上げが完了（lost-tab-notices-2）．復元しただけのタブと新しいタブも知らせ，残ったタブの知らせは外す．途中で終了した時の再開の処理が変わったので，子（Claude）がもう一度レビュー中
+
+2026-12-25: 再レビュー（reports/review-200b.txt）で，途中で終わった作り直しの後に編集したタブが，次の同期で知らせなしに消えると分かった．残ったタブの知らせを外す処理を，丸ごと削って直す．まれに余分な知らせが出るのは受け入れる．子（Codex）に渡した
 <!-- SECTION:NOTES:END -->
