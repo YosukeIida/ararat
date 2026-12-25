@@ -1934,12 +1934,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     assert!(other.hidden_deletions.load(SeqCst) > hidden_before_install);
     assert!(b.replica_active());
     assert!(!tabs(&b).contains(&gone));
-    eprintln!(
-        "join: hidden={} before_install={} pending={}",
-        other.hidden_deletions.load(SeqCst),
-        hidden_before_install,
-        b.replica_pending().unwrap().edits
-    );
 
     advance(61_000);
     let before_a = tabs(&a);
@@ -1948,7 +1942,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     let cycle = a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap();
     assert_eq!(cycle.pending, 0);
     assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
-    eprintln!("A sends after join: pending={}", cycle.pending);
 
     advance(61_000);
     let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
@@ -1956,7 +1949,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     assert_eq!(cycle.pending, 0);
     assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
     assert!(tabs(&b).contains(&a_added));
-    eprintln!("B receives after join: pending={}", cycle.pending);
 
     advance(61_000);
     let before_b = tabs(&b);
@@ -1965,7 +1957,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
     assert_eq!(cycle.pending, 0);
     assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
-    eprintln!("B sends after receive: pending={}", cycle.pending);
 
     other.hide_deletions_persistent.store(0, SeqCst);
     advance(61_000);
@@ -1976,7 +1967,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     assert_eq!(cycle.pending, 0);
     assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
     assert!(tabs(&a).contains(&b_added));
-    eprintln!("A sends after hiding stops: pending={}", cycle.pending);
 
     advance(61_000);
     let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
@@ -1984,7 +1974,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     assert_eq!(cycle.pending, 0);
     assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
     assert!(tabs(&b).contains(&later_a));
-    eprintln!("B receives after hiding stops: pending={}", cycle.pending);
 
     advance(61_000);
     let before_b = tabs(&b);
@@ -1993,7 +1982,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
     assert_eq!(cycle.pending, 0);
     assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
-    eprintln!("B sends after hiding stops: pending={}", cycle.pending);
 
     advance(61_000);
     let cycle = a.run_replica_sync(owner, mac, false, false).unwrap();
@@ -2006,7 +1994,6 @@ fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
     right.sort();
     assert_eq!(left, right);
     assert!(!left.contains(&gone));
-    eprintln!("final: left={} right={} gone=false", left.len(), right.len());
 }
 
 #[test]
