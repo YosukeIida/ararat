@@ -796,9 +796,12 @@ final class LibraryRailTileIconView: NSImageView {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 }
 
-class SpacePressButton: NSButton {
-    override func keyDown(with event: NSEvent) {
-        guard event.keyCode == 49, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+package class SpacePressButton: NSButton {
+    var handlesSpace: Bool { true }
+
+    package override func keyDown(with event: NSEvent) {
+        guard event.keyCode == 49, handlesSpace,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
             return super.keyDown(with: event)
         }
         if isEnabled && !isHiddenOrHasHiddenAncestor && !event.isARepeat { performClick(nil) }

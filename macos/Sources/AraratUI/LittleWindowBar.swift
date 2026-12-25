@@ -531,7 +531,7 @@ public final class PrivatePopupBarView: PopupBarView {
 }
 
 @MainActor
-public final class LittleWindowBarView: PopupBarView {
+public final class LittleWindowBarView: PopupBarView, KeyboardNavigableBar {
     public var historyEnabled = true {
         didSet { apply() }
     }
@@ -713,17 +713,9 @@ public final class LittleWindowBarView: PopupBarView {
         place(addressButton, start - pad, group + 2 * pad, y: addressY, height: stacked ? bounds.height - 24 : button)
     }
 
-    public func moveFocus(from current: NSButton?, reverse: Bool) -> Bool {
-        guard URLFieldButton.fullKeyboardAccess(), let window else { return false }
-        layoutSubtreeIfNeeded()
-        var buttons: [NSButton] = [backButton, forwardButton, profileButton, addressButton,
-                                   passwordOfferButton, copyButton, extensionsButton, openButton, chevronButton]
-        if reverse { buttons.reverse() }
-        let start = current.flatMap { buttons.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
-        for button in buttons[start...] where button.isEnabled && !button.isHiddenOrHasHiddenAncestor {
-            if window.makeFirstResponder(button), window.firstResponder === button { return true }
-        }
-        return false
+    package var focusButtons: [NSButton] {
+        [backButton, forwardButton, profileButton, addressButton, passwordOfferButton,
+         copyButton, extensionsButton, openButton, chevronButton]
     }
 
     public var checkBarFrame: NSRect { frame }
@@ -991,5 +983,33 @@ private final class LittleWindowMenuRowButton: NSButton {
 
     private func updateFill(hovered: Bool = false) {
         layer?.backgroundColor = (hovered || selectedFill ? Self.blue : .clear).cgColor
+    }
+}
+
+@MainActor
+package protocol KeyboardNavigableBar: AnyObject {
+    var focusButtons: [NSButton] { get }
+}
+
+package extension KeyboardNavigableBar where Self: NSView {
+    func handleTab(_ event: NSEvent, focusPage: (Bool) -> Bool) -> Bool {
+        guard event.keyCode == 48,
+              event.modifierFlags.intersection([.command, .option, .control, .function]).isEmpty,
+              let button = window?.firstResponder as? NSButton, button.superview === self,
+              URLFieldButton.fullKeyboardAccess() else { return false }
+        let reverse = event.modifierFlags.contains(.shift)
+        return moveFocus(from: button, reverse: reverse) || focusPage(reverse)
+    }
+
+    func moveFocus(from current: NSButton?, reverse: Bool) -> Bool {
+        guard URLFieldButton.fullKeyboardAccess(), let window else { return false }
+        layoutSubtreeIfNeeded()
+        var buttons = focusButtons
+        if reverse { buttons.reverse() }
+        let start = current.flatMap { buttons.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        for button in buttons[start...] where button.isEnabled && !button.isHiddenOrHasHiddenAncestor {
+            if window.makeFirstResponder(button), window.firstResponder === button { return true }
+        }
+        return false
     }
 }
