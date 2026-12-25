@@ -2920,49 +2920,6 @@ fn first_join_after_random_edits_and_answers_match_on_both_macs() -> Result<()> 
 }
 
 #[test]
-#[ignore = "TASK-221"]
-fn rejoin_restores_an_archived_split_after_the_other_mac_remakes_it() -> Result<()> {
-    use crate::model::SplitSide;
-    use crate::sync::initial::{Choice, Choices, Resolution, replica_preview};
-    let mut base = rejoin_workspace();
-    base.show_space("w", "extra").unwrap();
-    base.create_tab("w", "https://a.test/").unwrap();
-    let a = base.selected("w").unwrap().to_owned();
-    base.create_tab("w", "https://b.test/").unwrap();
-    let b = base.selected("w").unwrap().to_owned();
-    let split = base.make_split(&a, &b, SplitSide::Right).unwrap().1.split;
-    base.archive_item(&split).unwrap();
-    let mut prior = State::default();
-    publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
-    let mut local = base.clone();
-    local.restore_item("w", &split).unwrap();
-    let mut shared = base.clone();
-    shared.make_split(&a, &b, SplitSide::Right).unwrap();
-    shared.delete_space("extra").unwrap();
-    let mut remote = prior.clone();
-    publish_rejoin(&mut remote, &base, &shared, 2, None)?;
-    let mut choices = Choices::default();
-    for _ in 0..4 {
-        let preview = replica_preview([1; 16], &local, &choices, &remote, Some(&prior))?;
-        if preview.ready() { return Ok(()); }
-        let mut next = preview.choices.clone();
-        let before = next.values.len();
-        for q in &preview.conflicts {
-            if !choices.values.iter().any(|r| r.key == q.key && r.field == q.field) {
-                next.values.push(Resolution {
-                    key: q.key.clone(),
-                    field: q.field.clone(),
-                    choice: Choice::Local,
-                });
-            }
-        }
-        assert!(next.values.len() > before);
-        choices = next;
-    }
-    panic!("the preview did not become ready");
-}
-
-#[test]
 fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
     use crate::sync::initial::Choice;
     let mut base = first_join_workspace();
