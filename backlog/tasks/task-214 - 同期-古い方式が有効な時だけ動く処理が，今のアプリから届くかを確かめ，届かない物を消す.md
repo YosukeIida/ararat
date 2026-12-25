@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T18:40:23Z'
+updated_date: '2026-12-25T19:44:31Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -79,4 +79,8 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 ��4-1 チェックポイント）
 
 2026-12-26: 古い試験の土台を今の同期に差し替える試みの結果（reports/world-on-replica.txt）: sync_tree，sync_no_space，sync_shortcuts の 50 件のうち，24 件は本文のまま通る，14 件は古い仕組みだけを見る，12 件は落ちる．製品の修復の 1 行を外すと 3 件が落ちる．落ちた 12 件とほかの file で試した 8 件が，仕様の違いか今の同期の不具合かを，子（Claude，world-failures）が判定している
+
+2026-12-26: 落ちた 20 件の判定（reports/world-failures-final.txt）: 今の同期の不具合が 2 つ（TASK-227 並べ替えが移動を取り消す，TASK-228 入れ物の入れ替えで同期が止まる），仕様の違いが 15 件（期待を直して戻した），土台の作り方が 2 件
+
+2026-12-26: 今の同期で動くようにした古い試験（sync_tree 37，sync_no_space 1，sync_shortcuts 2，古い仕組みだけを見る 14）を develop に統合した
 <!-- SECTION:NOTES:END -->

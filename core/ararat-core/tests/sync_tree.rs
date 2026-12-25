@@ -1,24 +1,14 @@
 mod sync_support;
+#[path = "sync_world/replica.rs"]
 mod sync_world;
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use ararat_core::{
     edit::EditError,
-    model::{Id, ItemKind, Lifecycle, Op, SplitSide, Theme, Workspace},
-    storage::Store,
-    sync::{
-        catchup::{CatchUp, Staged},
-        crypto::{Epoch, Sealed, epoch_key, public_key},
-        roster::Replacement,
-        transport::Client,
-        wire::{Head, Key},
-    },
+    model::{Id, ItemKind, Op, SplitSide, Theme, Workspace},
+    sync::wire::Key,
 };
-use zeroize::Zeroizing;
 
 use sync_world::*;
 
@@ -56,31 +46,13 @@ fn shared_start(spaces: &[&str], setup: &[Change]) -> World {
     world
 }
 
-fn seal_concurrently(world: &mut World, first: usize, changes: [Change; 2]) -> [Sealed; 2] {
+
+fn sign_concurrently(world: &mut World, first: usize, changes: [Change; 2]) {
     for (mac, change) in world.macs.iter_mut().zip(changes) {
         mac.edit(|workspace| change(workspace).unwrap());
     }
-    [first, 1 - first].map(|index| {
-        world.clock += 10;
-        let mac = &world.macs[index];
-        let log = mac
-            .store()
-            .seal_sync(
-                world.relay.epoch.clone(),
-                Zeroizing::new(mac.seed),
-                world.clock,
-            )
-            .unwrap()
-            .unwrap();
-        mac.store().sync_mark_sent(log.header.name).unwrap();
-        mac.store().sync_mark_acknowledged(log.header.name).unwrap();
-        log
-    })
-}
-
-fn sign_concurrently(world: &mut World, first: usize, changes: [Change; 2]) {
-    for log in seal_concurrently(world, first, changes) {
-        world.relay.append(log);
+    for index in [first, 1 - first] {
+        world.sync(index).unwrap();
     }
     world.settle().unwrap();
 }
@@ -387,7 +359,7 @@ fn a_folder_left_by_a_deleted_folder_can_be_filled_and_deleted() {
 }
 
 #[test]
-fn renaming_a_tab_left_by_a_deleted_folder_does_not_share_where_it_is_shown() {
+fn renaming_a_tab_left_by_a_deleted_folder_keeps_its_shared_place() {
     let enter = |workspace: &mut Workspace| {
         workspace.move_item(&tab(workspace, SHARED), "folder", 0, false)
     };
@@ -395,6 +367,7 @@ fn renaming_a_tab_left_by_a_deleted_folder_does_not_share_where_it_is_shown() {
         let mut world = shared_start(&[], &[&empty_folder]);
         sign_concurrently(&mut world, first, [&delete_folder, &enter]);
         let left = tab(&world.macs[0].workspace, SHARED);
+        let before = shared_places(&world);
         attempt(&mut world, 0, "rename", &|workspace| {
             workspace.rename_tab(&left, "Mine")
         })
@@ -403,8 +376,9 @@ fn renaming_a_tab_left_by_a_deleted_folder_does_not_share_where_it_is_shown() {
             let body = &mac.shared()[&Key::v1("item", &left)];
             let body: serde_json::Value = serde_json::from_slice(body).unwrap();
             assert_eq!(body["title"], "Mine");
-            assert_eq!(body["membership"]["parent"], "folder");
+            assert_eq!(body["membership"]["parent"], "home:today");
         }
+        assert_eq!(shared_places(&world), before);
     }
 }
 
@@ -474,23 +448,6 @@ fn a_restored_tab_stays_in_the_space_whose_archive_showed_it() {
     }
 }
 
-#[test]
-fn a_rename_made_between_receiving_and_sending_is_sent() {
-    let enter = |workspace: &mut Workspace| {
-        workspace.move_item(&tab(workspace, SHARED), "folder", 0, false)
-    };
-    let mut world = shared_start(&[], &[&empty_folder]);
-    sign_concurrently(&mut world, 0, [&delete_folder, &enter]);
-    world.receive(0).unwrap();
-    world.macs[0].edit(|workspace| rename_the_tab(workspace).unwrap());
-    let mac = &world.macs[0];
-    let sealed = mac.store().seal_sync(
-        world.relay.epoch.clone(),
-        Zeroizing::new(mac.seed),
-        world.clock,
-    );
-    assert!(sealed.unwrap().is_some());
-}
 
 fn enter_folder(workspace: &mut Workspace) -> Result<Vec<Op>, EditError> {
     workspace.move_item(&tab(workspace, SHARED), "folder", 0, false)
@@ -573,22 +530,128 @@ fn assert_same_and_shared(world: &World, ids: &[&str]) {
     }
 }
 
-fn nested_folders_without_a_space() -> World {
+fn nested_folders_without_their_folder() -> World {
     let nest = |workspace: &mut Workspace| {
-        let mut ops = folder(workspace, "outer", "trip:pinned", &[])?;
+        let mut ops = folder(workspace, "outer", "folder", &[])?;
         ops.extend(folder(workspace, "middle", "outer", &[])?);
         Ok(ops)
     };
-    let mut world = shared_start(&["trip"], &[]);
-    sign_concurrently(&mut world, 0, [&delete_trip, &nest]);
-    assert_eq!(shared_place(&world, 0, "outer")["parent"], "trip:pinned");
+    let mut world = shared_start(&[], &[&empty_folder]);
+    sign_concurrently(&mut world, 0, [&delete_folder, &nest]);
+    assert_eq!(shared_place(&world, 0, "outer")["parent"], "home:today");
     world
+}
+
+#[test]
+fn folders_made_in_a_space_deleted_on_the_other_mac_keep_their_tab_in_the_archive() {
+    let nest = |workspace: &mut Workspace| {
+        let mut ops = open_in_trip(workspace)?;
+        ops.extend(folder(workspace, "outer", "trip:pinned", &[])?);
+        ops.extend(folder(workspace, "middle", "outer", &[OPENED])?);
+        Ok(ops)
+    };
+    for first in [0, 1] {
+        for mac in [0, 1] {
+            let mut world = shared_start(&["trip"], &[]);
+            sign_concurrently(&mut world, first, [&delete_trip, &nest]);
+            let inside = tab(&world.macs[mac].workspace, OPENED);
+            world.reopen(mac);
+            for mac in &world.macs {
+                assert!(in_archive(&mac.workspace, &inside));
+                assert!(!in_sidebar(&mac.workspace, &inside));
+            }
+            attempt(&mut world, mac, "restore", &|workspace| {
+                workspace.restore_item("w", &inside)
+            })
+            .unwrap();
+            for mac in &world.macs {
+                let (rows, _) = shown(&mac.workspace);
+                assert!(rows.contains(&format!("home:today 0 {inside}")), "{rows:?}");
+            }
+        }
+    }
+}
+
+fn nested_folders_in_a_deleted_space() -> World {
+    let mut world = shared_start(&["trip"], &[]);
+    world.macs[1].edit(|workspace| {
+        let mut ops = folder(workspace, "outer", "trip:pinned", &[]).unwrap();
+        ops.extend(folder(workspace, "middle", "outer", &[]).unwrap());
+        ops
+    });
+    world.send(1);
+    world.macs[0].edit(|workspace| delete_trip(workspace).unwrap());
+    world.send(0);
+    world
+}
+
+fn assert_archived_alike(world: &mut World, ids: &[&str]) {
+    world.assert_both_still_send();
+    for relaunched in [false, true] {
+        if relaunched {
+            for mac in [0, 1] {
+                world.reopen(mac);
+            }
+            world.converge().unwrap();
+        }
+        for mac in &world.macs {
+            for id in ids {
+                assert!(mac.workspace.is_archived(id), "{id}");
+                assert!(!in_sidebar(&mac.workspace, id), "{id}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folder_made_under_a_folder_of_a_deleted_space_is_archived_on_both_macs() {
+    let mut world = nested_folders_in_a_deleted_space();
+    world.macs[1].edit(|workspace| folder(workspace, "inner", "middle", &[]).unwrap());
+    assert_archived_alike(&mut world, &["inner", "middle", "outer"]);
+    for mac in [0, 1] {
+        assert!(shared_place(&world, mac, "inner")["parent"].is_null());
+        assert_eq!(shared_place(&world, mac, "middle")["parent"], "outer");
+    }
+}
+
+#[test]
+fn a_tab_moved_under_a_folder_of_a_deleted_space_is_archived_on_both_macs() {
+    let mut world = nested_folders_in_a_deleted_space();
+    let moved = open_inside(&mut world, 1, "middle");
+    assert_archived_alike(&mut world, &[&moved, "middle", "outer"]);
+    assert!(world.macs.iter().all(|mac| in_archive(&mac.workspace, &moved)));
+    attempt(&mut world, 0, "restore", &|workspace| {
+        workspace.restore_item("w", &moved)
+    })
+    .unwrap();
+    assert!(world.macs.iter().all(|mac| in_sidebar(&mac.workspace, &moved)));
+}
+
+#[test]
+fn a_tab_moved_into_a_deleted_space_is_archived_and_returns_to_the_space_it_came_from() {
+    let mut world = shared_start(&["second", "trip"], &[]);
+    world.macs[1].edit(|workspace| workspace.show_space("w", "second").unwrap());
+    let moved = world.macs[1].open_tab("https://moved.test");
+    world.settle().unwrap();
+    world.macs[0].edit(|workspace| delete_trip(workspace).unwrap());
+    world.send(0);
+    world.macs[1].edit(|workspace| workspace.move_item(&moved, "trip:pinned", 0, false).unwrap());
+    assert_archived_alike(&mut world, &[&moved]);
+    assert!(world.macs.iter().all(|mac| in_archive(&mac.workspace, &moved)));
+    attempt(&mut world, 0, "restore", &|workspace| {
+        workspace.restore_item("w", &moved)
+    })
+    .unwrap();
+    for mac in &world.macs {
+        let (rows, _) = shown(&mac.workspace);
+        assert!(rows.contains(&format!("second:today 0 {moved}")), "{rows:?}");
+    }
 }
 
 #[test]
 fn filling_a_folder_shares_the_place_of_an_unusable_grandparent() {
     for mac in [0, 1] {
-        let mut world = nested_folders_without_a_space();
+        let mut world = nested_folders_without_their_folder();
         let shared = tab(&world.macs[mac].workspace, SHARED);
         world.macs[mac].edit(|workspace| workspace.move_item(&shared, "middle", 0, false).unwrap());
         world.settle().unwrap();
@@ -623,12 +686,8 @@ fn open_inside(world: &mut World, mac: usize, folder: &str) -> Id {
 #[test]
 fn both_macs_filling_a_repaired_folder_at_once_end_with_one_tree() {
     for first in [0, 1] {
-        let mut world = nested_folders_without_a_space();
-        let tabs = [0, 1].map(|mac| {
-            let tab = open_inside(&mut world, mac, "middle");
-            world.receive(mac).unwrap();
-            tab
-        });
+        let mut world = nested_folders_without_their_folder();
+        let tabs = [0, 1].map(|mac| open_inside(&mut world, mac, "middle"));
         world.sign_without_seeing_each_other([first, 1 - first]);
         world.settle().unwrap();
         assert_same_and_shared(&world, &[&tabs[0], &tabs[1], "middle", "outer"]);
@@ -637,7 +696,7 @@ fn both_macs_filling_a_repaired_folder_at_once_end_with_one_tree() {
 
 #[test]
 fn a_place_repaired_on_the_other_mac_first_is_not_shared_over_it() {
-    let mut world = nested_folders_without_a_space();
+    let mut world = nested_folders_without_their_folder();
     let inside = open_inside(&mut world, 0, "middle");
     world.macs[1].edit(|workspace| {
         let mut ops = folder(workspace, "chosen", "home:pinned", &[]).unwrap();
@@ -651,7 +710,7 @@ fn a_place_repaired_on_the_other_mac_first_is_not_shared_over_it() {
 }
 
 fn forget_repairs(world: &World, mac: usize, moved: &str) {
-    let shared = world.macs[mac].shared();
+    let shared = world.macs[1 - mac].shared();
     let database = rusqlite::Connection::open(&world.macs[mac].path).unwrap();
     for key in shared
         .keys()
@@ -665,7 +724,7 @@ fn forget_repairs(world: &World, mac: usize, moved: &str) {
             )
             .unwrap();
         let mut body: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        body["membership"] = shared_place(world, mac, &key.id);
+        body["membership"] = shared_place(world, 1 - mac, &key.id);
         database
             .execute(
                 "UPDATE records SET body = ?1 WHERE kind = 'item' AND id = ?2",
@@ -694,13 +753,33 @@ fn a_workspace_that_is_already_broken_is_repaired_at_launch() {
             world.macs[0].edit(|workspace| rename_the_tab(workspace).unwrap());
             world.settle().unwrap();
             assert_eq!(shared_places(&world), before, "{name}, pins {with_pins}");
-            let id = tab(&world.macs[0].workspace, SHARED);
-            attempt(&mut world, 0, name, &|workspace| {
-                workspace.select_item("w", &id)
-            })
-            .unwrap();
+            select_or_restore(&mut world, name);
         }
     }
+}
+
+fn select_or_restore(world: &mut World, label: &str) {
+    let id = tab(&world.macs[0].workspace, SHARED);
+    let archived = in_archive(&world.macs[1].workspace, &id);
+    assert_eq!(in_archive(&world.macs[0].workspace, &id), archived, "{label}");
+    assert_eq!(archived, label.starts_with("space"), "{label}");
+    if archived {
+        attempt(world, 0, label, &restore_the_tab).unwrap();
+    }
+    attempt(world, 0, label, &|workspace| {
+        workspace.select_item("w", &id)
+    })
+    .unwrap();
+    assert!(world.macs.iter().all(|mac| in_sidebar(&mac.workspace, &id)), "{label}");
+}
+
+fn restore_and_move(workspace: &mut Workspace, id: &str, parent: &str) -> Vec<Op> {
+    let mut ops = Vec::new();
+    if workspace.is_archived(id) {
+        ops.extend(workspace.restore_item("w", id).unwrap());
+    }
+    ops.extend(workspace.move_item(id, parent, 0, false).unwrap());
+    ops
 }
 
 fn write_lock(world: &World, mac: usize) -> rusqlite::Connection {
@@ -748,106 +827,13 @@ fn a_launch_that_cannot_write_shows_the_repaired_tree_and_writes_it_later() {
             world.settle().unwrap();
             assert_stored_as_shown(&world, &label);
             assert_eq!(shared_places(&world), before, "{label}");
-            let id = tab(&world.macs[0].workspace, SHARED);
-            attempt(&mut world, 0, &label, &|workspace| {
-                workspace.select_item("w", &id)
-            })
-            .unwrap();
+            select_or_restore(&mut world, &label);
         }
     }
 }
 
-#[test]
-fn a_deferred_launch_repair_separates_unsigned_visits() {
-    let mut world = shared_start(&[], &[&empty_folder]);
-    sign_concurrently(&mut world, 0, [&delete_folder, &enter_folder]);
-    let id = tab(&world.macs[0].workspace, SHARED);
-    let before = shared_places(&world);
-    world.macs[0].edit(|ws| ws.set_tab_url(&id, "https://before.test").unwrap());
-    forget_repairs(&world, 0, "");
-    world.macs[0].store = None;
-    let db = rusqlite::Connection::open(&world.macs[0].path).unwrap();
-    db.execute("INSERT INTO sync_download VALUES (zeroblob(32), 'pending', zeroblob(1))", []).unwrap();
-    let saved = || db.query_row("SELECT count(*) FROM sync_download", [], |r| r.get::<_, i64>(0)).unwrap();
-    let other = write_lock(&world, 0);
-    world.reopen(0);
-    world.macs[0].workspace.check_tree().unwrap();
-    assert_ne!(stored_places(&world.macs[0]), places(&world.macs[0].workspace));
-    other.execute_batch("ROLLBACK").unwrap();
-    for url in ["https://after.test", "https://last.test"] {
-        world.macs[0].edit(|ws| ws.set_tab_url(&id, url).unwrap());
-    }
-    assert_eq!(world.macs[0].store().sync_pending().unwrap().queued, 2);
-    assert_eq!(saved(), 1);
-    world.settle().unwrap();
-    assert_eq!(saved(), 0);
-    assert_eq!(shared_places(&world), before);
-    assert_eq!(tab(&world.macs[1].workspace, "https://last.test"), id);
-}
 
-fn stage(world: &World, epoch: &Epoch, seed: [u8; 32], store: &Store) -> Staged {
-    let client = Client::new(
-        &world.relay,
-        ORIGIN,
-        GROUP,
-        GENERATION,
-        Zeroizing::new(seed),
-    )
-    .unwrap();
-    let catchup = CatchUp {
-        epoch,
-        previous: None,
-        read_seed: &epoch_key(&CONTENT, GROUP, epoch.epoch(), "relay"),
-        relay_millis: world.clock,
-        recovery_approval: None,
-    };
-    match store.independent_pins().unwrap() {
-        Some(pins) => catchup.fetch(&client, pins, true).unwrap(),
-        None => catchup.fetch_initial(&client, device(&seed)).unwrap(),
-    }
-}
 
-#[test]
-fn a_re_enrolled_mac_gets_a_repaired_tree() {
-    let mut world = shared_start(&[], &[&empty_folder]);
-    sign_concurrently(&mut world, 0, [&delete_folder, &enter_folder]);
-    let (epoch, _, _, mut lineage) = fixture();
-    let replacement = [70; 32];
-    let heads = world.relay.heads();
-    let own: Option<Head> = heads.into_iter().find(|head| head.dot.device == device(&B));
-    let change = Replacement {
-        seal: [71; 32],
-        final_head: own,
-        handoff_hash: [72; 32],
-    };
-    lineage.push(
-        epoch
-            .roster()
-            .self_replacement(&B, &replacement, change)
-            .unwrap(),
-    );
-    let next = Arc::new(
-        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap(),
-    );
-    world.relay.epoch = next.clone();
-    let store = world.macs[1].store();
-    store
-        .fence_removed_sync(next.roster(), next.roster_tip(), 1)
-        .unwrap();
-    let staged = stage(&world, &next, B, store);
-    let approval = next.roster_tip();
-    let resume = rusqlite::Connection::open(&world.macs[1].path).unwrap();
-    resume.execute("INSERT INTO sync_resume VALUES (1, x'01', x'02')", []).unwrap();
-    let workspace = store
-        .install_reenrollment(next.clone(), staged, device(&replacement), approval)
-        .unwrap();
-
-    assert_eq!(resume.query_row("SELECT count(*) FROM sync_resume", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-    workspace.check_tree().unwrap();
-    assert_eq!(shown(&workspace), shown(&world.macs[0].workspace));
-    let shared = tab(&workspace, SHARED);
-    workspace.clone().select_item("w", &shared).unwrap();
-}
 
 
 fn use_first_space(workspace: &mut Workspace) -> Vec<Op> {
@@ -915,7 +901,7 @@ fn moving_a_repaired_item_is_shared_across_a_restart() {
                 }
                 world.macs[mac].edit(|workspace| {
                     let mut ops = folder(workspace, "other", "home:pinned", &[]).unwrap();
-                    ops.extend(workspace.move_item(&id, "other", 0, false).unwrap());
+                    ops.extend(restore_and_move(workspace, &id, "other"));
                     ops
                 });
                 world.reopen(mac);
@@ -933,70 +919,9 @@ fn moving_a_repaired_item_is_shared_across_a_restart() {
     }
 }
 
-#[test]
-fn a_tree_is_repaired_after_single_logs_are_received() {
-    for first in [0, 1] {
-        for mac in [0, 1] {
-            let mut world = shared_start(&[], &[&empty_folder]);
-            let logs = seal_concurrently(&mut world, first, [&delete_folder, &enter_folder]);
-            let epoch = world.relay.epoch.clone();
-            for log in logs {
-                let store = world.macs[mac].store();
-                world.macs[mac].workspace = store
-                    .receive_sync(epoch.clone(), log.header.name, log.raw, world.clock)
-                    .unwrap();
-            }
-            let workspace = &mut world.macs[mac].workspace;
-            workspace.check_tree().unwrap();
-            let shared = tab(workspace, SHARED);
-            workspace.select_item("w", &shared).unwrap();
-        }
-    }
-}
 
-fn unsent_edits(world: &World, id: &str) -> i64 {
-    let database = rusqlite::Connection::open(&world.macs[0].path).unwrap();
-    database
-        .query_row(
-            "SELECT COUNT(*) FROM sync_outbox WHERE CAST(intent AS TEXT) LIKE '%\"kind\":\"item\"%'
-                AND CAST(intent AS TEXT) LIKE '%' || ?1 || '%'",
-            [id],
-            |row| row.get(0),
-        )
-        .unwrap()
-}
 
-#[test]
-fn a_restart_after_an_unsent_folder_deletion_makes_no_edit() {
-    let mut world = shared_start(&[], &[&empty_folder]);
-    world.macs[1].edit(|workspace| folder(workspace, "inner", "folder", &[]).unwrap());
-    world.send(1);
-    world.macs[0].edit(|workspace| delete_folder(workspace).unwrap());
-    world.receive(0).unwrap();
-    assert!(in_sidebar(&world.macs[0].workspace, "inner"));
-    world.macs[0].edit(|workspace| new_first_space(workspace).unwrap());
-    world.reopen(0);
-    world.macs[0].edit(|workspace| workspace.set_theme(Theme::Dark));
-    assert_eq!(unsent_edits(&world, "inner"), 0);
-    world.settle().unwrap();
-    assert_eq!(shared_place(&world, 1, "inner")["parent"], "folder");
-}
 
-#[test]
-fn a_repaired_place_does_not_depend_on_unsent_spaces() {
-    let mut world = shared_start(&["trip"], &[]);
-    for log in seal_concurrently(&mut world, 0, [&delete_trip, &open_in_trip]) {
-        world.relay.append(log);
-    }
-    world.macs[0].edit(|workspace| new_first_space(workspace).unwrap());
-    world.receive(0).unwrap();
-    world.receive(1).unwrap();
-    for mac in &world.macs {
-        let opened = tab(&mac.workspace, OPENED);
-        let parent = mac.workspace.items[&opened].membership.parent.as_deref();
-        assert_eq!(parent, Some("home:today"));
-    }
-}
 
 #[test]
 fn an_item_returns_to_its_shared_place_while_its_rename_is_in_flight() {
@@ -1008,7 +933,8 @@ fn an_item_returns_to_its_shared_place_while_its_rename_is_in_flight() {
         let folder = &world.macs[0].workspace.items["folder"];
         folder.membership.parent.clone().unwrap()
     };
-    assert_eq!(parent(&world), "home:pinned");
+    assert_eq!(parent(&world), "moving");
+    assert_same_and_shared(&world, &["folder", "moving"]);
     world.macs[0].edit(|workspace| workspace.rename_folder("folder", "Mine").unwrap());
     world.sync_with(0, Delivery::LostRequest).unwrap();
     world.macs[1].edit(|workspace| {
@@ -1019,7 +945,9 @@ fn an_item_returns_to_its_shared_place_while_its_rename_is_in_flight() {
     world.send(1);
     world.receive(0).unwrap();
     assert_eq!(parent(&world), "moving");
-    world.macs[0].workspace.check_tree().unwrap();
+    world.settle().unwrap();
+    assert_same_and_shared(&world, &["folder", "moving"]);
+    assert_stored_as_shown(&world, "settled");
 }
 
 #[test]
@@ -1033,11 +961,7 @@ fn a_launch_repair_keeps_a_move_made_outside_the_outbox() {
     sign_concurrently(&mut world, 0, [&delete_trip, &both]);
     let moved = tab(&world.macs[0].workspace, SHARED);
     world.reopen_without_pins(0);
-    world.macs[0].edit(|workspace| {
-        workspace
-            .move_item(&moved, "home:pinned", 0, false)
-            .unwrap()
-    });
+    world.macs[0].edit(|workspace| restore_and_move(workspace, &moved, "home:pinned"));
     forget_repairs(&world, 0, &moved);
     world.reopen(0);
     world.macs[0].workspace.check_tree().unwrap();
@@ -1062,65 +986,7 @@ fn a_little_window_closed_without_a_space_reaches_the_other_macs_archive() {
     assert!(!remote.archive_visible_in(&id, Some(&Default::default())));
 }
 
-#[test]
-fn a_tab_of_a_profile_without_spaces_stays_in_the_archive() {
-    let mut world = shared_start(&[], &[]);
-    world.macs[0].edit(|workspace| {
-        let ops = workspace
-            .create_space_in_profile_ops("Work", "work", SECOND)
-            .unwrap();
-        for op in &ops {
-            workspace.apply(op);
-        }
-        ops
-    });
-    world.settle().unwrap();
-    let delete = |workspace: &mut Workspace| workspace.delete_space("work");
-    let open = |workspace: &mut Workspace| {
-        let mut ops = workspace.show_space("w", "work")?;
-        ops.extend(workspace.create_tab("w", OPENED)?);
-        Ok(ops)
-    };
-    sign_concurrently(&mut world, 0, [&delete, &open]);
-    let left = tab(&world.macs[0].workspace, OPENED);
-    for mac in &world.macs {
-        assert!(mac.workspace.is_archived(&left));
-    }
-    world.reopen(0);
-    world.macs[0].edit(|workspace| workspace.set_theme(Theme::Dark));
-    assert_eq!(unsent_edits(&world, &left), 0);
-    world.macs[0].edit(|workspace| workspace.rename_tab(&left, "Mine").unwrap());
-    world.receive(0).unwrap();
-    assert!(world.macs[0].workspace.is_archived(&left));
-    world.reopen(0);
-    world.macs[0].edit(|workspace| workspace.set_theme(Theme::Light));
-    assert_eq!(unsent_edits(&world, &left), 1);
-    world.settle().unwrap();
-    for mac in &world.macs {
-        assert!(in_archive(&mac.workspace, &left));
-        assert_eq!(mac.workspace.items[&left].title.as_deref(), Some("Mine"));
-    }
-    assert_eq!(shared_place(&world, 1, &left)["parent"], "work:today");
-}
 
-#[test]
-fn a_restart_after_splitting_a_favorite_makes_no_edit() {
-    let favorite = |workspace: &mut Workspace| {
-        let favorites = workspace.spaces[0].favorites.clone().unwrap();
-        workspace.move_item(&tab(workspace, SHARED), &favorites, 0, false)
-    };
-    let mut world = shared_start(&[], &[&favorite]);
-    let shared = tab(&world.macs[0].workspace, SHARED);
-    world.macs[0].edit(|workspace| add_a_pane(workspace).unwrap());
-    assert_eq!(unsent_edits(&world, &shared), 1);
-    world.reopen(0);
-    world.macs[0].edit(|workspace| workspace.set_theme(Theme::Dark));
-    assert_eq!(unsent_edits(&world, &shared), 1);
-    let split = world.macs[0].workspace.outermost_split(&shared).unwrap();
-    assert_eq!(unsent_edits(&world, &split), 1);
-    world.settle().unwrap();
-    assert_same_and_shared(&world, &[&split]);
-}
 
 #[test]
 fn the_space_a_mac_still_remembers_does_not_change_the_repair() {
@@ -1140,7 +1006,8 @@ fn the_space_a_mac_still_remembers_does_not_change_the_repair() {
     let before = shared_places(&world);
     for mac in &world.macs {
         let parent = mac.workspace.items["m"].membership.parent.as_deref();
-        assert_eq!(parent, Some("second:today"));
+        assert_eq!(parent, Some("x"));
+        assert!(mac.workspace.is_archived("m"));
     }
     world.reopen(0);
     world.macs[0].edit(|workspace| workspace.set_theme(Theme::Dark));
@@ -1152,15 +1019,6 @@ fn too_large() -> String {
     format!("data:text/html,{}", "x".repeat(1_049_000))
 }
 
-fn hold_a_large_tab(world: &mut World, mac: usize) -> Id {
-    let large = world.macs[mac].open_tab("https://large.test");
-    world.settle().unwrap();
-    world.macs[mac].edit(|workspace| workspace.set_tab_url(&large, &too_large()).unwrap());
-    world.settle().unwrap();
-    let pending = world.macs[mac].store().sync_pending().unwrap();
-    assert_eq!((pending.queued, pending.oversized), (0, 1));
-    large
-}
 
 fn assert_stored_as_shown(world: &World, label: &str) {
     for (index, mac) in world.macs.iter().enumerate() {
@@ -1173,37 +1031,6 @@ fn assert_stored_as_shown(world: &World, label: &str) {
     }
 }
 
-#[test]
-fn renaming_a_repaired_item_beside_a_held_edit_shares_no_place() {
-    for mac in [0, 1] {
-        for (name, mut world) in repaired_starts() {
-            let large = hold_a_large_tab(&mut world, mac);
-            let mut before = shared_places(&world);
-            world.receive(mac).unwrap();
-            for title in ["One", "Two"] {
-                world.macs[mac].edit(|workspace| match name {
-                    "cycle" => workspace.rename_folder("folder", title).unwrap(),
-                    "opened" => workspace
-                        .rename_tab(&tab(workspace, OPENED), title)
-                        .unwrap(),
-                    _ => workspace
-                        .rename_tab(&tab(workspace, SHARED), title)
-                        .unwrap(),
-                });
-                world.upload(mac, Delivery::LostRequest).unwrap();
-                assert_stored_as_shown(&world, name);
-            }
-            world.settle().unwrap();
-            let mut after = shared_places(&world);
-            before.retain(|(id, _)| *id != large);
-            after.retain(|(id, _)| *id != large);
-            assert_eq!(after, before, "{name}, Mac {mac}");
-            world.macs[mac]
-                .edit(|workspace| workspace.set_tab_url(&large, "https://short.test").unwrap());
-            world.converge().unwrap();
-        }
-    }
-}
 
 #[test]
 fn a_repaired_tab_that_becomes_too_large_to_send_keeps_its_place() {
@@ -1217,7 +1044,7 @@ fn a_repaired_tab_that_becomes_too_large_to_send_keeps_its_place() {
             assert_stored_as_shown(&world, &title[..4]);
         }
         world.converge().unwrap();
-        assert_eq!(shared_place(&world, 1 - mac, &left)["parent"], "folder");
+        assert_eq!(shared_place(&world, 1 - mac, &left)["parent"], "home:today");
     }
 }
 
@@ -1225,10 +1052,13 @@ fn a_repaired_tab_that_becomes_too_large_to_send_keeps_its_place() {
 fn a_tab_moved_under_a_held_and_repaired_folder_is_sent_once_the_folder_fits() {
     for mac in [0, 1] {
         for first in [0, 1] {
-            let mut world = shared_start(&["trip"], &[&empty_folder]);
-            let to_trip =
-                |workspace: &mut Workspace| workspace.move_item("folder", "trip:pinned", 0, false);
-            sign_concurrently(&mut world, first, [&delete_trip, &to_trip]);
+            let around =
+                |workspace: &mut Workspace| folder(workspace, "around", "home:pinned", &[]);
+            let delete_around = |workspace: &mut Workspace| workspace.delete_folder("around");
+            let into_around =
+                |workspace: &mut Workspace| workspace.move_item("folder", "around", 0, false);
+            let mut world = shared_start(&[], &[&empty_folder, &around]);
+            sign_concurrently(&mut world, first, [&delete_around, &into_around]);
             world.macs[mac]
                 .edit(|workspace| workspace.rename_folder("folder", &too_large()).unwrap());
             world.settle().unwrap();
@@ -1243,7 +1073,7 @@ fn a_tab_moved_under_a_held_and_repaired_folder_is_sent_once_the_folder_fits() {
                     .all(|mac| in_sidebar(&mac.workspace, &inside))
             );
             assert_eq!(shared_place(&world, 0, &inside)["parent"], "home:today");
-            assert_eq!(shared_place(&world, 0, "folder")["parent"], "trip:pinned");
+            assert_eq!(shared_place(&world, 0, "folder")["parent"], "home:today");
             world.reopen(mac);
             assert_stored_as_shown(&world, "restarted");
             world.macs[mac].edit(|workspace| workspace.rename_folder("folder", "Fits").unwrap());
@@ -1307,124 +1137,5 @@ fn a_split_can_end_on_either_mac_while_a_pane_is_held() {
     }
 }
 
-#[test]
-fn a_tab_repaired_without_any_space_waits_in_the_archive_for_a_new_space() {
-    let delete_home = |workspace: &mut Workspace| workspace.delete_space("home");
-    let delete_trip_and_open = |workspace: &mut Workspace| {
-        let mut ops = workspace.delete_space("trip")?;
-        ops.extend(workspace.create_tab("w", OPENED)?);
-        Ok(ops)
-    };
-    for (held, relaunched) in [(false, false), (false, true), (true, false), (true, true)] {
-        for mac in [0, 1] {
-            let mut world = shared_start(&["trip"], &[]);
-            for other in &mut world.macs {
-                other.edit(|workspace| workspace.show_space("w", "home").unwrap());
-            }
-            let large = held.then(|| hold_a_large_tab(&mut world, mac));
-            let mut changes: [Change; 2] = [&delete_home, &delete_home];
-            changes[mac] = &delete_trip_and_open;
-            sign_concurrently(&mut world, 0, changes);
-            let left = tab(&world.macs[mac].workspace, OPENED);
-            let label = format!("held {held}, relaunched {relaunched}, Mac {mac}");
-            assert_stored_as_shown(&world, &label);
-            if relaunched {
-                world.reopen(mac);
-            }
-            for other in &world.macs {
-                assert!(other.workspace.spaces.is_empty(), "{label}");
-                assert!(in_archive(&other.workspace, &left), "{label}");
-                if let Some(id) = &large {
-                    assert!(in_archive(&other.workspace, id), "{label}");
-                }
-            }
-            let mut without_space = world.macs[mac].workspace.clone();
-            assert!(without_space.create_tab("w", "https://none.test").is_err());
-            world.macs[mac].edit(|workspace| workspace.create_space("w", "Next", "next").unwrap());
-            world.settle().unwrap();
-            assert_stored_as_shown(&world, &label);
-            assert_eq!(
-                in_archive(&world.macs[0].workspace, &left),
-                in_archive(&world.macs[1].workspace, &left),
-                "{label}"
-            );
-            if let Some(id) = &large {
-                if in_archive(&world.macs[mac].workspace, id) {
-                    world.macs[mac].edit(|workspace| workspace.restore_item("w", id).unwrap());
-                }
-                world.macs[mac]
-                    .edit(|workspace| workspace.set_tab_url(id, "https://short.test").unwrap());
-            }
-            world
-                .converge()
-                .unwrap_or_else(|stop| panic!("{label}: {stop:?}"));
-            use_tabs(&mut world, mac, OPENED).unwrap_or_else(|error| panic!("{label}: {error}"));
-        }
-    }
-}
 
-#[test]
-fn an_open_tab_keeps_its_page_when_a_receipt_repairs_it() {
-    for first in [0, 1] {
-        for (held, mac) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
-            let mut world = shared_start(&[], &[&empty_folder]);
-            let shared = tab(&world.macs[0].workspace, SHARED);
-            world.macs[mac].edit(|workspace| workspace.select_item("w", &shared).unwrap());
-            world.settle().unwrap();
-            if held {
-                hold_a_large_tab(&mut world, mac);
-            }
-            let before = world.macs[mac].workspace.items[&shared].clone();
-            assert_eq!(before.lifecycle, Lifecycle::Open);
-            sign_concurrently(&mut world, first, [&delete_folder, &enter_folder]);
-            let after = &world.macs[mac].workspace.items[&shared];
-            assert_eq!(after.membership.parent.as_deref(), Some("home:today"));
-            assert_eq!(after.lifecycle, Lifecycle::Open, "held {held}, Mac {mac}");
-            assert_eq!(after.profile_id, before.profile_id);
-        }
-    }
-}
 
-#[test]
-fn archiving_one_pane_queues_nothing_after_reopen_and_restores_into_the_split() {
-    let mut world = World::new(2);
-    let one = world.macs[0].open_tab("https://one.test/");
-    let two = world.macs[0].open_tab("https://two.test/");
-    let mut split = Id::new();
-    world.macs[0].edit(|workspace| {
-        let mut ops = workspace
-            .create_folder("folder", "Folder", "home:pinned", 0, &[])
-            .unwrap();
-        let (split_ops, change) = workspace.make_split(&two, &one, SplitSide::Right).unwrap();
-        split = change.split;
-        ops.extend(split_ops);
-        ops.extend(workspace.move_item(&split, "folder", 0, false).unwrap());
-        ops
-    });
-    world.settle().unwrap();
-    world.macs[0].edit(|workspace| workspace.archive_item(&one).unwrap());
-    world.settle().unwrap();
-    for mac in 0..2 {
-        world.reopen(mac);
-    }
-    world.settle().unwrap();
-    for mac in &world.macs {
-        assert_eq!(mac.store().sync_pending().unwrap(), Default::default());
-        assert!(mac.workspace.is_archived(&one));
-        assert_eq!(mac.workspace.items[&one].membership.parent.as_deref(), Some(split.as_str()));
-        assert_eq!(mac.workspace.items[&two].membership.parent.as_deref(), Some(split.as_str()));
-        mac.workspace.check_tree().unwrap();
-        let state = mac.store().sync_state().unwrap();
-        let view = state.workspace(&mac.workspace).unwrap();
-        view.check_tree().unwrap();
-        assert_eq!(view.items[&one].membership.parent.as_deref(), Some("home:today"));
-        assert_eq!(view.items[&two].membership.parent.as_deref(), Some("folder"));
-    }
-    for mac in 0..2 {
-        world.macs[mac].edit(|workspace| workspace.restore_item("w", &one).unwrap());
-        let workspace = &world.macs[mac].workspace;
-        assert_eq!(workspace.items[&one].membership.parent.as_deref(), Some(split.as_str()));
-        assert!(workspace.items.contains_key(&split));
-        workspace.check_tree().unwrap();
-    }
-}

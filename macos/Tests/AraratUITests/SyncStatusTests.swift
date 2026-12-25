@@ -2762,13 +2762,63 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
 }
 
 @Test @MainActor
-func invalidSyncSignatureOffersNewPhrase() async throws {
+func invalidSyncSignatureDoesNotOfferNewPhrase() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.cancellable = false
+    store.unsent = 1
+    let server = "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later."
+    var database: OpaquePointer?
+    #expect(sqlite3_open(path, &database) == SQLITE_OK)
+    #expect(sqlite3_exec(database, "INSERT OR REPLACE INTO sync_rotation VALUES(-1, X'000102')", nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(database)
+    let group = try slot.read(.group)
+    let plan = try slot.recoveryRead()
+    let pin = try platform.pinRead()
+    store.recoverySteps = [.failure(.Store(message: "Invalid sync signature"))]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var announced: [String] = []
+    model.announceOperation = { announced.append($0) }
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error != nil }
+    #expect(model.status.error == server)
+    #expect(!model.status.offerNewPhrase)
+    #expect(model.status.recovery == .pending && !model.status.canCancelRecovery)
+    #expect(announced.contains(server) && !announced.contains("Invalid sync signature"))
+    #expect(try slot.read(.group) == group)
+    #expect(try slot.recoveryRead() == plan)
+    #expect(try platform.pinRead() == pin)
+    #expect(store.unsent == 1)
+    #expect(try store.replicaPending().edits == 1)
+    #expect(store.recoveryCalls == 1 && store.polls.isEmpty)
+    #expect(WorkspaceSyncStatus.knownStatusMessage("Invalid sync signature") == server)
+    #expect(SyncSettingsPane.statusMessage("Invalid sync signature") == server)
+    var idle = WorkspaceSyncStatus()
+    idle.error = "Invalid sync signature"
+    #expect(!idle.offerNewPhrase)
+    database = nil
+    #expect(sqlite3_open(path, &database) == SQLITE_OK)
+    var statement: OpaquePointer?
+    #expect(sqlite3_prepare_v2(database, "SELECT data FROM sync_rotation WHERE slot=-1", -1, &statement, nil) == SQLITE_OK)
+    #expect(sqlite3_step(statement) == SQLITE_ROW)
+    let record = sqlite3_column_blob(statement, 0).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(statement, 0))) }
+    #expect(record == Data([0, 1, 2]))
+    sqlite3_finalize(statement)
+    sqlite3_close(database)
+}
+
+@Test @MainActor
+func unreadableSyncRecordOffersNewPhrase() async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot
     try slot.recoverySave(expected: nil, next: Data([9]))
     store.cancellable = false
     let message = "Ararat can’t read the unfinished recovery on this Mac. Enter your recovery phrase again to continue. Your edits stay on this Mac."
-    store.recoverySteps = [.failure(.Store(message: "Invalid sync signature")), .success(.pending)]
+    store.recoverySteps = [.failure(.Store(message: "Unreadable sync record")), .success(.pending)]
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
     let model = SyncSettingsModel(sync: sync)
     var announced: [String] = []
@@ -2780,11 +2830,11 @@ func invalidSyncSignatureOffersNewPhrase() async throws {
     #expect(model.status.error == message)
     #expect(model.status.operationMessage == message)
     #expect(model.status.recovery == .pending && !model.status.canCancelRecovery)
-    #expect(announced.contains(message) && !announced.contains("Invalid sync signature"))
-    #expect(WorkspaceSyncStatus.knownStatusMessage("Invalid sync signature") == nil)
-    #expect(SyncSettingsPane.statusMessage("Invalid sync signature") == "Invalid sync signature")
+    #expect(announced.contains(message) && !announced.contains("Unreadable sync record"))
+    #expect(WorkspaceSyncStatus.knownStatusMessage("Unreadable sync record", recovery: true) == message)
+    #expect(WorkspaceSyncStatus.knownStatusMessage("Unreadable sync record") == nil)
     var idle = WorkspaceSyncStatus()
-    idle.error = "Invalid sync signature"
+    idle.error = "Unreadable sync record"
     #expect(!idle.offerNewPhrase)
 }
 

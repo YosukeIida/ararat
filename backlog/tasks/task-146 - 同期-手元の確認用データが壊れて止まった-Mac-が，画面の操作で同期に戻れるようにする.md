@@ -4,7 +4,7 @@ title: '同期: 手元の確認用データが壊れて止まった Mac が，�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-updated_date: '2026-12-25T18:37:39Z'
+updated_date: '2026-12-25T19:44:30Z'
 labels:
   - unit:local-damage-exits
 dependencies: []
@@ -37,4 +37,12 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 2026-12-26: 設計が決まった（reports/local-damage-design-final.txt，試作は data/task146/proto.patch）．手元の物だけを読む検査で破損の種類を 3 つに分け，壊れた物だけを消して，今ある戻り道に渡す．中継の応答からは出せない．pin だけの破損は，ほかの Mac もフレーズも要らずに戻れ，未送信の削除も残る．鍵か DB の破損では，未送信の削除と Clear Archive は失う（確認の文に書く）．owner の判断は不要．単位 A（読めない記録）と B（検査と消去）を子（DeepSeek）に渡した．C（画面と仕様書）は B の後
 
 2026-12-26: 単位 A が届いた（unreadable-sync-record，e5137399，製品 90 行）．中継の試験 178 件が合格．承認を省く条件が 1 つ増えているので，子（Claude）が重点的にレビュー中．親が Swift の試験を流している
+
+2026-12-26: 単位 A のレビュー（reports/unreadable-sync-record-review.txt）で，統合を止める指摘が 3 件（参加の後にほかの Mac が編集を送ると終えられない，計画も失うと余分な端末が残る，端末を外す復旧が参加だけで成立しても確認なしに進む）．直しの試作と再現がある．直しを子（DeepSeek，unreadable-record-fix）に渡した．Swift の全試験は合格．小さい 2 点は TASK-226 に分けた
+
+2026-12-26: 単位 B が届いた（local-damage-repair，b38f8672，製品 145 行．DeepSeek が 1 回で完了）．中継の試験 185 件（新規 25）が合格．親が全文を読んだ．参加や復旧の途中の状態を破損と誤らないかを中心に，子（Claude）がレビュー中
+
+2026-12-26: 単位 B のレビューは合格（reports/local-damage-repair-review-final.txt）．正常な途中の状態の誤判定は 360 件の試験で 0．フレーズでの復旧の途中だけは Membership と判定されるので，画面の側で出さない（必須）．単位 C（画面，仕上げ，仕様書）を子（Claude，local-damage-screen）に渡した．DeepSeek の環境では Swift を build できないため．残るまれな壊れ方は TASK-229 に分けた
+
+2026-12-26: 単位 A を develop に統合した．再確認は合格（reports/unreadable-record-recheck-final.txt）．残る点: 端末を外す復旧の記録を書き直した後，導入の前に preview.3 へ戻すと，復旧が進まない（新しい版に戻せば進む）．リリースノートに書く
 <!-- SECTION:NOTES:END -->

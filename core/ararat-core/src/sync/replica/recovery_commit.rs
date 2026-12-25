@@ -192,7 +192,9 @@ impl RecoveryCandidate<'_> {
                     return Err(uncertain());
                 }
                 if previous.tip == job.tip && previous.lost.is_empty() && plan.lost.is_empty() {
-                    let head = &tuple::<7>(&previous.body)?[5];
+                    let Ok(JobBody::Full([_, _, _, _, _, head, _])) = previous.shape() else {
+                        return Err(invalid("Unexpected CBOR tuple length"));
+                    };
                     if Manifest::from_signed(&keys.candidate()?.sign, &encode(head))?.parent == Some(plan.parent) {
                         save(checked)?;
                         job.body = previous.body;
@@ -390,18 +392,19 @@ impl RecoveryPlan {
             _ => return Err(uncertain()),
         }
         let admission = roster.revision(revision + 1)?;
-        let head = if matches!(job.phase, Phase::Freeze | Phase::Committed) && tuple::<2>(&job.body).is_ok() {
-            None
-        } else {
-            let [entry, _, _, _, _, head, _] = tuple(&job.body)?;
-            if digest(binary(entry)?) == admission.hash {
-                if admission.epoch != old_epoch + u64::from(!job.lost.is_empty()) {
-                    return Err(StoreError::join_changed());
+        let head = match job.shape()? {
+            JobBody::Short | JobBody::Digest(_) if matches!(job.phase, Phase::Freeze | Phase::Committed) => None,
+            JobBody::Full([entry, _, _, _, _, head, _]) => {
+                if digest(binary(entry)?) == admission.hash {
+                    if admission.epoch != old_epoch + u64::from(!job.lost.is_empty()) {
+                        return Err(StoreError::join_changed());
+                    }
+                    Some(head.clone())
+                } else {
+                    None
                 }
-                Some(head.clone())
-            } else {
-                None
             }
+            _ => return Err(invalid("Unexpected CBOR tuple length")),
         };
         let next = tip.epoch;
         if !keys.candidate()?.admitted(&roster)? {
@@ -430,6 +433,15 @@ impl RecoveryPlan {
             parent: self.parent,
             not_removed,
         }))
+    }
+
+    fn unread(&self, seal: Device) -> Job {
+        let (_, _, revision, tip) = self.auth.scope();
+        Job {
+            approval: Some(self.approval), tip, revision, seal, lost: self.lost.clone(), keep: self.keep.clone(),
+            reviewed: self.reviewed.clone(), phase: Phase::Freeze, conflicts: 0,
+            body: array([bytes(self.parent), uint(0)]), next: 0, expires: 0,
+        }
     }
 
     pub fn check_conflict(&self, client: &Client<'_>, operator: &Device) -> Result<()> {
@@ -582,7 +594,35 @@ impl RecoveryPlan {
             }
             let candidate = keys.candidate()?;
             let mut job = match record.job(&candidate.sign) {
-                Err(error) if !self.lost.is_empty() => {
+                Err(error) if error.0 == "Unreadable sync record" || !self.lost.is_empty() => {
+                    if error.0 == "Unreadable sync record" {
+                        match self.confirmed(client, keys, operator, &self.unread(candidate.seal), true)? {
+                            Confirmation::Joined(mut done) => {
+                                let (_, old_epoch, revision, _) = self.auth.scope();
+                                let admission = done.epoch.roster().revision(revision + 1)?;
+                                let mut job = self.unread(candidate.seal);
+                                job.phase = Phase::Committed;
+                                if admission.epoch == old_epoch {
+                                    job.lost.clear();
+                                    job.keep.clear();
+                                    job.reviewed.clear();
+                                } else {
+                                    job.expires = 0;
+                                    job.body = array([bytes(admission.hash), Value::Null, Value::Null]);
+                                }
+                                record.save(&pending, &keys.signing, &job, true)?;
+                                done.approval = done.not_removed.is_empty().then_some(self.approval);
+                                return Ok(RecoveryStep::Joined(done));
+                            }
+                            Confirmation::Removed => {
+                                removed(record.fingerprint().ok_or_else(|| invalid("Missing recovery journal"))?)?;
+                                record.clear(&pending, RotationStep::Review)?;
+                                return Ok(RecoveryStep::Review);
+                            }
+                            _ if self.lost.is_empty() => return Ok(RecoveryStep::Review),
+                            _ => (),
+                        }
+                    }
                     let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
                         .map_err(check_failure)?;
                     if offer.genesis != self.genesis || offer.authorization().scope() != self.auth.scope() {
@@ -593,7 +633,7 @@ impl RecoveryPlan {
                     if record.verify_orphan(epoch.roster(), client.fresh_time()?, &self.lost)? {
                         return Ok(RecoveryStep::Review);
                     }
-                    return Err(error);
+                    return if error.0 == "Unreadable sync record" { Ok(RecoveryStep::Review) } else { Err(error) };
                 }
                 result => result?,
             };
@@ -673,7 +713,7 @@ impl RecoveryPlan {
                     match client.abort_rotation(id, auth, now) {
                         Ok(()) => {}
                         Err(error @ StoreError(_, Http(code @ (401 | 409), _))) => {
-                            if tuple::<7>(&job.body).is_ok() {
+                            if matches!(job.shape(), Ok(JobBody::Full(_))) {
                                 let live = code == 401 && client.fresh_time()? < job.expires;
                                 match self.confirmed(client, keys, operator, &job, true)? {
                                     Confirmation::Joined(_) => {
@@ -708,7 +748,9 @@ impl RecoveryPlan {
                     Err(e) => Err(e),
                 };
             }
-            let [entry, _, lease, index, ..] = tuple::<7>(&job.body)?;
+            let Ok(JobBody::Full([entry, _, lease, index, ..])) = job.shape() else {
+                return Err(invalid("Unexpected CBOR tuple length"));
+            };
             let id = (!lease.is_null()).then(|| fixed::<16>(lease)).transpose()?;
             if cancel || not_joined || job.phase == Phase::Writing {
                 return review(id, &mut record, job);
@@ -847,8 +889,9 @@ impl Recovered {
     ) -> Result<()> {
         let current = self.current(client, download)?;
         let preview = current.preview(backup, choices)?;
+        let head_matches = match &self.head { Some(head) => current.pin.hash() == hash_value("manifest", head), None => current.pin.manifest()?.signer == self.device };
         if approval != preview.approved_content
-            && !(self.head.as_ref().is_some_and(|head| current.pin.hash() == hash_value("manifest", head))
+            && !(head_matches
                 && Some(approval) == self.approval
                 && current
                     .review_at(backup, choices, self.parent)?
@@ -893,10 +936,12 @@ impl RecoveryPlan {
             {
                 return Err(invalid("Unconfirmed recovery installation"));
             }
-            let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1
-                && let Ok([entry, ..]) = tuple::<7>(&job.body)
-            {
-                Some(digest(binary(entry)?))
+            let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1 {
+                match job.shape() {
+                    Ok(JobBody::Digest(hash)) => Some(fixed::<32>(hash)?),
+                    Ok(JobBody::Full([entry, ..])) => Some(digest(binary(entry)?)),
+                    _ => None,
+                }
             } else {
                 None
             };

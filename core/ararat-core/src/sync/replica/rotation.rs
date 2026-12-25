@@ -235,7 +235,7 @@ mod saved;
 mod recovery_commit;
 pub use recovery_commit::{RecoveryPlan, RecoveryStep, Recovered};
 pub use saved::RotationStatus;
-use saved::{Job, Phase, Record};
+use saved::{Job, JobBody, Phase, Record};
 
 pub enum RotationStep {
     Staged(RotationLease),
