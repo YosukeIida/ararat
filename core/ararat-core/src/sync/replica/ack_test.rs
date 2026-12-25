@@ -1404,3 +1404,54 @@ fn version_twelve_pending_edit_survives_schema_upgrade() -> Result<()> {
     assert_eq!(ws.spaces[0].id, "pending");
     Ok(())
 }
+
+#[test]
+fn warm_writer_checks_rows_and_pin_after_another_connection_writes() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let db = Connection::open(file.path())?;
+    let other = Connection::open(file.path())?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let verified = VerifiedMap::default();
+    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    assert_eq!(open()?.pending(), 0);
+    other.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+    )?;
+    assert!(Replica::open(&other, &pins)?.queue(vec![edit("pending")], vec![]).is_err());
+    other.execute_batch("DROP TRIGGER interrupt")?;
+    assert_eq!(open()?.pending(), 1);
+    let anchor = pins.read()?.unwrap();
+    pins.compare_and_set(Some(&anchor), &[1])?;
+    assert!(open().is_err());
+    pins.compare_and_set(Some(&[1]), &anchor)?;
+    assert_eq!(open()?.pending(), 1);
+    other.execute("DELETE FROM sync_rows", [])?;
+    assert!(open().is_err());
+    Ok(())
+}
+
+#[test]
+fn warm_writer_rejects_a_changed_descriptor_under_the_same_signed_root() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    let verified = VerifiedMap::default();
+    let (mut head, dir, _) = initial();
+    let id = [7; 32];
+    let desc = |hash| crypto::item::descriptor([1; 16], [2; 16], hash, false);
+    let mut tree = Tree::default();
+    tree.set(id, Some(&desc([3; 32])))?;
+    head.root = state_root(tree.root(), dir.base, &[]);
+    let pin = StatePin::from_trusted(
+        &encode(&head.sign(&A)?), vec![(public_key(&A), [1; 16])], &dir, head.signer,
+    )?;
+    let map = Map { items: BTreeMap::from([(id, desc([3; 32]))]), bitmap: vec![] };
+    Replica::install(&db, &pins, pin, dir, map, State::default())?;
+    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    let mut writer = open()?;
+    writer.image.map.items.insert(id, desc([4; 32]));
+    writer.persist(Change::Reset)?;
+    assert_eq!(open().err().unwrap(), invalid("Invalid verified cache"));
+    Ok(())
+}
