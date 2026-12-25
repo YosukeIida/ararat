@@ -1,10 +1,10 @@
 ---
 id: TASK-223
 title: 分割の片方だけを Archive に入れた状態で，木の検査が失敗する場合があるかを確かめる
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T14:28:28Z'
-updated_date: '2026-12-25T16:03:37Z'
+updated_date: '2026-12-25T16:26:25Z'
 labels:
   - unit:rejoin-tree-checks
 dependencies: []
@@ -20,8 +20,8 @@ TASK-214 のレビューで，最初の参加の乱数の試験に Archive へ�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 製品の経路で起きるかを試験で確かめている
-- [ ] #2 起きるなら，利用者に見える症状と直し方を書いている
+- [x] #1 製品の経路で起きるかを試験で確かめている
+- [x] #2 起きるなら，利用者に見える症状と直し方を書いている
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,4 +34,6 @@ TASK-214 のレビューで，最初の参加の乱数の試験に Archive へ�
 2026-12-26: 直しが届いた（e836aadf，DeepSeek が 1 回で完了．製品は tree.rs だけ）．保存期限の計算に渡るデータが変わるので，子（Claude）がレビュー中．全試験は VM の列が終わってから流す
 
 2026-12-26: レビューは合格（統合を止める指摘は無し．期限，削除の対象，送信，画面は直す前後で一致）．前からある別の問題は TASK-225 に分けた．TASK-224 と合わせた版で全試験を流している
+
+2026-12-26: develop に統合した．合わせた版で Rust 1508，中継 980，単体 157，乱数 1098400 から 40 種が合格．VM は次の全 VM で確認する
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-224
 title: 復旧の取り消しの返事を失い，Keychain の計画も失うと，同じグループに戻れない
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T14:44:23Z'
-updated_date: '2026-12-25T16:07:19Z'
+updated_date: '2026-12-25T16:26:25Z'
 labels:
   - unit:orphan-abort
 dependencies: []
@@ -20,7 +20,7 @@ ordinal: 230000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 再現する試験があり，期限の後にフレーズとペアリングのどちらでも戻れる
+- [x] #1 再現する試験があり，期限の後にフレーズとペアリングのどちらでも戻れる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -29,4 +29,6 @@ ordinal: 230000
 2026-12-26: 再現した（試験 orphan_recovery_abort）．親が 1 条件を足して直した．子（Claude）がレビュー中
 
 2026-12-26: レビューは合格（reports/orphan-abort-review.txt）．全試験を流している
+
+2026-12-26: develop に統合した．合わせた版で Rust 1508，中継 980，単体 157，乱数 1098400 から 40 種が合格．VM は次の全 VM で確認する
 <!-- SECTION:NOTES:END -->
