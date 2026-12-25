@@ -1756,3 +1756,96 @@ fn rejoin_after_the_previous_state_changes_requires_new_approval() {
     });
     assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
 }
+
+fn rejoin_tab(delete: bool) -> Result<()> {
+    use crate::sync::initial::{publication_operations, remote_records};
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    shared.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    shared.create_space("w", "Home", "home").unwrap();
+    shared.create_space("w", "Extra", "extra").unwrap();
+    shared.create_tab("w", "https://rejoin.test/").unwrap();
+    let id = shared.selected("w").unwrap().to_owned();
+    if !delete { shared.archive_item(&id).unwrap(); }
+    let mut state = State::default();
+    let publish = |state: &mut State, before: &Workspace, after: &Workspace, seq| -> Result<()> {
+        let device = [1; 32];
+        let clock = Clock { millis: seq, counter: 0, device };
+        let current = remote_records(state);
+        let mut ops = changes(before, after, &BTreeSet::new(), None)?.unwrap().ops;
+        if !delete {
+            let tab = ops.iter_mut().find(|op| op.key == Key::v1("item", &id)).unwrap();
+            let mut body: records::ItemBody = serde_json::from_slice(tab.body.as_ref().unwrap())?;
+            body.retention = Some(NOW * 1000 - 364 * 86_400_000);
+            tab.body = Some(serde_json::to_vec(&body)?);
+        }
+        let mut fields = vec![];
+        for op in publication_operations(ops, &current, clock)? {
+            fields.extend(records::expand(&op, current.get(&op.key).map(Vec::as_slice))?);
+        }
+        state.merge_verified(Dot { epoch: 1, device, seq }.into(), &[], clock, fields)
+    };
+    publish(&mut state, &Workspace::default(), &shared, 1)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(shared.to_ops())?;
+    let map = Map::default();
+    {
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, map.clone(), state.clone())?;
+    }
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let mut local = store.replica_local()?;
+    if delete {
+        let before = shared.clone();
+        shared.delete_space("extra").unwrap();
+        publish(&mut state, &before, &shared, 2)?;
+    } else {
+        store.write_confirmed(local.restore_item("w", &id).unwrap())?;
+    }
+    store.with_replica(|mac| {
+        if !delete { assert!(!mac.image.queue.is_empty()); }
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    drop(store);
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    assert!(store.replica_retired()?);
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (m, directory, _) = initial();
+    let other = public_key(&[46; 32]);
+    let pin = StatePin::from_trusted(
+        &encode(&m.sign(&A)?), vec![(public_key(&A), [1; 16]), (other, [2; 16])], &directory, digest(&other),
+    )?;
+    let creator = Creator { pairing: None, pin, directory, map, state, group: [42; 16], client: &client };
+    let choices = Default::default();
+    let preview = creator.preview(&backup, &choices)?;
+    assert!(preview.ready(), "{:?}", preview.review()?);
+    creator.install_as(&store, &backup, &choices, preview.approved_content, Some(&[]))?;
+    let view = store.replica_local()?;
+    view.check_tree().unwrap();
+    if !delete {
+        let after = NOW * 1000 + 2 * 86_400_000;
+        let retention = store.with_replica(|mac| mac.archive_retention(&view, after))?;
+        assert_eq!(retention.deadlines.get(&id), None);
+    }
+    assert_eq!(view.spaces.len(), shared.spaces.len());
+    assert!(view.items.contains_key(&id));
+    assert_eq!(view.is_archived(&id), delete);
+    assert_eq!(view.items.values().filter(|i| matches!(i.kind, crate::model::ItemKind::Tab { .. })).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn rejoin_skips_a_deleted_space_and_its_unchanged_tab() -> Result<()> {
+    rejoin_tab(true)
+}
+
+#[test]
+fn rejoin_keeps_an_unsent_restore_in_a_surviving_space() -> Result<()> {
+    rejoin_tab(false)
+}
