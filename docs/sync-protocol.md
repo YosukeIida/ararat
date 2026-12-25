@@ -156,6 +156,14 @@ In the [state protocol](sync-redesign.md), replacing a copy older than the colle
 
 When a removed Mac rejoins the same group, the preview compares its local records with the previous replica in its backup. While the group retains a tombstone, the Mac drops an unchanged local copy. It compares the full record by ID, excluding the move clock and the shared retention marker. It keeps local edits and new items.
 
+For standalone tabs and tabs in folders, the preview also checks the placement of parent folders. If another Mac archives an unchanged tab or moves it before deleting its original space, the preview keeps only the shared copy. If the tab stays open in the new space, the Mac keeps its selection and last use time.
+
+If the nearest archive record on the tab or its ancestors identifies automatic expiry, the preview ignores that transition from live to archived when comparing records. An otherwise unchanged tab follows the shared state, including deletion. A manual archive counts as an edit. The preview never infers automatic expiry from a timestamp.
+
+A tab restored into a new local space keeps its shared ID if the matching item still exists. The preview asks about conflicting locations and URLs. It clears the old retention marker on the shared archive entry.
+
+These additional rules exclude splits and their panes on this Mac, in the previous replica, or in the shared state. If another Mac only archives a split, both the open and archived copies of its tabs remain even without local edits.
+
 The preview counts spaces, folders, splits, and tabs that this Mac will remove or move to Archive. This includes renamed, new, and restored tabs that lose their space and move to Archive. An item that stays in Archive does not count. If this Mac restored a tab to a space that the group deleted and another Mac restored it to a surviving space, the tab keeps its shared location.
 
 After collection, the preview applies the same rule to spaces, folders, splits, and tabs. The previous replica must contain a nondeleted record, and the verified group state must contain neither that record nor its tombstone. A record with an unsupported schema still counts as present. The group's manifest revision must be higher than the previous revision, or equal with the same manifest hash. Revisions continue across epoch changes. On a Mac that stopped after recording conflicting history, the preview does not use the previous replica and adds the local items.

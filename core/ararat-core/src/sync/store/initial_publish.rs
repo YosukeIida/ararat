@@ -905,7 +905,9 @@ pub(in crate::sync) fn apply_mapping(
                 let mut record = record;
                 if let Record::Window(window) = &mut record {
                     let rejoin = &preview.rejoin;
-                    if window.selected.as_ref().is_some_and(|id| rejoin.removed.contains(&Key::v1("item", id))
+                    if let Some(space) = window.selected.as_ref().and_then(|id| rejoin.open_spaces.get(id)) {
+                        window.shown_space = Some(space.clone());
+                    } else if window.selected.as_ref().is_some_and(|id| rejoin.removed.contains(&Key::v1("item", id))
                         || rejoin.stranded.contains(id)) {
                         window.select(None);
                     }

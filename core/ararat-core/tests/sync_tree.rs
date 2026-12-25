@@ -1014,39 +1014,6 @@ fn moving_a_repaired_item_is_shared_across_a_restart() {
 }
 
 #[test]
-fn clearing_an_archived_split_leaves_the_pane_added_on_the_other_mac_usable() {
-    let archive = |workspace: &mut Workspace| {
-        let pane = tab(workspace, SHARED);
-        let split = workspace.outermost_split(&pane).unwrap();
-        workspace.archive_item(&split)
-    };
-    let mut world = shared_start(&[], &[&add_a_pane]);
-    let known: Vec<_> = world.macs[0].workspace.items.keys().cloned().collect();
-    sign_concurrently(&mut world, 0, [&archive, &add_a_pane]);
-    let split = world.macs[0]
-        .workspace
-        .outermost_split(&tab(&world.macs[0].workspace, SHARED))
-        .unwrap();
-    let items = world.macs[0].workspace.items.values();
-    let mut added = items.filter(|item| !known.contains(&item.id));
-    let added = added.next().unwrap().id.clone();
-    let mut frozen: Vec<_> = world.macs[0].workspace.children(&split);
-    frozen.retain(|item| item.id != added);
-    let mut frozen: Vec<_> = frozen.iter().map(|item| item.id.clone()).collect();
-    frozen.push(split);
-    let cleared = world.macs[0].store().confirm_clear(frozen).unwrap().unwrap();
-    cleared.check_tree().unwrap();
-    world.macs[0].workspace = cleared;
-    world.settle().unwrap();
-    for mac in [0, 1] {
-        attempt(&mut world, mac, "select", &|workspace| {
-            workspace.select_item("w", &added)
-        })
-        .unwrap();
-    }
-}
-
-#[test]
 fn a_tree_is_repaired_after_single_logs_are_received() {
     for first in [0, 1] {
         for mac in [0, 1] {

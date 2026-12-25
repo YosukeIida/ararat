@@ -247,12 +247,12 @@ fn clear_archive_deletes_whole_groups_only_in_the_requested_profile_and_replays(
     let path = temp.path().join("workspace.sqlite");
     let (store, _) = Store::open(&path).unwrap();
     store.write_confirmed(ws.to_ops()).unwrap();
-    let listed = store.sync_clear_preview(ws, Some(&profile)).unwrap();
+    let listed = store.replica_clear_preview(ws, Some(&profile));
     let ws = store.confirm_clear(listed).unwrap().unwrap();
     assert_eq!(ws, Store::open(&path).unwrap().1);
     for id in ["split-1", "tab-a", "tab-b"] { assert!(!ws.items.contains_key(id)); }
     assert_eq!(ws.archive().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["tab-mail"]);
-    let listed = store.sync_clear_preview(ws, Some(&profile)).unwrap();
+    let listed = store.replica_clear_preview(ws, Some(&profile));
     assert!(listed.is_empty());
     assert!(store.confirm_clear(listed).unwrap().is_none());
 }
@@ -304,7 +304,7 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     assert_eq!(SidebarTree::new(&reopened).archived_members("split-1").iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
         ["tab-a", "inner", "tab-b", "third"]);
 
-    let listed = store.sync_clear_preview(reopened.clone(), Some(&survivor)).unwrap();
+    let listed = store.replica_clear_preview(reopened.clone(), Some(&survivor));
     let cleared = store.confirm_clear(listed).unwrap().unwrap();
     assert!(cleared.history_purges.is_empty());
     for id in ["split-1", "tab-a", "inner", "tab-b", "third"] { assert!(!cleared.items.contains_key(id)); }

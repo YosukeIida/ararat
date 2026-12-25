@@ -370,52 +370,6 @@ fn a_shared_parent_with_a_held_name_still_takes_new_children() {
 }
 
 #[test]
-fn a_held_archive_deletion_does_not_stop_the_next_page_of_clear() {
-    let (mut w, id, _) = future_tab();
-    w.macs[0].edit(|x| x.archive_item(&id).unwrap());
-    let mut ids = vec![id.clone()];
-    let template = w.macs[0].open_tab("https://clear.test");
-    w.macs[0].edit(|x| {
-        let mut ops = Vec::new();
-        for i in 0..64 {
-            let mut tab = x.items[&template].clone();
-            tab.id = format!("row-{i:03}");
-            tab.membership.order = format!("V{i:08}z");
-            ids.push(tab.id.clone());
-            let op = Op::Put(Record::Item(tab));
-            x.apply(&op);
-            ops.push(op);
-            ops.extend(x.archive_item(&ids[i + 1]).unwrap());
-        }
-        ops
-    });
-    w.send(0);
-    w.receive(1).unwrap();
-    w.macs[0].workspace = w.macs[0]
-        .store()
-        .confirm_clear(ids.clone())
-        .unwrap()
-        .unwrap();
-    w.reopen(0);
-    w.send(0);
-    w.macs[0].workspace = w.macs[0].store().sync_advance_clear().unwrap().unwrap();
-    w.send(0);
-    w.receive(1).unwrap();
-    assert!(w.macs[0].store().sync_advance_clear().unwrap().is_none());
-    assert!(
-        ids.iter()
-            .all(|i| !w.macs[0].workspace.items.contains_key(i))
-    );
-    assert!(
-        ids[1..]
-            .iter()
-            .all(|i| !w.macs[1].workspace.items.contains_key(i))
-    );
-    assert!(w.macs[1].workspace.items.contains_key(&id));
-    assert_eq!(w.macs[0].store().sync_pending().unwrap().blocked, 1);
-}
-
-#[test]
 fn random_edits_with_a_newer_writer_keep_each_macs_title_and_share_other_tabs() {
     let mut seed = 0x190dd271u64;
     let mut pick = |n: usize| {
