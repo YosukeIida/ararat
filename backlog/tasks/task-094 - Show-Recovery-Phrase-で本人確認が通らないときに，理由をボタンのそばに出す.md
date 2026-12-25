@@ -4,7 +4,7 @@ title: Show Recovery Phrase で本人確認が通らないときに，理由を�
 status: Review
 assignee: []
 created_date: '2026-12-18T06:35:27Z'
-updated_date: '2026-12-24T23:22:53Z'
+updated_date: '2026-12-25T03:19:14Z'
 labels:
   - unit:recovery-phrase-auth-fix
 dependencies: []
@@ -41,4 +41,6 @@ design の VM: Show Recovery Phrase を 2 回（AX とマウス）押した後�
 2026-12-25: 指摘 4 件と，窓を閉じた後に本人確認が始まる問題を直した（a261f7e8）．親が差分を読み，問題なし．検証の子が Swift の試験を流している
 
 2026-12-25: 検証の子が Swift 178 件を流して合格（a261f7e8）．残りは VM での画面の確認（本人確認の窓は VM で出ないことがあるので，手順は reports/recovery-phrase-auth.txt）と，次の Preview の後の統合
+
+2026-12-25: after-sync-3 に統合．Swift の全試験は 1535 件が合格したが，094 の試験が窓を 3 つ画面に残し，後始末の検査で不合格になった．閉じる時のアニメーションが試験の中で終わらないためで，ほかの試験と同じくアニメーションを切って直した（製品は変えていない）．engine の build の後，VM の確認（envelopes/pstack/verify-vm-after-sync-3.md）
 <!-- SECTION:NOTES:END -->
