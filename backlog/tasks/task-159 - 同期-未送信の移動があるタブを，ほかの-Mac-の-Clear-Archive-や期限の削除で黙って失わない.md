@@ -1,10 +1,10 @@
 ---
 id: TASK-159
 title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear Archive や期限の削除で黙って失わない'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-25T01:01:44Z'
+updated_date: '2026-12-25T01:11:47Z'
 labels:
   - unit:lost-tab-notices-3
 dependencies:
@@ -110,4 +110,6 @@ ordinal: 165000
 2026-12-25: 仕上げが完了（lost-tab-notices-2）．復元しただけのタブと新しいタブも知らせ，残ったタブの知らせは外す．途中で終了した時の再開の処理が変わったので，子（Claude）がもう一度レビュー中
 
 2026-12-25: 再レビュー（reports/review-200b.txt）で，途中で終わった作り直しの後に編集したタブが，次の同期で知らせなしに消えると分かった．残ったタブの知らせを外す処理を，丸ごと削って直す．まれに余分な知らせが出るのは受け入れる．子（Codex）に渡した
+
+2026-12-25: 直した（lost-tab-notices-3，bc9ea3e4）．知らせを外す処理を削り，途中で終わった後の処理を元の形に戻した．core 180 件が合格．画面のコードは，Swift 176 件が合格した版から変わっていない．親が差分を読み，問題なし．残りは中継の試験
 <!-- SECTION:NOTES:END -->
