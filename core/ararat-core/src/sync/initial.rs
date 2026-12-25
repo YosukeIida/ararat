@@ -661,7 +661,8 @@ fn preview_state(
                 && !targets.target(&rule.destination, Some(&rule.profile))
                 && local_rebind.get(id).is_none_or(|p| *p != mapping.profile(&rule.profile))
                 && !matches!(shown.get(key).map(|v| records::parse(key, v)).transpose()?.flatten(),
-                    Some(Body::RoutingRule(shared)) if shared.destination == mapping.target(rule.destination.clone())) {
+                    Some(Body::RoutingRule(shared)) if shared.destination == mapping.target(rule.destination.clone())
+                        && shared.profile == mapping.profile(&rule.profile)) {
                 rule.destination = Target::MostRecent;
                 *raw = serde_json::to_vec(&rule)?;
             }
