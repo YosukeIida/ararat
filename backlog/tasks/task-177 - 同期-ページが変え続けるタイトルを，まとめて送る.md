@@ -1,12 +1,12 @@
 ---
 id: TASK-177
 title: '同期: ページが変え続けるタイトルを，まとめて送る'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T03:03:37Z'
-updated_date: '2026-12-25T00:16:04Z'
+updated_date: '2026-12-25T00:28:01Z'
 labels:
-  - unit:activity-pacing
+  - unit:activity-pacing-fix
 dependencies: []
 references:
   - >-
@@ -39,4 +39,6 @@ ordinal: 183000
 2026-12-25: 177 と 182 を 1 つの子（Codex）に渡した．基点は同期の組（8e872fb8）
 
 2026-12-25: 実装が完了（d5eafc85）．タイトルと閲覧時刻だけの変更は 5 分に 1 回まで（5 秒ごとの変更で 1 日の枠の 4.6%）．見ているタブは 1 時間ごとに時刻を送る（2 台で 0.8%，5 台の分割で 2.4%）．子（Claude）がレビュー中
+
+2026-12-25: Claude Opus のレビューで，統合を止める不具合が 2 件（reports/review-pacing.txt）: 閲覧だけの変更が待つ間，ペアリング，Mac の削除，フレーズの変更が最大 5 分使えない．選んだばかりの古いタブが別の Mac の自動の Archive で閉じる．子（Codex）が直している．Swift 174 件は合格
 <!-- SECTION:NOTES:END -->

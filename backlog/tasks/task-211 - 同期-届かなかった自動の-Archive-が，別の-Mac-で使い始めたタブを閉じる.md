@@ -1,0 +1,26 @@
+---
+id: TASK-211
+title: '同期: 届かなかった自動の Archive が，別の Mac で使い始めたタブを閉じる'
+status: To Do
+assignee: []
+created_date: '2026-12-25T00:28:02Z'
+labels: []
+dependencies:
+  - TASK-182
+priority: medium
+ordinal: 217000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+ある Mac の自動の Archive の送信が通信の失敗で届かず，その間に別の Mac がそのタブを選んで送ると，前の Mac は受信した後に古い Archive を署名し直して送り，使っているタブが閉じる．TASK-182 の前からある問題．Archive からは戻せる．
+
+受信の時に署名を捨てる処理（receive.rs:656）が Clear などだけを対象にし，自動の Archive を対象にしていないため（reports/review-pacing.txt の「task に積む 1」）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 上の順で，選んで使っているタブが開いたまま残る
+- [ ] #2 利用者が自分で入れた Archive は，今までどおり届く
+<!-- AC:END -->
