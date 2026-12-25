@@ -4,7 +4,7 @@ title: '同期: 手元の確認用データが壊れて止まった Mac が，�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-updated_date: '2026-12-25T18:01:13Z'
+updated_date: '2026-12-25T18:37:39Z'
 labels:
   - unit:local-damage-exits
 dependencies: []
@@ -35,4 +35,6 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 2026-12-26: 壊れ方ごとの再現が終わった（reports/local-damage-exits.txt，再現は data/deadends.patch）．戻れるのは，pin が無い，鍵と pin の両方が無い，DB が少し古い，復旧の記録が無いか古い場合．行き止まりは，pin の破損，鍵だけが無い，同期の DB の破損と欠落，復旧と交代の記録の破損．床より古い DB は戻れるが未送信の編集を失う．「Roster does not extend pinned authority」（#3）は，pin の公開鍵の破損の後に外されると起き，抜けられない．親の案は，手元の破損の時だけ「同期の設定をやり直す」操作を出し，今ある「鍵が無い」時の戻り道に合流させること．Claude に反証と計画を頼んだ（local-damage-design）
 
 2026-12-26: 設計が決まった（reports/local-damage-design-final.txt，試作は data/task146/proto.patch）．手元の物だけを読む検査で破損の種類を 3 つに分け，壊れた物だけを消して，今ある戻り道に渡す．中継の応答からは出せない．pin だけの破損は，ほかの Mac もフレーズも要らずに戻れ，未送信の削除も残る．鍵か DB の破損では，未送信の削除と Clear Archive は失う（確認の文に書く）．owner の判断は不要．単位 A（読めない記録）と B（検査と消去）を子（DeepSeek）に渡した．C（画面と仕様書）は B の後
+
+2026-12-26: 単位 A が届いた（unreadable-sync-record，e5137399，製品 90 行）．中継の試験 178 件が合格．承認を省く条件が 1 つ増えているので，子（Claude）が重点的にレビュー中．親が Swift の試験を流している
 <!-- SECTION:NOTES:END -->
