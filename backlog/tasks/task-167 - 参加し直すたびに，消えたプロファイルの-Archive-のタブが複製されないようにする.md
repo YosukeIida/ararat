@@ -4,7 +4,7 @@ title: 参加し直すたびに，消えたプロファイルの Archive のタ�
 status: Review
 assignee: []
 created_date: '2026-12-23T23:53:02Z'
-updated_date: '2026-12-25T02:05:18Z'
+updated_date: '2026-12-25T02:27:42Z'
 labels:
   - unit:rejoin-archive-copies-2
 dependencies: []
@@ -45,4 +45,7 @@ ordinal: 173000
 
 2026-12-25: 確かめ直し（reports/recheck-167.txt）で，統合を止める指摘は無し．12,456 通りで，新しくタブを失う場合も，参加が止まる場合も 0 件．次のまとまり（after-sync-2）に入れた．条件を守る試験を子（DeepSeek）が足している
 - 前からある: 消えていないプロファイルで，共有側のフォルダか分割の行だけが消えた時は，参加し直すたびに中のタブが増える
+
+2026-12-25: 条件を守る試験を足した（rejoin-guard-tests，f0194538）．7 つのうち 6 つは，外すと失敗する．残る 1 つ（どの Space にも属さない）は，その前の修復で必ず成り立つので試験を作らない．まとまりに入れるのは，調査が終わってから
+- DeepSeek の実績（7 件目）: 1 回で通った．直しは 0 回．約 21 分
 <!-- SECTION:NOTES:END -->
