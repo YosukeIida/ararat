@@ -3789,6 +3789,25 @@ func invalidProposedTransitionRetry() async throws {
     #expect(message == "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again.")
 }
 
+@Test(arguments: ["Reset verification failed", "Invalid reset root"]) @MainActor
+func resetVerificationFailureMessage(_ reason: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.pollError = .Sync(message: reason, kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == reason && !model.status.receiving }
+    #expect(syncErrorText(model.status) == "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later.")
+    #expect(model.status.canRetryAutomatically)
+    store.pollError = nil
+    sync.tick(now: .now + .seconds(305))
+    try await waitUntil { model.status.error == nil && model.status.membershipAvailable }
+    #expect(store.polls.count == 2)
+}
+
 @Test @MainActor
 func signedRosterDepartureFloorMessage() async throws {
     let (path, platform, store, slot) = try statusParts()

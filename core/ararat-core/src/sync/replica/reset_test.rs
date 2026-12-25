@@ -4694,3 +4694,81 @@ fn profile_removal_notices_commit_with_the_workspace_and_survive_replay() -> Res
     assert!(open().profile_removals()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn reset_limits_invalid_pages_across_restarts() -> Result<()> {
+    struct Broken {
+        inner: PagesRelay,
+        requests: Cell<usize>,
+        corrupt: Cell<bool>,
+    }
+    impl Transport for Broken {
+        fn execute(&self, r: Request) -> Result<Response> {
+            if !r.url.ends_with("/page") { return self.inner.execute(r); }
+            self.requests.set(self.requests.get() + 1);
+            let req = decode(&r.body, LOG_LIMIT)?;
+            if !self.corrupt.get() || req == array([text("start")]) {
+                return self.inner.execute(r);
+            }
+            let cursor = &tuple::<3>(&req)?[0];
+            let last = fixed::<32>(&tuple::<4>(cursor)?[3])?[0];
+            let next = last.wrapping_add(1);
+            let done = next == 50;
+            let key = bytes([if done { 255 } else { next }; 32]);
+            let rows = if done {
+                array([])
+            } else {
+                array([array([uint(2), key.clone(), bytes([])])])
+            };
+            Ok(Response { status: 200, body: encode(&array([
+                self.inner.head.clone(), array([]), rows,
+                array([bytes(self.inner.base), uint(2), uint(2), key]),
+                Value::Bool(done), Value::Null,
+            ])) })
+        }
+    }
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = Pins::default();
+    {
+        let db = Connection::open(file.path())?;
+        install(&db, &pins)?;
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.queue(vec![edit("offline")], vec![])?;
+        mac.image.recovery = Recovery::Matching { floor: 2, edits: 1, confirmed: true };
+        mac.save()?;
+    }
+    let relay = Broken {
+        inner: pages(2, successor()?.1),
+        requests: Cell::new(0),
+        corrupt: Cell::new(true),
+    };
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run = |elapsed| -> Result<Progress> {
+        let db = Connection::open(file.path())?;
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!((mac.pending(), mac.image.revision()?), (1, 1));
+        relay.inner.time.set(sample(31).relay + elapsed);
+        mac.sync(&client, &READ, &READ, relay.inner.time.get(), 128, &Workspace::default())
+    };
+    assert!(matches!(run(0)?, Progress::Wait(_)));
+    assert_eq!(relay.requests.get(), 48);
+    assert!(matches!(run(61)?, Progress::Wait(_)));
+    assert_eq!(relay.requests.get(), 96);
+    let failed = invalid("Reset verification failed");
+    assert_eq!(run(122), Err(failed.clone()));
+    assert_eq!(relay.requests.get(), 106);
+    assert_eq!(run(421), Err(failed.clone()));
+    assert_eq!(relay.requests.get(), 106);
+    assert!(matches!(run(422)?, Progress::Wait(_)));
+    assert_eq!(run(483), Err(failed.clone()));
+    assert_eq!(relay.requests.get(), 159);
+    relay.corrupt.set(false);
+    assert_eq!(run(1082), Err(failed));
+    assert_eq!(relay.requests.get(), 159);
+    assert_eq!(run(1083)?, Progress::Current);
+    assert_eq!(relay.requests.get(), 162);
+    let db = Connection::open(file.path())?;
+    assert_eq!(Replica::open(&db, &pins)?.image.revision()?, 2);
+    Ok(())
+}
