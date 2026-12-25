@@ -147,6 +147,7 @@ pub struct World {
     pub labels: BTreeMap<String, Id>,
     pub once_without_spaces: BTreeSet<String>,
     pub recovered: BTreeSet<usize>,
+    pub hidden: BTreeMap<[u8; 32], Mac>,
 }
 
 impl World {
@@ -170,6 +171,7 @@ impl World {
             labels: BTreeMap::new(),
             once_without_spaces: BTreeSet::new(),
             recovered: BTreeSet::new(),
+            hidden: BTreeMap::new(),
         };
         for mac in &mut world.macs {
             mac.edit(|workspace| {
@@ -668,4 +670,61 @@ pub fn end_split(world: &mut World, mac: usize, n: usize) -> Projection {
         ops
     });
     shared
+}
+
+fn advance_hidden(world: &mut World, mac: &mut Mac) {
+    let mut tries = 0;
+    loop {
+        let reading = Reading {
+            boot: "fixture".into(),
+            monotonic_millis: world.clock - START,
+        };
+        *mac.pins.0.reading.lock().unwrap() = Some(reading);
+        match mac.try_sync(&world.relay, world.clock / 1_000).unwrap() {
+            ararat_core::sync::replica::Progress::Wait(until) => {
+                tries += 1;
+                assert!(tries <= 64);
+                world.clock = world
+                    .clock
+                    .max(until.saturating_mul(1_000))
+                    .max(world.clock + 1_000);
+            }
+            _ => break,
+        }
+    }
+}
+
+impl World {
+    fn hidden_mac(&mut self, seed: [u8; 32], members: &[[u8; 32]]) -> Mac {
+        if let Some(mac) = self.hidden.remove(&seed) {
+            return mac;
+        }
+        let mut mac = Mac::new(seed, members);
+        advance_hidden(self, &mut mac);
+        mac
+    }
+
+    pub fn publish_as(
+        &mut self,
+        seed: [u8; 32],
+        members: &[[u8; 32]],
+        ops: Vec<ararat_core::sync::wire::Operation>,
+    ) {
+        let mut mac = self.hidden_mac(seed, members);
+        mac.store().with_replica(|r| r.queue(ops, vec![])).unwrap();
+        advance_hidden(self, &mut mac);
+        self.hidden.insert(seed, mac);
+    }
+
+    pub fn edit_as(
+        &mut self,
+        seed: [u8; 32],
+        members: &[[u8; 32]],
+        change: impl FnOnce(&mut Workspace) -> Vec<Op>,
+    ) {
+        let mut mac = self.hidden_mac(seed, members);
+        mac.edit(change);
+        advance_hidden(self, &mut mac);
+        self.hidden.insert(seed, mac);
+    }
 }
