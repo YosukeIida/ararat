@@ -4,7 +4,7 @@ title: タブが無い窓から，新しい窓とプライベートの窓が開�
 status: Done
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-updated_date: '2026-12-25T10:20:27Z'
+updated_date: '2026-12-25T11:47:59Z'
 labels:
   - unit:empty-window-tabs-fix
 dependencies: []
@@ -53,4 +53,6 @@ ordinal: 203000
 2026-12-25: macOS 27 の VM の再確認で全項目が合格（reports/verify-vm-after-preview-2.txt，画像は data/afterpreview2-hand）．残りは次の Preview の後の統合
 
 2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
+
+2026-12-25: 公開済みの preview.1 と preview.2 では，タブが無い窓からプライベートの窓が開かないことを VM の実物で確認した．直しは develop に入っている（次の Preview から）
 <!-- SECTION:NOTES:END -->
