@@ -1394,3 +1394,43 @@ impl Replica<'_> {
         self.save()
     }
 }
+
+#[cfg(feature = "test-counts")]
+pub fn install_archive_fixture(store: &crate::storage::Store, workspace: &Workspace) -> Result<()> {
+    let seed = [45; 32];
+    let public = crypto::public_key(&seed);
+    let device = digest(&public);
+    let keys = ItemKeys::new(&[44; 32], [42; 16], 1);
+    let dot = merge::Dot { epoch: 1, device, incarnation: [1; 16], seq: 1 };
+    let clock = Clock { millis: 1796000000000, counter: 0, device };
+    let mut state = State::default();
+    let mut map = Map::default();
+    let mut tree = Tree::default();
+    for (key, body) in records::project(workspace)? {
+        let verb = if matches!(key.kind.as_str(), "item" | "space") { Verb::Create } else { Verb::Put };
+        let op = records::Edit::between(key, None, Some(body))?.operation(verb, clock, None)?;
+        for operation in records::expand(&op, None)? {
+            let id = keys.name(family(&operation.key), &operation.key.id);
+            let entry = merge::Entry { dot, clock, operation, generation: None, dependencies: BTreeMap::new() };
+            map.items.entry(id).or_insert_with(|| crypto::item::descriptor([1; 16], [2; 16], id, false));
+            state.entries.insert(entry.operation.key.clone(), vec![entry]);
+        }
+    }
+    for (&id, desc) in &map.items {
+        tree.set(id, Some(desc))?;
+    }
+    let dir = Directory { base: [8; 32], entries: vec![] };
+    let m = Manifest {
+        scope: array([uint(2), bytes([43; 16]), bytes([42; 16]), uint(1), uint(1), bytes([9; 32])]),
+        revision: 2,
+        positions: array([array([bytes(device), bytes(dot.incarnation), uint(1), bytes([7; 32])])]),
+        root: state_root(tree.root(), dir.base, &[]),
+        transition: [7; 32],
+        parent: Some([6; 32]),
+        signer: device,
+    };
+    let pin = StatePin::from_trusted(&encode(&m.sign(&seed)?), vec![(public, dot.incarnation)], &dir, device)?;
+    store.with_replica_connection(|db, pins| Replica::install(db, pins, pin, dir, map, state))?;
+    store.replica_active.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
