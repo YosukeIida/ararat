@@ -1,11 +1,16 @@
 ---
 id: TASK-215
 title: 'Peek: バーのボタンにキーボードで移って押せるようにする'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T02:48:13Z'
-labels: []
+updated_date: '2026-12-25T02:55:03Z'
+labels:
+  - unit:peek-bar-keys
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/peek-bar-keys.md
 priority: low
 ordinal: 221000
 ---
@@ -22,3 +27,9 @@ TASK-188 の VM の確認（reports/verify-vm-press-key.txt）で見つかった
 - [ ] #2 Open as Tab が，アクセシビリティのボタンとして名前付きで出る
 - [ ] #3 ページの中の入力と，Escape で閉じる動きが変わらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した
+<!-- SECTION:NOTES:END -->
