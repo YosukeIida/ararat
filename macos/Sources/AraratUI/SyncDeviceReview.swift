@@ -127,7 +127,8 @@ extension WorkspaceSyncStatus {
         let names = SyncDeviceList(notRemoved)
         let subject = notRemoved.map(names.name).joined(separator: ", ")
         let verb = notRemoved.count == 1 ? "was" : "were"
-        return "\(subject) \(verb) not removed. In Devices, click Remove…"
+        let next = recovery.blocksSync ? "When recovery finishes, you can remove \(notRemoved.count == 1 ? "it" : "them") in Devices." : "In Devices, click Remove…"
+        return "\(subject) \(verb) not removed. \(next)"
     }
 
     var deviceList: SyncDeviceList { SyncDeviceList(devices.map(\.id)) }

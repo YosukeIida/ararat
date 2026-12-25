@@ -410,13 +410,18 @@ impl RecoveryPlan {
         if secrets.verifiers(group, next) != tip.verifiers[..4] {
             return Err(invalid("Invalid recovery handoff"));
         }
+        let not_removed = if rotated { vec![] } else {
+            tip.members.keys().copied()
+                .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
+                .collect()
+        };
         Ok(Confirmation::Joined(Recovered {
             epoch: Epoch::from_roster(Arc::new(roster), next, &secrets.content)?,
             secrets,
             device: self.device,
             head: head.clone(),
             parent: self.parent,
-            not_removed: if rotated { vec![] } else { self.lost.clone() },
+            not_removed,
             approval: (job.lost == self.lost).then_some(self.approval),
         }))
     }
@@ -962,9 +967,18 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), dir.path())?;
         assert!(matches!(step, RecoveryStep::Joined(done) if done.not_removed.is_empty()));
     }
-    plan.lost = vec![g.keys.candidate()?.id];
-    plan.reviewed = plan.lost.clone();
-    let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), &backup)?;
-    assert!(matches!(step, RecoveryStep::Joined(done) if done.not_removed == plan.lost));
+    let present = g.keys.candidate()?.id;
+    let gone = [9; 32];
+    for (lost, reviewed, keep, expected) in [
+        (vec![present], vec![present], vec![], vec![present]),
+        (vec![gone], vec![gone, present], vec![], vec![present]),
+        (vec![gone], vec![gone, present], vec![present], vec![]),
+    ] {
+        plan.lost = lost;
+        plan.reviewed = reviewed;
+        plan.keep = keep;
+        let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), &backup)?;
+        assert!(matches!(step, RecoveryStep::Joined(done) if done.not_removed == expected));
+    }
     Ok(())
 }

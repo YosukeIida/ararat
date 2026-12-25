@@ -2565,7 +2565,7 @@ func recoveryShowsMacNotRemovedUntilOK() async throws {
     sync.tick()
     try await waitUntil { model.status.recoveryAction == .reviewMerge }
     let message = "Mac ababababab was not removed. In Devices, click Remove…"
-    #expect(model.status.notRemovedMessage == message)
+    #expect(model.status.notRemovedMessage == "Mac ababababab was not removed. When recovery finishes, you can remove it in Devices.")
     #expect(model.status.removal == nil)
     store.notRemoved = devices
     store.removedDuringRecovery = true
