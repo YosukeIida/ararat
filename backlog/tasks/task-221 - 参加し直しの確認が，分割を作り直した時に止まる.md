@@ -1,10 +1,12 @@
 ---
 id: TASK-221
 title: 参加し直しの確認が，分割を作り直した時に止まる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T13:07:33Z'
-labels: []
+updated_date: '2026-12-25T14:45:05Z'
+labels:
+  - unit:rejoin-tree-checks
 dependencies: []
 priority: medium
 ordinal: 227000
@@ -21,3 +23,9 @@ ordinal: 227000
 - [ ] #1 この形でも，画面の操作で参加を終えられる
 - [ ] #2 手元の編集が失われない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 再現と原因の調査を子（DeepSeek，rejoin-tree-checks）に渡した
+<!-- SECTION:NOTES:END -->
