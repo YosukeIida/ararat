@@ -6,7 +6,7 @@ use ararat_core::model::ItemKind;
 use sync_world::*;
 
 #[test]
-fn pending_edits_survive_a_long_absence_and_arrive() {
+fn prolonged_outage_keeps_edits_across_quit_and_recovers_on_the_same_connection() {
     let (mut world, tab) = World::with_shared_tab();
     world.macs[0].edit(|w| w.set_tab_url(&tab, "https://first.test").unwrap());
     let created = world.macs[0].open_tab("https://created.test");

@@ -508,61 +508,6 @@ fn recheck_after_pin_mismatch_or_external_write() {
 }
 
 #[test]
-fn prolonged_outage_keeps_edits_across_quit_and_recovers_on_the_same_connection() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let (mut world, mut macs) = World::new(2);
-    let tab = home(&mut world, &mut macs);
-    let author = &mut macs[0];
-    let deleted = author.ws.selected("w").unwrap().to_owned();
-    let platform = Arc::new(Outage {
-        pins: pins(&author.path),
-        down: false.into(),
-    });
-    author.store = None;
-    let (store, mut ws) = Store::open_pinned(&author.path, None, platform.clone()).unwrap();
-    store
-        .write_confirmed(ws.set_section_collapsed("home", true).unwrap())
-        .unwrap();
-    platform.down.store(true, SeqCst);
-    store
-        .write_confirmed(ws.set_section_collapsed("home", false).unwrap())
-        .unwrap();
-    store
-        .write_confirmed(ws.set_tab_url(&tab, "https://first.test").unwrap())
-        .unwrap();
-    store.write(ws.create_tab("w", "https://created.test").unwrap());
-    let created = ws.selected("w").unwrap().to_owned();
-    store.flush().unwrap();
-    drop(store);
-    let (store, mut ws) = Store::open_pinned(&author.path, None, platform.clone()).unwrap();
-    assert!(!ws.section_collapsed["home"]);
-    assert!(matches!(&ws.items[&tab].kind, ItemKind::Tab{url,..} if url == "https://first.test"));
-    assert!(ws.items.contains_key(&created));
-    store
-        .write_confirmed(ws.archive_item(&deleted).unwrap())
-        .unwrap();
-    store
-        .write_confirmed(ws.delete_archive_item(&deleted).unwrap())
-        .unwrap();
-    store.write(ws.set_tab_url(&tab, "https://second.test").unwrap());
-    store.flush().unwrap();
-    assert!(store.last_error().is_none());
-    platform.down.store(false, SeqCst);
-    author.store = Some(store);
-    world.settle(&mut macs).unwrap();
-    for mac in &macs {
-        assert_eq!(item_body(mac, &tab)["kind"]["url"], "https://second.test");
-        assert_eq!(
-            item_body(mac, &created)["kind"]["url"],
-            "https://created.test"
-        );
-        assert!(!mac.ws.items.contains_key(&deleted));
-        assert_eq!(mac.store().sync_pending().unwrap(), Default::default());
-    }
-    assert!(!macs[1].ws.section_collapsed.contains_key("home"));
-}
-
-#[test]
 fn recovered_activity_preserves_the_older_minute_and_caps_future_time() {
     use ararat_core::sync::clock::{Reading, Sample};
     for sample in [false, true] {
