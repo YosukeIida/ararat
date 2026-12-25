@@ -31,7 +31,7 @@ pub struct Recovered {
     device: Device,
     head: Value,
     parent: Digest,
-    approval: Digest,
+    approval: Option<Digest>,
 }
 
 struct Pending<'a>(&'a Connection, &'a dyn PinStorage);
@@ -390,7 +390,7 @@ impl RecoveryPlan {
             || roster.revision(revision + 1)?.hash != entry {
             return Err(StoreError::join_changed());
         }
-        let rotated = !self.lost.is_empty();
+        let rotated = !job.lost.is_empty();
         let next = tip.epoch;
         if roster.revision(revision + 1)?.epoch != old_epoch + u64::from(rotated) {
             return Err(StoreError::join_changed());
@@ -415,7 +415,7 @@ impl RecoveryPlan {
             device: self.device,
             head: head.clone(),
             parent: self.parent,
-            approval: self.approval,
+            approval: (job.lost == self.lost).then_some(self.approval),
         }))
     }
 
@@ -493,6 +493,14 @@ impl RecoveryPlan {
 
     pub fn review_before_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
         matches!(self.check_cancel(store, keys), Ok(Cancellation::Review))
+    }
+
+    fn late_add(&self, job: &Job, seal: Device) -> bool {
+        let (_, _, revision, tip) = self.auth.scope();
+        matches!(job.phase, Phase::Check | Phase::Committed)
+            && job.tip == tip && job.revision == revision && job.seal == seal
+            && job.approval.is_some() && job.lost.is_empty() && job.keep.is_empty()
+            && job.reviewed.is_empty() && !self.lost.is_empty()
     }
 
     fn matches_confirmation(&self, job: &Job, seal: Device) -> Result<bool> {
@@ -576,7 +584,8 @@ impl RecoveryPlan {
                 result => result?,
             };
             let (_, _, revision, tip) = self.auth.scope();
-            if !self.matches_confirmation(&job, keys.candidate()?.seal)? {
+            let late_add = !cancel && self.late_add(&job, candidate.seal);
+            if !late_add && !self.matches_confirmation(&job, candidate.seal)? {
                 return Ok(RecoveryStep::Review);
             }
             if job.phase == Phase::Committed && installed(db)? && !rejoin {
@@ -606,6 +615,7 @@ impl RecoveryPlan {
             if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Committed) {
                 match self.confirmed(client, keys, operator, &job, true)? {
                     Confirmation::Removed => return retire(&record),
+                    Confirmation::Unchanged | Confirmation::NotJoined if late_add => return Ok(RecoveryStep::Review),
                     Confirmation::NotJoined => not_joined = true,
                     Confirmation::Unchanged => (),
                     Confirmation::Joined(done) => {
@@ -808,7 +818,7 @@ impl Recovered {
         let preview = current.preview(backup, choices)?;
         if approval != preview.approved_content
             && !(current.pin.hash() == hash_value("manifest", &self.head)
-                && approval == self.approval
+                && Some(approval) == self.approval
                 && current
                     .review_at(backup, choices, self.parent)?
                     .0
@@ -832,7 +842,7 @@ impl RecoveryPlan {
         store.with_replica(|replica| {
             let manifest = replica.image.pin.manifest()?;
             let scope = tuple::<6>(&manifest.scope)?;
-            let (group, epoch, revision, tip) = self.auth.scope();
+            let (group, epoch, revision, _) = self.auth.scope();
             if fixed::<16>(&scope[1])? != self.generation
                 || fixed::<16>(&scope[2])? != group
                 || natural(&scope[4])? <= revision
@@ -846,18 +856,13 @@ impl RecoveryPlan {
                 return Ok(());
             }
             let job = record.job(&keys.candidate()?.sign)?;
+            let seal = keys.candidate()?.seal;
             if job.phase != Phase::Committed
-                || job.approval != Some(self.approval)
-                || job.tip != tip
-                || job.revision != revision
-                || job.seal != keys.candidate()?.seal
-                || job.lost != self.lost
-                || job.keep != self.keep
-                || job.reviewed != self.reviewed
+                || !self.late_add(&job, seal) && !self.matches_confirmation(&job, seal)?
             {
                 return Err(invalid("Unconfirmed recovery installation"));
             }
-            let notice = if !self.lost.is_empty() && natural(&scope[3])? == epoch + 1 {
+            let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1 {
                 Some(digest(binary(&tuple::<7>(&job.body)?[0])?))
             } else {
                 None
