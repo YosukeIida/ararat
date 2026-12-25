@@ -1,10 +1,10 @@
 ---
 id: TASK-218
 title: 参加し直した時に，ほかの Mac が Archive に入れただけのタブが，開いた写しと二重になる
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T11:00:20Z'
-updated_date: '2026-12-25T12:27:23Z'
+updated_date: '2026-12-25T13:07:33Z'
 labels:
   - unit:rejoin-leftovers
 dependencies:
@@ -21,8 +21,8 @@ ordinal: 224000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 外された Mac で変えていないタブは，参加し直すと，ほかの Mac と同じ Archive の 1 件だけになる
-- [ ] #2 外された Mac で変えたタブは失われない
+- [x] #1 外された Mac で変えていないタブは，参加し直すと，ほかの Mac と同じ Archive の 1 件だけになる
+- [x] #2 外された Mac で変えたタブは失われない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,4 +39,6 @@ ordinal: 224000
 2026-12-25: 再確認（reports/rejoin-leftovers-recheck.txt）で，分割をまとまりで扱う直しが新しい問題を 2 件入れたと分かった（使用中のペインの選択が外れる，フォルダの並べ替えで消したペインが戻る）．直しが 2 回続けて止まったので，親の判断で前提を変えた: 分割には広げた規則を使わず，TASK-151 の動作のままにする．分割で二重が残るのは前からある動作で，失う物は無い．Codex の新しい子（rejoin-leftovers-3）に渡した
 
 2026-12-25: 分割を外した直しが完了（rejoin-leftovers-3，a56553e5）．分割を含む 4,457 通りは develop との差 0，含まない 3,583 通りは失われた編集と選択 0．214 の 2 番目と合わせた版で，親が全試験を流している．子（Claude）が最後の確認中
+
+��分割の中のタブと，元の Space を残したまま別の Space に移されたタブは，今も二重になる（失う物は無い．仕様書に書いた）
 <!-- SECTION:NOTES:END -->
