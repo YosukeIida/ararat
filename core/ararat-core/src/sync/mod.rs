@@ -15,7 +15,7 @@ pub mod roster;
 pub mod snapshot;
 pub mod transport;
 pub mod wire;
-pub use store::{InitialRole, Pending, ReviewGroup, ReviewItem, Publication, PublicationStep, WriterState};
+pub use store::{Pending, ReviewGroup, ReviewItem, WriterState};
 pub(crate) mod store;
 
 pub use crate::storage::StoreError as Error;
