@@ -152,9 +152,11 @@ In the [state protocol](sync-redesign.md), replacing a copy older than the colle
 
 When a removed Mac rejoins, the initial merge preview counts tabs still on that Mac as additions even if another Mac deleted them while it was away, so approving the merge can bring those tabs back.
 
-A profile deletion can race with a tab added on another Mac. The tab then appears in Archive without a Space, while the shared record remains live. On rejoin, the preview keeps the tab ID if the local workspace, the previous replica of this group, and the current group agree on the tab ID, profile ID, and profile deletion. The preview still asks about conflicting URLs. Without that history, it keeps the two tabs separate even if their URLs match.
+If another Mac adds items while a profile is being deleted, the shared records can remain live while the items appear in Archive without a Space. On rejoin, the preview checks each tab, folder, and split, including children that inherit their parent's archived status. It keeps the original ID when the local workspace, the previous replica of this group, and the current live record agree on the item ID, kind, and profile ID. All three must record the profile deletion. If a parent needs a new ID, its descendants also get new IDs. The preview still asks about conflicting URLs. Without a previous match, it keeps both tabs even if their URLs match.
 
-If the group records a deletion of that tab, the preview respects it when the URL, saved title, and custom title match the previous replica. It preserves a local edit as a new tab.
+If the group has deleted a tab, the preview applies that deletion only to an explicitly archived tab whose URL, saved title, and custom title match the previous record. It preserves an edited tab under a new ID. This rule does not delete a folder or split and its contents.
+
+When the preview uses the previous replica, installation compares its state in the backup with the verified local state for the same group. A change to that state requires a new approval. Dismissing a restore notice alone leaves the approval valid.
 
 Before upload or retry, verify the reachable roster from the pin. Send only authorized current-epoch ciphertext. Surviving writers reconcile against the signed old cutoff and automatically rebase valid pending edits (§4). A removed writer keeps its local copy. The branch limit in §1 applies.
 
