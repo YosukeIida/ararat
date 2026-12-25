@@ -1,11 +1,16 @@
 ---
 id: TASK-080
 title: 起動の途中で受信が重なっても，選択した行とページをそろえる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T14:38:40Z'
-labels: []
+updated_date: '2026-12-25T02:32:15Z'
+labels:
+  - unit:startup-receive
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/startup-receive.md
 priority: low
 ordinal: 86000
 ---
@@ -21,3 +26,9 @@ TASK-063 の直しの審査で見つかった小さい 2 点（pacepush-review-1
 - [ ] #1 起動の途中でアーカイブと削除をまとめて受信しても，見ていた行が 1 回だけ残る
 - [ ] #2 起動時の復元中に行が置き換わっても，復元の後に新しい行のページが読み込まれる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．1 の条件は，今の方式の open_page.rs にも同じ形で残っている
+<!-- SECTION:NOTES:END -->
