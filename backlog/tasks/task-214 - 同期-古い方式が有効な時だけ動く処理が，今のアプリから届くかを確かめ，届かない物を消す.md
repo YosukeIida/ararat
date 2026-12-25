@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T16:07:19Z'
+updated_date: '2026-12-25T16:47:51Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -71,4 +71,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-25: 設計書の古い記述を消した（DeepSeek が 1 回で完了）．まだコードに残る古い処理の記述の一覧は reports/old-protocol-docs.txt
 
 2026-12-26: 4 番目（古い送受信とチェックポイント）は，先に読むだけの調査で単位の切り方と試験の対応を決める（DeepSeek，old-log-survey）
+
+2026-12-26: 残りの調査が終わった（reports/old-log-survey.txt）．約 8,000 行あり，17 の単位に分けて順に消す（4-1〜4-8 が送受信とチェックポイント，5-1〜5-8 が store.rs と共通の型，6-1 が enable_sync）．親の決定: SCHEMA_VERSION は 12 のままにし，移行が読む表と空の古い表は残す．古い World の試験が一度に消える 4-3 の前に，代わりの試験が無い動作（同書の 3-C と未読の分）の試験を今の入口で先に足す．4-1 を子（DeepSeek，old-checkpoint-removal）に渡した
 <!-- SECTION:NOTES:END -->
