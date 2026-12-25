@@ -4,7 +4,7 @@ title: 復旧の取り消しの返事を失い，Keychain の計画も失うと�
 status: Done
 assignee: []
 created_date: '2026-12-25T14:44:23Z'
-updated_date: '2026-12-25T16:26:25Z'
+updated_date: '2026-12-25T16:28:18Z'
 labels:
   - unit:orphan-abort
 dependencies: []
@@ -31,4 +31,6 @@ ordinal: 230000
 2026-12-26: レビューは合格（reports/orphan-abort-review.txt）．全試験を流している
 
 2026-12-26: develop に統合した．合わせた版で Rust 1508，中継 980，単体 157，乱数 1098400 から 40 種が合格．VM は次の全 VM で確認する
+
+2026-12-26: 条件の「ペアリングでも戻れる」は，統合の時点では試験が無かった．orphan_pair_abort と orphan_pair_freeze を足し，合格と，直しを外すと失敗することを確認した
 <!-- SECTION:NOTES:END -->
