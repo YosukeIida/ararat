@@ -488,6 +488,16 @@ struct SyncSettingsPane: View {
             } else {
                 statusCard
             }
+            if let message = model.status.notRemovedMessage {
+                let devices = model.status.notRemoved
+                card("Sync") {
+                    Text(verbatim: message)
+                    if !model.status.recovery.blocksSync {
+                        Button("OK") { model.run { try $0.dismissNotRemoved(devices) } }
+                            .accessibilityHint(Text(verbatim: message))
+                    }
+                }
+            }
             if let matched = model.status.matched {
                 card("Sync") {
                     Text(verbatim: matched)

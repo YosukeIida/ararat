@@ -122,6 +122,14 @@ extension SyncRemoval {
 }
 
 extension WorkspaceSyncStatus {
+    var notRemovedMessage: String? {
+        guard !notRemoved.isEmpty else { return nil }
+        let names = SyncDeviceList(notRemoved)
+        let subject = notRemoved.map(names.name).joined(separator: ", ")
+        let verb = notRemoved.count == 1 ? "was" : "were"
+        return "\(subject) \(verb) not removed. In Devices, click Remove…"
+    }
+
     var deviceList: SyncDeviceList { SyncDeviceList(devices.map(\.id)) }
 
     enum RecoveryAction { case reviewDevices, reviewMerge, retry, resume }

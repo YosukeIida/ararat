@@ -136,14 +136,15 @@ impl<'a> Creator<'a> {
         choices: &Choices,
         approval: Digest,
     ) -> Result<()> {
-        self.install_as(store, backup, choices, approval, Change::Install)
+        self.install_as(store, backup, choices, approval, None)
     }
 
     pub(super) fn install_as(
-        self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, change: Change<'_>,
+        self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, recovery: Option<&[Device]>,
     ) -> Result<()> {
         let (mut preview, baseline) = self.review(backup, choices)?;
-        let recovering = matches!(change, Change::Recover);
+        let recovering = recovery.is_some();
+        let change = if recovering { Change::Recover } else { Change::Install };
         let changed = || if self.pairing.is_some() || recovering {
             storage::StoreError::join_changed()
         } else {
@@ -166,10 +167,13 @@ impl<'a> Creator<'a> {
         store.flush()?;
         let mut replica =
             Replica::new_install(db, pins, self.pin, self.directory, self.map, self.state)?;
+        if let Some(devices) = recovery.filter(|ids| !ids.is_empty()) {
+            replica.image.notices.push(Notice::NotRemoved { devices: devices.to_vec() });
+        }
         let mut independent = None;
         let prior = if installed(db)? {
             let old = retired(db, pins)?.ok_or_else(changed)?;
-            if self.pairing.is_none() && !matches!(change, Change::Recover) { return Err(changed()); }
+            if self.pairing.is_none() && !recovering { return Err(changed()); }
             old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
             replica.anchor = Some(db.query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| r.get(0))?);
             independent = Some(pins.read()?);

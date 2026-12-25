@@ -63,6 +63,7 @@ pub(super) enum Recovery {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
+    NotRemoved { devices: Vec<Device> },
     Matched {
         discarded: usize,
     },
@@ -286,7 +287,7 @@ impl Replica<'_> {
             return Err(invalid("Invalid restore count"));
         }
         self.image.notices.retain(|n| {
-            if left == 0 || matches!(n, Notice::Matched { .. }) {
+            if left == 0 || !matches!(n, Notice::RestoreDiscarded { .. }) {
                 return true;
             }
             left -= 1;
@@ -294,6 +295,14 @@ impl Replica<'_> {
         });
         self.image.restore_offset = end;
         self.persist(Change::Dismiss)
+    }
+
+    pub fn dismiss_not_removed(&mut self, devices: &[Device]) -> Result<()> {
+        if let Some(i) = self.image.notices.iter().position(|n| matches!(n, Notice::NotRemoved { devices: ids } if ids == devices)) {
+            self.image.notices.remove(i);
+            self.persist(Change::Dismiss)?;
+        }
+        Ok(())
     }
 
     pub fn dismiss_match(&mut self) -> Result<()> {

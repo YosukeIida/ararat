@@ -28,6 +28,7 @@ pub enum RecoveryStep {
 pub struct Recovered {
     pub epoch: Epoch,
     pub secrets: EpochSecrets,
+    pub not_removed: Vec<Device>,
     device: Device,
     head: Value,
     parent: Digest,
@@ -415,6 +416,7 @@ impl RecoveryPlan {
             device: self.device,
             head: head.clone(),
             parent: self.parent,
+            not_removed: if rotated { vec![] } else { self.lost.clone() },
             approval: (job.lost == self.lost).then_some(self.approval),
         }))
     }
@@ -500,7 +502,7 @@ impl RecoveryPlan {
         matches!(job.phase, Phase::Check | Phase::Committed)
             && job.tip == tip && job.revision == revision && job.seal == seal
             && job.approval.is_some() && job.lost.is_empty() && job.keep.is_empty()
-            && job.reviewed.is_empty() && !self.lost.is_empty()
+            && job.reviewed.is_empty() && (!self.lost.is_empty() || job.approval != Some(self.approval))
     }
 
     fn matches_confirmation(&self, job: &Job, seal: Device) -> Result<bool> {
@@ -832,7 +834,7 @@ impl Recovered {
             backup,
             choices,
             preview.approved_content,
-            Change::Recover,
+            Some(&self.not_removed),
         )
     }
 }

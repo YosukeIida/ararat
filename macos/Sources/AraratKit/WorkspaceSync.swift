@@ -160,7 +160,7 @@ public struct SyncRotationLimit: Codable, Sendable, Equatable {
 
 public struct WorkspaceSyncStatus: Sendable {
     public enum Recovery: Sendable, Equatable {
-        case idle, unavailable, pending, review, needsApproval(SyncInitialPreview), installed, cancelled
+        case idle, unavailable, pending, review, needsApproval(SyncInitialPreview, notRemoved: [Data]), installed, cancelled
 
         public var blocksSync: Bool {
             switch self {
@@ -297,11 +297,16 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var matched: String?
     fileprivate struct Restores {
         var notice: SyncRestoreNotice?
+        var notRemoved: [Data] = []
         var readError: String?
         var actionError: String?
         var busy = false
     }
     fileprivate var restores = Restores()
+    public var notRemoved: [Data] {
+        if case .needsApproval(_, let ids) = recovery { return ids }
+        return recovery.blocksSync ? [] : restores.notRemoved
+    }
     public var restoreNotice: SyncRestoreNotice? { restores.notice }
     public var restoreBusy: Bool { restores.busy }
     public var restoreError: String? { restores.actionError }
@@ -740,7 +745,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard let receive else { return }
         receive(.status(displayed))
         refreshDisplayedPending()
-        refreshRestoreNotice()
+        refreshNotices()
         queue.async {
             self.checkDisabled()
             let events = [self.pendingPreview, self.visiblePairApproval].compactMap { $0 }
@@ -791,15 +796,17 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    @MainActor private func refreshRestoreNotice() {
+    @MainActor private func refreshNotices() {
         restoreRead?.cancel()
         restoreRead = Task {
             let result = await Task.detached { [store] in
-                Result { try store.replicaActive() ? store.replicaRestoreNotice() : nil }
+                Result { try store.replicaActive() ? store.replicaNotices() : nil }
             }.value
             guard !Task.isCancelled else { return }
             switch result {
-            case .success(let notice):
+            case .success(let notices):
+                displayed.restores.notRemoved = notices?.notRemoved ?? []
+                let notice = notices?.restore
                 if notice?.first != displayed.restoreNotice?.first { displayed.restores.actionError = nil }
                 displayed.restores.notice = notice
                 displayed.restores.readError = nil
@@ -838,6 +845,11 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             notify(.status(displayed))
         }
+    }
+
+    public func dismissNotRemoved(_ devices: [Data]) throws {
+        try store.dismissReplicaNotRemoved(devices: devices)
+        DispatchQueue.main.async { self.refreshNotices() }
     }
 
     public func dismissMatch() throws {
@@ -900,6 +912,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             pendingRead?.cancel()
             pendingRead = nil
+            let recovered = next.recovery == .installed && displayed.recovery != .installed
             let changed = next.receiveStarted != displayed.receiveStarted
             if !changed { next.check = displayed.check }
             if next.canSetUp && !store.replicaActive() {
@@ -915,11 +928,9 @@ public final class WorkspaceSync: @unchecked Sendable {
                 for receive in archiveObservers.values { receive(next.showsArchiveExpiry) }
             }
             refreshDisplayedPending()
-            if changed {
-                watchProgress()
-                if next.receiveStarted == nil && !observers.isEmpty {
-                    refreshRestoreNotice()
-                }
+            if changed { watchProgress() }
+            if (recovered || (changed && next.receiveStarted == nil)) && !observers.isEmpty {
+                refreshNotices()
             }
             notify(.status(displayed))
         } else {
@@ -1174,7 +1185,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 } else {
                     status.recovery = .review
                 }
-            case .needsApproval(let initial): status.recovery = .needsApproval(initial)
+            case .needsApproval(let initial, let ids): status.recovery = .needsApproval(initial, notRemoved: ids)
             case .installed:
                 status = WorkspaceSyncStatus()
                 status.previousDevice = previous
@@ -1706,7 +1717,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func resumePreview() throws {
-        if case .needsApproval(let initial) = status.recovery {
+        if case .needsApproval(let initial, _) = status.recovery {
             reviewChanged = true
             let choices = try Self.recoveredChoices(initial)
             recoveryProfiles = try Self.recoveryDirectories(choices)
