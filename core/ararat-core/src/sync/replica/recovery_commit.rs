@@ -1009,6 +1009,11 @@ fn recovery_restart(case: &str) -> Result<()> {
                 assert!(!record.verify_orphan(epoch.roster(), job.expires, &[])?);
                 let joined = epoch.roster().with_proposal(1, &proposal.roster)?;
                 assert!(record.verify_orphan(&joined, job.expires, &[]).is_err());
+                assert!(record.verify_orphan(&joined, job.expires, &[candidate.id])?);
+                job.phase = Phase::Committed;
+                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                assert!(record.verify_orphan(&joined, job.expires, &[candidate.id])?);
+                assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
                 job.phase = Phase::Check;
                 record.save(&Pending(db, pins), &keys.signing, &job, true)?;
                 assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
