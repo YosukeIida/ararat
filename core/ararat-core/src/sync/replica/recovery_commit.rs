@@ -899,6 +899,30 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
 
 #[test]
 fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
+    recovery_restart("plan")
+}
+
+#[test]
+fn replaced_add_requires_new_approval() -> Result<()> {
+    recovery_restart("add")
+}
+
+#[test]
+fn replaced_freeze_resumes_join() -> Result<()> {
+    recovery_restart("freeze")
+}
+
+#[test]
+fn replaced_freeze_cannot_cancel_join() -> Result<()> {
+    recovery_restart("cancel")
+}
+
+#[test]
+fn orphan_freeze_waits_until_expiry() -> Result<()> {
+    recovery_restart("orphan")
+}
+
+fn recovery_restart(case: &str) -> Result<()> {
     use crate::sync::membership::Genesis;
     use crate::sync::replica::ack_test::Pins;
     use crate::sync::transport::{Request, Response, Transport};
@@ -908,6 +932,8 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         fn execute(&self, request: Request) -> Result<Response> {
             let body = if request.url.ends_with("/v1/time") {
                 array([uint(1_796_000_000), bytes([43; 16])])
+            } else if request.url.ends_with("/freeze") {
+                return Ok(Response { status: 403, body: encode(&array([uint(403), Value::Null])) });
             } else if request.url.ends_with("/devices") {
                 self.1.clone()
             } else {
@@ -937,7 +963,7 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         generation, genesis: g.keys.candidate()?.sign, device: candidate.id, approval: [2; 32], parent: [1; 32],
         reviewed: vec![], lost: vec![], keep: vec![],
     };
-    let job = Job {
+    let mut job = Job {
         approval: Some([1; 32]), tip: epoch.roster_tip(), revision: 1, seal: candidate.seal,
         lost: vec![], keep: vec![], reviewed: vec![], phase: Phase::Check, conflicts: 0,
         body: array([bytes(&proposal.roster), proposal.handoffs(), Value::Null, Value::Null, Value::Null,
@@ -951,6 +977,46 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         schema(db)?;
         Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
     })?;
+    if case != "plan" {
+        let owner = g.keys.candidate()?.id;
+        job.approval = Some(plan.approval);
+        if case == "add" {
+            let other = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+            assert_ne!(proposal.roster, other.roster);
+            job.body = array([bytes(other.roster), Value::Null, Value::Null, Value::Null, Value::Null,
+                array([text("replacement")]), Value::Null]);
+        } else {
+            plan.lost = vec![owner];
+            plan.reviewed = vec![owner];
+            job.lost = plan.lost.clone();
+            job.reviewed = plan.reviewed.clone();
+            job.phase = Phase::Freeze;
+            job.body = array([bytes(plan.parent), uint(42)]);
+            job.expires = 1_796_001_800;
+        }
+        open().unwrap().0.with_replica_connection(|db, pins| {
+            let mut record = Record::recovery(db, false)?;
+            record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+            if case == "orphan" {
+                assert!(record.verify_orphan(epoch.roster(), job.expires - 1, &[]).is_err());
+                assert!(!record.verify_orphan(epoch.roster(), job.expires, &[])?);
+                job.phase = Phase::Check;
+                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
+            }
+            Ok(())
+        })?;
+        if case == "orphan" { return Ok(()); }
+        for cancel in [case == "cancel", false] {
+            let step = plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
+                dir.path(), cancel, |_| panic!())?;
+            let RecoveryStep::Joined(done) = step else { panic!() };
+            assert!(done.approval.is_none());
+            assert_eq!(done.not_removed, plan.lost);
+            assert_eq!(done.epoch.roster_tip(), digest(&proposal.roster));
+        }
+        return Ok(());
+    }
     let unchanged = Relay(array([
         uint(1), bytes(epoch.roster_tip()), array([bytes(&g.roster)]), Value::Null,
         g.request.provision_tuple(&g.request.sign(&operator)),
