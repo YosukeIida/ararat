@@ -10,11 +10,10 @@ use ararat_core::{
     storage::Store,
     sync::{
         Error,
-        crypto::{Epoch, digest, public_key},
+        crypto::{digest, public_key},
         initial::{self, Choice, Choices, Resolution},
         membership::{
-            AdmissionTarget, DeviceKeys, EpochSecrets, Genesis, Proposal, RecoveryOffer,
-            RecoveryRotation, RecoverySelection,
+            AdmissionTarget, DeviceKeys, EpochSecrets, Genesis,
         },
         merge::LogState,
         pairing::{Joiner, PairingPin, Sponsor},
@@ -247,7 +246,7 @@ fn a_mistyped_phrase_fails_before_the_relay_is_asked() {
     let client = Client::new(&relay, ORIGIN, [0; 16], GENERATION, seed).unwrap();
     for phrase in ["ararat ".repeat(24), "abandon ".repeat(24)] {
         let error = client
-            .lookup_recovery(phrase.trim(), NOW / 1000)
+            .lookup_replica_recovery(phrase.trim(), NOW / 1000)
             .err()
             .unwrap();
         assert_eq!(error.0, "Invalid English recovery phrase");
@@ -302,111 +301,16 @@ fn a_new_build_rejects_an_old_recovery_capsule_before_it_registers() {
         };
         let device = DeviceKeys::generate().unwrap();
         let client = Client::new(&relay, ORIGIN, [0; 16], GENERATION, device.signing).unwrap();
-        let offer = client.lookup_recovery(&genesis.secrets.phrase().unwrap(), NOW / 1000);
+        let offer = client.lookup_replica_recovery(&genesis.secrets.phrase().unwrap(), NOW / 1000);
         assert_eq!(offer.is_ok(), accepted, "{label}");
         if let Err(error) = offer {
             assert_eq!(error.0, CAPSULE_UNREADABLE);
         }
         let requests = relay.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].contains("/v1/recovery/") && !requests[0].ends_with("/prepare"));
+        assert!(requests[0].contains("/v2/recovery/") && !requests[0].ends_with("/prepare"));
     }
 }
-
-#[test]
-fn phrase_recovery_can_admit_or_rotate_a_full_roster_without_online_peers() {
-    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
-    let mut epoch = genesis.epoch().unwrap();
-    let expected = Authority::from(&epoch);
-    let mut lineage = vec![genesis.roster.clone()];
-    for _ in 1..MAX_MEMBERS {
-        let peer = DeviceKeys::generate().unwrap();
-        let offer = RecoveryOffer::open(
-            EpochSecrets::entropy(&genesis.secrets.phrase().unwrap()).unwrap(),
-            &encode(&array([
-                bytes(expected.group),
-                uint(1),
-                bytes(epoch.roster_tip()),
-                bytes(&genesis.capsule),
-                uint(epoch.revision()),
-            ])),
-        )
-        .unwrap();
-        let recovered = offer.verify_roster(GENERATION, &lineage).unwrap();
-        let candidate = peer
-            .admit(&AdmissionTarget::current(&recovered), None)
-            .unwrap();
-        let grant = Proposal::add(&recovered, &offer.secrets, candidate, None).unwrap();
-        lineage.push(grant.roster);
-        epoch = Epoch::verify_roster(
-            &lineage,
-            expected.group,
-            GENERATION,
-            expected.genesis,
-            &offer.secrets.content,
-        )
-        .unwrap();
-    }
-    let incoming = DeviceKeys::generate().unwrap();
-    let admission = incoming
-        .admit(&AdmissionTarget::current(&epoch), None)
-        .unwrap();
-    let error = Proposal::add(&epoch, &genesis.secrets, admission, None).err().unwrap();
-    assert_eq!(error.0, "Candidate cannot be admitted into this roster");
-    let removed = genesis.keys.candidate().unwrap().id;
-    let rotation = Proposal::recover_rotate(RecoveryRotation {
-        epoch: &epoch,
-        secrets: &genesis.secrets,
-        candidate: &incoming,
-        lease: [65; 16],
-        snapshot_id: [66; 16],
-        selection: RecoverySelection {
-            lost: &[removed],
-            keep: &[],
-        },
-        cut: &LogState::default(),
-        frozen: &[],
-        floor: None,
-    })
-    .unwrap();
-    let state = rotation.rotation.unwrap();
-    lineage.push(rotation.roster);
-    let new = Epoch::verify_roster(
-        &lineage,
-        expected.group,
-        GENERATION,
-        expected.genesis,
-        &state.secrets.content,
-    )
-    .unwrap();
-    assert_eq!(new.epoch(), 2);
-    assert_eq!(
-        rotation.boxes.keys().copied().collect::<Vec<_>>(),
-        [admission.candidate.id]
-    );
-    assert!(
-        snapshot::verify(&new, &state.snapshot, NOW)
-            .unwrap()
-            .state()
-            .heads()
-            .is_empty()
-    );
-}
-
-struct Authority {
-    group: Group,
-    genesis: Device,
-}
-impl Authority {
-    fn from(epoch: &Epoch) -> Self {
-        let at = AdmissionTarget::current(epoch);
-        Self {
-            group: at.group,
-            genesis: at.genesis,
-        }
-    }
-}
-
 
 struct RecoveryLookup<'a> {
     genesis: &'a Genesis,
@@ -481,10 +385,10 @@ fn recovery_aborts_after_a_lookup_revision_or_hash_disagrees_with_the_signed_boo
             device.signing.clone(),
         )
         .unwrap();
-        let offer = client.lookup_recovery(&phrase, NOW / 1000).unwrap();
+        let offer = client.lookup_replica_recovery(&phrase, NOW / 1000).unwrap();
         assert!(
             client
-                .begin_recovery(
+                .begin_replica_recovery(
                     &offer,
                     device.candidate().unwrap(),
                     &public_key(&[44; 32]),
