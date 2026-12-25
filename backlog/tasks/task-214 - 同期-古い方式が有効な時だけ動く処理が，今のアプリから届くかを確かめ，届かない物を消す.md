@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T13:22:53Z'
+updated_date: '2026-12-25T13:54:44Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -61,4 +61,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 
 2026-12-25: 続きの子も，表の食い違い（残す sync_initial_needs_cut が Publish::save を呼ぶ）で変更せずに止まった．親が save を残すと決め，小さい食い違いでは止まらない指示にして，新しい子（old-publication-removal-3）に渡した
 - DeepSeek の実績（16〜18 件目）: 調査は正確だが，指示書の条件に厳しく従って 2 回止まった．上限と，食い違いの時の扱いを，先に指示書に書く
+
+2026-12-25: 3 番目のまとまりが届いた（old-publication-removal-3，1e32289b．製品 696 行，試験で約 3,600 行の削除）．消した試験 46 件は今の試験との対応の表付きで，対応の無かった 7 件は今の入口に書き換えた．子（Claude）が照合している
 <!-- SECTION:NOTES:END -->
