@@ -1,12 +1,13 @@
 ---
 id: TASK-198
 title: 65 件以上の Clear Archive で，分割のペインが Today に戻る
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T20:42:34Z'
-updated_date: '2026-12-25T00:01:14Z'
+updated_date: '2026-12-25T01:13:00Z'
 labels:
   - unit:clear-large-split
+  - unit:clear-large-split-test
 dependencies:
   - TASK-194
 references:
@@ -41,4 +42,6 @@ Archive に 62〜63 件のタブと 2 ペインの分割を 1 つ置き，まと
 2026-12-25: Claude Opus のレビューで，統合を止める指摘は無し（reports/review-198.txt）．アプリの経路でも直しの効果を再現で確認．2 万件の並べ替えは 28〜208 ms（debug）．残りは中継の試験（large_clear_split_after_lost_reply．乱数の後）．
 - 限界: 更新の前に確定して送り終えていない 65 件以上の Clear は，その 1 回だけ古い順で送られる（コードの判断）．
 - ほかの指摘は TASK-206
+
+2026-12-25: アプリの経路で 64 件の境界をまたぐ試験と，仕様書の文の直しを子（DeepSeek）に渡した．製品のコードは変えない
 <!-- SECTION:NOTES:END -->
