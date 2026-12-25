@@ -136,127 +136,6 @@ fn continuous_relay_time_corrects_captured_minutes_and_expires_on_reboot() {
 }
 
 #[test]
-fn derived_archive_respects_the_strict_minute_boundary_and_never_writes() {
-    let (epoch, genesis, _, _) = fixture();
-    let path = temporary("archive-clock");
-    let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
-    let reading = Reading {
-        boot: "fixture".into(),
-        monotonic_millis: 0,
-    };
-    let initial = 60_000_000;
-    let sample_at = |relay_millis| {
-        origin
-            .sync_record_sample(Sample {
-                reading: reading.clone(),
-                relay_millis,
-            })
-            .unwrap()
-    };
-    sample_at(initial);
-    origin
-        .write_confirmed(workspace.create_space("w", "Today", "space").unwrap())
-        .unwrap();
-    origin
-        .write_confirmed(
-            workspace
-                .create_tab("w", "https://example.test/selected-one")
-                .unwrap(),
-        )
-        .unwrap();
-    let one = workspace.selected("w").unwrap().to_owned();
-    origin
-        .write_confirmed(
-            workspace
-                .create_tab("w", "https://example.test/selected-two")
-                .unwrap(),
-        )
-        .unwrap();
-    let two = workspace.selected("w").unwrap().to_owned();
-    let (ops, split) = workspace
-        .make_split(&one, &two, ararat_core::model::SplitSide::Right)
-        .unwrap();
-    origin.write_confirmed(ops).unwrap();
-    origin
-        .write_confirmed(
-            workspace
-                .create_tab("w", "https://example.test/idle")
-                .unwrap(),
-        )
-        .unwrap();
-    let idle = workspace.selected("w").unwrap().to_owned();
-    origin
-        .write_confirmed(workspace.select_item("w", &split.split).unwrap())
-        .unwrap();
-    let threshold = initial + 12 * 60 * 60_000;
-    sample_at(threshold);
-    assert!(
-        !origin
-            .sync_archive_view(workspace.clone())
-            .unwrap()
-            .is_archived(&idle)
-    );
-    sample_at(threshold + 60_000);
-    let before = origin.independent_pins().unwrap();
-    let counts = origin.sync_pending().unwrap();
-    let view = origin.sync_archive_view(workspace.clone()).unwrap();
-    assert!(view.is_archived(&idle));
-    assert_eq!(view.items[&idle].lifecycle_changed_at, threshold + 60_000);
-    assert!(!view.is_archived(&one) && !view.is_archived(&two));
-    assert!(!reopen(&path).1.is_archived(&idle));
-    assert_eq!(origin.independent_pins().unwrap(), before);
-    assert_eq!(origin.sync_pending().unwrap(), counts);
-
-    *pins(&path).reading.lock().unwrap() = Some(Reading {
-        boot: reading.boot.clone(),
-        monotonic_millis: 60 * 60_000,
-    });
-    assert!(
-        origin
-            .sync_archive_view(workspace.clone())
-            .unwrap()
-            .is_archived(&idle)
-    );
-    *pins(&path).reading.lock().unwrap() = Some(Reading {
-        boot: "new".into(),
-        monotonic_millis: 0,
-    });
-    assert!(
-        !origin
-            .sync_archive_view(workspace.clone())
-            .unwrap()
-            .is_archived(&idle)
-    );
-    let away = threshold + 13 * 60 * 60_000;
-    let mut window = workspace.windows["w"].clone();
-    window.selected = Some(idle);
-    origin
-        .write_confirmed(vec![ararat_core::model::Op::Put(
-            ararat_core::model::Record::Window(window),
-        )])
-        .unwrap();
-    let after_reboot = pins(&path).reading.lock().unwrap().clone().unwrap();
-    origin
-        .sync_record_sample(Sample {
-            reading: after_reboot,
-            relay_millis: away,
-        })
-        .unwrap();
-    origin
-        .write_confirmed(vec![ararat_core::model::Op::Put(
-            ararat_core::model::Record::LastSelected {
-                item: split.split,
-                at: away,
-            },
-        )])
-        .unwrap();
-    let stored = reopen(&path).1;
-    assert!(away - stored.last_selected[&one] > 12 * 60 * 60_000);
-    let view = origin.sync_archive_view(stored).unwrap();
-    assert!(!view.is_archived(&one) && !view.is_archived(&two));
-}
-
-#[test]
 fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins() {
     let path = temporary("local");
     let pins = pins(&path);
@@ -343,27 +222,22 @@ fn archive_deletions_leave_the_same_history_purges_with_and_without_sync() {
     ops.extend(ws.make_split(&tabs[2], &tabs[3], SplitSide::Right).unwrap().0);
     ops.extend(ws.create_folder("folder", "Folder", &ws.spaces[0].pinned.clone(), 0, &tabs[4..5]).unwrap());
     ops.extend(ws.archive_item(&tabs[4]).unwrap());
-    on.write_confirmed(ops).unwrap();
     let now = ws.last_selected.values().max().unwrap() + 48 * 60 * 60_000;
-    on.sync_record_sample(Sample {
-        reading: Reading { boot: "fixture".into(), monotonic_millis: 0 },
-        relay_millis: now,
-    }).unwrap();
-    let expired = on.sync_archive_view(ws.clone()).unwrap();
-    assert!(expired.is_archived(&tabs[1]) && !ws.is_archived(&tabs[1]));
-    let mut local = expired;
-    local.history_purges = ws.history_purges.clone();
+    assert!(!ws.is_archived(&tabs[1]));
+    ops.extend(ws.auto_archive(now).unwrap());
+    assert!(ws.is_archived(&tabs[1]));
+    on.write_confirmed(ops).unwrap();
+    let local = ws.clone();
     let (off, _) = Store::open(&temporary("purge-off")).unwrap();
     off.write_confirmed(local.to_ops()).unwrap();
     let run = |db: &Store, mut current: Workspace| {
         let prior = current.history_purges.clone();
         for id in &tabs[..2] {
-            let mut view = db.sync_archive_view(current.clone()).unwrap();
-            let ops = view.delete_archive_item(id).unwrap();
+            let ops = current.delete_archive_item(id).unwrap();
             db.write_confirmed(ops.clone()).unwrap();
             for op in &ops { current.apply(op); }
         }
-        let ids = db.sync_clear_preview(current, Some(&Profile::Default)).unwrap();
+        let ids = db.replica_clear_preview(current, Some(&Profile::Default));
         let cleared = db.confirm_clear(ids).unwrap().unwrap();
         let mut purges: Vec<_> = cleared.history_purges.iter()
             .filter(|(id, _)| !prior.contains_key(*id))
