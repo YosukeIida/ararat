@@ -165,23 +165,27 @@ DOは確定またはACK更新から1分以内に回収の可否を判定し，�
 
 復元を破棄するMacは，タブの名前と保存済みURLを破棄前のローカル状態から取得し，破棄と同じトランザクションで通知を保存する．通知には復元を破棄した理由を記録する．通知はほかのMacに送信せず，再起動後も利用者が閉じるまで保持する．復元後に名前を変更した場合も，その変更を反映し，利用者が付けた名前，保存済みのページタイトル，URLの順に最初に得られる値を通知に使う．空文字列と空白だけの名前は飛ばす．通知の読み出しには最新の保存済みimageを使う．同期の通信を待たず，sync_rowsの読み込み，中断した導入の完了，pinの書き込みはいずれも行わない．
 
-Settings › Syncで，再設定の完了通知と同じ場所に別のカードを置き，復元または移動に関する最も古い通知を1件表示する．オフライン，同期の停止中，端末変更による一時停止中も表示し，閉じられるようにする．理由ごとの文言を次に示す．
+Settings › Syncで，再設定の完了通知と同じ場所に別のカードを置き，失ったタブに関する最も古い通知を1件表示する．オフライン，同期の停止中，端末変更による一時停止中も表示し，閉じられるようにする．理由ごとの文言を次に示す．
 
 - ほかのMacでの削除　“{title}” was deleted on another Mac before your change was sent.
 - このMacでの期限切れ（Tab expired in Archive）　“{title}” expired in Archive on this Mac before your change was sent.
-- 自動再設定（Tab lost during sync）　“{title}” was missing from the shared workspace when this Mac synced. Your move wasn’t sent.
+- 自動再設定（Tab lost during sync）　“{title}” was lost during sync before this Mac could send your changes.
 - このMacでのClear Archive　“{title}” was already being deleted from Archive when you restored it.
 - 再試行の期限切れ　“{title}” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.
 
 「OK」は表示中の1件だけを閉じる．保存済みURLがホスト名を持つ有効なHTTPまたはHTTPSのURLなら「Open in New Tab」も表示する．このボタンを押したときだけ，新しいIDの通常のタブでそのURLを開く．タブを保存して開いた後に通知を閉じ，失敗した場合は通知を残す．残りが2件以上なら「1 of {n}」と「Dismiss All」を表示する．「Dismiss All」は確認を挟まず，押した時点で表示件数に含まれた通知だけを閉じる．後から届いた通知は残す．閉じるたびに次の通知を表示し，残り件数を更新する．再設定の「Discard and Match」では完了通知だけを追加し，既存の復元通知は残す．
 
-30日以上離れたMacの自動再設定では，中継が削除の記録を回収した後でもタブが消えることがある．送信待ちの編集を破棄する前に，親の変更が未送信のタブ，フォルダ，分割ビューを特定する．その配下を含む手元のタブと，検証と修復を終えた再設定後の内容を照合する．消えたタブごとに通知を1件保存し，再設定の完了通知も残す．選択中のページとして保持するタブ，改名だけのタブ，手元で削除したタブは移動の通知から除く．
+30日以上離れたMacの自動再設定では，中継が削除の記録を回収した後でもタブが消えることがある．送信待ちの編集を破棄する前に，移動，Archiveからの復元，作成が未送信のタブを特定する．該当するフォルダや分割ビューの中のタブも含める．消えたタブごとに通知を1件保存し，再設定の完了通知も残す．Archive内のタブ，手元で削除したタブ，改名だけのタブ，URLが空のタブ，新規ページは除く．選択中のページなど，再設定後も残るタブには通知を出さない．
+
+再設定の適用前に手元で編集したタブが残る場合は，今回追加した通知からそのタブを除く．現在のpinを更新前の値として，修正したジャーナル項目を再保存する．これにより，最初の中断前にpinを更新していても，再度の中断後に適用を完了できる．以前の通知は残す．
 
 新しいワークスペースと通知をSQLiteの同じジャーナル項目に保存する．再起動時はその項目の適用を完了し，通知を再度追加しない．このMacが確定した削除と採用された削除が一致する場合に，期限切れとClear Archiveを区別する．手元に保存する通知の理由にのみ `LocalExpiry` と `AutomaticReset` を追加し，既存のDBを開くときは以前の理由をそのまま読む．テーブルの移行と中継の変更は不要である．プライベートウィンドウの内容は含めない．
 
 500件ある場合も「1 of 500」から1件ずつ表示する．一覧表示やまとめて開く操作はない．「Dismiss All」で閉じた通知の題名とURLも消える．
 
 2026年12月25日にreleaseビルドの `lost_move_notice_cost` で，消えたタブが1件の場合と500件の場合を交互に5回ずつ測定した．再設定と保存の中央値は1件で1.05 ms，500件で10.63 ms（9.05～13.20 ms）だった．完了通知を含むSettings用のデータの初回読み出しはそれぞれ0.32 ms，1.17 ms（500件で0.48～1.26 ms）だった．通信とSwiftUIのレイアウトは含まない．
+
+2026年12月25日にreleaseビルドの `unsent_tab_notice_cost` で，新規作成した499件とArchiveから復元した1件の通知を5回検証した．再設定と保存の中央値は8.43 ms（8.33～8.58 ms），完了通知を含む501件の初回読み出しの中央値は0.48 ms（0.45～0.54 ms）だった．通信とSwiftUIのレイアウトは含まない．
 
 このMacのClear Archiveによる削除には “Tab permanently deleted” を使う．ほかのMacでの削除には “Tab deleted on another Mac”，23日の再試行期限切れには “Restore not completed” を見出しに使う．再設定の完了通知は “Sync” のままとする．保存済みURLは常に選択できる文字で表示する．長いURLは中央を省略し，ツールチップとVoiceOverでは全文を伝える．ボタンを押した時点で使える通常のウィンドウを選び，無ければ新しく開く．開けなかった場合，Spaceが1つもなければ “Couldn’t open the tab. Create a space, then try again.”，ほかの場合は “Couldn’t open the tab. Try again.” と表示する．開く操作と閉じる操作のエラーは，一時停止中も通知のカード内に表示する．
 

@@ -165,23 +165,27 @@ Measure elapsed time from that saved time using the relay clock. Stop retrying t
 
 Before discarding a restore, read the tab name and saved URL from local state. Save them in a notice in the same transaction as the discard. Record the reason for the loss. Attribute a deletion to local expiry or Clear Archive only when the winning deletion matches the operation this Mac committed. Keep the notice only on this Mac across restarts until the user dismisses it. Include renames made after the restore. Use the name the user gave the tab. If none is available, use the saved page title or, failing that, the URL. Ignore empty names and names consisting only of whitespace. Read the latest saved image without loading sync rows, activating a pending installation or writing a pin. Reading notices need not wait for a network request.
 
-In Settings › Sync, show the oldest notice about a restore or move in its own card beside the reset notification. Keep it available offline, when sync stops and during a device change. Use the following text.
+In Settings › Sync, show the oldest lost tab notice in its own card beside the reset notification. Keep it available offline, when sync stops and during a device change. Use the following text.
 
 - Remote deletion — “{title}” was deleted on another Mac before your change was sent.
 - Local expiry, “Tab expired in Archive”. “{title}” expired in Archive on this Mac before your change was sent.
-- Automatic reset, “Tab lost during sync”. “{title}” was missing from the shared workspace when this Mac synced. Your move wasn’t sent.
+- Automatic reset, “Tab lost during sync”. “{title}” was lost during sync before this Mac could send your changes.
 - Local Clear Archive — “{title}” was already being deleted from Archive when you restored it.
 - Retry deadline — “{title}” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.
 
 “OK” dismisses only the displayed notice. For a valid HTTP or HTTPS URL with a host, also offer “Open in New Tab”. Only this button opens the saved URL. Create an ordinary tab with a fresh ID and dismiss the notice only after the tab has been saved and opened. Keep the notice on failure. With two or more notices, show “1 of {n}” and “Dismiss All”. Dismiss only the notices included in that count, without confirmation. Keep any later arrivals. After dismissal, show the next notice and the remaining count. “Discard and Match” produces only the reset notification and preserves existing restore notices.
 
-After at least 30 days away, an automatic reset can remove a tab even after the relay has collected its deletion record. Before discarding the queue, identify tabs, folders and splits with an unsent change of parent. Compare the local tabs under those moves with the verified workspace after repair. Save one notice per missing live tab alongside the reset completion notice. Skip pages the existing selection rules preserve. A rename alone or a local deletion produces no move notice.
+After at least 30 days away, an automatic reset can remove a tab even after the relay has collected its deletion record. Before discarding the queue, identify unsent moves, restores from Archive, and creations. Include tabs inside affected folders and splits. Save one notice per missing live tab alongside the reset completion notice. Skip archived or locally deleted tabs, renames alone, empty URLs, and new tab pages. Exclude tabs that survive the reset, including pages preserved by the selection rules.
+
+If a local edit protects a tab while the reset is pending, remove its notice before applying the reset. Restage only the corrected journal entry with the current pin as its prior value. This lets a second restart finish the reset even if the pin advanced before the first interruption. Leave older notices intact.
 
 Stage the notices and the new workspace in the same SQLite journal entry. Restart completes that entry without appending the notices again. Only the local notice reason gains two values, `LocalExpiry` and `AutomaticReset`. Read existing reasons unchanged when opening an older database. No table migration or relay change is needed. Never include private windows.
 
 Even with 500 notices, show one at a time starting with “1 of 500”. There is no list or option to open all tabs at once. “Dismiss All” also removes the titles and URLs of the dismissed notices.
 
 On 2026-12-25, the release test `lost_move_notice_cost` alternated one and 500 missing tabs five times each. Median reset and save time rose from 1.05 ms to 10.63 ms (9.05 to 13.20 ms for 500). The first read for Settings, including the reset notice, took 0.32 ms and 1.17 ms respectively (0.48 to 1.26 ms for 500). These timings exclude network requests and SwiftUI layout.
+
+In five release runs on 2026-12-25, `unsent_tab_notice_cost` verified 499 new tabs and one restored tab per reset. The median reset and save time was 8.43 ms (8.33 to 8.58 ms). The first read of all 501 notices, including the reset notification, took 0.48 ms (0.45 to 0.54 ms). These measurements exclude network requests and SwiftUI layout.
 
 Use “Tab permanently deleted” for a restore lost to Clear Archive on this Mac. Use “Tab deleted on another Mac” for a remote deletion and “Restore not completed” for the 23-day retry deadline. Keep “Sync” for a completed reset. Always show the saved URL as selectable text. Truncate long URLs in the middle and provide the full URL in the tooltip and VoiceOver label. On click, choose an available regular window or open one. If opening fails with no spaces, show “Couldn’t open the tab. Create a space, then try again.” For other failures, show “Couldn’t open the tab. Try again.” Show errors from opening or dismissing in the notice card even while sync is paused.
 
