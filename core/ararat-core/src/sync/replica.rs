@@ -231,6 +231,7 @@ struct Image {
 pub struct Replica<'a> {
     db: &'a Connection,
     pins: &'a dyn PinStorage,
+    verified: Option<&'a VerifiedMap>,
     anchor: Option<Vec<u8>>,
     saved_notice_count: usize,
     image: Image,
@@ -635,6 +636,7 @@ impl<'a> Replica<'a> {
         Ok(Self {
             db,
             pins,
+            verified: None,
             anchor: None,
             saved_notice_count: image.notices.len(),
             image,
@@ -656,7 +658,7 @@ impl<'a> Replica<'a> {
         Self::load_writer(db, pins, false, None)
     }
 
-    pub(crate) fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool, verified: Option<&VerifiedMap>) -> Result<Self> {
+    pub(crate) fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool, verified: Option<&'a VerifiedMap>) -> Result<Self> {
         schema(db)?;
         let tx = db.unchecked_transaction()?;
         let (slot, raw, anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
@@ -675,6 +677,7 @@ impl<'a> Replica<'a> {
         let mut replica = Self {
             db,
             pins,
+            verified,
             anchor: Some(anchor),
             rows,
             saved_notice_count: image.notices.len(),
@@ -824,6 +827,14 @@ impl<'a> Replica<'a> {
             edit();
         }
         activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
+        if let Some(verified) = self.verified
+            && self.cache.matches(&self.image.map)
+        {
+            let mut slot = verified.lock().unwrap();
+            if !slot.as_ref().is_some_and(|cache| cache.matches(&self.image.map)) {
+                *slot = Some(std::sync::Arc::new(self.cache.clone()));
+            }
+        }
         self.saved_notice_count = self.image.notices.len();
         self.anchor = Some(anchor);
         Ok(())
