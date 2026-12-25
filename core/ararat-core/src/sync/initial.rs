@@ -388,33 +388,48 @@ fn reconcile_rejoin(
     }
     let mut stranded = BTreeSet::new();
     let mut unmatched = BTreeSet::new();
-    for (id, item) in items(source)? {
-        let key = Key::v1("item", &id);
-        let space = local.space_of(&id);
+    let current = items(source)?;
+    let moved = |parent: &crate::model::Item| {
+        current.get(&parent.id).is_some_and(|row| {
+            prior_items.get(&parent.id).is_none_or(|old| !old.same_placement(row))
+        })
+    };
+    for (id, item) in &current {
+        let key = Key::v1("item", id);
+        let space = local.space_of(id);
         let gone = space.is_some_and(|s| deleted_spaces.contains(&s.id));
         if gone { stranded.insert(id.clone()); }
         let matches = |other: &&ItemBody| other.profile == item.profile
             && std::mem::discriminant(&other.kind) == std::mem::discriminant(&item.kind);
-        let Some(old) = prior_items.get(&id).filter(matches) else {
-            if gone && remote.contains_key(&id) { unmatched.insert(id); }
+        let Some(old) = prior_items.get(id).filter(matches) else {
+            if gone && remote.contains_key(id) { unmatched.insert(id.clone()); }
             continue;
         };
-        let peer = remote.get(&id).filter(matches);
-        if !local.is_archived(&id) && inherited_archive(old, &prior_items) {
-            if let Some(peer) = peer
-                && space.is_none_or(|s| gone || shown.contains_key(&Key::v1("space", &s.id)))
-            {
+        let peer = remote.get(id).filter(matches);
+        let archived = local.is_archived(id);
+        let was_archived = archive_root(id, &prior_items).is_some();
+        if !archived && was_archived {
+            if let Some(peer) = peer {
                 restored.insert(id.clone(), old.same_placement(peer));
             }
             continue;
         }
-        let archived_by_deletion = peer.is_some_and(|p| inherited_archive(p, remote))
-            && (gone || local.ancestors(&id).any(|a| deleted.contains(&Key::v1("item", &a.id))));
-        if deleted.contains(&key) || archived_by_deletion {
+        let automatic = archived && !was_archived && local.ancestors(id)
+            .any(|a| a.archive.as_ref().is_some_and(|info| info.source == "automatic"));
+        let shared_archive = archive_root(id, remote).is_some()
+            && (!archived && space.is_none_or(|s| shown.contains_key(&Key::v1("space", &s.id)))
+                || local.ancestors(id).any(|a| deleted.contains(&Key::v1("item", &a.id))));
+        if deleted.contains(&key) || peer.is_some() && (gone || automatic || shared_archive) {
+            if peer.is_some() && local.ancestors(id).skip(1).any(moved) { continue; }
             let mut projected = old.clone();
             projected.retention = None;
             projected.membership.hlc = item.membership.hlc.clone();
-            if projected == item { removed.insert(key); }
+            if automatic {
+                projected.state = item.state;
+                projected.archived_at = item.archived_at;
+                projected.source_today = item.source_today.clone();
+            }
+            if projected == *item { removed.insert(key); }
         }
     }
     for key in &removed {
@@ -832,7 +847,7 @@ fn preview_state(
         let collides = remote_items.contains_key(id)
             || remote_owners.contains_key(id)
             || deleted.contains(&key);
-        let archived = collides && inherited_archive(item, &local_items);
+        let archived = collides && archive_root(id, &local_items).is_some();
         let kind = std::mem::discriminant(&item.kind);
         let same_retired_item = if let Some(previous) = previous_state
             && archived
@@ -860,7 +875,7 @@ fn preview_state(
         let compatible = restoring || same_retired_item || remote_items.get(id).is_some_and(|peer| {
             if std::mem::discriminant(&peer.kind) != kind
                 || item.state != peer.state
-                || archived != inherited_archive(peer, remote_items)
+                || archived != archive_root(id, remote_items).is_some()
                 || mapping.record_profile(&key, &item.profile)
                     != remote_mapping.record_profile(&key, &peer.profile)
             {
@@ -1000,7 +1015,6 @@ fn preview_state(
                     if stranded { left["archived_at"] = right["archived_at"].clone(); }
                 }
                 if let Some(same_placement) = rejoin.restored.get(&key.id) {
-                    right.as_object_mut().ok_or_else(|| invalid("Invalid shared item"))?.remove("retention");
                     if left["state"] == "live" && right["state"] == "archived" {
                         for field in ["state", "source_today", "archived_at"] {
                             right[field] = left[field].clone();
@@ -1054,6 +1068,15 @@ fn preview_state(
             additions.insert(key, value);
         }
     }
+    for id in rejoin.restored.keys() {
+        if mapping.id(id) != *id { continue; }
+        let Some(root) = archive_root(id, remote_items) else { continue };
+        if remote_items[root].retention.is_none() { continue; }
+        let key = Key::v1("item", root);
+        let mut item: ItemBody = serde_json::from_slice(additions.get(&key).unwrap_or(&comparison[&key]))?;
+        item.retention = None;
+        additions.insert(key, serde_json::to_vec(&item)?);
+    }
     resolve_shortcuts(&comparison, &mut additions, &resolutions, &mut conflicts)?;
     let groups = changed_remote
         .iter()
@@ -1075,9 +1098,8 @@ fn preview_state(
             if matches!(item.kind, ItemKind::Container)
                 || original_exclusions.contains(&Key::v1("item", &item.id)) { return false; }
             let archived = before_rejoin.is_archived(&item.id);
-            let retained = |id: &String| merged.get(id).is_some_and(|after| {
-                archived || !inherited_archive(after, &merged)
-            });
+            let retained = |id: &String| merged.contains_key(id)
+                && (archived || archive_root(id, &merged).is_none());
             !retained(&item.id) && !mapping.ids.get(&item.id).is_some_and(retained)
         });
         rejoin.remove_or_archive = rejoin.removed.iter().filter(|key| key.kind == "space").count()
@@ -1432,21 +1454,14 @@ fn owners(
     owners
 }
 
-fn inherited_archive<'a>(mut item: &'a ItemBody, items: &'a BTreeMap<String, ItemBody>) -> bool {
+fn archive_root<'a>(mut id: &'a str, items: &'a BTreeMap<String, ItemBody>) -> Option<&'a str> {
     let mut seen = BTreeSet::new();
-    while item.state != records::ItemState::Archived {
-        let Some(parent) = item
-            .membership
-            .parent
-            .as_deref()
-            .filter(|parent| seen.insert(*parent))
-            .and_then(|parent| items.get(parent))
-        else {
-            return false;
-        };
-        item = parent;
+    while seen.insert(id) {
+        let item = items.get(id)?;
+        if item.state == records::ItemState::Archived { return Some(id); }
+        id = item.membership.parent.as_deref()?;
     }
-    true
+    None
 }
 
 fn rebind_keys(
