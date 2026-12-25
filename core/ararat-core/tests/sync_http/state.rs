@@ -6030,6 +6030,69 @@ mod held_split {
         }
     }
 
+    #[test]
+    fn deleting_a_space_after_changing_its_profile_keeps_a_peer_split() {
+        use ararat_core::model::{Op, Profile, ProfileId, Record};
+        let mut initial = Workspace::default();
+        initial.profile_bindings.insert("Default".into(), PROFILE);
+        initial.profile_bindings.insert("Profile 1".into(), ProfileId([5; 16]));
+        initial.profile_names.insert("Default".into(), ProfileName { name: "Home".into(), user_renamed: true });
+        initial.profile_names.insert("Profile 1".into(), ProfileName { name: "Work".into(), user_renamed: true });
+        initial.create_space("w", "Other", "other").unwrap();
+        initial.create_space("w", "Big", "big").unwrap();
+        let mut make = |url: &str| {
+            initial.create_tab("w", url).unwrap();
+            initial.selected("w").unwrap().to_owned()
+        };
+        let fills = [make("https://fill-one.test"), make("https://fill-two.test")];
+        let p = Pair::new(&initial);
+
+        let mut a = initial.clone();
+        let mut space = a.spaces.iter().find(|s| s.id == "big").unwrap().clone();
+        space.profile = Profile::from_directory("Profile 1");
+        let roots: Vec<_> = [&space.today, &space.pinned].into_iter().chain(&space.favorites).cloned().collect();
+        let mut ops: Vec<_> = a.items.values()
+            .filter(|item| roots.contains(&item.id) || item.membership.parent.as_ref().is_some_and(|id| roots.contains(id)))
+            .cloned().map(|mut item| {
+                item.profile_id = Some(ProfileId([5; 16]));
+                Op::Put(Record::Item(item))
+            }).collect();
+        ops.push(Op::Put(Record::Space(space)));
+        for op in &ops { a.apply(op); }
+        p.queue(true, &initial, &a);
+
+        let mut peer = initial.clone();
+        peer.create_tab("w", "https://split-one.test").unwrap();
+        let one = peer.selected("w").unwrap().to_owned();
+        peer.create_tab("w", "https://split-two.test").unwrap();
+        let two = peer.selected("w").unwrap().to_owned();
+        peer.make_split(&two, &one, SplitSide::Right).unwrap();
+        peer.archive_item(&one).unwrap();
+        p.queue(false, &initial, &peer);
+        assert_eq!(p.sync(false, NOW + 5, &peer).unwrap(), Progress::Current);
+        assert_eq!(p.sync(true, NOW + 6, &a).unwrap(), Progress::Current);
+        for (id, at) in fills.iter().zip(NOW + 7..) {
+            let before = a.clone();
+            a.rename_tab(id, &"a".repeat(600_000)).unwrap();
+            p.queue(true, &before, &a);
+            assert_eq!(p.sync(true, at, &a).unwrap(), Progress::Current);
+        }
+
+        let mut deleted = a.clone();
+        deleted.delete_space("big").unwrap();
+        p.queue(true, &a, &deleted);
+        let before = p.relay.commits.borrow().len();
+        assert_eq!(p.sync(true, NOW + 11, &deleted).unwrap(), Progress::Current);
+        assert!(p.relay.commits.borrow().len() - before >= 2);
+        assert_eq!(p.sync(false, NOW + 13, &peer).unwrap(), Progress::Current);
+        assert_eq!((p.pending(true), p.pending(false)), ((0, None), (0, None)));
+        assert_eq!(p.winners(true), p.winners(false));
+        for view in [p.view(true, &deleted), p.view(false, &peer)] {
+            assert!(view.is_archived(&one) && !view.is_archived(&two));
+            assert_eq!(view.items[&two].membership.parent.as_deref(), Some("other:today"));
+        }
+    }
+
     fn check_unchanged(initial: &Workspace, large: &str, one: &str, two: &str, action: &str) {
         let (base_a, base_b, base_winners_a, base_winners_b) = baseline(initial, one, two, action);
         let p = Pair::new(initial);
