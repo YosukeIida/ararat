@@ -4,7 +4,7 @@ title: '次の Preview の同期の組: 組み直し，統合の判定'
 status: In Progress
 assignee: []
 created_date: '2026-12-24T19:38:19Z'
-updated_date: '2026-12-24T23:22:54Z'
+updated_date: '2026-12-25T00:31:43Z'
 labels:
   - unit:sync-set
 dependencies:
@@ -48,4 +48,6 @@ ordinal: 200000
 - Clear で残した物の理由: Local 2，SharedParentOnly 1．
 - どの一覧からも流れない試験が 33 種類ある（計測用のほか，core の *_http など．TASK-186 で扱う）．
 - 次: 1096000〜1096499 の 500 種
+
+2026-12-25: 8e872fb8 の VM の自動の検査は 64 件が合格．syncsettings は，道具の期待値が古かっただけ（検査の profiles は 2 から 4 に増えている）で，アプリの結果は合格．乱数 1096000〜1096299 は失敗 0
 <!-- SECTION:NOTES:END -->
