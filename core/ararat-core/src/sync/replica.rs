@@ -412,6 +412,7 @@ fn activate(
             let protected = workspace.protect_repaired_today(&repairs, now);
             repairs.extend(protected);
             crate::storage::write_ops(&tx, &repairs, false)?;
+            super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, &mut workspace)?;
             if let Some(pages) = &image.open_pages {
                 let edits = image.keep_open_pages(pages, &local, &mut workspace, now);
                 if !edits.is_empty() {

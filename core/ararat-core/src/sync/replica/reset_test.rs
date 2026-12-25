@@ -4626,3 +4626,54 @@ fn clear_prunes_inherited_tabs_but_keeps_explicit_archives() -> Result<()> {
     assert_eq!(first.edits.values().next(), Some(&BTreeSet::from([0])));
     Ok(())
 }
+
+#[test]
+fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
+    let (db, pins) = setup()?;
+    db.execute_batch("CREATE TABLE records(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id));
+        CREATE TABLE journal(kind TEXT,id TEXT,body TEXT);
+        CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+        BEGIN SELECT RAISE(ABORT, 'interrupted'); END")?;
+    db.execute_batch(crate::sync::store::SCHEMA)?;
+    let mut local = Workspace::default();
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://gone.test").unwrap();
+    let gone = local.selected("w").unwrap().to_owned();
+    local.create_tab("w", "https://keep.test").unwrap();
+    local.select_item("other", &gone).unwrap();
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let device = [3; 32];
+    let old = mac.image.state.clone();
+    mac.image.state.merge_verified(
+        merge::Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 }, &[],
+        Clock { millis: 11, counter: 0, device },
+        vec![Operation { key: Key::v1("item", &gone), verb: Verb::Delete, body: None }],
+    )?;
+    assert!(mac.persist(Change::Receive {
+        rotated: false, state: &old, map: &mac.image.map.clone(), released: BTreeSet::new(),
+        local_clear: BTreeSet::new(), foreign: BTreeSet::new(), removed: 0,
+    }).is_err());
+    let interrupted = mac.local_workspace()?;
+    assert!(interrupted.items.contains_key(&gone));
+    assert!(interrupted.history_purges.is_empty());
+    db.execute_batch("DROP TRIGGER interrupt")?;
+    let saved = Replica::open(&db, &pins)?.local_workspace()?;
+    assert!(!saved.items.contains_key(&gone));
+    assert_eq!(saved.selected("w"), local.selected("w"));
+    let replacement = saved.selected("other").unwrap();
+    assert_ne!(replacement, gone);
+    assert_eq!(saved.items[replacement].kind, local.items[&gone].kind);
+    assert_eq!(saved.history_purges.len(), 1);
+    let (profile, id, stamp) = saved.history_purges.values().next().unwrap();
+    assert_eq!(profile, &crate::model::Profile::Default);
+    assert_eq!(id, &gone);
+    assert!(*stamp > local.items[&gone].lifecycle_changed_at);
+    let mut reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.local_workspace()?.history_purges, saved.history_purges);
+    reopened.persist(Change::Rebase(BTreeSet::from([Key::v1("item", &gone)])))?;
+    assert_eq!(reopened.local_workspace()?.history_purges, saved.history_purges);
+    Ok(())
+}

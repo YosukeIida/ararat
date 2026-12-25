@@ -46,6 +46,8 @@ fn deleted_while_open(windows: &[&str], renamed: bool, split: bool, one_row: boo
     assert_eq!(made.len(), 1, "the open page is kept once");
     assert_ne!(made[0], id);
     let view = b.store.replica_local().unwrap();
+    assert!(view.history_purges.values().any(|(_, item, _)| item == &id));
+    assert!(view.history_purges.values().all(|(_, item, _)| item != &made[0]));
     let space = view.space_of(&made[0]).unwrap();
     assert_eq!(view.items[&made[0]].membership.parent.as_ref(), Some(&space.today));
     assert_eq!(view.outline(&space.today)[0].1.id, made[0]);
@@ -116,11 +118,13 @@ fn an_archive_received_first_clears_the_selection() {
     drain(&a, &mac, &group);
     drain(b, &other, &peer.1);
     assert_eq!(b.store.replica_local().unwrap().selected("w"), None);
+    assert!(b.pending_history_purges().unwrap().iter().all(|p| p.item != id));
     clear(&a, &id);
     advance(61_000);
     drain(&a, &mac, &group);
     drain(b, &other, &peer.1);
     assert!(copies(b, "https://page.test/").is_empty());
+    assert_eq!(b.pending_history_purges().unwrap().iter().filter(|p| p.item == id).count(), 1);
 }
 
 #[test]

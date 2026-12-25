@@ -337,6 +337,17 @@ fn retired_items_use_the_smallest_logical_profile_and_a_local_rescue_view() {
     assert_eq!(ws.archive_display_profile("tab-a"), Some(Profile::Named("No space".into())));
     assert!(ws.archive_visible_in("tab-a", Some(&named)));
 
+    let mut deleted = ws.clone();
+    deleted.history_purges.clear();
+    let mut reused = deleted.clone();
+    reused.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    reused.delete_archive_item("split-1").unwrap();
+    assert!(reused.history_purges.is_empty());
+    deleted.delete_archive_item("split-1").unwrap();
+    assert!(deleted.history_purges.values().any(|(profile, id, _)|
+        profile == &Profile::Default && id == "tab-a"));
+    assert!(deleted.history_purges.values().all(|(profile, _, _)| profile == &Profile::Default));
+
     ws.apply(&Op::Put(Record::RetiredProfile(ProfileId([1; 16]))));
     assert_eq!(ws.archive_display_profile("tab-a"), Some(named));
     ws.apply(&Op::Put(Record::RetiredProfile(ProfileId([2; 16]))));
