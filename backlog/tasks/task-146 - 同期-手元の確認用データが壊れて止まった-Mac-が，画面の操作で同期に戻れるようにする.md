@@ -4,7 +4,7 @@ title: '同期: 手元の確認用データが壊れて止まった Mac が，�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-updated_date: '2026-12-25T18:52:20Z'
+updated_date: '2026-12-25T19:12:15Z'
 labels:
   - unit:local-damage-exits
 dependencies: []
@@ -39,4 +39,6 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 2026-12-26: 単位 A が届いた（unreadable-sync-record，e5137399，製品 90 行）．中継の試験 178 件が合格．承認を省く条件が 1 つ増えているので，子（Claude）が重点的にレビュー中．親が Swift の試験を流している
 
 2026-12-26: 単位 A のレビュー（reports/unreadable-sync-record-review.txt）で，統合を止める指摘が 3 件（参加の後にほかの Mac が編集を送ると終えられない，計画も失うと余分な端末が残る，端末を外す復旧が参加だけで成立しても確認なしに進む）．直しの試作と再現がある．直しを子（DeepSeek，unreadable-record-fix）に渡した．Swift の全試験は合格．小さい 2 点は TASK-226 に分けた
+
+2026-12-26: 単位 B が届いた（local-damage-repair，b38f8672，製品 145 行．DeepSeek が 1 回で完了）．中継の試験 185 件（新規 25）が合格．親が全文を読んだ．参加や復旧の途中の状態を破損と誤らないかを中心に，子（Claude）がレビュー中
 <!-- SECTION:NOTES:END -->
