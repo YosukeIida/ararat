@@ -4,7 +4,7 @@ title: 'Little Window: 長いホスト名で，ドメインの部分が見えな
 status: Done
 assignee: []
 created_date: '2026-12-25T00:04:59Z'
-updated_date: '2026-12-25T10:06:57Z'
+updated_date: '2026-12-25T20:31:36Z'
 labels:
   - unit:little-window-domain
 dependencies:
@@ -41,4 +41,6 @@ Little Window のバーは，長いホスト名の末尾を省略するので，
 2026-12-25: macOS 27 の VM で確かめた（reports/verify-vm-after-preview-3.txt）．幅 800，640，480，400，320，240 でドメインと Space 名の先頭が見え，ボタンは重ならない．画像を owner に送った．見た目の返事待ち
 
 2026-12-25: 全試験と VM の確認に合格した版（b707ec57）を develop に統合した（c84d9171）
+
+2026-12-26: owner の返事: 見た目は暫定で今の形のまま進める
 <!-- SECTION:NOTES:END -->

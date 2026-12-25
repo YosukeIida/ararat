@@ -29,7 +29,11 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
 
     var cleanup: ((String?) -> Bool)?
     func removeLegacySync(backup: String?) -> Bool { cleanup?(backup) ?? true }
-    func pinRead() throws -> Data? { Self.lock.withLock { Self.slots[path] } }
+    var pinFailure: CoreError?
+    func pinRead() throws -> Data? {
+        if let pinFailure { throw pinFailure }
+        return Self.lock.withLock { Self.slots[path] }
+    }
 
     func pinAdvance(expected: Data?, next: Data) throws {
         try Self.lock.withLock {
@@ -39,7 +43,11 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
         if failAfterAdvance { throw CoreError.Store(message: "interrupted after the pin advanced") }
     }
 
-    func removePins() throws { Self.lock.withLock { Self.slots[path] = nil } }
+    var onRemovePins: (() throws -> Void)?
+    func removePins() throws {
+        try onRemovePins?()
+        Self.lock.withLock { Self.slots[path] = nil }
+    }
     var relay: ((SyncHttpRequest) throws -> SyncHttpResponse)?
     var onRequest: (() -> Void)?
     var retryAfter: UInt64?

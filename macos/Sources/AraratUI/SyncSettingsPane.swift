@@ -647,7 +647,8 @@ struct SyncSettingsPane: View {
                     }
                 }
             }
-            if model.status.recovery == .unavailable || model.status.resumingPairing && !model.status.setupAvailable {}
+            if model.status.damage != nil { operations }
+            else if model.status.recovery == .unavailable || model.status.resumingPairing && !model.status.setupAvailable {}
             else if let preview = model.preview { previewCard(preview) }
             else if model.rootMode == .recovery || model.rootMode == .newPhrase { recoverySetup }
             else if model.status.recovery.blocksSync || model.status.rotating || model.status.rotation == .review || model.status.restoredWriter != nil { operations }
@@ -1027,6 +1028,12 @@ struct SyncSettingsPane: View {
                     Button("Cancel Recovery", action: model.cancelRecovery)
                 }
             }
+        } else if let damage = status.damage {
+            card("Restore sync on this Mac") {
+                Text(verbatim: damage.message)
+                Button("Repair Sync…") { modal = .repair(damage) }
+                    .background { SettingsMarker(id: "sync-repair", text: damage.message) }
+            }
         } else if let writer = status.restoredWriter {
             card("Restore sync on this Mac") {
                 if let message = status.operationMessage { Text(verbatim: message) }
@@ -1076,8 +1083,9 @@ struct SyncSettingsPane: View {
         case rotation(SyncReplicaRotationReview)
         case join(WorkspaceSyncStatus.Removal, SyncInitialPreview)
         case replacement(WorkspaceSync.Replacement, Bool)
+        case repair(SyncLocalDamage)
         var id: Int {
-            switch self { case .rotation: 0; case .join: 1; case .replacement: 2 }
+            switch self { case .rotation: 0; case .join: 1; case .replacement: 2; case .repair: 3 }
         }
     }
 
@@ -1120,6 +1128,14 @@ struct SyncSettingsPane: View {
             }, cancel: { modal = nil }) {
                 Text("The devices listed below will stop syncing. Save the new recovery phrase when recovery finishes.")
                 SyncRemovalSummary(removal)
+            }
+        case .repair(let damage):
+            SyncDeviceConfirmation(title: "Repair sync on this Mac?", action: "Repair", destructive: damage != .position, confirm: {
+                modal = nil
+                model.run { try $0.repairSync(damage) }
+            }, cancel: { modal = nil }) {
+                Text(verbatim: damage.message)
+                Text(verbatim: damage.consequence)
             }
         case .replacement(let review, let pins):
             SyncDeviceConfirmation(title: review.title, action: review.discards ? "Discard and Match" : review.reset == nil ? "Replace" : "Match",

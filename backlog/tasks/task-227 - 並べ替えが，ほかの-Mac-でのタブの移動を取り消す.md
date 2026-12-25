@@ -1,10 +1,10 @@
 ---
 id: TASK-227
 title: 並べ替えが，ほかの Mac でのタブの移動を取り消す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T19:30:25Z'
-updated_date: '2026-12-25T19:30:29Z'
+updated_date: '2026-12-25T20:40:42Z'
 labels:
   - unit:reorder-keeps-move
 dependencies: []
@@ -29,4 +29,6 @@ Mac B がタブを別の Space へ動かして送る．まだ受信していな�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 直しと試験の移し替えを子（DeepSeek，reorder-keeps-move）に渡した．直しの試作は data/task214/proposed-fix.patch
+
+2026-12-26: 直しが届いた（reorder-keeps-move，DeepSeek が 1 回で完了）．中継 237 件が合格．子（Claude）がレビュー中．228 は，Arc の再取り込みで入れ物の ID が変わらないことを試験で確かめた
 <!-- SECTION:NOTES:END -->
