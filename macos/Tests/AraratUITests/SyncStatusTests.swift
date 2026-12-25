@@ -1251,6 +1251,24 @@ func replicaSchedulesEditsAndWake() async throws {
 }
 
 @Test @MainActor
+func pendingVisitsKeepMembershipAvailableForRotation() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.unsent = 1
+    store.progress = .current
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.membershipAvailable && model.status.pending?.queued == 1 }
+    let review = try sync.reviewRotation(lost: [])
+    store.unsent = 2
+    try sync.confirmRotation(review, keep: [])
+    #expect(try sync.advanceRotation() == .unseen(hash: Data([8])))
+}
+
+@Test @MainActor
 func ownerEditAdvancesTheNextVisitSend() throws {
     let (path, platform, store, slot) = try statusParts()
     store.recordPolls = true
