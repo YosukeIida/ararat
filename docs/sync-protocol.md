@@ -154,7 +154,9 @@ In the [state protocol](sync-redesign.md), replacing a copy older than the colle
 
 ## 5. Device removal and epoch transition
 
-When a removed Mac rejoins the same group, the preview compares its local records with the previous replica in its backup. While the group retains a tombstone, the preview counts the unchanged spaces, folders, splits, and tabs that this Mac will remove or move to Archive. It compares the full local record by ID, excluding the move clock and the shared retention marker. It keeps local edits and new items. Tabs that lose their space go to Archive.
+When a removed Mac rejoins the same group, the preview compares its local records with the previous replica in its backup. While the group retains a tombstone, the Mac drops an unchanged local copy. It compares the full record by ID, excluding the move clock and the shared retention marker. It keeps local edits and new items.
+
+The preview counts spaces, folders, splits, and tabs that this Mac will remove or move to Archive. This includes renamed, new, and restored tabs that lose their space and move to Archive. An item that stays in Archive does not count. If this Mac restored a tab to a space that the group deleted and another Mac restored it to a surviving space, the tab keeps its shared location.
 
 After the group collects a tombstone, the initial merge can add the local copy again.
 
