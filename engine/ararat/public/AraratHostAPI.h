@@ -137,6 +137,7 @@ typedef struct {
 @property(nonatomic, copy, nullable) NSString* itemId;
 @property(nonatomic, readonly, copy) NSString* title;
 @property(nonatomic, readonly, copy) NSString* url;
+@property(nonatomic, readonly, nullable) NSString* registrableDomain;
 @property(nonatomic, readonly, nullable) NSImage* favicon;
 - (NSDictionary<NSString*, id>*)checkFaviconState;
 @property(nonatomic, readonly) BOOL isLoading;

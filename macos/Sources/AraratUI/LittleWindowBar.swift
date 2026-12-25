@@ -19,6 +19,7 @@ public enum LittleWindowMetrics {
     public static let buttonSize: CGFloat = 28
     public static let buttonRadius: CGFloat = 8
     public static let openRadius: CGFloat = 7
+    static let minimumOpenWidth: CGFloat = 104
     public static let barBackground = NSColor(srgbRed: 0x23 / 255, green: 0x23 / 255, blue: 0x27 / 255, alpha: 1)
     public static let barText = NSColor(srgbRed: 0xEB / 255, green: 0xEB / 255, blue: 0xEB / 255, alpha: 1)
     public static let barSecondaryText = NSColor(srgbRed: 0xEB / 255, green: 0xEB / 255, blue: 0xEB / 255, alpha: 0.7)
@@ -65,6 +66,7 @@ public struct LittleWindowBarModel: Equatable {
     public var defaultSpaceID: String?
     /// The live tab's URL; nil when the Little Window has no page.
     public var pageURL: String?
+    public var registrableDomain: String?
     public private(set) var canGoBack = false
     public private(set) var canGoForward = false
 
@@ -271,6 +273,7 @@ final class LittleWindowBarButton: LittleWindowActionButton {
             imagePosition = .imageOnly
         }
         if style == .text {
+            label.lineBreakMode = .byTruncatingTail
             label.stringValue = title
             label.font = .systemFont(ofSize: 12, weight: .medium)
             addSubview(label)
@@ -325,7 +328,7 @@ final class LittleWindowBarButton: LittleWindowActionButton {
         let titleWidth = 20 + ceil(label.intrinsicContentSize.width)
         let fullWidth = titleWidth + 5 + ceil(caps.intrinsicContentSize.width)
         caps.isHidden = available < fullWidth
-        return caps.isHidden ? titleWidth : fullWidth
+        return caps.isHidden ? min(titleWidth, available) : fullWidth
     }
 
     func setTitle(_ title: String) {
@@ -337,8 +340,10 @@ final class LittleWindowBarButton: LittleWindowActionButton {
         super.layout()
         guard style == .text else { return }
         label.sizeToFit()
+        let pad: CGFloat = bounds.width < LittleWindowMetrics.minimumOpenWidth ? 3 : 10
+        label.frame.size.width = min(label.frame.width, max(0, bounds.width - 2 * pad))
         caps.sizeToFit()
-        label.setFrameOrigin(NSPoint(x: 10, y: floor(bounds.midY - label.frame.height / 2)))
+        label.setFrameOrigin(NSPoint(x: pad, y: floor(bounds.midY - label.frame.height / 2)))
         caps.setFrameOrigin(NSPoint(x: label.frame.maxX + 5, y: floor(bounds.midY - caps.frame.height / 2)))
     }
 
@@ -517,7 +522,7 @@ public final class PrivatePopupBarView: PopupBarView {
     public func update(url: String?) {
         let content = URLFieldContent(url: url, hasTab: url != nil)
         address.stringValue = content.text
-        address.lineBreakMode = content.isHost ? .byTruncatingHead : .byTruncatingTail
+        address.lineBreakMode = content.lineBreakMode
     }
 
     public var checkMaskVisible: Bool {
@@ -525,8 +530,6 @@ public final class PrivatePopupBarView: PopupBarView {
     }
 }
 
-/// The bar itself: the profile chip and its menu, the address, Copy Link, Extensions, and the
-/// Open-in pair. It draws nothing outside its own 48 pt band.
 @MainActor
 public final class LittleWindowBarView: PopupBarView {
     public var historyEnabled = true {
@@ -609,7 +612,7 @@ public final class LittleWindowBarView: PopupBarView {
         addSubview(extensionsButton)
         openButton.target = self
         openButton.action = #selector(openClicked(_:))
-        openButton.setAccessibilityLabel("Open in")
+        openButton.identifier = NSUserInterfaceItemIdentifier("little-open")
         addSubview(openButton)
         chevronButton.target = self
         chevronButton.action = #selector(spaceClicked(_:))
@@ -622,56 +625,92 @@ public final class LittleWindowBarView: PopupBarView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    private var minimumAddressWidth: CGFloat = 72
+
+    private var offerWidth: CGFloat { passwordOfferButton.isHidden ? 0 : 28 }
+
+    private func updateAddressLayout() {
+        let room = bounds.width - LittleWindowMetrics.profileInset - offerWidth - 8
+        let content = model.address
+        let wrap = room > 0 && minimumAddressWidth > room && content.isHost
+        address.cell?.usesSingleLineMode = !wrap
+        address.maximumNumberOfLines = wrap ? 0 : 1
+        address.lineBreakMode = wrap ? .byCharWrapping : content.lineBreakMode
+        address.preferredMaxLayoutWidth = wrap ? room : 0
+        invalidateIntrinsicContentSize()
+    }
+
+    public override var intrinsicContentSize: NSSize {
+        let height = address.preferredMaxLayoutWidth > 0 ? ceil(address.intrinsicContentSize.height) + 32 : 0
+        return NSSize(width: NSView.noIntrinsicMetric, height: max(LittleWindowMetrics.barHeight, height))
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if changed { updateAddressLayout() }
+    }
+
     public override func layout() {
         super.layout()
         let width = bounds.width
-        let offer: CGFloat = passwordOfferButton.isHidden ? 0 : 28
-        let minimum: CGFloat = 72
         let button = LittleWindowMetrics.buttonSize
-        let tools = button * 2 + 12
-        let fullProfile = profileButton.fullWidth
-        let fixed = LittleWindowMetrics.profileInset + 2 * button + 4 + 24 + LittleWindowMetrics.trailingInset + offer
-        let available = width - fixed - 32 - 16 - minimum
-        let openRoom = available - fullProfile - tools - 1
-        let open = openButton.fitTitle(in: openRoom)
-        openButton.isHidden = openRoom < open
-        let compact = available < fullProfile + tools
-        copyButton.isHidden = available < button + tools
-        extensionsButton.isHidden = copyButton.isHidden
-        let tight = available < button
-        let tiny = width < fixed + button + 8 + minimum
+        let tools = 2 * button + 12
+        let openMinimum = LittleWindowMetrics.minimumOpenWidth
+        let fixed = LittleWindowMetrics.profileInset + 2 * button + 4 + 25 + LittleWindowMetrics.trailingInset
+        let available = width - fixed - offerWidth - minimumAddressWidth
+        let stacked = available < button + openMinimum + 8
+        let tight = available < button + openMinimum + 48
+        let tiny = stacked && width < 300
         let arrow: CGFloat = tiny ? 18 : button
         let inset: CGFloat = tight ? 4 : 16
         let pad: CGFloat = tight ? 2 : 6
-        func place(_ view: NSView, _ x: CGFloat, _ w: CGFloat, height: CGFloat = 28) {
-            view.frame = NSRect(x: x, y: floor(bounds.midY - height / 2), width: w, height: height)
+        let budget = available - 2 * inset - (tight ? 0 : 16)
+        copyButton.isHidden = budget < button + tools + openMinimum
+        extensionsButton.isHidden = copyButton.isHidden
+        let toolWidth = copyButton.isHidden ? 0 : tools
+        let compact = copyButton.isHidden || budget < profileButton.fullWidth + tools + openMinimum
+        let profileWidth = compact ? (tiny ? 16 : button) : profileButton.fullWidth
+        let controlsY = stacked ? bounds.minY + 12 : bounds.midY
+        let addressY = stacked ? (bounds.maxY + 24) / 2 : bounds.midY
+
+        @MainActor func place(_ view: NSView, _ x: CGFloat, _ w: CGFloat, y: CGFloat, height: CGFloat) {
+            view.frame = NSRect(x: x, y: floor(y - height / 2), width: w, height: height)
         }
 
-        place(backButton, LittleWindowMetrics.profileInset, arrow)
-        place(forwardButton, backButton.frame.maxX, arrow)
-        place(profileButton, forwardButton.frame.maxX + (tiny ? 0 : 4), compact ? (tiny ? 16 : button) : fullProfile)
+        let controlHeight: CGFloat = stacked ? 22 : button
+        place(backButton, LittleWindowMetrics.profileInset, arrow, y: controlsY, height: controlHeight)
+        place(forwardButton, backButton.frame.maxX, arrow, y: controlsY, height: controlHeight)
+        place(profileButton, forwardButton.frame.maxX + (tiny ? 0 : 4), profileWidth, y: controlsY, height: controlHeight)
         var right = width - (tiny ? 4 : LittleWindowMetrics.trailingInset)
-        func trailing(_ view: NSView, _ w: CGFloat, gap: CGFloat, height: CGFloat = 28) {
+        @MainActor func trailing(_ view: NSView, _ w: CGFloat, gap: CGFloat) {
             guard !view.isHidden else { view.frame = .zero; return }
             right -= gap + w
-            place(view, right, w, height: height)
+            place(view, right, w, y: controlsY, height: controlHeight)
         }
         trailing(chevronButton, tiny ? 18 : 24, gap: 0)
-        trailing(openButton, open, gap: 1)
+        let openRoom = stacked ? right - profileButton.frame.maxX - 5 : budget - profileWidth - toolWidth
+        trailing(openButton, openButton.fitTitle(in: max(0, openRoom)), gap: 1)
         trailing(extensionsButton, button, gap: 8)
         trailing(copyButton, button, gap: 4)
-        trailing(passwordOfferButton, 24, gap: 4, height: 24)
+        if stacked { right = width - 4 }
+        if !passwordOfferButton.isHidden {
+            right -= offerWidth
+            place(passwordOfferButton, right, 24, y: addressY, height: 24)
+        }
 
-        let left = profileButton.frame.maxX + inset
+        let left = stacked ? LittleWindowMetrics.profileInset : profileButton.frame.maxX + inset
         let room = max(0, right - inset - left)
-        glyph.isHidden = room < minimum + 16
+        let wrap = address.lineBreakMode == .byCharWrapping
+        glyph.isHidden = room < minimumAddressWidth + 16
         let icon: CGFloat = glyph.isHidden ? 0 : 16
-        let group = min(room, icon + ceil(address.intrinsicContentSize.width) + 4)
+        let group = wrap ? room : min(room, icon + ceil(address.intrinsicContentSize.width) + 4)
         let center = (LittleWindowMetrics.addressInset + right) / 2
         let start = max(left, min(floor(center - group / 2), right - inset - group))
-        place(glyph, start, glyph.isHidden ? 0 : 12, height: 12)
-        place(address, start + icon, group - icon, height: address.intrinsicContentSize.height)
-        place(addressButton, start - pad, group + 2 * pad)
+        let height = wrap ? max(0, bounds.height - 28) : address.intrinsicContentSize.height
+        place(glyph, start, glyph.isHidden ? 0 : 12, y: addressY, height: 12)
+        place(address, start + icon, group - icon, y: addressY, height: height)
+        place(addressButton, start - pad, group + 2 * pad, y: addressY, height: stacked ? bounds.height - 24 : button)
     }
 
     public func moveFocus(from current: NSButton?, reverse: Bool) -> Bool {
@@ -713,17 +752,31 @@ public final class LittleWindowBarView: PopupBarView {
 
     private func apply() {
         profileButton.setName(model.profileName)
+        let content = model.address
         address.stringValue = model.addressText
+        minimumAddressWidth = 72
+        if case .host(let host) = content.kind, let font = address.font {
+            let suffix: String
+            if let domain = model.registrableDomain, host.hasSuffix("." + domain) {
+                suffix = "…." + domain
+            } else {
+                suffix = host
+            }
+            minimumAddressWidth = max(108, ceil((suffix as NSString).size(withAttributes: [.font: font]).width) + 8)
+        }
         address.textColor = model.address.showsPlaceholder ? LittleWindowMetrics.barSecondaryText : LittleWindowMetrics.barText
         glyph.image = NSImage(systemSymbolName: model.addressSymbol,
                               accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
         openButton.setTitle(model.openInTitle)
+        openButton.toolTip = model.openInTitle
+        openButton.setAccessibilityLabel(model.openInTitle)
         openButton.isEnabled = model.openEnabled
         let menu = model.destination.map { "Choose a space. ⌘O opens in \($0.title)" } ?? "Choose a space"
         chevronButton.toolTip = menu
         chevronButton.setAccessibilityLabel(menu)
         copyButton.isEnabled = model.copyEnabled
         passwordOfferButton.showPasswordOffer(model.passwordOfferTitle)
+        updateAddressLayout()
         needsLayout = true
         extensionsButton.isEnabled = true
         setAccessibilityLabel("Little Window bar")

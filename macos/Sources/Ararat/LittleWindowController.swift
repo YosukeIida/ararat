@@ -11,12 +11,14 @@ extension PopupHost {
             bar.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
             bar.topAnchor.constraint(equalTo: rootView.topAnchor),
-            bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
             card.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             card.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
             card.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
             card.topAnchor.constraint(equalTo: bar.bottomAnchor),
         ])
+        if bar is PrivatePopupBarView {
+            bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight).isActive = true
+        }
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.title = title
@@ -125,7 +127,9 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
 
     private func installBar(frame: NSRect) {
         guard let host = popup.host else { return }
-        popup.installBar(bar, in: host.window(), title: "Little Window", frame: frame, source: source)
+        var target = frame
+        if !target.isEmpty { target.size.width = max(240, target.width) }
+        popup.installBar(bar, in: host.window(), title: "Little Window", frame: target, source: source)
         popup.rootView.addSubview(toast)
         NSLayoutConstraint.activate([
             toast.centerXAnchor.constraint(equalTo: popup.card.centerXAnchor),
@@ -173,14 +177,16 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
     /// Rebuilds the bar's model from the origin window's snapshot and the page's live tab.
     func refreshModel() {
         guard popup.host != nil else { return }
-        if historyLiveID != pageTab?.liveId {
+        let tab = pageTab
+        if historyLiveID != tab?.liveId {
             historyLiveID = nil
             model.updateHistory(active: nil, tabs: [])
         }
-        lastPageURL = pageTab?.url ?? lastPageURL
-        lastPageTitle = pageTab?.title ?? lastPageTitle
+        lastPageURL = tab?.url ?? lastPageURL
+        lastPageTitle = tab?.title ?? lastPageTitle
+        model.pageURL = tab?.url
+        model.registrableDomain = tab?.registrableDomain
         guard let origin else {
-            model.pageURL = pageTab?.url
             bar.model = model
             return
         }
@@ -195,8 +201,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         next.profiles = profiles
         next.spaces = spaces
         next.defaultSpaceID = defaultSpaceID
-        next.pageURL = pageTab?.url
-        if let tab = pageTab, tab.passwordOffer.generation != 0 {
+        if let tab, tab.passwordOffer.generation != 0 {
             let offer = tab.passwordOffer
             next.passwordOfferTitle = offer.isUpdate.boolValue ? "Update Password…" : "Save Password…"
             bar.onPasswordOffer = { [weak tab] in _ = tab?.reopenPasswordOffer(offer.generation) }
