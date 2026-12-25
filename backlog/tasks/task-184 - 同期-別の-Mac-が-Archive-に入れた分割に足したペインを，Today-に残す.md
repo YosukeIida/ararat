@@ -1,16 +1,16 @@
 ---
 id: TASK-184
 title: '同期: 別の Mac が Archive に入れた分割に足したペインを，Today に残す'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T04:19:28Z'
-updated_date: '2026-12-25T02:20:02Z'
+updated_date: '2026-12-25T02:36:34Z'
 labels:
-  - unit:pane-added-split-2
+  - unit:pane-added-split-3
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pane-added-split-2.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pane-added-split-3.md
 priority: medium
 ordinal: 190000
 ---
@@ -38,4 +38,6 @@ A が分割を Archive に入れて送り，まだ受信していない B がそ
 - 直さない: ペインが先に中継へ届いた後に，それを知らない Mac が分割を Archive に入れた時は，ペインも Archive に入る（前からある．戻せる）
 
 2026-12-25: 直した（423423e0）．自分で Archive に入れた分割のペインは戻さず，並べ替えた時も Today に残る．送信待ちの編集を書き直す処理が入ったので，子（Claude）が，止まる道と，変更の大きさが見合うかも含めて確かめ直している
+
+2026-12-25: 確かめ直し（reports/recheck-184.txt）で，統合を止める指摘が 3 件．うち 1 件は同期が止まり続ける．**送信待ちの編集を後から書き換える作りをやめ**，受信の時に普通の「移動」として記録する小さい形で作り直す（子は Codex）．製品の変更が 60 行を超えるなら見送り，既知の問題として残す（Archive から戻せる，まれな重なりのため）
 <!-- SECTION:NOTES:END -->
