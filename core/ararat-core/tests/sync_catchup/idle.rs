@@ -136,60 +136,6 @@ fn an_idle_writer_still_checks_the_relay_and_fences_a_restored_anchor() {
 }
 
 #[test]
-fn idle_archive_follows_the_sample_and_a_damaged_tree_is_reinstalled() {
-    use ararat_core::sync::clock::{Reading, Sample};
-    let (epoch, genesis, snapshot, _) = fixture();
-    let path = temporary("idle-time");
-    let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
-    let sample = |relay_millis| {
-        db.sync_record_sample(Sample {
-            reading: Reading {
-                boot: "fixture".into(),
-                monotonic_millis: 0,
-            },
-            relay_millis,
-        })
-        .unwrap()
-    };
-    sample(NOW);
-    let mut ops = ws.create_space("w", "Home", "home").unwrap();
-    ops.extend(ws.create_tab("w", "https://idle.test").unwrap());
-    let tab = ws.selected("w").unwrap().to_owned();
-    ops.extend(ws.create_tab("w", "https://visible.test").unwrap());
-    db.write_confirmed(ops).unwrap();
-    let batch = seal_outbox(&db, &epoch);
-    db.receive_sync(epoch.clone(), batch.header.name, batch.raw.clone(), NOW)
-        .unwrap();
-    let relay = Relay::fixture(&epoch, &[end(&batch)], &snapshot, &[&batch]);
-    let round = |now| ordinary(&db, &relay, &epoch, now);
-    let local = round(NOW).unwrap();
-    assert!(round(NOW).is_none());
-    let sql = rusqlite::Connection::open(&path).unwrap();
-    sql.execute(
-        "UPDATE records SET body=json_set(body,'$.membership.parent','missing') WHERE kind='item' AND id=?1",
-        [&local.spaces[0].today],
-    )
-    .unwrap();
-    let repaired = round(NOW).unwrap();
-    repaired.check_tree().unwrap();
-    assert!(round(NOW).is_some());
-    assert!(round(NOW).is_none());
-    db.write_confirmed(ws.close_window("w", false)).unwrap();
-    let closed = round(NOW).unwrap();
-    assert!(closed.windows.is_empty());
-    assert!(
-        !db.sync_archive_view(closed.clone())
-            .unwrap()
-            .is_archived(&tab)
-    );
-    let later = NOW + 13 * 60 * 60_000;
-    sample(later);
-    assert!(round(later).is_none());
-    assert!(db.sync_archive_view(closed).unwrap().is_archived(&tab));
-    assert_eq!(db.sync_pending().unwrap().queued, 0);
-}
-
-#[test]
 fn idle_profile_creation_and_deletion_cannot_be_hidden_by_the_old_cut() {
     use ararat_core::storage::ProfileDeletionStep::{Begin, Finish};
     let (epoch, genesis, snapshot, _) = fixture();

@@ -659,3 +659,80 @@ mod pending_pane {
     #[test]
     fn rename() { check("rename"); }
 }
+
+#[test]
+fn clearing_a_folder_drops_its_collapsed_state_on_both_macs() {
+    let (relay, a, b, id) = pair();
+    a.edit(|w| w.create_space("w", "Trip", "trip").unwrap());
+    a.edit(|w| w.create_folder("f", "F", "trip:pinned", 0, &[]).unwrap());
+    a.edit(|w| w.move_item(&id, "f", 0, false).unwrap());
+    a.sync(&relay, NOW + 100);
+    b.sync(&relay, NOW + 101);
+    for m in [&a, &b] { m.edit(|w| w.set_folder_collapsed("f", true).unwrap()); }
+    a.edit(|w| w.delete_space("trip").unwrap());
+    a.sync(&relay, NOW + 200);
+    b.sync(&relay, NOW + 201);
+    let ids = a.store.replica_clear_preview(a.view(), Some(&ararat_core::model::Profile::Default));
+    a.store.confirm_replica_clear("w".into(), ids.into_iter().collect()).unwrap();
+    a.sync(&relay, NOW + 300);
+    b.sync(&relay, NOW + 301);
+    for (n, m) in [("a", &a), ("b", &b)] {
+        let v = m.view();
+        assert!(!v.items.contains_key("f") && !v.items.contains_key(&id));
+        assert!(!v.folder_collapsed.contains_key("f"), "{n}");
+    }
+}
+
+#[test]
+fn clear_keeps_a_tab_restored_between_the_list_and_the_confirmation() {
+    let (relay, a, b, id) = pair();
+    a.edit(|w| w.create_tab("w", "https://gone.test").unwrap());
+    let gone = a.view().selected("w").unwrap().to_owned();
+    a.edit(|w| w.create_tab("w", "https://last.test").unwrap());
+    for i in [&id, &gone] { a.edit(|w| w.archive_item(i).unwrap()); }
+    a.sync(&relay, NOW + 100);
+    b.sync(&relay, NOW + 101);
+    let count = |m: &Mac, i: &str| m.view().history_purges.values().filter(|(_, x, _)| x == i).count();
+    let before = count(&a, &id);
+    let listed: HashSet<String> = a.store.replica_clear_preview(a.view(), Some(&ararat_core::model::Profile::Default)).into_iter().collect();
+    assert_eq!(listed.len(), 2);
+    b.edit(|w| w.restore_item("w", &id).unwrap());
+    b.sync(&relay, NOW + 200);
+    a.sync(&relay, NOW + 201);
+    assert!(!a.view().is_archived(&id));
+    a.store.confirm_replica_clear("w".into(), listed).unwrap();
+    assert!(!a.store.waiting_clear().contains(&id));
+    a.sync(&relay, NOW + 300);
+    b.sync(&relay, NOW + 301);
+    for m in [&a, &b] {
+        assert!(m.view().items.contains_key(&id) && !m.view().is_archived(&id));
+        assert!(!m.view().items.contains_key(&gone));
+    }
+    assert_eq!(count(&a, &id), before);
+}
+
+#[test]
+fn clear_keeps_a_tab_moved_into_a_deleted_space() {
+    for b_first in [false, true] {
+        let (relay, a, b, arriving) = pair();
+        a.edit(|w| w.create_space("w", "Trip", "trip").unwrap());
+        a.edit(|w| w.create_folder("f", "F", "trip:pinned", 0, &[]).unwrap());
+        a.edit(|w| w.create_tab("w", "https://old.test").unwrap());
+        let old = a.view().selected("w").unwrap().to_owned();
+        a.edit(|w| w.move_item(&old, "f", 0, false).unwrap());
+        a.edit(|w| w.show_space("w", "home").unwrap());
+        a.sync(&relay, NOW + 100);
+        b.sync(&relay, NOW + 101);
+        b.edit(|w| w.move_item(&arriving, "f", 0, false).unwrap());
+        a.edit(|w| w.delete_space("trip").unwrap());
+        let ids = a.store.replica_clear_preview(a.view(), Some(&ararat_core::model::Profile::Default));
+        assert!(ids.contains(&old) && !ids.contains(&arriving));
+        a.store.confirm_replica_clear("w".into(), ids.into_iter().collect()).unwrap();
+        let (x, y) = if b_first { (&b, &a) } else { (&a, &b) };
+        for (i, m) in [x, y, x, y, x, y].into_iter().enumerate() { m.sync(&relay, NOW + 200 + 100 * i as u64); }
+        for m in [&a, &b] {
+            let v = m.view();
+            assert!(v.items.contains_key(&arriving));
+        }
+    }
+}

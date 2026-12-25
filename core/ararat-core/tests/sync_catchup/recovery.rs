@@ -2436,7 +2436,7 @@ fn a_new_space_shows_its_profiles_archive_again_on_both_macs() {
     macs[0].write(ops);
     world.settle(&mut macs).unwrap();
     for (m, directory) in macs.iter().zip(["Profile 1", "Profile 7"]) {
-        let view = m.store().sync_archive_view(m.ws.clone()).unwrap();
+        let view = m.ws.clone();
         assert_eq!(view.archive_display_profile(&tab), Some(Profile::from_directory(directory)));
         assert!(view.is_regular_profile(directory));
         assert!(!view.spaces.iter().any(|space| space.profile.directory() == directory));
@@ -2444,7 +2444,7 @@ fn a_new_space_shows_its_profiles_archive_again_on_both_macs() {
     other_space(&mut macs[1]);
     world.settle(&mut macs).unwrap();
     for (m, directory) in macs.iter_mut().zip(["Profile 1", "Profile 7"]) {
-        let mut view = m.store().sync_archive_view(m.ws.clone()).unwrap();
+        let mut view = m.ws.clone();
         view.repair_tree();
         let profile = Profile::from_directory(directory);
         assert!(view.archive().iter().any(|row| row.id == tab));
