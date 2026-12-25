@@ -1,10 +1,10 @@
 ---
 id: TASK-208
 title: 狭い分割で Peek を開くと，ペインの枠線が Peek の上に重なる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T00:05:03Z'
-updated_date: '2026-12-25T00:17:20Z'
+updated_date: '2026-12-25T00:23:23Z'
 labels:
   - unit:split-peek-border
 dependencies: []
@@ -30,4 +30,6 @@ ordinal: 214000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 208 と 210 を 1 つの子（Codex）に渡した
+
+2026-12-25: 実装が完了（38499e46）．検証の子が Swift の試験を流している．残りは engine の build と VM
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-207
 title: 'Little Window: 長いホスト名で，ドメインの部分が見えない'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T00:04:59Z'
-updated_date: '2026-12-25T00:15:58Z'
+updated_date: '2026-12-25T00:26:41Z'
 labels:
   - unit:little-window-domain
 dependencies:
@@ -33,4 +33,6 @@ Little Window のバーは，長いホスト名の末尾を省略するので，
 209 と一緒に 1 つの子に渡す．土台は 188 の版．枠が空いたら始める
 
 2026-12-25: 207 と 209 を 1 つの子（Codex）に渡した
+
+2026-12-25: 実装が完了（5567edb1）．登録ドメインの幅を必ず残し，狭い窓では二段にする．検証の子が Swift の試験を流している．見た目が変わるので，VM の画像を owner に見せる
 <!-- SECTION:NOTES:END -->

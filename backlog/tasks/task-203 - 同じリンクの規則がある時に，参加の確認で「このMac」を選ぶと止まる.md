@@ -1,11 +1,16 @@
 ---
 id: TASK-203
 title: 同じリンクの規則がある時に，参加の確認で「このMac」を選ぶと止まる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T23:48:42Z'
-labels: []
+updated_date: '2026-12-25T00:26:41Z'
+labels:
+  - unit:join-same-rule
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/join-same-rule.md
 priority: low
 ordinal: 209000
 ---
@@ -20,3 +25,9 @@ ordinal: 209000
 <!-- AC:BEGIN -->
 - [ ] #1 どちらを選んでも参加できる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（OpenCode Go の DeepSeek V4.1 Flash 1214 max）に渡した．owner の指示で，難しくない実装をこのモデルに任せる最初の 1 件
+<!-- SECTION:NOTES:END -->

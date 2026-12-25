@@ -1,10 +1,10 @@
 ---
 id: TASK-209
 title: 'Little Window: Space の名前が長いと，Open in のボタンの文字が消える'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T00:05:07Z'
-updated_date: '2026-12-25T00:15:58Z'
+updated_date: '2026-12-25T00:26:41Z'
 labels:
   - unit:little-window-domain
 dependencies: []
@@ -27,4 +27,6 @@ Open in のボタンが消えて矢印だけになり，どこに開くかが分
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 207 と 209 を 1 つの子（Codex）に渡した
+
+2026-12-25: 実装が完了（5567edb1）．登録ドメインの幅を必ず残し，狭い窓では二段にする．検証の子が Swift の試験を流している．見た目が変わるので，VM の画像を owner に見せる
 <!-- SECTION:NOTES:END -->

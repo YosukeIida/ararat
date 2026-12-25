@@ -1,10 +1,10 @@
 ---
 id: TASK-189
 title: '同期: 最初の送信の途中に復旧フレーズで参加した Mac に，残りのタブが後から届くことを確かめる'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T13:30:28Z'
-updated_date: '2026-12-25T00:18:03Z'
+updated_date: '2026-12-25T00:23:23Z'
 labels:
   - unit:join-during-first-upload
 dependencies: []
@@ -32,4 +32,6 @@ ordinal: 195000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．試験だけの単位
+
+2026-12-25: 試験を 2 本足した（53540b03）．中継が要るので，乱数の後に流して確かめる
 <!-- SECTION:NOTES:END -->

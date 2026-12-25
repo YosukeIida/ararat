@@ -1,13 +1,17 @@
 ---
 id: TASK-192
 title: 大きい Archive で，同期の状態を開く処理を速くする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T18:25:50Z'
-updated_date: '2026-12-24T19:38:24Z'
+updated_date: '2026-12-25T00:27:02Z'
 labels:
   - unit:sync-open-cost
+  - unit:replica-open-speed
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/replica-open-speed.md
 priority: medium
 ordinal: 198000
 ---
@@ -30,3 +34,9 @@ Archive が大きいと，タブを 1 件消すたびに，同期の状態を DB
 - [ ] #2 10,000 件の Archive で，タブ 1 件の削除が 0.3 秒以下になる．届かない時は，理由と届いた値を記録している
 - [ ] #3 開いた状態の検査を弱めず，壊れた DB の試験が今までどおり通る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
+<!-- SECTION:NOTES:END -->
