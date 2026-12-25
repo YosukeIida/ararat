@@ -44,7 +44,8 @@ impl Image {
         }
         let mut local = crate::storage::load(tx)?;
         let mut pages = selected(&local);
-        pages.retain(|id, _| local.items[id].lifecycle == Lifecycle::Open && self.deleted_elsewhere(&Key::v1("item", id)));
+        pages.retain(|id, _| matches!(local.items[id].lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+            && self.deleted_elsewhere(&Key::v1("item", id)));
         if pages.is_empty() && reset_changes.is_empty() { return Ok(pages); }
         let incoming = captured(tx, self.imported)?;
         let pending = pending_keys(tx, self, &incoming)?;
@@ -109,7 +110,7 @@ impl Image {
                 let notice = self.page_notice(&key);
                 let saved = matches!(notice, Some(n @ Notice::RestoreDiscarded { reason, .. })
                     if *n == Notice::restore(key.clone(), records::project_item(item.clone(), local), *reason));
-                if !saved && (staged.contains_key(&id) || item.lifecycle == Lifecycle::Open) {
+                if !saved && (staged.contains_key(&id) || matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)) {
                     if notice.is_none() && !local.is_archived(&id)
                         && let Ok(Some(created)) = after.recreate_sync_page(item.clone(), &windows, now)
                     {

@@ -280,7 +280,7 @@ fn restored_and_open_gets_a_new_tab_only() { restore_selected(true); }
 
 #[test]
 #[ignore]
-fn restored_and_selected_but_unloaded_gets_a_notice_only() { restore_selected(false); }
+fn restored_and_selected_but_unloaded_gets_a_new_tab_only() { restore_selected(false); }
 
 fn restore_selected(opened: bool) {
     use ararat_core::model::Lifecycle;
@@ -301,15 +301,10 @@ fn restore_selected(opened: bool) {
     advance(61_000);
     converge(&a, &mac, &group, &peer, &other);
     assert!(!b.store.replica_local().unwrap().items.contains_key(&id));
-    assert_eq!(copies(b, url).len(), usize::from(opened));
-    let notice = b.replica_notices().unwrap().restore;
-    if opened {
-        assert!(notice.is_none());
-    } else {
-        let notice = notice.unwrap();
-        assert_eq!(notice.count, 1);
-        assert_eq!(notice.url.as_deref(), Some(url));
-    }
+    let tabs = copies(b, url);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(b.store.replica_local().unwrap().selected("w"), Some(tabs[0].as_str()));
+    assert!(b.replica_notices().unwrap().restore.is_none());
 }
 
 #[test]
