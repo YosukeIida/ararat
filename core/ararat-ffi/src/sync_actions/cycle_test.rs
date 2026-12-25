@@ -7702,7 +7702,17 @@ fn orphan_recovery_freeze() { orphan_recovery("freeze"); }
 #[ignore]
 fn orphan_recovery_abort() { orphan_recovery("abort"); }
 
+#[test]
+#[ignore]
+fn orphan_pair_freeze() { orphan_recovery("freeze_pair"); }
+
+#[test]
+#[ignore]
+fn orphan_pair_abort() { orphan_recovery("abort_pair"); }
+
 fn orphan_recovery(case: &str) {
+    let pair = case.ends_with("_pair");
+    let case = case.trim_end_matches("_pair");
     let (a, owner, dir, group) = creator();
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
@@ -7764,10 +7774,17 @@ fn orphan_recovery(case: &str) {
         db.execute_batch("DROP TRIGGER stop").unwrap();
         assert!(matches!(open_b().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
     }
-    stage_recovery(&open_b(), &mac, &current, dir.join("again").display().to_string(), vec![]).unwrap();
-    assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
-    assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Installed));
-    let mut kb = mac.installed.lock().unwrap().clone().unwrap();
+    let again = dir.join("again").display().to_string();
+    let mut kb = if pair {
+        let peer = admit(&a, &owner, &current, &open_b(), &mac, again);
+        install(&peer, &mac).unwrap();
+        peer.1.credential_bytes().unwrap()
+    } else {
+        stage_recovery(&open_b(), &mac, &current, again, vec![]).unwrap();
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Installed));
+        mac.installed.lock().unwrap().clone().unwrap()
+    };
     let b = open_b();
     settle_copy(&b, &mac, &mut kb);
     settle_copy(&a, &owner, &mut ka);
