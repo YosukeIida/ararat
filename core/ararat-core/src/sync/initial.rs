@@ -460,16 +460,25 @@ fn preview_state(
         Some(p) => p.source.iter().cloned().collect(),
         None => records::project(local)?,
     };
-    let deleted: BTreeSet<_> = remote
-        .winners()
-        .into_iter()
+    let mut deleted: BTreeSet<_> = remote
+        .winning()
+        .iter()
         .filter(|(_, item)| item.operation.verb == Verb::Delete)
-        .map(|(key, _)| key)
+        .map(|(key, _)| key.clone())
         .collect();
     let before_rejoin = local;
     let mut rejoin = Rejoin::default();
     let mut rejoined;
     let local = if let Some(previous) = previous_state {
+        let opaque = remote.opaque_keys();
+        for (key, entry) in previous.winning() {
+            if key.schema == 1 && matches!(key.kind.as_str(), "space" | "item")
+                && entry.operation.body.is_some() && !remote.winning().contains_key(key)
+                && !opaque.contains(key)
+            {
+                deleted.insert(key.clone());
+            }
+        }
         rejoined = local.clone();
         rejoin = reconcile_rejoin(&mut rejoined, &source, previous, remote_items, &shown, &deleted)?;
         if !rejoin.removed.is_empty() || !rejoin.stranded.is_empty() {
@@ -741,6 +750,7 @@ fn preview_state(
         let mapped = if let Some(target) = matched.get(id) {
             target.clone()
         } else if original_exclusions.contains(&Key::v1("space", id))
+            || deleted.contains(&Key::v1("space", id))
             || remote.frontiers().contains_key(&Key::v1("space", id))
             || remote_owners.contains_key(id)
         {

@@ -115,7 +115,12 @@ impl<'a> Creator<'a> {
         let db = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let local = storage::load(&db)?;
         let previous = if installed(&db)? {
-            installed_image(&db)?.0.state_for_group(self.group)?
+            let image = installed_image(&db)?.0;
+            if image.older_or_conflicting(self.group, self.pin.manifest()?.revision, self.pin.hash())? {
+                None
+            } else {
+                image.state_for_group(self.group)?
+            }
         } else {
             None
         };
@@ -356,10 +361,14 @@ impl Image {
         Ok(same)
     }
 
-    pub(super) fn check_rejoin(&self, group: Group, revision: u64, hash: Digest, local: Device) -> Result<()> {
+    fn older_or_conflicting(&self, group: Group, revision: u64, hash: Digest) -> Result<bool> {
         let prior = self.pin.manifest()?;
-        if self.pin.stored.local == local || (fixed::<16>(&tuple::<6>(&prior.scope)?[2])? == group
-            && (revision < prior.revision || revision == prior.revision && hash != self.pin.hash())) {
+        Ok(fixed::<16>(&tuple::<6>(&prior.scope)?[2])? == group
+            && (revision < prior.revision || revision == prior.revision && hash != self.pin.hash()))
+    }
+
+    pub(super) fn check_rejoin(&self, group: Group, revision: u64, hash: Digest, local: Device) -> Result<()> {
+        if self.pin.stored.local == local || self.older_or_conflicting(group, revision, hash)? {
             return Err(invalid("New admission conflicts with the previous pin"));
         }
         Ok(())
