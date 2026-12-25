@@ -889,3 +889,62 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
     assert!(Replica::open(&db, &pins).is_err());
     Ok(())
 }
+
+#[test]
+fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
+    use crate::sync::membership::Genesis;
+    use crate::sync::replica::ack_test::Pins;
+    use crate::sync::transport::{Request, Response, Transport};
+
+    struct Relay(Value);
+    impl Transport for Relay {
+        fn execute(&self, request: Request) -> Result<Response> {
+            let body = if request.url.ends_with("/v1/time") {
+                array([uint(1_796_000_000), bytes([43; 16])])
+            } else {
+                assert!(request.url.contains("/bootstrap?"));
+                self.0.clone()
+            };
+            Ok(Response { status: 200, body: encode(&body) })
+        }
+    }
+
+    let origin = "https://example.com";
+    let generation = [43; 16];
+    let operator = [77; 32];
+    let g = Genesis::generate(origin.into(), generation)?;
+    let epoch = g.epoch()?;
+    let keys = DeviceKeys::generate()?;
+    let candidate = keys.candidate()?;
+    let proposal = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+    let relay = Relay(array([
+        uint(1), bytes(digest(&proposal.roster)), array([bytes(&g.roster), bytes(&proposal.roster)]),
+        bytes(&proposal.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
+    ]));
+    let client = Client::new(&relay, origin, epoch.group(), generation, keys.signing.clone())?;
+    let raw = encode(&array([bytes(epoch.group()), uint(1), bytes(epoch.roster_tip()), bytes(&g.capsule), uint(1)]));
+    let plan = RecoveryPlan {
+        auth: RecoveryOffer::open(g.secrets.recovery.clone(), &raw)?.authorization(),
+        generation, genesis: g.keys.candidate()?.sign, device: candidate.id, approval: [2; 32], parent: [1; 32],
+        reviewed: vec![], lost: vec![], keep: vec![],
+    };
+    let job = Job {
+        approval: Some([1; 32]), tip: epoch.roster_tip(), revision: 1, seal: candidate.seal,
+        lost: vec![], keep: vec![], reviewed: vec![], phase: Phase::Check, conflicts: 0,
+        body: array([bytes(&proposal.roster), proposal.handoffs(), Value::Null, Value::Null, Value::Null,
+            array([text("head")]), Value::Null]),
+        next: 0, expires: 0,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let pins = Arc::new(Pins::default());
+    let open = || Store::open_pinned(&dir.path().join("w.sqlite"), None, pins.clone());
+    open().unwrap().0.with_replica_connection(|db, pins| {
+        schema(db)?;
+        Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+    })?;
+    for _ in 0..2 {
+        let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), dir.path())?;
+        assert!(matches!(step, RecoveryStep::Joined(_)));
+    }
+    Ok(())
+}
