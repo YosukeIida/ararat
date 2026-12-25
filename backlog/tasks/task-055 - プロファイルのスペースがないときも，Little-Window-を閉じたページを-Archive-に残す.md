@@ -1,10 +1,10 @@
 ---
 id: TASK-055
 title: プロファイルのスペースがないときも，Little Window を閉じたページを Archive に残す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-16T21:31:14Z'
-updated_date: '2026-12-25T02:28:09Z'
+updated_date: '2026-12-25T02:34:42Z'
 labels:
   - unit:local-archive-paths
   - unit:little-window-no-space
@@ -35,4 +35,6 @@ Little Window を閉じると，ページは Archive に保存される（docs/a
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した
+
+2026-12-25: 直した（187ab927）．画面の操作だけで起きた: Little Window を開いたまま，そのプロファイルの最後の Space を削除して閉じる．今は Archive に残り，同じプロファイルに Space を作ると戻せる．保存に失敗した時は URL を知らせる．Rust 157 件が合格と報告．Swift を流している
 <!-- SECTION:NOTES:END -->
