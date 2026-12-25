@@ -91,7 +91,13 @@ curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' 
 
 ## Sync limits for Mac owners
 
-Before removing a Mac or replacing its sync key, wait for **Last checked** to update in Settings › Sync on each Mac you plan to keep. You can then proceed even if Connection shows **Waiting to send**. **Remove…** creates a new checkpoint as part of key rotation. **Confirm Writer Replacement** can leave the latest checkpoint signed by the old key. In that case, even if all Macs were up to date, sending pauses on all Macs until one verifies the history and publishes a new checkpoint. Leave Ararat open and online on a remaining Mac. Finishing **Review Workspace Merge** on the restored Mac also lets sending resume. Avoid further edits until the key is replaced so Ararat can reuse the latest verified checkpoint. Edits stay on each Mac and sync resumes afterwards.
+Before removing a Mac, wait for **Last checked** to update in Settings › Sync on each Mac you plan to keep. You can then click **Remove…** even if Connection shows **Waiting to send**. Leave Ararat open and online on a remaining Mac.
+
+On a Mac restored from a backup, open Settings › Sync and click **Review Replacement…**. If you see **Replace**, check **Previous device ID** and **New device ID**, then click **Replace**. This Mac keeps its unsent edits.
+
+If you see **Match Sync Group…**, the backup is too old to keep unsent edits during replacement. Click **Match Sync Group…** and review both device IDs and the number of unsent edits. **Match** appears if there are none. **Discard and Match** permanently discards those edits.
+
+If Ararat cannot verify previously seen changes, keep your backup and check your latest edits on another Mac before continuing. If you see **Resume Replacement**, click it when you are ready to continue.
 
 If receiving takes longer than three seconds, Settings › Sync shows **Receiving edits…** or **Waiting to send** with the number of queued edits. In a test with 1,028 entries, publishing took 3.1 seconds on a simulated clock if the remaining Mac was up to date, but about three minutes if it had missed the latest checkpoint, even by just four entries. It can take a few more minutes before that sync starts. Near the 100,000-entry limit, the request rate alone implies about five and a half hours for a full check. Actual times vary.
 
