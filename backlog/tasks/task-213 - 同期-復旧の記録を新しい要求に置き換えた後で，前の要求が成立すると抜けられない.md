@@ -4,6 +4,7 @@ title: '同期: 復旧の記録を新しい要求に置き換えた後で，前�
 status: To Do
 assignee: []
 created_date: '2026-12-25T01:01:45Z'
+updated_date: '2026-12-25T11:31:55Z'
 labels: []
 dependencies:
   - TASK-138
@@ -21,3 +22,9 @@ ordinal: 219000
 <!-- AC:BEGIN -->
 - [ ] #1 2 つの場合とも，画面の操作だけで同期に戻れる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 今も起きるかと直し方の調査を子（DeepSeek．読むだけ．recovery-deadends）に渡した
+<!-- SECTION:NOTES:END -->
