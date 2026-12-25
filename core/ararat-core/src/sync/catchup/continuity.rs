@@ -14,6 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Deletions = BTreeMap<Digest, (Value, u64)>;
 
+#[cfg(any(test, feature = "test-counts"))]
+thread_local! {
+    pub static TREE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn deletion_digest(entries: &Deletions) -> Digest {
     hash_value(
         "deletions",
@@ -462,6 +467,8 @@ pub(in crate::sync) fn verify_epoch_with_pin(
     let mut tree = if let Some(tree) = cached {
         tree
     } else {
+        #[cfg(any(test, feature = "test-counts"))]
+        TREE_BUILDS.with(|count| count.set(count.get() + 1));
         let mut tree = Tree::default();
         for (&id, desc) in &map.items {
             tree.set(id, Some(desc))?;
