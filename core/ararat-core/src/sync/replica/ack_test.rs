@@ -1512,7 +1512,7 @@ fn receive_map(mac: &mut Replica<'_>, map: Map, pin: StatePin, dir: &Directory) 
             state: &old_state,
             map: &old_map,
             released: BTreeSet::new(),
-            local_clear: BTreeSet::new(),
+            local_deletions: BTreeMap::new(),
             foreign: BTreeSet::new(),
             removed: 0,
         },

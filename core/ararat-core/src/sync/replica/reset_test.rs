@@ -2595,7 +2595,7 @@ fn replacement_stops_before_submission_when_history_ends_before_the_pin() -> Res
         assert_eq!(error.1, crate::storage::StoreFailure::ReplacementHistoryNotCovered, "{error:?}");
         assert_eq!(snapshot()?, before);
         assert_eq!(pins.read()?.as_ref(), Some(&prior));
-        assert_eq!(Replica::load_writer(&db, pins.as_ref(), true)?.pending(), 1);
+        assert_eq!(Replica::load_writer(&db, pins.as_ref(), true, None)?.pending(), 1);
     }
     Ok(())
 }
