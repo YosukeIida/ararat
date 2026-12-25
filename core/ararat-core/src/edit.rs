@@ -1161,22 +1161,21 @@ impl Workspace {
     pub fn archive_little_window(&mut self, window: &str, profile: &Profile, url: &str, title: &str) -> Result<Vec<Op>, EditError> {
         if self.profile_deletions.contains_key(profile.directory()) { return Ok(Vec::new()); }
         if self.is_private() || url.is_empty() || url == "about:blank" { return Ok(Vec::new()); }
-        let space = self.recent_space_for_profile(window, profile)
+        let today = self.recent_space_for_profile(window, profile)
             .and_then(|id| self.spaces.iter().find(|space| space.id == id))
-            .ok_or_else(|| EditError("no space for Little Window profile".into()))?;
+            .map(|space| &space.today);
+        if today.is_none() && !self.is_regular_profile(profile.directory()) {
+            return Err(EditError("unknown Little Window profile".into()));
+        }
+        let first = today.and_then(|parent| self.children(parent).first().copied());
         let item = crate::model::Item {
             id: self.fresh_id(),
             profile_id: self.logical_profile_id(profile.directory()),
             title: None,
             membership: crate::model::Membership {
-                parent: Some(space.today.clone()),
+                parent: today.cloned(),
                 previous_parent: None,
-                order: crate::order::key_between(
-                    None,
-                    self.children(&space.today)
-                        .first()
-                        .map(|item| item.membership.order.as_str()),
-                ),
+                order: crate::order::key_between(None, first.map(|item| item.membership.order.as_str())),
                 hlc: Default::default(),
             },
             kind: ItemKind::Tab {
@@ -1189,7 +1188,7 @@ impl Workspace {
                 profile: profile.clone(),
                 source: "littleArc".into(),
                 group: None,
-                source_today: Some(space.today.clone()),
+                source_today: today.cloned(),
             }),
         };
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
