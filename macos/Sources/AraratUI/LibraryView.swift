@@ -663,23 +663,25 @@ final class LibraryRailTileIconView: NSImageView {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 }
 
-class SidebarDockButton: NSButton {
+class SpacePressButton: NSButton {
+    override func keyDown(with event: NSEvent) {
+        guard event.keyCode == 49, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            return super.keyDown(with: event)
+        }
+        if isEnabled && !isHiddenOrHasHiddenAncestor && !event.isARepeat { performClick(nil) }
+    }
+}
+
+class SidebarDockButton: SpacePressButton {
     var previousTarget: (() -> NSView?)?
     var previousFocus: (() -> Void)?
     override func keyDown(with event: NSEvent) {
-        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
             return super.keyDown(with: event)
         }
-        switch event.keyCode {
-        case 48:
-            if !event.modifierFlags.contains(.shift) { window?.selectNextKeyView(self) }
-            else if let previousFocus { previousFocus() }
-            else { window?.selectPreviousKeyView(self) }
-        case 49 where !event.modifierFlags.contains(.shift):
-            if isEnabled && !event.isARepeat { performClick(nil) }
-        default:
-            super.keyDown(with: event)
-        }
+        if !event.modifierFlags.contains(.shift) { window?.selectNextKeyView(self) }
+        else if let previousFocus { previousFocus() }
+        else { window?.selectPreviousKeyView(self) }
     }
     override var previousValidKeyView: NSView? { previousTarget?() ?? super.previousValidKeyView }
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }

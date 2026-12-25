@@ -130,7 +130,7 @@ public struct LittleWindowBarModel: Equatable {
 }
 
 @MainActor
-class LittleWindowFocusButton: NSButton {
+class LittleWindowFocusButton: SpacePressButton {
     override var acceptsFirstResponder: Bool {
         guard URLFieldButton.fullKeyboardAccess() else { return super.acceptsFirstResponder }
         return isEnabled && !refusesFirstResponder && NSApp.currentEvent?.type != .leftMouseDown
@@ -560,7 +560,7 @@ public final class LittleWindowBarView: PopupBarView {
         }
     }
     private let copyButton = LittleWindowBarButton(style: .icon, symbol: "link", title: "Copy Link")
-    private let passwordOfferButton = URLFieldButton(role: .passwordOffer)
+    private let passwordOfferButton = LittleWindowBarButton(style: .icon, symbol: "key")
     private let extensionsButton = LittleWindowBarButton(style: .icon, symbol: "square.grid.2x2", title: "Extensions")
     private let openButton = LittleWindowBarButton(style: .text, symbol: nil, title: "Open in", caps: "⌘O")
     private let chevronButton = LittleWindowBarButton(style: .chevron, symbol: "chevron.down", title: "Choose a space")
