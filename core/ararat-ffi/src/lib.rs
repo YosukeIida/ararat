@@ -1665,7 +1665,10 @@ impl WorkspaceStore {
     pub fn live_auto_archive(&self, window_id: String, now: u64) -> Result<Option<LiveBatch>, CoreError> {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
-        let (ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
+        let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
+        if self.store.replica_active() {
+            ops.extend(workspace.refresh_selected_today(now));
+        }
         if ops.is_empty() { return Ok(None); }
         self.store.write(ops);
         self.store.flush()?;

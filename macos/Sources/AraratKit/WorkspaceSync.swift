@@ -1459,6 +1459,9 @@ public final class WorkspaceSync: @unchecked Sendable {
                 if !resumed, status.resetReview == nil, edited || (!receive && scheduledSend == nil), try store.replicaPending().edits > 0 {
                     let delay = try store.scheduleReplica(bytes: savedGroup.credentials, platform: platform, resumed: false)
                     scheduledSend = delay.map { now + .seconds(Double($0)) }
+                    if sendRetry != nil, let scheduledSend {
+                        pace.writesAfter = min(pace.writesAfter, scheduledSend)
+                    }
                 }
                 guard receive || sendDue() || (flush && scheduledSend != nil) else { return }
                 try tickReplica(at: now, flush: flush, periodic: !flush && !force && now >= pace.poll)

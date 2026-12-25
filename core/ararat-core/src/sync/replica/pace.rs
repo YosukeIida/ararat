@@ -79,6 +79,20 @@ pub(super) fn plan(
 }
 
 impl Intent {
+    fn visits_only(&self) -> bool {
+        matches!(self.action, Action::Edit) && self.ops.iter().zip(&self.before).all(|(op, before)| {
+            if op.verb != Verb::Put || op.key.schema != 1 { return false; }
+            if op.key.kind == "last_selected" { return true; }
+            let (Ok(Some(mut old)), Ok(Some(new))) = (
+                item_body(&op.key, before.as_deref()), item_body(&op.key, op.body.as_deref())
+            ) else { return false };
+            let (records::ItemBodyKind::Tab { saved_title, .. }, records::ItemBodyKind::Tab { saved_title: title, .. })
+                = (&mut old.kind, &new.kind) else { return false };
+            saved_title.clone_from(title);
+            old == new
+        })
+    }
+
     pub(super) fn sendable_edit(&self) -> bool {
         self.plan.sendable() && !self.edits.is_empty()
     }
@@ -182,14 +196,24 @@ impl Pace {
     }
 
     pub(super) fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
-        let Some(tail) = image.queue.iter().rfind(|i| i.sendable_edit()) else {
+        let mut queued = image.queue.iter().skip(usize::from(image.attempt.is_some()))
+            .rev().filter(|i| i.sendable_edit());
+        if queued.clone().next().is_none() {
+            if image.attempt.is_some() { return Some(now.max(self.jitter_until)); }
             self.window = None;
             self.limit = None;
             return None;
+        }
+        let Some(tail) = queued.clone().find(|i| !i.visits_only()) else {
+            self.window = None;
+            return Some(self.last.saturating_add(300).max(now).max(self.jitter_until));
         };
-        let (id, first, latest) = self.window.unwrap_or((tail.id, now, now));
-        let latest = if tail.id == id { latest } else { now };
-        self.window = Some((tail.id, first, latest));
+        let edit = *tail.edits.keys().next().unwrap();
+        let (id, first, latest) = self.window
+            .filter(|(id, _, _)| queued.any(|i| i.edits.contains_key(id)))
+            .unwrap_or((edit, now, now));
+        let latest = if edit == id { latest } else { now };
+        self.window = Some((edit, first, latest));
         Some(
             first
                 .saturating_add(10)
@@ -223,7 +247,7 @@ impl Pace {
         let due = if expiry {
             Some(now)
         } else {
-            self.observe(&replica.image, now).map(|at| if flush { self.jitter_until } else { at })
+            self.observe(&replica.image, now).map(|at| if flush && self.window.is_some() { self.jitter_until } else { at })
         };
         let reset = midnight(now);
         if let Some(Limit::Capacity(at)) = self.limit
