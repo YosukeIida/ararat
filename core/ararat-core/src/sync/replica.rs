@@ -306,6 +306,48 @@ fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>>
 }
 
 impl Image {
+    fn move_new_panes(&self, local: &Workspace, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
+        use crate::model::{ItemKind, Op, Record};
+        use records::ItemState;
+
+        let mut edits = BTreeMap::new();
+        for intent in self.queue.iter().chain(incoming.iter().map(|(_, intent)| intent)) {
+            if intent.plan == Plan::Archive || !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.key.kind == "item" {
+                    edits.entry(&op.key).or_insert((before, op)).1 = op;
+                }
+            }
+        }
+        let mut moved = Vec::new();
+        let state = |key: &Key, raw: Option<&[u8]>| -> Result<_> { Ok(item_body(key, raw)?.map(|i| i.state)) };
+        'pane: for (key, (before, last)) in &edits {
+            if before.is_some() || self.state.winning().contains_key(key) || local.is_archived(&key.id) { continue; }
+            let Some(tab) = item_body(key, last.body.as_deref())? else { continue };
+            if !matches!(tab.kind, records::ItemBodyKind::Tab { .. }) || tab.state != ItemState::Live { continue; }
+            let Some(space) = view.space_of(&key.id) else { continue };
+            let mut archived = false;
+            for split in view.ancestors(&key.id).skip(1).take_while(|i| matches!(i.kind, ItemKind::Split { .. })) {
+                let parent = Key::v1("item", &split.id);
+                if let Some((before, last)) = edits.get(&parent)
+                    && state(&parent, before.as_deref())? != state(&parent, last.body.as_deref())?
+                {
+                    continue 'pane;
+                }
+                if let Some(entry) = self.state.winning().get(&parent) {
+                    archived |= state(&parent, entry.operation.body.as_deref())? == Some(ItemState::Archived);
+                }
+            }
+            if archived {
+                let today = space.today.clone();
+                let Some(item) = view.items.get_mut(&key.id) else { continue };
+                item.membership.previous_parent = item.membership.parent.replace(today);
+                moved.push(Op::Put(Record::Item(item.clone())));
+            }
+        }
+        Ok(moved)
+    }
+
     fn repair_pending(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
         let mut reattach = BTreeSet::new();
         for intent in self.queue.iter().chain(incoming.iter().map(|(_, intent)| intent)) {
@@ -439,7 +481,11 @@ fn activate(
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
             save_profile_removals(&tx, &local, &workspace)?;
-            let mut repairs = image.repair_pending(&mut workspace, &incoming)?;
+            let mut repairs = image.move_new_panes(&local, &mut workspace, &incoming)?;
+            if !repairs.is_empty() {
+                super::store::write(&tx, &repairs, Some(pins))?;
+            }
+            repairs.extend(image.repair_pending(&mut workspace, &incoming)?);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, now);

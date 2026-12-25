@@ -734,6 +734,7 @@ fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
 #[derive(Default)]
 struct LocalState {
     interrupt_commit: Cell<bool>,
+    busy_ack_after: Cell<Option<usize>>,
     lose_commit_reply: Cell<bool>,
     expiry_refusal: Cell<Option<Value>>,
     time_reads: Cell<u32>,
@@ -892,7 +893,25 @@ impl Transport for LocalState {
                 ]);
                 array([ticket, head, uint(0)])
             }
+            "ack" => {
+                match self.busy_ack_after.take() {
+                    Some(0) => return Err(StoreError::http(429)),
+                    Some(n) => self.busy_ack_after.set(Some(n - 1)),
+                    None => {}
+                }
+                array([Value::Null, Value::Null])
+            }
             "commit" => {
+                if let Some(i) = commits.iter().position(|v| *v == value) {
+                    return Ok(Response {
+                        status: 200,
+                        body: encode(&array([uint(first + i as u64 + 1), bytes(request_digest(&r.body).unwrap())])),
+                    });
+                }
+                let manifest = &tuple::<2>(&tuple::<2>(&value)[0])[1];
+                if tuple::<7>(&tuple::<2>(manifest)[0])[1] != uint(rev + 1) {
+                    return Ok(retry(409, Value::Null));
+                }
                 if self.interrupt_commit.take() {
                     return Err(StoreError::new("offline".into()));
                 }
