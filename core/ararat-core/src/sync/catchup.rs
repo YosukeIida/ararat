@@ -55,6 +55,18 @@ impl Staged {
     pub fn checkpoint(&self) -> Digest {
         self.checkpoint
     }
+
+    pub fn needs_active_author(&self) -> bool {
+        self.retired
+    }
+
+    pub fn needs_checkpoint(&self) -> bool {
+        self.needs_active_author() || tail_due(self.raw.values().map(Vec::len))
+    }
+}
+
+fn tail_due(lengths: impl ExactSizeIterator<Item = usize>) -> bool {
+    lengths.len() >= 512 || lengths.map(|length| length + 128).sum::<usize>() >= 4 * LOG_LIMIT
 }
 
 pub struct VerifiedPrefix {
