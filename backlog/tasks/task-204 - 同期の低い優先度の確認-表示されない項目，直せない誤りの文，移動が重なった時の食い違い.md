@@ -1,11 +1,16 @@
 ---
 id: TASK-204
 title: '同期の低い優先度の確認: 表示されない項目，直せない誤りの文，移動が重なった時の食い違い'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T23:48:44Z'
-labels: []
+updated_date: '2026-12-25T00:52:28Z'
+labels:
+  - unit:small-sync-gaps
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/small-sync-gaps.md
 priority: low
 ordinal: 210000
 ---
@@ -20,3 +25,9 @@ ordinal: 210000
 <!-- AC:BEGIN -->
 - [ ] #1 それぞれについて，今の版で起きるかを確かめ，起きる物だけを task に分けている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 今の版でも起きるかの調査を子（DeepSeek．読むだけ）に渡した
+<!-- SECTION:NOTES:END -->
