@@ -4,7 +4,7 @@ title: 狭い分割で Peek を開くと，ペインの枠線が Peek の上に�
 status: Review
 assignee: []
 created_date: '2026-12-25T00:05:03Z'
-updated_date: '2026-12-25T00:23:23Z'
+updated_date: '2026-12-25T00:28:55Z'
 labels:
   - unit:split-peek-border
 dependencies: []
@@ -32,4 +32,6 @@ ordinal: 214000
 2026-12-25: 208 と 210 を 1 つの子（Codex）に渡した
 
 2026-12-25: 実装が完了（38499e46）．検証の子が Swift の試験を流している．残りは engine の build と VM
+
+2026-12-25: 検証の子が Swift 222 件を流して合格（38499e46）．残りは engine の build と VM
 <!-- SECTION:NOTES:END -->
