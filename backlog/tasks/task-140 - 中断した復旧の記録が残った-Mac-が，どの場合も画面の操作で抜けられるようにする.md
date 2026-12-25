@@ -4,6 +4,7 @@ title: 中断した復旧の記録が残った Mac が，どの場合も画面�
 status: To Do
 assignee: []
 created_date: '2026-12-23T02:41:33Z'
+updated_date: '2026-12-25T11:31:55Z'
 labels: []
 dependencies:
   - TASK-118
@@ -26,3 +27,9 @@ Stable の条件（決定 264）．審査 45（reports/syncrecover-review-45.md 
 - [ ] #2 手元のタブと未送信の編集が残る
 - [ ] #3 画面に内部の英語のエラーが出ない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 今も起きるかと直し方の調査を子（DeepSeek．読むだけ．recovery-deadends）に渡した
+<!-- SECTION:NOTES:END -->
