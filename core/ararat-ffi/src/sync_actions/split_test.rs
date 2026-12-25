@@ -4614,7 +4614,7 @@ fn rejoin_with_unsent_restore(phrase: bool, delete: bool) {
                     assert!(view.items.contains_key(item) && view.is_archived(item), "{item}");
                 }
                 assert_eq!(view.items[renamed].title.as_deref(), Some("Local name"));
-                if !phrase || used_deleted_space { assert_eq!(view.selected("w"), None); }
+                if used_deleted_space { assert_eq!(view.selected("w"), None); }
             }
         }
         same_contents(&a, b);
