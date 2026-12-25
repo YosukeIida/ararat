@@ -41,7 +41,8 @@ impl Image {
         let mut pages = selected(&local);
         pages.retain(|id, _| local.items[id].lifecycle == Lifecycle::Open && self.deleted_elsewhere(&Key::v1("item", id)));
         if pages.is_empty() { return Ok(pages); }
-        let pending = pending_keys(tx, self)?;
+        let incoming = captured(tx, self.imported)?;
+        let pending = pending_keys(tx, self, &incoming)?;
         let (missing, _) = store::sync_profiles(&self.state, &local, &pending)?;
         for profile_id in missing {
             let mut directory = format!("Sync-{}", hex(&profile_id.0));
@@ -52,7 +53,7 @@ impl Image {
         }
         let mut after = local.clone();
         for op in reflected_ops(self, &local, &pending, refresh)? { after.apply(&op); }
-        self.state.repair_replica(&mut after)?;
+        self.repair_pending(&mut after, &incoming)?;
         pages.retain(|id, _| !after.items.contains_key(id));
         let mut added = self.notices.split_off(self.page_notice_start.unwrap_or_default());
         added.retain_mut(|notice| {

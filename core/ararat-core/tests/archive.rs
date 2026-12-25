@@ -5,6 +5,8 @@ use ararat_core::{model::{ItemKind, Kind, Lifecycle, Op, Profile, ProfileId, Rec
 fn workspace() -> ararat_core::model::Workspace {
     let mut ws = fixtures::arc_workspace_with_open_tabs();
     for id in ["tab-a", "tab-b"] { ws.items.get_mut(id).unwrap().membership.parent = Some("today-work".into()); }
+    let parents: Vec<_> = ws.items.values().filter_map(|item| item.membership.parent.clone()).collect();
+    ws.items.retain(|id, item| !matches!(item.kind, ItemKind::Split { .. }) || parents.contains(id));
     ws
 }
 

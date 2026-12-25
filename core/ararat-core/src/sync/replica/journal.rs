@@ -14,6 +14,7 @@ pub(super) enum Change<'a> {
         map: &'a Map,
         released: BTreeSet<Key>,
         local_clear: BTreeSet<Key>,
+        foreign: BTreeSet<String>,
         removed: usize,
     },
     Rotate,

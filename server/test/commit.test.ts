@@ -4,8 +4,8 @@ import vectors from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json"
 import { collect } from "../src/collection";
 import { RelayStorage } from "../src/storage";
 import { digest, requestDigest } from "../src/state";
-import { base64url, binary, decode, encode, equal, hash, now, tuple, type Value } from "../src/wire";
-import { admitSeed, config, epochSeed, fill, generation, identity, locator, result, send, sign, sql as legacySql } from "./support";
+import { base64url, binary, decode, encode, equal, failure, hash, now, tuple, type Value } from "../src/wire";
+import { admitSeed, config, epochSeed, fill, generation, identity, locator, result, send, sign } from "./support";
 
 const read = (name: keyof typeof vectors) =>
   decode(Uint8Array.from(vectors[name].match(/../g)!, pair => parseInt(pair, 16)));
@@ -107,9 +107,8 @@ test("a deletion after the collection floor still conflicts with a recreation", 
   expect(after[1]).toEqual(before[1]);
 });
 
-test("v1 keeps its own tables and cannot authenticate a v2 slot", async () => {
+test("a v1 signature cannot authenticate a v2 slot", async () => {
   const tables = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('base','item','proof','meta','writer')";
-  expect(await legacySql(db => db.exec(tables).toArray())).toEqual([]);
   expect(await sql(db => db.exec(tables).toArray())).toHaveLength(5);
   const sender = await identity(seed);
   await result(await send("POST", path + "slot", sender, encode(signed("slot", slot)),
@@ -989,8 +988,10 @@ test("an old epoch tombstone cannot free space for overlay row 100001", async ()
   expect([overlay, response.status]).toEqual([0, 507]);
 });
 
-test("v2 limits reads leave day_budget unchanged across UTC midnight", async () => {
+test("v2 limits require an epoch reader and leave day_budget unchanged across UTC midnight", async () => {
   const sender = await identity(seed);
+  await result(await send("GET", path + "limits", sender, undefined,
+    { epoch: 3n, domain: "ararat-sync/v2/request" }), 401);
   const limits = async () => tuple(await result(await send("GET", path + "limits", sender, undefined,
     { epoch: 3n, read: epochSeed, domain: "ararat-sync/v2/request" })), 9).slice(6);
   await sql(db => { db.exec("UPDATE day_budget SET ordinary=49990"); });
@@ -1087,4 +1088,9 @@ test("expiry rejects an existing tombstone without charging another deletion", a
   const fields = batch.with(2, [1n, 1n]).with(4, [[id, old, null]]).with(5, writes);
   await result(await post("commit", await attempt(ticket, fields, [read("tombstone")])), 400);
   expect(await snapshot()).toEqual(before);
+});
+
+test("a caught SQLITE_FULL uses the storage response understood by existing writers", async () => {
+  expect(await result(failure(new Error("database or disk is full: SQLITE_FULL")), 507)).toEqual([507n, null]);
+  await result(failure(new Error("SQLITE_BUSY")), 500);
 });

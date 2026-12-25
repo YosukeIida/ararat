@@ -103,7 +103,7 @@ impl Replica<'_> {
                 && let Some(raw) = &entry.operation.body
             {
                 let body: ItemBody = serde_json::from_slice(raw)?;
-                if let Some(marker) = body.retention {
+                if body.state == records::ItemState::Archived && let Some(marker) = body.retention {
                     markers.insert(key.id.as_str(), marker);
                 }
             }
@@ -147,6 +147,15 @@ impl Replica<'_> {
         client: &Client<'_>,
         now: u64,
     ) -> Result<bool> {
+        if self.db.table_exists(None, "records")?
+            && let empty = self.image.empty_splits(&self.local_workspace()?, &HashSet::new(), None)?
+            && !empty.is_empty()
+        {
+            let ops = empty.into_iter().take(64).map(|id| Operation {
+                key: Key::v1("item", &id), verb: Verb::Delete, body: None,
+            }).collect();
+            return self.queue_removal(ops, Vec::new(), Action::EmptySplits);
+        }
         if now < self.image.expiry_retry {
             return Ok(false);
         }
@@ -192,6 +201,10 @@ impl Replica<'_> {
         if ops.is_empty() {
             return Ok(false);
         }
+        self.queue_removal(ops, references.into_iter().collect(), Action::Expire(latest))
+    }
+
+    fn queue_removal(&mut self, ops: Vec<Operation>, references: Vec<Key>, action: Action) -> Result<bool> {
         self.image.queue.push_front(Intent {
             edits: BTreeMap::new(),
             history: BTreeMap::new(),
@@ -199,8 +212,8 @@ impl Replica<'_> {
             id: crypto::random()?,
             before: vec![None; ops.len()],
             ops,
-            references: references.into_iter().collect(),
-            action: Action::Expire(latest),
+            references,
+            action,
             local: BTreeMap::new(),
             expires: 0,
         });

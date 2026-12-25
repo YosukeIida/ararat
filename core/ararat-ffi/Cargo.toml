@@ -21,6 +21,7 @@ uniffi = { version = "0.32", features = ["cli"] }
 zeroize = "=1.8.2"
 
 [dev-dependencies]
+ciborium = "=0.2.2"
 tempfile = "3.27.0"
 ararat-core = { path = "../ararat-core", features = ["test-counts"] }
 rand = { version = "=0.8.8", default-features = false, features = ["std_rng"] }

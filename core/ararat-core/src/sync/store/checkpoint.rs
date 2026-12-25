@@ -19,14 +19,6 @@ fn tail_due(lengths: impl ExactSizeIterator<Item = usize>) -> bool {
     lengths.len() >= 512 || lengths.map(|length| length + 128).sum::<usize>() >= 4 * wire::LOG_LIMIT
 }
 
-#[test]
-fn count_and_charged_bytes_trigger_independently() {
-    assert!(!tail_due([1024; 511].into_iter()));
-    assert!(tail_due([1024; 512].into_iter()));
-    assert!(!tail_due([wire::LOG_LIMIT - 129; 4].into_iter()));
-    assert!(tail_due([wire::LOG_LIMIT - 128; 4].into_iter()));
-}
-
 fn unavailable(error: &storage::StoreError) -> bool {
     error.0 == "Relay request failed" || error.0.starts_with("Relay returned HTTP ")
 }

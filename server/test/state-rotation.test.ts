@@ -1,4 +1,4 @@
-import { evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { SELF, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import vectors from "../../core/ararat-core/tests/fixtures/sync-v2/vectors.json";
@@ -7,7 +7,7 @@ import { retire } from "../src/rotation";
 import { dailyProofLimit } from "../src/collection";
 import { checkDependencies, digest, signed as verifySigned } from "../src/state";
 import { base64url, binary, decode, encode, hash, logBytes, now, tuple, type Bytes, type Value } from "../src/wire";
-import { addition, admitSeed, config, locator, recoverySeed, epochSeed, fill, generation, group, identity, result, seed, send, sign, started } from "./support";
+import { addition, admitSeed, config, locator, recoverySeed, epochSeed, fill, generation, group, identity, result, seed, send, sign, signedRequest, started } from "./support";
 
 const relay = () => config.RELAY.getByName("v2/" + config.DEPLOYMENT_GENERATION);
 const inspect = <T>(work: (db: RelayStorage) => T) =>
@@ -33,11 +33,7 @@ beforeEach(async () => {
   seconds = 1800000000;
   vi.spyOn(Date, "now").mockImplementation(() => seconds * 1000);
   a = await started();
-  const provision = [config.ORIGIN, generation, group, a.tip];
-  const initial = encode([a.entry, [...provision, sign(fill(32, 66), ["ararat-sync/v1/provision", ...provision])],
-    a.initial.raw, a.blob.raw, a.capsule]);
-  head = signed("manifest", [[2n, generation, group, 1n, 1n, a.tip], 1n, [], root, a.tip, null, a.author.id]);
-  await result(await send("POST", "/v2/groups", a.author, encode([initial, head]), { domain }));
+  head = a.head;
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -253,7 +249,7 @@ test("the maximum reservation fits and one byte more fails", async () => {
   await result(await post("freeze", [a.tip, digest("manifest", head), 998n * 262140n + 1n]), 400);
   await inspect(db => { db.query("UPDATE day_budget SET protection=19777"); });
   await refusal(await post("freeze", [a.tip, digest("manifest", head), 998n * 262140n]), 86400n - now() % 86400n);
-  await inspect(db => { db.query("UPDATE day_budget SET protection=19776"); });
+  await inspect(db => { db.query("UPDATE day_budget SET ordinary=50000,protection=19776"); });
   await freeze(998 * 262140);
   expect(await inspect(db => db.budget().remaining)).toBe(10208);
 });
@@ -510,11 +506,55 @@ test("retirement is bounded separately from the proof allowance", async () => {
   expect(await inspect(db => db.query("SELECT k FROM item"))).toHaveLength(0);
 });
 
+test("metadata pressure stops ordinary growth before consuming the protection reserve", async () => {
+  await inspect(db => { db.query("UPDATE sync_group SET metadata=?", 13 * 1024 * 1024 - 256 * 1024); });
+  const pair = fill(16, 13);
+  await result(await send("POST", path + "/pair/" + base64url(pair), a.author, encode([]), { domain, pair }), 507);
+  await freeze();
+  expect(await inspect(db => db.budget().remaining)).toBeGreaterThan(0);
+});
+
+test("two maximum v2 rotations from the physical reservation boundary, the second across midnight", async () => {
+  vi.spyOn(config.GROUP_LIMIT, "limit").mockResolvedValue({ success: true });
+  vi.spyOn(config.SOURCE_LIMIT, "limit").mockResolvedValue({ success: true });
+  const size = 998 * 262140;
+  const boundary = 1_000_000_000 - 65536 - size - 15 * 1024 * 1024 - 256 * 1024 - 4096;
+  await inspect(db => {
+    for (let i = 0; i < 700 && db.storage.sql.databaseSize < boundary - 1100000; ++i)
+      db.query("INSERT INTO item VALUES (1,randomblob(32),1,zeroblob(1048576))");
+    expect(db.storage.sql.databaseSize).toBeGreaterThanOrEqual(boundary - 1100000);
+    expect(db.storage.sql.databaseSize).toBeLessThanOrEqual(boundary);
+  });
+  for (const round of [1, 2]) {
+    if (round === 2) seconds += 86400 - seconds % 86400 - 600;
+    const day = Math.floor(seconds / 86400);
+    const id = await freeze(size);
+    const parts = Array<Bytes>(998).fill(fill(262140, round));
+    for (const [i, part] of parts.entries()) {
+      if (i % 40 === 0) {
+        seconds += 60;
+        await result(await post("renew", [id]));
+      }
+      await result(await upload(id, i, part));
+    }
+    expect(Math.floor(seconds / 86400)).toBe(day + round - 1);
+    const body = await proposal(id, [], [], parts);
+    await result(await post("switch", body));
+    head = tuple(body[5], 2);
+    await inspect(db => {
+      expect(db.group()!.epoch).toBe(round + 1);
+      expect(db.storage.sql.databaseSize).toBeLessThan(1_000_000_000);
+      for (let i = 0; i < 100 && retire(db, BigInt(round + 1)); ++i) seconds++;
+      expect(db.query("SELECT k FROM item")).toHaveLength(0);
+    });
+  }
+}, 600000);
+
 test("900 payload and 98 map chunks fit, including controls, retries and three switch attempts", async () => {
   const measured = vi.spyOn(RelayStorage.prototype, "mutation");
   vi.spyOn(config.GROUP_LIMIT, "limit").mockResolvedValue({ success: true });
   vi.spyOn(config.SOURCE_LIMIT, "limit").mockResolvedValue({ success: true });
-  await inspect(db => { db.query("UPDATE day_budget SET protection=19776"); });
+  await inspect(db => { db.query("UPDATE day_budget SET ordinary=50000,protection=19776"); });
   const id = await freeze(998 * 262140);
   const part = fill(262140, 81);
   const parts = Array(998).fill(part);
@@ -594,6 +634,7 @@ test("ordinary exhaustion at both v2 recovery endpoints returns the daily delay"
 });
 
 test("recovery installs the admitted signer, revokes old credentials and invalidates an invitation", async () => {
+  seconds += 86390 - seconds % 86400;
   const newcomer = await identity(fill(32, 97));
   await inspect(db => {
     for (let i = 1; i < 8; ++i) {
@@ -620,6 +661,8 @@ test("recovery installs the admitted signer, revokes old credentials and invalid
   await refusal(await request("freeze", [a.tip, parent, BigInt(size)]), 86400n - now() % 86400n);
   await inspect(db => { db.query("UPDATE day_budget SET protection=27736"); });
   const [id] = tuple(await result(await request("freeze", [a.tip, parent, BigInt(size)])), 3);
+  seconds += 11;
+  expect(await result(await request("renew", [id]))).toEqual([now() + 1800n, 0n]);
   for (const [i, b] of chunks.entries()) await result(await request("upload", [id, BigInt(i), b]));
   const [, , , index, capsule] = await proposal(id);
   const box = encode([fill(32, 18), fill(119, 20)]);
@@ -739,4 +782,15 @@ test("after a lost addition response the sponsor verifies the submitted entry vi
   await result(await post("membership", update), 409);
   const bootstrap = await send("GET", path + "/bootstrap?after=1", a.author, undefined, { domain });
   expect(tuple(await result(bootstrap), 5).slice(1, 3)).toEqual([next.tip, [update[0]]]);
+});
+
+test("a rotation request sent again after it was cancelled cannot stop the group", async () => {
+  const body = encode([tuple(head[0], 7)[4], digest("manifest", head), BigInt(size)]);
+  const request = await signedRequest("POST", path + "/freeze", a.author, body, { domain });
+  const id = tuple(await result(await SELF.fetch(request.clone())), 3)[0];
+  await result(await post("abort", [id]));
+  const state = () => inspect(db => [db.lease(db.group()!), db.budget()]);
+  const before = await state();
+  await result(await SELF.fetch(request), 401);
+  expect(await state()).toEqual(before);
 });

@@ -222,6 +222,7 @@ func profileDeletionWithUnverifiedDirectoryCanBeCanceled(registered: Bool) throw
 
 @Test @MainActor
 func existingWorkspaceKeepsSyncAndStoreAtLaunch() throws {
+    _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -239,11 +240,12 @@ func existingWorkspaceKeepsSyncAndStoreAtLaunch() throws {
     #expect(!sync.isStarted)
     startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
     #expect(sync.isStarted)
-    #expect(!launched.syncActive())
+    #expect(!launched.replicaActive())
 }
 
 @Test(arguments: ["net.iodine2.ararat", "net.iodine2.ararat.preview"]) @MainActor
 func newWorkspaceStartsSyncAfterReconciliationAndUsesChannelShortcut(bundleIdentifier: String) throws {
+    _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }

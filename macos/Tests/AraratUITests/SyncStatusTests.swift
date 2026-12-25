@@ -1,3 +1,4 @@
+import SQLite3
 import AppKit
 import CryptoKit
 import SwiftUI
@@ -7,6 +8,34 @@ import Testing
 @testable import AraratUI
 
 private final class StatusStore: WorkspaceStore, @unchecked Sendable {
+    private var expiryCalls: [String] = []
+    private var subtractions: [UInt64] = []
+    var expiryWindows: [String] { lock.withLock { expiryCalls } }
+    var shownCounts: [UInt64] { lock.withLock { subtractions } }
+    let expiryGate = DispatchSemaphore(value: 0)
+    var stopRead: Int?
+    private var receivedArchive: UInt64 = 0
+    func receiveArchiveChange() { lock.withLock { receivedArchive += 1 } }
+    override func archiveInstallCount() -> UInt64 {
+        super.archiveInstallCount() + lock.withLock { receivedArchive }
+    }
+
+    override func replicaArchiveExpiry(windowId: String, nowMs: UInt64) throws -> SyncArchiveExpiry? {
+        precondition(!Thread.isMainThread)
+        let result = try super.replicaArchiveExpiry(windowId: windowId, nowMs: nowMs)
+        let stop = lock.withLock {
+            expiryCalls.append(windowId)
+            return expiryCalls.count == stopRead
+        }
+        if stop { #expect(expiryGate.wait(timeout: .now() + 10) == .success) }
+        return result
+    }
+
+    override func dismissArchiveRemovals(shown: UInt64) throws {
+        precondition(!Thread.isMainThread)
+        try super.dismissArchiveRemovals(shown: shown)
+        lock.withLock { subtractions.append(shown) }
+    }
     private let lock = NSLock()
     private var enabled = true
     var waits = false
@@ -621,12 +650,6 @@ func replicaWaitKeepsLocalEditsVisibleAndDefersRetry() async throws {
     status.check?.checked = 512
     #expect(status.historyHeading == "Checking history before replacing this Mac’s key…")
     #expect(status.historyDetail == "512 of 800 changes checked.")
-    status.error = "Waiting for the exclusive sync lease. It expires in 137 seconds unless renewed."
-    #expect(status.connectionStatus == "Waiting to send")
-    #expect(SyncSettingsPane.statusMessage(status.error!) == "Another Mac is updating the group. Your edits will be sent when it finishes.")
-    status.error = nil
-    status.waitingForLease = true
-    #expect(status.connectionStatus == "Waiting to send")
 }
 
 @Test @MainActor
@@ -803,28 +826,6 @@ func earlierRecoveryShowsAndAnnouncesDevice() async throws {
     model.reviewLater(restartWithPhrase: true)
     try await waitUntil { !model.busy }
     #expect(model.rootMode == .recovery && model.error == nil)
-}
-
-@Test @MainActor
-func syncHistoryLimitDuringSetupAndRecovery() async throws {
-    let (path, platform, store, slot) = try statusParts()
-    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
-    let model = SyncSettingsModel(sync: sync)
-    let reset: UInt64 = 1_999_987_200
-    let date = Date(timeIntervalSince1970: Double(reset))
-    let failure = CoreError.Sync(message: "raw", kind: .historyLimit(reset: reset))
-    var status = WorkspaceSyncStatus()
-    status.historyResume = date
-    let cycle = try #require(status.historyMessage(at: date.addingTimeInterval(-1)))
-    #expect(cycle.contains(date.formatted(date: .abbreviated, time: .shortened)))
-    let expected = cycle + " You can try again then. Your edits stay on this Mac."
-    status.recordFailure(failure)
-    let background = try #require(status.error)
-    #expect(SyncSettingsPane.statusMessage(background) == expected)
-    model.run { _ throws -> Void in throw failure }
-    try await waitUntil { !model.busy }
-    let foreground = try #require(model.error)
-    #expect(SyncSettingsPane.statusMessage(foreground) == expected)
 }
 
 @Test @MainActor
@@ -1643,9 +1644,6 @@ func remainingItemsFollowPendingRereads() async throws {
     status.pending?.queued = 2
     #expect(status.waitingEdits(2) == "2 edits waiting")
     #expect(status.retryMessage == "Next send at \(time).")
-    status.waitingForLease = true
-    #expect(status.retryMessage == retry)
-    status.waitingForLease = false
     status.error = "Network error"
     #expect(status.retryMessage == retry)
     status.error = nil
@@ -2128,6 +2126,11 @@ func rotationResumesAndKeepsNoticeUntilDisplayed() async throws {
         #expect(limit.message(for: .recover).hasSuffix("Try again after \(time)."))
         #expect(limit.groupBusyMessage.hasSuffix("Try again after \(time)."))
     }
+}
+
+@Test func groupBusyErrorSaysOnceWhenToTryAgain() {
+    let error = CoreError.Sync(message: "Relay returned HTTP 409", kind: .groupBusy(retryAfter: nil))
+    #expect(error.storeMessage == "Another change to the sync group is still in progress. Your edits stay on this Mac. Try again in a few minutes. It can take up to 30 minutes.")
 }
 
 @Test @MainActor
@@ -3818,4 +3821,135 @@ func connectionHeadingAfterRelaunch(_ state: String) async throws {
             #expect(store.polls.count == 1)
         }
     }
+}
+
+@Test @MainActor
+func archiveExpiryThroughTwoWindows() async throws {
+    _ = NSApplication.shared
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    func settle() async {
+        for _ in 0..<5 {
+            await withCheckedContinuation { done in sync.perform({ _ in () }) { _ in done.resume() } }
+        }
+    }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    var db: OpaquePointer?
+    #expect(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    #expect(sqlite3_exec(db, "INSERT OR REPLACE INTO sync_removals VALUES(1,2)", nil, nil, nil) == SQLITE_OK)
+    var snapshot = try store.createSpaceInProfile(windowId: "a", name: "One", spaceId: "one", directory: "Default")
+    snapshot.archive = (0..<10).map { ArchiveEntry(id: String($0), title: "Tab", url: "https://example.com", lifecycleChangedAt: UInt64($0), tabCount: 1) }
+    func makeWindow(_ id: String) -> (NSWindow, SidebarView) {
+        let sidebar = SidebarView(snapshot: snapshot)
+        sidebar.setArchiveSync(sync, windowID: id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 417, height: 620),
+                              styleMask: [], backing: .buffered, defer: false)
+        window.contentView = sidebar
+        return (window, sidebar)
+    }
+    let (left, a) = makeWindow("a")
+    let (right, b) = makeWindow("b")
+    defer { left.contentView = nil; right.contentView = nil }
+    a.setLibraryOpen(true)
+    b.setLibraryOpen(true)
+    await settle()
+    let first = try #require(a.subviews.compactMap { $0 as? LibraryView }.first)
+    let second = try #require(b.subviews.compactMap { $0 as? LibraryView }.first)
+    #expect(first.expiryLabel.stringValue == "2 tabs archived more than a year ago were removed.")
+    #expect(second.expiryLabel.isHidden)
+    #expect(store.shownCounts == [2])
+    #expect(store.expiryWindows == ["a", "b"])
+    let remaining = try await withCheckedThrowingContinuation { done in
+        sync.perform({ _ in try store.replicaArchiveExpiry(windowId: "a", nowMs: 0)?.removed }) { done.resume(with: $0) }
+    }
+    #expect(remaining == 0)
+    guard store.shownCounts == [2] else { return }
+    b.setLibraryOpen(false)
+    let before = store.expiryWindows.count
+    var clock: TimeInterval = 0
+    first.expiryClock = { clock }
+    for i in 0..<10 {
+        clock = Double(i) * 1.625
+        snapshot.archive.removeLast()
+        a.update(snapshot: snapshot)
+        b.update(snapshot: snapshot)
+        #expect(first.refreshAt == clock + 2)
+        #expect(second.refreshAt == nil)
+    }
+    #expect(store.expiryWindows.count == before)
+    first.refreshTimer?.fire()
+    await settle()
+    print("Reads for 10 deletions: \(store.expiryWindows.count - before)")
+    #expect(Array(store.expiryWindows.dropFirst(before)) == ["a"])
+    #expect(first.filteredEntries.isEmpty)
+    #expect(first.refreshAt == nil)
+    store.stopRead = store.expiryWindows.count + 1
+    defer { store.expiryGate.signal() }
+    for i in 0..<13 {
+        clock = 20 + Double(i) * 1.625
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        #expect(first.refreshAt == min(clock + 2, 40))
+    }
+    first.refreshTimer?.fire()
+    try await waitUntil { store.expiryWindows.count == before + 2 }
+    for _ in 0..<3 {
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        first.refreshTimer?.fire()
+    }
+    store.expiryGate.signal()
+    await settle()
+    #expect(Array(store.expiryWindows.dropFirst(before)) == ["a", "a", "a"])
+    func receive() async {
+        store.receiveArchiveChange()
+        await withCheckedContinuation { done in sync.perform({ $0.tick(force: true) }) { _ in done.resume() } }
+        await settle()
+    }
+    await receive()
+    let pending = try #require(first.refreshTimer)
+    a.setLibraryOpen(false)
+    #expect(!pending.isValid)
+    #expect(first.refreshAt == nil)
+    let closed = store.expiryWindows
+    await receive()
+    NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+    snapshot.archive = [ArchiveEntry(id: "new", title: "New", url: "https://example.com", lifecycleChangedAt: 1, tabCount: 1)]
+    a.update(snapshot: snapshot)
+    await settle()
+    #expect(first.refreshTimer == nil)
+    #expect(store.expiryWindows == closed)
+}
+
+@Test @MainActor
+func archiveExpirySwitchesProfileWithoutWaiting() async throws {
+    _ = NSApplication.shared
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    try store.registerRegularProfiles(directories: ["Default", "Profile 2"])
+    _ = try store.createSpaceInProfile(windowId: "w", name: "One", spaceId: "one", directory: "Default")
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Two", spaceId: "two", directory: "Profile 2")
+    let sidebar = SidebarView(snapshot: try store.showSpaceSelecting(windowId: "w", spaceId: "one"))
+    sidebar.setArchiveSync(sync, windowID: "w")
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 417, height: 620),
+                          styleMask: [], backing: .buffered, defer: false)
+    window.contentView = sidebar
+    defer { window.contentView = nil }
+    sidebar.setLibraryOpen(true)
+    let library = try #require(sidebar.subviews.compactMap { $0 as? LibraryView }.first)
+    await withCheckedContinuation { done in sync.perform({ _ in () }) { _ in done.resume() } }
+    #expect(store.expiryWindows == ["w"])
+    library.displayExpiry(SyncArchiveExpiry(withinWeek: 1, otherProfiles: 2, nextWarningMs: nil, removed: 3), opening: true)
+    #expect(library.expiryLabel.stringValue.contains("Restore a tab"))
+    store.stopRead = 2
+    defer { store.expiryGate.signal() }
+    sidebar.update(snapshot: try store.showSpaceSelecting(windowId: "w", spaceId: "two"))
+    #expect(library.expiryLabel.stringValue == "3 tabs archived more than a year ago were removed.")
+    #expect(library.refreshAt == nil)
+    try await waitUntil { store.expiryWindows.count == 2 }
+    store.expiryGate.signal()
+    await withCheckedContinuation { done in sync.perform({ _ in () }) { _ in done.resume() } }
+    #expect(store.expiryWindows == ["w", "w"])
 }

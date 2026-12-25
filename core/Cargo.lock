@@ -65,6 +65,7 @@ name = "ararat-ffi"
 version = "0.1.0"
 dependencies = [
  "ararat-core",
+ "ciborium",
  "getrandom 0.4.3",
  "rand",
  "rusqlite",

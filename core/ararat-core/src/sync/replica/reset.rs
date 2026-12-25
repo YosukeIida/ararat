@@ -81,16 +81,6 @@ pub enum RestoreLoss {
     LocalClear,
 }
 
-fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
-    if key.kind == "item"
-        && let Some(raw) = raw
-        && let Some(records::Body::Item(item)) = records::parse(key, raw)?
-    {
-        return Ok(Some(item));
-    }
-    Ok(None)
-}
-
 impl Notice {
     pub(super) fn restore(key: Key, item: Option<records::ItemBody>, reason: RestoreLoss) -> Self {
         let (title, url) = match item {

@@ -343,12 +343,12 @@ impl State {
         for op in &ops {
             projected.apply(op);
         }
-        self.repair_replica(&mut projected)?;
+        self.repair_replica(&mut projected, &BTreeSet::new())?;
         projected.collapse_splits();
         Ok(projected)
     }
 
-    pub(super) fn repair_replica(&self, view: &mut Workspace) -> Result<Vec<Op>> {
+    pub(super) fn repair_replica(&self, view: &mut Workspace, reattach: &BTreeSet<Key>) -> Result<Vec<Op>> {
         use crate::model::{ArchiveInfo, ItemKind, Lifecycle, Record};
         let roots: BTreeSet<_> = view.spaces.iter().flat_map(|s| [&s.today, &s.pinned].into_iter().chain(&s.favorites)).collect();
         let mut ops = Vec::new();
@@ -362,12 +362,20 @@ impl State {
             }
             match view.items.get(parent) {
                 Some(container) if matches!(container.kind, ItemKind::Container) => {}
-                None if item.lifecycle == Lifecycle::Archived => {}
+                None => {}
                 _ => continue,
             }
             let mut archived = item.clone();
             if item.lifecycle != Lifecycle::Archived {
                 let Some(profile) = view.placement_profile(item) else { continue };
+                let key = Key::v1("item", &item.id);
+                if reattach.contains(&key) { continue; }
+                if let Some(entry) = self.winning().get(&key)
+                    && let Some(raw) = &entry.operation.body
+                {
+                    let shared: records::ItemBody = serde_json::from_slice(raw)?;
+                    archived.lifecycle_changed_at = shared.archived_at.unwrap_or(entry.clock.millis);
+                }
                 archived.lifecycle = Lifecycle::Archived;
                 archived.archive = Some(ArchiveInfo { profile, source: "tabs".into(), group: None, source_today: None });
             }

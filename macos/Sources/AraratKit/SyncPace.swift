@@ -45,8 +45,6 @@ struct SyncPace {
         switch error {
         case let reason? where reason.hasPrefix("Sync is busy. Retry in "):
             delay = Double(reason.split(separator: " ").dropLast().last ?? "") ?? 60
-        case let reason? where reason.hasPrefix("Waiting for the exclusive sync lease."):
-            delay = reason.split(separator: " ").compactMap { Double($0) }.first ?? 60
         case "Relay returned HTTP 429":
             delay = 60
         default:
@@ -92,17 +90,6 @@ struct SyncPace {
     mutating func retry(at now: ContinuousClock.Instant) {
         connectionRetry = nil
         receive = now
-    }
-
-    static func writeDelay(_ wait: UInt64, lease: Bool, jitter: Double) -> Double {
-        let delay = Double(wait) + jitter
-        return lease ? min(delay, 60) : delay
-    }
-
-    mutating func retryLease(at now: ContinuousClock.Instant) {
-        writesAfter = now
-        edit = now
-        visits = now
     }
 
     mutating func reconnected(at now: ContinuousClock.Instant) {

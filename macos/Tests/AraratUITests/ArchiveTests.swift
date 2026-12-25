@@ -489,7 +489,7 @@ func clearArchiveSheetOpensOnTheFirstArchiveRow() throws {
     let library = LibraryView(frame: NSRect(x: 0, y: 0, width: 417, height: 720))
     library.update(archive: store.snapshot(windowId: "w").archive)
     let first = try #require(library.filteredEntries.first)
-    let items = try store.syncClearArchivePreview(windowId: "w")
+    let items = try store.replicaClearArchivePreview(windowId: "w")
     let window = NSWindow(contentRect: library.bounds, styleMask: [], backing: .buffered, defer: false)
     window.alphaValue = 0
     window.animationBehavior = .none

@@ -10,6 +10,8 @@ npm exec -- cf dev
 
 開発サーバーは `http://127.0.0.1:8787` で待ち受け，起動ごとに空のSQLite Durable Objectを使う．テストの前に開発サーバーを止める．Vitestはworkerd内で動く．HTTPテストは同じWorkerをローカルで起動し，Rust Coreのテストをビルドして，ループバック上で `curl` を使う．2つのSQLiteストアには合成データを使う．
 
+通常の `npm test` では，名前のないタブ260件を受信して導入する．同じ試験を20,000件で実行するには，`node scripts/rust-http.mjs --large-cycle` を使う．
+
 ## 配備前の環境確認
 
 dry-run と配備の直前に，次の変数がシェルに残っていないことを確認する．構成の読み込み時に `Unset NAME` と出たら，表示された変数名で `unset NAME` を実行し，dry-run からやり直す．空の値でも停止する．
@@ -100,7 +102,7 @@ node scripts/rehearsal.mjs dry-run "$worker" "$gen"
 node scripts/rehearsal.mjs deploy "$worker" "$gen"
 ```
 
-3. 空の世代で 1 回実行し，配備した Worker のバージョン ID と終了コードを記録する．どちらかの作成要求が届いた可能性があれば，次回は新しい世代で配備し直す．
+3. 空の世代で 1 回実行し，配備した Worker のバージョン ID と終了コードを記録する．作成要求が届いた可能性があれば，次回は新しい世代で配備し直す．
 
    別の端末で同じアカウントの `server/` から次を起動し，接続を確認してから元の端末で試験を始める．終了後に Ctrl+C で記録を止める．
 
@@ -115,8 +117,8 @@ printf 'exit=%s log=%s\n' "$result" "$log"
 grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phrase recovery|collection|recovery=|test result' "$log"
 ```
 
-4. 終了コード 0，Rust 試験 2 件の成功と，次の 5 行を確認する．
-   - `converged commits=240` は，v1 の再生と同じ Worker で v2 の 2 台が 15 秒ごとに 30 分間編集し，240 件の状態が一致し，版も 240 だけ進んだことを示す．
+4. 終了コード 0，Rust 試験 1 件の成功と，次の 5 行を確認する．
+   - `converged commits=240` は，v2 の 2 台が 15 秒ごとに 30 分間編集し，240 件の状態が一致し，版も 240 だけ進んだことを示す．
    - `rotation, removal and phrase recovery verified` は，除名後に旧フレーズを拒否し，新フレーズで内容鍵を復元して署名済み名簿を確認したことを示す．
    - `new Mac joined after collection` は，交代後に 1 件を削除し，ACK の回収位置が最新の変更に達してから新しい Mac が招待で参加し，残りの行が一致したことを示す．通常の試験では `collection floor=244` を確認する．回収は 5 秒間隔で最大 120 秒待つ．送信元ごとの 1 分間 120 件の上限に収めるため，61 秒待ってから，ほかの Mac から要求を送らずにフレーズで 2 回復旧する．
    - `recovery=add epoch=2 members=3 first_sync=ok` は，別の Mac がグループを読み取り，参加を確定し，状態を導入して初回同期を完了したことを示す．
@@ -129,30 +131,6 @@ grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phras
 ```sh
 node scripts/rehearsal.mjs delete "$worker" "$gen"
 ```
-
-### v1 の除名の途中で Worker を置き換える
-
-手順 1 の後，`9505107e` と `v0.0.9` がある完全な checkout の `server/` で，合成データだけを使う．1 行ずつ実行し，失敗したら止める．前半は手元で Durable Object の DB を残し，同じポートの中継を置き換える．空行から後は手順 2 のアカウント，残枠，許可を確認してから実行する．配備の前に両方の dry run で専用の Worker 名と世代が一致し，domain が空であることを確認する．最後まで同じ checkout とディレクトリを使う．
-
-```sh
-worker=ararat-sync-rehearsal
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-mkdir -p ../.scratch
-tmp=$(mktemp -d ../.scratch/replace.XXXXXXXX)
-node scripts/rehearsal.mjs replace-local "$worker" "$gen" "$tmp" >"$tmp/local.log" 2>&1
-
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-node scripts/rehearsal.mjs dry-run-old "$worker" "$gen"
-node scripts/rehearsal.mjs dry-run "$worker" "$gen"
-node scripts/rehearsal.mjs deploy-old "$worker" "$gen"
-node scripts/rehearsal.mjs before "$worker" "$gen" "$tmp" >"$tmp/before.log" 2>&1
-node scripts/rehearsal.mjs deploy "$worker" "$gen"
-node scripts/rehearsal.mjs after "$worker" "$gen" "$tmp" >"$tmp/after.log" 2>&1
-```
-
-旧版は `9505107e` の `server/src` だけを計測用の構成で配備する．`v1 before exchanged` と `v1 removal pending` を確認したら，同じ Worker を置き換え，30 分のリースが切れる前に速やかに `after` を開始する．最初に新しい v2 グループで `converged commits=4` を確認する．旧版は v2 に応答できない．送信元ごとの 1 分間 120 件の上限に収めるため，試験は 61 秒待つ．その後，v1 の除名を再開してから書き込み，元の 2 台の同期と 3 台目の追加を確認する．`v1 after exchanged`，`v1 resumed epoch=2 members=3`，終了コード 0 を確認する．配備後は失敗時もログを保存し，手順 5 で専用 Worker を削除する．
-
-手元の試験と `after` は成功時に `$tmp/rehearsal-$gen` を削除する．中断時は合成鍵，pin，DB，バックアップ，除名の記録，手元の中継の状態が残り得る．共有せず，調査後に該当する回のサブディレクトリだけを削除し，次は新しい世代を使う．`../.scratch/rehearsal-9505107e` と `../.scratch/rehearsal-v009` はコードの写しで，Mac の状態を含まない．
 
 ## 非公開のステージング
 
@@ -171,7 +149,7 @@ sync_end_ms=$(node -p 'Date.now()')
 node scripts/measure.mjs "$sync_start_ms" "$sync_end_ms"
 ```
 
-トークンには対象アカウントのWorkerデプロイとリモートバインディングの権限，計測クエリのためのWorkers Observability Readが要る．fixtureは世代につき1回の作成認可を消費するため，空のステージング世代で1回実行する．Rustテストはリレーが返す世代を確認してから作成リクエストを送る．ログが取り込まれた後で，同じ時刻範囲を指定して計測クエリを再実行できる．[リモートのService Binding](https://developers.cloudflare.com/workers/local-development/bindings-per-env/)・[ObservabilityのクエリAPI](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
+トークンには対象アカウントのWorkerデプロイとリモートバインディングの権限，計測クエリのためのWorkers Observability Readが要る．fixtureは世代につき1回の作成認可を消費するため，空のステージング世代で1回実行する．Rustテストは中継が返す世代を確認してからv2のグループを作成する．commitの成功応答を破棄し，送信側を開き直して，別のSQLiteデータベースに編集が1回だけ反映されることを確認する．ログが取り込まれた後で，同じ時刻範囲を指定して計測クエリを再実行できる．[リモートのService Binding](https://developers.cloudflare.com/workers/local-development/bindings-per-env/)・[ObservabilityのクエリAPI](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
 
 作成要求を送った可能性がある場合は，失敗後も次の実行前に新しい世代を用意する．次のコマンドで同じ16バイトを2通りの形式で出力する．
 
@@ -180,10 +158,10 @@ node -e 'const g = require("node:crypto").randomBytes(16); console.log(g.toStrin
 ```
 
 1. `cloudflare.config.ts` で，`name: stagingName` と同じブロックの `generation`を出力の先頭の値に置き換える．ローカルの値は変更しない．
-2. `../core/ararat-core/tests/sync_http.rs` の `Ok("staging")` で，`STAGING_ORIGIN` の直後の配列を出力の配列に置き換える．運用者の鍵は変えない．
+2. `../core/ararat-core/tests/sync_http/rotation_switch.rs` の `Ok("staging")` で，`STAGING_ORIGIN` の直後の配列を出力の配列に置き換える．運用者の鍵は変えない．
 3. 上の手順をdry-runからやり直す．新しい世代名で空のDurable Objectを使うため，旧世代のデータは残る．計測クエリだけを再実行するときは世代を変えない．
 
-WorkerとDurable ObjectのfetchごとのCPU時間，操作ごとのSQLカーソルの読み書き行数，SQLiteの割当バイト数を出力する．対象は3aの合成データによる操作である．Workers LogsのCPU時間はミリ秒の整数で記録される．WorkerのCPU時間をWorkers Freeの10msの上限と照合する．スクリプトはサンプルが欠けた場合や取得上限で切れた場合に失敗し，Workerの異常終了や上限到達も検出する．[Workers Logsのフィールド](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+WorkerとDurable ObjectのfetchごとのCPU時間，操作ごとのSQLカーソルの読み書き行数，SQLiteの割当バイト数を出力する．計測の対象は上記のv2の試験に限る．Workers LogsのCPU時間はミリ秒の整数で記録される．WorkerのCPU時間をWorkers Freeの10msの上限と照合する．スクリプトはサンプルが欠けた場合や取得上限で切れた場合に失敗し，Workerの異常終了や上限到達も検出する．[Workers Logsのフィールド](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 
 ## 本番
 

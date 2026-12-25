@@ -2,7 +2,7 @@ mod sync_support;
 mod sync_world;
 
 use ararat_core::{
-    model::{Hlc, Lifecycle, Membership},
+    model::{Hlc, Membership},
     sync::{
         merge::LogState,
         records::{ItemBody, ItemBodyKind, ItemState, SpaceBody},
@@ -133,11 +133,11 @@ fn parent_delete_and_concurrent_child_create_converge_in_both_orders() {
             apply(&mut state, &epoch, event, 100);
         }
         let view = state.workspace(&bindings).unwrap();
-        assert_eq!(view.items["child"].lifecycle, Lifecycle::Unloaded);
-        assert_eq!(
-            view.items["child"].membership.parent.as_deref(),
-            Some("place:today")
-        );
+        assert!(view.is_archived("child"));
+        assert_eq!(view.items["child"].membership.parent, None);
+        let mut restored = view.clone();
+        restored.restore_item("w", "child").unwrap();
+        assert_eq!(restored.items["child"].membership.parent.as_deref(), Some("place:today"));
         assert_eq!(
             state.winners()[&Key::v1("item", "child")]
                 .operation
@@ -1312,8 +1312,11 @@ fn space_deletion_archives_a_concurrent_tab_even_with_another_today_in_either_or
             apply(&mut state, &epoch, event, 100);
         }
         let unknown = state.workspace(&bindings).unwrap();
-        assert_eq!(unknown.items["new"].membership.parent.as_deref(), Some("other:today"));
         let view = state.workspace(&before).unwrap();
+        assert_eq!(unknown.items["new"], view.items["new"]);
+        let mut restored = unknown;
+        restored.restore_item("w", "new").unwrap();
+        assert_eq!(restored.items["new"].membership.parent.as_deref(), Some("other:today"));
         assert_eq!(view.spaces.len(), 1);
         assert!(view.is_archived("new"));
         let archived = &view.items["new"];
@@ -1324,94 +1327,6 @@ fn space_deletion_archives_a_concurrent_tab_even_with_another_today_in_either_or
         results.push((state.frontiers(), view));
     }
     assert_eq!(results[0], results[1]);
-}
-
-#[test]
-fn frontier_uses_incarnation_and_sequence_and_keeps_the_verified_clock() {
-    use ararat_core::sync::merge::{Dot, State};
-    let key = Key {
-        kind: "future".into(),
-        id: "x".into(),
-        schema: 2,
-    };
-    let dot = |incarnation, seq| Dot {
-        epoch: 7,
-        device: [1; 32],
-        incarnation: [incarnation; 16],
-        seq,
-    };
-    for (observed, count) in [(1, 2), (2, 1), (3, 1)] {
-        let mut results = Vec::new();
-        for early in [false, true] {
-            let mut state = State::default();
-            let write = |state: &mut State, writer: Dot, deps: &[Dot], ops| {
-                state.merge_verified(
-                    writer,
-                    deps,
-                    Clock {
-                        millis: if writer == dot(2, 1) {
-                            50
-                        } else {
-                            10 * writer.seq
-                        },
-                        counter: 0,
-                        device: writer.device,
-                    },
-                    ops,
-                )
-            };
-            let second = |state: &mut State| {
-                write(
-                    state,
-                    dot(2, 1),
-                    &[dot(1, observed)],
-                    vec![put(key.clone(), Verb::Put, 2)],
-                )
-            };
-            write(&mut state, dot(1, 1), &[], vec![]).unwrap();
-            if early {
-                let result = second(&mut state);
-                assert_eq!(result.is_ok(), observed == 1);
-            }
-            write(
-                &mut state,
-                dot(1, 2),
-                &[],
-                vec![put(key.clone(), Verb::Put, 1)],
-            )
-            .unwrap();
-            write(&mut state, dot(1, 3), &[], vec![]).unwrap();
-            if !early || observed != 1 {
-                second(&mut state).unwrap();
-            }
-            assert_eq!(state.frontiers()[&key].len(), count);
-            let mut bytes = Vec::new();
-            ciborium::into_writer(&state, &mut bytes).unwrap();
-            let mut restored: State = ciborium::from_reader(bytes.as_slice()).unwrap();
-            assert_eq!(restored.frontiers(), state.frontiers());
-            assert_eq!(restored.high_water().millis, 50);
-            assert_eq!(restored, state);
-            let mut later = dot(1, 4);
-            later.epoch += 1;
-            assert!(
-                restored
-                    .merge_verified(
-                        later,
-                        &[],
-                        Clock {
-                            millis: 60,
-                            counter: 0,
-                            device: later.device
-                        },
-                        vec![delete(&key)]
-                    )
-                    .is_err()
-            );
-            assert_eq!(restored, state);
-            results.push(state);
-        }
-        assert_eq!(results[0], results[1]);
-    }
 }
 
 #[test]

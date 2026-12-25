@@ -108,7 +108,8 @@ fn interrupted_activation_and_restored_writer() {
 
 #[derive(Default)]
 struct Relay {
-    live: bool,
+    live: Option<&'static str>,
+    drop_commit: Cell<bool>,
     request_errors: Cell<usize>,
     trip: Cell<Option<(&'static str, &'static str)>>,
     held: RefCell<Option<Request>>,
@@ -123,13 +124,17 @@ struct Relay {
 }
 impl Transport for Relay {
     fn execute(&self, r: Request) -> Result<Response, StoreError> {
-        if self.live {
-            let route = r.url.strip_prefix(rehearsal_origin()).unwrap();
+        if let Some(origin) = self.live {
+            let route = r.url.strip_prefix(origin).unwrap();
             let action = route.rsplit('/').next().unwrap();
             if matches!(action, "upload" | "switch") {
                 self.rotation.borrow_mut().push((action.into(), r.body.clone(), String::new()));
             }
-            let result = CurlTransport(rehearsal_origin()).execute(r)?;
+            let commit = action == "commit";
+            let result = CurlTransport(origin).execute(r)?;
+            if commit && result.status == 200 && self.drop_commit.replace(false) {
+                return Err(StoreError::network());
+            }
             if matches!(result.status, 0 | 408 | 500 | 502 | 503 | 504) {
                 self.request_errors.set(self.request_errors.get() + 1);
                 return Err(StoreError::network());

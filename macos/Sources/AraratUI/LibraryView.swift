@@ -64,6 +64,21 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     private let calendar: Calendar
     private var archive: [ArchiveEntry] = []
     private var spaceless: [SpacelessArchive] = []
+    let expiryLabel = NSTextField(wrappingLabelWithString: "")
+    private lazy var noExpiry = expiryLabel.heightAnchor.constraint(equalToConstant: 0)
+    private weak var sync: WorkspaceSync?
+    private let syncObserver = UUID()
+    private var expiryGeneration = UUID()
+    private var archiveWindow = ""
+    private var expiryActive = false
+    private var openingArchive = false
+    private var removalMessage: String?
+    private var warningTimer: Timer?
+    var expiryClock = { ProcessInfo.processInfo.systemUptime }
+    private var refreshLimit: TimeInterval?
+    private(set) var refreshAt: TimeInterval?
+    private(set) var refreshTimer: Timer?
+    private var clockObserver: (any NSObjectProtocol)?
     private var dayObserver: (any NSObjectProtocol)?
 
     init(frame: NSRect, now: @escaping () -> Date = Date.init, calendar: Calendar = .autoupdatingCurrent) {
@@ -141,6 +156,11 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         }
         table.autoresizingMask = [.width]
         scroll.documentView = table
+        expiryLabel.font = .systemFont(ofSize: SidebarMetrics.libraryFontSize)
+        expiryLabel.isHidden = true
+        expiryLabel.setAccessibilityRole(.staticText)
+        expiryLabel.setContentHuggingPriority(.required, for: .vertical)
+        expiryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         emptyState.isHidden = true
         emptyState.label.font = .systemFont(ofSize: SidebarMetrics.libraryFontSize)
         emptyState.label.textColor = .secondaryLabelColor
@@ -163,8 +183,8 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         downloadsPage.onScroll = { [weak self] event, scroll in self?.onScroll?(event, scroll) ?? false }
         downloadsPage.previousFocus = downloadsButton
         for view in [rail, divider, list, downloadsPage] { addSubview(view) }
-        for view in [search, scroll, back, emptyState, clearArchiveButton] { list.addSubview(view) }
-        for view in [rail, divider, list, downloadsPage, archiveButton, downloadsButton, search, scroll, back, emptyState, clearArchiveButton] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [search, expiryLabel, scroll, back, emptyState, clearArchiveButton] { list.addSubview(view) }
+        for view in [rail, divider, list, downloadsPage, archiveButton, downloadsButton, search, expiryLabel, scroll, back, emptyState, clearArchiveButton] { view.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
             rail.leadingAnchor.constraint(equalTo: leadingAnchor),
             rail.widthAnchor.constraint(equalToConstant: SidebarMetrics.archiveRailContentWidth),
@@ -188,7 +208,11 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
             search.topAnchor.constraint(equalTo: list.topAnchor, constant: SidebarMetrics.libraryContentTop),
             search.heightAnchor.constraint(equalToConstant: SidebarMetrics.archiveSearchHeight),
             scroll.leadingAnchor.constraint(equalTo: list.leadingAnchor, constant: SidebarMetrics.libraryContentInset), scroll.trailingAnchor.constraint(equalTo: list.trailingAnchor, constant: -SidebarMetrics.libraryContentInset),
-            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: SidebarMetrics.archiveRowInset),
+            expiryLabel.leadingAnchor.constraint(equalTo: search.leadingAnchor),
+            expiryLabel.trailingAnchor.constraint(equalTo: search.trailingAnchor),
+            expiryLabel.topAnchor.constraint(equalTo: search.bottomAnchor, constant: SidebarMetrics.archiveRowInset),
+            noExpiry,
+            scroll.topAnchor.constraint(equalTo: expiryLabel.bottomAnchor),
             scroll.bottomAnchor.constraint(equalTo: back.topAnchor, constant: -SidebarMetrics.archiveRowInset),
             emptyState.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
             emptyState.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
@@ -202,8 +226,11 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
             back.heightAnchor.constraint(equalToConstant: SidebarMetrics.archiveBackHeight),
             back.widthAnchor.constraint(equalToConstant: SidebarMetrics.archiveBackHeight),
         ])
+        clockObserver = NotificationCenter.default.addObserver(forName: .NSSystemClockDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshExpiry() }
+        }
         dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rebuild() }
+            MainActor.assumeIsolated { self?.rebuild(); self?.refreshExpiry() }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(refreshRowHover), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         updateFill()
@@ -212,6 +239,11 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
     isolated deinit {
+        refreshTimer?.invalidate()
+        warningTimer?.invalidate()
+        sync?.cancelArchiveRead(id: expiryGeneration)
+        sync?.observeArchive(id: syncObserver, nil)
+        if let clockObserver { NotificationCenter.default.removeObserver(clockObserver) }
         if let dayObserver { NotificationCenter.default.removeObserver(dayObserver) }
     }
     override var isFlipped: Bool { true }
@@ -235,6 +267,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     }
     func update(archive: [ArchiveEntry], spaceless: [SpacelessArchive] = []) {
         guard self.archive != archive || self.spaceless != spaceless || renderedDay != calendar.startOfDay(for: now()) else { return }
+        refreshExpiry()
         self.spaceless = spaceless
         self.archive = archive
         clearArchiveButton.isEnabled = !archive.isEmpty
@@ -516,13 +549,113 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         table.enumerateAvailableRowViews { row, _ in row.subviews.compactMap { $0 as? ArchiveRowView }.forEach { $0.refreshHover() } }
         restoreVisibleFocus()
     }
+    func setOpen(_ open: Bool, sync: WorkspaceSync?, windowID: String) {
+        self.sync?.observeArchive(id: syncObserver, nil)
+        resetExpiry()
+        self.sync = open ? sync : nil
+        archiveWindow = windowID
+        expiryActive = false
+        openingArchive = open && page == .archive
+        self.sync?.observeArchive(id: syncObserver) { [weak self] enabled in
+            guard let self else { return }
+            let wasActive = expiryActive
+            expiryActive = enabled
+            if !enabled { resetExpiry() }
+            else if !wasActive { readExpiry() }
+            else { refreshExpiry() }
+        }
+    }
+
+    private func cancelRefresh() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        refreshAt = nil
+        refreshLimit = nil
+    }
+
+    func archiveProfileChanged() {
+        guard expiryActive, page == .archive else { return }
+        resetExpiry(keepingRemoval: true)
+        readExpiry()
+    }
+
+    private func resetExpiry(keepingRemoval: Bool = false) {
+        cancelRefresh()
+        sync?.cancelArchiveRead(id: expiryGeneration)
+        expiryGeneration = UUID()
+        if !keepingRemoval { removalMessage = nil }
+        displayExpiry(nil, opening: false)
+    }
+
+    private func refreshExpiry() {
+        guard expiryActive, page == .archive else { return }
+        let now = expiryClock()
+        let limit = refreshLimit ?? now + 20
+        let deadline = min(now + 2, limit)
+        guard deadline != refreshAt else { return }
+        refreshLimit = limit
+        refreshAt = deadline
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: max(0, deadline - now), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readExpiry() }
+        }
+        refreshTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func readExpiry() {
+        cancelRefresh()
+        guard expiryActive, page == .archive else { return }
+        let generation = expiryGeneration
+        sync?.readArchiveExpiry(id: generation, window: archiveWindow) { [weak self] expiry in
+            guard let self, generation == expiryGeneration, !isHidden, window != nil else { return false }
+            let shown = displayExpiry(expiry, opening: openingArchive)
+            if expiry != nil { openingArchive = false }
+            return shown
+        }
+    }
+
+    @discardableResult
+    func displayExpiry(_ expiry: SyncArchiveExpiry?, opening: Bool) -> Bool {
+        warningTimer?.invalidate()
+        if let next = expiry?.nextWarningMs {
+            let timer = Timer(fire: Date(timeIntervalSince1970: Double(next) / 1000), interval: 0, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshExpiry() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            warningTimer = timer
+        }
+        if opening, let removed = expiry?.removed, removed > 0 {
+            removalMessage = removed == 1 ? "1 tab archived more than a year ago was removed."
+                : "\(removed) tabs archived more than a year ago were removed."
+        }
+        let count = expiry?.withinWeek ?? 0
+        let warning = count == 0 ? nil : (count == 1 ? "1 tab will be removed from Archive within 7 days. Restore a tab to keep it."
+            : "\(count) tabs will be removed from Archive within 7 days. Restore a tab to keep it.")
+        let other = expiry?.otherProfiles ?? 0
+        let elsewhere = other == 0 ? nil : (other == 1 ? "1 tab in another profile will be removed from Archive within 7 days. Open or create a space in that profile to restore it."
+            : "\(other) tabs in other profiles will be removed from Archive within 7 days. Open or create a space in those profiles to restore them.")
+        let text = [warning, elsewhere, removalMessage].compactMap { $0 }.joined(separator: "\n")
+        expiryLabel.stringValue = text
+        expiryLabel.setAccessibilityLabel(text)
+        expiryLabel.isHidden = text.isEmpty
+        noExpiry.isActive = text.isEmpty
+        return opening && removalMessage != nil
+    }
+
     @objc func showArchive() {
+        let changed = page != .archive
         page = .archive; archiveContent.isHidden = false; downloadsPage.isHidden = true
         updateFill()
         downloadsButton.nextKeyView = search
+        if changed {
+            openingArchive = true
+            readExpiry()
+        }
         if !isHidden { window?.makeFirstResponder(search) }
     }
     @objc func showDownloads() {
+        resetExpiry()
         page = .downloads; archiveContent.isHidden = true; downloadsPage.isHidden = false
         updateFill()
         downloadsButton.nextKeyView = downloadsPage.search

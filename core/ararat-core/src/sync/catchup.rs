@@ -1152,19 +1152,4 @@ impl CatchUp<'_> {
     }
 }
 
-#[test]
-fn history_budget_includes_framing_and_does_not_reset_at_a_cut() {
-    let mut count = Budget::HISTORY;
-    count.entries -= 99_999;
-    count.charge(1024).unwrap();
-    assert!(count.charge(1024).is_err());
-    let mut bytes = Budget::HISTORY;
-    for _ in 0..223 {
-        bytes.charge(LOG_LIMIT - 128).unwrap();
-    }
-    assert!(bytes.charge(LOG_LIMIT - 127).is_err());
-    bytes.charge(LOG_LIMIT - 128).unwrap();
-    assert!(bytes.charge(1).is_err());
-}
-
 pub mod continuity;

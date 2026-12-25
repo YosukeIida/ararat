@@ -98,9 +98,6 @@ extension CoreError {
         switch self {
         case .Sync(_, .groupBusy(let seconds)):
             SyncRotationLimit(retryAfter: seconds).groupBusyMessage
-        case .Sync(_, .historyLimit(let reset)):
-            WorkspaceSyncStatus.historyMessage(resumingAt: Date(timeIntervalSince1970: Double(reset)))
-                + " You can try again then. Your edits stay on this Mac."
         case .Store(let message), .Sync(let message, _): message
         default: nil
         }
@@ -199,6 +196,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var rotationLimit: SyncRotationLimit?
     public fileprivate(set) var reset: SyncReset?
     public fileprivate(set) var candidateReset: SyncReset?
+    package var showsArchiveExpiry: Bool { active && !setupAvailable && !rosterDeparture && restoredWriter == nil }
     public var active = false
     public var publishing = false
     public var reviewingPublication = false
@@ -227,20 +225,10 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var replacementDevice: Data?
     public fileprivate(set) var replacementReason: String?
     public var replacing = false
-    var historyResume: Date?
-    public func historyMessage(at now: Date) -> String? {
-        guard let historyResume, historyResume > now else { return nil }
-        return Self.historyMessage(resumingAt: historyResume)
-    }
-
-    static func historyMessage(resumingAt historyResume: Date) -> String {
-        "The daily limit for downloading history has been reached. Checking will resume at \(historyResume.formatted(date: .abbreviated, time: .shortened))."
-    }
     var sendLimit: SyncSendLimit?
     public var dailyLimit: SyncDailyLimit?
     public var retryAt: Date?
     var retryInitialPreview = false
-    var waitingForLease = false
 
     mutating func expireWait(at now: Date) -> Bool {
         var changed = false
@@ -259,10 +247,6 @@ public struct WorkspaceSyncStatus: Sendable {
     var checkPurpose = CheckPurpose.receive
     var check: SyncCheckProgress?
     public static let restored = "This Mac was restored and can’t send edits yet"
-    public static let otherMac = "Another Mac is updating the group. Your edits will be sent when it finishes."
-    public var waitingForMac: Bool {
-        waitingForLease || error?.hasPrefix("Waiting for the exclusive sync lease.") == true
-    }
     private var sendingStopped: Bool {
         authorizationRefused || (pending?.paused == true && restoredWriter == nil)
     }
@@ -351,8 +335,6 @@ public struct WorkspaceSyncStatus: Sendable {
             "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again."
         case "Invalid collection floor":
             "This Mac can’t send edits because the sync server reported an older state. Your edits stay on this Mac. Ararat may be able to send them after 30 days. To sync sooner, set up another Mac with your recovery phrase and remove this Mac there."
-        case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
-            WorkspaceSyncStatus.otherMac
         case "This sync incarnation is fenced", "Writer fenced":
             WorkspaceSyncStatus.restored
         case "Unsupported sync envelope version", "Relay returned HTTP 426":
@@ -497,12 +479,12 @@ public struct WorkspaceSyncStatus: Sendable {
         case .interruptedReset: return true
         case .relayBusy: return active || retryInitialPreview
         case .temporaryNetwork, .temporaryDatabase:
-            return active && !waitingForLease && retryAt == nil && dailyLimit == nil &&
+            return active && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true
         case .other:
             return active && (error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
                 error == "Relay returned HTTP 409")
-        case .groupBusy, .relayLimit, .historyLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
+        case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
         }
     }
 
@@ -517,7 +499,7 @@ public struct WorkspaceSyncStatus: Sendable {
             return (pending?.queued ?? 0) > 0 ? "Waiting to send" : "Receiving edits…"
         }
         if progress == "Writer fenced" { return Self.restored }
-        if dailyLimitMessage != nil || retryAt != nil || (retryInitialPreview && retriesAutomatically) || waitingForMac {
+        if dailyLimitMessage != nil || retryAt != nil || (retryInitialPreview && retriesAutomatically) {
             return "Waiting to send"
         }
         if let pending, restoredWriter == nil {
@@ -531,7 +513,6 @@ public struct WorkspaceSyncStatus: Sendable {
                 return progress == "Sent" ? progress : "Waiting for confirmation"
             }
         }
-        if historyMessage(at: Date()) != nil && error == nil { return "History check paused" }
         if progress == "Up to date" && (pending == nil || lastVerified == nil || error != nil || restoredWriter != nil) {
             return error == nil ? "Checking sync" : "Sync interrupted"
         }
@@ -542,7 +523,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var retryMessage: String? {
         guard let retryAt, !authorizationRefused else { return nil }
         let time = retryAt.formatted(date: .omitted, time: .standard)
-        if error == nil, (pending?.queued ?? 0) > 0, dailyLimitMessage == nil, !waitingForMac, !sendPaused, !stalled {
+        if error == nil, (pending?.queued ?? 0) > 0, dailyLimitMessage == nil, !sendPaused, !stalled {
             return "Next send at \(time)."
         }
         return "Ararat will try again at \(time)."
@@ -769,6 +750,47 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
+    @MainActor private var archiveObservers: [UUID: @MainActor (Bool) -> Void] = [:]
+    @MainActor private var archiveRevision: UInt64 = 0
+
+    @MainActor package func observeArchive(id: UUID, _ receive: (@MainActor (Bool) -> Void)?) {
+        archiveObservers[id] = receive
+        receive?(displayed.showsArchiveExpiry)
+    }
+
+    private typealias ArchiveReader = @MainActor @Sendable (SyncArchiveExpiry?) -> Bool
+    private let waitingArchives = Mutex<Set<UUID>>([])
+    @MainActor private var archiveReaders: [(id: UUID, window: String, show: ArchiveReader)] = []
+
+    package func cancelArchiveRead(id: UUID) {
+        _ = waitingArchives.withLock { $0.remove(id) }
+    }
+
+    @MainActor package func readArchiveExpiry(id: UUID, window: String, _ show: @escaping @MainActor @Sendable (SyncArchiveExpiry?) -> Bool) {
+        guard waitingArchives.withLock({ $0.insert(id).inserted }) else { return }
+        archiveReaders.append((id, window, show))
+        if archiveReaders.count == 1 { readNextArchiveExpiry() }
+    }
+
+    @MainActor private func readNextArchiveExpiry() {
+        let reader = archiveReaders[0]
+        perform({ sync in
+            guard sync.waitingArchives.withLock({ $0.remove(reader.id) != nil }),
+                  sync.status.showsArchiveExpiry else { return nil as SyncArchiveExpiry? }
+            return try sync.store.replicaArchiveExpiry(windowId: reader.window, nowMs: UInt64(Date.now.timeIntervalSince1970 * 1000))
+        }) { [self] result in
+            let expiry = try? result.get()
+            if reader.show(expiry), let shown = expiry?.removed, shown > 0 {
+                queue.async {
+                    do { try self.store.dismissArchiveRemovals(shown: shown) }
+                    catch { FileHandle.standardError.write(Data("ararat: could not dismiss Archive removals\n".utf8)) }
+                }
+            }
+            archiveReaders.removeFirst()
+            if !archiveReaders.isEmpty { readNextArchiveExpiry() }
+        }
+    }
+
     @MainActor private func refreshRestoreNotice() {
         restoreRead?.cancel()
         restoreRead = Task {
@@ -885,7 +907,13 @@ public final class WorkspaceSync: @unchecked Sendable {
             } else {
                 next.restores = displayed.restores
             }
+            let revision = store.archiveInstallCount()
+            let archiveChanged = next.showsArchiveExpiry != displayed.showsArchiveExpiry || revision != archiveRevision
             displayed = next
+            archiveRevision = revision
+            if archiveChanged {
+                for receive in archiveObservers.values { receive(next.showsArchiveExpiry) }
+            }
             refreshDisplayedPending()
             if changed {
                 watchProgress()
@@ -1668,7 +1696,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         if !creator { try slot.remove(.pairing) }
         group = action
         status.dailyLimit = nil
-        status.waitingForLease = false
         pace.writesAfter = .now
         if pace.retryAfter <= .now { status.retryAt = nil }
         status.setupAvailable = true
@@ -2022,7 +2049,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 reason.hasPrefix("Sync is busy. Retry in ") { return error }
             if case let .Sync(_, kind) = failure {
                 switch kind {
-                case .groupBusy, .historyLimit, .temporaryNetwork, .temporaryDatabase, .relayLimit: return error
+                case .groupBusy, .temporaryNetwork, .temporaryDatabase, .relayLimit: return error
                 default: break
                 }
             }

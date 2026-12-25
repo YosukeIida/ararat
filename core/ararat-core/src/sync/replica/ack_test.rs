@@ -1374,3 +1374,33 @@ fn old_staged_image_without_page_preservation_resumes() -> Result<()> {
     assert_eq!(db.query_row("SELECT slot FROM sync_replica", [], |r| r.get::<_, i64>(0))?, 0);
     Ok(())
 }
+
+#[test]
+fn version_twelve_pending_edit_survives_schema_upgrade() -> Result<()> {
+    use crate::storage::{SCHEMA_VERSION, Store};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path();
+    let pins = std::sync::Arc::new(Pins::default());
+    let open = || Store::open_pinned(path, Some(true), pins.clone()).unwrap();
+    drop(open());
+    let db = Connection::open(path)?;
+    install(&db, &pins)?;
+    let (store, mut ws) = open();
+    store.write_confirmed(ws.create_space("w", "Pending", "pending").unwrap())?;
+    drop(store);
+    let pending = || {
+        db.query_row("SELECT intent FROM sync_outbox WHERE status='state'", [], |r| r.get::<_, Vec<u8>>(0))
+    };
+    let intent = pending().expect("pending edit before upgrade");
+    let anchor = pins.read()?;
+    db.pragma_update(None, "user_version", 12)?;
+    let (store, ws) = open();
+    assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?, SCHEMA_VERSION);
+    assert_eq!(pending().expect("pending edit after upgrade"), intent);
+    assert!(store.replica_active());
+    assert_eq!(store.replica_pending()?.edits, 1);
+    assert_eq!(pins.read()?, anchor);
+    assert!(!store.sync_update_notice()?);
+    assert_eq!(ws.spaces[0].id, "pending");
+    Ok(())
+}

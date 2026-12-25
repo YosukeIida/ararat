@@ -37,7 +37,7 @@ export default {
       const forwarded = new Request(request.url, {
         method: request.method, headers: request.headers, body: request.method === "GET" ? null : body,
       });
-      return await env.RELAY.getByName(target.target.startsWith("/v2/") ? "v2/" + scope.key : scope.key).fetch(forwarded);
+      return await env.RELAY.getByName("v2/" + scope.key).fetch(forwarded);
     } catch (error) {
       return failure(error);
     }

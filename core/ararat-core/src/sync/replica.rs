@@ -121,6 +121,14 @@ enum Action {
     Edit,
     Clear,
     Expire(u64),
+    ConfirmedClear,
+    EmptySplits,
+}
+
+impl Action {
+    fn clear(&self) -> bool {
+        matches!(self, Self::Clear | Self::ConfirmedClear)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -140,6 +148,11 @@ struct Intent {
 }
 
 impl Intent {
+    fn check_splits(&self) -> bool {
+        self.action.clear() || matches!(self.action, Action::EmptySplits)
+            || matches!(self.action, Action::Edit) && self.ops.iter().any(|op| op.verb == Verb::Delete && op.key.kind == "item")
+    }
+
     fn copy_local(&mut self, source: &Intent, key: &Key) {
         if let Some(body) = source.local.get(key) {
             self.local.insert(key.clone(), body.clone());
@@ -266,18 +279,52 @@ fn schema(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS sync_pace(slot INTEGER PRIMARY KEY, retry INTEGER NOT NULL, times BLOB NOT NULL,reservation BLOB,ack_retry INTEGER NOT NULL DEFAULT 0, schedule BLOB, stale INTEGER NOT NULL DEFAULT 0, daily TEXT);")?;
     Ok(())
 }
-fn pending_keys(tx: &Connection, image: &Image) -> Result<BTreeSet<Key>> {
-    let incoming = captured(tx, image.imported)?;
+fn pending_keys(tx: &Connection, image: &Image, incoming: &[(i64, Intent)]) -> Result<BTreeSet<Key>> {
     let mut pending: BTreeSet<_> = image
         .queue
         .iter()
         .chain(incoming.iter().map(|(_, i)| i))
-        .filter(|i| !matches!(i.action, Action::Clear | Action::Expire(_)))
+        .filter(|i| !matches!(i.action, Action::Clear | Action::ConfirmedClear | Action::Expire(_) | Action::EmptySplits))
         .flat_map(|i| &i.ops)
         .map(|op| op.key.clone())
         .collect();
     pending.extend(super::store::local_keys(tx)?);
     Ok(pending)
+}
+
+fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
+    if key.kind == "item"
+        && let Some(raw) = raw
+        && let Some(records::Body::Item(item)) = records::parse(key, raw)?
+    {
+        return Ok(Some(item));
+    }
+    Ok(None)
+}
+
+impl Image {
+    fn repair_pending(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
+        let mut reattach = BTreeSet::new();
+        for intent in self.queue.iter().chain(incoming.iter().map(|(_, intent)| intent)) {
+            if intent.plan == Plan::Archive || !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.key.kind != "item" { continue; }
+                let Some(parent) = view.items.get(&op.key.id).and_then(|item| item.membership.parent.as_ref()) else { continue };
+                if view.items.contains_key(parent)
+                    || !self.state.winning().get(&Key::v1("item", parent)).is_some_and(|e| e.operation.verb == Verb::Delete)
+                {
+                    continue;
+                }
+                if let Some(next) = item_body(&op.key, op.body.as_deref())?
+                    && next.membership.parent.as_ref() == Some(parent)
+                    && item_body(&op.key, before.as_deref())?.and_then(|old| old.membership.parent) != next.membership.parent
+                {
+                    reattach.insert(op.key.clone());
+                }
+            }
+        }
+        self.state.repair_replica(view, &reattach)
+    }
 }
 
 fn reflected_ops(image: &Image, local: &Workspace, pending: &BTreeSet<Key>, refresh: &journal::Refresh) -> Result<Vec<crate::model::Op>> {
@@ -337,7 +384,8 @@ fn activate(
             [image.imported],
         )?;
         if !matches!(refresh, journal::Refresh::None) {
-            let mut pending = pending_keys(&tx, image)?;
+            let incoming = captured(&tx, image.imported)?;
+            let mut pending = pending_keys(&tx, image, &incoming)?;
             if let Some(pages) = &image.open_pages {
                 for id in pages.keys() {
                     pending.remove(&Key::v1("item", id));
@@ -358,7 +406,7 @@ fn activate(
             let ops = reflected_ops(image, &local, &pending, &refresh)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
-            let mut repairs = image.state.repair_replica(&mut workspace)?;
+            let mut repairs = image.repair_pending(&mut workspace, &incoming)?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
             let protected = workspace.protect_repaired_today(&repairs, now);
@@ -400,13 +448,21 @@ impl Image {
             self.imported = ordinal;
             self.queue.push_back(intent);
         }
-        let mut restored = BTreeSet::new();
-        let signed = usize::from(self.attempt.is_some());
+        self.exclude_clear(&BTreeSet::new())
+    }
+
+    fn exclude_clear(&mut self, foreign: &BTreeSet<String>) -> Result<()> {
+        let mut restored = foreign.clone();
+        let signed = usize::from(self.attempt.is_some() || self.receipt.is_some());
         for intent in self.queue.iter_mut().skip(signed).rev() {
             if let Action::Capture { restored: ids, .. } = &intent.action {
                 restored.extend(ids.iter().cloned());
             }
-            if !matches!(intent.action, Action::Clear) || restored.is_empty() { continue; }
+            if matches!(intent.action, Action::Clear) {
+                intent.ops.clear();
+                continue;
+            }
+            if !intent.action.clear() || restored.is_empty() { continue; }
             let count = intent.ops.len();
             for i in (0..count).rev() {
                 if restored.contains(&intent.ops[i].key.id) { intent.remove_op(i); }
@@ -416,11 +472,11 @@ impl Image {
                 intent.expires = 0;
             }
         }
-        self.queue.retain(|i| !matches!(i.action, Action::Clear) || !i.ops.is_empty());
+        self.queue.retain(|i| !i.action.clear() || !i.ops.is_empty());
         Ok(())
     }
     fn waiting_clear(&self) -> HashSet<String> {
-        self.queue.iter().filter(|intent| matches!(intent.action, Action::Clear))
+        self.queue.iter().filter(|intent| intent.action.clear())
             .flat_map(|intent| intent.ops.iter().map(|op| op.key.id.clone())).collect()
     }
 
@@ -468,20 +524,10 @@ impl Image {
                 edits: BTreeMap::from([(edit, (0..chunk.len()).collect())]),
                 plan: Plan::Open,
                 id: crypto::random()?,
-                before: chunk
-                    .iter()
-                    .map(|op| {
-                        self.queue.iter().rev()
-                            .flat_map(|intent| intent.ops.iter().rev())
-                            .find(|pending| pending.key == op.key)
-                            .map(|pending| pending.body.clone())
-                            .unwrap_or_else(|| self.state.winning().get(&op.key)
-                                .and_then(|e| e.operation.body.clone()))
-                    })
-                    .collect(),
+                before: vec![None; chunk.len()],
                 ops: chunk.to_vec(),
                 references: vec![],
-                action: Action::Clear,
+                action: Action::ConfirmedClear,
                 local: BTreeMap::new(),
                 expires: 0,
             });
@@ -673,8 +719,9 @@ impl<'a> Replica<'a> {
 
     fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
         replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
-        if let Change::Receive { state, released, local_clear, .. } = &mut change {
+        if let Change::Receive { state, released, local_clear, foreign, .. } = &mut change {
             self.image.import_pending(&tx)?;
+            self.image.protect_clear(state, foreign)?;
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
             self.image.notify_deleted_tabs(state, &tx, local_clear)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);
@@ -1220,9 +1267,17 @@ pub(super) fn capture(
     reading: Option<super::clock::Reading>,
 ) -> Result<()> {
     if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, reading.clone())? {
-        let returned = |id: &str| after.items.contains_key(id) && before.is_archived(id) && !after.is_archived(id);
-        if intent.ops.iter().any(|op| op.key.kind == "item" && returned(&op.key.id)) {
-            let ids: BTreeSet<_> = waiting_clear(db)?.into_iter().filter(|id| returned(id)).collect();
+        if intent.ops.iter().any(|op| op.key.kind == "item"
+            && (before.is_archived(&op.key.id) || after.is_archived(&op.key.id)))
+        {
+            let changed = |id: &String| {
+                if !before.is_archived(id) || !after.is_archived(id) { return true; }
+                let project = |w: &Workspace| records::project_item(w.items[id].clone(), w);
+                let (Some(old), Some(new)) = (project(before), project(after)) else { return true };
+                old.title != new.title || old.kind != new.kind || old.profile != new.profile
+                    || matches!((old.archived_at, new.archived_at), (Some(a), Some(b)) if a != b)
+            };
+            let ids: BTreeSet<_> = waiting_clear(db)?.into_iter().filter(changed).collect();
             if !ids.is_empty() {
                 if let Action::Capture { restored, .. } = &mut intent.action {
                     *restored = ids;
@@ -1325,3 +1380,17 @@ fn captured(db: &Connection, after: i64) -> Result<Vec<(i64, Intent)>> {
 
 #[cfg(test)]
 mod ack_test;
+
+#[cfg(feature = "test-counts")]
+impl Replica<'_> {
+    pub fn save_preview_clear_fixture(&mut self) -> Result<()> {
+        let clear = self.image.queue.front_mut().unwrap();
+        assert!(clear.ops.iter().all(|op| op.verb == Verb::Delete));
+        clear.action = Action::Clear;
+        clear.before = clear.ops.iter().map(|op|
+            self.image.state.winning()[&op.key].operation.body.clone()
+        ).collect();
+        clear.id = crypto::random()?;
+        self.save()
+    }
+}

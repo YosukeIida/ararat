@@ -20,7 +20,7 @@ use ararat_core::{
         merge::LogState,
         pairing::{Joiner, PairingPin, Sponsor},
         roster::Roster,
-        snapshot::{self, Purpose, Snapshot},
+        snapshot::{self, Snapshot},
         transport::{Client, Lease, Request, Response, Transport, base64url},
         wire::*,
     },
@@ -982,88 +982,6 @@ fn recovery_aborts_after_a_lookup_revision_or_hash_disagrees_with_the_signed_boo
         assert!(requests[1].ends_with("/prepare"));
         assert!(requests[2].ends_with("/bootstrap?after=0"));
     }
-}
-
-#[test]
-fn expired_guard_needs_a_checkpoint_before_resealing_the_exact_predecessor() {
-    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
-    let epoch = Arc::new(genesis.epoch().unwrap());
-    let relay = LocalRelay(Mutex::new(Relay {
-        epoch: epoch.clone(),
-        checkpoint: genesis.snapshot,
-        state: LogState::default(),
-        logs: Vec::new(),
-    }));
-    let path = temporary("guard");
-    let backup = temporary("guard-backup");
-    let (db, _) = occupied(&path, "One", "https://example.test/guard");
-    db.sync_backup(backup.clone()).unwrap();
-    let lease = relay.lock().lease([81; 16]);
-    let stage_for = || stage(&relay, &db, &epoch, &genesis.secrets, &genesis.keys);
-    let staged = stage_for();
-    let preview = db
-        .sync_initial_preview(&epoch, &staged, &backup, &Choices::default())
-        .unwrap();
-    db.sync_begin_initial(
-        epoch.clone(),
-        staged,
-        Publication {
-            role: InitialRole::Creator,
-            lease: lease.clone(),
-            approval: preview.approved_content,
-            choices: Choices::default(),
-            backup,
-            device: genesis.keys.candidate().unwrap().id,
-        },
-        NOW,
-    )
-    .unwrap();
-    let first = take_append(
-        db.sync_initial_step(
-            epoch.clone(),
-            stage_for(),
-            lease,
-            genesis.keys.signing.clone(),
-            NOW,
-        )
-        .unwrap(),
-    );
-    let lease = relay.lock().lease([82; 16]);
-    assert!(matches!(
-        db.sync_initial_step(
-            epoch.clone(),
-            stage_for(),
-            lease,
-            genesis.keys.signing.clone(),
-            NOW
-        )
-        .unwrap(),
-        PublicationStep::AwaitingRenewal
-    ));
-    relay.lock().checkpoint = snapshot::seal(
-        &epoch,
-        &LogState::default(),
-        Purpose::Periodic,
-        [83; 16],
-        &genesis.keys.signing,
-    )
-    .unwrap();
-    let lease = relay.lock().lease([82; 16]);
-    let revised = take_append(
-        db.sync_initial_step(
-            epoch.clone(),
-            stage_for(),
-            lease.clone(),
-            genesis.keys.signing.clone(),
-            NOW,
-        )
-        .unwrap(),
-    );
-    assert_ne!(revised.raw, first.raw);
-    assert_ne!(revised.header.name, first.header.name);
-    assert_eq!(revised.header.guard, Some(lease.id));
-    assert_eq!(revised.header.coordinate, first.header.coordinate);
-    assert_eq!(revised.header.previous, first.header.previous);
 }
 
 #[test]

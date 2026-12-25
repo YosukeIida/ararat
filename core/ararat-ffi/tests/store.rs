@@ -27,9 +27,9 @@ fn clearing_the_visible_archive_keeps_each_spaceless_profiles_tabs() {
         store.live_delete_space("w".into(), directory.into()).unwrap();
     }
     store.show_space("w".into(), "space-work".into()).unwrap();
-    let preview = store.sync_clear_archive_preview("w".into()).unwrap();
+    let preview = store.replica_clear_archive_preview("w".into()).unwrap();
     assert_eq!(preview.len(), 1);
-    let cleared = store.confirm_sync_clear_archive("w".into(), preview).unwrap();
+    let cleared = store.confirm_replica_clear_archive("w".into(), preview).unwrap();
     assert!(cleared.archive.is_empty());
     assert_eq!(cleared.spaceless_archives.iter().map(|row| (row.profile.directory.as_str(), row.tab_count))
         .collect::<Vec<_>>(), [("First", 2), ("Second", 1)]);
@@ -49,7 +49,7 @@ fn a_new_space_shows_its_profiles_archive_again_without_sync() {
         assert_eq!(elsewhere.spaceless_archives.len(), 1);
         let summary = &elsewhere.spaceless_archives[0];
         assert_eq!(summary.profile.directory, directory);
-        assert!(!store.sync_clear_archive_preview("w".into()).unwrap().iter().any(|row| row.id == id));
+        assert!(!store.replica_clear_archive_preview("w".into()).unwrap().iter().any(|row| row.id == id));
         assert!(store.restore_item("w".into(), id.clone(), None).is_err());
         store.create_space_in_profile("w".into(), "New".into(), "new".into(), directory.into()).unwrap();
         let shown = store.show_space_selecting("w".into(), "new".into()).unwrap();
@@ -666,9 +666,20 @@ fn set_tab_url_flushes_and_reports_a_write_error() {
 }
 
 fn today_fixture() -> String {
-    FIXTURE.replace("\"parentID\": \"split-1\"", "\"parentID\": \"today-work\"")
-        .replace("\"childrenIds\": [\"tab-a\", \"tab-b\"]", "\"childrenIds\": []")
-        .replace("\"childrenIds\": [\"easel-1\"]", "\"childrenIds\": [\"tab-a\", \"tab-b\", \"easel-1\"]")
+    use serde_json::json;
+    let mut sidebar: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let items = sidebar["sidebar"]["containers"][1]["items"].as_array_mut().unwrap();
+    let split = items.iter().position(|v| v == "split-1").unwrap();
+    items.drain(split..split + 2);
+    for pair in items.chunks_exact_mut(2) {
+        match pair[0].as_str().unwrap() {
+            "pin-work" => pair[1]["childrenIds"] = json!(["folder-docs"]),
+            "today-work" => pair[1]["childrenIds"] = json!(["tab-a", "tab-b", "easel-1"]),
+            "tab-a" | "tab-b" => pair[1]["parentID"] = json!("today-work"),
+            _ => {}
+        }
+    }
+    sidebar.to_string()
 }
 
 #[test]
@@ -1100,7 +1111,7 @@ fn archived_split_count_matches_the_tabs_deleted() {
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None, None).unwrap();
     let archived = store.archive_item("test".into(), "split-1".into()).unwrap();
-    let listed = store.sync_clear_archive_preview("test".into()).unwrap();
+    let listed = store.replica_clear_archive_preview("test".into()).unwrap();
     assert_eq!(listed.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["split-1", "tab-a", "tab-b"]);
     let row = archived.archive.iter().find(|entry| entry.id == "split-1").unwrap();
     assert_eq!(row.tab_count, 2);
@@ -1119,12 +1130,12 @@ fn archive_deletes_that_fail_to_commit_preserve_the_list_and_are_not_retried() {
     let blocker = Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert!(matches!(store.delete_archive_item("test".into(), "tab-a".into()), Err(CoreError::Store { .. })));
-    assert!(matches!(store.confirm_sync_clear_archive("test".into(), store.sync_clear_archive_preview("test".into()).unwrap()), Err(CoreError::Store { .. })));
+    assert!(matches!(store.confirm_replica_clear_archive("test".into(), store.replica_clear_archive_preview("test".into()).unwrap()), Err(CoreError::Store { .. })));
     assert_eq!(store.snapshot("test".into()), before);
     blocker.execute_batch("ROLLBACK").unwrap();
     store.flush().unwrap();
     assert_eq!(records(&path), records_before);
-    assert!(store.confirm_sync_clear_archive("test".into(), store.sync_clear_archive_preview("test".into()).unwrap()).unwrap().archive.is_empty());
+    assert!(store.confirm_replica_clear_archive("test".into(), store.replica_clear_archive_preview("test".into()).unwrap()).unwrap().archive.is_empty());
 }
 
 #[test]
@@ -2208,7 +2219,7 @@ fn archive_groups_and_clear_are_profile_scoped_and_persist_in_one_edit() {
     let conn = Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |row| row.get::<_, i64>(0)).unwrap();
     let before = count();
-    assert!(store.confirm_sync_clear_archive("one".into(), store.sync_clear_archive_preview("one".into()).unwrap()).unwrap().archive.is_empty());
+    assert!(store.confirm_replica_clear_archive("one".into(), store.replica_clear_archive_preview("one".into()).unwrap()).unwrap().archive.is_empty());
     assert_eq!(count(), before + 3);
     drop(store);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();

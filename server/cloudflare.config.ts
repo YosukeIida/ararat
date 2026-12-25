@@ -25,8 +25,7 @@ const compatibilityDate = "2026-12-08";
 
 export default defineConfig(({ mode }) => {
   checkDeploymentEnvironment();
-  const old = mode === "rehearsal-old" || mode === "rehearsal-old-local";
-  const rehearsal = old || ["rehearsal", "rehearsal-local", "rehearsal-probe"].includes(mode ?? "")
+  const rehearsal = ["rehearsal", "rehearsal-local", "rehearsal-probe"].includes(mode ?? "")
     ? target(process.env.REHEARSAL_WORKER, process.env.REHEARSAL_HEX) : undefined;
   const localOrigin = "http://127.0.0.1:" + (process.env.ARARAT_SYNC_HTTP_PORT ?? "18759");
   const probe = mode === "measure-probe";
@@ -69,7 +68,7 @@ export default defineConfig(({ mode }) => {
     key: stagingKey,
   } : {
     name: measure ? measureName : "ararat-sync-local",
-    origin: measure ? measureOrigin : mode === "checkpoint-test" || mode === "http-test" ? `http://127.0.0.1:${process.env.ARARAT_SYNC_HTTP_PORT ?? "18759"}` : `http://127.0.0.1:${Number(process.env.ARARAT_SYNC_TEST_PORT ?? 8787)}`,
+    origin: measure ? measureOrigin : mode === "checkpoint-test" ? `http://127.0.0.1:${process.env.ARARAT_SYNC_HTTP_PORT ?? "18759"}` : `http://127.0.0.1:${Number(process.env.ARARAT_SYNC_TEST_PORT ?? 8787)}`,
     generation: "KysrKysrKysrKysrKysrKw",
     key: localKey,
   };
@@ -78,7 +77,7 @@ export default defineConfig(({ mode }) => {
     worker: {
       name,
       domains: production ? [productionDomain] : [],
-      entrypoint: old ? "../.scratch/rehearsal-9505107e/server/src/worker.ts" : measure ? "./test/measure.ts" : mode === "checkpoint-test" ? "./test/checkpoint-clock.ts" : "./src/worker.ts",
+      entrypoint: measure ? "./test/measure.ts" : mode === "checkpoint-test" ? "./test/checkpoint-clock.ts" : "./src/worker.ts",
       ...(measure && { compatibilityFlags: ["nodejs_als"] }),
       compatibilityDate,
       workersDev: false,

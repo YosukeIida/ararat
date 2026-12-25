@@ -4,12 +4,24 @@ import { createServer as createListener } from "node:net";
 import { createServer } from "vite";
 
 const [argument] = process.argv.slice(2);
-const cycle = argument === "--cycle";
-const checkpoint = cycle || ["--checkpoint", "--lease"].includes(argument);
-if (argument && !checkpoint && argument !== "--staging") throw new Error("Unexpected scenario");
+const large = argument === "--large-cycle";
+const cycle = large || argument === "--cycle";
+const checkpoint = cycle || argument === "--checkpoint";
+if (!checkpoint && argument !== "--staging") throw new Error("Unexpected scenario");
 const staging = argument === "--staging";
-const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
-const tests = cycle ? [
+const scenario = staging ? "staging" : "checkpoint";
+const tests = cycle ? large ? ["sync_actions::cycle_test::split_test::twenty_thousand_unnamed_tabs"] : [
+  "split_test::unnamed_tabs_install",
+  "split_test::move_before_receiving_space_deletion",
+  "split_test::restore_before_setup_requires_installed_replica",
+  "split_test::restore_before_receiving_folder_deletion",
+  "split_test::move_into_local_folder_during_space_deletion",
+  "split_test::restore_while_receiving_folder_deletion",
+  "split_test::arc_import_on_both_macs",
+  "split_test::arc_before_receiving",
+  "split_test::arc_removed_original",
+  "split_test::arc_removed_copy",
+  "split_test::arc_small_folder_move_reaches_peer",
   "recovery_after_base_collection",
   "removal_after_base_collection",
   "old_relay_sync_400",
@@ -280,8 +292,6 @@ const tests = cycle ? [
   "join_rejects_stale_approval",
   "approved_join_survives_continuous_edits",
   "replica_pairing_from_recent_proof",
-  "browsing_during_receive",
-  "arc_reimport_before_sending_deletions",
   "large_arc_import",
   "held_parent_deleted",
   "replacement_test::forged_roster_before_proof",
@@ -370,7 +380,11 @@ const tests = cycle ? [
   "split_test::delete_inner_folder_concurrently",
   "split_test::delete_folder_keeps_an_exempt_tab",
   "split_test::third_mac_away_for_a_year",
-  "split_test::losses_allow_clearing_what_the_same_mac_archived",
+  "split_test::clear_keeps_a_tab_restored_by_a_peer_until_confirmed_again",
+  "split_test::shown_tab_cleared_before_join_and_space_deletion",
+  "split_test::clear_restored_split_after_closing_panes",
+  "split_test::split_check_allows_a_pane_a_peer_moved_out",
+  "split_test::split_check_catches_a_late_pane_left_behind",
   "split_test::losses_catch_a_restore_cleared_from_the_archive_of_another_mac",
   "split_test::losses_catch_a_restore_cleared_after_its_folder_was_deleted",
   "split_test::lost_offline_tab",
@@ -382,6 +396,10 @@ const tests = cycle ? [
   "split_test::restore_nested",
   "split_test::restore_after_join",
   "split_test::move_out_before_deletion",
+  "split_test::pending_pane_in_removed_folder",
+  "split_test::clear_today_undone_after_the_tab_moved_to_a_deleted_space",
+  "split_test::restore_after_the_tab_moved_to_a_deleted_space",
+  "split_test::live_undo_never_saw_the_space",
   "split_test::split_in_removed_folder",
   "split_test::inner_in_removed_folder",
   "split_test::legacy_genesis",
@@ -625,9 +643,16 @@ const tests = cycle ? [
   "split_test::select_deleted_tab_then_collect",
   "split_test::reimport_after_collection",
   "split_test::reimport_after_expiry_and_collection",
+  "split_test::archive_expiry_notices",
+  "split_test::expiry_other_profile",
   "split_test::quiet_receive_after_dismissing_a_restore_reloads_once",
   "split_test::quiet_receive_preserves_offline_and_daily_page_limit",
   "split_test::second_writer_advancing_during_page_does_not_fork",
+  "split_test::browsing_across_interrupted_pages",
+  "split_test::ticking_page_title_reaches_peer",
+  "split_test::move_while_receiving_folder_deletion",
+  "split_test::edits_after_unsent_commit",
+  "split_test::reimport_before_deletions_leave_this_mac",
   "split_test::quiet_receive_rechecks_local_edits_and_reuses_the_page",
   "split_test::quiet_receive_defers_archive_expiry_until_ack",
   "split_test::expiry_resumes_after_restart_without_counting_the_first_batch_twice",
@@ -647,6 +672,58 @@ const tests = cycle ? [
   "split_test::row_delete_restore",
   "split_test::row_delete_split",
   "split_test::row_delete_profile_and_pin",
+  "split_test::clear_after_separating_a_sibling_of_an_archived_pane",
+  "split_test::clear_folder_extend",
+  "split_test::clear_folder_extend_lost",
+  "split_test::clear_folder_local",
+  "split_test::clear_folder_move",
+  "split_test::clear_folder_own",
+  "split_test::clear_folder_own_lost",
+  "split_test::clear_folder_rename",
+  "split_test::clear_folder_rename_lost",
+  "split_test::clear_folder_restore",
+  "split_test::clear_folder_restore_after",
+  "split_test::clear_folder_restore_lost",
+  "split_test::clear_folder_restore_rotation",
+  "split_test::clear_pane_after_peer_clears_its_split",
+  "split_test::clear_split_folder_delete",
+  "split_test::clear_split_folder_reclose",
+  "split_test::clear_split_local_reclose",
+  "split_test::clear_split_parent_before_rotation",
+  "split_test::clear_split_reclose",
+  "split_test::clear_split_space_rename",
+  "split_test::clear_after_parent_changes_profile",
+  "split_test::clear_after_peer_moves_the_deleted_folder",
+  "split_test::empty_split::clear_after_peer_moves_the_split_a_pane_left",
+  "split_test::empty_split::clear_1095614",
+  "split_test::empty_split::clear_imported_split",
+  "split_test::split_parts::initial_publication",
+  "split_test::split_parts::joining_publication",
+  "split_test::split_parts::after_arc_import",
+  "split_test::split_parts::pane_added_before_empty_split_cleanup",
+  "split_test::split_parts::split_check_sees_a_pane_only_in_the_shared_rows",
+  "split_test::empty_split::clear_last_panes",
+  "split_test::empty_split::delete_last_row",
+  "split_test::empty_split::separate_deletes",
+  "split_test::empty_split::peer_added_pane",
+  "split_test::empty_split::expiry_restart",
+  "split_test::empty_split::oversized_restart",
+  "split_test::empty_split::pending_install_waits_for_cancel",
+  "split_test::empty_split::one_protected_pane",
+  "split_test::empty_split::undo_before_signature",
+  "split_test::empty_split::clear_across_chunks",
+  "split_test::empty_split::delete_containers_of_empty_splits",
+  "split_test::clear_tab_of_a_folder_a_peer_deleted",
+  "split_test::clear_unsent_pane_after_peer_deletes_its_space",
+  "split_test::clear_preview_unsigned",
+  "split_test::clear_preview_rejected",
+  "split_test::clear_during_rotation_rename",
+  "split_test::clear_during_rotation_reclose",
+  "split_test::clear_during_receive_rename",
+  "split_test::clear_pending_parent_after_lost_move_reply",
+  "split_test::clear_pending_into_split",
+  "split_test::clear_pending_into_folder",
+  "split_test::clear_pending_out_of_folder",
   "split_test::clear_pending_solo",
   "split_test::clear_pending_undo",
   "split_test::clear_pending_restore",
@@ -678,49 +755,39 @@ const tests = cycle ? [
   "split_test::small_reorder",
   "split_test::import_margin",
   "split_test::first_peer_commit_after_check",
-  "title_changes_on_every_request_allow_receive",
-  "lease_blocks_writes_but_not_receive",
-  "receiving_a_folder_deletion_excludes_tab_moves_until_signing",
-  "publication_duplicate_approval_keeps_the_live_lease",
-  "publication_missing_append",
-  "publication_lost_receipt",
-  "publication_lost_checkpoint_release",
-  "daily_history_resumes_after_restart",
-  "daily_history_during_join",
-  "receive_cost_and_interruption",
-].map(name => "sync_actions::cycle_test::" + name) : [
-  ...(argument === "--checkpoint" ? [
-    "state::rotation_requests",
-    "state::recovery::phrase_without_other_macs",
-    "state::recovery::changed_merge_or_roster_requires_review",
-    "state::recovery::full_roster_requires_removal",
-    "state::recovery::lost_add_and_install",
-    "state::recovery::lost_recovery_switch_and_install",
-    "state::rotation_switch::late_renew",
-    "state::rotation_switch::late_abort",
-    "state::rotation_switch::missing_pin",
-    "state::rotation_switch::writing",
-    "state::rotation_switch::refused_freeze",
-    "state::rotation_switch::random_interruptions",
-    "state::rotation_switch::remove_before_first_ack",
-    "state::rotation_switch::change_phrase",
-    "state::rotation_switch::lost_switch_followed_by_admission_and_rotation",
-    "state::rotation_switch::lost_switch_followed_by_removal",
-    "state::rotation_switch::remove_and_change_phrase",
-    "sync::replica::ack_test::reset_test::collected_rotation_stops_after_admission_http",
-    "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
-    "sync::replica::ack_test::reset_test::replacement_reset_roster_http",
-    "sync::replica::ack_test::reset_test::collected_base_reset_http",
-    "sync::replica::ack_test::reset_test::collection_advances_during_reset_http",
-    "sync::replica::ack_test::reset_test::recreation_after_rotation_http",
-    "sync::replica::ack_test::reset_test::reset_writer_rotates_then_recreates_below_known_deletion_http",
-    "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_after_collection_http",
-    "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_before_collection_http",
-    "sync::replica::ack_test::reset_test::archive_expiry_waits_for_recovery_http",
-    "sync::replica::ack_test::reset_test::collection_before_the_slot_allows_recreation_but_discards_restore_http",
-    "sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "sync::replica::ack_test::reset_test::collected_admission_http", "sync::replica::ack_test::reset_test::collected_reset_http", "sync::replica::ack_test::reset_test::long_absence_without_hint_http", "sync::replica::ack_test::reset_test::lost_response_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites"] : []),
-  checkpoint ? "checkpoint::checkpoint_continuity" + (argument === "--lease" ? "_recovers_lost_lease_after_restart" : "")
-    : "signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store",
+].map(name => "sync_actions::cycle_test::" + name) : staging ? [
+  "state::rotation_switch::signed_edit_reaches_peer_once",
+] : [
+  "state::rotation_switch::signed_edit_reaches_peer_once",
+  "state::rotation_requests",
+  "state::recovery::phrase_without_other_macs",
+  "state::recovery::changed_merge_or_roster_requires_review",
+  "state::recovery::full_roster_requires_removal",
+  "state::recovery::lost_add_and_install",
+  "state::recovery::lost_recovery_switch_and_install",
+  "state::rotation_switch::late_renew",
+  "state::rotation_switch::late_abort",
+  "state::rotation_switch::missing_pin",
+  "state::rotation_switch::writing",
+  "state::rotation_switch::refused_freeze",
+  "state::rotation_switch::random_interruptions",
+  "state::rotation_switch::remove_before_first_ack",
+  "state::rotation_switch::change_phrase",
+  "state::rotation_switch::lost_switch_followed_by_admission_and_rotation",
+  "state::rotation_switch::lost_switch_followed_by_removal",
+  "state::rotation_switch::remove_and_change_phrase",
+  "sync::replica::ack_test::reset_test::collected_rotation_stops_after_admission_http",
+  "sync::replica::ack_test::reset_test::rotation_reset_roster_http",
+  "sync::replica::ack_test::reset_test::replacement_reset_roster_http",
+  "sync::replica::ack_test::reset_test::collected_base_reset_http",
+  "sync::replica::ack_test::reset_test::collection_advances_during_reset_http",
+  "sync::replica::ack_test::reset_test::recreation_after_rotation_http",
+  "sync::replica::ack_test::reset_test::reset_writer_rotates_then_recreates_below_known_deletion_http",
+  "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_after_collection_http",
+  "sync::replica::ack_test::reset_test::recreation_by_a_mac_that_joined_before_collection_http",
+  "sync::replica::ack_test::reset_test::archive_expiry_waits_for_recovery_http",
+  "sync::replica::ack_test::reset_test::collection_before_the_slot_allows_recreation_but_discards_restore_http",
+  "sync::replica::ack_test::review_capacity_507_http", "sync::replica::ack_test::quota_http", "sync::replica::ack_test::reset_test::collected_admission_http", "sync::replica::ack_test::reset_test::collected_reset_http", "sync::replica::ack_test::reset_test::long_absence_without_hint_http", "sync::replica::ack_test::reset_test::lost_response_http", "state::two_writers", "state::receive_before_admission", "state::receive_across_admission", "state::overwritten_across_admission", "state::two_admissions_with_overwrite", "state::two_admissions_without_overwrite", "state::three_admissions_with_overwrites",
 ];
 
 if (!staging) {
@@ -735,9 +802,9 @@ const pastFailures = [
   501, 504, 505, 506, 507, 508, 509, 512, 514, 516, 518, 528, 529, 533, 534, 538, 540, 547, 550, 551, 552, 554, 556, 557, 558, 560, 561, 562, 565, 568, 569, 570, 572, 573, 577, 579, 580, 634, 40168, 40182, 40198, 40352, 40446, 40462,
 ];
 const { ARARAT_RANDOM_SEED: first, ARARAT_RANDOM_COUNT: count } = process.env;
-const custom = cycle && (first !== undefined || count !== undefined);
+const custom = cycle && !large && (first !== undefined || count !== undefined);
 const runs = custom ? [] : tests.map(test => ({ test }));
-if (cycle) {
+if (cycle && !large) {
   const past = first === "past";
   const start = BigInt(past ? "0" : first ?? "501");
   const length = past ? pastFailures.length : custom ? Number(count ?? 1) : 2;
@@ -751,7 +818,7 @@ if (cycle) {
 for (const { test, seed } of runs) {
   if (seed) console.error(`ARARAT_RANDOM_SEED=${seed} ARARAT_RANDOM_COUNT=1`);
   const server = await createServer(staging ? { mode: "staging-probe" } : {
-    mode: checkpoint ? "checkpoint-test" : "http-test", server: { port: Number(process.env.ARARAT_SYNC_HTTP_PORT) },
+    mode: "checkpoint-test", server: { port: Number(process.env.ARARAT_SYNC_HTTP_PORT) },
   });
   try {
     await server.listen();

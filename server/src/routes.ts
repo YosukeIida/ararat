@@ -26,14 +26,8 @@ export type Route =
   | (Target & { kind: "pair"; pair: Bytes })
   | (Group & { kind: "pair-create"; pair: Bytes })
   | (Group & { kind: "bootstrap"; after: bigint })
-  | (Group & { kind: "membership" | "stage" | "checkpoint" | "lease" })
-  | (Group & { kind: "chunk"; stage: Bytes; index: number })
-  | (Epoch & { kind: "slot" | "commit" | "release" | "page" | "state-ack" | "base" })
-  | (Epoch & { kind: "append" | "blob" | "manifest"; name: Bytes })
-  | (Epoch & { kind: "heads" | "ack" | "limits" | "claim" | "claims" })
-  | (Epoch & { kind: "bulk"; names: Bytes[] })
-  | (Epoch & { kind: "log-range" | "proof-range"; device: Bytes; after: bigint; through: bigint; chain: Bytes })
-  | (Epoch & { kind: "stream" | "proofs"; device: Bytes; after: bigint; limit: bigint });
+  | (Group & { kind: "membership" })
+  | (Epoch & { kind: "slot" | "commit" | "release" | "page" | "state-ack" | "base" | "limits" });
 
 export function bodyLimit(route: Route): number {
   switch (route.kind) {
@@ -41,12 +35,10 @@ export function bodyLimit(route: Route): number {
     case "base": case "freeze": case "renew": case "abort": return 256;
     case "upload": return chunkBytes + 64;
     case "switch": case "commit": return logBytes;
-    case "append": return logBytes + 512;
-    case "chunk": return chunkBytes + 512;
-    case "membership": case "recover": case "checkpoint": return 128 * 1024;
+    case "membership": case "recover": return 128 * 1024;
     case "create": return controlBytes;
     case "pair": return 4608;
-    case "lease": case "stage": case "prepare": case "pair-create": case "ack": case "claim": return 256;
+    case "prepare": case "pair-create": return 256;
     default: return 0;
   }
 }
@@ -63,9 +55,9 @@ export function route(request: Request, origin: string): Route {
     requireThat(kind === "freeze" || kind === "upload" || kind === "renew" || kind === "abort" || kind === "switch");
     return { kind, target, group: id(rotation[1], 16) };
   }
-  if (method === "POST" && (target === "/v1/groups" || target === "/v2/groups")) return { kind: "create", target };
-  if (/^\/v[12]\/recovery\//.test(target)) {
-    const lookup = /^\/v[12]\/recovery\/([A-Za-z0-9_-]+)(?:\/(prepare|devices))?$/.exec(target);
+  if (method === "POST" && target === "/v2/groups") return { kind: "create", target };
+  if (/^\/v2\/recovery\//.test(target)) {
+    const lookup = /^\/v2\/recovery\/([A-Za-z0-9_-]+)(?:\/(prepare|devices))?$/.exec(target);
     requireThat(lookup && method === (lookup[2] ? "POST" : "GET"), 401);
     return {
       kind: lookup[2] === "prepare" ? "prepare" : lookup[2] ? "recover" : "recovery",
@@ -74,7 +66,7 @@ export function route(request: Request, origin: string): Route {
   }
   const retired = /^\/v1\/retired\/([A-Za-z0-9_-]+)$/.exec(target);
   if (retired && method === "GET") return { kind: "retired", target, group: id(retired[1], 16, 404) };
-  const pair = /^\/v[12]\/pair\/([A-Za-z0-9_-]+)$/.exec(target);
+  const pair = /^\/v2\/pair\/([A-Za-z0-9_-]+)$/.exec(target);
   if (pair && (method === "GET" || method === "POST")) return { kind: "pair", target, pair: id(pair[1], 16, 404) };
 
   const state = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/epochs\/([0-9]+)\/(slot|commit|release|page|ack|base)$/.exec(target);
@@ -83,8 +75,7 @@ export function route(request: Request, origin: string): Route {
     requireThat(kind === "slot" || kind === "commit" || kind === "release" || kind === "page" || kind === "state-ack" || kind === "base", 404);
     return { kind, target, group: id(state[1], 16, 404), epoch: decimal(state[2], 1n) };
   }
-  if (target.startsWith("/v2/")) requireThat(/^\/v2\/groups\/[^/]+\/(bootstrap\?|pair\/|membership$|epochs\/[0-9]+\/limits$)/.test(target), 404);
-  const groupPath = /^\/v[12]\/groups\/([A-Za-z0-9_-]+)\/(.+)$/.exec(url.pathname);
+  const groupPath = /^\/v2\/groups\/([A-Za-z0-9_-]+)\/(.+)$/.exec(url.pathname);
   requireThat(groupPath, 404);
   const group = id(groupPath[1], 16, 404);
   const rest = groupPath[2];
@@ -95,62 +86,13 @@ export function route(request: Request, origin: string): Route {
     return { ...scope, kind: "bootstrap", after: decimal(cursor[1], 0n) };
   }
   if (method === "POST" && !url.search) {
-    switch (rest) {
-      case "membership": return { ...scope, kind: "membership" };
-      case "snapshot-stage": return { ...scope, kind: "stage" };
-      case "snapshots": return { ...scope, kind: "checkpoint" };
-      case "exclusive-lease": return { ...scope, kind: "lease" };
-    }
+    if (rest === "membership") return { ...scope, kind: "membership" };
     const pair = /^pair\/([A-Za-z0-9_-]+)$/.exec(rest);
     if (pair) return { ...scope, kind: "pair-create", pair: id(pair[1], 16, 404) };
   }
-  const staged = /^snapshot-stage\/([A-Za-z0-9_-]+)\/([^/]+)$/.exec(rest);
-  if (staged && method === "PUT" && !url.search) {
-    const index = decimal(staged[2], 0n);
-    requireThat(index < 900n);
-    return { ...scope, kind: "chunk", stage: id(staged[1], 16, 404), index: Number(index) };
-  }
-
-  const path = /^epochs\/([^/]+)\/(blobs|snapshots|proofs|ack|limits|limit-claims|log-range|proof-range)(?:\/([A-Za-z0-9_-]+))?$/.exec(rest);
-  requireThat(path, 404);
-  const epoch = { ...scope, epoch: decimal(path[1], 1n) };
-  if (path[3]) {
-    const name = id(path[3], 32, 404);
-    requireThat(!url.search && (path[2] === "blobs" || path[2] === "snapshots"), 404);
-    if (method === "GET") return { ...epoch, kind: path[2] === "blobs" ? "blob" : "manifest", name };
-    requireThat(method === "PUT" && path[2] === "blobs", 404);
-    return { ...epoch, kind: "append", name };
-  }
-  if (path[2] === "log-range" || path[2] === "proof-range") {
-    requireThat(method === "GET", 404);
-    const range = /^\?device=([A-Za-z0-9_-]+)&after=([^&]+)&through=([^&]+)&chain=([A-Za-z0-9_-]+)$/.exec(url.search);
-    requireThat(range);
-    const after = decimal(range[2], 0n);
-    const through = decimal(range[3], 1n);
-    requireThat(after <= through);
-    return { ...epoch, kind: path[2], device: id(range[1], 32), after, through, chain: id(range[4], 32) };
-  }
-  if (path[2] === "limit-claims" && !url.search && (method === "POST" || method === "GET")) {
-    return { ...epoch, kind: method === "POST" ? "claim" : "claims" };
-  }
-  if (path[2] === "limits" && method === "GET" && !url.search) return { ...epoch, kind: "limits" };
-  if (path[2] === "ack" && method === "POST" && !url.search) return { ...epoch, kind: "ack" };
-  requireThat(method === "GET" && (path[2] === "blobs" || path[2] === "proofs"), 404);
-  if (path[2] === "blobs" && !url.search) return { ...epoch, kind: "heads" };
-  const bulk = path[2] === "blobs" && /^\?names=([A-Za-z0-9_,-]+)$/.exec(url.search);
-  if (bulk) {
-    const keys = bulk[1].split(",");
-    requireThat(keys.length <= 8 && new Set(keys).size === keys.length);
-    return { ...epoch, kind: "bulk", names: keys.map(key => id(key, 32)) };
-  }
-  const list = /^\?device=([A-Za-z0-9_-]+)&after=([^&]+)&limit=([^&]+)$/.exec(url.search);
-  requireThat(list);
-  const limit = decimal(list[3], 1n);
-  requireThat(limit <= 32n);
-  return {
-    ...epoch, kind: path[2] === "proofs" ? "proofs" : "stream", limit,
-    device: id(list[1], 32), after: decimal(list[2], 0n),
-  };
+  const limits = /^epochs\/([0-9]+)\/limits$/.exec(rest);
+  requireThat(limits && method === "GET" && !url.search, 404);
+  return { ...scope, kind: "limits", epoch: decimal(limits[1], 1n) };
 }
 
 export interface Proof {
@@ -179,7 +121,7 @@ export function recoveryReadProof(request: Request) {
 }
 
 export function epochRead(target: Route): boolean {
-  return ["base", "state-ack", "page", "slot", "commit", "release", "blob", "bulk", "heads", "limits", "claims", "manifest", "stream", "proofs", "log-range", "proof-range"].includes(target.kind);
+  return "epoch" in target;
 }
 
 export function proof(request: Request, target: Route): Proof {
@@ -189,7 +131,7 @@ export function proof(request: Request, target: Route): Proof {
   const needsEpoch = epochRead(target);
   const recovery = request.headers.has("Ararat-Auth-Recovery-Admit-Proof");
   requireThat(needsEpoch === request.headers.has("Ararat-Auth-Epoch-Proof") &&
-    (!recovery || ["prepare", "recover", "lease", "stage", "chunk", "freeze", "renew", "abort", "upload", "switch"].includes(target.kind)) &&
+    (!recovery || ["prepare", "recover", "freeze", "renew", "abort", "upload", "switch"].includes(target.kind)) &&
     ((target.kind !== "prepare" && target.kind !== "recover") || recovery), 401);
   return {
     timestamp,
@@ -209,7 +151,7 @@ export async function authenticate(
   request: Request, origin: string, route: Route, proof: Proof, body: Bytes,
   key: Bytes, epochKey: Bytes | null, recoveryKey: Bytes | null = null,
 ) {
-  const domain = route.target.startsWith("/v2/") ? "ararat-sync/v2/request" : "ararat-sync/v1/request";
+  const domain = "ararat-sync/v2/request";
   const digest = await hash(body);
   const scope = [
     request.method, origin, route.target, principal(route, proof),

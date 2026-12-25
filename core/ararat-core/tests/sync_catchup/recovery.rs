@@ -563,40 +563,6 @@ fn prolonged_outage_keeps_edits_across_quit_and_recovers_on_the_same_connection(
 }
 
 #[test]
-fn recovery_alone_advances_the_anchor_on_local_write_and_sample() {
-    use ararat_core::sync::clock::{Reading, Sample};
-    for sample in [false, true] {
-        let (mut world, mut macs) = World::new(2);
-        let tab = home(&mut world, &mut macs);
-        let mac = &mut macs[0];
-        mac.reopen(false);
-        let ops = mac.ws.set_tab_url(&tab, "https://recovered.test").unwrap();
-        mac.write(ops);
-        mac.reopen(true);
-        let generation = mac.store().independent_pins().unwrap().unwrap().generation;
-        if sample {
-            mac.store()
-                .sync_record_sample(Sample {
-                    reading: Reading {
-                        boot: "fixture".into(),
-                        monotonic_millis: 0,
-                    },
-                    relay_millis: now(),
-                })
-                .unwrap();
-        } else {
-            let ops = mac.ws.set_section_collapsed("home", true).unwrap();
-            mac.write(ops);
-        }
-        assert_eq!(mac.store().sync_pending().unwrap().queued, 1);
-        assert_eq!(
-            mac.store().independent_pins().unwrap().unwrap().generation,
-            generation + 1
-        );
-    }
-}
-
-#[test]
 fn recovered_activity_preserves_the_older_minute_and_caps_future_time() {
     use ararat_core::sync::clock::{Reading, Sample};
     for sample in [false, true] {
@@ -673,53 +639,6 @@ fn legacy_edit_over_an_unbound_destination_stays_local() {
     macs[0].write(ops);
     world.settle(&mut macs).unwrap();
     assert_eq!(macs[1].ws.routing_default, local);
-}
-
-#[test]
-fn recovered_log_lists_space_folder_and_child_in_dependency_order() {
-    let (mut world, mut macs) = World::new(2);
-    home(&mut world, &mut macs);
-    let mac = &mut macs[0];
-    mac.reopen(false);
-    let mut ops = mac.ws.create_space("w", "Trip", "trip").unwrap();
-    ops.extend(mac.ws.create_tab("w", "https://trip.test").unwrap());
-    let child = mac.ws.selected("w").unwrap().to_owned();
-    let pinned = mac
-        .ws
-        .spaces
-        .iter()
-        .find(|s| s.id == "trip")
-        .unwrap()
-        .pinned
-        .clone();
-    ops.extend(
-        mac.ws
-            .create_folder("z-folder", "F", &pinned, 0, &[child.clone()])
-            .unwrap(),
-    );
-    mac.write(ops);
-    mac.reopen(true);
-    world.install(mac).unwrap();
-    let mut state = mac.store().sync_state().unwrap();
-    assert!(world.push(mac).unwrap());
-    let log = world.logs.last().unwrap();
-    let opened = world.epoch.open(&log.raw, &log.header.name).unwrap();
-    let batch = state.admit(&world.epoch, opened, now()).unwrap().unwrap();
-    let keys: Vec<_> = batch
-        .log
-        .operations
-        .into_iter()
-        .map(|op| op.key)
-        .filter(|k| k.kind == "space" || k.kind == "item")
-        .collect();
-    assert_eq!(
-        keys,
-        [
-            Key::v1("space", "trip"),
-            Key::v1("item", "z-folder"),
-            Key::v1("item", &child)
-        ]
-    );
 }
 
 #[test]

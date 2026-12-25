@@ -419,7 +419,7 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
             && probe.profileMarker("sync-setup-heading")?.text == "Set up sync"
             && create.text == "Create a sync group" && create.enabled && !create.frame.isEmpty
     }
-    #expect(!store.syncActive())
+    #expect(!store.replicaActive())
 }
 
 @Test @MainActor

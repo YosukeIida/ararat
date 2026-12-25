@@ -417,62 +417,6 @@ fn private_edits_never_project_and_have_no_sync_store() {
 }
 
 #[test]
-fn only_an_authenticated_unknown_envelope_pauses_the_store() {
-    use ararat_core::sync::{
-        crypto::{digest, sign},
-        wire::{LOG_LIMIT, array, bytes, decode, encode, text, uint},
-    };
-    let (epoch, genesis, _, _) = fixture();
-    let path = temporary("unknown-version");
-    let (store, _) = store(&path, &A, &epoch, &genesis, "Default");
-    let sealed = seal(&store.sync_state().unwrap(), &epoch, &B, Vec::new(), 30);
-    let decoded = decode(&sealed.raw, LOG_LIMIT).unwrap();
-    let parts = decoded.as_array().unwrap();
-    let mut header = parts[0].as_array().unwrap().clone();
-    header[0] = uint(2);
-    let header = array(header);
-    let unsigned = encode(&array([
-        header.clone(),
-        parts[1].clone(),
-        parts[2].clone(),
-        parts[3].clone(),
-    ]));
-    assert!(
-        store
-            .receive_sync(epoch.clone(), sealed.header.name, unsigned, 30)
-            .is_err()
-    );
-    assert!(!store.sync_pending().unwrap().paused);
-
-    let signature = sign(
-        &B,
-        &array([
-            text("ararat-sync/v1/blob"),
-            header.clone(),
-            parts[1].clone(),
-            bytes(digest(parts[2].as_bytes().unwrap())),
-        ]),
-    );
-    let signed = encode(&array([
-        header,
-        parts[1].clone(),
-        parts[2].clone(),
-        bytes(signature),
-    ]));
-    assert!(
-        store
-            .receive_sync(epoch.clone(), sealed.header.name, signed, 30)
-            .unwrap_err()
-            .0
-            .contains("Unsupported")
-    );
-    drop(store);
-    let (store, _) = reopen(&path);
-    assert!(store.sync_pending().unwrap().paused);
-    assert!(store.sync_state().unwrap().heads().is_empty());
-}
-
-#[test]
 fn member_sends_split_archived_in_a_deleted_folder() {
     let (epoch, genesis, _, _) = fixture();
     let (origin, mut ws) = store(&temporary("split-origin"), &A, &epoch, &genesis, "Default");
@@ -520,38 +464,4 @@ fn member_creates_and_deletes_space_with_a_plain_tab_in_one_write() {
     origin.write_confirmed(ops).unwrap();
     drain(&origin, &peer, &epoch, now_millis());
     assert!(reopen(&path).1.is_archived(&tab));
-}
-
-#[test]
-fn receipt_rewrites_only_the_changed_wire_key() {
-    let (epoch, genesis, _, _) = fixture();
-    let path = temporary("frontier-rows");
-    let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
-    let (peer, _) = store(&temporary("frontier-peer"), &B, &epoch, &genesis, "Default");
-    db.write_confirmed(ws.create_space("w", "One", "one").unwrap())
-        .unwrap();
-    drain(&db, &peer, &epoch, now_millis());
-    let sql = Connection::open(&path).unwrap();
-    sql.execute_batch("CREATE TABLE changed(kind TEXT);
-        CREATE TRIGGER inserted AFTER INSERT ON sync_frontier BEGIN INSERT INTO changed VALUES (new.kind); END;
-        CREATE TRIGGER updated AFTER UPDATE ON sync_frontier BEGIN INSERT INTO changed VALUES (new.kind); END;
-        CREATE TRIGGER removed AFTER DELETE ON sync_frontier BEGIN INSERT INTO changed VALUES (old.kind); END;").unwrap();
-    db.write_confirmed(ws.rename_space("one", "Two").unwrap())
-        .unwrap();
-    drain(&db, &peer, &epoch, now_millis());
-    let keys = sql
-        .prepare("SELECT kind FROM changed")
-        .unwrap()
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(keys, ["space_title"]);
-    drop(db);
-    let (db, view) = reopen(&path);
-    assert_eq!(view.spaces[0].title, "Two");
-    assert_eq!(
-        db.sync_state().unwrap().frontiers(),
-        peer.sync_state().unwrap().frontiers()
-    );
 }

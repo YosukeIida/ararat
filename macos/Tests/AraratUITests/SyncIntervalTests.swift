@@ -184,22 +184,20 @@ import Testing
         #expect(!pace.ready(at: now))
     }
     #expect(pace.ready(at: start + .seconds(7)))
-    for error in ["Sync is busy. Retry in 137 seconds.", "Waiting for the exclusive sync lease. It expires in 137 seconds unless renewed."] {
-        let deadline = pace.failed(error, at: start, jitter: 2)
-        #expect(deadline == start + .seconds(139))
-        pace.activity(true, at: start + .seconds(5), wake: true)
-        pace.reconnected(at: start + .seconds(6))
-        pace.retry(at: start + .seconds(7))
-        #expect(!pace.ready(at: start + .seconds(138)))
-        #expect(pace.ready(at: deadline))
-    }
+    let deadline = pace.failed("Sync is busy. Retry in 137 seconds.", at: start, jitter: 2)
+    #expect(deadline == start + .seconds(139))
+    pace.activity(true, at: start + .seconds(5), wake: true)
+    pace.reconnected(at: start + .seconds(6))
+    pace.retry(at: start + .seconds(7))
+    #expect(!pace.ready(at: start + .seconds(138)))
+    #expect(pace.ready(at: deadline))
     pace.writesAfter = start + .seconds(300)
     pace.retry(at: start + .seconds(200))
     #expect(!pace.send(.edit, at: start + .seconds(200), flush: true))
     #expect(pace.send(.edit, at: start + .seconds(300)))
 }
 
-@Test func leaseWaitDoesNotCountAsStopped() {
+@Test func relayWaitDoesNotCountAsStopped() {
     var status = WorkspaceSyncStatus()
     status.active = true
     status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 1, sealed: 0,
@@ -214,32 +212,19 @@ import Testing
     #expect(status.dailyLimitMessage == nil)
 }
 
-@Test func retryLeasePreservesRateLimit() {
-    let start = ContinuousClock.now
-    var status = WorkspaceSyncStatus()
-    status.active = true
-    status.waitingForLease = true
-    #expect(!status.canRetry)
-    var pace = SyncPace(now: start)
-    pace.writesAfter = start + .seconds(1800)
-    pace.retryAfter = start + .seconds(60)
-    pace.retryLease(at: start + .seconds(1))
-    #expect(!pace.send(.edit, at: start + .seconds(59)))
-    #expect(pace.send(.edit, at: start + .seconds(60)))
-    #expect(pace.send(.visits, at: start + .seconds(60)))
-}
-
 @Test func sendLimitsWithoutResumeTime() {
     let limit = SyncDailyLimit(reset: nil)
     #expect(limit.message(reason: .capacity) == "Sync storage is full. Edits stay on this Mac. Ararat tries again later.")
     #expect(limit.message(reason: .interval) == "Ararat is sending edits less often today. Edits stay on this Mac and are sent later.")
 }
 
-@Test func leaseWaitCapsTheJitterWithoutShorteningOtherDelays() {
-    #expect(SyncPace.writeDelay(1800, lease: true, jitter: 3) == 60)
-    #expect(SyncPace.writeDelay(59, lease: true, jitter: 2) == 60)
-    #expect(SyncPace.writeDelay(10, lease: true, jitter: 2) == 12)
-    #expect(SyncPace.writeDelay(300, lease: false, jitter: 2) == 302)
+@Test func replicaWriteDelayUsesRelayTime() {
+    let now = ContinuousClock.now
+    var pace = SyncPace(now: now)
+    pace.waitForReplica(retryAt: 1300, relayNow: 1000, at: now)
+    #expect(pace.writesAfter == now + .seconds(300))
+    pace.waitForReplica(retryAt: 999, relayNow: 1000, at: now)
+    #expect(pace.writesAfter == now)
 }
 
 @Test func reconnectRetriesEditsWithoutExtendingTheWindow() {
@@ -305,16 +290,6 @@ import Testing
     pace.received(at: now, jitter: 0)
     #expect(pace.failed("Relay returned HTTP 503", at: now, jitter: 0) == now + .seconds(6))
     #expect(pace.failed("Relay request failed", at: now, jitter: 0) == now + .seconds(15))
-}
-
-@Test func historyLimitShowsLocalResumeTimeWithoutDelayingWrites() {
-    var status = WorkspaceSyncStatus()
-    let reset = Date(timeIntervalSince1970: 1_999_987_200)
-    status.historyResume = reset
-    #expect(status.historyMessage(at: reset.addingTimeInterval(-1))?.contains(
-        reset.formatted(date: .abbreviated, time: .shortened)) == true)
-    #expect(status.historyMessage(at: reset) == nil)
-    #expect(status.retryAt == nil && status.dailyLimit == nil)
 }
 
 @Test func replicaFailuresBackOffAndRespectRecovery() {

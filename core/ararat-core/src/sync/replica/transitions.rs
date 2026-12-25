@@ -658,7 +658,7 @@ impl Replica<'_> {
         let committed = if self.image.attempt.is_some() || self.image.receipt.is_some() {
             let proof = decode(&proofs[0], LOG_LIMIT)?;
             let matches = self.image.matches_commit(&proof)?;
-            if matches && self.image.queue.front().is_some_and(|i| matches!(i.action, Action::Clear)) {
+            if matches && self.image.queue.front().is_some_and(|i| i.action.clear()) {
                 let (key, _) = self.image.pin.member(self.image.pin.stored.local)?;
                 let slot = Batch::from_signed(&key, &encode(&tuple::<2>(&proof)?[0]))?.slot(&key)?;
                 local_dot = Some(merge::Dot {
@@ -690,6 +690,39 @@ impl Replica<'_> {
             self.conflict(proofs)?;
             return Err(invalid("Unrecognized local commit"));
         }
+        let foreign = {
+            let mut foreign = BTreeSet::new();
+            let mut written = BTreeSet::new();
+            let mut prior_names = BTreeSet::new();
+            let mut initial = true;
+            for raw in proofs.iter().skip(usize::from(committed)) {
+                let proof = decode(raw, LOG_LIMIT)?;
+                let [event, _] = tuple(&proof)?;
+                match list(event)?.first().and_then(Value::as_text) {
+                    Some("rotation") => { initial = false; continue; }
+                    Some("membership") => continue,
+                    _ => {}
+                }
+                let batch = tuple::<6>(&tuple::<2>(event)?[0])?;
+                for write in list(&batch[5])? {
+                    let [id, desc] = tuple(write)?;
+                    if initial { prior_names.insert(fixed::<32>(id)?); }
+                    let (generation, version, _, _) = fields(desc)?;
+                    written.insert((generation, version));
+                }
+            }
+            let prior = ItemKeys::new(old, epoch.group(), self.installed_epoch()?);
+            let names = ItemKeys::new(&secrets.content, epoch.group(), epoch.epoch());
+            let end = versions(&checked.candidate.pin, &checked.directory, checked.candidate.map(), floor)?;
+            for key in self.image.state.winning().keys().chain(checked.state.winning().keys()) {
+                if key.kind == "item" && (prior_names.contains(&prior.name("item", &key.id))
+                    || end.get(&names.name("item", &key.id)).is_some_and(|&(g, v, _)| written.contains(&(g, v))))
+                {
+                    foreign.insert(key.id.clone());
+                }
+            }
+            foreign
+        };
         let installation = if successor.is_some() { None } else { self.resolve_rotation(roster)? };
         self.image.rotation_install = installation;
         let state = std::mem::replace(&mut self.image.state, checked.state);
@@ -709,7 +742,6 @@ impl Replica<'_> {
                 .pop_front()
                 .ok_or_else(|| invalid("Missing committed intent"))?;
             local_clear = self.image.committed_clear(&sent, local_dot);
-            self.image.update_clear_preconditions(&sent)?;
         }
         for intent in &mut self.image.queue {
             intent.expires = 0;
@@ -726,7 +758,7 @@ impl Replica<'_> {
         self.reset_roster = None;
         self.admission = None;
         self.persist_anchored(Change::Receive {
-            state: &state, map: &map, released: BTreeSet::new(), local_clear, removed: 0, rotated: true,
+            state: &state, map: &map, released: BTreeSet::new(), local_clear, foreign, removed: 0, rotated: true,
         }, replacement, |tx| {
             if successor.is_none() { Self::check_rotation(tx, installation.map(|v| v.0))?; }
             tx.execute("UPDATE sync_pace SET reservation=NULL, schedule=CASE WHEN schedule IS NOT NULL THEN ?1 END", [pack(&pace::Pace::default())?])?;

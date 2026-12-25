@@ -327,14 +327,8 @@ struct SyncConnectionStatus: View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
             .textSelection(.enabled)
-        if let message = status.historyMessage(at: Date()) {
-            Text(message).textSelection(.enabled)
-        }
         if status.checkingHistory, let detail = status.historyDetail {
             Text(detail).textSelection(.enabled)
-        }
-        if status.waitingForMac && status.error == nil && status.connectionStatus == "Waiting to send" {
-            Text(WorkspaceSyncStatus.otherMac).textSelection(.enabled)
         }
         if let pending = status.pending {
             let held = pending.blocked + pending.oversized + pending.dependent
@@ -499,6 +493,13 @@ struct SyncSettingsPane: View {
                     Text(verbatim: matched)
                     Button("OK") { model.run { try $0.dismissMatch() } }
                         .accessibilityHint(Text(verbatim: matched))
+                }
+            }
+            if model.status.showsArchiveExpiry {
+                card("Archived tabs", disableWhenBusy: false) {
+                    Text("Kept for 1 year")
+                    Text("Tabs you archive from now on are removed from all your Macs after 1 year. Tabs already in Archive are kept.")
+                        .foregroundStyle(.secondary)
                 }
             }
             if model.status.restoreReadFailed {

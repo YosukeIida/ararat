@@ -10,6 +10,8 @@ npm exec -- cf dev
 
 The dev server binds `http://127.0.0.1:8787`. Each start uses an empty local SQLite Durable Object. Stop the dev server before running the tests. The Vitest suite runs inside workerd. The HTTP test starts the same local Worker, builds the Rust Core test and uses `curl` over loopback. Its two SQLite stores use disposable synthetic data.
 
+The regular `npm test` run receives and installs 260 unnamed tabs. To run the same check with 20,000 tabs, run `node scripts/rust-http.mjs --large-cycle`.
+
 ## Check the deployment environment
 
 Before each dry run and deployment, check that the shell has none of the following variables. If the configuration reports `Unset NAME`, run `unset NAME` with the indicated name and repeat the dry run. An empty value also blocks the command.
@@ -100,7 +102,7 @@ node scripts/rehearsal.mjs dry-run "$worker" "$gen"
 node scripts/rehearsal.mjs deploy "$worker" "$gen"
 ```
 
-3. Run once against the empty generation. Record the deployed Worker version ID and the exit status. If either creation request may have reached the Worker, start the next attempt with a fresh deployment and generation.
+3. Run once against the empty generation. Record the deployed Worker version ID and the exit status. If the creation request may have reached the Worker, start the next attempt with a fresh deployment and generation.
 
    In a second terminal, start the following command from `server/` for the same account. Wait for the connection before running the test in the first terminal. Stop the stream with Ctrl+C after the run.
 
@@ -115,8 +117,8 @@ printf 'exit=%s log=%s\n' "$result" "$log"
 grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phrase recovery|collection|recovery=|test result' "$log"
 ```
 
-4. Require exit 0, two passing Rust tests and all five messages.
-   - `converged commits=240` means the two v2 writers agree on all 240 edits and the revision advanced exactly 240 times after each committed every 15 seconds for 30 minutes on the same Worker as the v1 replay.
+4. Require exit 0, one passing Rust test and all five messages.
+   - `converged commits=240` means the two v2 writers agree on all 240 edits and the revision advanced exactly 240 times after each committed every 15 seconds for 30 minutes.
    - `rotation, removal and phrase recovery verified` confirms removal, rejection of the old phrase and recovery of the content key with the new phrase against the signed roster.
    - `new Mac joined after collection` confirms that after rotation and one deletion, a newly invited Mac has all the remaining rows. Check for `collection floor=244` in the full run. The test polls the ACK floor every five seconds for up to 120 seconds before inviting it. The test waits 61 seconds before the two recoveries to stay within the source limit of 120 requests per minute. Other Macs send no requests during recovery.
    - `recovery=add epoch=2 members=3 first_sync=ok` confirms that another Mac read the group, joined, installed its state and completed its first sync.
@@ -129,30 +131,6 @@ grep -E 'HTTP (408|5[0-9]{2})|connection=|outcome=(un)?recovered|converged|phras
 ```sh
 node scripts/rehearsal.mjs delete "$worker" "$gen"
 ```
-
-### Replace a Worker while a v1 removal is in progress
-
-Run from `server/` after step 1 in a full Git checkout containing `9505107e` and `v0.0.9`. Use only synthetic data. Run one command at a time and stop on any error. First run the local check. It restarts the relay on the same port and keeps the Durable Object database. Before the second block, complete the account, quota and authorization checks in step 2. Review both dry runs for the same private Worker, generation and empty domain list before deployment. Keep the same checkout and directory throughout.
-
-```sh
-worker=ararat-sync-rehearsal
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-mkdir -p ../.scratch
-tmp=$(mktemp -d ../.scratch/replace.XXXXXXXX)
-node scripts/rehearsal.mjs replace-local "$worker" "$gen" "$tmp" >"$tmp/local.log" 2>&1
-
-gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
-node scripts/rehearsal.mjs dry-run-old "$worker" "$gen"
-node scripts/rehearsal.mjs dry-run "$worker" "$gen"
-node scripts/rehearsal.mjs deploy-old "$worker" "$gen"
-node scripts/rehearsal.mjs before "$worker" "$gen" "$tmp" >"$tmp/before.log" 2>&1
-node scripts/rehearsal.mjs deploy "$worker" "$gen"
-node scripts/rehearsal.mjs after "$worker" "$gen" "$tmp" >"$tmp/after.log" 2>&1
-```
-
-The old deployment uses only `server/src` from `9505107e` with the rehearsal configuration. Check for `v1 before exchanged` and `v1 removal pending`. Replace the Worker in place and start `after` promptly within the 30-minute lease. First check for `converged commits=4` in a new v2 group. The old Worker cannot serve v2. The test then waits 61 seconds to stay within the source limit of 120 requests per minute. It resumes the v1 removal before writing, checks both original Macs and adds a third. Require `v1 after exchanged`, `v1 resumed epoch=2 members=3` and exit 0. Keep the logs and follow step 5 even on failure if the Worker was deployed.
-
-Successful local and after runs remove `$tmp/rehearsal-$gen`. An interrupted run can leave synthetic keys, pins, databases, backups, the removal job and local relay state there. Keep that directory private. After inspection, delete only that run's subdirectory and use a fresh generation for another attempt. The source copies under `../.scratch/rehearsal-9505107e` and `../.scratch/rehearsal-v009` contain no Mac state.
 
 ## Private staging
 
@@ -171,7 +149,7 @@ sync_end_ms=$(node -p 'Date.now()')
 node scripts/measure.mjs "$sync_start_ms" "$sync_end_ms"
 ```
 
-The token needs Worker deployment and remote-binding access for this account, plus Workers Observability Read for the measurement query. The fixture consumes the staging generation's one creation authorization. Run it once against an empty staging generation. The Rust test checks the generation returned by the Worker before it sends a provisioning request. Once telemetry for the interval arrives, the measurement command can be repeated for the same bounds. [Remote Service Bindings](https://developers.cloudflare.com/workers/local-development/bindings-per-env/) · [Observability query API](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
+The token needs Worker deployment and remote-binding access for this account, plus Workers Observability Read for the measurement query. The fixture consumes the staging generation's one creation authorization. Run it once against an empty staging generation. The Rust test checks the generation before creating a v2 group. It drops a successful commit response, reopens the sender and verifies that the edit reaches a second SQLite database exactly once. Once telemetry for the interval arrives, the measurement command can be repeated for the same bounds. [Remote Service Bindings](https://developers.cloudflare.com/workers/local-development/bindings-per-env/) · [Observability query API](https://developers.cloudflare.com/api/observability/telemetry/methods/query/)
 
 If a run may have sent the creation request, use a fresh generation for the next run, even after a failure. Generate the same 16 bytes in both formats.
 
@@ -180,10 +158,10 @@ node -e 'const g = require("node:crypto").randomBytes(16); console.log(g.toStrin
 ```
 
 1. In `cloudflare.config.ts`, replace the `generation` value next to `name: stagingName` with the printed base64url string. Leave the local value unchanged.
-2. In `../core/ararat-core/tests/sync_http.rs`, replace the array immediately after `STAGING_ORIGIN` in `Ok("staging")` with the printed array. Keep the operator key unchanged.
+2. In `../core/ararat-core/tests/sync_http/rotation_switch.rs`, replace the array immediately after `STAGING_ORIGIN` in `Ok("staging")` with the printed array. Keep the operator key unchanged.
 3. Repeat the commands above from the dry run. The new generation names an empty Durable Object and leaves the old data intact. Keep the same generation when repeating only the measurement query.
 
-The measurements show CPU milliseconds for each Worker and Durable Object fetch, plus per-operation SQL cursor rows read and written and allocated SQLite bytes. They cover only the 3a synthetic workload. Workers Logs reports CPU in whole milliseconds. Compare stateless Worker CPU against the 10 ms Workers Free gate. The script rejects missing or truncated data and flags a failed Worker invocation or a sample that reaches that threshold. [Workers Logs fields](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+The measurements show CPU milliseconds for each Worker and Durable Object fetch, plus per-operation SQL cursor rows read and written and allocated SQLite bytes. They cover only the synthetic v2 test described above. Workers Logs reports CPU in whole milliseconds. Compare stateless Worker CPU against the 10 ms Workers Free gate. The script rejects missing or truncated data and flags a failed Worker invocation or a sample that reaches that threshold. [Workers Logs fields](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 
 ## Production
 
