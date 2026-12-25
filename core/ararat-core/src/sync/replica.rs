@@ -28,6 +28,8 @@ pub use transitions::VerifiedRotation;
 use transitions::RotationDownload;
 pub(crate) use poll::PollCache;
 mod creator;
+mod damage;
+pub use damage::LocalDamage;
 mod join;
 mod old_copy;
 mod restored;
