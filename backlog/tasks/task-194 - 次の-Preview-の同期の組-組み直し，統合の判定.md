@@ -1,10 +1,10 @@
 ---
 id: TASK-194
 title: '次の Preview の同期の組: 組み直し，統合の判定'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-24T19:38:19Z'
-updated_date: '2026-12-25T00:31:43Z'
+updated_date: '2026-12-25T00:57:51Z'
 labels:
   - unit:sync-set
 dependencies:
@@ -27,10 +27,10 @@ ordinal: 200000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 172，185，空の分割（split-check-3 を含む），193，104 の #3 の順で，試験，実装，文書の commit に分かれている
-- [ ] #2 乱数 1096000〜1096499 の 500 種で失敗 0
+- [x] #2 乱数 1096000〜1096499 の 500 種で失敗 0
 - [x] #3 Rust，npm，Swift，20,000 タブの全試験で失敗 0
-- [ ] #4 期限の案内が，VM で Archive を開いた時に出る
-- [ ] #5 develop に統合されている
+- [x] #4 期限の案内が，VM で Archive を開いた時に出る
+- [x] #5 develop に統合されている
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -50,4 +50,6 @@ ordinal: 200000
 - 次: 1096000〜1096499 の 500 種
 
 2026-12-25: 8e872fb8 の VM の自動の検査は 64 件が合格．syncsettings は，道具の期待値が古かっただけ（検査の profiles は 2 から 4 に増えている）で，アプリの結果は合格．乱数 1096000〜1096299 は失敗 0
+
+2026-12-25: 乱数 500 種が不合格 0．develop に統合した（caf4416e）．製品のファイルは，試験した 8e872fb8 と同じ
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-104
 title: 閉じたタブの Archive を 365 日で全 Mac から消す
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-21T05:36:13Z'
-updated_date: '2026-12-25T00:42:57Z'
+updated_date: '2026-12-25T00:57:51Z'
 labels: []
 dependencies:
   - TASK-101
@@ -113,4 +113,6 @@ ordinal: 110000
 2026-12-25: 実装と審査は済み，全試験も合格（8e872fb8）．乱数 500 種（TASK-194）の後に統合する
 
 2026-12-25: macOS 27 の VM（8e872fb8）で，実際に Archive を開いて確かめた（reports/verify-vm-sync-set.txt，data/syncset-hand）．保存期間は同期が入の時だけ出る．8 日前は出ず，7 日前から帯が出る．消えた後の知らせは，次に Archive を開いた時に 1 回だけ出る（設計書のとおり．OK のボタンは無い）．同期の前から Archive にあったタブと，戻したタブは残る．残りは統合
+
+2026-12-25: develop に統合した（caf4416e）
 <!-- SECTION:NOTES:END -->

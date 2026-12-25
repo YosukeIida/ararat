@@ -1,17 +1,17 @@
 ---
 id: TASK-192
 title: 大きい Archive で，同期の状態を開く処理を速くする
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T18:25:50Z'
-updated_date: '2026-12-25T00:53:01Z'
+updated_date: '2026-12-25T00:58:04Z'
 labels:
   - unit:sync-open-cost
-  - unit:replica-open-speed
+  - unit:replica-open-warm
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/replica-open-speed.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/replica-open-warm.md
 priority: medium
 ordinal: 198000
 ---
@@ -45,4 +45,6 @@ Archive が大きいと，タブを 1 件消すたびに，同期の状態を DB
 2026-12-25: Claude Opus のレビューで，統合を止める指摘は無し（reports/review-192.txt）．改ざん，差し替え，中断の 52 通りで，前と同じエラーになる．増えるメモリは 10,000 件で 5.5 MB，100,000 件で 55 MB．
 - 残り: 同期で内容が変わった直後の 1 回は約 1.5 秒のまま．続けて直す（envelopes/pstack/replica-open-warm.md．枠が空いたら DeepSeek に渡す）．
 - 目標の 0.3 秒には届かないが（0.38 秒），行の読み込みだけで約 0.31 秒かかるため，この値で受け入れる
+
+2026-12-25: 仕上げを子（DeepSeek）に渡した
 <!-- SECTION:NOTES:END -->

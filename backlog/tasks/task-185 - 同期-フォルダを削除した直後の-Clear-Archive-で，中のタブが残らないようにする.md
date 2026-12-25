@@ -4,7 +4,7 @@ title: '同期: フォルダを削除した直後の Clear Archive で，中の�
 status: Review
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-24T23:22:55Z'
+updated_date: '2026-12-25T00:57:52Z'
 labels: []
 dependencies: []
 priority: high
@@ -60,4 +60,6 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 実装と審査が済み．同期の組の task で統合する
 
 2026-12-25: 実装と審査は済み，全試験も合格（8e872fb8）．乱数 500 種（TASK-194）の後に統合する
+
+2026-12-25: develop に統合した（caf4416e）．残りは条件の照合
 <!-- SECTION:NOTES:END -->

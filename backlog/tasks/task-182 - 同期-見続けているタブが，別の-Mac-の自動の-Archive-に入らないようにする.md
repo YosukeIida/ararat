@@ -1,10 +1,10 @@
 ---
 id: TASK-182
 title: '同期: 見続けているタブが，別の Mac の自動の Archive に入らないようにする'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T04:08:48Z'
-updated_date: '2026-12-25T00:51:46Z'
+updated_date: '2026-12-25T00:57:53Z'
 labels:
   - unit:activity-pacing-held
 dependencies: []
@@ -43,4 +43,6 @@ B で開いて見続けているタブが，別の Mac の自動の Archive に�
 2026-12-25: 再レビューで，前の 3 件は直っていて，統合を止める指摘は無し（reports/recheck-pacing.txt）．Swift 175 件が合格．大きすぎて送れない編集がある時だけ，グループの操作が止まる問題が残るので，続けて直す（envelopes/pstack/activity-pacing-held.md．枠が空いたら始める）．rotation_during_title_changes は中継の試験で確かめる
 
 2026-12-25: 仕上げを子（Codex）に渡した
+
+2026-12-25: 仕上げが完了（activity-pacing-held，d8cb0ef0）．送れない編集がある時も，20 分間の 80 回すべてで同期済みと扱う．親が差分を読み，問題なし．残りは Swift と中継の試験
 <!-- SECTION:NOTES:END -->

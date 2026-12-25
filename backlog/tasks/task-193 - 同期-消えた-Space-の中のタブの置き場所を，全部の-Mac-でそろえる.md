@@ -4,7 +4,7 @@ title: '同期: 消えた Space の中のタブの置き場所を，全部の Ma
 status: Review
 assignee: []
 created_date: '2026-12-24T19:06:16Z'
-updated_date: '2026-12-25T00:42:57Z'
+updated_date: '2026-12-25T00:57:52Z'
 labels:
   - unit:sync-removed-space
 dependencies: []
@@ -58,4 +58,6 @@ ordinal: 199000
 2026-12-25: fb3db9ba で，中継の固定試験 583 件（以前は流れていなかった 146 件を含む）が全部合格
 
 2026-12-25: VM で，別の Mac が消したフォルダへ移した，開いているタブが，両方の Mac で Today に残り，ページも開いたままなことを確かめた
+
+2026-12-25: develop に統合した（caf4416e）．残りは条件の照合
 <!-- SECTION:NOTES:END -->
