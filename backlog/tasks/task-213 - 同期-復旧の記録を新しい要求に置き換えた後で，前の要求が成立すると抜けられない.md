@@ -4,7 +4,7 @@ title: '同期: 復旧の記録を新しい要求に置き換えた後で，前�
 status: Review
 assignee: []
 created_date: '2026-12-25T01:01:45Z'
-updated_date: '2026-12-25T14:03:42Z'
+updated_date: '2026-12-25T14:16:24Z'
 labels:
   - unit:recovery-late-add-exits
 dependencies:
@@ -39,4 +39,6 @@ ordinal: 219000
 2026-12-25: 中継の試験 219 件と core 238 件は合格．レビュー（reports/recovery-late-add-review.txt）で，develop からの後戻りが 2 件（別の Mac がフレーズを変えると新しいフレーズでも確定できない，送る前の参加をオフラインで取り消せない）．データを失う道と，他人の参加を取り違える道は無し．直しを子（DeepSeek，recovery-late-add-fix）に渡した．オフラインの取り消しは develop の動作に戻す（親の判断）
 
 2026-12-25: 後戻り 2 件の直しが届いた（d45b0c1d，DeepSeek が 1 回で完了）．中継の試験 114 件が合格（子が流した）．判定の中心を守る試験も足した．子（Claude）が再確認中
+
+2026-12-25: 再確認（reports/recovery-late-add-recheck.txt）で，前の 2 件は直っていて，新しいフレーズの確定の途中で中断すると画面から抜けられない場面が 1 つ見つかった．親が条件を 1 つ足し，中断の試験と，同じ先頭では置き換えない試験を足した（外すと失敗することを確認）．次に全試験を流す
 <!-- SECTION:NOTES:END -->
