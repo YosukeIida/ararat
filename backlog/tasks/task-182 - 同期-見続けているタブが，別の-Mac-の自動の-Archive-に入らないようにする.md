@@ -1,10 +1,10 @@
 ---
 id: TASK-182
 title: '同期: 見続けているタブが，別の Mac の自動の Archive に入らないようにする'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-24T04:08:48Z'
-updated_date: '2026-12-25T00:36:31Z'
+updated_date: '2026-12-25T00:50:17Z'
 labels:
   - unit:activity-pacing-fix
 dependencies: []
@@ -39,4 +39,6 @@ B で開いて見続けているタブが，別の Mac の自動の Archive に�
 2026-12-25: Claude Opus のレビューで，統合を止める不具合が 2 件（reports/review-pacing.txt）: 閲覧だけの変更が待つ間，ペアリング，Mac の削除，フレーズの変更が最大 5 分使えない．選んだばかりの古いタブが別の Mac の自動の Archive で閉じる．子（Codex）が直している．Swift 174 件は合格
 
 2026-12-25: 直した（dd24dbc0）．グループの操作は止まらず，古いタブの選択は 3 秒で送る．1 日の行数は変わらない．子（Claude）が同じ再現の試験で確かめ直している
+
+2026-12-25: 再レビューで，前の 3 件は直っていて，統合を止める指摘は無し（reports/recheck-pacing.txt）．Swift 175 件が合格．大きすぎて送れない編集がある時だけ，グループの操作が止まる問題が残るので，続けて直す（envelopes/pstack/activity-pacing-held.md．枠が空いたら始める）．rotation_during_title_changes は中継の試験で確かめる
 <!-- SECTION:NOTES:END -->
