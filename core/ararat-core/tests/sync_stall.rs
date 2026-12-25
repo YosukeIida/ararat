@@ -817,7 +817,6 @@ impl World {
             error,
         };
         for mac in self.macs.iter().filter(|mac| mac.online) {
-            assert_snapshot_archive(mac.store(), &mac.workspace);
             mac.workspace.check_tree().map_err(failed)?;
             if stored_places(mac) != places(&mac.workspace) {
                 return Err(failed("the stored places differ from the shown ones".into()));
