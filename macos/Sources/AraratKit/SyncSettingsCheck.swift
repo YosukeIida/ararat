@@ -5,7 +5,7 @@ public enum SyncSettingsCheck {
     public static let argument = "--ararat-check=syncsettings"
     public static let invitationArgument = "--ararat-check=syncinvitation"
 
-    private final class TestSlot: SyncPlatform, @unchecked Sendable {
+    private final class TestSlot: SyncPinsSlot, @unchecked Sendable {
         let credentials = TestCredentials()
         func recoveryRead() throws -> Data? { try credentials.recoveryRead() }
         func recoverySave(expected: Data?, next: Data) throws { try credentials.recoverySave(expected: expected, next: next) }
@@ -69,6 +69,7 @@ public enum SyncSettingsCheck {
         }
         func removeLegacySync(backup: String?) -> Bool { true }
         func pinRead() throws -> Data? { lock.withLock { pins } }
+        func removePins() throws { lock.withLock { pins = nil } }
         func pinAdvance(expected: Data?, next: Data) throws {
             try lock.withLock {
                 guard pins == expected else { throw CoreError.Store(message: "Test pin mismatch.") }

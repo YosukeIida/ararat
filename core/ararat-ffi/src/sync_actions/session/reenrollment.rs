@@ -247,3 +247,29 @@ fn replace_writer(
     })?;
     Ok(Arc::new(result))
 }
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq)]
+pub enum SyncLocalDamage { Position, Membership, State }
+
+#[uniffi::export]
+impl WorkspaceStore {
+    pub fn replica_damage(&self, credentials: Option<Vec<u8>>) -> Result<Option<SyncLocalDamage>, CoreError> {
+        use ararat_core::sync::replica::LocalDamage;
+        let device = credentials.and_then(|bytes| sync_credential_device(bytes).ok()).map(sync_fixed).transpose()?;
+        Ok(self.store.replica_damage(device)?.map(|damage| match damage {
+            LocalDamage::Position => SyncLocalDamage::Position,
+            LocalDamage::Membership => SyncLocalDamage::Membership,
+            LocalDamage::State => SyncLocalDamage::State,
+        }))
+    }
+
+    pub fn repair_replica(&self, credentials: Option<Vec<u8>>, approved: SyncLocalDamage) -> Result<bool, CoreError> {
+        use ararat_core::sync::replica::LocalDamage;
+        let device = credentials.map(|bytes| sync_fixed(sync_credential_device(bytes)?)).transpose()?;
+        Ok(self.store.repair_replica(device, match approved {
+            SyncLocalDamage::Position => LocalDamage::Position,
+            SyncLocalDamage::Membership => LocalDamage::Membership,
+            SyncLocalDamage::State => LocalDamage::State,
+        })?)
+    }
+}
