@@ -468,3 +468,72 @@ fn reordering_while_dissolving_the_split_the_other_mac_moved_the_tab_into_keeps_
             .unwrap_or_else(|error| panic!("one write {one_write}: {error}"));
     }
 }
+
+fn three_spaces_tab() -> (World, Id, Id) {
+    let mut world = World::with_shared_spaces(&["start", "work", "trip"]);
+    let mac = &mut world.macs[0];
+    mac.edit(|workspace| workspace.show_space("w", "start").unwrap());
+    let sibling = mac.open_tab("https://b.test");
+    let moved = mac.open_tab("https://a.test");
+    world.settle().unwrap();
+    (world, moved, sibling)
+}
+
+fn move_away_and_back(world: &mut World, moved: &str, one_write: bool) {
+    if one_write {
+        world.macs[0].edit(|workspace| {
+            let mut ops = workspace.move_item(moved, "work:pinned", 0, false).unwrap();
+            let index = workspace.children("start:today").len();
+            ops.extend(workspace.move_item(moved, "start:today", index, false).unwrap());
+            ops
+        });
+    } else {
+        world.macs[0].edit(|workspace| workspace.move_item(moved, "work:pinned", 0, false).unwrap());
+        world.macs[0].edit(|workspace| {
+            let index = workspace.children("start:today").len();
+            workspace.move_item(moved, "start:today", index, false).unwrap()
+        });
+    }
+}
+
+#[test]
+fn moving_a_tab_away_and_back_before_sending_keeps_the_other_macs_move() {
+    for one_write in [false, true] {
+        let (mut world, moved, _) = three_spaces_tab();
+        move_away_and_back(&mut world, &moved, one_write);
+        world.macs[1].edit(|workspace| workspace.move_item(&moved, "trip:pinned", 0, false).unwrap());
+        let wanted = place(&world.macs[1].workspace, &moved);
+        assert_eq!(wanted.0, "trip:pinned");
+        world.send(1);
+        world.send(0);
+        both_show(&mut world, &moved, &wanted)
+            .unwrap_or_else(|error| panic!("one write {one_write}: {error}"));
+    }
+}
+
+#[test]
+fn moving_a_tab_away_and_back_while_held_keeps_the_other_macs_move_with_or_without_a_receive() {
+    for one_write in [false, true] {
+        for intervening_receive in [false, true] {
+            let (mut world, moved, sibling) = three_spaces_tab();
+            let huge = format!("data:text/html,{}", "x".repeat(1_049_000));
+            world.macs[0].edit(|workspace| workspace.rename_tab(&moved, &huge).unwrap());
+            world.sync(0).unwrap();
+            move_away_and_back(&mut world, &moved, one_write);
+            if intervening_receive {
+                world.macs[1].edit(|workspace| workspace.rename_tab(&sibling, "Other").unwrap());
+                world.send(1);
+                world.sync(0).unwrap();
+            }
+            world.macs[1].edit(|workspace| workspace.move_item(&moved, "trip:pinned", 0, false).unwrap());
+            let wanted = place(&world.macs[1].workspace, &moved);
+            assert_eq!(wanted.0, "trip:pinned");
+            world.send(1);
+            world.send(0);
+            world.macs[0].edit(|workspace| workspace.rename_tab(&moved, "Fits").unwrap());
+            both_show(&mut world, &moved, &wanted).unwrap_or_else(|error| {
+                panic!("one write {one_write}, intervening receive {intervening_receive}: {error}")
+            });
+        }
+    }
+}

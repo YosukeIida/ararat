@@ -180,6 +180,29 @@ impl Image {
                 .any(|op| op.key == key && op.verb == Verb::Delete)
     }
 
+    fn returns_to_original_parent(&self) -> Result<bool> {
+        let Some(first) = self.queue.front() else { return Ok(false) };
+        if !matches!(first.action, Action::Edit) || !matches!(first.plan, Plan::Open) { return Ok(false); }
+        for (op, before) in first.ops.iter().zip(&first.before) {
+            if op.key.kind != "item" || op.verb != Verb::Put { continue; }
+            let (Some(old), Some(new)) = (item_body(&op.key, before.as_deref())?, item_body(&op.key, op.body.as_deref())?) else { continue };
+            let base = old.membership.parent;
+            if new.membership.parent == base { continue; }
+            let mut current = op.body.clone();
+            for intent in self.queue.iter().skip(1) {
+                if !matches!(intent.action, Action::Edit) || !matches!(intent.plan, Plan::Open) || intent.expires != 0 { return Ok(false); }
+                for (next, before) in intent.ops.iter().zip(&intent.before) {
+                    if next.key != op.key || next.verb != Verb::Put { continue; }
+                    if current != *before { return Ok(false); }
+                    let Some(body) = item_body(&next.key, next.body.as_deref())? else { continue };
+                    current = next.body.clone();
+                    if body.membership.parent == base { return Ok(true); }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn rebased_edit(&self, op: &Operation, before: Option<Vec<u8>>, shared: Option<&[u8]>) -> Result<records::Edit> {
         let mut after = op.body.clone();
         if let (Some(old), Some(mut new), Some(current)) = (
