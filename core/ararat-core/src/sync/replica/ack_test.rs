@@ -2302,3 +2302,92 @@ fn rejoin_keeps_unsent_children_in_today_unless_the_space_is_deleted() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn rejoin_keeps_a_manually_closed_pane_when_the_split_expires() -> Result<()> {
+    use crate::sync::initial::replica_preview;
+    let mut base = rejoin_workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, crate::model::SplitSide::Right).unwrap().1;
+    base.create_tab("w", "https://selected.test/").unwrap();
+    base.set_tab_url(&split.pane, "https://second.test/").unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+    for manual in [false, true] {
+        let mut local = base.clone();
+        if manual { local.archive_item(&tab).unwrap(); }
+        for id in [&tab, &split.pane, &split.split] { local.last_selected.insert(id.clone(), 1); }
+        local.auto_archive(u64::MAX).unwrap();
+        assert!(local.is_archived(&split.split));
+        let review = replica_preview([1; 16], &local, &Default::default(), &prior, Some(&prior))?;
+        assert!(review.ready());
+        for id in [&tab, &split.pane, &split.split] {
+            assert_eq!(review.added.contains(&Key::v1("item", &review.mapping.id(id))), manual);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejoin_keeps_resized_splits_with_their_panes() -> Result<()> {
+    rejoin_edited_split("width")
+}
+
+#[test]
+fn rejoin_keeps_added_panes_in_their_split() -> Result<()> {
+    rejoin_edited_split("add")
+}
+
+fn rejoin_edited_split(edit: &str) -> Result<()> {
+    use crate::model::SplitSide;
+    use crate::sync::initial::replica_preview;
+    let mut base = rejoin_workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    base.set_tab_url(&split.pane, "https://second.test/").unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+    let mut local = base.clone();
+    let mut ids = vec![tab.clone(), split.pane.clone()];
+    if edit == "width" {
+        local.set_split_factors(&split.split, vec![(tab, 0.3), (split.pane, 0.7)]).unwrap();
+    } else {
+        let pane = local.add_split_pane(&tab, SplitSide::Right).unwrap().1.pane;
+        local.set_tab_url(&pane, "https://third.test/").unwrap();
+        ids.push(pane);
+    }
+    let mut shared = base.clone();
+    shared.archive_item(&split.split).unwrap();
+    let mut remote = prior.clone();
+    publish_rejoin(&mut remote, &base, &shared, 2, None)?;
+    let review = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
+    assert!(review.ready());
+    let root = review.mapping.id(&split.split);
+    for id in ids {
+        let key = Key::v1("item", &review.mapping.id(&id));
+        let op = review.batches.iter().flatten().find(|op| op.key == key).unwrap();
+        let pane: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+        assert_eq!(pane.membership.parent.as_ref(), Some(&root));
+    }
+    Ok(())
+}
+
+#[test]
+fn rejoin_keeps_a_restored_tab_that_expired_again() -> Result<()> {
+    let mut base = rejoin_workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    base.archive_item(&tab).unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+    let mut local = base.clone();
+    local.restore_item("w", &tab).unwrap();
+    local.create_tab("w", "https://selected.test/").unwrap();
+    local.last_selected.insert(tab.clone(), 1);
+    local.auto_archive(u64::MAX).unwrap();
+    assert!(local.is_archived(&tab));
+    let mut remote = prior.clone();
+    remote.replace_verified(vec![], "item", &tab)?;
+    let review = crate::sync::initial::replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
+    assert!(review.added.contains(&Key::v1("item", &review.mapping.id(&tab))));
+    Ok(())
+}
