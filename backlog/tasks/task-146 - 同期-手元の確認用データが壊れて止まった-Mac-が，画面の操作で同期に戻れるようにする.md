@@ -4,7 +4,7 @@ title: '同期: 手元の確認用データが壊れて止まった Mac が，�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-updated_date: '2026-12-25T20:33:19Z'
+updated_date: '2026-12-25T20:59:24Z'
 labels:
   - unit:local-damage-exits
 dependencies: []
@@ -49,4 +49,6 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 2026-12-26: 単位 C（画面，仕上げ，仕様書）が届いた（local-damage-screen，6347af47）．Swift の全試験（436 と 1117），中継 167 件が合格．検査は 5 万件で 2 回目から 1.6 秒．親が差分を読んだ．別の子（Claude）がレビュー中．VM で見る画面の一覧は reports/local-damage-screen-final.txt
 
 2026-12-26: 単位 C を develop に統合した．レビューは合格（reports/local-damage-screen-review-final.txt）．正常な Mac に操作が出る道は見つからない．公開の前の仕上げとして，鍵を消す前に復旧フレーズを控えられるようにすることと，確認の文の追加を子（Claude，repair-phrase-first）に渡した
+
+2026-12-26: 仕上げ（鍵を消す前に復旧フレーズを控える，確認の文，検査の繰り返しの抑制）を develop に統合した（17740227）．Swift の全試験と中継 145 件が合格．親が差分を読み，24 語が状態やログに残らないことを確かめた．残りは VM での画面の確認
 <!-- SECTION:NOTES:END -->
