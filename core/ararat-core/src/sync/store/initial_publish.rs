@@ -18,14 +18,6 @@ impl Publish {
         body.map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
             .transpose()
     }
-
-    fn save(&self, tx: &Transaction<'_>) -> Result<()> {
-        tx.execute(
-            "INSERT OR REPLACE INTO sync_initial_publish VALUES (1, ?1)",
-            [serde_json::to_vec(self)?],
-        )?;
-        Ok(())
-    }
 }
 
 pub(in crate::sync) fn read_backup(path: &std::path::Path) -> Result<Workspace> {
@@ -112,24 +104,6 @@ impl Store {
             return self.sync_restored_device();
         }
         Ok(self.pins_without_installation()?.map(|pins| pins.device))
-    }
-
-    pub(super) fn sync_initial_needs_cut(&self, lease: Group, staged: &Staged) -> Result<bool> {
-        let prior = self.sync_transaction(move |tx| {
-            let Some(mut progress) = Publish::read(tx)? else { return Ok(None); };
-            if progress.lease != lease {
-                progress.lease = lease;
-                progress.save(tx)?;
-            }
-            Ok(progress.sealed.filter(|_| progress.guard.is_some_and(|id| id != lease)))
-        })?;
-        let Some(raw) = prior else { return Ok(false); };
-        let attempt = Sealed::stored(raw)?;
-        let Coordinate::Log(seq) = attempt.header.coordinate else {
-            return Err(invalid("Invalid initial publication coordinate"));
-        };
-        Ok(attempt.header.checkpoint == Some(staged.checkpoint)
-            && staged.state.head(&attempt.header.device).is_none_or(|head| head.dot.seq < seq))
     }
 
     pub(in crate::sync) fn unconfirmed_digest(tx: &Connection) -> Result<Option<Digest>> {
