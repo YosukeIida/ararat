@@ -1,10 +1,12 @@
 ---
 id: TASK-146
 title: '同期: 手元の確認用データが壊れて止まった Mac が，画面の操作で同期に戻れるようにする'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-labels: []
+updated_date: '2026-12-25T16:48:24Z'
+labels:
+  - unit:local-damage-exits
 dependencies: []
 ordinal: 152000
 ---
@@ -27,4 +29,6 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-23 作成（決定 297）．Preview では，外しても抜けられない種類の文に，外す案内を付けない．着手の前に design の方式の確認が要る．
+
+2026-12-26: 今のコードでの壊れ方ごとの再現と，直し方の案を子（DeepSeek，local-damage-exits）に渡した
 <!-- SECTION:NOTES:END -->
