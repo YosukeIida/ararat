@@ -256,6 +256,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 @property(nonatomic, readonly) BOOL showsOpenAsTabHint;
 - (void)setPresented:(BOOL)presented;
 - (void)focus;
+- (BOOL)focusPageReverse:(BOOL)reverse NS_SWIFT_NAME(focusPage(reverse:));
 - (void)restoreSourceFocus;
 - (void)goBack;
 - (void)goForward;
@@ -330,6 +331,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host allowsAutomaticPeekFromTab:(id<ARTabAPI>)tab;
 - (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab
                 activation:(ARPeekActivation)activation crossSite:(BOOL)crossSite destination:(NSString*)destination;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host takeFocusFromPeek:(id<ARPeekAPI>)peek reverse:(BOOL)reverse
+    NS_SWIFT_NAME(windowHost(_:takeFocusFromPeek:reverse:));
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host retainPeek:(id<ARPeekAPI>)peek source:(id<ARTabAPI>)source;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host revealTab:(id<ARTabAPI>)tab;
 - (void)windowHost:(id<ARWindowHostAPI>)host discardQuitTab:(id<ARTabAPI>)tab;

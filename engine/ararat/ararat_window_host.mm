@@ -1710,6 +1710,7 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 - (content::WebContents*)source;
 - (void)invalidate;
 - (void)queueChange;
+- (BOOL)takeFocusReverse:(BOOL)reverse;
 - (void)showOpenAsTabHint;
 - (void)finishClose:(BOOL)accepted;
 - (void)closeFromPage;
@@ -1718,10 +1719,22 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 @end
 
 namespace {
+BOOL FocusPageThroughTabTraversal(content::WebContents* contents, bool reverse) {
+  if (!contents || !contents->GetRenderWidgetHostView()) return NO;
+  contents->FocusThroughTabTraversal(reverse);
+  contents->Focus();
+  return YES;
+}
+
 class PeekContentsDelegate : public content::WebContentsDelegate,
                              public content::JavaScriptDialogManager {
  public:
   explicit PeekContentsDelegate(ARPeek* peek) : peek_(peek) {}
+
+  bool TakeFocus(content::WebContents* source, bool reverse) override {
+    ARPeek* peek = peek_;
+    return peek.contents == source && [peek takeFocusReverse:reverse];
+  }
 
   content::JavaScriptDialogManager* GetJavaScriptDialogManager(
       content::WebContents*) override {
@@ -2037,6 +2050,27 @@ class PeekObserver : public content::WebContentsObserver {
 - (void)goForward { if (self.canGoForward) self.contents->GetController().GoForward(); }
 - (void)reload { if (self.contents) self.contents->GetController().Reload(content::ReloadType::NORMAL, true); }
 - (void)focus { if (presented_ && self.contents) self.contents->Focus(); }
+
+- (BOOL)canTraverseFocus {
+  ARWindowHost* host = host_;
+  return presented_ && !closing_from_page_ && !close_completion_ && !host.isClosing &&
+      !host.isClosingAll && host.window.isKeyWindow && self.view.window == host.window &&
+      !self.view.isHiddenOrHasHiddenAncestor && [host presentedPeek] == self && !self.hasModalDialog;
+}
+
+- (BOOL)takeFocusReverse:(BOOL)reverse {
+  ARWindowHost* host = host_;
+  NSResponder* responder = host.window.firstResponder;
+  return [self canTraverseFocus] && [responder isKindOfClass:NSView.class] &&
+      [(NSView*)responder isDescendantOf:self.view] &&
+      [host.delegate respondsToSelector:@selector(windowHost:takeFocusFromPeek:reverse:)] &&
+      [host.delegate windowHost:host takeFocusFromPeek:self reverse:reverse];
+}
+
+- (BOOL)focusPageReverse:(BOOL)reverse {
+  return [self canTraverseFocus] && FocusPageThroughTabTraversal(self.contents, reverse);
+}
+
 - (void)restoreSourceFocus {
   ARWindowHost* host = host_;
   auto* source = self.source;
@@ -4625,11 +4659,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (self.isClosing || self.isClosingAll || !core_->popup() ||
       ![self.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] ||
       ![self.delegate isLittleWindowForWindowHost:self]) return NO;
-  auto* contents = [self presentedActiveContents];
-  if (!contents || !contents->GetRenderWidgetHostView()) return NO;
-  contents->FocusThroughTabTraversal(reverse);
-  contents->Focus();
-  return YES;
+  return FocusPageThroughTabTraversal([self presentedActiveContents], reverse);
 }
 
 - (BOOL)navigateLittleWindow:(NSString*)url {
