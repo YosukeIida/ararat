@@ -1,10 +1,10 @@
 ---
 id: TASK-225
 title: 送れない編集が待っている時に，片方が Archive の分割のタブを編集すると，開いているタブが全部の Mac で Archive に移る
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T16:03:35Z'
-updated_date: '2026-12-25T16:03:37Z'
+updated_date: '2026-12-25T17:15:23Z'
 labels:
   - unit:held-split-edits
 dependencies: []
@@ -29,4 +29,6 @@ ordinal: 231000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 直しを子（DeepSeek，held-split-edits）に渡した
+
+2026-12-26: 直しが届いた（dd3c12fb，DeepSeek が 1 回で完了．製品 11 行）．3 つの操作とも保留が無い時と同じ結果になる．「Missing repaired item」は直す前でも再現しなかった．中継の試験 80 件が合格．子（Claude）がレビュー中，親が全試験を流している
 <!-- SECTION:NOTES:END -->

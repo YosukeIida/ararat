@@ -1,10 +1,12 @@
 ---
 id: TASK-146
 title: '同期: 手元の確認用データが壊れて止まった Mac が，画面の操作で同期に戻れるようにする'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-labels: []
+updated_date: '2026-12-25T17:37:36Z'
+labels:
+  - unit:local-damage-exits
 dependencies: []
 ordinal: 152000
 ---
@@ -27,4 +29,8 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-23 作成（決定 297）．Preview では，外しても抜けられない種類の文に，外す案内を付けない．着手の前に design の方式の確認が要る．
+
+2026-12-26: 今のコードでの壊れ方ごとの再現と，直し方の案を子（DeepSeek，local-damage-exits）に渡した
+
+2026-12-26: 壊れ方ごとの再現が終わった（reports/local-damage-exits.txt，再現は data/deadends.patch）．戻れるのは，pin が無い，鍵と pin の両方が無い，DB が少し古い，復旧の記録が無いか古い場合．行き止まりは，pin の破損，鍵だけが無い，同期の DB の破損と欠落，復旧と交代の記録の破損．床より古い DB は戻れるが未送信の編集を失う．「Roster does not extend pinned authority」（#3）は，pin の公開鍵の破損の後に外されると起き，抜けられない．親の案は，手元の破損の時だけ「同期の設定をやり直す」操作を出し，今ある「鍵が無い」時の戻り道に合流させること．Claude に反証と計画を頼んだ（local-damage-design）
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: 初回同期で項目を共有しない選択を，範囲が分かり，�
 status: To Do
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-16T18:58:10Z'
+updated_date: '2026-12-25T17:07:30Z'
 labels: []
 dependencies: []
 type: enhancement
@@ -37,4 +37,6 @@ space を同期から外すと，その space の新しい記録で送信が止�
 design が，フォルダと分割もこの task に入れると決めた（syncfirst-design-3.md）．TASK-045 では，大きすぎる記録のうち中に他のものが入るものを外せないようにする．
 
 TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開いたタブは，共有の Today に置かれて送られる見込みである．その space への道を開く前に直す（syncstall-design-4.md）．
+
+2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 症状は残る．共有しないと決めた Space やフォルダに後からタブを作ると，そのタブは除外されず，親が共有側に無いので保留になる．原因の場所は replica.rs の capture（キーの完全一致だけ）と initial.rs の dependents
 <!-- SECTION:NOTES:END -->

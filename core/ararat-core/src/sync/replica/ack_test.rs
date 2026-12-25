@@ -808,6 +808,34 @@ fn matching_report_still_requires_signature() -> Result<()> {
 }
 
 #[test]
+fn forged_relay_report_leaves_pin_and_pending_edit() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let boundary = array([uint(1), initial().0.sign(&A)?]);
+    mac.image.pin.collect(&boundary)?;
+    mac.save()?;
+    mac.queue(vec![edit("pending")], vec![])?;
+    let anchor = pins.read()?;
+    let client = Client::new(&Forged, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let result = mac.acknowledge(&Session {
+        client: &client,
+        epoch: 1,
+        keys: ItemKeys::new(&READ, [42; 16], 1),
+        read: &READ,
+        seconds: NOW,
+        size: 128,
+    });
+    assert_eq!(result, Err(AckError::Failed(invalid("Invalid sync signature"))));
+    assert_eq!(pins.read()?, anchor);
+    let saved = Replica::open(&db, &pins)?;
+    assert_eq!(saved.pending(), 1);
+    assert_eq!(saved.image.pin.floor, 1);
+    Ok(())
+}
+
+#[test]
 fn continuous_edits_wait_at_most_ten_seconds() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
