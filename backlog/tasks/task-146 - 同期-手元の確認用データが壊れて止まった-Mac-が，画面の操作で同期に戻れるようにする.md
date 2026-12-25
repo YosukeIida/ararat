@@ -4,7 +4,7 @@ title: '同期: 手元の確認用データが壊れて止まった Mac が，�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-updated_date: '2026-12-25T22:09:25Z'
+updated_date: '2026-12-25T23:35:13Z'
 labels:
   - unit:local-damage-exits
 dependencies: []
@@ -53,4 +53,6 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 2026-12-26: 仕上げ（鍵を消す前に復旧フレーズを控える，確認の文，検査の繰り返しの抑制）を develop に統合した（17740227）．Swift の全試験と中継 145 件が合格．親が差分を読み，24 語が状態やログに残らないことを確かめた．残りは VM での画面の確認
 
 2026-12-26: VM（macOS 27）で確認した（reports/verify-vm-gate029-final.txt）．正常な Mac に修復は出ない．image の破損，行の欠落，anchor の破損，端末の鍵の欠落から，画面の操作だけで Up to date に戻り，未送信のタブも残った．修復の途中の強制終了からも戻れた．pin の破損は macOS が項目ごと捨てるので「pin が無い」道になり，戻れた
+
+2026-12-26: 0.0.11-preview.4 で公開した．公開した実物での preview.3 からの更新（鍵の引き継ぎ）を VM で確認中
 <!-- SECTION:NOTES:END -->
