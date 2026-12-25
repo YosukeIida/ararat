@@ -1,10 +1,10 @@
 ---
 id: TASK-213
 title: '同期: 復旧の記録を新しい要求に置き換えた後で，前の要求が成立すると抜けられない'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-25T01:01:45Z'
-updated_date: '2026-12-25T13:21:50Z'
+updated_date: '2026-12-25T13:39:33Z'
 labels:
   - unit:recovery-late-add-exits
 dependencies:
@@ -35,4 +35,6 @@ ordinal: 219000
 2026-12-25: 213 と 220 を 1 つの子（Codex，recovery-late-add-exits）に渡した
 
 2026-12-25: 実装が完了（recovery-late-add-exits，1b670318）．子（Claude）がレビュー中，親が復旧の中継の試験を流している
+
+2026-12-25: 中継の試験 219 件と core 238 件は合格．レビュー（reports/recovery-late-add-review.txt）で，develop からの後戻りが 2 件（別の Mac がフレーズを変えると新しいフレーズでも確定できない，送る前の参加をオフラインで取り消せない）．データを失う道と，他人の参加を取り違える道は無し．直しを子（DeepSeek，recovery-late-add-fix）に渡した．オフラインの取り消しは develop の動作に戻す（親の判断）
 <!-- SECTION:NOTES:END -->

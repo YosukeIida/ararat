@@ -1,10 +1,10 @@
 ---
 id: TASK-220
 title: 復旧の freeze の返事を失い，Keychain の計画も失うと，同じグループに戻れない
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-25T12:45:24Z'
-updated_date: '2026-12-25T13:21:51Z'
+updated_date: '2026-12-25T13:39:34Z'
 labels:
   - unit:recovery-late-add-exits
 dependencies:
@@ -32,4 +32,8 @@ ordinal: 226000
 2026-12-25: 213 と 220 を 1 つの子（Codex，recovery-late-add-exits）に渡した
 
 2026-12-25: 実装が完了（recovery-late-add-exits，1b670318）．子（Claude）がレビュー中，親が復旧の中継の試験を流している
+
+2026-12-25: 中継の試験 219 件と core 238 件は合格．レビュー（reports/recovery-late-add-review.txt）で，develop からの後戻りが 2 件（別の Mac がフレーズを変えると新しいフレーズでも確定できない，送る前の参加をオフラインで取り消せない）．データを失う道と，他人の参加を取り違える道は無し．直しを子（DeepSeek，recovery-late-add-fix）に渡した．オフラインの取り消しは develop の動作に戻す（親の判断）
+
+2026-12-25: 似た形がもう 1 つ残る（レビューの (b) の 2．コードを読んだだけ）: 再開で freeze の返事を受けた後，abort の返事と Keychain の計画を失うと，期限の後も「Finish the pending recovery first」になる．直しの後に，再現して一緒に直すかを決める
 <!-- SECTION:NOTES:END -->
