@@ -1,10 +1,10 @@
 ---
 id: TASK-080
 title: 起動の途中で受信が重なっても，選択した行とページをそろえる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-17T14:38:40Z'
-updated_date: '2026-12-25T02:32:15Z'
+updated_date: '2026-12-25T02:38:37Z'
 labels:
   - unit:startup-receive
 dependencies: []
@@ -31,4 +31,6 @@ TASK-063 の直しの審査で見つかった小さい 2 点（pacepush-review-1
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．1 の条件は，今の方式の open_page.rs にも同じ形で残っている
+
+2026-12-25: 直した（ef2b01ad）．起動の直後，選んだタブがまだ Unloaded の間に削除を受信しても，ページが 1 件だけ残って選ばれる．復元かタブの受け渡しの途中に届いた読み込みの知らせは，覚えておいて完了の後に 1 回読み込む．core 160 件が合格と報告．Swift を流す
 <!-- SECTION:NOTES:END -->
