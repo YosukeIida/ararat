@@ -1,11 +1,12 @@
 ---
 id: TASK-159
 title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear Archive や期限の削除で黙って失わない'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-24T23:54:56Z'
-labels: []
+updated_date: '2026-12-25T00:02:50Z'
+labels:
+  - unit:lost-tab-notices
 dependencies:
   - TASK-131
   - TASK-201
@@ -95,4 +96,6 @@ ordinal: 165000
 表示する場所は TASK-199，30 日以上の作り直しは TASK-200．ほかの決定（406，440，470，488，491，493，497）は別の task に分けた
 
 残りは TASK-200 と一緒に渡す（envelopes/pstack/lost-tab-notices.md）
+
+2026-12-25: 200 と 159 の残りを 1 つの子（Codex）に渡した．土台は 131 と 201 を合わせた版
 <!-- SECTION:NOTES:END -->

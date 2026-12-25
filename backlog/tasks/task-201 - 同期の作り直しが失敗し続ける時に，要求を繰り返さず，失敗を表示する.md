@@ -1,10 +1,10 @@
 ---
 id: TASK-201
 title: 同期の作り直しが失敗し続ける時に，要求を繰り返さず，失敗を表示する
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T23:48:39Z'
-updated_date: '2026-12-24T23:53:25Z'
+updated_date: '2026-12-25T00:02:50Z'
 labels:
   - unit:reset-retry-limit
 dependencies: []
@@ -30,4 +30,6 @@ ordinal: 207000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
+
+2026-12-25: 実装が完了（782fd1f1）．取り直しは 1 回まで，その後は 5 分から最長 6 時間まで待ちを延ばし，失敗の文を出す．再起動しても数え直さない．Swift の試験を流している．中継の試験は乱数の後
 <!-- SECTION:NOTES:END -->
