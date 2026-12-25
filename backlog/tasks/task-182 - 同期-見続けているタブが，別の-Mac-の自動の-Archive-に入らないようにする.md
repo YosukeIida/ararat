@@ -4,9 +4,9 @@ title: '同期: 見続けているタブが，別の Mac の自動の Archive �
 status: In Progress
 assignee: []
 created_date: '2026-12-24T04:08:48Z'
-updated_date: '2026-12-25T00:50:17Z'
+updated_date: '2026-12-25T00:51:46Z'
 labels:
-  - unit:activity-pacing-fix
+  - unit:activity-pacing-held
 dependencies: []
 references:
   - >-
@@ -41,4 +41,6 @@ B で開いて見続けているタブが，別の Mac の自動の Archive に�
 2026-12-25: 直した（dd24dbc0）．グループの操作は止まらず，古いタブの選択は 3 秒で送る．1 日の行数は変わらない．子（Claude）が同じ再現の試験で確かめ直している
 
 2026-12-25: 再レビューで，前の 3 件は直っていて，統合を止める指摘は無し（reports/recheck-pacing.txt）．Swift 175 件が合格．大きすぎて送れない編集がある時だけ，グループの操作が止まる問題が残るので，続けて直す（envelopes/pstack/activity-pacing-held.md．枠が空いたら始める）．rotation_during_title_changes は中継の試験で確かめる
+
+2026-12-25: 仕上げを子（Codex）に渡した
 <!-- SECTION:NOTES:END -->
