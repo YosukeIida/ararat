@@ -4573,6 +4573,7 @@ fn clear_reads_existing_notices_and_capture() -> Result<()> {
     for (raw, reason) in [
         (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonnRemoteDeletion".as_slice(), RestoreLoss::RemoteDeletion),
         (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonmRetryDeadline".as_slice(), RestoreLoss::RetryDeadline),
+        (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonjLocalClear".as_slice(), RestoreLoss::LocalClear),
     ] {
         let notice: Notice = unpack(raw)?;
         assert_eq!(notice, Notice::RestoreDiscarded {
@@ -4845,7 +4846,8 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         assert!(notices.contains(&Notice::Matched { discarded: edits }));
         let mut expected = if confirmed { BTreeSet::new() } else { ids.clone() };
         for notice in notices {
-            if let Notice::RestoreDiscarded { key, title, url, .. } = notice {
+            if let Notice::RestoreDiscarded { key, title, url, reason } = notice {
+                assert_eq!(reason, RestoreLoss::AutomaticReset);
                 assert!(expected.remove(&key.id));
                 let crate::model::ItemKind::Tab { url: original, .. } = &local.items[&key.id].kind else { panic!() };
                 assert_eq!(url.as_ref(), Some(original));
@@ -4868,6 +4870,72 @@ fn lost_moves_survive_reset_interruption_only_for_automatic_matching() -> Result
 fn lost_move_notice_cost() -> Result<()> {
     for _ in 0..5 {
         for count in [1, 500] { reset_moved_tabs(false, count, false)?; }
+    }
+    Ok(())
+}
+
+#[test]
+fn thirty_days_away_reports_a_move_even_after_collection() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    confirmed(&mut mac)?;
+    let mut local = Workspace::default();
+    local.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://moved.test/").unwrap();
+    let id = local.selected("w").unwrap().to_owned();
+    let before = local.clone();
+    local.move_item(&id, "home:pinned", 0, false).unwrap();
+    let tx = db.unchecked_transaction()?;
+    capture(&tx, &before, &local, None)?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let relay = pages(2, successor()?.1);
+    for day in [30, 31] {
+        let mut mac = Replica::open(&db, pins.as_ref())?;
+        assert_eq!(poll(&mut mac, &relay, day)?, Progress::Current);
+        assert!(!mac.local_workspace()?.items.contains_key(&id));
+        assert!(matches!(store.replica_notices()?.1.as_slice(), [
+            Notice::Matched { discarded: 1 },
+            Notice::RestoreDiscarded { key, url: Some(url), reason: RestoreLoss::AutomaticReset, .. }
+        ] if key.id == id && url == "https://moved.test/"));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_winning_local_expiry_is_attributed_to_this_mac() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://expired.test/").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    let key = Key::v1("item", &id);
+    ws.archive_item(&id).unwrap();
+    let first = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    let clock = Clock { millis: 1, counter: 0, device: first.device };
+    let create = Operation { key: key.clone(), verb: Verb::Create, body: Some(records::project(&ws)?[&key].clone()) };
+    mac.image.state.merge_verified(first, &[], clock, records::expand(&create, None)?)?;
+    let old = mac.image.state.clone();
+    let archived = ws.clone();
+    ws.restore_item("w", &id).unwrap();
+    mac.queue_workspace(&archived, &ws)?;
+    mac.image.queue_clear(&[id])?;
+    let mut sent = mac.image.queue.pop_back().unwrap();
+    sent.action = Action::Expire(1);
+    let dot = merge::Dot { seq: 2, ..first };
+    mac.image.state.merge_verified(dot, &[first], Clock { millis: 2, ..clock }, records::expand(&sent.ops[0], create.body.as_deref())?)?;
+    for (receipt, expected) in [(first, RestoreLoss::RemoteDeletion), (dot, RestoreLoss::LocalExpiry)] {
+        let local = mac.image.committed_deletions(&sent, Some(receipt));
+        mac.image.notify_deleted_tabs(&old, &db, &local)?;
+        assert!(matches!(mac.image.notices.pop(), Some(Notice::RestoreDiscarded { reason, url: Some(url), .. })
+            if reason == expected && url == "https://expired.test/"));
     }
     Ok(())
 }

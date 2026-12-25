@@ -1540,10 +1540,12 @@ func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     defer { model.detach() }
     sync.tick(now: .now)
     try await waitUntil { model.status.restoreNotice == notice && model.status.error == "Offline" }
+    let start = ContinuousClock.now
     let host = NSHostingView(rootView: SyncSettingsPane(model: model, openTab: { _, _ in Issue.record("Opened automatically") }))
     host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
     host.layoutSubtreeIfNeeded()
     #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
+    print("Sync pane with 500 notices, first layout: \(start.duration(to: .now))")
     if local {
         #expect(notice.heading == "Tab permanently deleted")
         #expect(notice.message == "“Notes” was already being deleted from Archive when you restored it.")

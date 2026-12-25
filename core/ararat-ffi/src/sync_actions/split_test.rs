@@ -83,6 +83,7 @@ fn move_folder(a: &WorkspaceStore, container: &str) {
 fn repeated_import() {
     let (a, _, _, _, _, _) = pair();
     import(&a, 500, "pin-named");
+    let before = a.store.replica_local().unwrap();
     assert!(
         a.import_arc_sidebar(
             "w".into(),
@@ -98,6 +99,7 @@ fn repeated_import() {
         .unwrap()
         .contains("too large")
     );
+    assert_eq!(a.store.replica_local().unwrap().items, before.items);
 }
 
 pub(super) fn import(a: &WorkspaceStore, n: usize, parent: &str) {
@@ -10297,17 +10299,24 @@ fn lost_reimport_before_profile_deletion() {
     let old = a.store.replica_local().unwrap().items["tab-00000"].profile_id;
     import(&a, 2, "pin-default");
     assert_ne!(a.store.replica_local().unwrap().items["tab-00000"].profile_id, old);
-    delete_named_profile(&peer.0);
+    delete_named_profile(&a);
+    let b = &peer.0;
+    b.live_delete_space("w".into(), "named".into()).unwrap();
+    b.show_space("w".into(), "home".into()).unwrap();
     advance(61_000);
-    drain(&peer.0, &other, &peer.1);
+    drain(b, &other, &peer.1);
+    let cleared = clear_archive_ids(b);
+    for id in ["tab-00000", "tab-00001"] { assert!(cleared.iter().any(|key| key == id)); }
+    advance(61_000);
+    drain(b, &other, &peer.1);
     converge(&a, &mac, &group, &peer, &other);
     let (late, _) = late_join(&a, &mac, &dir, &group, false);
-    let mut expected = Vec::new();
-    for id in ["tab-00000", "tab-00001"] {
-        if !item_exists(&a, id) { expected.push(format!("{id} RemoteDeletion")); }
+    for store in [&a, b, &late.0] {
+        for id in ["tab-00000", "tab-00001"] { assert!(!item_exists(store, id)); }
     }
-    let mut notices = discarded_reasons(&a);
+    let mut notices = lost_notices(&a);
     notices.sort();
-    assert_eq!(notices, expected);
-    for store in [&peer.0, &late.0] { assert!(discarded_reasons(store).is_empty()); }
+    assert_eq!(notices, ["tab-00000", "tab-00001"].map(|id|
+        (format!("Article number {id}"), format!("https://example.com/articles/{id}"))));
+    for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
 }
