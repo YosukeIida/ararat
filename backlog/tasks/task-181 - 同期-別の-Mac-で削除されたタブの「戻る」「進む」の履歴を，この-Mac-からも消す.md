@@ -4,7 +4,7 @@ title: '同期: 別の Mac で削除されたタブの「戻る」「進む」�
 status: Review
 assignee: []
 created_date: '2026-12-24T04:04:32Z'
-updated_date: '2026-12-25T00:18:03Z'
+updated_date: '2026-12-25T00:32:26Z'
 labels:
   - unit:remote-history-purge
 dependencies: []
@@ -35,4 +35,6 @@ ordinal: 187000
 2026-12-25: 子（Codex）に渡した．削除を変えるので，後で別の子がレビューする
 
 2026-12-25: 実装が完了（d0e1b6ab）．完全な削除を受信した時に，履歴を消す予定を同じトランザクションで残す．旧版で残ったファイルは，見分けられないので消さない．子（Claude）がレビューと Swift の試験をしている．中継の試験は乱数の後
+
+2026-12-25: Claude Opus のレビューで，統合を止める指摘は無し（reports/review-181.txt）．消しすぎは見つからない．Swift 4 件が合格．残りは中継の試験（乱数の後）と，VM で実際にファイルが消えること．残る履歴 2 つは TASK-212
 <!-- SECTION:NOTES:END -->

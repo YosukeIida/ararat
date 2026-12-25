@@ -1,0 +1,29 @@
+---
+id: TASK-212
+title: '同期: 長く使わなかった Mac と時計が遅れた Mac で，削除したタブの閲覧履歴が残る'
+status: To Do
+assignee: []
+created_date: '2026-12-25T00:32:26Z'
+labels: []
+dependencies:
+  - TASK-181
+priority: low
+ordinal: 218000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-181 の後も，次の 2 つでは，別の Mac で完全に削除したタブの「戻る」「進む」のファイルが，最長で 90 日の整理まで残る．
+
+- 30 日以上使わなかった Mac の作り直し: 古い削除は印が残っていないので，行が欠けただけの場合と見分けられず，消さない．
+- この Mac の時計が遅れている時: 履歴を消す基準の時刻がファイルの時刻より前になり，残すことがある．起きる幅は狭い．実際のファイルでは未確認．
+
+根拠は reports/review-181.txt の「task に積む」．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 作り直しで無くなったタブの履歴を，消しすぎずに消せる方法があるかを決め，仕様書に書いている
+- [ ] #2 Archive に入った時刻も含めて，基準の時刻を決める
+<!-- AC:END -->
