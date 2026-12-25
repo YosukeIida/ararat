@@ -3709,6 +3709,26 @@ mod restore_notices {
                 .collect()
         }
     }
+    #[test]
+    fn little_window_reaches_the_peer_with_no_spaces_on_either_mac() {
+        let mut before = Workspace::default();
+        before.profile_bindings.insert("Default".into(), PROFILE);
+        before.profile_names.insert(
+            "Default".into(),
+            ProfileName { name: "Home".into(), user_renamed: true },
+        );
+        let pair = Pair::new(&before);
+        let mut closed = before.clone();
+        closed.archive_little_window("w", &Default::default(), "https://little.test", "Little").unwrap();
+        let id = closed.archive()[0].id.clone();
+        pair.edits(&[before.clone(), closed.clone()]);
+        pair.sync(true, NOW + 2, &closed);
+        pair.sync(false, NOW + 3, &before);
+        let peer = Replica::open(&pair.b, &pair.pb).unwrap().workspace(&before).unwrap();
+        assert_eq!(peer.archive()[0].id, id);
+        assert_eq!(peer.archive()[0].display_title(), "Little");
+    }
+
     fn calm(ws: &mut Workspace) {
         ws.last_selected.clear();
     }
