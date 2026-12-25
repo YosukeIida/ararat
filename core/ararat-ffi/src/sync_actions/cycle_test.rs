@@ -7698,6 +7698,10 @@ fn orphan_recovery_broken() { orphan_recovery("broken"); }
 #[ignore]
 fn orphan_recovery_freeze() { orphan_recovery("freeze"); }
 
+#[test]
+#[ignore]
+fn orphan_recovery_abort() { orphan_recovery("abort"); }
+
 fn orphan_recovery(case: &str) {
     let (a, owner, dir, group) = creator();
     let (b, mac) = second(&dir, "recover");
@@ -7707,13 +7711,18 @@ fn orphan_recovery(case: &str) {
     let before = tabs(&b);
     b.create_tab("w".into(), "https://orphan.test".into()).unwrap();
     let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
-    let lost = if matches!(case, "rotate" | "freeze" | "expired") {
+    let lost = if matches!(case, "rotate" | "freeze" | "abort" | "expired") {
         vec![group.device.keys.candidate().unwrap().id.to_vec()]
     } else { vec![] };
-    if case == "freeze" { mac.lose_reply.lock().unwrap().replace("/freeze".into()); }
+    let unsent = matches!(case, "freeze" | "abort");
+    if unsent { mac.lose_reply.lock().unwrap().replace("/freeze".into()); }
     let staged = stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), lost);
-    assert_eq!(staged.is_err(), case == "freeze");
+    assert_eq!(staged.is_err(), unsent);
     drop(b);
+    if case == "abort" {
+        mac.lose_reply.lock().unwrap().replace("/abort".into());
+        assert!(next().is_err() && mac.lose_reply.lock().unwrap().is_none());
+    }
     if case == "joined" { assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending)); }
     advance(1_900_000);
     let plan = mac.recovery_read().unwrap().unwrap();
@@ -7726,7 +7735,7 @@ fn orphan_recovery(case: &str) {
     }
     let saved = record();
     mac.recovery_clear(plan).unwrap();
-    if case == "freeze" {
+    if unsent {
         assert!(matches!(stage_recovery(&open_b(), &mac, &group, dir.join("early").display().to_string(), vec![]),
             Err(CoreError::Store { message }) if message == "Finish the pending recovery first"));
         assert!(mac.recovery_read().unwrap().is_none() && saved == record());
@@ -7742,7 +7751,7 @@ fn orphan_recovery(case: &str) {
         if case != "joined" { return; }
         let removed = current.replica_devices().unwrap().into_iter().find(|d| !d.own).unwrap().id;
         remove_and_switch(&a, &owner, &current, &[sync_fixed(removed).unwrap()]);
-    } else if !matches!(case, "same" | "expired" | "freeze") {
+    } else if !matches!(case, "same" | "expired" | "freeze" | "abort") {
         switch_epoch(&a, &owner, &current);
     }
     settle_copy(&a, &owner, &mut ka);
