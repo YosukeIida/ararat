@@ -10374,3 +10374,89 @@ fn lost_reimport_before_profile_deletion() {
         (format!("Article number {id}"), format!("https://example.com/articles/{id}"))));
     for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
 }
+
+fn split_item(w: &WorkspaceStore, id: &str) -> ararat_core::sync::records::ItemBody {
+    let rows = w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
+    serde_json::from_slice(rows[&Key::v1("item", id)].operation.body.as_ref().unwrap()).unwrap()
+}
+
+fn held_split_action(action: &str) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let add = |url: &str| {
+        let before = tabs(&a);
+        a.create_tab("w".into(), url.into()).unwrap();
+        tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap()
+    };
+    let large = add("https://large.test");
+    let one = add("https://one.test");
+    let two = add("https://two.test");
+    a.create_folder("w".into(), "folder".into(), "Folder".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    let split = a.make_split("w".into(), two.clone(), one.clone(), crate::SplitSide::Right).unwrap().split;
+    a.move_item("w".into(), split.clone(), "folder".into(), 0, false).unwrap();
+    a.archive_item("w".into(), one.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    let huge = format!("data:text/html,{}", "x".repeat(1_049_000));
+    a.set_tab_url("w".into(), large.clone(), huge).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 1);
+    match action {
+        "rename open" => a.rename_tab("w".into(), two.clone(), "Open renamed".into()).unwrap(),
+        "restore archived" => a.restore_item("w".into(), one.clone(), None).unwrap(),
+        "rename archived" => a.rename_tab("w".into(), one.clone(), "Archived renamed".into()).unwrap(),
+        _ => unreachable!(),
+    };
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 1);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    for w in [&a, &peer.0] {
+        assert_eq!(split_item(w, &one).membership.parent.as_deref(), Some(split.as_str()), "{action}");
+        assert_eq!(split_item(w, &two).membership.parent.as_deref(), Some(split.as_str()), "{action}");
+        match action {
+            "rename open" => {
+                assert_eq!(split_item(w, &two).title.as_deref(), Some("Open renamed"));
+                assert_eq!(split_item(w, &two).state, ararat_core::sync::records::ItemState::Live);
+                assert!(!w.store.replica_local().unwrap().is_archived(&two));
+            }
+            "restore archived" => {
+                assert_eq!(split_item(w, &one).state, ararat_core::sync::records::ItemState::Live);
+                let view = w.store.replica_local().unwrap();
+                assert!(view.items.contains_key(&one) && !view.is_archived(&one), "{action}");
+            }
+            "rename archived" => {
+                assert_eq!(split_item(w, &one).title.as_deref(), Some("Archived renamed"));
+                assert_eq!(split_item(w, &one).state, ararat_core::sync::records::ItemState::Archived);
+            }
+            _ => unreachable!(),
+        }
+    }
+    a.set_tab_url("w".into(), large.clone(), "https://small.test".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        let ararat_core::model::ItemKind::Tab { url, .. } = &w.store.replica_local().unwrap().items[&large].kind else { panic!() };
+        assert_eq!(url, "https://small.test");
+        assert_eq!(split_item(w, &one).membership.parent.as_deref(), Some(split.as_str()), "{action}");
+    }
+}
+
+#[test]
+#[ignore]
+fn held_split_open_pane_rename_keeps_the_parent() {
+    held_split_action("rename open");
+}
+
+#[test]
+#[ignore]
+fn held_split_archived_pane_restore_keeps_the_parent() {
+    held_split_action("restore archived");
+}
+
+#[test]
+#[ignore]
+fn held_split_archived_pane_rename_keeps_the_parent() {
+    held_split_action("rename archived");
+}
