@@ -1007,6 +1007,55 @@ The check waits 0.2 seconds during menu tracking before each capture. Verify tha
 `command_bar_ime` are true and `failed_conditions` is empty. A successful capture
 alone does not verify which menu is visible.
 
+## Little Window site and destination
+
+Use a disposable VM with a local HTTP server on port 8080. Serve a test
+page with a login form and a submit button. Use dummy credentials only.
+Map the following host to loopback in the guest.
+
+```text
+trusted.com.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.co.uk
+```
+
+1. Give the default Space a name that starts with **Research** and continues
+   for at least 80 characters. Open the test page in a Little Window.
+   Resize from 800 to 640 to 480 pt. Repeat with a long profile name.
+   Check that the address ends in **.example.co.uk**. The ellipsis belongs
+   at the start. Compare the host with Peek and a private popup. All three
+   omit the port. Press Command-L to check the complete URL.
+2. Hover over **Open in** and focus it with VoiceOver. Both must give the
+   full destination. The button must show the start of **Research** even
+   when the rest is truncated. Choose another default Space in Settings
+   and verify the label, tooltip, and spoken name change together.
+3. Submit the login form. Dismiss the save prompt without declining it.
+   While the password button is present, check both labels again. Use
+   the button to reopen the prompt. Repeat the resize with the offer gone.
+4. From a click handler on the test page, call
+   `window.open(location.href, "_blank", "popup,width=240,height=320")`.
+   Resize through 320 and 400 pt. Check that the address and password
+   button stay clear of the history, profile, and destination buttons.
+   Tab through the visible controls in both directions.
+5. Repeat with a host made of 63 lowercase w characters followed by
+   `.test`. At 480 pt the full host should wrap above the controls.
+   Widen the window until the address fits on one line. The bar should
+   return to 48 pt. Compare `127.0.0.1`, `[::1]`, `例え.テスト`, and
+   `مثال.إختبار` with Peek, including on error pages.
+
+The bar reserves the width of the registrable domain, the preceding dot
+and ellipsis when needed, and enough of the Space name to identify the
+destination. Chromium supplies the domain for the visible URL, including
+private registries. The bar measures the full host when the suffix cannot
+be matched, so an IP address or a single label stays intact.
+
+As space runs out, the shortcut hint goes first, then the end of the Space
+name. The profile collapses to its dot because its menu still identifies
+it. Copy Link and Extensions yield next, then the margins and address
+symbol. The password offer stays available because it reopens a pending
+prompt. The bar separates the address and controls into two rows before
+either label loses its reserved space. Page requests below 240 pt use a
+240 pt window to fit the controls. If the domain alone exceeds the address
+row, the bar grows into the page area to show the whole host.
+
 ## Little Window keyboard navigation
 
 Use a disposable VM. Serve this HTML and a second page containing only
