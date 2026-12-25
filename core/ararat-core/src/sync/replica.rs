@@ -1317,6 +1317,7 @@ fn changes(
         if excluded.contains(key) || old.get(key) == new.get(key) {
             continue;
         }
+        records::Edit::between(key.clone(), old.get(key).cloned(), new.get(key).cloned())?;
         if key.kind == "item"
             && let Some(archive) = after.items.get(&key.id).and_then(|i| i.archive.as_ref())
             && archive.source_today.is_some()
