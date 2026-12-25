@@ -4,7 +4,7 @@ title: 復旧の切り替え中の終了の後に，前の参加の要求が遅�
 status: Review
 assignee: []
 created_date: '2026-12-23T00:06:26Z'
-updated_date: '2026-12-25T01:11:22Z'
+updated_date: '2026-12-25T01:23:16Z'
 labels:
   - unit:recovery-late-join-2
 dependencies: []
@@ -38,4 +38,9 @@ Stable の条件．参加だけの復旧の応答を失い，端末を外す復�
 2026-12-25: レビュー（reports/review-138.txt）で，外すと選んだ Mac がグループに残ったことを画面が伝えないと分かった．知らせを足し，参加だけの復旧の同じ行き止まりも直す．子（Codex）に渡した
 
 2026-12-25: 直した（8d955a4b）．外れなかった Mac を，承認の前と完了の後の Sync の画面で知らせ，OK を押すまで残す．参加だけの復旧を確定し直した時も続けられる．子（Claude）が確かめ直している．中継の試験 recovery_restart_late_add が残り
+
+2026-12-25: 確かめ直し（reports/recheck-138.txt）で，選んだ Mac から参加した別の Mac も残るのに，知らせに出ないと分かった．親が直した（8455cdc9）: 外す対象だった Mac のうち，名簿に残る物を全部知らせる．別の Mac が先に外した物は出さない．承認の前は，まだ押せない Remove… を案内しない文にした．Swift 180 件は直しの前の版で合格．今の版で流し直している
+- 残り: 中継の試験 recovery_restart_late_add
+- 後で: VoiceOver がこの知らせを自動で読まない．Devices から外した後も，OK を押すまで文が残る
+- 知らせが残ったまま 0.0.11-preview.1 に戻すと同期できない（リリースノートの下書き: design/next-notes/task-138-recovery.md）
 <!-- SECTION:NOTES:END -->
