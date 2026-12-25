@@ -19,6 +19,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
+pub(crate) type VerifiedMap = std::sync::Mutex<Option<std::sync::Arc<CachedMap>>>;
+
 mod base;
 mod open_page;
 mod transitions;
@@ -229,6 +231,7 @@ struct Image {
 pub struct Replica<'a> {
     db: &'a Connection,
     pins: &'a dyn PinStorage,
+    verified: Option<&'a VerifiedMap>,
     anchor: Option<Vec<u8>>,
     saved_notice_count: usize,
     image: Image,
@@ -566,12 +569,12 @@ impl Image {
         }
         Ok(())
     }
-    fn load(db: &Connection, raw: &[u8], anchor: &[u8]) -> Result<(Self, Rows, journal::Refresh, CachedMap)> {
+    fn load(db: &Connection, raw: &[u8], anchor: &[u8], verified: Option<&VerifiedMap>) -> Result<(Self, Rows, journal::Refresh, CachedMap)> {
         let (image, rows, refresh) = Rows::load(db, raw)?;
         if image.anchor(raw)? != anchor {
             return Err(invalid("Damaged sync journal"));
         }
-        let cache = image.cache()?;
+        let cache = image.cache(verified)?;
         Ok((image, rows, refresh, cache))
     }
     fn anchor(&self, raw: &[u8]) -> Result<Vec<u8>> {
@@ -595,21 +598,24 @@ impl Image {
     fn revision(&self) -> Result<u64> {
         Ok(self.pin.manifest()?.revision)
     }
-    fn cache(&self) -> Result<CachedMap> {
+    fn cache(&self, verified: Option<&VerifiedMap>) -> Result<CachedMap> {
         let target = HeadCut {
             revision: self.revision()?,
             hash: self.pin.hash(),
             floor: self.pin.floor,
         };
-        verify(
-            &self.pin,
-            &self.directory,
-            Source::Pinned(self.map.clone()),
-            &[],
-            target,
-        )
-        .map(|c| c.cache)
-        .map_err(|_| invalid("Invalid verified cache"))
+        let prior = verified.and_then(|slot| slot.lock().unwrap().clone())
+            .filter(|cache| cache.matches(&self.map));
+        let source = match prior.as_deref() {
+            Some(cache) => Source::Cached(cache),
+            None => Source::Pinned(self.map.clone()),
+        };
+        let candidate = verify(&self.pin, &self.directory, source, &[], target)
+            .map_err(|_| invalid("Invalid verified cache"))?;
+        if prior.is_none() && let Some(slot) = verified {
+            *slot.lock().unwrap() = Some(std::sync::Arc::new(candidate.cache.clone()));
+        }
+        Ok(candidate.cache)
     }
 }
 impl<'a> Replica<'a> {
@@ -658,10 +664,11 @@ impl<'a> Replica<'a> {
             imported: 0,
             expiry_retry: 0,
         };
-        let cache = image.cache()?;
+        let cache = image.cache(None)?;
         Ok(Self {
             db,
             pins,
+            verified: None,
             anchor: None,
             saved_notice_count: image.notices.len(),
             image,
@@ -680,10 +687,10 @@ impl<'a> Replica<'a> {
         })
     }
     pub fn open(db: &'a Connection, pins: &'a dyn PinStorage) -> Result<Self> {
-        Self::load_writer(db, pins, false)
+        Self::load_writer(db, pins, false, None)
     }
 
-    fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool) -> Result<Self> {
+    pub(crate) fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool, verified: Option<&'a VerifiedMap>) -> Result<Self> {
         schema(db)?;
         let tx = db.unchecked_transaction()?;
         let (slot, raw, anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
@@ -691,7 +698,7 @@ impl<'a> Replica<'a> {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor)?;
+        let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor, verified)?;
         tx.commit()?;
         if slot == 1 {
             activate(db, pins, &image, &anchor, prior, refresh)?;
@@ -702,6 +709,7 @@ impl<'a> Replica<'a> {
         let mut replica = Self {
             db,
             pins,
+            verified,
             anchor: Some(anchor),
             rows,
             saved_notice_count: image.notices.len(),
@@ -865,6 +873,14 @@ impl<'a> Replica<'a> {
             edit();
         }
         activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
+        if let Some(verified) = self.verified
+            && self.cache.matches(&self.image.map)
+        {
+            let mut slot = verified.lock().unwrap();
+            if !slot.as_ref().is_some_and(|cache| cache.matches(&self.image.map)) {
+                *slot = Some(std::sync::Arc::new(self.cache.clone()));
+            }
+        }
         self.saved_notice_count = self.image.notices.len();
         self.anchor = Some(anchor);
         Ok(())
@@ -1340,6 +1356,7 @@ pub(super) fn capture(
 pub(crate) fn capture_clear(
     db: &Connection,
     pins: &dyn PinStorage,
+    verified: &VerifiedMap,
     window: &str,
     ids: &HashSet<String>,
     single_row: bool,
@@ -1351,7 +1368,7 @@ pub(crate) fn capture_clear(
     if slot != 0 || pins.read()?.as_ref() != Some(&anchor) {
         return Err(invalid("Stale sync writer"));
     }
-    let (mut image, _, _, _) = Image::load(db, &raw, &anchor)?;
+    let (mut image, _, _, _) = Image::load(db, &raw, &anchor, Some(verified))?;
     image.import_pending(db)?;
     let mut local = crate::storage::load(db)?;
     let profile = local.shown_space(window)
@@ -1439,4 +1456,44 @@ impl Replica<'_> {
         clear.id = crypto::random()?;
         self.save()
     }
+}
+
+#[cfg(feature = "test-counts")]
+pub fn install_archive_fixture(store: &crate::storage::Store, workspace: &Workspace) -> Result<()> {
+    let seed = [45; 32];
+    let public = crypto::public_key(&seed);
+    let device = digest(&public);
+    let keys = ItemKeys::new(&[44; 32], [42; 16], 1);
+    let dot = merge::Dot { epoch: 1, device, incarnation: [1; 16], seq: 1 };
+    let clock = Clock { millis: 1796000000000, counter: 0, device };
+    let mut state = State::default();
+    let mut map = Map::default();
+    let mut tree = Tree::default();
+    for (key, body) in records::project(workspace)? {
+        let verb = if matches!(key.kind.as_str(), "item" | "space") { Verb::Create } else { Verb::Put };
+        let op = records::Edit::between(key, None, Some(body))?.operation(verb, clock, None)?;
+        for operation in records::expand(&op, None)? {
+            let id = keys.name(family(&operation.key), &operation.key.id);
+            let entry = merge::Entry { dot, clock, operation, generation: None, dependencies: BTreeMap::new() };
+            map.items.entry(id).or_insert_with(|| crypto::item::descriptor([1; 16], [2; 16], id, false));
+            state.entries.insert(entry.operation.key.clone(), vec![entry]);
+        }
+    }
+    for (&id, desc) in &map.items {
+        tree.set(id, Some(desc))?;
+    }
+    let dir = Directory { base: [8; 32], entries: vec![] };
+    let m = Manifest {
+        scope: array([uint(2), bytes([43; 16]), bytes([42; 16]), uint(1), uint(1), bytes([9; 32])]),
+        revision: 2,
+        positions: array([array([bytes(device), bytes(dot.incarnation), uint(1), bytes([7; 32])])]),
+        root: state_root(tree.root(), dir.base, &[]),
+        transition: [7; 32],
+        parent: Some([6; 32]),
+        signer: device,
+    };
+    let pin = StatePin::from_trusted(&encode(&m.sign(&seed)?), vec![(public, dot.incarnation)], &dir, device)?;
+    store.with_replica_connection(|db, pins| Replica::install(db, pins, pin, dir, map, state))?;
+    store.replica_active.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
 }

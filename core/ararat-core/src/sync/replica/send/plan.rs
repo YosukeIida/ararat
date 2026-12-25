@@ -800,7 +800,7 @@ pub(in crate::sync) fn import_conflict(
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let (mut image, _, _, _) = Image::load(db, &raw, &anchor)?;
+    let (mut image, _, _, _) = Image::load(db, &raw, &anchor, None)?;
     let mut manifest = image.pin.manifest()?;
     let [_, _, group, epoch, _, _] = tuple(&manifest.scope)?;
     let epoch = natural(epoch)?;

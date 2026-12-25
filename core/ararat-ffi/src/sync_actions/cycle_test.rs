@@ -8918,3 +8918,29 @@ fn old_boundary(follower: bool) {
 
 #[path = "replacement_test.rs"]
 mod replacement_test;
+
+#[test]
+#[ignore]
+fn archive_open_cost() {
+    let stores = [2000, 10000].map(|n| {
+        let (a, mac, dir) = populated_workspace(n);
+        a.clear_today("w".into(), "home".into()).unwrap();
+        ararat_core::sync::replica::install_archive_fixture(&a.store, &a.workspace.lock().unwrap()).unwrap();
+        let ids = a.replica_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(ids.len(), n);
+        (a, mac, dir, ids)
+    });
+    for i in 0..5 {
+        for (a, _, _, ids) in &stores {
+            let id = ids[i].id.clone();
+            let t = std::time::Instant::now();
+            a.store.with_replica(|_| Ok(())).unwrap();
+            let open = t.elapsed();
+            let t = std::time::Instant::now();
+            a.delete_archive_row("w".into(), id.clone()).unwrap();
+            let delete = t.elapsed();
+            assert!(a.store.waiting_clear().contains(&id));
+            eprintln!("sample {} {} {}", ids.len(), open.as_micros(), delete.as_micros());
+        }
+    }
+}

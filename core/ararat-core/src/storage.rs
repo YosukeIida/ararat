@@ -254,6 +254,7 @@ impl ClearQueue {
 }
 
 pub struct Store {
+    pub(crate) verified_map: Arc<crate::sync::replica::VerifiedMap>,
     pub(crate) last_receive: Mutex<crate::sync::replica::PollCache>,
     pub(crate) replica_db: Mutex<Option<Connection>>,
     pub(crate) replica_active: AtomicBool,
@@ -291,7 +292,7 @@ impl Store {
     }
 
     pub fn with_replica<T>(&self, run: impl FnOnce(&mut crate::sync::replica::Replica<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
-        self.with_replica_connection(|db, pins| run(&mut crate::sync::replica::Replica::open(db, pins)?))
+        self.with_replica_connection(|db, pins| run(&mut crate::sync::replica::Replica::load_writer(db, pins, false, Some(&self.verified_map))?))
     }
 
     pub(crate) fn with_replica_connection<T>(&self, run: impl FnOnce(&Connection, &dyn PinStorage) -> Result<T, StoreError>) -> Result<T, StoreError> {
@@ -323,7 +324,8 @@ impl Store {
 
     pub fn queue_replica_clear(&self, window: String, ids: HashSet<String>, single_row: bool) -> Result<bool, StoreError> {
         let pins = self.pins.clone().ok_or_else(|| StoreError::new("Independent sync pins are required".into()))?;
-        let queued = self.sync_transaction(move |tx| crate::sync::replica::capture_clear(tx, pins.as_ref(), &window, &ids, single_row))?;
+        let verified = self.verified_map.clone();
+        let queued = self.sync_transaction(move |tx| crate::sync::replica::capture_clear(tx, pins.as_ref(), &verified, &window, &ids, single_row))?;
         if queued { self.refresh_replica_clear()?; }
         Ok(queued)
     }
@@ -476,11 +478,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.

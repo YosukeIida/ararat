@@ -275,7 +275,7 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
         [], |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let saved = pins.read()?;
-    let (mut image, ..) = Image::load(db, &raw, &anchor)?;
+    let (mut image, ..) = Image::load(db, &raw, &anchor, None)?;
     if saved.as_ref() == Some(&anchor) && (image.removed || image.replaced_by.is_some()) {
         return Ok(Some((image, None)));
     }
@@ -378,7 +378,7 @@ impl Store {
             return Ok(false);
         }
         self.with_replica_connection(|db, pins| {
-            let writer = Replica::load_writer(db, pins, true)?;
+            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             let local = writer.image.pin.stored.local;
             let restored = candidate.is_none() && roster.succeeds(old, local);
             if !restored && roster.tip().members.contains_key(&removed) { return Ok(false); }
@@ -394,7 +394,7 @@ impl Store {
 
     pub fn remember_replacement(&self, epoch: &Epoch, entries: &[Vec<u8>], old: Device, new: Device) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let writer = Replica::load_writer(db, pins, true)?;
+            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             if writer.image.pin.stored.local == new { return Ok(()); }
             if writer.image.pin.stored.local != old || epoch.roster().replacement_for(old) != Some(new) {
                 return Err(invalid("Missing signed replacement"));
