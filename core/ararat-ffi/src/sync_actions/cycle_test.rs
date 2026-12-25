@@ -1531,7 +1531,7 @@ fn cancel_interrupted_install_then_pair_again() {
         let path = dir.join(format!("{name}.sqlite"));
         let b = if reopen { drop(b); open(&path, other.clone()) } else { b };
         assert!(b.replica_active());
-        assert!(b.replica_restore_notice().unwrap().is_none());
+        assert!(b.replica_notices().unwrap().restore.is_none());
         assert_eq!(b.pending_replica_installation().unwrap().unwrap(), sync_credential_device(credentials.clone()).unwrap());
         assert!(other.pins.lock().unwrap().is_none());
         b.create_tab("w".into(), format!("https://{name}.test/later")).unwrap();
@@ -3214,19 +3214,19 @@ fn discarded_restore_does_not_report_a_workspace_match() {
     let (store, group, _) = &peer;
     let cycle = store.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).unwrap();
     assert_eq!((cycle.pending, cycle.matched), (0, None));
-    let shown = store.replica_restore_notice().unwrap().unwrap();
+    let shown = store.replica_notices().unwrap().restore.unwrap();
     assert_eq!(shown.count, 1);
     assert!(matches!(shown.reason, SyncRestoreLoss::RemoteDeletion));
     assert_eq!(shown.url.as_deref(), Some("https://restore.test"));
     assert_eq!(shown.title, "https://restore.test");
     split_test::lose_restore(&a, &first, &owner, &peer, &mac);
-    assert_eq!(store.replica_restore_notice().unwrap().unwrap().count, 2);
+    assert_eq!(store.replica_notices().unwrap().restore.unwrap().count, 2);
     let next = store.dismiss_replica_restores(shown.first, shown.count).unwrap().unwrap();
     assert_eq!(next.count, 1);
     assert_ne!(shown.first, next.first);
     assert_eq!(store.dismiss_replica_restores(shown.first, 1).unwrap().unwrap().first, next.first);
     assert!(store.dismiss_replica_restores(next.first, 1).unwrap().is_none());
-    assert!(store.replica_restore_notice().unwrap().is_none());
+    assert!(store.replica_notices().unwrap().restore.is_none());
 }
 
 type RosterReply = Box<dyn Fn(&SyncHttpRequest) -> (u16, Value) + Send + Sync>;
@@ -4377,7 +4377,7 @@ fn pending_restore(receive: bool, expire: bool) {
     assert_eq!(run().pending, 0);
     assert_eq!(run().pending, 0);
     assert_eq!(deadline(&b), None);
-    assert_eq!(b.replica_restore_notice().unwrap().is_some(), expire);
+    assert_eq!(b.replica_notices().unwrap().restore.is_some(), expire);
     let name = ararat_core::sync::crypto::item::ItemKeys::new(&current.secrets.content, current.epoch.group(), 2).name("future", "undo");
     let reports = reports.lock().unwrap();
     fn array(v: &Value) -> &[Value] { v.as_array().unwrap() }
@@ -6851,6 +6851,63 @@ fn update_recovery_title(a: &WorkspaceStore) {
     let op = Op::Put(Record::Item(item));
     w.apply(&op);
     a.store.write_confirmed(vec![op]).unwrap();
+}
+
+#[test]
+#[ignore]
+fn recovery_restart_late_add() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let reopen = || open(&dir.join("recover.sqlite"), mac.clone());
+    let resume = || reopen().advance_replica_recovery(None, mac.clone());
+    let backup = |name| dir.join(name).display().to_string();
+    stage_recovery(&b, &mac, &group, backup("first"), vec![]).unwrap();
+    drop(b);
+    mac.hold_switch.store(true, SeqCst);
+    assert!(resume().is_err());
+    let held = mac.held_switch.lock().unwrap().take().unwrap();
+    let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(stage_recovery(&reopen(), &mac, &group, backup("stop"), lost.clone()).is_err());
+    assert!(!mac.stop_after_plan.load(SeqCst));
+    let saved = mac.recovery_read().unwrap().unwrap();
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Review));
+    assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    assert_eq!(mac.request(held).unwrap().status, 200);
+
+    for stop in [&mac.refuse_credentials, &mac.stop_after_plan] {
+        stop.store(true, SeqCst);
+        assert!(resume().is_err());
+        assert!(!stop.load(SeqCst));
+    }
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::NeedsApproval { not_removed, .. } if not_removed == lost));
+    let backup = backup("updated");
+    reopen().initial_sync_backup(backup.clone()).unwrap();
+    let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
+    let initial = reopen().preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let approval = SyncInitialApproval { backup, choices, approval: initial.approval, creator: false };
+    mac.interrupt_pin.store(true, SeqCst);
+    assert!(reopen().advance_replica_recovery(Some(approval), mac.clone()).is_err());
+    assert!(!mac.interrupt_pin.load(SeqCst));
+    for stop in [&mac.refuse_install, &mac.refuse_clear] {
+        stop.store(true, SeqCst);
+        assert!(resume().is_err());
+        assert!(!stop.load(SeqCst));
+    }
+    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Installed));
+    assert!(mac.recovery_read().unwrap().is_none());
+    let mut keys = mac.installed.lock().unwrap().clone().unwrap();
+    assert_eq!(restore_replica_group(keys.clone(), mac.clone()).unwrap().replica_devices().unwrap().len(), 2);
+    assert_eq!(reopen().replica_notices().unwrap().not_removed, lost);
+    assert!(reopen().unseen_recovery_phrase(keys.clone(), mac.clone()).unwrap().is_none());
+    reopen().dismiss_replica_not_removed(lost).unwrap();
+    assert!(reopen().replica_notices().unwrap().not_removed.is_empty());
+    settle_copy(&reopen(), &mac, &mut keys);
+    settle_copy(&reopen(), &mac, &mut keys);
+    settle_copy(&a, &owner, &mut group.credential_bytes().unwrap());
+    assert_eq!(a.store.replica_local().unwrap().items.values().filter(|item| matches!(&item.kind,
+        ararat_core::model::ItemKind::Tab { url, .. } if url.trim_end_matches('/') == "https://recover.test")).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
 }
 
 #[test]

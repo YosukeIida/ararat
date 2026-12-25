@@ -163,11 +163,20 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     private var reads = 0
     var restoreReads: Int { lock.withLock { reads } }
 
-    override func replicaRestoreNotice() throws -> SyncRestoreNotice? {
+    private var retainedDevices: [Data] = []
+    var notRemoved: [Data] {
+        get { lock.withLock { retainedDevices } }
+        set { lock.withLock { retainedDevices = newValue } }
+    }
+    override func dismissReplicaNotRemoved(devices: [Data]) throws {
+        if devices == notRemoved { notRemoved = [] }
+    }
+
+    override func replicaNotices() throws -> SyncNotices {
         precondition(!Thread.isMainThread)
         lock.withLock { reads += 1 }
         if let readFailure { throw readFailure }
-        return loss
+        return SyncNotices(restore: loss, notRemoved: notRemoved)
     }
 
     override func dismissReplicaRestores(first: UInt64, count: UInt64) throws -> SyncRestoreNotice? {
@@ -2543,6 +2552,38 @@ func recoveryRefusalAndReviewSurviveRestart() async throws {
 }
 
 @Test @MainActor
+func recoveryShowsMacNotRemovedUntilOK() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    let devices = [Data(repeating: 0xab, count: 32)]
+    let initial = SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}")
+    store.recoverySteps = [.success(.needsApproval(initial: initial, notRemoved: devices)), .success(.installed)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    sync.tick()
+    try await waitUntil { model.status.recoveryAction == .reviewMerge }
+    let message = "Mac ababababab was not removed. In Devices, click Remove…"
+    #expect(model.status.notRemovedMessage == "Mac ababababab was not removed. When recovery finishes, you can remove it in Devices.")
+    #expect(model.status.removal == nil)
+    store.notRemoved = devices
+    store.removedDuringRecovery = true
+    try sync.resumeRecovery()
+    try await waitUntil { model.status.recovery == .installed && model.status.notRemovedMessage == message }
+    #expect(model.status.phraseNotice == nil)
+    #expect(model.status.rotation == .idle)
+    model.detach()
+    let reopened = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
+    reopened.attach()
+    defer { reopened.detach() }
+    try await waitUntil { reopened.status.notRemovedMessage == message }
+    reopened.run { try $0.dismissNotRemoved(devices) }
+    try await waitUntil { reopened.status.notRemovedMessage == nil && !reopened.busy }
+    #expect(store.notRemoved.isEmpty)
+}
+
+@Test @MainActor
 func confirmedRecoveryBlocksCancellation() async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot
@@ -3117,7 +3158,7 @@ func recoveryCardWaitsForCancelAndOffersRetryAfterRestart() async throws {
 }
 
 @Test(arguments: [SyncReplicaRecoveryStep.pending, .installed, .needsApproval(initial:
-    SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}"))]) @MainActor
+    SyncInitialPreview(approval: Data(count: 32), readiness: true, previewJson: "{}"), notRemoved: [])]) @MainActor
 func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot
@@ -3134,6 +3175,7 @@ func recoveryCommitWinsWhileCancelling(step: SyncReplicaRecoveryStep) async thro
     try await waitUntil { !model.busy }
     if case .needsApproval = step {
         #expect(model.status.recoveryAction == .reviewMerge)
+        #expect(model.status.notRemovedMessage == nil)
     } else {
         if step == .pending { sync.tick() }
         try await waitUntil { model.status.recovery == .installed }

@@ -28,10 +28,11 @@ pub enum RecoveryStep {
 pub struct Recovered {
     pub epoch: Epoch,
     pub secrets: EpochSecrets,
+    pub not_removed: Vec<Device>,
     device: Device,
     head: Value,
     parent: Digest,
-    approval: Digest,
+    approval: Option<Digest>,
 }
 
 struct Pending<'a>(&'a Connection, &'a dyn PinStorage);
@@ -390,7 +391,7 @@ impl RecoveryPlan {
             || roster.revision(revision + 1)?.hash != entry {
             return Err(StoreError::join_changed());
         }
-        let rotated = !self.lost.is_empty();
+        let rotated = !job.lost.is_empty();
         let next = tip.epoch;
         if roster.revision(revision + 1)?.epoch != old_epoch + u64::from(rotated) {
             return Err(StoreError::join_changed());
@@ -409,13 +410,19 @@ impl RecoveryPlan {
         if secrets.verifiers(group, next) != tip.verifiers[..4] {
             return Err(invalid("Invalid recovery handoff"));
         }
+        let not_removed = if rotated { vec![] } else {
+            tip.members.keys().copied()
+                .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
+                .collect()
+        };
         Ok(Confirmation::Joined(Recovered {
             epoch: Epoch::from_roster(Arc::new(roster), next, &secrets.content)?,
             secrets,
             device: self.device,
             head: head.clone(),
             parent: self.parent,
-            approval: self.approval,
+            not_removed,
+            approval: (job.lost == self.lost).then_some(self.approval),
         }))
     }
 
@@ -493,6 +500,14 @@ impl RecoveryPlan {
 
     pub fn review_before_cancel(&self, store: &Store, keys: &DeviceKeys) -> bool {
         matches!(self.check_cancel(store, keys), Ok(Cancellation::Review))
+    }
+
+    fn late_add(&self, job: &Job, seal: Device) -> bool {
+        let (_, _, revision, tip) = self.auth.scope();
+        matches!(job.phase, Phase::Check | Phase::Committed)
+            && job.tip == tip && job.revision == revision && job.seal == seal
+            && job.approval.is_some() && job.lost.is_empty() && job.keep.is_empty()
+            && job.reviewed.is_empty() && (!self.lost.is_empty() || job.approval != Some(self.approval))
     }
 
     fn matches_confirmation(&self, job: &Job, seal: Device) -> Result<bool> {
@@ -576,7 +591,8 @@ impl RecoveryPlan {
                 result => result?,
             };
             let (_, _, revision, tip) = self.auth.scope();
-            if !self.matches_confirmation(&job, keys.candidate()?.seal)? {
+            let late_add = !cancel && self.late_add(&job, candidate.seal);
+            if !late_add && !self.matches_confirmation(&job, candidate.seal)? {
                 return Ok(RecoveryStep::Review);
             }
             if job.phase == Phase::Committed && installed(db)? && !rejoin {
@@ -606,6 +622,7 @@ impl RecoveryPlan {
             if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Committed) {
                 match self.confirmed(client, keys, operator, &job, true)? {
                     Confirmation::Removed => return retire(&record),
+                    Confirmation::Unchanged | Confirmation::NotJoined if late_add => return Ok(RecoveryStep::Review),
                     Confirmation::NotJoined => not_joined = true,
                     Confirmation::Unchanged => (),
                     Confirmation::Joined(done) => {
@@ -808,7 +825,7 @@ impl Recovered {
         let preview = current.preview(backup, choices)?;
         if approval != preview.approved_content
             && !(current.pin.hash() == hash_value("manifest", &self.head)
-                && approval == self.approval
+                && Some(approval) == self.approval
                 && current
                     .review_at(backup, choices, self.parent)?
                     .0
@@ -822,7 +839,7 @@ impl Recovered {
             backup,
             choices,
             preview.approved_content,
-            Change::Recover,
+            Some(&self.not_removed),
         )
     }
 }
@@ -832,7 +849,7 @@ impl RecoveryPlan {
         store.with_replica(|replica| {
             let manifest = replica.image.pin.manifest()?;
             let scope = tuple::<6>(&manifest.scope)?;
-            let (group, epoch, revision, tip) = self.auth.scope();
+            let (group, epoch, revision, _) = self.auth.scope();
             if fixed::<16>(&scope[1])? != self.generation
                 || fixed::<16>(&scope[2])? != group
                 || natural(&scope[4])? <= revision
@@ -846,18 +863,13 @@ impl RecoveryPlan {
                 return Ok(());
             }
             let job = record.job(&keys.candidate()?.sign)?;
+            let seal = keys.candidate()?.seal;
             if job.phase != Phase::Committed
-                || job.approval != Some(self.approval)
-                || job.tip != tip
-                || job.revision != revision
-                || job.seal != keys.candidate()?.seal
-                || job.lost != self.lost
-                || job.keep != self.keep
-                || job.reviewed != self.reviewed
+                || !self.late_add(&job, seal) && !self.matches_confirmation(&job, seal)?
             {
                 return Err(invalid("Unconfirmed recovery installation"));
             }
-            let notice = if !self.lost.is_empty() && natural(&scope[3])? == epoch + 1 {
+            let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1 {
                 Some(digest(binary(&tuple::<7>(&job.body)?[0])?))
             } else {
                 None
@@ -882,5 +894,91 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
     db.execute("DELETE FROM sync_replica", [])?;
     assert!(Pending(&db, &pins).transaction().is_err());
     assert!(Replica::open(&db, &pins).is_err());
+    Ok(())
+}
+
+#[test]
+fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
+    use crate::sync::membership::Genesis;
+    use crate::sync::replica::ack_test::Pins;
+    use crate::sync::transport::{Request, Response, Transport};
+
+    struct Relay(Value, Value);
+    impl Transport for Relay {
+        fn execute(&self, request: Request) -> Result<Response> {
+            let body = if request.url.ends_with("/v1/time") {
+                array([uint(1_796_000_000), bytes([43; 16])])
+            } else if request.url.ends_with("/devices") {
+                self.1.clone()
+            } else {
+                assert!(request.url.contains("/bootstrap?"));
+                self.0.clone()
+            };
+            Ok(Response { status: 200, body: encode(&body) })
+        }
+    }
+
+    let origin = "https://example.com";
+    let generation = [43; 16];
+    let operator = [77; 32];
+    let g = Genesis::generate(origin.into(), generation)?;
+    let epoch = g.epoch()?;
+    let keys = DeviceKeys::generate()?;
+    let candidate = keys.candidate()?;
+    let proposal = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+    let relay = Relay(array([
+        uint(1), bytes(digest(&proposal.roster)), array([bytes(&g.roster), bytes(&proposal.roster)]),
+        bytes(&proposal.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
+    ]), Value::Null);
+    let client = Client::new(&relay, origin, epoch.group(), generation, keys.signing.clone())?;
+    let raw = encode(&array([bytes(epoch.group()), uint(1), bytes(epoch.roster_tip()), bytes(&g.capsule), uint(1)]));
+    let mut plan = RecoveryPlan {
+        auth: RecoveryOffer::open(g.secrets.recovery.clone(), &raw)?.authorization(),
+        generation, genesis: g.keys.candidate()?.sign, device: candidate.id, approval: [2; 32], parent: [1; 32],
+        reviewed: vec![], lost: vec![], keep: vec![],
+    };
+    let job = Job {
+        approval: Some([1; 32]), tip: epoch.roster_tip(), revision: 1, seal: candidate.seal,
+        lost: vec![], keep: vec![], reviewed: vec![], phase: Phase::Check, conflicts: 0,
+        body: array([bytes(&proposal.roster), proposal.handoffs(), Value::Null, Value::Null, Value::Null,
+            array([text("head")]), Value::Null]),
+        next: 0, expires: 0,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let pins = Arc::new(Pins::default());
+    let open = || Store::open_pinned(&dir.path().join("w.sqlite"), None, pins.clone());
+    open().unwrap().0.with_replica_connection(|db, pins| {
+        schema(db)?;
+        Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+    })?;
+    let unchanged = Relay(array([
+        uint(1), bytes(epoch.roster_tip()), array([bytes(&g.roster)]), Value::Null,
+        g.request.provision_tuple(&g.request.sign(&operator)),
+    ]), array([uint(2), bytes(digest(&proposal.roster))]));
+    let retry = Client::new(&unchanged, origin, epoch.group(), generation, keys.signing.clone())?;
+    let backup = dir.path().join("backup");
+    open().unwrap().0.sync_backup(backup.clone())?;
+    let advance = |plan: &RecoveryPlan| plan.advance(&open().unwrap().0, &retry, &keys, &crypto::public_key(&operator), &backup);
+    assert!(matches!(advance(&plan)?, RecoveryStep::Review));
+    plan.approval = [1; 32];
+    assert!(matches!(advance(&plan)?, RecoveryStep::Pending));
+    plan.approval = [2; 32];
+    for _ in 0..2 {
+        let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), dir.path())?;
+        assert!(matches!(step, RecoveryStep::Joined(done) if done.not_removed.is_empty()));
+    }
+    let present = g.keys.candidate()?.id;
+    let gone = [9; 32];
+    for (lost, reviewed, keep, expected) in [
+        (vec![present], vec![present], vec![], vec![present]),
+        (vec![gone], vec![gone, present], vec![], vec![present]),
+        (vec![gone], vec![gone, present], vec![present], vec![]),
+    ] {
+        plan.lost = lost;
+        plan.reviewed = reviewed;
+        plan.keep = keep;
+        let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), &backup)?;
+        assert!(matches!(step, RecoveryStep::Joined(done) if done.not_removed == expected));
+    }
     Ok(())
 }
