@@ -182,8 +182,8 @@ impl RecoveryCandidate<'_> {
             }
             if !replacing && record.pending() && !record.removed_by(epoch.roster())? {
                 let previous = record.job(&keys.candidate()?.sign)?;
-                if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_))
-                    || matches!(previous.phase, Phase::Abort(_)) && previous.tip == job.tip
+                if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd | Phase::Freeze | Phase::Upload | Phase::Abort(_))
+                    || matches!(previous.phase, Phase::Freeze | Phase::Upload | Phase::Abort(_)) && previous.tip == job.tip
                     || previous.approval.is_none()
                     || previous.seal != job.seal
                     || epoch.roster().revision(previous.revision)?.hash != previous.tip
@@ -611,7 +611,15 @@ impl RecoveryPlan {
             if cancel && !matches!(job.phase, Phase::Committed | Phase::Freeze | Phase::Writing | Phase::Upload | Phase::RejectedAdd | Phase::Abort(_)) {
                 return Err(invalid("Confirm recovery status before cancelling"));
             }
-            let now = client.time()?;
+            let abandon_upload = cancel && self.lost.is_empty() && job.phase == Phase::Upload;
+            let now = match client.time() {
+                Ok(now) => now,
+                Err(_) if abandon_upload => {
+                    record.clear(&pending, RotationStep::Review)?;
+                    return Ok(RecoveryStep::Review);
+                }
+                Err(error) => return Err(error),
+            };
             let auth = Some(&self.auth);
             let mut retire = |record: &Record| {
                 removed(record.fingerprint().ok_or_else(|| invalid("Missing recovery journal"))?)?;
@@ -622,8 +630,20 @@ impl RecoveryPlan {
             if matches!(job.phase, Phase::Freeze | Phase::Check | Phase::RejectedAdd | Phase::Committed)
                 || cancel && self.lost.is_empty()
             {
-                match self.confirmed(client, keys, operator, &job, true)? {
+                let confirmation = match self.confirmed(client, keys, operator, &job, true) {
+                    Ok(confirmation) => confirmation,
+                    Err(_) if abandon_upload => {
+                        record.clear(&pending, RotationStep::Review)?;
+                        return Ok(RecoveryStep::Review);
+                    }
+                    Err(error) => return Err(error),
+                };
+                match confirmation {
                     Confirmation::Removed => return retire(&record),
+                    Confirmation::Unchanged | Confirmation::NotJoined if abandon_upload => {
+                        record.clear(&pending, RotationStep::Review)?;
+                        return Ok(RecoveryStep::Review);
+                    }
                     Confirmation::Unchanged | Confirmation::NotJoined if late_add => return Ok(RecoveryStep::Review),
                     Confirmation::NotJoined => not_joined = true,
                     Confirmation::Unchanged => (),
