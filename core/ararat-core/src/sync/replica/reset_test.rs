@@ -4805,8 +4805,8 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
     local.create_folder("target", "Target", "home:pinned", 0, &[]).unwrap();
     for id in ["folder", &kept, &own] { local.move_item(id, "target", 0, false).unwrap(); }
     local.rename_tab(&renamed, "Rename only").unwrap();
-    let lost = ids.first().unwrap();
-    local.rename_tab(lost, "Latest").unwrap();
+    let lost = ids.first().unwrap().clone();
+    local.rename_tab(&lost, "Latest").unwrap();
     let tx = db.unchecked_transaction()?;
     capture(&tx, &before, &local, None)?;
     let moved = local.clone();
@@ -4826,9 +4826,19 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
             BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
         assert!(mac.persist(Change::Reset).is_err());
-        assert!(crate::storage::load(&db)?.items.contains_key(lost));
+        assert!(crate::storage::load(&db)?.items.contains_key(&lost));
         assert!(store.replica_notices()?.1.is_empty());
         db.execute("DROP TRIGGER interrupt", [])?;
+        let survivor = ids.pop_last().unwrap();
+        let mut edited = local.clone();
+        edited.rename_tab(&survivor, "Edited later").unwrap();
+        let tx = db.unchecked_transaction()?;
+        capture(&tx, &local, &edited, None)?;
+        crate::storage::write_ops(&tx, &edited.to_ops(), false)?;
+        tx.commit()?;
+        let reopened = Replica::open(&db, pins.as_ref())?;
+        assert_eq!(reopened.local_workspace()?.items[&survivor].title.as_deref(), Some("Edited later"));
+        assert_eq!(reopened.notices(), store.replica_notices()?.1);
     } else {
         let start = std::time::Instant::now();
         mac.persist(Change::Reset)?;
@@ -4842,7 +4852,7 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         let start = std::time::Instant::now();
         let (_, notices) = store.replica_notices()?;
         eprintln!("read {} notices in {:?}", notices.len(), start.elapsed());
-        assert_eq!(notices.len(), 1 + if confirmed { 0 } else { count });
+        assert_eq!(notices.len(), 1 + if confirmed { 0 } else { ids.len() });
         assert!(notices.contains(&Notice::Matched { discarded: edits }));
         let mut expected = if confirmed { BTreeSet::new() } else { ids.clone() };
         for notice in notices {
@@ -4851,7 +4861,7 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
                 assert!(expected.remove(&key.id));
                 let crate::model::ItemKind::Tab { url: original, .. } = &local.items[&key.id].kind else { panic!() };
                 assert_eq!(url.as_ref(), Some(original));
-                if key.id == *lost { assert_eq!(title, "Latest"); }
+                if key.id == lost { assert_eq!(title, "Latest"); }
             }
         }
         assert!(expected.is_empty());
@@ -4871,6 +4881,81 @@ fn lost_move_notice_cost() -> Result<()> {
     for _ in 0..5 {
         for count in [1, 500] { reset_moved_tabs(false, count, false)?; }
     }
+    Ok(())
+}
+
+fn reset_unsent_tabs(count: usize) -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut before = Workspace::default();
+    before.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    before.create_space("w", "Home", "home").unwrap();
+    let tab = |ws: &mut Workspace, url: &str| {
+        ws.create_tab("w", url).unwrap();
+        ws.selected("w").unwrap().to_owned()
+    };
+    let restored = tab(&mut before, "https://restored.test/");
+    before.archive_item(&restored).unwrap();
+    let mut local = before.clone();
+    local.restore_item("w", &restored).unwrap();
+    local.rename_tab(&restored, "Restored").unwrap();
+    let fresh = tab(&mut local, "https://fresh.test/");
+    let nested = tab(&mut local, "https://nested.test/");
+    local.create_folder("new", "New", "home:pinned", 0, &[]).unwrap();
+    local.move_item(&nested, "new", 0, false).unwrap();
+    let left = tab(&mut local, "https://left.test/");
+    let right = tab(&mut local, "https://right.test/");
+    local.make_split(&right, &left, crate::model::SplitSide::Right).unwrap();
+    let mut expected = BTreeSet::from([restored.clone(), fresh, nested, left, right]);
+    for i in expected.len()..count {
+        expected.insert(tab(&mut local, &format!("https://new.test/{i}")));
+    }
+    let archived = tab(&mut local, "https://archived.test/");
+    local.archive_item(&archived).unwrap();
+    for url in ["", "chrome://newtab/", "about:blank"] { tab(&mut local, url); }
+    let tx = db.unchecked_transaction()?;
+    capture(&tx, &before, &local, None)?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    mac.save_pending()?;
+    let edits = mac.pending();
+    mac.image.recovery = Recovery::Matching { floor: 1, edits, confirmed: false };
+    let start = std::time::Instant::now();
+    mac.persist(Change::Reset)?;
+    let elapsed = start.elapsed();
+    let start = std::time::Instant::now();
+    let (_, notices) = store.replica_notices()?;
+    eprintln!("{count} tabs reset and saved in {elapsed:?}, read in {:?}", start.elapsed());
+    assert_eq!(notices.len(), count + 1);
+    assert!(notices.contains(&Notice::Matched { discarded: edits }));
+    let after = Replica::open(&db, pins.as_ref())?.local_workspace()?;
+    for notice in notices {
+        if let Notice::RestoreDiscarded { key, title, url, reason } = notice {
+            assert_eq!(reason, RestoreLoss::AutomaticReset);
+            assert!(expected.remove(&key.id));
+            assert!(!after.items.contains_key(&key.id));
+            let crate::model::ItemKind::Tab { url: original, .. } = &local.items[&key.id].kind else { panic!() };
+            assert_eq!(url.as_ref(), Some(original));
+            assert_eq!(title, if key.id == restored { "Restored" } else { original });
+        }
+    }
+    assert!(expected.is_empty());
+    Ok(())
+}
+
+#[test]
+fn automatic_reset_reports_unsent_restores_and_new_tabs() -> Result<()> {
+    reset_unsent_tabs(5)
+}
+
+#[test]
+#[ignore]
+fn unsent_tab_notice_cost() -> Result<()> {
+    for _ in 0..5 { reset_unsent_tabs(500)?; }
     Ok(())
 }
 
