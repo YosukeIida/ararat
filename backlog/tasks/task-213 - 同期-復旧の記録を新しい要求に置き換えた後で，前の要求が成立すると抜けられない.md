@@ -4,6 +4,7 @@ title: '同期: 復旧の記録を新しい要求に置き換えた後で，前�
 status: To Do
 assignee: []
 created_date: '2026-12-25T01:01:45Z'
+updated_date: '2026-12-25T11:55:48Z'
 labels: []
 dependencies:
   - TASK-138
@@ -21,3 +22,12 @@ ordinal: 219000
 <!-- AC:BEGIN -->
 - [ ] #1 2 つの場合とも，画面の操作だけで同期に戻れる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 今も起きるかと直し方の調査を子（DeepSeek．読むだけ．recovery-deadends）に渡した
+
+2026-12-25: 調査（DeepSeek，reports/recovery-deadends.txt）: 2 つとも今も起きる．直しの案: 候補が前の要求で既に名簿にいることを検出し，署名済みの名簿から復旧の結果を組み立てて，TASK-138 の再確認（NeedsApproval，not_removed）へ進める共通の処理を作る（30〜50 行の見込み）．(1) は recovery_commit.rs の confirmed の不一致，(2) は freeze の前か 403 の時に呼ぶ．取り消しだけを通す案は，余分な端末が残るので採らない．TASK-140 の後に行う
+- DeepSeek の実績（14 件目，調査）: 1 回で完了
+<!-- SECTION:NOTES:END -->

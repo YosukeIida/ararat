@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T05:13:44Z'
+updated_date: '2026-12-25T11:45:57Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -45,4 +45,9 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 - 残りの切り方（子の提案．reports/old-sync-removal-2.txt）: (1) sync_archive_view，sync_clear_preview と古い Clear の待ち行列，(2) 古い初回の公開と再登録，(3) 古い送受信とチェックポイント，(4) sync_enabled と残りの分岐．Codex の週の残りが少ないので，次の週の枠で続ける
 
 2026-12-25: 最初のまとまりを含む版で，Rust 1526 件と Swift 1535 件が合格．after-sync-4 に加えた
+
+2026-12-25: 2 番目のまとまり（古い Clear の待ち行列）を子（DeepSeek，old-clear-removal）に渡した．土台は 151 の直しの上（9bea28e4）
+
+2026-12-25: 2 番目のまとまりが届いた（old-clear-removal，dd5a15c9．製品で約 140 行，試験で約 1,270 行の削除）．親が製品の差分を読んだ．同期なしの Clear の処理は同じ．消した試験 23 件が今の方式でも守られているかを，子（Claude）が照合している
+- DeepSeek の実績（13 件目，実装）: 1 回で完了．約 55 分
 <!-- SECTION:NOTES:END -->

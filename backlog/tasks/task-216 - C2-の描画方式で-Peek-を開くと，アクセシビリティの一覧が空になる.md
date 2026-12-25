@@ -1,10 +1,10 @@
 ---
 id: TASK-216
 title: C2 の描画方式で Peek を開くと，アクセシビリティの一覧が空になる
-status: In Progress
+status: To Do
 assignee: []
 created_date: '2026-12-25T04:00:42Z'
-updated_date: '2026-12-25T10:37:50Z'
+updated_date: '2026-12-25T10:50:57Z'
 labels:
   - unit:peek-c2-accessibility
 dependencies: []
@@ -28,4 +28,9 @@ TASK-215 の VM の確認（reports/verify-vm-after-sync-3.txt の手順 6）で
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 原因の調査を子（DeepSeek．読むだけ）に渡した
+
+2026-12-25: 原因の調査（DeepSeek，reports/peek-c2-accessibility.txt）．C2 は起動の引数 --ararat-compositor=c2 だけで使え，今の利用者は使えない（ararat_main.mm:130，415）．C2 を既定にする前に直す
+- 一番ありそうな原因: C2 では Peek のカードとサイドバーを window.contentView の直下に移す（SidebarContainerView.swift:64-83）．Chromium の root が，直下の AppKit の view を一覧に出していない見込み．root の実装は Chromium の本体なので，VM で root の class と子を見るまで断定できない
+- 別に分かったこと: C2 で隠しているのは枠だけで，後ろの実際のページは一覧から隠れていない（PeekController.swift:136）
+- DeepSeek の実績（10 件目，調査）: 1 回で完了
 <!-- SECTION:NOTES:END -->

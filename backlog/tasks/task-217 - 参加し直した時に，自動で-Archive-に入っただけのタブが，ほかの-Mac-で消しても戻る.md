@@ -1,0 +1,38 @@
+---
+id: TASK-217
+title: 参加し直した時に，自動で Archive に入っただけのタブが，ほかの Mac で消しても戻る
+status: Review
+assignee: []
+created_date: '2026-12-25T11:00:18Z'
+updated_date: '2026-12-25T11:52:18Z'
+labels:
+  - unit:rejoin-leftovers
+dependencies:
+  - TASK-151
+priority: low
+ordinal: 223000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+外された Mac でも，期限による自動の Archive は動く．そのタブをほかの Mac が完全に消した後に参加し直すと，利用者は何も変えていないのに「手元で変えた」と判定され，新しい ID で Archive に加わる．削除の記録の回収の前でも後でも同じ．開いた状態では戻らない．前からある．根拠は reports/rejoin-collected-review.txt の (b) の 2．owner の決定（TASK-151）は「そのMacで変えていないタブは戻さない」
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 自動で Archive に入っただけのタブは，参加し直しても戻らない
+- [ ] #2 利用者が自分で Archive に入れたタブは，今の決まりのまま残る
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 217，218，219 を 1 つの子（Codex，rejoin-leftovers）に渡した
+
+2026-12-25: 実装が完了（rejoin-leftovers，18517d75）．子（Claude）がレビュー中，親が全試験を流している
+
+2026-12-25: レビュー（reports/rejoin-leftovers-review.txt）で統合を止める指摘が 3 件（手動で閉じたペインが消える，分割の幅が失われる，足したペインが別の Space に移る）．どれも分割が絡む．Codex の新しい子（rejoin-leftovers-2）が直している
+
+2026-12-25: 分割の 3 件の直しが完了（30399df4）．広げた組み合わせ 5,037 通りで，確認なしに失われた編集 0，停止 0，件数のずれ 0．編集した分割は残すので，二重になる組み合わせが 191 通り増えた（失わない方を優先する決まり）．子（Claude）が再確認中，親が全試験を流している
+<!-- SECTION:NOTES:END -->

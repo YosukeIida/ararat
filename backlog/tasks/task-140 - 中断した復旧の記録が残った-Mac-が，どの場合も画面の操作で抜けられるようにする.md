@@ -1,10 +1,12 @@
 ---
 id: TASK-140
 title: 中断した復旧の記録が残った Mac が，どの場合も画面の操作で抜けられるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T02:41:33Z'
-labels: []
+updated_date: '2026-12-25T11:55:47Z'
+labels:
+  - unit:recovery-record-exits
 dependencies:
   - TASK-118
 priority: low
@@ -26,3 +28,11 @@ Stable の条件（決定 264）．審査 45（reports/syncrecover-review-45.md 
 - [ ] #2 手元のタブと未送信の編集が残る
 - [ ] #3 画面に内部の英語のエラーが出ない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 今も起きるかと直し方の調査を子（DeepSeek．読むだけ．recovery-deadends）に渡した
+
+2026-12-25: 調査（DeepSeek，reports/recovery-deadends.txt）: 2 つとも今も起きる．どちらも数行で直せ，保存の形は変えない．実装を子（DeepSeek，recovery-record-exits）に渡した
+<!-- SECTION:NOTES:END -->
