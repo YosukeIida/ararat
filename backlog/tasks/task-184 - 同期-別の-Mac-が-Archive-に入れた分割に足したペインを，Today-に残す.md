@@ -1,10 +1,10 @@
 ---
 id: TASK-184
 title: '同期: 別の Mac が Archive に入れた分割に足したペインを，Today に残す'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T04:19:28Z'
-updated_date: '2026-12-25T01:41:33Z'
+updated_date: '2026-12-25T01:49:22Z'
 labels:
   - unit:pane-added-split
 dependencies: []
@@ -31,4 +31,6 @@ A が分割を Archive に入れて送り，まだ受信していない B がそ
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．土台は TASK-211 の版
+
+2026-12-25: 実装が完了（d49b64c2）．アプリの経路で再現し，直した．足したペインは Today に残り，元のペインは Archive に残る．子（Claude）がレビュー中
 <!-- SECTION:NOTES:END -->
