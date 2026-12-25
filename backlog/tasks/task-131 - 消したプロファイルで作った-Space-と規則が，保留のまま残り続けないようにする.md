@@ -4,7 +4,7 @@ title: 消したプロファイルで作った Space と規則が，保留のま
 status: Review
 assignee: []
 created_date: '2026-12-22T15:10:27Z'
-updated_date: '2026-12-25T00:02:23Z'
+updated_date: '2026-12-25T02:14:34Z'
 labels:
   - unit:removed-space-notice
 dependencies:
@@ -50,4 +50,6 @@ ordinal: 137000
 2026-12-25: 実装が完了（0356922f）．親が差分を読み，問題なし．検証の子が Swift の試験を流している．残りは，中継の試験（乱数の後），日本語の設計書への追記，TASK-174 と合わせた時の表示の確認
 
 2026-12-25: 検証の子が Swift 173 件を流して合格．日本語の設計書を足した．残りは，中継の試験（乱数の後）と，TASK-174 と合わせた時の表示の確認
+
+2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 <!-- SECTION:NOTES:END -->

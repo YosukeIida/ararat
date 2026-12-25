@@ -4,7 +4,7 @@ title: '同期: 見続けているタブが，別の Mac の自動の Archive �
 status: Review
 assignee: []
 created_date: '2026-12-24T04:08:48Z'
-updated_date: '2026-12-25T00:57:53Z'
+updated_date: '2026-12-25T02:14:36Z'
 labels:
   - unit:activity-pacing-held
 dependencies: []
@@ -45,4 +45,6 @@ B で開いて見続けているタブが，別の Mac の自動の Archive に�
 2026-12-25: 仕上げを子（Codex）に渡した
 
 2026-12-25: 仕上げが完了（activity-pacing-held，d8cb0ef0）．送れない編集がある時も，20 分間の 80 回すべてで同期済みと扱う．親が差分を読み，問題なし．残りは Swift と中継の試験
+
+2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 <!-- SECTION:NOTES:END -->

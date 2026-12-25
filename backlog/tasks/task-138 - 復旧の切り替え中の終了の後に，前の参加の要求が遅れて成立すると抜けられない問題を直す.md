@@ -4,7 +4,7 @@ title: 復旧の切り替え中の終了の後に，前の参加の要求が遅�
 status: Review
 assignee: []
 created_date: '2026-12-23T00:06:26Z'
-updated_date: '2026-12-25T01:28:39Z'
+updated_date: '2026-12-25T02:14:35Z'
 labels:
   - unit:recovery-late-join-2
 dependencies: []
@@ -45,4 +45,6 @@ Stable の条件．参加だけの復旧の応答を失い，端末を外す復�
 - 知らせが残ったまま 0.0.11-preview.1 に戻すと同期できない（リリースノートの下書き: design/next-notes/task-138-recovery.md）
 
 2026-12-25: 今の版（8455cdc9）の Swift 180 件が合格
+
+2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear A
 status: Review
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-25T01:11:47Z'
+updated_date: '2026-12-25T02:14:35Z'
 labels:
   - unit:lost-tab-notices-3
 dependencies:
@@ -112,4 +112,6 @@ ordinal: 165000
 2026-12-25: 再レビュー（reports/review-200b.txt）で，途中で終わった作り直しの後に編集したタブが，次の同期で知らせなしに消えると分かった．残ったタブの知らせを外す処理を，丸ごと削って直す．まれに余分な知らせが出るのは受け入れる．子（Codex）に渡した
 
 2026-12-25: 直した（lost-tab-notices-3，bc9ea3e4）．知らせを外す処理を削り，途中で終わった後の処理を元の形に戻した．core 180 件が合格．画面のコードは，Swift 176 件が合格した版から変わっていない．親が差分を読み，問題なし．残りは中継の試験
+
+2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 <!-- SECTION:NOTES:END -->
