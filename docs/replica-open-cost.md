@@ -8,18 +8,29 @@ It includes the snapshot returned to the caller and excludes delivery to the rel
 
 With 10,000 tabs, deletion took 380 ms with a warm tree, 80 ms over budget.
 The first open still constructs the tree. Timings below use release binaries
-without profiling counters. Runs alternated between 14435586 and e3692d56
-five times, with five alternating pairs of sizes per run. Each cell gives
-the median and range in milliseconds. Other work continued on the Mac.
+without profiling counters. The First open, Later opens and Delete one rows
+alternated between 14435586 and e3692d56 five times, with five alternating
+pairs of sizes per run. The rows after a map change compare a23e2b1f and
+e9e60c29 in one alternating pair with five samples per size; later pairs ran
+under heavy load from other work. Each cell gives the median and range in
+milliseconds. Other work continued on the Mac.
 
 | Tabs | Operation | Samples per build | Before | After |
 | ---: | --- | ---: | ---: | ---: |
 | 2,000 | First open | 5 | 291.7 (290.1 to 298.2) | 293.1 (290.8 to 296.6) |
 | 2,000 | Later opens | 20 | 292.4 (289.8 to 413.7) | 63.0 (62.1 to 68.2) |
 | 2,000 | Delete one | 25 | 305.8 (299.5 to 365.9) | 76.6 (74.1 to 93.2) |
+| 2,000 | Delete one after map change | 5 | 300.9 (298.3 to 342.8) | 74.3 (73.6 to 75.6) |
 | 10,000 | First open | 5 | 1455.6 (1437.1 to 1471.0) | 1461.2 (1448.8 to 1503.1) |
 | 10,000 | Later opens | 20 | 1459.2 (1441.1 to 2194.0) | 316.3 (312.2 to 343.2) |
 | 10,000 | Delete one | 25 | 1529.8 (1507.6 to 2617.4) | 379.7 (371.6 to 407.1) |
+| 10,000 | Delete one after map change | 5 | 1488.4 (1477.7 to 1495.3) | 369.0 (364.0 to 370.0) |
+
+The 25 Delete one values are each after the open immediately preceding that
+sample, so the tree was warm. The Delete one after map change rows do not
+open first: each sample follows a saved receive that changed the map. A
+temporary extension of the reproduction fixture changed one map descriptor
+through that saved `Change::Receive`.
 
 Even the fastest later open exceeded 300 ms at 10,000 tabs. The original row
 load and anchor check alone took 314 ms. Further work would need to save
@@ -67,8 +78,11 @@ item IDs, descriptors and bitmap bytes allows `Source::Cached`. A match avoids
 the tree insertions. Verification still checks the current signed manifest,
 directory, deletion evidence, unmasked base entries and state root.
 
-A receive, edit, restore, rebuild or write on another connection can change
-the map. Any difference forces full construction on the next load. If only
+After a receive or own commit saves and activates a changed map, the replica
+shares its verified map and tree with the store, so the next open reuses the
+new tree. A failed save or a cache that does not match the saved map leaves
+the stored cache unchanged. A map changed by another connection or a write
+on another connection forces full construction on the next load. If only
 other fields changed, the caller uses those fields from the current transaction.
 The cache contains no queue, frontier, credentials or independent pin. A concurrent
 replacement of the cache can cost a miss, but cannot change the inputs that
