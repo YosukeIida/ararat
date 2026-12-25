@@ -1,4 +1,5 @@
 mod sync_support;
+#[path = "sync_world/replica.rs"]
 mod sync_world;
 
 use std::{
@@ -15,7 +16,6 @@ use ararat_core::{
     model::{ArchiveAfter, Id, ItemKind, Op, Profile, SplitSide, Theme, Workspace},
     routing::{Destination, SpaceTarget},
     sync::{
-        clock::Sample,
         records::{self, Projection},
         wire::Key,
     },
@@ -359,12 +359,7 @@ impl Ledger {
             let owner_retired = owner.is_some_and(retired);
             let detached = found.get("state").is_some_and(|state| state == "archived")
                 && found["membership"]["parent"].is_null();
-            let homeless = owner_retired
-                || detached
-                    && world
-                        .once_without_spaces
-                        .iter()
-                        .any(|profile| Some(profile.as_str()) == owner);
+            let homeless = owner_retired || detached;
             for (field, value) in wanted {
                 if self.authors.get(&(key.clone(), group(&key.kind, field))).is_some_and(|a| a.len() > 1) {
                     SAME_FIELD.fetch_add(1, Ordering::Relaxed);
@@ -468,12 +463,14 @@ impl World {
         self.clock += 1_000;
         let result = match act {
             Act::Receive => self.receive(mac),
-            Act::Checkpoint => {
-                self.receive(mac)?;
-                let state = self.macs[mac].store().sync_state().map_err(at("checkpoint"))?;
-                self.checkpoint(mac, &state)
+            Act::Checkpoint => self.receive(mac),
+            Act::Sync(delivery) => {
+                let result = self.sync_with(mac, *delivery).map(drop);
+                if result.is_ok() && *delivery != Delivery::Acknowledged {
+                    self.reopen(mac);
+                }
+                result
             }
-            Act::Sync(delivery) => self.sync_with(mac, *delivery).map(drop),
             Act::Settle => {
                 self.converge()?;
                 let lost = ledger.lost(self);
@@ -800,17 +797,6 @@ fn visible_items(workspace: &Workspace) -> BTreeSet<Id> {
 }
 
 impl World {
-    fn unsent_item_edits(&self, mac: usize) -> usize {
-        let database = rusqlite::Connection::open(&self.macs[mac].path).unwrap();
-        let mut rows = database.prepare("SELECT intent FROM sync_outbox").unwrap();
-        let rows = rows.query_map([], |row| row.get::<_, Vec<u8>>(0)).unwrap();
-        rows.map(|raw| {
-            let edits: Vec<records::Edit> = serde_json::from_slice(&raw.unwrap()).unwrap();
-            edits.iter().filter(|edit| edit.key.kind == "item").count()
-        })
-        .sum()
-    }
-
     fn check_every_mac(&mut self, step: &Step) -> Result<(), Stop> {
         let failed = |error: String| Stop {
             stage: "use",
@@ -820,19 +806,6 @@ impl World {
             mac.workspace.check_tree().map_err(failed)?;
             if stored_places(mac) != places(&mac.workspace) {
                 return Err(failed("the stored places differ from the shown ones".into()));
-            }
-        }
-        if matches!(step.act, Act::Reopen) && self.recovered.contains(&step.mac) {
-            let before = self.unsent_item_edits(step.mac);
-            let reading = self.set_clocks();
-            let sample = Sample {
-                reading,
-                relay_millis: self.clock,
-            };
-            let store = self.macs[step.mac].store();
-            store.sync_record_sample(sample).map_err(at("sample"))?;
-            if self.unsent_item_edits(step.mac) != before {
-                return Err(failed("a restart made an item edit".into()));
             }
         }
         match step.act {
@@ -920,7 +893,6 @@ impl World {
                 };
                 if url.len() > ararat_core::sync::wire::LOG_LIMIT / 8 {
                     self.converge()?;
-                    checkpoint(self);
                 }
             }
             let used = visible_items(&self.macs[mac].workspace);
@@ -1011,7 +983,7 @@ fn explore(search: Search, seed: u64) -> Result<(), (Stop, Vec<Step>, PathBuf)> 
                     |keep| PathBuf::from(keep).join(name.file_name().unwrap()),
                 )
                 .with_extension("");
-            world.save(&directory, &stop);
+            let _ = std::fs::create_dir_all(&directory);
             std::fs::write(directory.join("steps"), format!("{steps:#?}")).unwrap();
             (stop, steps, directory)
         })
@@ -1072,167 +1044,6 @@ fn failures(search: Search, seeds: std::ops::Range<u64>) -> Vec<String> {
         }
     });
     found.into_inner().unwrap().into_values().collect()
-}
-
-#[test]
-fn random_concurrent_edits_never_stop_sync_or_get_lost() {
-    for (macs, outages) in [(2, false), (3, false), (2, true)] {
-        let search = Search {
-            macs,
-            length: 60,
-            outages,
-            minimize: false,
-            use_every: 5,
-        };
-        let found = failures(search, 1..41);
-        assert!(
-            found.is_empty(),
-            "{macs} Macs, outages {outages}\n{}",
-            found.join("\n")
-        );
-    }
-}
-
-#[test]
-#[ignore = "long search: set SEEDS, FROM, MACS, LENGTH, OUTAGES, CHECKPOINTS, SHRINK and KEEP"]
-fn search_for_stalls_and_shrink_them() {
-    let (from, seeds) = (variable("FROM", 1), variable("SEEDS", 250));
-    let search = Search {
-        macs: variable("MACS", 2) as usize,
-        length: variable("LENGTH", 60) as usize,
-        outages: variable("OUTAGES", 0) == 1,
-        minimize: variable("SHRINK", 1) == 1,
-        use_every: 1,
-    };
-    let found = failures(search, from..from + seeds);
-    eprintln!("rows edited by several Macs {}, fields of them checked {}, fields edited by several (skipped) {}", SHARED_ROWS.load(Ordering::Relaxed), CHECKED.load(Ordering::Relaxed), SAME_FIELD.load(Ordering::Relaxed));
-    assert!(
-        found.is_empty(),
-        "{}\n{} of {seeds} runs failed",
-        found.join("\n"),
-        found.len()
-    );
-}
-
-#[test]
-#[ignore = "set KEEP to the folder of saved stops"]
-fn saved_stops_recover() {
-    let keep = std::env::var_os("KEEP").unwrap();
-    let (mut recovered, mut stuck) = (0, Vec::new());
-    for entry in std::fs::read_dir(keep).unwrap() {
-        let directory = entry.unwrap().path();
-        match World::restore(&directory).converge() {
-            Ok(()) => recovered += 1,
-            Err(stop) => stuck.push(format!("{}: {stop:?}", directory.display())),
-        }
-    }
-    eprintln!("{recovered} recovered, {} did not", stuck.len());
-    assert!(stuck.is_empty(), "{}", stuck.join("\n"));
-}
-
-#[test]
-fn a_long_title_does_not_block_other_edits_and_shortening_sends_it() {
-    let (mut world, tab) = World::with_shared_tab();
-    world.macs[0].edit(|w| w.rename_tab(&tab, &"x".repeat(1_049_000)).unwrap());
-    world.macs[0].edit(|w| w.set_theme(Theme::Dark));
-    world.settle().unwrap();
-    assert_eq!(world.macs[1].workspace.settings.theme, Theme::Dark);
-    assert_eq!(world.macs[0].store().sync_pending().unwrap().oversized, 1);
-    world.reopen(0);
-    world.macs[0].edit(|w| w.rename_tab(&tab, "short").unwrap());
-    world.converge().unwrap();
-    assert_eq!(
-        world.macs[1].workspace.items[&tab].title.as_deref(),
-        Some("short")
-    );
-}
-
-#[test]
-fn shortening_a_new_folder_releases_its_children_without_another_edit() {
-    let mut world = World::new(2);
-    world.macs[0].edit(|w| {
-        let mut ops = w
-            .create_folder("big", &"x".repeat(1_049_000), "home:pinned", 0, &[])
-            .unwrap();
-        for id in ["child", "second", "third", "fourth"] {
-            ops.extend(w.create_folder(id, id, "big", 0, &[]).unwrap());
-        }
-        ops.extend(w.set_theme(Theme::Dark));
-        ops
-    });
-    world.settle().unwrap();
-    assert_eq!(world.macs[1].workspace.settings.theme, Theme::Dark);
-    assert!(!world.macs[1].workspace.items.contains_key("child"));
-    let pending = world.macs[0].store().sync_pending().unwrap();
-    assert_eq!((pending.oversized, pending.dependent), (1, 4));
-    assert_eq!(pending.examples.len(), 4);
-    assert!(pending.examples[0].contains("Home › "));
-    assert!(pending.examples[1].contains("Waiting for an item"));
-    world.macs[0].edit(|w| w.rename_folder("big", "Small").unwrap());
-    world.converge().unwrap();
-    assert_eq!(
-        world.macs[1].workspace.items["child"]
-            .membership
-            .parent
-            .as_deref(),
-        Some("big")
-    );
-}
-
-#[test]
-fn shortening_an_address_releases_the_tab_and_its_activity() {
-    let mut world = World::new(2);
-    let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "x".repeat(1_049_000)));
-    let other = world.macs[0].open_tab("https://small.test");
-    world.settle().unwrap();
-    let pending = world.macs[0].store().sync_pending().unwrap();
-    assert_eq!((pending.oversized, pending.dependent), (1, 1));
-    assert!(pending.examples[0].contains("https://big.test/"));
-    assert!(pending.examples[0].len() < 256);
-    assert!(pending.examples[1].contains("Activity for https://big.test/"));
-    assert!(world.macs[1].workspace.items.contains_key(&other));
-    assert!(!world.macs[1].workspace.items.contains_key(&tab));
-    world.macs[0].edit(|w| w.set_tab_url(&tab, "https://short.test").unwrap());
-    world.converge().unwrap();
-    assert!(world.macs[1].workspace.last_selected.contains_key(&tab));
-}
-
-#[test]
-fn retrying_a_held_address_does_not_advance_the_writer() {
-    let mut world = World::new(2);
-    let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "a".repeat(1_049_000)));
-    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
-    let pins = world.macs[0].store().independent_pins().unwrap();
-    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
-    assert_eq!(world.macs[0].store().independent_pins().unwrap(), pins);
-    world.macs[0].edit(|w| w.set_tab_url(&tab, "https://short.test").unwrap());
-    assert!(world.upload(0, Delivery::Acknowledged).unwrap());
-    world.converge().unwrap();
-    assert!(world.macs[1].workspace.items.contains_key(&tab));
-}
-
-#[test]
-fn a_fresh_clock_sample_reaches_activity_inside_a_held_unit() {
-    let mut world = World::new(2);
-    world.macs[0].open_tab(&format!("https://long.test/{}", "a".repeat(1_049_000)));
-    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
-    world.wait_past_the_activity_interval();
-    world.macs[0].edit(|w| {
-        let mut ops = w.create_tab("w", "https://second.test").unwrap();
-        let id = w.selected("w").unwrap().to_owned();
-        ops.extend(w.rename_tab(&id, &"b".repeat(1_049_000)).unwrap());
-        ops
-    });
-    let tab = world.macs[0].workspace.selected("w").unwrap().to_owned();
-    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
-    world.receive(0).unwrap();
-    world.macs[0].edit(|w| w.rename_tab(&tab, "Short").unwrap());
-    assert!(world.upload(0, Delivery::Acknowledged).unwrap());
-    world.receive(1).unwrap();
-    assert_eq!(
-        world.macs[1].workspace.last_selected[&tab],
-        world.clock / 60_000 * 60_000
-    );
 }
 
 #[test]

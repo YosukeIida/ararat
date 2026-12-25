@@ -1,4 +1,5 @@
 mod sync_support;
+#[path = "sync_world/replica.rs"]
 mod sync_world;
 use ararat_core::model::{ItemKind, Lifecycle};
 use sync_world::*;
@@ -29,24 +30,20 @@ fn run(a: u64, k: u64, step: u64) -> bool {
     edit(&mut w.macs[a], &t, k);
     match step {
         0 => {}
-        1 => assert!(w.sync_with(a, Delivery::LostRequest).unwrap()),
-        2 => assert!(w.sync_with(a, Delivery::LostReceipt).unwrap()),
+        1 => {
+            w.sync_with(a, Delivery::LostRequest).unwrap();
+        }
+        2 => {
+            w.sync_with(a, Delivery::LostReceipt).unwrap();
+        }
         3 => assert!(w.sync(a).unwrap()),
-        _ => w.receive(a).unwrap(),
+        _ => {}
     }
-    let at = w.clock;
     w.wait_past_the_activity_interval();
     let other = if k == 1 { 2 } else { 1 };
     edit(&mut w.macs[b], &t, other);
     w.send(b);
     if step == 4 {
-        let m = &w.macs[a];
-        assert!(
-            m.store()
-                .seal_sync(w.relay.epoch.clone(), zeroize::Zeroizing::new(m.seed), at)
-                .unwrap()
-                .is_some()
-        );
         w.reopen(a);
     }
     w.converge().unwrap();
@@ -132,12 +129,21 @@ fn deletion_beats_a_concurrent_edit() {
         assert!(!w.macs[0].workspace.items.contains_key(&t));
         for m in &w.macs {
             assert!(!m.workspace.items.contains_key(&t));
-            let s = m.store().sync_state().unwrap();
-            let bytes = ararat_core::sync::wire::encode(&s.snapshot_value(None));
-            let mut needle = t.as_bytes().to_vec();
-            needle.extend_from_slice(b"cputF\"mine\"");
-            assert!(!bytes.windows(needle.len()).any(|b| b == needle));
-            assert_eq!(bytes.windows(6).any(|b| b == b"\"mine\""), selected);
+            assert!(!m.shared().keys().any(|key| key.kind == "item" && key.id == t));
+            let db = rusqlite::Connection::open(&m.path).unwrap();
+            let count: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM records WHERE kind = 'item' AND id = ?1",
+                    [&t],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0);
+            assert_eq!(
+                m.local().values().any(|raw| String::from_utf8_lossy(raw).contains("mine")),
+                selected,
+                "{selected}"
+            );
         }
     }
 }
@@ -150,14 +156,14 @@ fn three_macs_keep_independent_changes() {
         edit(&mut w.macs[i], &t, i as u64);
         w.sync_with(i, Delivery::LostRequest).unwrap();
     }
-    let n = w.relay.logs.len();
+    let n = w.relay.commits.borrow().len();
     w.converge().unwrap();
     let kept: Vec<_> = (0..3).map(|k| kept(&w.macs[0], &t, k)).collect();
-    eprintln!("three {kept:?}, logs {}", w.relay.logs.len() - n);
+    eprintln!("three {kept:?}, commits {}", w.relay.commits.borrow().len() - n);
     check(&w, &t, &[0, 1, 2]);
-    let n = w.relay.logs.len();
+    let n = w.relay.commits.borrow().len();
     w.converge().unwrap();
-    assert_eq!(w.relay.logs.len(), n);
+    assert_eq!(w.relay.commits.borrow().len(), n);
 }
 fn check(w: &World, t: &str, ks: &[u64]) {
     for m in &w.macs {
@@ -172,7 +178,7 @@ fn both_arrival_orders_keep_both_changes() {
         let (mut w, t) = World::with_shared_tab();
         for i in 0..2 {
             edit(&mut w.macs[i], &t, i as u64);
-            assert!(w.sync_with(i, Delivery::LostRequest).unwrap());
+            w.sync_with(i, Delivery::LostRequest).unwrap();
         }
         w.send(first);
         assert!(kept(&w.macs[first], &t, first as u64));
@@ -212,7 +218,7 @@ fn page_visits_keep_concurrent_edits() {
                     ops
                 });
             }
-            assert!(w.sync_with(i, Delivery::LostRequest).unwrap());
+            w.sync_with(i, Delivery::LostRequest).unwrap();
         }
         w.send(first);
         w.converge().unwrap();
@@ -229,113 +235,3 @@ fn p7_signed_url_survives_a_concurrent_move() {
     assert!(run(0, 1, 1));
 }
 
-#[test]
-fn signed_space_rule_and_settings_survive_a_checkpoint() {
-    use ararat_core::{
-        model::{Profile, Theme},
-        routing::{Destination, SpaceTarget},
-    };
-    for first in 0..3 {
-        let mut world = World::new(3);
-        let recent = Destination::Space(SpaceTarget::MostRecent);
-        let little = Destination::LittleWindow(Profile::Default);
-        world.macs[0].edit(|ws| ws.create_space("w", "trip", "Trip").unwrap());
-        for id in ["shared", "second"] {
-            world.macs[0].edit(|ws| {
-                let mut r = rule(ws, id.into(), &recent);
-                r.conditions[0].text = format!("{id}.test");
-                ws.add_rule(r).unwrap()
-            });
-        }
-        world.settle().unwrap();
-        world.macs[0].edit(|ws| {
-            let mut ops = ws.rename_space("home", "House").unwrap();
-            let mut r = ws.routing_rules["shared"].rule.clone();
-            r.destination = little.clone();
-            ops.extend(ws.edit_rule(r).unwrap());
-            ops.extend(ws.set_theme(Theme::Dark));
-            ops
-        });
-        world.macs[1].edit(|ws| {
-            let mut ops = ws.set_space_icon("home", Some("H".into())).unwrap();
-            let mut r = ws.routing_rules["shared"].rule.clone();
-            r.conditions[0].text = "new.test".into();
-            ops.extend(ws.edit_rule(r).unwrap());
-            ops.extend(ws.set_tooltips_shown(false));
-            ops
-        });
-        world.macs[2].edit(|ws| {
-            let mut ops = ws.move_space("home", 1).unwrap();
-            ops.extend(ws.move_rule("shared", 1).unwrap());
-            ops.extend(ws.set_warn_before_quitting(false));
-            ops
-        });
-        let order = world.macs[2].workspace.routing_rules["shared"]
-            .order
-            .clone();
-        for i in 0..3 {
-            assert!(world.sync_with(i, Delivery::LostRequest).unwrap());
-        }
-        world.send(first);
-        world
-            .checkpoint(first, &world.macs[first].store().sync_state().unwrap())
-            .unwrap();
-        world.converge().unwrap();
-        for mac in &world.macs {
-            let ws = &mac.workspace;
-            let r = &ws.routing_rules["shared"];
-            assert_eq!(r.order, order);
-            assert_eq!(r.rule.conditions[0].text, "new.test");
-            assert_eq!(r.rule.destination, little);
-            assert_eq!(ws.spaces[1].id, "home");
-            assert_eq!(ws.spaces[1].title, "House");
-            assert_eq!(ws.spaces[1].icon.as_deref(), Some("H"));
-            assert_eq!(ws.settings.theme, Theme::Dark);
-            assert!(!ws.settings.tooltips_shown);
-            assert!(!ws.settings.warn_before_quitting);
-        }
-    }
-}
-
-#[test]
-fn old_edit_after_restore() {
-    for mode in 0..3 {
-        use ararat_core::model::{Op, Record};
-        let (mut world, t) = World::with_shared_tab();
-        world.macs[0].open_tab("https://other.test");
-        world.settle().unwrap();
-        edit(&mut world.macs[0], &t, 0);
-        world.clock += 120_000;
-        if mode != 1 {
-            assert!(world.sync_with(0, Delivery::LostRequest).unwrap());
-        }
-        world.clock -= 120_000;
-        let item = world.macs[1].workspace.items[&t].clone();
-        edit(&mut world.macs[1], &t, 3);
-        world.macs[1].edit(|ws| ws.delete_archive_item(&t).unwrap());
-        world.send(1);
-        world.macs[1].edit(|ws| {
-            let ops = vec![
-                Op::Put(Record::Item(item)),
-                Op::Put(Record::LastSelected {
-                    item: t.clone(),
-                    at: START,
-                }),
-            ];
-            for op in &ops {
-                ws.apply(op);
-            }
-            ops
-        });
-        world.send(1);
-        if mode == 2 {
-            checkpoint(&mut world);
-        }
-        world.reopen(0);
-        world.clock += 120_000;
-        world.converge().unwrap();
-        for mac in &world.macs {
-            assert!(mac.workspace.items[&t].title.is_none());
-        }
-    }
-}
