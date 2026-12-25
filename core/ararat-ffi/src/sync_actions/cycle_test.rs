@@ -7434,6 +7434,8 @@ fn changed_phrase_recovery(case: &str) {
         assert!(stage_recovery(&b, &mac, &group, backup("first"), lost).is_err());
     } else {
         stage_recovery(&b, &mac, &group, backup("first"), lost).unwrap();
+        assert!(matches!(stage_recovery(&b, &mac, &group, backup("same"), vec![]),
+            Err(CoreError::Store { message }) if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
     }
     drop(b);
     advance(1_900_000);
@@ -7448,6 +7450,11 @@ fn changed_phrase_recovery(case: &str) {
     };
     assert!(start_replica_recovery(group.recovery_phrase().unwrap(), deployment(), mac.clone()).is_err());
     drop(start_replica_recovery(after.recovery_phrase().unwrap(), deployment(), mac.clone()).unwrap());
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(stage_recovery(&reopen(), &mac, &after, backup("stop"), vec![]).is_err());
+    assert!(!mac.stop_after_plan.load(SeqCst));
+    assert!(matches!(reopen().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
+    assert!(matches!(reopen().advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
     stage_recovery(&reopen(), &mac, &after, backup("again"), vec![]).unwrap();
     drop(reopen());
     let mut installed = None;

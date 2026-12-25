@@ -522,7 +522,8 @@ impl RecoveryPlan {
             && job.seal == seal && job.lost == self.lost && job.keep == self.keep && job.reviewed == self.reviewed {
             return Ok(true);
         }
-        if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) {
+        if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_))
+            || matches!(job.phase, Phase::Freeze | Phase::Upload) && job.tip != tip {
             return Ok(false);
         }
         Err(invalid("Recovery confirmation changed"))
