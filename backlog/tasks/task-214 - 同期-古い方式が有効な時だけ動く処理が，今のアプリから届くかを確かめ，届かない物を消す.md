@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T19:46:21Z'
+updated_date: '2026-12-25T22:15:01Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -85,4 +85,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 今の同期で動くようにした古い試験（sync_tree 37，sync_no_space 1，sync_shortcuts 2，古い仕組みだけを見る 14）を develop に統合した
 
 2026-12-26: 4-2（古い復旧，鍵の交代，v1 の要求）を develop に統合した（071720f7，製品 583 行の削除）．消した試験 7 件の対応は親が確認した．次の全試験のまとまりで中継と乱数を流す．次は 4-3．その前に，残りの古い試験の file（sync_reorder は TASK-227 で移している）を今の同期の土台へ移す
+
+2026-12-26: 残りの古い試験 256 件を移し終えた（world-port-2，DeepSeek）．今の同期で動く物 62，古い仕組みだけの物 182（tests/legacy/），判定待ち 12（data/task214/failing-2.patch）．判定は子（Claude，world-failures-2）．develop との統合は試験の後
 <!-- SECTION:NOTES:END -->
