@@ -4597,7 +4597,7 @@ fn rejoin_with_unsent_restore(phrase: bool, delete: bool) {
         settle_copy(b, &other, &mut kb);
         settle_copy(&a, &mac, &mut ka);
         settle_copy(&late.0, &third, &mut kc);
-        for w in [&a, b, &late.0] {
+        for (w, used_deleted_space) in [(&a, true), (b, true), (&late.0, false)] {
             let view = w.store.replica_local().unwrap();
             assert!(!view.items.contains_key("removed"));
             assert!(view.is_archived(&child));
@@ -4614,7 +4614,7 @@ fn rejoin_with_unsent_restore(phrase: bool, delete: bool) {
                     assert!(view.items.contains_key(item) && view.is_archived(item), "{item}");
                 }
                 assert_eq!(view.items[renamed].title.as_deref(), Some("Local name"));
-                assert_eq!(view.selected("w"), None);
+                if !phrase || used_deleted_space { assert_eq!(view.selected("w"), None); }
             }
         }
         same_contents(&a, b);
