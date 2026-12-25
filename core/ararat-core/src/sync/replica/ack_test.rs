@@ -2032,6 +2032,12 @@ fn rejoin_follows_shared_archive_for_unchanged_split_panes() -> Result<()> {
     let review = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
     assert!(review.ready());
     assert!(!review.added.iter().any(|k| k.kind == "item"));
+    local.move_item(&tab, "extra:pinned", 0, false).unwrap();
+    let moved = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
+    assert!(moved.ready());
+    for id in [&tab, &split.pane, &split.split] {
+        assert!(moved.added.contains(&Key::v1("item", &moved.mapping.id(id))));
+    }
     Ok(())
 }
 
