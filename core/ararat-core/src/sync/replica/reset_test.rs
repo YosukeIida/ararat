@@ -4640,6 +4640,7 @@ fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
     local.create_tab("w", "https://gone.test").unwrap();
     let gone = local.selected("w").unwrap().to_owned();
     local.create_tab("w", "https://keep.test").unwrap();
+    local.select_item("other", &gone).unwrap();
     let tx = db.unchecked_transaction()?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
@@ -4662,11 +4663,17 @@ fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
     let saved = Replica::open(&db, &pins)?.local_workspace()?;
     assert!(!saved.items.contains_key(&gone));
     assert_eq!(saved.selected("w"), local.selected("w"));
+    let replacement = saved.selected("other").unwrap();
+    assert_ne!(replacement, gone);
+    assert_eq!(saved.items[replacement].kind, local.items[&gone].kind);
     assert_eq!(saved.history_purges.len(), 1);
     let (profile, id, stamp) = saved.history_purges.values().next().unwrap();
     assert_eq!(profile, &crate::model::Profile::Default);
     assert_eq!(id, &gone);
     assert!(*stamp > local.items[&gone].lifecycle_changed_at);
-    assert_eq!(Replica::open(&db, &pins)?.local_workspace()?.history_purges, saved.history_purges);
+    let mut reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.local_workspace()?.history_purges, saved.history_purges);
+    reopened.persist(Change::Rebase(BTreeSet::from([Key::v1("item", &gone)])))?;
+    assert_eq!(reopened.local_workspace()?.history_purges, saved.history_purges);
     Ok(())
 }
