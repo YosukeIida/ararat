@@ -239,6 +239,7 @@ public struct WorkspaceSyncStatus: Sendable {
     }
     public var restoredWriter: SyncRestoredWriter?
     public fileprivate(set) var damage: SyncLocalDamage?
+    package fileprivate(set) var phraseSaved = false
     fileprivate(set) var checkingDamage = false
     public var rotating = false {
         didSet { if rotating { canSetUp = false } }
@@ -1474,6 +1475,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard pace.ready(at: now) else { return }
         let heartbeat = now >= nextPair
         if heartbeat { nextPair = now + .seconds(5) }
+        if heartbeat, damageUnread, findDamage() { return }
         func sendDue() -> Bool { scheduledSend.map { now >= $0 && now >= pace.writesAfter } ?? false }
         let due = status.active && (now >= pace.receive || now >= pace.edit || sendDue() || edited)
         guard heartbeat || force || flush || due else { return }
@@ -1545,7 +1547,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.replacementReason = approved.reason
                 do {
                     fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
-                } catch { if !findDamage(after: error) { status.recordFailure(error) } }
+                } catch { if force || status.error != message(error), !findDamage(after: error) { status.recordFailure(error) } }
                 emit(.status(status))
                 return
             }
@@ -1610,6 +1612,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     package struct ReplacementRequired: Error {}
 
     private var pinsAbsent = false
+    private var damageUnread = false
 
     private func findMissingDatabase() -> Bool {
         guard !pinsAbsent, pair == nil, !store.replicaActive(), let absent = try? platform.pinRead() == nil else { return false }
@@ -1640,10 +1643,15 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func localDamage() throws -> SyncLocalDamage? {
+        damageUnread = true
         try requireNoRecovery()
-        guard try slot.read(.pairing) == nil,
-              try slot.read(.rejoin) == nil || platform.pinRead() != nil else { return nil }
+        let pairing = try slot.read(.pairing)
+        let rejoin = try slot.read(.rejoin)
+        let pin = try platform.pinRead()
         let credentials = try localCredentials()
+        damageUnread = false
+        guard pairing == nil, rejoin == nil || pin != nil else { return nil }
+        status.phraseSaved = (try? credentials.map { try syncSavedPhrase(bytes: $0) }) != nil
         status.checkingDamage = true
         emit(.status(status))
         defer {
@@ -2474,6 +2482,10 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func showPhrase() throws -> (words: String, notice: Data?) {
         try requireNoRecovery()
+        if status.damage != nil {
+            guard let credentials = try localCredentials() else { throw invalid("Device credentials are unavailable.") }
+            return (try syncSavedPhrase(bytes: credentials), nil)
+        }
         let notice: Data?
         if case let .unseen(hash) = status.rotation { notice = hash } else { notice = nil }
         do {
