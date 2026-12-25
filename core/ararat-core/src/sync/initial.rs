@@ -710,28 +710,30 @@ fn preview_state(
         let collides = remote_items.contains_key(id)
             || remote_owners.contains_key(id)
             || deleted.contains(&key);
-        let same_retired_tab = if let Some(previous) = previous_state
-            && matches!(item.kind, ItemBodyKind::Tab { .. })
-            && item.state == records::ItemState::Archived
+        let archived = collides && inherited_archive(item, &local_items);
+        let kind = std::mem::discriminant(&item.kind);
+        let same_retired_item = if let Some(previous) = previous_state
+            && archived
             && local.space_of(id).is_none()
             && remote_refs.retired.contains(&item.profile)
             && source.contains_key(&Key::v1("profile_deletion", &item.profile))
             && previous.winning().contains_key(&Key::v1("profile_deletion", &item.profile))
             && let Some(raw) = previous.winning().get(&key).and_then(|e| e.operation.body.as_deref())
             && let Some(Body::Item(old)) = records::parse(&key, raw)?
-            && old.profile == item.profile && matches!(old.kind, ItemBodyKind::Tab { .. })
+            && old.profile == item.profile && std::mem::discriminant(&old.kind) == kind
         {
             match remote_items.get(id) {
                 Some(peer) => peer.profile == item.profile && peer.state == records::ItemState::Live
-                    && matches!(peer.kind, ItemBodyKind::Tab { .. }),
-                None => deleted.contains(&key) && old.kind == item.kind && old.title == item.title,
+                    && std::mem::discriminant(&peer.kind) == kind,
+                None => deleted.contains(&key) && item.state == records::ItemState::Archived
+                    && matches!(item.kind, ItemBodyKind::Tab { .. })
+                    && old.kind == item.kind && old.title == item.title,
             }
         } else {
             false
         };
-        let compatible = same_retired_tab || remote_items.get(id).is_some_and(|peer| {
-            let archived = inherited_archive(item, &local_items);
-            if std::mem::discriminant(&peer.kind) != std::mem::discriminant(&item.kind)
+        let compatible = same_retired_item || remote_items.get(id).is_some_and(|peer| {
+            if std::mem::discriminant(&peer.kind) != kind
                 || item.state != peer.state
                 || archived != inherited_archive(peer, remote_items)
                 || mapping.record_profile(&key, &item.profile)
