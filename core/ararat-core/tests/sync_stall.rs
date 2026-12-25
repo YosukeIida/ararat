@@ -17,6 +17,7 @@ use ararat_core::{
     routing::{Destination, SpaceTarget},
     sync::{
         records::{self, Projection},
+        replica::Limit,
         wire::Key,
     },
 };
@@ -1061,4 +1062,126 @@ fn deleting_a_profile_without_pins_clears_the_route_to_its_space() {
         assert!(!mac.shared().contains_key(&Key::v1("routing_default", "workspace")));
         assert_eq!(mac.workspace.routing_default, Destination::default());
     }
+}
+
+#[test]
+fn a_long_title_does_not_block_other_edits_and_shortening_sends_it() {
+    let (mut world, tab) = World::with_shared_tab();
+    world.macs[0].edit(|w| w.rename_tab(&tab, &"x".repeat(1_049_000)).unwrap());
+    world.macs[0].edit(|w| w.set_theme(Theme::Dark));
+    world.settle().unwrap();
+    assert_eq!(world.macs[1].workspace.settings.theme, Theme::Dark);
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert_eq!((status.pending.sealed, status.pending.edits), (0, 1));
+    assert_eq!(world.macs[0].workspace.items[&tab].title.as_deref().map(str::len), Some(1_049_000));
+    assert_eq!(world.macs[1].workspace.items[&tab].title, None);
+    world.reopen(0);
+    world.macs[0].edit(|w| w.rename_tab(&tab, "short").unwrap());
+    world.converge().unwrap();
+    for mac in &world.macs {
+        let item = &mac.workspace.items[&tab];
+        assert_eq!(item.title.as_deref(), Some("short"));
+        assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
+        assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://shared.test"));
+    }
+    let pending = world.macs[0].store().replica_pending().unwrap();
+    assert_eq!((pending.sealed, pending.edits, pending.items), (0, 0, 0));
+}
+
+#[test]
+fn shortening_a_new_folder_releases_its_children_without_another_edit() {
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| {
+        let mut ops = w
+            .create_folder("big", &"x".repeat(1_049_000), "home:pinned", 0, &[])
+            .unwrap();
+        for id in ["child", "second", "third", "fourth"] {
+            ops.extend(w.create_folder(id, id, "big", 0, &[]).unwrap());
+        }
+        ops.extend(w.set_theme(Theme::Dark));
+        ops
+    });
+    world.settle().unwrap();
+    assert_eq!(world.macs[1].workspace.settings.theme, Theme::Dark);
+    assert!(!world.macs[1].workspace.items.contains_key("big"));
+    assert!(!world.macs[1].workspace.items.contains_key("child"));
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert!(status.pending.edits > 0);
+    assert_eq!(status.pending.sealed, 0);
+    for id in ["big", "child", "second", "third", "fourth"] {
+        assert!(world.macs[0].workspace.items.contains_key(id));
+    }
+    world.macs[0].edit(|w| w.rename_folder("big", "Small").unwrap());
+    world.converge().unwrap();
+    for mac in &world.macs {
+        let folder = &mac.workspace.items["big"];
+        assert_eq!(folder.title.as_deref(), Some("Small"));
+        assert_eq!(folder.membership.parent.as_deref(), Some("home:pinned"));
+        for id in ["child", "second", "third", "fourth"] {
+            let item = &mac.workspace.items[id];
+            assert_eq!(item.membership.parent.as_deref(), Some("big"));
+            assert_eq!(item.title.as_deref(), Some(id));
+            assert!(matches!(item.kind, ItemKind::Folder));
+        }
+        assert_eq!(mac.workspace.settings.theme, Theme::Dark);
+    }
+    let pending = world.macs[0].store().replica_pending().unwrap();
+    assert_eq!((pending.sealed, pending.edits, pending.items), (0, 0, 0));
+}
+
+#[test]
+fn shortening_an_address_releases_the_tab_and_its_activity() {
+    let mut world = World::new(2);
+    let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "x".repeat(1_049_000)));
+    let other = world.macs[0].open_tab("https://small.test");
+    world.settle().unwrap();
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert!(status.pending.edits > 0);
+    assert_eq!(status.pending.sealed, 0);
+    assert!(world.macs[1].workspace.items.contains_key(&other));
+    assert!(!world.macs[1].workspace.items.contains_key(&tab));
+    assert!(world.macs[0].workspace.last_selected.contains_key(&tab));
+    world.macs[0].edit(|w| w.set_tab_url(&tab, "https://short.test").unwrap());
+    world.converge().unwrap();
+    for mac in &world.macs {
+        let item = &mac.workspace.items[&tab];
+        assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://short.test"));
+        assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
+        assert!(mac.workspace.last_selected.contains_key(&tab));
+        assert!(matches!(&mac.workspace.items[&other].kind, ItemKind::Tab { url, .. } if url == "https://small.test"));
+    }
+    let pending = world.macs[0].store().replica_pending().unwrap();
+    assert_eq!((pending.sealed, pending.edits, pending.items), (0, 0, 0));
+}
+
+#[test]
+fn retrying_a_held_address_does_not_advance_the_writer() {
+    let mut world = World::new(2);
+    let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "a".repeat(1_049_000)));
+    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
+    let before = world.macs[0].local();
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert_eq!(status.pending.sealed, 0);
+    let pending = status.pending.edits;
+    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
+    assert_eq!(world.macs[0].local(), before);
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert_eq!((status.pending.sealed, status.pending.edits), (0, pending));
+    assert!(!world.macs[1].workspace.items.contains_key(&tab));
+    world.macs[0].edit(|w| w.set_tab_url(&tab, "https://short.test").unwrap());
+    assert!(world.upload(0, Delivery::Acknowledged).unwrap());
+    world.converge().unwrap();
+    for mac in &world.macs {
+        let item = &mac.workspace.items[&tab];
+        assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://short.test"));
+        assert_eq!(item.membership.parent.as_deref(), Some("home:today"));
+        assert!(mac.workspace.last_selected.contains_key(&tab));
+    }
+    let pending = world.macs[0].store().replica_pending().unwrap();
+    assert_eq!((pending.sealed, pending.edits, pending.items), (0, 0, 0));
 }
