@@ -2962,3 +2962,18 @@ fn rejoin_restores_an_archived_split_after_the_other_mac_remakes_it() -> Result<
     panic!("the preview did not become ready");
 }
 
+#[test]
+#[ignore = "TASK-223"]
+fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
+    use crate::sync::initial::Choice;
+    let mut base = first_join_workspace();
+    with_split(&mut base);
+    let mut shared = base.clone();
+    shared.archive_item("one").unwrap();
+    let mut local = on_another_mac(&base);
+    local.move_item("one", "home:pinned", 0, false).unwrap();
+    let (join, _) = first_join(&shared, &local, |q| {
+        if q.field == "membership" { Choice::Remote } else { Choice::Local }
+    })?;
+    same_on_both_macs(&join, "archived pane")
+}
