@@ -392,7 +392,7 @@ impl Image {
                 removed.insert(key.clone());
                 continue;
             }
-            let edit = records::Edit::between(key.clone(), base.clone(), op.body)?;
+            let edit = self.rebased_edit(&op, base.clone(), current.as_deref())?;
             op.body = edit
                 .reapply(current.as_deref())
                 .map_err(records::ApplyError::error)?;
@@ -406,7 +406,7 @@ impl Image {
                 } else {
                     (previous, &op.body)
                 };
-                let edit = records::Edit::between(key.clone(), before.clone(), next.body.clone())?;
+                let edit = self.rebased_edit(next, before.clone(), prior.as_deref())?;
                 let body = edit
                     .reapply(prior.as_deref())
                     .map_err(records::ApplyError::error)?;
