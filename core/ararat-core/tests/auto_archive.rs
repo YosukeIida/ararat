@@ -250,3 +250,27 @@ fn idle_auto_archive_has_no_ops_and_keeps_existing_allocations() {
     assert_eq!(ws, before);
     assert_eq!(ws.items["tab-a"].id.as_ptr(), title);
 }
+
+#[test]
+fn viewing_stops_refreshing_on_sleep_or_deselection_and_never_refreshes_private_tabs() {
+    let hour = 3_600_000;
+    for asleep in [false, true] {
+        let mut w = workspace_with_split();
+        w.items.get_mut("split-1").unwrap().membership.parent = Some("today-work".into());
+        w.select_item_at("other", "tab-a", 0).unwrap();
+        w.refresh_selected_today(hour);
+        for id in ["tab-a", "tab-b"] { assert_eq!(w.last_selected[id], hour); }
+        if !asleep {
+            w.select_item_at("other", "tab-spec", hour).unwrap();
+            w.refresh_selected_today(2 * hour);
+        }
+        w.windows.clear();
+        w.auto_archive(13 * hour).unwrap();
+        assert!(!w.is_archived("split-1"));
+        w.auto_archive(13 * hour + 1).unwrap();
+        assert!(w.is_archived("split-1"));
+    }
+    let mut w = Workspace::private(ararat_core::model::Profile::Default);
+    w.create_tab("w", "https://private.test").unwrap();
+    assert!(w.refresh_selected_today(u64::MAX).is_empty());
+}

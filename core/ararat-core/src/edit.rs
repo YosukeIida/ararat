@@ -812,7 +812,7 @@ impl Workspace {
         for (offset, id) in descendants.iter().enumerate() {
             if next.items.get(id).is_some_and(|item| matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))
                 && !next.is_archived(id) {
-                ops.extend(next.finish_listed_item(id, true, changed_at, Some((&outline, start + offset)))?);
+                ops.extend(next.finish_listed_item(id, true, "tabs", changed_at, Some((&outline, start + offset)))?);
             }
         }
         let mut cleanup = Vec::new();
@@ -1623,7 +1623,7 @@ impl Workspace {
         let mut next = self.clone();
         let mut ops = Vec::new();
         for position in positions {
-            ops.extend(next.finish_listed_item(&outline[position].1.id, true, now, Some((&outline, position)))?);
+            ops.extend(next.finish_listed_item(&outline[position].1.id, true, "tabs", now, Some((&outline, position)))?);
         }
         let items = ops.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Archived && item.lifecycle_changed_at == now => Some(item.clone()),
@@ -1679,10 +1679,10 @@ impl Workspace {
 
     fn finish_item(&mut self, id: &str, archive: bool, changed_at: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
-        self.finish_listed_item(id, archive, changed_at, None)
+        self.finish_listed_item(id, archive, "tabs", changed_at, None)
     }
 
-    fn finish_listed_item(&mut self, id: &str, archive: bool, changed_at: u64,
+    fn finish_listed_item(&mut self, id: &str, archive: bool, source: &str, changed_at: u64,
         listed: Option<(&[(usize, &Item, bool)], usize)>) -> Result<Vec<Op>, EditError> {
         let item = self.items.get(id).ok_or_else(|| EditError(format!("unknown item {id}")))?;
         if !matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }) || self.is_archived(id) {
@@ -1734,7 +1734,7 @@ impl Workspace {
                 changed.lifecycle_changed_at = changed_at;
                 if today {
                     changed.archive = Some(crate::model::ArchiveInfo {
-                        profile: self.item_profile(id).cloned().unwrap_or_default(), source: "tabs".into(),
+                        profile: self.item_profile(id).cloned().unwrap_or_default(), source: source.into(),
                         group: None, source_today: Some(space.today.clone()),
                     });
                 }
@@ -2059,6 +2059,20 @@ impl Workspace {
         Ok((next, first, next_expiry))
     }
 
+    pub fn refresh_selected_today(&mut self, now: u64) -> Vec<Op> {
+        if self.is_private() { return Vec::new(); }
+        let mut ops = Vec::new();
+        for id in self.archive_selection_protection() {
+            if self.items.get(&id).is_some_and(|i| matches!(i.kind, ItemKind::Tab { .. }))
+                && self.list_for(&id).is_some_and(|(_, today)| today)
+                && self.last_selected.get(&id).is_none_or(|at| now.saturating_sub(*at) >= 3_600_000)
+            {
+                ops.extend(self.stamp_selection(&id, now));
+            }
+        }
+        ops
+    }
+
     pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
         let protected = self.archive_selection_protection();
@@ -2108,7 +2122,7 @@ impl Workspace {
                     skip = position + 1 + members.count();
                     last
                 } else if let Some(at) = expired.get(item.id.as_str()) { *at } else { continue; };
-                ops.extend(self.finish_listed_item(&item.id, true, now, Some((&outline, position)))?);
+                ops.extend(self.finish_listed_item(&item.id, true, "automatic", now, Some((&outline, position)))?);
             }
         }
         Ok(ops)

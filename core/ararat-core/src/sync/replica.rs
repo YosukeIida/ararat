@@ -754,6 +754,9 @@ impl<'a> Replica<'a> {
         if let Change::Receive { state, released, local_deletions, foreign, .. } = &mut change {
             self.image.import_pending(&tx)?;
             self.image.protect_clear(state, foreign)?;
+            if !foreign.is_empty() && !self.image.queue.is_empty() && tx.table_exists(None, "records")? {
+                self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released)?;
+            }
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
             self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
             released.extend(self.image.discard_ops(&BTreeSet::new())?);

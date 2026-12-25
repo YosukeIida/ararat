@@ -1032,7 +1032,7 @@ impl Replica<'_> {
                 && at > now && !flush
             {
                 schedule.save(self.db)?;
-                return Ok(Progress::Wait(at));
+                return Ok(schedule.wait_progress(now, at));
             }
             let Some((count, mut batch, prepared)) = self.pack(&s, local, now, pace.is_some())?
             else {

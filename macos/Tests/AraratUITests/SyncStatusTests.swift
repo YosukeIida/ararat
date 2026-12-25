@@ -940,7 +940,7 @@ func approveAgainAfterSyncRecovers() async throws {
         #expect(model.pairing && model.pairApproval == identity)
         #expect(model.invite?.code == "12345678")
         #expect(channel.approvals == 0)
-        #expect(model.status.approvalNotice == "This Mac isn’t up to date yet. Click Approve Pairing again when Connection shows Up to date.")
+        #expect(model.status.approvalNotice == "This Mac is still syncing. When this message disappears, click Approve Pairing again.")
         if scenario == "cancel" {
             try sync.cancelPairing()
             try await waitUntil { !model.pairing }
@@ -1260,6 +1260,25 @@ func replicaSchedulesEditsAndWake() async throws {
     #expect(store.polls == [true, false])
     sync.tick(now: editTime + .seconds(4))
     #expect(store.polls == [true, false, false])
+}
+
+@Test @MainActor
+func ownerEditAdvancesTheNextVisitSend() throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.unsent = 1
+    store.progress = .wait(retryAtSeconds: 1300, relayNowSeconds: 1000)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    store.unsent = 2
+    store.sent = []
+    store.progress = .current
+    sync.tick(edited: true, now: start + .seconds(1))
+    sync.tick(now: start + .seconds(3))
+    #expect(store.sent == [])
+    sync.tick(now: start + .seconds(4))
+    #expect(store.sent == [2])
 }
 
 @Test @MainActor

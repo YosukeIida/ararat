@@ -682,6 +682,41 @@ impl Image {
         )).map(|op| (op.key.clone(), reason)).collect()
     }
 
+    pub(super) fn cancel_stale_archives(&mut self, local: &Workspace, foreign: &BTreeSet<String>, released: &mut BTreeSet<Key>) -> Result<()> {
+        let roots: BTreeSet<_> = foreign.iter().flat_map(|id| local.ancestors(id))
+            .filter(|row| row.archive.as_ref().is_some_and(|a| a.source == "automatic"))
+            .map(|row| &row.id).collect();
+        if roots.is_empty() { return Ok(()); }
+        for intent in self.queue.iter_mut().skip(usize::from(self.attempt.is_some())) {
+            for i in (0..intent.ops.len()).rev() {
+                let op = &intent.ops[i];
+                if op.verb != Verb::Put || !roots.contains(&op.key.id) { continue; }
+                let Some(before) = item_body(&op.key, intent.before[i].as_deref())? else { continue };
+                let Some(mut after) = item_body(&op.key, op.body.as_deref())? else { continue };
+                if before.state != records::ItemState::Live || after.state != records::ItemState::Archived { continue; }
+                if after.archived_at != Some(local.items[&op.key.id].lifecycle_changed_at) { continue; }
+                if let Action::Capture { archived, .. } = &mut intent.action {
+                    archived.remove(&op.key.id);
+                }
+                after.state = before.state.clone();
+                after.source_today.clone_from(&before.source_today);
+                after.archived_at = before.archived_at;
+                after.retention = before.retention;
+                released.insert(op.key.clone());
+                intent.local.remove(&op.key);
+                if after == before {
+                    intent.remove_op(i);
+                } else {
+                    intent.ops[i].body = Some(serde_json::to_vec(&after)?);
+                }
+                intent.id = crypto::random()?;
+                intent.expires = 0;
+            }
+        }
+        self.queue.retain(|i| !i.ops.is_empty());
+        Ok(())
+    }
+
     pub(super) fn protect_clear(&mut self, old: &State, foreign: &BTreeSet<String>) -> Result<()> {
         if foreign.is_empty() || !self.queue.iter().any(|i| i.action.clear()) {
             return Ok(());
