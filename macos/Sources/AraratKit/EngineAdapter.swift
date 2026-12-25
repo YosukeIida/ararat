@@ -986,11 +986,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     // A row dropped on a page half makes a split with the tab that was showing when the drag
     // began. `completion` answers whether it was made, so the copy springs back when it was not.
-    public func makeSplit(dragged: String, target: String, side: SplitSide, completion: @escaping @MainActor (Bool) -> Void) {
+    public func makeSplit(dragged: String, target: String, side: SplitSide, completion: @escaping @MainActor (WorkspaceSnapshot?) -> Void) {
         precondition(Thread.isMainThread)
         queue.async {
             do {
-                guard let store = self.store else { DispatchQueue.main.async { completion(false) }; return }
+                guard let store = self.store else { DispatchQueue.main.async { completion(nil) }; return }
                 let change = try store.makeSplit(windowId: self.windowID, draggedId: dragged, targetId: target, side: side)
                 // The press selected the dragged row, so the new split is the selection; selecting
                 // it again opens the panes this window has no live tab for (an unloaded member).
@@ -999,11 +999,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     self.deliverIfCurrent(change.snapshot)
                     self.onWorkspaceChange?()
                     if let url { self.select(id: dragged, url: url) }
-                    completion(true)
+                    completion(change.snapshot)
                 }
             } catch {
                 self.report(error)
-                DispatchQueue.main.async { completion(false) }
+                DispatchQueue.main.async { completion(nil) }
             }
         }
     }

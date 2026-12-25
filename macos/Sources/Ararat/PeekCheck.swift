@@ -1179,7 +1179,7 @@ final class PeekCheck {
             _ = try await select(other, url: otherURL, in: runtime)
             guard let adapter = runtime.adapter else { throw CheckError(description: "Missing split adapter") }
             let made = await withCheckedContinuation { continuation in
-                adapter.makeSplit(dragged: other, target: source, side: .right) { continuation.resume(returning: $0) }
+                adapter.makeSplit(dragged: other, target: source, side: .right) { continuation.resume(returning: $0 != nil) }
             }
             guard made else { throw CheckError(description: "Failed to make split") }
             _ = try await select(source, url: sourceURL, in: runtime)

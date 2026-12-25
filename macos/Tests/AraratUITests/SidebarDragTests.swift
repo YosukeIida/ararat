@@ -1298,3 +1298,221 @@ func leavingForeignDockRestoresCursorBeforeDrop() throws {
     #expect(!dock.cellStates[1].refused)
     sidebar.cancelOperation(nil)
 }
+
+private enum DeliveredTarget: CaseIterable { case page, favorite, folder, dock }
+
+@MainActor
+private final class DeliveredDrag {
+    let window: OffscreenKeyWindow
+    let sidebar: SidebarView
+    var splits: [String] = []
+    var moves: [String] = []
+    var selections: [String] = []
+    private(set) var position = CGPoint.zero
+
+    init(_ space: SpaceSnapshot = dragFixture(), selected: String = "b") {
+        _ = NSApplication.shared
+        sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: space.id, selectedId: selected, spaces: [space, dragSpace("other")]))
+        window = OffscreenKeyWindow(contentRect: CGRect(x: -20000, y: -20000, width: 900, height: 700), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.alphaValue = 0
+        window.setKey(true)
+        window.orderBack(nil)
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 900, height: 700))
+        window.contentView = content
+        sidebar.frame = CGRect(x: 0, y: 0, width: 240, height: 700)
+        content.addSubview(sidebar)
+        sidebar.layoutSubtreeIfNeeded()
+        sidebar.layoutSubtreeIfNeeded()
+        sidebar.dragReduceMotion = { true }
+        sidebar.pageHalfAt = { point, _ in
+            guard point.x > 240 else { return nil }
+            return PaneDropHalf(side: point.x < 570 ? .left : .right, rect: .zero)
+        }
+        sidebar.onMakeSplit = { [weak self] dragged, target, _, done in self?.splits.append("\(dragged)+\(target)"); done(nil) }
+        sidebar.onSelect = { [weak self] in self?.selections.append($0.id) }
+        sidebar.onMove = { [weak self] id, container, _, _, done in self?.moves.append("\(id)>\(container)"); done(nil) }
+    }
+
+    var tiles: Set<String> { Set(dragDescendants(sidebar).compactMap { ($0 as? FavoriteTile)?.row.id }) }
+
+    func center(of id: String) throws -> CGPoint {
+        let view = try #require(dragDescendants(sidebar).first { ($0 as? FavoriteTile)?.row.id == id || ($0 as? SidebarRowView)?.row.id == id })
+        let frame = sidebar.convert(view.bounds, from: view)
+        return CGPoint(x: frame.midX, y: sidebar.bounds.height - frame.midY)
+    }
+
+    func center(of target: DeliveredTarget, from id: String) throws -> CGPoint {
+        let geometry = try #require(sidebar.dragGeometry())
+        switch target {
+        case .page: return CGPoint(x: 700, y: 350)
+        case .favorite: return try center(of: id == "fav1" ? "fav0" : "fav1")
+        case .folder: return try center(of: "folder")
+        case .dock:
+            let cell = try #require(geometry.dock.first { $0.space.id == "other" }).frame
+            return CGPoint(x: cell.midX, y: cell.midY)
+        }
+    }
+
+    func send(_ type: NSEvent.EventType, at position: CGPoint) throws {
+        self.position = position
+        let point = sidebar.convert(CGPoint(x: position.x, y: sidebar.bounds.height - position.y), to: nil)
+        NSApp.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+    }
+
+    func press(_ id: String) throws { try send(.leftMouseDown, at: center(of: id)) }
+
+    func drag(to end: CGPoint, steps: Int = 24) throws {
+        let start = position
+        for step in 1...steps {
+            let part = CGFloat(step) / CGFloat(steps)
+            try send(.leftMouseDragged, at: CGPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part))
+        }
+    }
+
+    func escape() throws {
+        NSApp.sendEvent(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+    }
+
+    func expectIdle(_ note: String, tiles expected: Set<String> = ["fav0", "fav1"]) {
+        #expect(sidebar.drag == nil && !sidebar.dragSettling, "\(note): the drag is over")
+        #expect(sidebar.dragCopyView == nil, "\(note): the copy is gone")
+        #expect(sidebar.dragEventMonitor == nil, "\(note): the event monitor is gone")
+        #expect(sidebar.dropIndicator.superlayer == nil, "\(note): the drop line is gone")
+        #expect(tiles == expected, "\(note): every favorite is back")
+    }
+
+    func close() {
+        window.contentView = nil
+        window.close()
+    }
+}
+
+@Test(arguments: ["fav0", "fav1", "a", "pin"], DeliveredTarget.allCases) @MainActor
+private func deliveredDragsReachTheirTarget(source: String, target: DeliveredTarget) throws {
+    let scene = DeliveredDrag()
+    defer { scene.close() }
+    try scene.press(source)
+    try scene.drag(to: scene.center(of: target, from: source))
+    try scene.send(.leftMouseUp, at: scene.position)
+    let home = source.hasPrefix("fav") ? "f" : source == "pin" ? "p" : "t"
+    switch target {
+    case .page: #expect(scene.splits == ["\(source)+b"] && scene.moves.isEmpty)
+    case .favorite: #expect(scene.moves == ["\(source)>fs"] && scene.splits.isEmpty)
+    case .folder: #expect(scene.moves == ["\(source)>folder"] && scene.splits.isEmpty)
+    case .dock: #expect(scene.moves == ["\(source)>\(home)other"] && scene.splits.isEmpty)
+    }
+    scene.expectIdle("after the release")
+}
+
+@Test(arguments: ["fav0", "a", "pin"]) @MainActor
+func deliveredEscapeCancelsWhilePageHasFocus(source: String) throws {
+    let scene = DeliveredDrag()
+    defer { scene.close() }
+    try scene.press(source)
+    try scene.drag(to: scene.center(of: .favorite, from: source))
+    #expect(scene.sidebar.drag?.active == true)
+    scene.window.makeFirstResponder(nil)
+    try scene.escape()
+    scene.expectIdle("after Escape")
+    try scene.drag(to: CGPoint(x: 700, y: 350))
+    try scene.send(.leftMouseUp, at: scene.position)
+    #expect(scene.splits.isEmpty && scene.moves.isEmpty)
+    scene.expectIdle("after the late release")
+}
+
+@Test(arguments: ["fav0", "a", "pin"]) @MainActor
+func releaseOnTheRowAfterEscapeDoesNotSelectItAgain(source: String) throws {
+    let scene = DeliveredDrag()
+    defer { scene.close() }
+    try scene.press(source)
+    let start = scene.position
+    try scene.drag(to: CGPoint(x: start.x + 10, y: start.y), steps: 5)
+    try scene.escape()
+    try scene.send(.leftMouseUp, at: start)
+    #expect(scene.selections == [source])
+    scene.expectIdle("after the late release")
+}
+
+@Test(arguments: ["fav0", "a", "pin"]) @MainActor
+func deliveredDragSurvivesItsRowBeingRebuilt(source: String) throws {
+    let scene = DeliveredDrag()
+    defer { scene.close() }
+    try scene.press(source)
+    try scene.drag(to: CGPoint(x: scene.position.x + 10, y: scene.position.y), steps: 5)
+    let space = dragFixture()
+    var without = space
+    without.favorites.removeAll { $0.id == source }
+    without.pinned.removeAll { $0.id == source }
+    without.today.removeAll { $0.id == source }
+    for next in [without, space] {
+        scene.sidebar.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "s", selectedId: source, spaces: [next, dragSpace("other")]))
+    }
+    try scene.drag(to: CGPoint(x: 700, y: 350))
+    try scene.send(.leftMouseUp, at: scene.position)
+    #expect(scene.splits == ["\(source)+b"])
+    scene.expectIdle("after the release")
+}
+
+@Test @MainActor
+func deliveredDragSurvivesItsRowScrollingAway() throws {
+    let today = (0..<40).map { dragRow("t\($0)", "ts", UInt32($0)) }
+    let scene = DeliveredDrag(dragSpace(today: today, favorites: dragFixture().favorites), selected: "t1")
+    defer { scene.close() }
+    try scene.press("t0")
+    try scene.drag(to: CGPoint(x: scene.position.x + 10, y: scene.position.y), steps: 5)
+    let scroll = try #require(dragDescendants(scene.sidebar).compactMap { $0 as? SidebarScrollView }.first)
+    scroll.move(to: 1000)
+    #expect(!dragDescendants(scene.sidebar).contains { ($0 as? SidebarRowView)?.row.id == "t0" && $0 !== scene.sidebar.dragCopyView })
+    try scene.drag(to: CGPoint(x: 700, y: 350))
+    try scene.send(.leftMouseUp, at: scene.position)
+    #expect(scene.splits == ["t0+t1"])
+    scene.expectIdle("after the release")
+}
+
+private enum DeliveredEnding: CaseIterable { case resignKey, hideApp, closeWindow, leaveWindow }
+
+@Test(arguments: DeliveredEnding.allCases) @MainActor
+private func deliveredDragEndsAtOnceWhenItsWindowGoesAway(ending: DeliveredEnding) throws {
+    let scene = DeliveredDrag()
+    defer { scene.close() }
+    scene.sidebar.dragReduceMotion = { false }
+    try scene.press("fav0")
+    try scene.drag(to: scene.center(of: .favorite, from: "fav0"))
+    #expect(scene.sidebar.drag?.active == true && scene.tiles == ["fav1"])
+    switch ending {
+    case .resignKey: scene.window.setKey(false)
+    case .hideApp: NotificationCenter.default.post(name: NSApplication.willHideNotification, object: NSApp)
+    case .closeWindow: scene.window.close()
+    case .leaveWindow: scene.sidebar.removeFromSuperview()
+    }
+    scene.expectIdle("\(ending)")
+}
+
+@Test @MainActor
+func acceptedSplitIsRevealedAndTheCopyLandsOnItsRow() throws {
+    let pins = (0..<25).map { dragRow("p\($0)", "ps", UInt32($0)) }
+    let before = dragSpace(pinned: pins, today: [dragRow("a", "ts")], favorites: [dragRow("fav0", "fs"), dragRow("fav1", "fs", 1)])
+    let after = dragSpace(pinned: pins + [dragRow("split", "ps", 25, kind: .split), dragRow("fav0", "split", depth: 1), dragRow("fav1", "split", 1, depth: 1)],
+                          today: before.today)
+    let scene = DeliveredDrag(before, selected: "fav0")
+    defer { scene.close() }
+    scene.sidebar.dragReduceMotion = { false }
+    scene.sidebar.onMakeSplit = { [weak scene] _, _, _, done in
+        #expect(scene?.sidebar.canPublishAutoArchive == false, "the adapter holds its own snapshot until the drag is over")
+        done(WorkspaceSnapshot(archive: [], shownSpaceId: "s", selectedId: "fav1", spaces: [after, dragSpace("other")]))
+    }
+    try scene.press("fav1")
+    try scene.drag(to: CGPoint(x: 700, y: 350))
+    try scene.send(.leftMouseUp, at: scene.position)
+    #expect(scene.sidebar.dragSettling)
+    let copy = try #require(scene.sidebar.dragCopyView)
+    let row = try #require(dragDescendants(scene.sidebar).compactMap { $0 as? SidebarRowView }.first { $0.row.id == "split" })
+    let scroll = try #require(dragDescendants(scene.sidebar).compactMap { $0 as? SidebarScrollView }.first)
+    let frame = scene.sidebar.convert(row.bounds, from: row)
+    #expect(scene.sidebar.convert(scroll.bounds, from: scroll).contains(frame))
+    #expect(copy.frame == frame)
+}
