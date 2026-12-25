@@ -1,10 +1,10 @@
 ---
 id: TASK-218
 title: 参加し直した時に，ほかの Mac が Archive に入れただけのタブが，開いた写しと二重になる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T11:00:20Z'
-updated_date: '2026-12-25T11:39:50Z'
+updated_date: '2026-12-25T11:52:18Z'
 labels:
   - unit:rejoin-leftovers
 dependencies:
@@ -33,4 +33,6 @@ ordinal: 224000
 2026-12-25: 実装が完了（rejoin-leftovers，18517d75）．子（Claude）がレビュー中，親が全試験を流している
 
 2026-12-25: レビュー（reports/rejoin-leftovers-review.txt）で統合を止める指摘が 3 件（手動で閉じたペインが消える，分割の幅が失われる，足したペインが別の Space に移る）．どれも分割が絡む．Codex の新しい子（rejoin-leftovers-2）が直している
+
+2026-12-25: 分割の 3 件の直しが完了（30399df4）．広げた組み合わせ 5,037 通りで，確認なしに失われた編集 0，停止 0，件数のずれ 0．編集した分割は残すので，二重になる組み合わせが 191 通り増えた（失わない方を優先する決まり）．子（Claude）が再確認中，親が全試験を流している
 <!-- SECTION:NOTES:END -->
