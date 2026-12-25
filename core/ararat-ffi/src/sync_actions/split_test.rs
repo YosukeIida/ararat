@@ -10328,8 +10328,10 @@ fn lost_reimport_before_profile_deletion() {
     assert_ne!(a.store.replica_local().unwrap().items["tab-00000"].profile_id, old);
     delete_named_profile(&a);
     let b = &peer.0;
+    let directory = b.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
+    b.create_space_in_profile("w".into(), "Other".into(), "other".into(), directory).unwrap();
+    b.show_space("w".into(), "other".into()).unwrap();
     b.live_delete_space("w".into(), "named".into()).unwrap();
-    b.show_space("w".into(), "home".into()).unwrap();
     advance(61_000);
     drain(b, &other, &peer.1);
     let cleared = clear_archive_ids(b);
