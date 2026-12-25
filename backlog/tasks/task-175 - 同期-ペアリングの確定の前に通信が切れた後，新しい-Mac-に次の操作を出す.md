@@ -4,7 +4,7 @@ title: '同期: ペアリングの確定の前に通信が切れた後，新し�
 status: Done
 assignee: []
 created_date: '2026-12-24T02:54:58Z'
-updated_date: '2026-12-25T10:20:25Z'
+updated_date: '2026-12-25T15:58:14Z'
 labels:
   - unit:pairing-next-step
 dependencies: []
@@ -42,4 +42,6 @@ ordinal: 181000
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
 
 2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．syncinvitation の画面検査は，この変更の後に流していない．次の全 VM で流す．
+
+2026-12-26: syncinvitation の画面検査を macOS 27 と 26.4 の VM で流して合格した（data/gate028-vm-27-inv，gate028-vm-264-inv）．VM の script に suite syncinvitation を足した
 <!-- SECTION:NOTES:END -->
