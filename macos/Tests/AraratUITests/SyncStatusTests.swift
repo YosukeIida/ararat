@@ -4007,5 +4007,5 @@ func archiveExpirySwitchesProfileWithoutWaiting() async throws {
     #expect(expiry.message == "“Notes” expired in Archive on this Mac before your change was sent.")
     let reset = SyncRestoreNotice(first: 1, count: 1, title: "Trip", url: nil, reason: .automaticReset)
     #expect(reset.heading == "Tab lost during sync")
-    #expect(reset.message == "“Trip” was missing from the shared workspace when this Mac synced. Your changes weren’t sent.")
+    #expect(reset.message == "“Trip” was lost during sync before this Mac could send your changes.")
 }

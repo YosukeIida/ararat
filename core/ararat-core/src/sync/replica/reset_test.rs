@@ -4828,7 +4828,6 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         assert!(mac.persist(Change::Reset).is_err());
         assert!(crate::storage::load(&db)?.items.contains_key(&lost));
         assert!(store.replica_notices()?.1.is_empty());
-        db.execute("DROP TRIGGER interrupt", [])?;
         let survivor = ids.pop_last().unwrap();
         let mut edited = local.clone();
         edited.rename_tab(&survivor, "Edited later").unwrap();
@@ -4836,6 +4835,9 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         capture(&tx, &local, &edited, None)?;
         crate::storage::write_ops(&tx, &edited.to_ops(), false)?;
         tx.commit()?;
+        assert!(Replica::open(&db, pins.as_ref()).is_err());
+        assert!(store.replica_notices()?.1.is_empty());
+        db.execute("DROP TRIGGER interrupt", [])?;
         let reopened = Replica::open(&db, pins.as_ref())?;
         assert_eq!(reopened.local_workspace()?.items[&survivor].title.as_deref(), Some("Edited later"));
         assert_eq!(reopened.notices(), store.replica_notices()?.1);
@@ -4924,6 +4926,10 @@ fn reset_unsent_tabs(count: usize) -> Result<()> {
     mac.save_pending()?;
     let edits = mac.pending();
     mac.image.recovery = Recovery::Matching { floor: 1, edits, confirmed: false };
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    let blank = Key::v1("item", local.selected("w").unwrap());
+    mac.image.state.merge_verified(dot, &[], Clock { millis: 1, counter: 0, device: dot.device },
+        vec![Operation { key: blank, verb: Verb::Delete, body: None }])?;
     let start = std::time::Instant::now();
     mac.persist(Change::Reset)?;
     let elapsed = start.elapsed();
