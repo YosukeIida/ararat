@@ -272,12 +272,15 @@ public struct WorkspaceSyncStatus: Sendable {
         guard checkingHistory, !sendPaused, !stalled else { return text }
         return text + (one ? ". It’ll be sent when the check finishes." : ". They’ll be sent when the check finishes.")
     }
+    package var replacementCheckHeading: String? {
+        checkPurpose == .replacement ? "Checking sync history…" : nil
+    }
     var historyHeading: String? {
         guard let check else { return nil }
         switch checkPurpose {
         case .receive: return check.step == "short" ? nil : "Checking history…"
         case .recovery: return "Checking history for recovery…"
-        case .replacement: return "Checking history before replacing this Mac’s key…"
+        case .replacement: return replacementCheckHeading
         }
     }
     public var historyDetail: String? {
@@ -2139,7 +2142,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         if saved.replacement != nil && status.replacementReason == nil { throw invalid("Finish replacing this Mac first.") }
         let review: Replacement
-        defer { emit(.status(status)) }
+        status.checkPurpose = .replacement
+        emit(.status(status))
+        defer {
+            status.checkPurpose = .receive
+            emit(.status(status))
+        }
         do {
             if let approved = saved.replacement {
                 review = Replacement(try store.refreshReplicaReplacement(credentials: saved.credentials, review: approved.review, platform: platform))
@@ -2183,9 +2191,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         status.replacementReason = approved.reason
         fenceWriter(try store.replicaWriterIdentity(bytes: saved.credentials), successor: approved.newDevice)
+        status.checkPurpose = .replacement
         emit(.status(status))
         let before = store.syncInstallCount()
         defer {
+            status.checkPurpose = .receive
             if store.syncInstallCount() != before { installed() }
             emit(.status(status))
         }

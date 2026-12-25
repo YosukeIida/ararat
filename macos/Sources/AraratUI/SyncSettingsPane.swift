@@ -915,7 +915,7 @@ struct SyncSettingsPane: View {
                 }
             }
         } else if let writer = status.restoredWriter {
-            card("Restore sync") {
+            card("Restore sync on this Mac") {
                 if let message = status.operationMessage { Text(verbatim: message) }
                 if status.replacing {
                     Button("Resume Replacement") { model.run { try $0.resumeReplacement() } }

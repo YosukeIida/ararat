@@ -159,6 +159,7 @@ extension WorkspaceSyncStatus {
         default: break
         }
         if restoredWriter != nil {
+            if let replacementCheckHeading { return replacementCheckHeading }
             if reviewReplacementAgain {
                 return "This copy or the sync group changed. Review the replacement again."
             }
