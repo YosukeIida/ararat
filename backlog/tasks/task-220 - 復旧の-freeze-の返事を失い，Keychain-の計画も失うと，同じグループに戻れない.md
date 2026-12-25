@@ -1,10 +1,10 @@
 ---
 id: TASK-220
 title: 復旧の freeze の返事を失い，Keychain の計画も失うと，同じグループに戻れない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T12:45:24Z'
-updated_date: '2026-12-25T13:08:23Z'
+updated_date: '2026-12-25T13:21:51Z'
 labels:
   - unit:recovery-late-add-exits
 dependencies:
@@ -30,4 +30,6 @@ ordinal: 226000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 213 と 220 を 1 つの子（Codex，recovery-late-add-exits）に渡した
+
+2026-12-25: 実装が完了（recovery-late-add-exits，1b670318）．子（Claude）がレビュー中，親が復旧の中継の試験を流している
 <!-- SECTION:NOTES:END -->

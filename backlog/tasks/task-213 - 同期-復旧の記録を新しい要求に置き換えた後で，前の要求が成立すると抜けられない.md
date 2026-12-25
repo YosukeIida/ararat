@@ -1,10 +1,10 @@
 ---
 id: TASK-213
 title: '同期: 復旧の記録を新しい要求に置き換えた後で，前の要求が成立すると抜けられない'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T01:01:45Z'
-updated_date: '2026-12-25T13:08:23Z'
+updated_date: '2026-12-25T13:21:50Z'
 labels:
   - unit:recovery-late-add-exits
 dependencies:
@@ -33,4 +33,6 @@ ordinal: 219000
 - DeepSeek の実績（14 件目，調査）: 1 回で完了
 
 2026-12-25: 213 と 220 を 1 つの子（Codex，recovery-late-add-exits）に渡した
+
+2026-12-25: 実装が完了（recovery-late-add-exits，1b670318）．子（Claude）がレビュー中，親が復旧の中継の試験を流している
 <!-- SECTION:NOTES:END -->
