@@ -4,7 +4,7 @@ title: 30 日以上離れた Mac が自動で作り直した時も，失った�
 status: Review
 assignee: []
 created_date: '2026-12-24T23:48:37Z'
-updated_date: '2026-12-25T00:17:20Z'
+updated_date: '2026-12-25T00:31:11Z'
 labels:
   - unit:lost-tab-notices
 dependencies:
@@ -38,4 +38,8 @@ owner に聞いていること: A. 今のままか，B. 失ったタブの題名
 2026-12-25: 200 と 159 の残りを 1 つの子（Codex）に渡した．土台は 131 と 201 を合わせた版
 
 2026-12-25: 実装が完了（451305b2）．500 件を失った時の保存は約 11 ms．子（Claude）がレビューと Swift の試験をしている．中継の試験は乱数の後
+
+2026-12-25: Claude Opus のレビューで，統合を止める指摘は無し（reports/review-200.txt）．Swift 176 件が合格．
+- 残り: 自動の作り直しで，復元しただけのタブと新しいタブが知らせなしで消える．決めた目的（失ったタブを開き直せる）に入るので，一緒に直す（envelopes/pstack/lost-tab-notices-2.md．枠が空いたら始める）．
+- 限界: 新しい理由の知らせが残ったまま v0.0.11-preview.1 に戻すと，同期できない．リリースノートに書く
 <!-- SECTION:NOTES:END -->
