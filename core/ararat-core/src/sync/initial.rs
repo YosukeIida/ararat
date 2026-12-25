@@ -2240,3 +2240,86 @@ fn rejoining_respects_a_remote_deletion_unless_the_archived_tab_was_edited() {
     edited.items.get_mut(&id).unwrap().title = Some("Local edit".into());
     assert!(preview(&edited).added.iter().any(|key| key.kind == "item" && key.id != id));
 }
+
+#[test]
+fn rejoining_keeps_a_live_tab_of_another_profile_separate() {
+    let (previous, local, id) = retired_tab();
+    let mut shared = local.clone();
+    shared.profile_bindings.insert("Default".into(), ProfileId([5; 16]));
+    shared.create_space("w", "New", "new").unwrap();
+    let tab = shared.items.get_mut(&id).unwrap();
+    tab.profile_id = Some(ProfileId([5; 16]));
+    tab.lifecycle = crate::model::Lifecycle::Open;
+    tab.membership.parent = Some("new:today".into());
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &shared, 1);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    assert!(review.added.contains(&Key::v1("item", &review.mapping.id(&id))));
+    assert_ne!(review.mapping.id(&id), id);
+}
+
+#[test]
+fn rejoining_keeps_the_shared_placement_of_an_already_archived_tab() {
+    let (previous, mut local, id) = retired_tab();
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &local, 1);
+    local.items.get_mut(&id).unwrap().membership.previous_parent = Some("other:pinned".into());
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    assert!(review.ready(), "{:?}", review.conflicts);
+    assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"));
+}
+
+#[test]
+fn rejoining_preserves_archived_folders_splits_and_their_ordered_tabs() {
+    for split in [false, true] {
+        let profile = ProfileId([4; 16]);
+        let mut shared = Workspace::default();
+        shared.profile_bindings.insert("Default".into(), profile);
+        shared.create_space("w", "Extra", "extra").unwrap();
+        let tabs = ["one", "two"].map(|name| {
+            shared.create_tab("w", &format!("https://{name}.test/")).unwrap();
+            let id = shared.selected("w").unwrap().to_owned();
+            shared.move_item(&id, "extra:pinned", 0, false).unwrap();
+            id
+        });
+        let parent = if split {
+            shared.make_split(&tabs[1], &tabs[0], crate::model::SplitSide::Right).unwrap().1.split
+        } else {
+            shared.create_folder("folder", "Folder", "extra:pinned", 0, &tabs).unwrap();
+            "folder".into()
+        };
+        let children = |ws: &Workspace| ws.children(&parent).iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let order = children(&shared);
+        assert_eq!(order.len(), 2);
+        shared.retired_profiles.insert(profile);
+        let mut previous = LogState::default();
+        publish_for_preview(&mut previous, &shared, 1);
+        let mut local = previous.workspace(&Workspace::default()).unwrap();
+        for _ in 0..3 {
+            let review = replica_preview([1; 16], &local, &Choices::default(), &previous, Some(&previous)).unwrap();
+            assert!(review.ready(), "{:?}", review.conflicts);
+            assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"), "split={split}");
+            local = previous.workspace(&local).unwrap();
+            assert!(local.is_archived(&parent));
+            assert_eq!(children(&local), order);
+            assert_eq!(local.items.values().filter(|i| matches!(i.kind, ItemKind::Tab { .. })).count(), 2);
+        }
+        local.items.get_mut(&tabs[0]).unwrap().title = Some("Local".into());
+        shared.items.get_mut(&tabs[1]).unwrap().title = Some("Shared".into());
+        let mut remote = LogState::default();
+        publish_for_preview(&mut remote, &shared, 1);
+        let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+        assert!(review.ready(), "{:?}", review.conflicts);
+        let mut merged = remote_records(&remote);
+        for op in review.batches.iter().flatten() {
+            merged.insert(op.key.clone(), op.body.clone().unwrap());
+        }
+        let rows = items(&merged).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[&tabs[0]].title.as_deref(), Some("Local"));
+        assert_eq!(rows[&tabs[1]].title.as_deref(), Some("Shared"));
+        for id in tabs {
+            assert_eq!(rows[&id].membership.parent.as_ref(), Some(&parent));
+        }
+    }
+}
