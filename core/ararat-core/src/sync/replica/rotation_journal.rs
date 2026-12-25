@@ -144,7 +144,7 @@ impl Record {
                 "Earlier recovery joined {}", crate::sync::transport::base64url(id)
             )));
         }
-        if job.phase == Phase::Freeze && tuple::<2>(&job.body).is_ok() {
+        if matches!(job.phase, Phase::Freeze | Phase::Abort(_)) && tuple::<2>(&job.body).is_ok() {
             return if seconds >= job.expires { Ok(false) } else { Err(blocked()) };
         }
         let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];

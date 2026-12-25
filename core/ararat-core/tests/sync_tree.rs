@@ -1384,3 +1384,47 @@ fn an_open_tab_keeps_its_page_when_a_receipt_repairs_it() {
         }
     }
 }
+
+#[test]
+fn archiving_one_pane_queues_nothing_after_reopen_and_restores_into_the_split() {
+    let mut world = World::new(2);
+    let one = world.macs[0].open_tab("https://one.test/");
+    let two = world.macs[0].open_tab("https://two.test/");
+    let mut split = Id::new();
+    world.macs[0].edit(|workspace| {
+        let mut ops = workspace
+            .create_folder("folder", "Folder", "home:pinned", 0, &[])
+            .unwrap();
+        let (split_ops, change) = workspace.make_split(&two, &one, SplitSide::Right).unwrap();
+        split = change.split;
+        ops.extend(split_ops);
+        ops.extend(workspace.move_item(&split, "folder", 0, false).unwrap());
+        ops
+    });
+    world.settle().unwrap();
+    world.macs[0].edit(|workspace| workspace.archive_item(&one).unwrap());
+    world.settle().unwrap();
+    for mac in 0..2 {
+        world.reopen(mac);
+    }
+    world.settle().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.store().sync_pending().unwrap(), Default::default());
+        assert!(mac.workspace.is_archived(&one));
+        assert_eq!(mac.workspace.items[&one].membership.parent.as_deref(), Some(split.as_str()));
+        assert_eq!(mac.workspace.items[&two].membership.parent.as_deref(), Some(split.as_str()));
+        mac.workspace.check_tree().unwrap();
+        let state = mac.store().sync_state().unwrap();
+        let view = state.workspace(&mac.workspace).unwrap();
+        view.check_tree().unwrap();
+        assert_eq!(view.items[&one].membership.parent.as_deref(), Some("home:today"));
+        assert_eq!(view.items[&two].membership.parent.as_deref(), Some("folder"));
+    }
+    for mac in 0..2 {
+        world.macs[mac].edit(|workspace| workspace.restore_item("w", &one).unwrap());
+        let workspace = &world.macs[mac].workspace;
+        assert_eq!(workspace.items[&one].membership.parent.as_deref(), Some(split.as_str()));
+        assert!(workspace.items.contains_key(&split));
+        workspace.check_tree().unwrap();
+    }
+}
