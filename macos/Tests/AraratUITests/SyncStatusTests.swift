@@ -3527,9 +3527,24 @@ func cancelRecoveryWithChangedPhrase() async throws {
     #expect(status.movedNotice == nil)
     #expect(SyncSettingsPane.statusMessage("Sync group is full") == "This group already has 8 Macs. Remove one under Devices, then create a new invitation.")
     #expect(SyncSettingsPane.statusMessage("Recovery needs a free slot or an explicit removal") == "This group already has 8 Macs. Select a Mac you no longer use, then continue.")
-    for reason in ["The pairing invitation expired.", "This invitation expired before admission could be verified."] {
-        #expect(SyncSettingsPane.statusMessage(reason, pairing: true) == reason)
-    }
+    let expired = "The pairing invitation expired."
+    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == expired)
+}
+
+@Test func approvedPairingWaitsOnlyWhileTheInvitationCanStillWork() {
+    var status = WorkspaceSyncStatus()
+    status.resumingPairing = true
+    status.error = "Relay request failed"
+    #expect(status.canRetry && status.pairingWaitMessage == nil)
+    status.error = nil
+    #expect(!status.canRetry)
+    #expect(status.pairingWaitMessage == "Waiting for your other Mac to finish pairing.")
+    status.error = WorkspaceSyncStatus.invitationUnavailable
+    #expect(!status.canRetry && status.pairingWaitMessage == nil)
+    #expect(status.error == "This invitation is no longer valid. Click Cancel Pairing, then create a new invitation on your other Mac.")
+    status.error = nil
+    status.setupAvailable = true
+    #expect(status.pairingWaitMessage == nil)
 }
 
 @Test @MainActor

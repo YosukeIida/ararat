@@ -202,6 +202,14 @@ public struct WorkspaceSyncStatus: Sendable {
     public var reviewingPublication = false
     public var setupAvailable = false
     public var membershipAvailable = false
+    package static let invitationUnavailable = "This invitation is no longer valid. Click Cancel Pairing, then create a new invitation on your other Mac."
+
+    package var pairingWaitMessage: String? {
+        guard !setupAvailable else { return nil }
+        if !resumingPairing { return "Waiting for the other Mac." }
+        return error == nil ? "Waiting for your other Mac to finish pairing." : nil
+    }
+
     public var resumingPairing = false {
         didSet {
             if resumingPairing && canSetUp {
@@ -461,6 +469,7 @@ public struct WorkspaceSyncStatus: Sendable {
 
     fileprivate var resetInterrupted: Bool { failureKind == .interruptedReset }
     public var canRetry: Bool {
+        if error == Self.invitationUnavailable { return false }
         if failureKind == .reviewRequired { return active && error == Self.historyConflict && receiveStarted == nil }
         if case .relayBusy = failureKind, retriesAutomatically { return false }
         if error != nil && (resumingPairing || active && failureKind == .other) {
@@ -1395,7 +1404,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         }
         if slot.hasSaved(.pairing) {
-            guard ContinuousClock.now >= nextSync else { return }
+            guard status.error != WorkspaceSyncStatus.invitationUnavailable, ContinuousClock.now >= nextSync else { return }
             do { try resumePairing() } catch { pairingFailed(error) }
             return
         }
@@ -2383,6 +2392,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             if status.resumingPairing { closePreview() }
             try slot.save(JSONEncoder().encode(cancellation), as: .pairing)
+            if status.error == WorkspaceSyncStatus.invitationUnavailable { status.error = nil }
             return try finishCancellation(cancellation)
         }
         stopPairing()
@@ -2579,23 +2589,38 @@ public final class WorkspaceSync: @unchecked Sendable {
         let device = try SyncDeviceAction.restorePairingCredential(bytes: saved.device)
         status.resumingPairing = true
         emit(.status(status))
-        let action: SyncGroupAction
-        do {
-            action = try device.finishPairing(workspace: store, origin: saved.origin, generation: saved.generation,
-                                             operator: saved.operatorKey, rendezvous: saved.rendezvous, platform: platform)
-        } catch CoreError.Store(let message) where ["Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 404"].contains(message) {
-            let now = try device.pairingSeconds(deployment: deployment, platform: platform)
-            guard now < saved.expires else { throw invalid("This invitation expired before admission could be verified.") }
-            try device.pairingSend(deployment: deployment, rendezvous: saved.rendezvous, slot: saved.slot, ordinal: 4,
-                                   payload: saved.message, platform: platform)
-            nextSync = .now.advanced(by: .seconds(5))
+        func admission() throws -> SyncGroupAction? {
+            do {
+                return try device.finishPairing(workspace: store, origin: saved.origin, generation: saved.generation,
+                                                operator: saved.operatorKey, rendezvous: saved.rendezvous, platform: platform)
+            } catch CoreError.Store(let message) where ["Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 404"].contains(message) {
+                return nil
+            }
+        }
+
+        var action = try admission()
+        status.retryAt = nil
+        if action == nil {
+            if try device.pairingSeconds(deployment: deployment, platform: platform) < saved.expires {
+                do {
+                    try device.pairingSend(deployment: deployment, rendezvous: saved.rendezvous, slot: saved.slot, ordinal: 4,
+                                           payload: saved.message, platform: platform)
+                    status.error = nil
+                    nextSync = .now.advanced(by: .seconds(5))
+                    return
+                } catch CoreError.Store("Relay returned HTTP 404") {}
+            }
+            action = try admission()
+        }
+        guard let action else {
+            status.error = WorkspaceSyncStatus.invitationUnavailable
             return
         }
+        status.error = nil
         backup = saved.backup
         creator = false
         do {
             _ = try preparePreview(action, choices: "{}")
-            status.error = nil
         } catch {
             try deferJoin(.preview("{}", nil), error, now: .now)
         }

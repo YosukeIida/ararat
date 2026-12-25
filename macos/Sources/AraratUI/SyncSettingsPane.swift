@@ -814,8 +814,8 @@ struct SyncSettingsPane: View {
                 if !model.busy, let notice = model.status.approvalNotice { Text(notice) }
                 Button("Approve Pairing", action: model.approvePairing)
                     .disabled(model.status.receiving).accessibilityIdentifier("sync-approve-pairing")
-            } else if !model.status.setupAvailable {
-                Text("Waiting for the other Mac.")
+            } else if let message = model.status.pairingWaitMessage {
+                Text(message)
             }
             Button("Cancel Pairing") {
                 model.run({ try $0.cancelPairing() }) { model.closePairing() }
