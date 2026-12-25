@@ -1,10 +1,10 @@
 ---
 id: TASK-223
 title: 分割の片方だけを Archive に入れた状態で，木の検査が失敗する場合があるかを確かめる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T14:28:28Z'
-updated_date: '2026-12-25T15:06:13Z'
+updated_date: '2026-12-25T15:30:35Z'
 labels:
   - unit:rejoin-tree-checks
 dependencies: []
@@ -30,4 +30,6 @@ TASK-214 のレビューで，最初の参加の乱数の試験に Archive へ�
 2026-12-25: 再現と原因の調査を子（DeepSeek，rejoin-tree-checks）に渡した
 
 2026-12-26: 製品の欠陥と分かった（reports/rejoin-tree-checks.txt）．tree.rs の collapse_splits が，分割を消す時に Archive にある残りの子の親を付け替えない．画面と受信の経路では直されるが，保存期限の計算と送信の計画が壊れた木を受け取る．直しを子（DeepSeek，collapse-archived-pane）に渡した
+
+2026-12-26: 直しが届いた（e836aadf，DeepSeek が 1 回で完了．製品は tree.rs だけ）．保存期限の計算に渡るデータが変わるので，子（Claude）がレビュー中．全試験は VM の列が終わってから流す
 <!-- SECTION:NOTES:END -->
