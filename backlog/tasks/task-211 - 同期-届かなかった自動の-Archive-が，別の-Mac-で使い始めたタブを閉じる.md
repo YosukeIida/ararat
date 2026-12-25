@@ -1,12 +1,17 @@
 ---
 id: TASK-211
 title: '同期: 届かなかった自動の Archive が，別の Mac で使い始めたタブを閉じる'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T00:28:02Z'
-labels: []
+updated_date: '2026-12-25T01:12:15Z'
+labels:
+  - unit:stale-auto-archive
 dependencies:
   - TASK-182
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/stale-auto-archive.md
 priority: medium
 ordinal: 217000
 ---
@@ -24,3 +29,9 @@ ordinal: 217000
 - [ ] #1 上の順で，選んで使っているタブが開いたまま残る
 - [ ] #2 利用者が自分で入れた Archive は，今までどおり届く
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．土台は TASK-177 と 182 の版
+<!-- SECTION:NOTES:END -->
