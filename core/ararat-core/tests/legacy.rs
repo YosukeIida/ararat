@@ -11,6 +11,10 @@ mod sync_stall_legacy;
 mod sync_hold_legacy;
 #[path = "legacy/sync_rounds.rs"]
 mod sync_rounds_legacy;
+#[path = "legacy/sync_batches.rs"]
+mod sync_batches_legacy;
+#[path = "legacy/sync_generations.rs"]
+mod sync_generations_legacy;
 
 #[path = "legacy/sync_tree.rs"]
 mod sync_tree_legacy;
