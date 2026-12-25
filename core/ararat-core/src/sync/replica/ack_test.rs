@@ -2094,6 +2094,54 @@ fn rejoin_infers_deletions_only_from_a_current_manifest_of_the_same_group() -> R
 }
 
 #[test]
+fn rejoin_does_not_drop_local_items_after_conflicting_history() -> Result<()> {
+    let local = rejoin_workspace();
+    let id = local.selected("w").unwrap().to_owned();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &local, 1, None)?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (mut m, _, mut pin) = initial();
+    m.parent = Some(pin.hash());
+    m.revision = 2;
+    pin.stored.signed = encode(&m.sign(&A)?);
+    let mut head = m.clone();
+    head.parent = Some(pin.hash());
+    head.revision = 3;
+    let mut remote_pin = pin.clone();
+    remote_pin.stored.signed = encode(&head.sign(&A)?);
+    for forked in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("backup.sqlite");
+        crate::storage::Store::open(&path).unwrap().0.write_confirmed(local.to_ops())?;
+        let pins = Pins::default();
+        {
+            let db = Connection::open(&path)?;
+            let (_, directory, _) = initial();
+            Replica::install(&db, &pins, pin.clone(), directory, Map::default(), prior.clone())?;
+            if forked {
+                let mut mac = Replica::open(&db, &pins)?;
+                mac.conflict(vec![])?;
+            }
+        }
+        let creator = Creator {
+            pairing: None, pin: remote_pin.clone(), directory: initial().1, map: Map::default(),
+            state: State::default(), group: [42; 16], client: &client,
+        };
+        let preview = creator.preview(&path, &Default::default())?;
+        assert!(preview.ready());
+        let space = Key::v1("space", &preview.mapping.id("home"));
+        let tab = Key::v1("item", &preview.mapping.id(&id));
+        assert_eq!(preview.added.contains(&space), forked, "forked={forked}");
+        assert_eq!(preview.added.contains(&tab), forked, "forked={forked}");
+        if forked {
+            assert!(!preview.rejoin.removed.contains(&space), "forked={forked}");
+            assert!(!preview.rejoin.removed.contains(&tab), "forked={forked}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rejoin_keeps_local_changes_after_collection() -> Result<()> {
     use crate::sync::initial::replica_preview;
     let mut base = rejoin_workspace();
