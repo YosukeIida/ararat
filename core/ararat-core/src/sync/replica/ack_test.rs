@@ -700,6 +700,21 @@ fn highest_matches_both_revision_and_hash() -> Result<()> {
     Ok(())
 }
 #[test]
+fn missing_ack_history_is_not_a_replacement_failure() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let (manifest, _, pin) = initial();
+    let ack = signed("ack", &A, array([
+        manifest.scope, bytes([1; 16]), uint(2), bytes([0; 32]), uint(NOW),
+    ]));
+    let row = array([ack.clone(), ack, uint(NOW)]);
+    assert_eq!(mac.inherit_receipt(&pin, &row, false), Err(invalid("Missing verified manifest")));
+    Ok(())
+}
+
+#[test]
 fn highest_requires_local_signature() -> Result<()> {
     assert_eq!(
         check_highest(1, initial().2.hash(), [46; 32])?,

@@ -1071,6 +1071,10 @@ impl Admissions {
     fn setup(&self) -> Result<(Connection, Pins)> {
         let db = Connection::open_in_memory()?;
         let pins = Pins::default();
+        self.install(&db, &pins)?;
+        Ok((db, pins))
+    }
+    fn install(&self, db: &Connection, pins: &Pins) -> Result<()> {
         let key = public_key(&self.genesis.keys.signing);
         let dir = Directory {
             base: self.epoch.base(),
@@ -1082,12 +1086,12 @@ impl Admissions {
             &dir,
             digest(&key),
         )?;
-        Replica::install(&db, &pins, pin, dir, Map::default(), State::default())?;
-        let mut mac = Replica::open(&db, &pins)?;
+        Replica::install(db, pins, pin, dir, Map::default(), State::default())?;
+        let mut mac = Replica::open(db, pins)?;
         mac.image.contact.confirmed = Some((NOW, sample(0)));
         mac.image.contact.installed = Some(sample(0));
         mac.queue(vec![edit("keep")], vec![])?;
-        Ok((db, pins))
+        Ok(())
     }
     fn run(&self, mac: &mut Replica<'_>, relay: &dyn Transport, day: u64) -> Result<Progress> {
         let client = Client::new(
@@ -2538,6 +2542,62 @@ fn reset_reads_rows_written_by_the_replaced_device() -> Result<()> {
     let mut mac = Replica::open(&db, &pins)?;
     assert!(mac.state().winning().contains_key(&edit("remote").key));
     mac.set_reset_roster(next.roster())
+}
+
+#[test]
+fn replacement_stops_before_submission_when_history_ends_before_the_pin() -> Result<()> {
+    struct ReadOnly(ResetPages, Value);
+    impl Transport for ReadOnly {
+        fn execute(&self, request: Request) -> Result<Response> {
+            assert!(matches!(request.url.rsplit('/').next(), Some("time" | "ack" | "page")), "{}", request.url);
+            if request.url.ends_with("/ack") {
+                assert_eq!(request.body, encode(&Value::Null));
+            }
+            if request.url.ends_with("/page") && request.body == encode(&array([text("start")])) {
+                return Ok(Response { status: 200, body: encode(&self.1) });
+            }
+            self.0.execute(request)
+        }
+    }
+    let a = Admissions::new(0)?;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    a.install(&db, &pins)?;
+    let mac = Replica::open(&db, pins.as_ref())?;
+    let mut future = mac.image.pin.manifest()?;
+    future.parent = Some(mac.image.pin.hash());
+    future.revision += 1;
+    let collected = future.sign(&a.genesis.keys.signing)?;
+    future.parent = Some(hash_value("manifest", &collected));
+    future.revision += 1;
+    let mut saved = mac.image.pin.stored.clone();
+    saved.signed = encode(&future.sign(&a.genesis.keys.signing)?);
+    let prior = pack(&([0u8; 32], saved, None::<Value>))?;
+    *pins.0.lock().unwrap() = Some(prior.clone());
+    let snapshot = || db.query_row("SELECT image,anchor FROM sync_replica", [], |row| {
+        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+    });
+    let before = snapshot()?;
+    let new = DeviceKeys::generate()?;
+    let proposal = Proposal::replace(&a.epoch, &a.genesis.secrets, &a.genesis.keys, &new, None)?;
+    let content = &a.genesis.secrets.content;
+    for (floor, head) in [(1, &a.heads[0]), (2, &collected)] {
+        let start = array([head.clone(), array([uint(floor), head.clone()]), bytes(a.epoch.base()), bytes([])]);
+        let relay = ReadOnly(ResetPages {
+            head: head.clone(), boundary: head.clone(), base: a.epoch.base(),
+            missing: 0, partial: false, rows: array([]),
+        }, start);
+        let client = Client::new(&relay, loopback(), a.epoch.group(), a.epoch.generation(),
+            Zeroizing::new(*a.genesis.keys.signing))?;
+        let error = store.submit_replica_replacement(&client, &a.epoch, content, content, &proposal, &new.signing, None).unwrap_err();
+        assert_eq!(error.1, crate::storage::StoreFailure::ReplacementHistoryNotCovered, "{error:?}");
+        assert_eq!(snapshot()?, before);
+        assert_eq!(pins.read()?.as_ref(), Some(&prior));
+        assert_eq!(Replica::load_writer(&db, pins.as_ref(), true)?.pending(), 1);
+    }
+    Ok(())
 }
 
 #[test]
