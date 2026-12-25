@@ -693,7 +693,7 @@ impl Image {
                 .filter_map(|op| local.items.get(&op.key.id))
                 .filter(automatic).map(|row| &row.id));
             if !stale.is_empty() {
-                let mut received = self.state.workspace(local)?;
+                let mut received = self.state.workspace_before_collapse(local)?;
                 received.repair_tree();
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default().as_millis() as u64;

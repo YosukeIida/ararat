@@ -131,9 +131,7 @@ pub trait Transport {
     fn execute(&self, request: Request) -> Result<Response>;
 }
 
-pub(super) const CUT_MOVED: &str = "Checkpoint cut changed during publication";
 pub(super) const RANGE_HEAD: &str = "Relay rejected the fixed history end";
-pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -392,52 +390,12 @@ impl<'a> Client<'a> {
         Ok(())
     }
 
-    pub fn acquire_initial(&self, roster: Digest, seconds: u64) -> Result<Lease> {
-        self.request_lease(
-            array([text("initial"), bytes(roster), Value::Null]),
-            seconds,
-        )
-    }
-
     pub fn renew_initial(&self, id: Group, seconds: u64) -> Result<Lease> {
         let lease = self.request_lease(array([text("renew"), bytes(id)]), seconds)?;
         if lease.id != id {
             return Err(invalid("Relay changed the lease during renewal"));
         }
         Ok(lease)
-    }
-
-    pub(super) fn with_renewal<T>(&self, lease: &Lease, seconds: u64, read: impl FnOnce(&Client<'_>) -> Result<T>) -> Result<T> {
-        let expiry = std::cell::Cell::new(lease.expires);
-        let clock = || {
-            let now = self.request_time(seconds)?;
-            if now.saturating_add(300) >= expiry.get() {
-                expiry.set(self.renew_initial(lease.id, now)?.expires);
-            }
-            Ok(now)
-        };
-        let client = Client::new(self.transport, &self.origin, self.group, self.generation, self.signing.clone())?;
-        read(&client.with_relay_clock(&clock))
-    }
-
-    pub fn release_initial(&self, id: Group, seconds: u64) -> Result<()> {
-        let path = format!("{}/exclusive-lease", self.group_route());
-        let raw = self.execute(
-            Method::Post,
-            &path,
-            encode(&array([text("release"), bytes(id)])),
-            128,
-            Some(Auth {
-                seconds,
-                epoch: None,
-                read_key: None,
-                recovery: None,
-            }),
-        )?;
-        if raw != encode(&array([])) {
-            return Err(invalid("Invalid lease release receipt"));
-        }
-        Ok(())
     }
 
     fn request_lease(&self, body: Value, seconds: u64) -> Result<Lease> {
@@ -747,75 +705,6 @@ impl<'a> Client<'a> {
             return Err(invalid("Membership receipt names a different roster entry"));
         }
         Ok((revision, hash))
-    }
-
-    pub fn publish_checkpoint(
-        &self,
-        snapshot: &Snapshot,
-        roster: Digest,
-        lease: Option<Group>,
-        seconds: u64,
-        progress: Option<&crate::storage::Store>,
-    ) -> Result<Digest> {
-        let manifest = decode(&snapshot.manifest, CHUNK_LIMIT)?;
-        let [statement, _] = tuple(&manifest)?;
-        let snapshot_id = fixed::<16>(&tuple::<11>(statement)?[4])?;
-        let body = encode(&array([bytes(snapshot_id), bytes(roster), lease.map_or(Value::Null, bytes)]));
-        let auth = Auth {
-            seconds,
-            epoch: None,
-            read_key: None,
-            recovery: None,
-        };
-        let scope = self.group_route();
-        let route = format!("{scope}/snapshot-stage");
-        let mut opened = self.execute(Method::Post, &route, body.clone(), 128, Some(auth));
-        for _ in 0..88 {
-            if !opened.as_ref().is_err_and(|error| error.0 == SNAPSHOT_CLEANUP) { break; }
-            opened = self.execute(Method::Post, &route, body.clone(), 128, Some(auth));
-        }
-        let raw = opened?;
-        let response = decode(&raw, 128)?;
-        let [stage, expires] = tuple(&response)?;
-        let stage = fixed::<16>(stage)?;
-        let mut expires = natural(expires)?;
-        if expires <= seconds {
-            return Err(invalid("Expired checkpoint stage"));
-        }
-        let start = match progress {
-            Some(store) => store.checkpoint_position(stage)?,
-            None => 0,
-        };
-        for (index, chunk) in snapshot.chunks.iter().enumerate().skip(start) {
-            let now = self.request_time(seconds)?;
-            if expires <= now.saturating_add(600) {
-                if let Some(id) = lease { self.renew_initial(id, now)?; }
-                let raw = self.execute(Method::Post, &route, encode(&array([text("renew"), bytes(stage)])), 128, Some(auth))?;
-                let value = decode(&raw, 128)?;
-                let [id, end] = tuple(&value)?;
-                expires = natural(end)?;
-                if fixed::<16>(id)? != stage || expires <= now {
-                    return Err(invalid("Invalid checkpoint stage renewal"));
-                }
-            }
-            self.upload_snapshot_chunk(stage, index, chunk.clone(), auth)?;
-            if let Some(store) = progress { store.checkpoint_uploaded(stage, index + 1)?; }
-        }
-        let body = encode(&array([bytes(stage), bytes(&snapshot.manifest)]));
-        let raw = self.execute(
-            Method::Post,
-            &format!("{scope}/snapshots"),
-            body,
-            128,
-            Some(auth),
-        ).map_err(|error| {
-            if error.0 == "Relay returned HTTP 409" { invalid(CUT_MOVED) } else { error }
-        })?;
-        let hash = crypto::digest(&snapshot.manifest);
-        if raw != encode(&array([bytes(hash)])) {
-            return Err(invalid("Relay committed a different checkpoint"));
-        }
-        Ok(hash)
     }
 
     fn upload_snapshot_chunks(
@@ -1506,9 +1395,6 @@ impl<'a> Client<'a> {
             }
             if response.status == 409 && target.starts_with("/v2/recovery/") {
                 return Err(super::Error::http_retry(409, response.lease_wait().filter(|t| *t > 0)));
-            }
-            if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
-                return Err(invalid(SNAPSHOT_CLEANUP));
             }
             if let Some(seconds) = response.lease_wait() {
                 return Err(invalid(&format!(

@@ -337,13 +337,18 @@ impl State {
         })
     }
 
-    pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
+    pub(super) fn workspace_before_collapse(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
         let mut projected = bindings_and_local_state.clone();
         let ops = self.materialization_of(bindings_and_local_state, &projected, &BTreeSet::new(), None, true)?;
         for op in &ops {
             projected.apply(op);
         }
         self.repair_replica(&mut projected, &BTreeSet::new())?;
+        Ok(projected)
+    }
+
+    pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
+        let mut projected = self.workspace_before_collapse(bindings_and_local_state)?;
         projected.collapse_splits();
         Ok(projected)
     }

@@ -23,7 +23,6 @@ use super::{
 };
 
 mod batches;
-mod checkpoint;
 mod initial_publish;
 pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
 mod rebase;
@@ -1449,31 +1448,6 @@ impl Store {
             .as_deref()
             .map(Pins::decode)
             .transpose()
-    }
-
-    pub fn pause_sync(&self, error: &super::Error) -> Result<()> {
-        if error.1 != crate::storage::StoreFailure::Other
-            || error.0 == LOCAL_EDIT
-            || error.0 == super::transport::SNAPSHOT_CLEANUP
-        {
-            return Ok(());
-        }
-        let reason = error.0.clone();
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
-        self.sync_transaction(move |tx| {
-            let pins = Pins::check(tx, Some(platform.as_ref()))?;
-            let changed = tx.execute(
-                "UPDATE sync_configuration SET paused = ?1 WHERE paused IS NOT ?1",
-                [&reason],
-            )?;
-            if changed > 0 {
-                pins.write(tx, platform.as_ref())?;
-            }
-            Ok(())
-        })
     }
 
     pub fn fence_restored_sync(&self) -> Result<()> {
