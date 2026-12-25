@@ -922,6 +922,7 @@ fn orphan_freeze_waits_until_expiry() -> Result<()> {
     recovery_restart("orphan")
 }
 
+#[cfg(test)]
 fn recovery_restart(case: &str) -> Result<()> {
     use crate::sync::membership::Genesis;
     use crate::sync::replica::ack_test::Pins;
