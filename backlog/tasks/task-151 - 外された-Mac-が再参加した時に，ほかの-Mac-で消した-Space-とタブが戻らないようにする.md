@@ -1,12 +1,16 @@
 ---
 id: TASK-151
 title: 外された Mac が再参加した時に，ほかの Mac で消した Space とタブが戻らないようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T13:01:43Z'
-updated_date: '2026-12-23T13:11:54Z'
-labels: []
+updated_date: '2026-12-25T02:05:18Z'
+labels:
+  - unit:rejoin-deleted-items
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/rejoin-deleted-items.md
 priority: medium
 ordinal: 157000
 ---
@@ -34,4 +38,6 @@ ordinal: 157000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-23（決定 328）: 再参加で，未送信の「Archive から戻す」編集が失われ，タブが古い期限のまま Archive に戻る件（審査 2-64）も，ここで直す．原因は同じく，再参加で手元の内容を加え直す処理．Preview では既知の問題として載せる．
+
+2026-12-25: 子（Codex）に渡した．土台は次のまとまり（after-sync-2）
 <!-- SECTION:NOTES:END -->
