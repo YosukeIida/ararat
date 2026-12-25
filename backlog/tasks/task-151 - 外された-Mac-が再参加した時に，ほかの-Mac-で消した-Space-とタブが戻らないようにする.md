@@ -4,7 +4,7 @@ title: 外された Mac が再参加した時に，ほかの Mac で消した Sp
 status: Review
 assignee: []
 created_date: '2026-12-23T13:01:43Z'
-updated_date: '2026-12-25T02:32:59Z'
+updated_date: '2026-12-25T02:35:50Z'
 labels:
   - unit:rejoin-deleted-items
 dependencies: []
@@ -44,4 +44,6 @@ ordinal: 157000
 2026-12-25: 今の版でも起きることを試験で確かめた（3d081801）．外された Mac で Archive から戻したタブは，元のタブを 1 件だけ戻し，古い保存期限を解く（合格の条件 1 と 5 のとおり．前の決まりは，元を Archive に残して別のタブを開く形だった）．同じ子が続けて実装中
 
 2026-12-25: 実装が完了（c6726ea6）．前回の記録と一致する，変えていない物だけに削除を反映し，戻したタブは元の 1 件だけを戻す．確認の画面の要約に，除く件数と Archive に移す件数を足した．子（Claude）がレビュー中．中継の試験は親が流す
+
+2026-12-25: 中継の試験で，ペアリングで参加し直すと，消したフォルダがまだ戻ると分かった（rejoin_restore_by_pairing，rejoin_deleted_space_by_pairing）．フレーズの経路では戻らない．レビューの結果と一緒に直しに戻す
 <!-- SECTION:NOTES:END -->
