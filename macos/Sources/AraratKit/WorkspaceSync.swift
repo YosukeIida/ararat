@@ -303,6 +303,8 @@ public struct WorkspaceSyncStatus: Sendable {
     }
     public fileprivate(set) var resetReview: SyncResetReview?
     public fileprivate(set) var matched: String?
+    public fileprivate(set) var profileRemovals: SyncProfileRemovals?
+    public fileprivate(set) var profileRemovalsError: String?
     fileprivate struct Restores {
         var notice: SyncRestoreNotice?
         var notRemoved: [Data] = []
@@ -344,6 +346,8 @@ public struct WorkspaceSyncStatus: Sendable {
             WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:
             "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
+        case "Reset verification failed", "Invalid reset root":
+            "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later."
         case "Invalid proposed transition":
             "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again."
         case "Invalid collection floor":
@@ -487,6 +491,10 @@ public struct WorkspaceSyncStatus: Sendable {
         retriesAutomatically && (receiveStarted == nil || resetInterrupted)
     }
 
+    fileprivate var resetVerificationFailed: Bool {
+        error == "Reset verification failed" || error == "Invalid reset root"
+    }
+
     package var retriesAutomatically: Bool {
         guard restoredWriter == nil else { return false }
         switch failureKind {
@@ -496,7 +504,7 @@ public struct WorkspaceSyncStatus: Sendable {
             return active && retryAt == nil && dailyLimit == nil &&
                 pending?.paused != true
         case .other:
-            return active && (error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
+            return active && (resetVerificationFailed || error == "Conflicting membership manifest" || error == "Invalid roster transition" ||
                 error == "Relay returned HTTP 409")
         case .groupBusy, .relayLimit, .reviewRequired, .interruptedAdmission, .joinPending, .joinChanged: return false
         }
@@ -655,6 +663,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let invitationLifetime: Duration
     @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
     @MainActor private var displayed = WorkspaceSyncStatus()
+    @MainActor private var removalRead: Task<Void, Never>?
     @MainActor private var restoreRead: Task<Void, Never>?
     @MainActor private(set) var pendingRead: Task<Void, Never>?
     @MainActor private var progressRead: Task<Void, Never>?
@@ -755,6 +764,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         receive(.status(displayed))
         refreshDisplayedPending()
         refreshNotices()
+        refreshProfileRemovals()
         queue.async {
             self.checkDisabled()
             let events = [self.pendingPreview, self.visiblePairApproval].compactMap { $0 }
@@ -765,6 +775,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     @MainActor private var archiveObservers: [UUID: @MainActor (Bool) -> Void] = [:]
+    @MainActor private var removalRevision: UInt64 = 0
     @MainActor private var archiveRevision: UInt64 = 0
 
     @MainActor package func observeArchive(id: UUID, _ receive: (@MainActor (Bool) -> Void)?) {
@@ -805,6 +816,29 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
+    @MainActor private func refreshProfileRemovals() {
+        removalRead?.cancel()
+        removalRead = Task {
+            let result = await Task.detached { [store] in
+                Result { try store.syncProfileRemovals() }
+            }.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let notice):
+                displayed.profileRemovals = notice
+                displayed.profileRemovalsError = nil
+            case .failure(let error):
+                displayed.profileRemovalsError = message(error)
+            }
+            notify(.status(displayed))
+        }
+    }
+
+    public func dismissProfileRemovals(through: Int64) throws {
+        try store.dismissSyncProfileRemovals(through: through)
+        DispatchQueue.main.async { self.refreshProfileRemovals() }
+    }
+
     @MainActor private func refreshNotices() {
         restoreRead?.cancel()
         restoreRead = Task {
@@ -838,7 +872,9 @@ public final class WorkspaceSync: @unchecked Sendable {
     @MainActor public func finishRestore(_ notice: SyncRestoreNotice, all: Bool, opened: Bool = true) {
         guard opened else {
             displayed.restores.busy = false
-            displayed.restores.actionError = "Couldn’t open the tab. Try again."
+            displayed.restores.actionError = store.mostRecentSpace() == nil
+                ? "Couldn’t open the tab. Create a space, then try again."
+                : "Couldn’t open the tab. Try again."
             notify(.status(displayed))
             return
         }
@@ -928,6 +964,13 @@ public final class WorkspaceSync: @unchecked Sendable {
                 restoreRead?.cancel()
             } else {
                 next.restores = displayed.restores
+            }
+            next.profileRemovals = displayed.profileRemovals
+            next.profileRemovalsError = displayed.profileRemovalsError
+            let installs = store.syncInstallCount()
+            if installs != removalRevision && !observers.isEmpty {
+                removalRevision = installs
+                refreshProfileRemovals()
             }
             let revision = store.archiveInstallCount()
             let archiveChanged = next.showsArchiveExpiry != displayed.showsArchiveExpiry || revision != archiveRevision
@@ -1496,6 +1539,8 @@ public final class WorkspaceSync: @unchecked Sendable {
                 case .temporaryNetwork, .temporaryDatabase:
                     nextSync = now
                     _ = pace.connectionFailed(at: now, jitter: Double.random(in: 0...3))
+                case .other where status.resetVerificationFailed:
+                    nextSync = pace.failed(status.error, at: max(now, .now), jitter: Double.random(in: 0...3))
                 case .other where status.retriesAutomatically:
                     pace.received(at: max(now, .now), jitter: 0)
                     nextSync = pace.receive

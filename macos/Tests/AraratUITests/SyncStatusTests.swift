@@ -8,6 +8,9 @@ import Testing
 @testable import AraratUI
 
 private final class StatusStore: WorkspaceStore, @unchecked Sendable {
+    var recentSpace: String? = "home"
+    override func mostRecentSpace() -> String? { recentSpace }
+
     private var expiryCalls: [String] = []
     private var subtractions: [UInt64] = []
     var expiryWindows: [String] { lock.withLock { expiryCalls } }
@@ -1512,6 +1515,27 @@ func validationHoldKeepsPendingCountWhenSyncStops(fork: Bool) async throws {
     }
 }
 
+@Test @MainActor
+func syncProfileRemovalsKeepLaterArrivals() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    var db: OpaquePointer?
+    #expect(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    #expect(sqlite3_exec(db, "INSERT INTO sync_profile_removals(message) VALUES('Travel'),('maps.test')", nil, nil, nil) == SQLITE_OK)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.profileRemovals?.message == "Travel\nmaps.test" }
+    let shown = try #require(model.status.profileRemovals)
+    #expect(sqlite3_exec(db, "INSERT INTO sync_profile_removals(message) VALUES('Work')", nil, nil, nil) == SQLITE_OK)
+    model.run { try $0.dismissProfileRemovals(through: shown.through) }
+    try await waitUntil { model.status.profileRemovals?.message == "Work" && !model.busy }
+    let next = try #require(model.status.profileRemovals)
+    model.run { try $0.dismissProfileRemovals(through: next.through) }
+    try await waitUntil { model.status.profileRemovals == nil && !model.busy }
+}
+
 @Test(arguments: [false, true]) @MainActor
 func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -1525,10 +1549,12 @@ func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     defer { model.detach() }
     sync.tick(now: .now)
     try await waitUntil { model.status.restoreNotice == notice && model.status.error == "Offline" }
+    let start = ContinuousClock.now
     let host = NSHostingView(rootView: SyncSettingsPane(model: model, openTab: { _, _ in Issue.record("Opened automatically") }))
     host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
     host.layoutSubtreeIfNeeded()
     #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
+    print("Sync pane with 500 notices, first layout: \(start.duration(to: .now))")
     if local {
         #expect(notice.heading == "Tab permanently deleted")
         #expect(notice.message == "“Notes” was already being deleted from Archive when you restored it.")
@@ -1674,6 +1700,7 @@ func restoreFailureIsVisibleEvenWhenPaused() async throws {
     for kind in ["normal", "review"] {
         let (path, platform, store, slot) = try statusParts()
         store.recordPolls = true
+        store.recentSpace = kind == "review" ? nil : "home"
         store.progress = kind == "review" ? .review(review: SyncResetReview(reason: .missingProofs, edits: 1, generation: 3)) : .current
         store.loss = SyncRestoreNotice(first: 0, count: 2, title: "Lost", url: "https://a.test/", reason: .remoteDeletion)
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1692,7 +1719,8 @@ func restoreFailureIsVisibleEvenWhenPaused() async throws {
         let before = height()
         model.openRestore(notice) { _, done in done(false) }
         try await waitUntil { height() > before }
-        #expect(model.status.restoreError == "Couldn’t open the tab. Try again.")
+        let expected = kind == "review" ? "Couldn’t open the tab. Create a space, then try again." : "Couldn’t open the tab. Try again."
+        #expect(model.status.restoreError == expected)
         store.dismissFailure = .Store(message: "Could not save")
         for all in [false, true] {
             model.dismissRestore(notice, all: all)
@@ -3825,6 +3853,25 @@ func invalidProposedTransitionRetry() async throws {
     #expect(message == "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again.")
 }
 
+@Test(arguments: ["Reset verification failed", "Invalid reset root"]) @MainActor
+func resetVerificationFailureMessage(_ reason: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.pollError = .Sync(message: reason, kind: .other)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == reason && !model.status.receiving }
+    #expect(syncErrorText(model.status) == "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later.")
+    #expect(model.status.canRetryAutomatically)
+    store.pollError = nil
+    sync.tick(now: .now + .seconds(305))
+    try await waitUntil { model.status.error == nil && model.status.membershipAvailable }
+    #expect(store.polls.count == 2)
+}
+
 @Test @MainActor
 func signedRosterDepartureFloorMessage() async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -4009,4 +4056,13 @@ func archiveExpirySwitchesProfileWithoutWaiting() async throws {
     store.expiryGate.signal()
     await withCheckedContinuation { done in sync.perform({ _ in () }) { _ in done.resume() } }
     #expect(store.expiryWindows == ["w", "w"])
+}
+
+@Test func lostTabReasonsIdentifyExpiryAndAutomaticMatching() {
+    let expiry = SyncRestoreNotice(first: 0, count: 1, title: "Notes", url: nil, reason: .localExpiry)
+    #expect(expiry.heading == "Tab expired in Archive")
+    #expect(expiry.message == "“Notes” expired in Archive on this Mac before your change was sent.")
+    let reset = SyncRestoreNotice(first: 1, count: 1, title: "Trip", url: nil, reason: .automaticReset)
+    #expect(reset.heading == "Tab lost during sync")
+    #expect(reset.message == "“Trip” was lost during sync before this Mac could send your changes.")
 }

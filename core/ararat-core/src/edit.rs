@@ -5,7 +5,7 @@ use crate::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Profile, ProfileDele
 pub const HISTORY_LIMIT: usize = 50;
 
 // The New Tab page a new split pane opens: the same page a fresh window's tab shows.
-const NEW_TAB_PAGE: &str = "chrome://newtab/";
+pub(crate) const NEW_TAB_PAGE: &str = "chrome://newtab/";
 
 // What a split op built, for the caller that opens and focuses the pane.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -60,6 +60,14 @@ pub enum SyncRestoreLoss {
     RemoteDeletion,
     RetryDeadline,
     LocalClear,
+    LocalExpiry,
+    AutomaticReset,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncProfileRemovals {
+    pub through: i64,
+    pub message: String,
 }
 
 #[derive(uniffi::Record)]
@@ -92,6 +100,8 @@ fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
             RestoreLoss::RemoteDeletion => SyncRestoreLoss::RemoteDeletion,
             RestoreLoss::RetryDeadline => SyncRestoreLoss::RetryDeadline,
             RestoreLoss::LocalClear => SyncRestoreLoss::LocalClear,
+            RestoreLoss::LocalExpiry => SyncRestoreLoss::LocalExpiry,
+            RestoreLoss::AutomaticReset => SyncRestoreLoss::AutomaticReset,
         },
     })
 }
@@ -499,6 +509,19 @@ impl WorkspaceStore {
 
     pub fn dismiss_archive_removals(&self, shown: u64) -> Result<(), CoreError> {
         Ok(self.store.with_replica(|replica| replica.dismiss_archive_removals(shown as usize))?)
+    }
+
+    pub fn sync_profile_removals(&self) -> Result<Option<SyncProfileRemovals>, CoreError> {
+        let rows = self.store.profile_removals()?;
+        let Some(&(through, _)) = rows.last() else { return Ok(None) };
+        Ok(Some(SyncProfileRemovals {
+            through,
+            message: rows.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("\n"),
+        }))
+    }
+
+    pub fn dismiss_sync_profile_removals(&self, through: i64) -> Result<(), CoreError> {
+        Ok(self.store.dismiss_profile_removals(through)?)
     }
 
     pub fn replica_notices(&self) -> Result<SyncNotices, CoreError> {

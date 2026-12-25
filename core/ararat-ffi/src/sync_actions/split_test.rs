@@ -83,6 +83,7 @@ fn move_folder(a: &WorkspaceStore, container: &str) {
 fn repeated_import() {
     let (a, _, _, _, _, _) = pair();
     import(&a, 500, "pin-named");
+    let before = a.store.replica_local().unwrap();
     assert!(
         a.import_arc_sidebar(
             "w".into(),
@@ -98,6 +99,7 @@ fn repeated_import() {
         .unwrap()
         .contains("too large")
     );
+    assert_eq!(a.store.replica_local().unwrap().items, before.items);
 }
 
 pub(super) fn import(a: &WorkspaceStore, n: usize, parent: &str) {
@@ -4011,7 +4013,7 @@ fn reset_missing_row(repeat: bool) {
     advance(61_000);
     let resumed = run();
     if repeat {
-        assert_eq!(resumed.err().unwrap().to_string(), error);
+        assert!(resumed.err().unwrap().to_string().contains("Reset verification failed"));
     } else {
         assert_eq!(resumed.unwrap().pending, 0);
         same_contents(&a, &b);
@@ -7133,6 +7135,13 @@ fn retired_pending_space(edit: &str, paced: bool) {
     }
     assert_eq!(drain(b, &other, &peer.1), 0);
     converge(&a, &mac, &group, &peer, &other);
+    if new {
+        let notice = b.sync_profile_removals().unwrap().unwrap();
+        assert_eq!(notice.message.matches("Changed").count(), 1);
+        assert!(notice.message.contains("Archive") && !notice.message.contains("Kept"));
+        b.dismiss_sync_profile_removals(notice.through).unwrap();
+        assert!(b.sync_profile_removals().unwrap().is_none());
+    }
     let (late, _) = late_join(&a, &mac, &dir, &group, false);
     for store in [&a, b, &late.0] {
         let view = store.store.replica_local().unwrap();
@@ -7529,6 +7538,9 @@ fn retired_rule_case(action: &str, target_only: bool) {
     }
     assert_eq!(drain(&b, &other, &old), 0);
     assert_eq!(drain(&a, &mac, &group), 0);
+    let message = b.sync_profile_removals().unwrap().map(|notice| notice.message).unwrap_or_default();
+    assert_eq!(message.matches("new.test").count(), usize::from(!target_only));
+    assert!(!message.contains("probe.test"));
     if action == "restart" { return; }
     let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
     if action == "create" {
@@ -10274,4 +10286,68 @@ fn expiry_other_profile() {
     assert_eq!(counts("w"), (1, 0));
     a.restore_item(w(), id, None).unwrap();
     assert_eq!(counts("w"), (0, 0));
+}
+
+#[test]
+#[ignore]
+fn lost_direct_archive_expiry() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let remote = gone_tab(&a, "remote");
+    let local = gone_tab(&a, "local");
+    let untouched = gone_tab(&a, "untouched");
+    let rest = gone_tab(&a, "rest");
+    for id in [&remote, &local, &untouched] { a.archive_item("w".into(), id.clone()).unwrap(); }
+    converge(&a, &mac, &group, &peer, &other);
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    let pin = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "home").unwrap().pinned.clone();
+    a.restore_item("w".into(), remote.clone(), None).unwrap();
+    a.move_item("w".into(), remote.clone(), pin, 0, false).unwrap();
+    a.select_item("w".into(), rest).unwrap();
+    advance(2 * 86_400_000);
+    other.lose_reply.lock().unwrap().replace("/commit".into());
+    let b = &peer.0;
+    assert!(b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false).is_err());
+    assert!(other.lose_reply.lock().unwrap().is_none());
+    b.restore_item("w".into(), local.clone(), None).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        for id in [&local, &remote, &untouched] { assert!(!item_exists(store, id)); }
+    }
+    assert_eq!(discarded_reasons(&a), [format!("{remote} RemoteDeletion")]);
+    assert_eq!(discarded_reasons(b), [format!("{local} LocalExpiry")]);
+    assert!(discarded_reasons(&late.0).is_empty());
+}
+
+#[test]
+#[ignore]
+fn lost_reimport_before_profile_deletion() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 2, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let old = a.store.replica_local().unwrap().items["tab-00000"].profile_id;
+    import(&a, 2, "pin-default");
+    assert_ne!(a.store.replica_local().unwrap().items["tab-00000"].profile_id, old);
+    delete_named_profile(&a);
+    let b = &peer.0;
+    b.live_delete_space("w".into(), "named".into()).unwrap();
+    b.show_space("w".into(), "home".into()).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    let cleared = clear_archive_ids(b);
+    for id in ["tab-00000", "tab-00001"] { assert!(cleared.iter().any(|key| key == id)); }
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        for id in ["tab-00000", "tab-00001"] { assert!(!item_exists(store, id)); }
+    }
+    let mut notices = lost_notices(&a);
+    notices.sort();
+    assert_eq!(notices, ["tab-00000", "tab-00001"].map(|id|
+        (format!("Article number {id}"), format!("https://example.com/articles/{id}"))));
+    for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
 }

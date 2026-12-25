@@ -4607,6 +4607,7 @@ fn clear_reads_existing_notices_and_capture() -> Result<()> {
     for (raw, reason) in [
         (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonnRemoteDeletion".as_slice(), RestoreLoss::RemoteDeletion),
         (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonmRetryDeadline".as_slice(), RestoreLoss::RetryDeadline),
+        (b"\xa1pRestoreDiscarded\xa4ckey\xa3dkindditemfschema\x01bidatetitleaAcurl\xf6freasonjLocalClear".as_slice(), RestoreLoss::LocalClear),
     ] {
         let notice: Notice = unpack(raw)?;
         assert_eq!(notice, Notice::RestoreDiscarded {
@@ -4688,7 +4689,7 @@ fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
     )?;
     assert!(mac.persist(Change::Receive {
         rotated: false, state: &old, map: &mac.image.map.clone(), released: BTreeSet::new(),
-        local_clear: BTreeSet::new(), foreign: BTreeSet::new(), removed: 0,
+        local_deletions: BTreeMap::new(), foreign: BTreeSet::new(), removed: 0,
     }).is_err());
     let interrupted = mac.local_workspace()?;
     assert!(interrupted.items.contains_key(&gone));
@@ -4709,5 +4710,471 @@ fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
     assert_eq!(reopened.local_workspace()?.history_purges, saved.history_purges);
     reopened.persist(Change::Rebase(BTreeSet::from([Key::v1("item", &gone)])))?;
     assert_eq!(reopened.local_workspace()?.history_purges, saved.history_purges);
+    Ok(())
+}
+
+#[test]
+fn profile_removal_notices_commit_with_the_workspace_and_survive_replay() -> Result<()> {
+    use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
+    use crate::storage::Store;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path();
+    let pins = std::sync::Arc::new(Pins::default());
+    let open = || Store::open_pinned(path, None, pins.clone()).unwrap().0;
+    drop(open());
+    let db = Connection::open(path)?;
+    install(&db, &pins)?;
+    db.execute("DROP TABLE sync_profile_removals", [])?;
+    let store = open();
+    assert!(store.profile_removals()?.is_empty());
+
+    let mut local = Workspace::default();
+    local.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    local.create_space("w", "旅行", "travel").unwrap();
+    local.create_tab("w", "https://maps.test/").unwrap();
+    let tab = local.selected("w").unwrap().to_owned();
+    local.add_rule(Rule {
+        id: "map".into(),
+        profile: crate::model::Profile::Default,
+        destination: Destination::Space(SpaceTarget::Space("travel".into())),
+        conditions: vec![
+            UrlCondition { style: MatchStyle::Contains, text: "maps.test".into() },
+            UrlCondition { style: MatchStyle::Equals, text: "https://trip.test/".into() },
+        ],
+    }).unwrap();
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    let clock = Clock { millis: 1_800_000_000_000, counter: 0, device: dot.device };
+    mac.image.state.merge_verified(dot, &[], clock, vec![Operation {
+        key: Key::v1("profile_deletion", &hex(&local.profile_bindings["Default"].0)),
+        verb: Verb::Put,
+        body: Some(b"true".to_vec()),
+    }])?;
+    mac.persist(Change::Recover)?;
+    assert!(store.profile_removals()?.is_empty());
+    let release = || Change::Rebase(BTreeSet::from([Key::v1("space", "travel"), Key::v1("routing_rule", "map")]));
+    db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+    assert!(mac.persist(release()).is_err());
+    assert_eq!(crate::storage::load(&db)?.spaces.len(), 1);
+    assert!(store.profile_removals()?.is_empty());
+    db.execute("DROP TRIGGER interrupt", [])?;
+    drop(store);
+    let mut resumed = Replica::open(&db, pins.as_ref())?;
+    let after = resumed.local_workspace()?;
+    assert!(after.spaces.is_empty() && after.routing_rules.is_empty());
+    assert!(after.is_archived(&tab));
+    resumed.persist(release())?;
+    let notices = open().profile_removals()?;
+    assert_eq!(notices.len(), 2);
+    assert!(notices.iter().any(|(_, text)| text.contains("旅行") && text.contains("Archive")));
+    assert!(notices.iter().any(|(_, text)| text.contains("maps.test") && text.contains("https://trip.test/")));
+    open().dismiss_profile_removals(notices[0].0)?;
+    assert_eq!(open().profile_removals()?, notices[1..]);
+    open().dismiss_profile_removals(notices[1].0)?;
+    resumed.persist(release())?;
+    assert!(open().profile_removals()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn reset_limits_invalid_pages_across_restarts() -> Result<()> {
+    struct Broken {
+        inner: PagesRelay,
+        requests: Cell<usize>,
+        corrupt: Cell<bool>,
+    }
+    impl Transport for Broken {
+        fn execute(&self, r: Request) -> Result<Response> {
+            if !r.url.ends_with("/page") { return self.inner.execute(r); }
+            self.requests.set(self.requests.get() + 1);
+            let req = decode(&r.body, LOG_LIMIT)?;
+            if !self.corrupt.get() || req == array([text("start")]) {
+                return self.inner.execute(r);
+            }
+            let cursor = &tuple::<3>(&req)?[0];
+            let last = fixed::<32>(&tuple::<4>(cursor)?[3])?[0];
+            let next = last.wrapping_add(1);
+            let done = next == 50;
+            let key = bytes([if done { 255 } else { next }; 32]);
+            let rows = if done {
+                array([])
+            } else {
+                array([array([uint(2), key.clone(), bytes([])])])
+            };
+            Ok(Response { status: 200, body: encode(&array([
+                self.inner.head.clone(), array([]), rows,
+                array([bytes(self.inner.base), uint(2), uint(2), key]),
+                Value::Bool(done), Value::Null,
+            ])) })
+        }
+    }
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = Pins::default();
+    {
+        let db = Connection::open(file.path())?;
+        install(&db, &pins)?;
+        let mut mac = Replica::open(&db, &pins)?;
+        mac.queue(vec![edit("offline")], vec![])?;
+        mac.image.recovery = Recovery::Matching { floor: 2, edits: 1, confirmed: true };
+        mac.save()?;
+    }
+    let relay = Broken {
+        inner: pages(2, successor()?.1),
+        requests: Cell::new(0),
+        corrupt: Cell::new(true),
+    };
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let run = |elapsed| -> Result<Progress> {
+        let db = Connection::open(file.path())?;
+        let mut mac = Replica::open(&db, &pins)?;
+        assert_eq!((mac.pending(), mac.image.revision()?), (1, 1));
+        relay.inner.time.set(sample(31).relay + elapsed);
+        mac.sync(&client, &READ, &READ, relay.inner.time.get(), 128, &Workspace::default())
+    };
+    assert!(matches!(run(0)?, Progress::Wait(_)));
+    assert_eq!(relay.requests.get(), 48);
+    assert!(matches!(run(61)?, Progress::Wait(_)));
+    assert_eq!(relay.requests.get(), 96);
+    let failed = invalid("Reset verification failed");
+    assert_eq!(run(122), Err(failed.clone()));
+    assert_eq!(relay.requests.get(), 106);
+    assert_eq!(run(421), Err(failed.clone()));
+    assert_eq!(relay.requests.get(), 106);
+    assert!(matches!(run(422)?, Progress::Wait(_)));
+    assert_eq!(run(483), Err(failed.clone()));
+    assert_eq!(relay.requests.get(), 159);
+    relay.corrupt.set(false);
+    assert_eq!(run(1082), Err(failed));
+    assert_eq!(relay.requests.get(), 159);
+    assert_eq!(run(1083)?, Progress::Current);
+    assert_eq!(relay.requests.get(), 162);
+    let db = Connection::open(file.path())?;
+    assert_eq!(Replica::open(&db, &pins)?.image.revision()?, 2);
+    Ok(())
+}
+
+#[test]
+fn edited_tab_remains_recoverable_after_reset_and_sync() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut before = Workspace::default();
+    before.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    before.create_space("w", "Home", "home").unwrap();
+    let mut ops = Vec::new();
+    for (key, body) in records::project(&before)? {
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    before.create_tab("w", "https://lost.test/").unwrap();
+    let id = before.selected("w").unwrap().to_owned();
+    before.rename_tab(&id, "Original").unwrap();
+    let key = Key::v1("item", &id);
+    ops.push(Operation { key: key.clone(), verb: Verb::Delete, body: None });
+    let mut local = before.clone();
+    local.move_item(&id, "home:pinned", 0, false).unwrap();
+    local.create_tab("w", "https://selected.test/").unwrap();
+    let save = |from: &Workspace, to: &Workspace| -> Result<()> {
+        let tx = db.unchecked_transaction()?;
+        capture(&tx, from, to, None)?;
+        crate::storage::write_ops(&tx, &to.to_ops(), false)?;
+        tx.commit()?;
+        Ok(())
+    };
+    save(&before, &local)?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    mac.save_pending()?;
+    mac.image.recovery = Recovery::Matching { floor: 1, edits: mac.pending(), confirmed: false };
+    mac.save()?;
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    mac.image.state.merge_verified(dot, &[], Clock { millis: 1, counter: 0, device: dot.device }, ops)?;
+    db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+    assert!(mac.persist(Change::Reset).is_err());
+    db.execute("DROP TRIGGER interrupt", [])?;
+    let mut edited = local.clone();
+    edited.rename_tab(&id, "Edited later").unwrap();
+    save(&local, &edited)?;
+
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    let reopened = mac.local_workspace()?;
+    assert_eq!(reopened.items[&id].title.as_deref(), Some("Edited later"));
+    let relay = pages(1, initial().0.sign(&A)?);
+    relay.time.set(NOW);
+    mac.local_time = Some((sample(0).wall, sample(0).reading.unwrap()));
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert_eq!(mac.sync(&client, &READ, &READ, NOW, 128, &reopened)?, Progress::Current);
+    let notice = Notice::RestoreDiscarded {
+        key, title: "Original".into(), url: Some("https://lost.test/".into()), reason: RestoreLoss::AutomaticReset,
+    };
+    assert!(mac.local_workspace()?.items.contains_key(&id) || store.replica_notices()?.1.contains(&notice));
+    Ok(())
+}
+
+fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut before = Workspace::default();
+    before.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    before.create_space("w", "Home", "home").unwrap();
+    before.create_tab("w", "https://kept.test/").unwrap();
+    let kept = before.selected("w").unwrap().to_owned();
+    let mut ops = Vec::new();
+    for (key, body) in records::project(&before)? {
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    before.create_folder("folder", "Docs", "home:pinned", 0, &[]).unwrap();
+    let mut ids = BTreeSet::new();
+    for i in 0..count {
+        before.create_tab("w", &format!("https://lost.test/{i}")).unwrap();
+        let id = before.selected("w").unwrap().to_owned();
+        before.move_item(&id, "folder", 0, false).unwrap();
+        ids.insert(id);
+    }
+    before.create_tab("w", "https://rename.test/").unwrap();
+    let renamed = before.selected("w").unwrap().to_owned();
+    before.create_tab("w", "https://own.test/").unwrap();
+    let own = before.selected("w").unwrap().to_owned();
+    let mut local = before.clone();
+    local.create_folder("target", "Target", "home:pinned", 0, &[]).unwrap();
+    for id in ["folder", &kept, &own] { local.move_item(id, "target", 0, false).unwrap(); }
+    local.rename_tab(&renamed, "Rename only").unwrap();
+    let lost = ids.first().unwrap().clone();
+    local.rename_tab(&lost, "Latest").unwrap();
+    let tx = db.unchecked_transaction()?;
+    capture(&tx, &before, &local, None)?;
+    let moved = local.clone();
+    local.archive_item(&own).unwrap();
+    local.delete_archive_item(&own).unwrap();
+    capture(&tx, &moved, &local, None)?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    mac.save_pending()?;
+    let edits = mac.pending();
+    assert!(edits > 0);
+    mac.image.recovery = Recovery::Matching { floor: 1, edits, confirmed };
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    mac.image.state.merge_verified(dot, &[], Clock { millis: 1, counter: 0, device: dot.device }, ops)?;
+    if interrupt {
+        db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+        assert!(mac.persist(Change::Reset).is_err());
+        assert!(crate::storage::load(&db)?.items.contains_key(&lost));
+        assert!(store.replica_notices()?.1.is_empty());
+        let survivor = ids.last().unwrap();
+        let mut edited = local.clone();
+        edited.rename_tab(survivor, "Edited later").unwrap();
+        let tx = db.unchecked_transaction()?;
+        capture(&tx, &local, &edited, None)?;
+        crate::storage::write_ops(&tx, &edited.to_ops(), false)?;
+        tx.commit()?;
+        assert!(Replica::open(&db, pins.as_ref()).is_err());
+        assert!(store.replica_notices()?.1.is_empty());
+        db.execute("DROP TRIGGER interrupt", [])?;
+        let reopened = Replica::open(&db, pins.as_ref())?;
+        assert_eq!(reopened.local_workspace()?.items[survivor].title.as_deref(), Some("Edited later"));
+        assert_eq!(reopened.notices(), store.replica_notices()?.1);
+    } else {
+        let start = std::time::Instant::now();
+        mac.persist(Change::Reset)?;
+        eprintln!("{count} tabs reset and saved in {:?}", start.elapsed());
+    }
+    for _ in 0..2 {
+        let mac = Replica::open(&db, pins.as_ref())?;
+        let after = mac.local_workspace()?;
+        assert!(after.items.contains_key(&kept));
+        for id in &ids {
+            assert_eq!(after.items.contains_key(id), interrupt && Some(id) == ids.last());
+        }
+        let start = std::time::Instant::now();
+        let (_, notices) = store.replica_notices()?;
+        eprintln!("read {} notices in {:?}", notices.len(), start.elapsed());
+        assert_eq!(notices.len(), 1 + if confirmed { 0 } else { ids.len() });
+        assert!(notices.contains(&Notice::Matched { discarded: edits }));
+        let mut expected = if confirmed { BTreeSet::new() } else { ids.clone() };
+        for notice in notices {
+            if let Notice::RestoreDiscarded { key, title, url, reason } = notice {
+                assert_eq!(reason, RestoreLoss::AutomaticReset);
+                assert!(expected.remove(&key.id));
+                let crate::model::ItemKind::Tab { url: original, .. } = &local.items[&key.id].kind else { panic!() };
+                assert_eq!(url.as_ref(), Some(original));
+                if key.id == lost { assert_eq!(title, "Latest"); }
+            }
+        }
+        assert!(expected.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_moves_survive_reset_interruption_only_for_automatic_matching() -> Result<()> {
+    reset_moved_tabs(false, 2, true)?;
+    reset_moved_tabs(true, 2, false)
+}
+
+#[test]
+#[ignore]
+fn lost_move_notice_cost() -> Result<()> {
+    for _ in 0..5 {
+        for count in [1, 500] { reset_moved_tabs(false, count, false)?; }
+    }
+    Ok(())
+}
+
+fn reset_unsent_tabs(count: usize) -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut before = Workspace::default();
+    before.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    before.create_space("w", "Home", "home").unwrap();
+    let tab = |ws: &mut Workspace, url: &str| {
+        ws.create_tab("w", url).unwrap();
+        ws.selected("w").unwrap().to_owned()
+    };
+    let restored = tab(&mut before, "https://restored.test/");
+    before.archive_item(&restored).unwrap();
+    let mut local = before.clone();
+    local.restore_item("w", &restored).unwrap();
+    local.rename_tab(&restored, "Restored").unwrap();
+    let fresh = tab(&mut local, "https://fresh.test/");
+    let nested = tab(&mut local, "https://nested.test/");
+    local.create_folder("new", "New", "home:pinned", 0, &[]).unwrap();
+    local.move_item(&nested, "new", 0, false).unwrap();
+    let left = tab(&mut local, "https://left.test/");
+    let right = tab(&mut local, "https://right.test/");
+    local.make_split(&right, &left, crate::model::SplitSide::Right).unwrap();
+    let mut expected = BTreeSet::from([restored.clone(), fresh, nested, left, right]);
+    for i in expected.len()..count {
+        expected.insert(tab(&mut local, &format!("https://new.test/{i}")));
+    }
+    let archived = tab(&mut local, "https://archived.test/");
+    local.archive_item(&archived).unwrap();
+    for url in ["", "about:blank", "chrome://newtab/"] { tab(&mut local, url); }
+    let tx = db.unchecked_transaction()?;
+    capture(&tx, &before, &local, None)?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    mac.save_pending()?;
+    let edits = mac.pending();
+    mac.image.recovery = Recovery::Matching { floor: 1, edits, confirmed: false };
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    let blank = Key::v1("item", local.selected("w").unwrap());
+    mac.image.state.merge_verified(dot, &[], Clock { millis: 1, counter: 0, device: dot.device },
+        vec![Operation { key: blank, verb: Verb::Delete, body: None }])?;
+    let start = std::time::Instant::now();
+    mac.persist(Change::Reset)?;
+    let elapsed = start.elapsed();
+    let start = std::time::Instant::now();
+    let (_, notices) = store.replica_notices()?;
+    eprintln!("{count} tabs reset and saved in {elapsed:?}, read in {:?}", start.elapsed());
+    assert_eq!(notices.len(), count + 1);
+    assert!(notices.contains(&Notice::Matched { discarded: edits }));
+    let after = Replica::open(&db, pins.as_ref())?.local_workspace()?;
+    assert!(!after.items.values().any(|item| after.is_archived(&item.id)
+        && matches!(&item.kind, crate::model::ItemKind::Tab { url, .. } if url == crate::edit::NEW_TAB_PAGE)));
+    for notice in notices {
+        if let Notice::RestoreDiscarded { key, title, url, reason } = notice {
+            assert_eq!(reason, RestoreLoss::AutomaticReset);
+            assert!(expected.remove(&key.id));
+            assert!(!after.items.contains_key(&key.id));
+            let crate::model::ItemKind::Tab { url: original, .. } = &local.items[&key.id].kind else { panic!() };
+            assert_eq!(url.as_ref(), Some(original));
+            assert_eq!(title, if key.id == restored { "Restored" } else { original });
+        }
+    }
+    assert!(expected.is_empty());
+    Ok(())
+}
+
+#[test]
+fn automatic_reset_reports_unsent_restores_and_new_tabs() -> Result<()> {
+    reset_unsent_tabs(5)
+}
+
+#[test]
+#[ignore]
+fn unsent_tab_notice_cost() -> Result<()> {
+    for _ in 0..5 { reset_unsent_tabs(500)?; }
+    Ok(())
+}
+
+#[test]
+fn thirty_days_away_reports_a_move_even_after_collection() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    confirmed(&mut mac)?;
+    let mut local = Workspace::default();
+    local.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://moved.test/").unwrap();
+    let id = local.selected("w").unwrap().to_owned();
+    let before = local.clone();
+    local.move_item(&id, "home:pinned", 0, false).unwrap();
+    let tx = db.unchecked_transaction()?;
+    capture(&tx, &before, &local, None)?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let relay = pages(2, successor()?.1);
+    for day in [30, 31] {
+        let mut mac = Replica::open(&db, pins.as_ref())?;
+        assert_eq!(poll(&mut mac, &relay, day)?, Progress::Current);
+        assert!(!mac.local_workspace()?.items.contains_key(&id));
+        assert!(matches!(store.replica_notices()?.1.as_slice(), [
+            Notice::Matched { discarded: 1 },
+            Notice::RestoreDiscarded { key, url: Some(url), reason: RestoreLoss::AutomaticReset, .. }
+        ] if key.id == id && url == "https://moved.test/"));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_winning_local_expiry_is_attributed_to_this_mac() -> Result<()> {
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://expired.test/").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    let key = Key::v1("item", &id);
+    ws.archive_item(&id).unwrap();
+    let first = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    let clock = Clock { millis: 1, counter: 0, device: first.device };
+    let create = Operation { key: key.clone(), verb: Verb::Create, body: Some(records::project(&ws)?[&key].clone()) };
+    mac.image.state.merge_verified(first, &[], clock, records::expand(&create, None)?)?;
+    let old = mac.image.state.clone();
+    let archived = ws.clone();
+    ws.restore_item("w", &id).unwrap();
+    mac.queue_workspace(&archived, &ws)?;
+    mac.image.queue_clear(&[id], &ws)?;
+    let mut sent = mac.image.queue.pop_back().unwrap();
+    sent.action = Action::Expire(1);
+    let dot = merge::Dot { seq: 2, ..first };
+    mac.image.state.merge_verified(dot, &[first], Clock { millis: 2, ..clock }, records::expand(&sent.ops[0], create.body.as_deref())?)?;
+    for (receipt, expected) in [(first, RestoreLoss::RemoteDeletion), (dot, RestoreLoss::LocalExpiry)] {
+        let local = mac.image.committed_deletions(&sent, Some(receipt));
+        mac.image.notify_deleted_tabs(&old, &db, &local)?;
+        assert!(matches!(mac.image.notices.pop(), Some(Notice::RestoreDiscarded { reason, url: Some(url), .. })
+            if reason == expected && url == "https://expired.test/"));
+    }
     Ok(())
 }

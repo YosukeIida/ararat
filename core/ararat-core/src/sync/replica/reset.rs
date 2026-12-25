@@ -80,6 +80,8 @@ pub enum RestoreLoss {
     RemoteDeletion,
     RetryDeadline,
     LocalClear,
+    LocalExpiry,
+    AutomaticReset,
 }
 
 impl Notice {
@@ -113,7 +115,29 @@ impl Notice {
 }
 
 impl Image {
-    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_clear: &BTreeSet<Key>) -> Result<()> {
+    pub(super) fn pending_tab_changes(&self, reset: bool) -> Result<BTreeSet<String>> {
+        let mut changed = BTreeSet::new();
+        for intent in &self.queue {
+            if !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
+            for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if op.key.kind != "item" { continue; }
+                let include = match op.verb {
+                    Verb::Create | Verb::Restore => reset,
+                    Verb::Put => {
+                        let Some(prior) = item_body(&op.key, before.as_deref())? else { continue };
+                        let Some(next) = item_body(&op.key, op.body.as_deref())? else { continue };
+                        prior.membership.parent != next.membership.parent
+                            || reset && prior.state == records::ItemState::Archived && next.state == records::ItemState::Live
+                    }
+                    _ => false,
+                };
+                if include { changed.insert(op.key.id.clone()); }
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_deletions: &BTreeMap<Key, RestoreLoss>) -> Result<()> {
         let mut deleted = old.winning().iter().filter(|(key, entry)| {
             key.kind == "item"
                 && entry.operation.body.is_some()
@@ -123,29 +147,23 @@ impl Image {
             return Ok(());
         }
         let mut edits = BTreeMap::new();
-        let mut moved = BTreeSet::new();
+        let moved = self.pending_tab_changes(false)?;
         for intent in &self.queue {
             for (op, before) in intent.ops.iter().zip(&intent.before) {
                 if op.key.kind == "item" {
-                    if matches!(intent.action, Action::Edit | Action::Capture { .. })
-                        && op.verb == Verb::Put
-                        && let Some(prior) = item_body(&op.key, before.as_deref())?
-                        && let Some(next) = item_body(&op.key, op.body.as_deref())?
-                        && prior.membership.parent != next.membership.parent
-                    {
-                        moved.insert(op.key.id.as_str());
-                    }
                     edits.entry(op.key.id.as_str()).or_insert_with(Vec::new).push((op, before));
                 }
             }
         }
-        let local = if (!moved.is_empty() || !local_clear.is_empty()) && db.table_exists(None, "records")? {
+        let local = if (!moved.is_empty() || local_deletions.values().any(|r| *r == RestoreLoss::LocalClear))
+            && db.table_exists(None, "records")?
+        {
             Some(crate::storage::load(db)?)
         } else {
             None
         };
         'deleted: for (key, _) in deleted {
-            let reason = if local_clear.contains(key) { RestoreLoss::LocalClear } else { RestoreLoss::RemoteDeletion };
+            let reason = local_deletions.get(key).copied().unwrap_or(RestoreLoss::RemoteDeletion);
             if reason == RestoreLoss::LocalClear
                 && self.queue.iter().any(|intent| matches!(&intent.action,
                     Action::Capture { restored, .. } if restored.contains(&key.id)))
@@ -790,20 +808,52 @@ impl Replica<'_> {
         floor: u64,
         sample: &mut Option<Contact>,
     ) -> Result<Option<Progress>> {
+        const RETRY_SLOT: i64 = i64::MIN;
+        let saved: Option<Vec<u8>> = self.db.query_row(
+            "SELECT data FROM sync_pages WHERE slot=?1", [RETRY_SLOT], |r| r.get(0),
+        ).optional()?;
+        let mut retry = saved.as_deref().map(unpack::<(u64, u64)>).transpose()?;
+        if let Some((_, until)) = retry && until != 0 && until > s.client.request_time(s.seconds)? {
+            return Err(invalid("Reset verification failed"));
+        }
         if let Some(progress) = self.release_attempt(s)? {
             return Ok(Some(progress));
         }
-        let mut invalid_saved = false;
-        match self.read_current(s, floor, sample, &mut invalid_saved) {
-            Err(error) if invalid_saved || error == crate::sync::Error::http(409) => {
-                self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
-                self.read_current(s, floor, sample, &mut false)
+        let mut restarted = false;
+        loop {
+            let mut rejected = false;
+            let result = self.read_current(s, floor, sample, retry.is_some(), &mut rejected);
+            if !rejected {
+                if !restarted && result == Err(crate::sync::Error::http(409)) {
+                    self.db.execute("DELETE FROM sync_pages WHERE slot < -1 AND slot != ?1", [RETRY_SLOT])?;
+                    restarted = true;
+                    continue;
+                }
+                return result;
             }
-            result => result,
+            let (delay, until) = match retry {
+                None => (0, 0),
+                Some((previous, _)) => {
+                    let delay = previous.saturating_mul(2).clamp(300, 6 * 3600);
+                    (delay, s.client.request_time(s.seconds)?.saturating_add(delay))
+                }
+            };
+            let tx = self.db.unchecked_transaction()?;
+            tx.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
+            tx.execute("INSERT INTO sync_pages VALUES(?1,?2)", params![RETRY_SLOT, pack(&(delay, until))?])?;
+            tx.commit()?;
+            if delay > 0 {
+                return Err(invalid("Reset verification failed"));
+            }
+            retry = Some((delay, until));
+            restarted = true;
         }
     }
 
-    fn read_current(&mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>, invalid_saved: &mut bool) -> Result<Option<Progress>> {
+    fn read_current(
+        &mut self, s: &Session<'_>, floor: u64, sample: &mut Option<Contact>,
+        mut retry_on_invalid: bool, rejected: &mut bool,
+    ) -> Result<Option<Progress>> {
         let base = self.image.directory.base;
         let request = array([text("start")]);
         let reply = match s.post(self.db, "page", encode(&request))? {
@@ -848,7 +898,6 @@ impl Replica<'_> {
         let mut pages = receive::Pages::default();
         pages.cursor = Some(array([bytes(base), uint(manifest.revision), uint(0), bytes([255; 32])]));
         let mut page = 0;
-        let mut reused = false;
         let latest = loop {
             let cursor = pages.cursor.clone().unwrap();
             page += 1;
@@ -875,11 +924,10 @@ impl Replica<'_> {
             };
             let current = &tuple::<6>(&reply)?[0];
             if saved.is_some() && current != head {
-                self.db.execute("DELETE FROM sync_pages WHERE slot < -1", [])?;
                 return Err(crate::sync::Error::http(409));
             }
-            reused |= saved.is_some();
-            if pages.append(manifest.revision, &reply, 128).inspect_err(|_| *invalid_saved = reused)? {
+            retry_on_invalid |= saved.is_some();
+            if pages.append(manifest.revision, &reply, 128).inspect_err(|_| *rejected = retry_on_invalid)? {
                 break current.clone();
             }
             if saved.is_none() && current == head {
@@ -891,7 +939,7 @@ impl Replica<'_> {
         };
         let contact = self.sample(s, sample)?;
         self.install_current(&s.keys, floor, pin, bitmap, pages, latest, contact, None, None)
-            .inspect_err(|_| *invalid_saved = reused && matches!(self.image.recovery, Recovery::Matching { .. }))?;
+            .inspect_err(|_| *rejected = retry_on_invalid && matches!(self.image.recovery, Recovery::Matching { .. }))?;
         Ok(None)
     }
     pub(super) fn install_current(
@@ -1060,14 +1108,7 @@ impl Replica<'_> {
         self.image.map = candidate.map().clone();
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
-        self.image.notices.push(Notice::Matched {
-            discarded: self.pending(),
-        });
-        self.image.queue.clear();
-        self.image.attempt = None;
-        self.image.receipt = None;
         self.reset_roster = None;
-        self.image.recovery = Recovery::Normal;
         self.image.rotation_review = None;
         self.image.contact.installed = Some(contact);
         self.image.contact.pending = None;

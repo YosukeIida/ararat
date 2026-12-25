@@ -637,12 +637,12 @@ impl Replica<'_> {
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
         let mut released = BTreeSet::new();
-        let mut local_clear = BTreeSet::new();
+        let mut local_deletions = BTreeMap::new();
         if committed {
             self.image.receipt = None;
             self.image.attempt = None;
             if let Some(sent) = self.image.queue.pop_front() {
-                local_clear = self.image.committed_clear(&sent, local_dot);
+                local_deletions = self.image.committed_deletions(&sent, local_dot);
                 released.extend(sent.ops.into_iter().map(|op| op.key));
             }
         }
@@ -661,7 +661,7 @@ impl Replica<'_> {
         self.persist_anchored(Change::Receive {
             rotated: false,
             foreign,
-            local_clear,
+            local_deletions,
             removed,
             state: &old_state,
             map: &old_map,
@@ -671,11 +671,15 @@ impl Replica<'_> {
 }
 
 impl Image {
-    pub(super) fn committed_clear(&self, sent: &Intent, dot: Option<merge::Dot>) -> BTreeSet<Key> {
-        if !sent.action.clear() { return BTreeSet::new(); }
+    pub(super) fn committed_deletions(&self, sent: &Intent, dot: Option<merge::Dot>) -> BTreeMap<Key, RestoreLoss> {
+        let reason = match sent.action {
+            Action::Expire(_) => RestoreLoss::LocalExpiry,
+            Action::Clear | Action::ConfirmedClear => RestoreLoss::LocalClear,
+            _ => return BTreeMap::new(),
+        };
         sent.ops.iter().filter(|op| self.state.winning().get(&op.key).is_some_and(|entry|
             entry.operation.verb == Verb::Delete && Some(entry.dot) == dot
-        )).map(|op| op.key.clone()).collect()
+        )).map(|op| (op.key.clone(), reason)).collect()
     }
 
     pub(super) fn protect_clear(&mut self, old: &State, foreign: &BTreeSet<String>) -> Result<()> {

@@ -163,19 +163,39 @@ Keep verifying and pinning new revisions while a queued restore blocks the ACK. 
 
 Measure elapsed time from that saved time using the relay clock. Stop retrying the blocking restore after 23 days, or on the first contact thereafter. Resolve any uncertain commit via its receipt and invalidate any outstanding ticket before discarding. Discard all still-unsent restores blocking the ACK at that first deadline. Restores added during the delay may therefore have less than 23 days to retry. Persist a notice for each discarded restore. Discarding an empty edit or an expired restore does not by itself advance the ACK while other edits remain queued. If bundled, requeue the other edits under a new operation ID after resolving the old attempt. Never drop unrelated edits. At each sync and wake, estimate the relay time from the signing sample. When the estimate reaches the deadline, fetch GET /v1/time again and discard only if the response confirms expiry. A Mac that completes catch-up daily never undergoes a whole-workspace reset because an ACK stalled.
 
-Before discarding a restore, read the tab name and saved URL from local state. Save them in a notice in the same transaction as the discard. Record whether the 23-day retry period elapsed or another Mac deleted the tab. Keep the notice only on this Mac across restarts until the user dismisses it. Include renames made after the restore. Use the name the user gave the tab. If none is available, use the saved page title or, failing that, the URL. Ignore empty names and names consisting only of whitespace. Read the latest saved image without loading sync rows, activating a pending installation or writing a pin. Reading notices need not wait for a network request.
+Before discarding a restore, read the tab name and saved URL from local state. Save them in a notice in the same transaction as the discard. Record the reason for the loss. Attribute a deletion to local expiry or Clear Archive only when the winning deletion matches the operation this Mac committed. Keep the notice only on this Mac across restarts until the user dismisses it. Include renames made after the restore. Use the name the user gave the tab. If none is available, use the saved page title or, failing that, the URL. Ignore empty names and names consisting only of whitespace. Read the latest saved image without loading sync rows, activating a pending installation or writing a pin. Reading notices need not wait for a network request.
 
-In Settings › Sync, show the oldest notice about a restore or move in its own card beside the reset notification. Keep it available offline, when sync stops and during a device change. Use the following text.
+In Settings › Sync, show the oldest lost tab notice in its own card beside the reset notification. Keep it available offline, when sync stops and during a device change. Use the following text.
 
 - Remote deletion — “{title}” was deleted on another Mac before your change was sent.
+- Local expiry, “Tab expired in Archive”. “{title}” expired in Archive on this Mac before your change was sent.
+- Automatic reset, “Tab lost during sync”. “{title}” was lost during sync before this Mac could send your changes.
 - Local Clear Archive — “{title}” was already being deleted from Archive when you restored it.
 - Retry deadline — “{title}” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days.
 
 “OK” dismisses only the displayed notice. For a valid HTTP or HTTPS URL with a host, also offer “Open in New Tab”. Only this button opens the saved URL. Create an ordinary tab with a fresh ID and dismiss the notice only after the tab has been saved and opened. Keep the notice on failure. With two or more notices, show “1 of {n}” and “Dismiss All”. Dismiss only the notices included in that count, without confirmation. Keep any later arrivals. After dismissal, show the next notice and the remaining count. “Discard and Match” produces only the reset notification and preserves existing restore notices.
 
+After at least 30 days away, an automatic reset can remove a tab even after the relay has collected its deletion record. Before discarding the queue, identify unsent moves, restores from Archive, and creations. Include tabs inside affected folders and splits. Save one notice per missing live tab alongside the reset completion notice. Skip archived or locally deleted tabs, renames alone, empty URLs, and new tab pages. When preparing the reset, exclude tabs that the new workspace retains, including pages kept by the selection rules.
+
+If the reset stops after Ararat saves the notices, a local edit can keep a tab visible when the reset resumes. The next sync can still delete the tab. Keep the notice with the title and URL saved before the interruption, even if the tab remains visible.
+
+Stage the notices and the new workspace in the same SQLite journal entry. Restart completes that entry without appending the notices again. Only the local notice reason gains two values, `LocalExpiry` and `AutomaticReset`. Read existing reasons unchanged when opening an older database. No table migration or relay change is needed. Never include private windows.
+
 Even with 500 notices, show one at a time starting with “1 of 500”. There is no list or option to open all tabs at once. “Dismiss All” also removes the titles and URLs of the dismissed notices.
 
-Use “Tab permanently deleted” for a restore lost to Clear Archive on this Mac. Use “Tab deleted on another Mac” for a remote deletion and “Restore not completed” for the 23-day retry deadline. Keep “Sync” for a completed reset. Always show the saved URL as selectable text. Truncate long URLs in the middle and provide the full URL in the tooltip and VoiceOver label. On click, choose an available regular window or open one. Show “Couldn’t open the tab. Try again.” on failure. Show errors from opening or dismissing in the notice card even while sync is paused.
+On 2026-12-25, the release test `lost_move_notice_cost` alternated one and 500 missing tabs five times each. Median reset and save time rose from 1.05 ms to 10.63 ms (9.05 to 13.20 ms for 500). The first read for Settings, including the reset notice, took 0.32 ms and 1.17 ms respectively (0.48 to 1.26 ms for 500). These timings exclude network requests and SwiftUI layout.
+
+In five release runs on 2026-12-25, `unsent_tab_notice_cost` verified 499 new tabs and one restored tab per reset. The median reset and save time was 8.43 ms (8.33 to 8.58 ms). The first read of all 501 notices, including the reset notification, took 0.48 ms (0.45 to 0.54 ms). These measurements exclude network requests and SwiftUI layout.
+
+Use “Tab permanently deleted” for a restore lost to Clear Archive on this Mac. Use “Tab deleted on another Mac” for a remote deletion and “Restore not completed” for the 23-day retry deadline. Keep “Sync” for a completed reset. Always show the saved URL as selectable text. Truncate long URLs in the middle and provide the full URL in the tooltip and VoiceOver label. On click, choose an available regular window or open one. If opening fails with no spaces, show “Couldn’t open the tab. Create a space, then try again.” For other failures, show “Couldn’t open the tab. Try again.” Show errors from opening or dismissing in the notice card even while sync is paused.
+
+### Spaces and routes removed after profile deletion
+
+In Settings › Sync, show the local name of each removed Space and tell the user its tabs are in Archive. Identify each removed Air Traffic Control route by its match types and URL conditions. The first sync review separately names the deleted profile and explains how to continue setup.
+
+When applying a sync change, compare the local workspace before and after the change. Save a notice only when a Space or route disappears and its profile has been deleted. This includes a removed route whose Little Window destination used that profile. Pending edits can delay removal until a later transaction. Save the notice in the transaction that removes the entry. Replaying the change finds no entry to remove.
+
+Opening an existing workspace creates the empty local SQLite table `sync_profile_removals` if absent. Earlier removals have no saved names. Pending entries still produce notices when removed. Each row holds one message and an increasing ID. Keep the messages across restarts. **OK** deletes rows through the last displayed ID so later arrivals remain. These rows never enter shared records or reach the relay.
 
 ### Return after absence
 

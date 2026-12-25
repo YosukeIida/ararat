@@ -767,3 +767,53 @@ fn repeat_page_deletion(remote: bool, no_destination: bool) {
         assert_eq!(lost_notices(&b), [("Current".into(), url.into())]);
     }
 }
+
+#[test]
+#[ignore]
+fn lost_moved_split_and_open_tabs() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let target = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "home").unwrap().pinned.clone();
+    a.create_space(w(), "Gone".into(), "gone".into()).unwrap();
+    a.show_space(w(), "gone".into()).unwrap();
+    let left = gone_tab(&a, "left");
+    let right = gone_tab(&a, "right");
+    let split = a.make_split(w(), right.clone(), left.clone(), crate::SplitSide::Right).unwrap().split;
+    let background = gone_tab(&a, "background");
+    let selected = gone_tab(&a, "selected");
+    converge(&a, &mac, &group, &peer, &other);
+    for id in [&split, &background, &selected] {
+        a.move_item(w(), id.clone(), target.clone(), 0, false).unwrap();
+    }
+    a.show_space(w(), "home".into()).unwrap();
+    a.select_item(w(), background.clone()).unwrap();
+    a.select_item(w(), selected.clone()).unwrap();
+    let view = a.store.replica_local().unwrap();
+    assert_eq!(view.selected("w"), Some(selected.as_str()));
+    assert_eq!(view.items[&background].lifecycle, ararat_core::model::Lifecycle::Open);
+    b.live_delete_space(w(), "gone".into()).unwrap();
+    b.show_space(w(), "home".into()).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    clear(b, &background);
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let a = restart(a, &dir, &mac);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    let made = copies(&a, "https://selected.test/");
+    assert_eq!(made.len(), 1);
+    assert_ne!(made[0], selected);
+    let mut notices = discarded_reasons(&a);
+    let mut expected = [&left, &right, &background].map(|id| format!("{id} RemoteDeletion"));
+    notices.sort();
+    expected.sort();
+    assert_eq!(notices, expected);
+    for store in [&a, b, &late.0] {
+        assert_eq!(copies(store, "https://selected.test/"), made);
+        for id in [&left, &right, &background, &selected] { assert!(!item_exists(store, id)); }
+        for name in ["left", "right", "background"] { assert!(copies(store, &format!("https://{name}.test/")).is_empty()); }
+    }
+    for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
+}
