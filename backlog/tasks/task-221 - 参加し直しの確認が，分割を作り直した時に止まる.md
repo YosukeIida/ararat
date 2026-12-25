@@ -1,14 +1,14 @@
 ---
 id: TASK-221
 title: 参加し直しの確認が，分割を作り直した時に止まる
-status: In Progress
+status: To Do
 assignee: []
 created_date: '2026-12-25T13:07:33Z'
-updated_date: '2026-12-25T14:45:05Z'
+updated_date: '2026-12-25T15:06:13Z'
 labels:
   - unit:rejoin-tree-checks
 dependencies: []
-priority: medium
+priority: low
 ordinal: 227000
 ---
 
@@ -28,4 +28,6 @@ ordinal: 227000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 再現と原因の調査を子（DeepSeek，rejoin-tree-checks）に渡した
+
+2026-12-26: 再現した（試験 rejoin_restores_an_archived_split_after_the_other_mac_remakes_it，reports/rejoin-tree-checks.txt）．行き止まりではない: 確認の画面で Other Macs を選ぶか，手元の分割を Archive に戻すか解けば進める．画面の文もその案内になっている．直しの案（消えた Space の下の Archive の行への参照を検査で許す）は，不正な行を見逃す余地が増えるので，今は直さず優先度を下げた
 <!-- SECTION:NOTES:END -->
