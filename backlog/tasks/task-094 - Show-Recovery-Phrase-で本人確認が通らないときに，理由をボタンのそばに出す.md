@@ -4,7 +4,7 @@ title: Show Recovery Phrase で本人確認が通らないときに，理由を�
 status: Review
 assignee: []
 created_date: '2026-12-18T06:35:27Z'
-updated_date: '2026-12-25T03:29:53Z'
+updated_date: '2026-12-25T04:00:45Z'
 labels:
   - unit:recovery-phrase-auth-fix
 dependencies: []
@@ -22,9 +22,9 @@ design の VM（第 2 の更新 991b7e56）で Show Recovery Phrase を押して
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 押すと，本人確認の窓か，確認できない理由（LAError の説明，または「この Mac では本人確認ができません」）がボタンのそばに必ず出る
-- [ ] #2 本人確認を待つ間は待機の表示と取り消しがあり，重ねて押しても要求は 1 つだけ
-- [ ] #3 作成の直後に本人確認が通らなくても，あとで同じ画面から 24 語を表示できる
+- [x] #1 押すと，本人確認の窓か，確認できない理由（LAError の説明，または「この Mac では本人確認ができません」）がボタンのそばに必ず出る
+- [x] #2 本人確認を待つ間は待機の表示と取り消しがあり，重ねて押しても要求は 1 つだけ
+- [x] #3 作成の直後に本人確認が通らなくても，あとで同じ画面から 24 語を表示できる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -47,4 +47,6 @@ design の VM: Show Recovery Phrase を 2 回（AX とマウス）押した後�
 2026-12-25: 直した後の Swift の全試験 1535 件が合格し，窓も残らない
 
 2026-12-25: engine の build が完了（after-sync-3，b707ec57）．子（Claude，VM g44）が画面を確認中
+
+2026-12-25: VM（g44）で，待機の表示，取り消し，失敗の後の再試行，要求が 1 つだけ，成功の後に 24 語が出ることを確認（24 語は記録していない）．残りは統合
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: 'Peek: バーのボタンにキーボードで移って押せるように
 status: Review
 assignee: []
 created_date: '2026-12-25T02:48:13Z'
-updated_date: '2026-12-25T03:29:53Z'
+updated_date: '2026-12-25T04:00:45Z'
 labels:
   - unit:peek-bar-keys
 dependencies: []
@@ -23,9 +23,9 @@ TASK-188 の VM の確認（reports/verify-vm-press-key.txt）で見つかった
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 macOS の設定のキーボードナビゲーションが入の時，Tab で Peek のバーのボタンに移り，枠が見え，スペースで 1 回だけ動く
-- [ ] #2 Open as Tab が，アクセシビリティのボタンとして名前付きで出る
-- [ ] #3 ページの中の入力と，Escape で閉じる動きが変わらない
+- [x] #1 macOS の設定のキーボードナビゲーションが入の時，Tab で Peek のバーのボタンに移り，枠が見え，スペースで 1 回だけ動く
+- [x] #2 Open as Tab が，アクセシビリティのボタンとして名前付きで出る
+- [x] #3 ページの中の入力と，Escape で閉じる動きが変わらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -40,4 +40,6 @@ TASK-188 の VM の確認（reports/verify-vm-press-key.txt）で見つかった
 2026-12-25: after-sync-3 に統合．Swift の全試験 1529 件のうち，不合格はこの単位の新しい試験 1 件だけ．AppKit は NSButton の cell をアクセシビリティの要素として出すのに，試験がボタン本体を見ていた（標準の NSButton でも同じ値）．試験を直し，関係する 18 件が合格（c2b5d5c6）．engine の build は，中継の全試験の後に始まる（design/as3-engine.sh）．その後に VM
 
 2026-12-25: engine の build が完了（after-sync-3，b707ec57）．子（Claude，VM g44）が画面を確認中
+
+2026-12-25: VM（g44）で確認が終わった（reports/verify-vm-after-sync-3.txt）．Tab の移動，枠，スペース 1 回，Escape，⌘O，分割，全画面が C1 と C2 で合格．Open as Tab は，直前の版でも一覧に出ていた．前の回の『出ない』は，名前の調べ方の誤り．自動の検査 10 件が合格，クラッシュ 0．C2 で一覧が空になる件は前からあるので別の task．残りは統合
 <!-- SECTION:NOTES:END -->
