@@ -1,10 +1,10 @@
 ---
 id: TASK-217
 title: 参加し直した時に，自動で Archive に入っただけのタブが，ほかの Mac で消しても戻る
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T11:00:18Z'
-updated_date: '2026-12-25T11:19:24Z'
+updated_date: '2026-12-25T11:31:15Z'
 labels:
   - unit:rejoin-leftovers
 dependencies:
@@ -29,4 +29,6 @@ ordinal: 223000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 217，218，219 を 1 つの子（Codex，rejoin-leftovers）に渡した
+
+2026-12-25: 実装が完了（rejoin-leftovers，18517d75）．子（Claude）がレビュー中，親が全試験を流している
 <!-- SECTION:NOTES:END -->
