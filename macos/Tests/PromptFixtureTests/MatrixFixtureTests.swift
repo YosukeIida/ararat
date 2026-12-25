@@ -20,6 +20,7 @@ private final class MatrixFakeTab: NSObject {
     @objc var translationDocument: String? { nil }
     @objc var favicon: NSImage? { nil }
     @objc dynamic var navigationCount: UInt = 0
+    @objc var registrableDomain: String? { nil }
     @objc var passwordOffer: ARPasswordOfferState { ARPasswordOfferState() }
     var thumbnailVisible = true
     weak var owner: MatrixFakeHost?

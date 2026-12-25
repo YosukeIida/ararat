@@ -496,6 +496,49 @@ fn newer_format_and_retired_profile_are_blockers_with_an_exit() {
 }
 
 #[test]
+fn retired_profile_notices_use_local_profile_labels() {
+    for directory in ["Profile 1", "Sync-1234"] {
+        let mut local = empty_store();
+        local.register_profile_bindings(vec![directory.into()], false).unwrap();
+        assert_retired_profile_notices(local, directory, directory);
+    }
+}
+
+#[test]
+fn retired_profile_notices_distinguish_duplicate_profile_names() {
+    let mut local = empty_store();
+    local.register_profile_bindings(vec!["Profile 1".into()], false).unwrap();
+    local.rename_profile("Default".into(), "Cafe\u{301}").unwrap();
+    local.rename_profile("Profile 1".into(), "Café").unwrap();
+    assert_retired_profile_notices(local, "Profile 1", "Café (Profile 1)");
+}
+
+fn assert_retired_profile_notices(mut local: Workspace, directory: &str, expected: &str) {
+    let ops = local.create_space_in_profile_ops("Travel", "travel", directory).unwrap();
+    for op in &ops {
+        local.apply(op);
+    }
+    let mut remote = Workspace::default();
+    remote.retired_profiles.insert(local.profile_bindings[directory]);
+    let state = shared(&remote);
+    let blockers = |local: &Workspace| run(local, &state, &Choices::default()).unwrap().review().unwrap();
+
+    let last_profile = blockers(&local);
+    for op in local.create_space_in_profile_ops("Home", "home", "Default").unwrap() {
+        local.apply(&op);
+    }
+    let other_profile = blockers(&local);
+    let last = last_profile["blockers"][0].as_str().unwrap();
+    let other = other_profile["blockers"][0].as_str().unwrap();
+    assert!(
+        last.starts_with(&format!("“{expected}” was deleted from sync."))
+            && other.starts_with(&format!("{expected} was deleted from sync."))
+            && other.contains(&format!("choose Delete Profile for {expected}.")),
+        "Expected {expected:?} in both notices:\n{last}\n{other}"
+    );
+}
+
+#[test]
 fn every_preference_and_rule_question_has_a_working_answer() {
     use ararat_core::routing::{Destination, SpaceTarget};
     let (mut l, mut r) = (arc(), arc());

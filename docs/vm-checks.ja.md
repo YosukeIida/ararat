@@ -641,6 +641,16 @@ VMの終了検査で新規データベースを使い，`screen-settings-air-tra
 撮影の成否だけではどのメニューが開いたか分からないため，2枚目と4枚目でメニューの位置とMost Recent Spaceの表示を確認する．
 `conditions` の `capture`，`row_destination`，`default_stored`，`default_routes`，`command_bar_ime` がすべて真で，`failed_conditions` が空であることを確認する．
 
+## Little Windowのキーボードナビゲーション
+
+使い捨てのVMで，[Little Window keyboard navigation](vm-checks.md#little-window-keyboard-navigation)のテストページをLittle Windowで開く．
+システム設定の「キーボード」で「キーボードナビゲーション」を切にしてから入にし，それぞれの設定でFirstに `a b` と入力する．
+空白が入り，バーのボタンが作動しないことを確認する．以降は設定を入にする．
+
+1. Lastをクリックし，Tabで「Copy Link」に移動する．スペースキーを少し長く押して離す．コピーの通知が1回だけ表示され，FirstにペーストするとページのURLが入ることを確認する．
+2. FirstからShift-Tabで「Choose a space」に移動する．スペースキーを1回押すとSpaceのメニューが開き，開いたままになることを確認する．Escapeで閉じる．
+3. [Little Window site and destination](vm-checks.md#little-window-site-and-destination)の手順3で，テスト用の認証情報を送信する．保存を拒否せずにダイアログを閉じる．TabとShift-Tabの両方向から鍵のボタン「Save Password…」に移動し，「Copy Link」と同じフォーカスの枠が見えることを確認する．幅240，320，400 ptでも枠を確認する．スペースキーを1回押すと，保存ダイアログが1回だけ開くことを確認する．
+
 ## Little Windowのプロファイル切り替え
 
 `screen-little-window@windows` の `profile_switch` では，切り替え後に同じURLを開いたProfile 1のLittle Windowが1つだけ残り，呼び出し元の窓がDefaultのままであることを確認する．
@@ -712,6 +722,14 @@ vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-r
 手動検査では，`autofocus`付きの入力欄を持つページを2枚開く．タブを切り替え，ページをクリックせずに入力する．最初のタブに戻り，そのページの入力欄で入力を再開できることを確かめる．プライベートウィンドウでも同じ操作を行う．Little Windowでは，`autofocus`付きの入力欄を持つページを開き，表示後すぐに入力できることを確認する．
 
 Findバーにフォーカスがある状態で選択タブを切り替え，入力が検索語に反映されることを確かめる．コマンドバーと，サイドバーのURLボタンから開くURL編集モードでも同じ操作を行う．いずれも編集欄を開いたまま切り替え，次のキー入力がその欄に届くことを確認する．パネルを閉じた後は，選択中のページに入力が届くことを確かめる．
+
+## Clear Archiveのキーボードナビゲーション
+
+確認の一覧がスクロールする件数をArchiveに用意した，VMのテスト用プロファイルを使う．システム設定の「キーボード」で「キーボードナビゲーション」を入にしてAraratを起動する．LibraryのArchiveで「Clear Archive…」を開き，一覧の先頭が表示され，Cancelにフォーカスがあることを確認する．
+
+- Tabを9回押し，Clear Archive → 一覧 → Cancelの順で3周することを確認する．CancelからShift-Tabを9回押し，一覧 → Clear Archive → Cancelの順で3周することを確認する．
+- Cancelで閉じ，設定を切にしてAraratを起動し直す．同じ確認を開き，TabとShift-Tabをそれぞれ6回押す．どちらの方向でも一覧とCancelを3周することを確認する．
+- 両設定で，一覧に入るとフォーカスの枠が表示され，出ると消えることを確認する．一覧を途中までスクロールしてから同じ操作を繰り返し，一覧に入るときと出るときにスクロール位置が変わらないことを確認する．最後にCancelで閉じる．
 
 ## 権限復元バブルの撮影
 

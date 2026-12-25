@@ -105,7 +105,13 @@ class AraratFindBar : public FindBar {
   FindBarController* GetFindBarController() const override { return controller_; }
   void SetFindBarController(FindBarController* controller) override { controller_ = controller; }
   void Show(bool, bool focus) override { bool changed = !visible_; visible_ = true; SetFocused(focus); Publish(focus); if (changed && controller_) controller_->OnFindBarVisibilityChanged(); }
-  void Hide(bool) override { bool changed = visible_; visible_ = false; SetFocused(false); Publish(false); if (changed && controller_) controller_->OnFindBarVisibilityChanged(); }
+  void Hide(bool) override {
+    bool changed = visible_;
+    visible_ = false;
+    SetFocused(false);
+    ClearResults({});
+    if (changed && controller_) controller_->OnFindBarVisibilityChanged();
+  }
   void SetFocusAndSelection() override { SetFocused(true); Publish(true); }
   void ClearResults(const find_in_page::FindNotificationDetails&) override { matches_ = 0; ordinal_ = 0; request_id_ = -1; final_update_ = false; Publish(false); }
   void StopAnimation() override {}

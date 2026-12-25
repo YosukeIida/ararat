@@ -550,6 +550,15 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     privateBar?.update(url: (host.tabs() as? [any ARTabAPI])?.first?.url)
   }
 
+  func windowHost(_ host: any ARWindowHostAPI, openLittleLink url: String,
+                  navigate: @escaping (any ARWindowHostAPI, String?) -> String?) {
+    littleWindow?.openLink(url, navigate: navigate)
+  }
+
+  func windowHost(_ host: any ARWindowHostAPI, takeLittleWindowFocus reverse: Bool) -> Bool {
+    littleWindow?.bar.moveFocus(from: nil, reverse: reverse) == true
+  }
+
   func isLittleWindow(forWindowHost host: any ARWindowHostAPI) -> Bool { littleWindow != nil }
   func windowHost(_ host: any ARWindowHostAPI, savedFaviconsChangedForProfile profile: String, changedHosts: Set<String>) {
     littleWindow?.savedFaviconsChanged(profile: profile, hosts: changedHosts)
@@ -593,7 +602,10 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   }
   func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {}
   func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { updateBar(host) }
-  func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) { littleWindow?.update() }
+  func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) {
+    guard host === self.host else { return }
+    littleWindow?.update(extensionActionsChanged: true)
+  }
   func windowHostClosingAllCancelled(_ host: any ARWindowHostAPI) {}
   func windowHostBrowsersOnlyClosed(_ host: any ARWindowHostAPI) {}
   func windowHostWillBeginClosing(_ host: any ARWindowHostAPI) {}
@@ -1474,6 +1486,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var emptyMenuEnabled: [NSNumber] = []
   var emptyRestore: [String: Any] = [:]
   var emptyRestorePassed = false
+  var emptyMenuPages = [(40012, "chrome://downloads/"), (40022, "chrome://extensions/"), (40013, "chrome://settings/")]
   var emptyRowsBefore: Set<String> = []
   var linkMenuObserver: NSObjectProtocol?
   private var linkMenuEndObserver: NSObjectProtocol?
@@ -4847,6 +4860,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       timeoutValues["close_run"] = profileCloseFinal
     }
     if mode == "empty" {
+      timeoutValues["pending_menu_page"] = emptyMenuPages.first?.1
       timeoutValues["empty_windows_probe"] = emptyProbe
       timeoutValues["menu_items_validated"] = emptyMenuCount
       timeoutValues["enabled_command_ids"] = emptyMenuEnabled
@@ -5645,12 +5659,55 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       host.checkEnsureEmptyBrowser()
       browserCheckPhase = 2
     } else if browserCheckPhase == 2, host.hasBrowser(), host.tabs().isEmpty {
+      NSApp.activate(ignoringOtherApps: true)
+      host.window().makeKeyAndOrderFront(nil)
+      browserCheckPhase = 20
+    } else if browserCheckPhase == 20, host.window().isKeyWindow, host.hasBrowser(), host.tabs().isEmpty {
+      guard let file = NSApp.mainMenu?.item(withTag: 57326)?.submenu,
+            let regular = file.item(withTag: 34000), let regularAction = regular.action,
+            let incognito = file.item(withTag: 34001), let incognitoAction = incognito.action else {
+        finishBrowserCheck(ok: false, values: ["empty_window_menu_items": false])
+        return
+      }
+      browserCheckPhase = 21
+      NSApp.sendAction(regularAction, to: regular.target, from: regular)
+      NSApp.sendAction(incognitoAction, to: host.window(), from: incognito)
+    } else if browserCheckPhase == 21 {
+      let opened = children.filter { $0.host?.hasBrowser() == true }
+      guard opened.count == 2, opened.filter(\.isPrivateWindow).count == 1,
+            opened.allSatisfy({ $0.host?.profileDirectory() == host.profileDirectory() }),
+            host.window().isVisible, host.tabs().isEmpty else { return }
+      browserCheckPhase = 22
+      for child in opened { child.host?.close() }
+    } else if browserCheckPhase == 22, children.allSatisfy({ $0.host == nil }) {
+      host.window().makeKeyAndOrderFront(nil)
       let menu = host.checkEmptyMenuValidation()
       emptyMenuCount = (menu["validated"] as? NSNumber)?.uintValue ?? 0
       emptyMenuEnabled = menu["enabled_command_ids"] as? [NSNumber] ?? []
+      browserCheckPhase = 23
+    } else if browserCheckPhase == 23, host.hasBrowser(), host.tabs().isEmpty, host.window().isKeyWindow {
+      if let (tag, url) = emptyMenuPages.first {
+        guard let item = NSApp.mainMenu?.items.compactMap({ $0.submenu?.item(withTag: tag) }).first,
+              let action = item.action, NSApp.sendAction(action, to: host.window(), from: item) else {
+          finishBrowserCheck(ok: false, values: ["missing_menu_action": url])
+          return
+        }
+        browserCheckPhase = 24
+        return
+      }
       emptyRowsBefore = Set(snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.map(\.id))
       browserCheckPhase = 3
       host.checkMenuCommand(false)
+    } else if browserCheckPhase == 24, let (_, url) = emptyMenuPages.first,
+              let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.url.hasPrefix(url),
+              let item = tab.itemId, snapshot.selectedId == item, host.activeItemId() == item,
+              host.checkPagePresentation(tab.liveId)["presented"] as? Bool == true {
+      emptyMenuPages.removeFirst()
+      browserCheckPhase = 25
+      host.checkCloseAllTabs()
+    } else if browserCheckPhase == 25, !host.hasBrowser() {
+      host.checkEnsureEmptyBrowser()
+      browserCheckPhase = 23
     } else if browserCheckPhase == 3, host.hasBrowser(), commandPresenter?.controller.isOpen == true {
       guard host.tabs().isEmpty else { finishBrowserCheck(ok: false, values: ["new_tab_created_early": true]); return }
       commandPresenter?.close()
@@ -5674,7 +5731,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       finishBrowserCheck(ok: stock == 0 && emptyMenuCount > 0 && emptyRestorePassed, values: ["empty_windows_probe": emptyProbe,
         "menu_items_validated": emptyMenuCount, "enabled_command_ids": emptyMenuEnabled,
         "session_restore": emptyRestore, "new_tab": true, "new_tab_row_id": id,
-        "command_bar_available": true, "empty_location_fallback": true, "stock_browsers": stock])
+        "command_bar_available": true, "empty_location_fallback": true,
+        "new_windows_from_empty_browser": true, "stock_browsers": stock])
     }
   }
 
@@ -6628,6 +6686,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 150:
       guard let find = container?.findBar, find.isHidden else { return }
       guard !host.checkCloseFindEnabled() else { fail("find command remained enabled after hide"); return }
+      guard !find.finalUpdate && find.matches == 0 else { fail("closed Find retained its previous result"); return }
       keyboardResults["find_visibility"] = true
       keyboardResults["find_previous"] = true
       send("find", "f", 3)
@@ -6635,6 +6694,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 151:
       guard let find = container?.findBar, !find.isHidden else { return }
       guard find.field.stringValue == "ararat-find" else { fail("find text lost after reopen"); return }
+      guard find.finalUpdate && find.matches == 3 else { return }
       host.checkNavigate(baseURL + "?find-navigation", disposition: "current")
       browserCheckPhase = 152
     case 152:

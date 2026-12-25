@@ -796,23 +796,25 @@ final class LibraryRailTileIconView: NSImageView {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 }
 
-class SidebarDockButton: NSButton {
+class SpacePressButton: NSButton {
+    override func keyDown(with event: NSEvent) {
+        guard event.keyCode == 49, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            return super.keyDown(with: event)
+        }
+        if isEnabled && !isHiddenOrHasHiddenAncestor && !event.isARepeat { performClick(nil) }
+    }
+}
+
+class SidebarDockButton: SpacePressButton {
     var previousTarget: (() -> NSView?)?
     var previousFocus: (() -> Void)?
     override func keyDown(with event: NSEvent) {
-        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
             return super.keyDown(with: event)
         }
-        switch event.keyCode {
-        case 48:
-            if !event.modifierFlags.contains(.shift) { window?.selectNextKeyView(self) }
-            else if let previousFocus { previousFocus() }
-            else { window?.selectPreviousKeyView(self) }
-        case 49 where !event.modifierFlags.contains(.shift):
-            if isEnabled && !event.isARepeat { performClick(nil) }
-        default:
-            super.keyDown(with: event)
-        }
+        if !event.modifierFlags.contains(.shift) { window?.selectNextKeyView(self) }
+        else if let previousFocus { previousFocus() }
+        else { window?.selectPreviousKeyView(self) }
     }
     override var previousValidKeyView: NSView? { previousTarget?() ?? super.previousValidKeyView }
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
@@ -894,39 +896,29 @@ private final class LibraryScrollView: NSScrollView {
 
 @MainActor
 public func beginArchiveDeleteSheet(_ alert: NSAlert, for window: NSWindow, completion: @escaping (NSApplication.ModalResponse) -> Void) {
-    let list = (alert.accessoryView as? NSScrollView)?.documentView as? ArchiveConfirmationTextView
-    list?.isSelectable = false
-    let cancel = alert.buttons.last
-    let navigation = ArchiveConfirmationNavigation()
+    guard let list = (alert.accessoryView as? NSScrollView)?.documentView as? ArchiveConfirmationTextView,
+          let clear = alert.buttons.first, let cancel = alert.buttons.last, clear !== cancel else {
+        alert.beginSheetModal(for: window, completionHandler: completion)
+        return
+    }
+    list.isSelectable = false
+    list.tabMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak list, weak clear, weak cancel] event in
+        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+              let list, let sheet = list.window, event.window === sheet, let clear, let cancel else { return event }
+        let stops: [NSView] = NSApp.isFullKeyboardAccessEnabled ? [cancel, clear, list] : [cancel, list]
+        guard let index = stops.firstIndex(where: { $0 === sheet.firstResponder }) else { return event }
+        let step = event.modifierFlags.contains(.shift) ? -1 : 1
+        let target = stops[(index + step + stops.count) % stops.count]
+        list.enteringByTab = target === list
+        defer { list.enteringByTab = false }
+        return sheet.makeFirstResponder(target) ? nil : event
+    }
     alert.beginSheetModal(for: window) { response in
-        if cancel?.nextResponder === navigation { cancel?.nextResponder = navigation.nextResponder }
+        list.stopMonitoringTabs()
         completion(response)
     }
-    if let list, let cancel {
-        alert.window.makeFirstResponder(cancel)
-        list.isSelectable = true
-        list.cancelButton = cancel
-        navigation.cancel = cancel
-        navigation.nextResponder = cancel.nextResponder
-        cancel.nextResponder = navigation
-    }
-}
-
-private final class ArchiveConfirmationNavigation: NSResponder {
-    weak var cancel: NSButton?
-
-    override func keyDown(with event: NSEvent) {
-        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-              let cancel, let window = cancel.window, window.firstResponder === cancel, !cancel.canBecomeKeyView else {
-            super.keyDown(with: event)
-            return
-        }
-        if event.modifierFlags.contains(.shift) {
-            window.selectKeyView(preceding: cancel)
-        } else {
-            window.selectKeyView(following: cancel)
-        }
-    }
+    alert.window.makeFirstResponder(cancel)
+    list.isSelectable = true
 }
 
 private final class ArchiveConfirmationScrollView: NSScrollView {
@@ -937,22 +929,23 @@ private final class ArchiveConfirmationScrollView: NSScrollView {
 }
 
 private final class ArchiveConfirmationTextView: NSTextView {
-    weak var cancelButton: NSButton?
+    var tabMonitor: Any?
+    var enteringByTab = false
+
+    isolated deinit { stopMonitoringTabs() }
+
+    func stopMonitoringTabs() {
+        if let tabMonitor { NSEvent.removeMonitor(tabMonitor) }
+        tabMonitor = nil
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func adjustScroll(_ newVisible: NSRect) -> NSRect {
-        if let window, window.firstResponder === self, window.keyViewSelectionDirection != .directSelection {
+        if enteringByTab || (window?.firstResponder === self && window?.keyViewSelectionDirection != .directSelection) {
             return visibleRect
         }
         return super.adjustScroll(newVisible)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-           (event.modifierFlags.contains(.shift) ? previousValidKeyView : nextValidKeyView) == nil,
-           let cancelButton, window?.makeFirstResponder(cancelButton) == true { return }
-        super.keyDown(with: event)
     }
 
     override func becomeFirstResponder() -> Bool {

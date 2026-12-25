@@ -455,6 +455,45 @@ button must be enabled and have a nonempty frame. The check leaves it
 unpressed. Expect exit status 0 and a JSON result with
 `check` set to `relaunch-sync` and `setup`, `create`, and `ok` all true.
 
+## Menu commands in a window with no tabs
+
+Use a fresh profile and workspace in the VM. With an empty regular window
+in front, run **File > New Window**, **File > New Incognito Window**, ⌘N,
+and ⇧⌘N. Close each new window before trying the next command. Each command
+should open a separate window of the requested type in the source profile.
+The source window should stay open and empty.
+
+Repeat after closing the last tab in a regular window. Compare with the base
+build in three other states: a regular window with a selected tab, no windows,
+and only a private window. The four commands should behave as on the base build
+in each of those three states.
+
+Start each of these commands in an empty regular window. Without clicking
+the sidebar, verify that the new row is selected and the page is visible.
+
+- **Downloads** shows **Download History**.
+- **Extensions** shows the extensions page.
+- **Delete Browsing Data…** shows the dialog in Settings. Cancel it without
+  deleting any data.
+
+Repeat with a selected tab and compare the results with the base build.
+In an empty window, also verify that **Open File…** and **Name Window…**
+show their dialogs and **Task Manager** opens its own window.
+
+For the automated check, stage `engine/ararat/test_extensions/empty` at
+`$HOME/fixtures/test_extensions/empty`. Launch with a fresh scratch profile and
+database, `--use-mock-keychain`, `--ararat-check=empty`, and
+`--load-extension="$HOME/fixtures/test_extensions/empty"`. Expect `ok: true`
+and `new_windows_from_empty_browser: true` in the JSON result.
+Phase 21 checks that a regular Browser and a private Browser attach to
+separate child windows in the source profile. Check visibility manually
+because `AraratBrowserWindow::Show` skips widget display under `--ararat-check`.
+Phase 24 checks each page URL, the selected row, the active tab, and page
+presentation. On timeout, inspect `pending_menu_page`. If the row exists but
+has no selection, trace `active` in the Chrome insertion transaction through
+`stripSnapshot` and `record_active`. If the row is selected but the page stays
+blank, inspect `updatePageVisibility` and `checkPagePresentation`.
+
 ## Private window startup
 
 Run `--ararat-check=private-window` and `--ararat-screen=private-window` separately
@@ -520,6 +559,16 @@ history. Returning to the source tab must focus the retained Peek before the nex
 It resizes the window with Peek open, verifies that the veil consumes
 a click outside the preview, and checks the floating sidebar, command bar,
 and Find above Peek. C1 also checks that the veil covers both panes of a split.
+
+In fullscreen, C1 checks that the selected pane's ring sits above the page
+and below Peek. The ring passes clicks through, so a hit test alone misses
+a line across the address and page text. After Escape, the ring must still
+outline the source pane.
+
+For a visual check, open Peek in a narrow split. Check the exposed edges
+of the ring through the veil and the address and text inside the card.
+Switch panes, resize the split, switch tabs and return. Repeat in light
+and dark appearances with Increase Contrast both on and off.
 
 Both compositors run the [Peek page request matrix](research/peek.md#requests-from-a-peek-page).
 Each case checks that the app responds, the card is present or dismissed as
@@ -1007,6 +1056,107 @@ The check waits 0.2 seconds during menu tracking before each capture. Verify tha
 `command_bar_ime` are true and `failed_conditions` is empty. A successful capture
 alone does not verify which menu is visible.
 
+## Little Window site and destination
+
+Use a disposable VM with a local HTTP server on port 8080. Serve a test
+page with a login form and a submit button. Use dummy credentials only.
+Map the following host to loopback in the guest.
+
+```text
+trusted.com.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.co.uk
+```
+
+1. Give the default Space a name that starts with **Research** and continues
+   for at least 80 characters. Open the test page in a Little Window.
+   Resize from 800 to 640 to 480 pt. Repeat with a long profile name.
+   Check that the address ends in **.example.co.uk**. The ellipsis belongs
+   at the start. Compare the host with Peek and a private popup. All three
+   omit the port. Press Command-L to check the complete URL.
+2. Hover over **Open in** and focus it with VoiceOver. Both must give the
+   full destination. The button must show the start of **Research** even
+   when the rest is truncated. Choose another default Space in Settings
+   and verify the label, tooltip, and spoken name change together.
+3. Submit the login form. Dismiss the save prompt without declining it.
+   While the password button is present, check both labels again. Use
+   the button to reopen the prompt. Repeat the resize with the offer gone.
+4. From a click handler on the test page, call
+   `window.open(location.href, "_blank", "popup,width=240,height=320")`.
+   Resize through 320 and 400 pt. Check that the address and password
+   button stay clear of the history, profile, and destination buttons.
+   Tab through the visible controls in both directions.
+5. Repeat with a host made of 63 lowercase w characters followed by
+   `.test`. At 480 pt the full host should wrap above the controls.
+   Widen the window until the address fits on one line. The bar should
+   return to 48 pt. Compare `127.0.0.1`, `[::1]`, `例え.テスト`, and
+   `مثال.إختبار` with Peek, including on error pages.
+
+The bar reserves the width of the registrable domain, the preceding dot
+and ellipsis when needed, and enough of the Space name to identify the
+destination. Chromium supplies the domain for the visible URL, including
+private registries. The bar measures the full host when the suffix cannot
+be matched, so an IP address or a single label stays intact.
+
+As space runs out, the shortcut hint goes first, then the end of the Space
+name. The profile collapses to its dot because its menu still identifies
+it. Copy Link and Extensions yield next, then the margins and address
+symbol. The password offer stays available because it reopens a pending
+prompt. The bar separates the address and controls into two rows before
+either label loses its reserved space. Page requests below 240 pt use a
+240 pt window to fit the controls. If the domain alone exceeds the address
+row, the bar grows into the page area to show the whole host.
+
+## Little Window keyboard navigation
+
+Use a disposable VM. Serve this HTML and a second page containing only
+`<p>Empty</p>` over loopback. Use the same profile and window size on the
+TASK-160 build and the candidate. Record the focus order with Keyboard
+navigation off in both builds. Also compare the main window and Peek with
+the setting on. These sequences should match across builds.
+
+```html
+<input value="First">
+<iframe srcdoc="<input value='Inner 1'><input value='Inner 2'>"></iframe>
+<input value="Trap" onkeydown="if(event.key==='Tab'){event.preventDefault();this.value='Handled'}">
+<input value="Last">
+```
+
+Turn on **System Settings > Keyboard > Keyboard navigation**. Open the first
+page in a new Little Window. Use physical Tab and Shift-Tab presses.
+
+1. Click Last and press Tab. The focus ring moves to Profile when both
+   history buttons are disabled. Continue through Address, Copy Link,
+   Extensions, Open in, and Choose a space. The next Tab puts the caret
+   in First. Type a character to verify that the page receives input.
+2. From First, press Shift-Tab. Expect Choose a space, the other buttons
+   in reverse order, then Last. Reverse direction halfway through the bar
+   and check that each press moves one stop.
+3. Navigate to the second page. Back now precedes Profile. With no page
+   controls, leaving the bar focuses the page. The next press reenters
+   the bar at the corresponding end. Repeat backwards. Go back and check
+   that Forward replaces Back. Resize a page-created narrow popup and
+   verify that hidden controls never receive the ring.
+4. From First, Tab visits Inner 1, Inner 2, then Trap. From Trap, either
+   direction changes its value to Handled and keeps the caret there.
+   Click Inner 2 and verify Shift-Tab visits Inner 1 and First before
+   entering the bar.
+5. Click First and type `a b`. Check that the field contains the space
+   and no bar action runs. Repeat with Keyboard navigation off, then
+   turn it back on.
+6. From Last, Tab to **Copy Link**. Hold Space briefly, then release it.
+   Expect one copy notification. Paste into First and check the URL.
+   From First, press Shift-Tab to focus **Choose a space**. Press Space
+   once. The space menu opens and stays open. Press Escape to close it.
+7. Repeat step 3 of [Little Window site and destination](#little-window-site-and-destination)
+   with dummy credentials. Dismiss the prompt and use Tab and Shift-Tab
+   to reach **Save Password…**. Compare its ring with **Copy Link**.
+   Check the ring again at 240, 320, and 400 pt. Press Space once.
+   The save prompt reopens once.
+
+Blink sends `TakeFocus` after it exhausts the page. The native bar selects
+each responder explicitly because AppKit key view order alone failed in
+the Clear Archive VM check. The main window still passes traversal to
+Chromium Views, which has no Tab route to the AppKit sidebar.
+
 ## Little Window profile switching
 
 In `screen-little-window@windows`, `profile_switch` checks that one Little Window
@@ -1128,6 +1278,38 @@ sidebar URL button's Edit URL mode. While each editor is open, keep it open
 across the switch and verify that the next keystroke reaches that editor.
 Dismiss the panel and verify that subsequent typing reaches the selected page.
 
+## Clear Archive keyboard navigation
+
+Use a disposable VM profile with enough archived tabs for the confirmation list
+to scroll. In **System Settings → Keyboard**, turn **Keyboard navigation** on
+before launching Ararat. Open **Library → Archive → Clear Archive…** and check
+that the list starts at the top and **Cancel** has focus.
+
+- Press Tab nine times. Focus cycles through **Clear Archive**, the list,
+  and **Cancel** three times. From **Cancel**, press Shift-Tab nine times.
+  Focus cycles through the list, **Clear Archive**, and **Cancel** three times.
+- Cancel the sheet. Turn **Keyboard navigation** off, relaunch Ararat, and
+  reopen the sheet. Press Tab six times and Shift-Tab six times. Each direction
+  cycles through the list and **Cancel** three times.
+- In both modes, check that the list shows its focus ring on entry and clears it
+  on exit. Scroll the list partway down and repeat the cycles. Check that its
+  scroll position stays fixed when focus enters and leaves. Cancel the sheet.
+
+If a stop is missing, inspect the local key monitor in `beginArchiveDeleteSheet`.
+On macOS 27, assigning three `nextKeyView` links after `beginSheetModal` still
+left focus on the list after Tab and skipped it on Shift-Tab from **Cancel**.
+Calling `keyDown` directly with a test responder bypasses application dispatch.
+
+1. Check that the monitor receives key code 48 and that `event.window` is the
+   sheet. If the monitor never runs, trace the key through the host application's
+   `sendEvent` before it reaches AppKit.
+2. Check `NSApp.isFullKeyboardAccessEnabled` at the key press. With navigation
+   on, expect `true`. Compare the sheet's `firstResponder` with the three stops.
+3. Compare the target with `firstResponder` immediately after
+   `makeFirstResponder` and again on the next run loop turn. If focus changes
+   twice, trace the second call. If the list moves, check whether
+   `adjustScroll` runs after `enteringByTab` resets.
+
 ## Restore permission bubble capture
 
 Run `keyboard-screen-default` or the `screen-keyboard-mainscope` extra to reproduce phase 232.
@@ -1166,6 +1348,22 @@ On capture success, all five fields are `true` and `screenshot` matches
 `false` in that order. If visibility times out, `visible=false` records the
 last sample and all five fields are `null`. Check the `.err` trace for the
 phase reached when `restore_bubble_capture` is absent.
+
+## Reopening Find
+
+`screen-keyboard` closes Find on an ordinary tab and reopens it with the
+same query. The old result must clear on close. The fixture must return
+three matches again before navigation.
+
+Ordinary tabs and Peek both use Chromium's `FindBarController::Show`.
+With a prefilled query and no selected text, Chromium can count matches
+without selecting one. Check that the count stays blank until the final
+reply. Expect `3 matches` with no selection and `1 of 3` when Return
+selects the first match. A final zero count displays `Not found`.
+
+`FindBarTests.swift` checks the element, notification name and payload
+sent to the accessibility API. It also checks that repeated results stay
+silent. This test does not verify VoiceOver audio.
 
 ## Optional Find spinner observation
 

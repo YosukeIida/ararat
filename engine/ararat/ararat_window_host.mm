@@ -99,6 +99,7 @@
 #include "chrome/browser/extensions/extension_commands_global_registry.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/browser/extensions/updater/extension_updater.h"
+#include "components/blocked_content/popup_tracker.h"
 #include "components/crx_file/crx_verifier.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
 #include "chrome/browser/chrome_browser_application_mac.h"
@@ -1089,6 +1090,12 @@ void AraratInstallWindowFactory() {
     }
     *recognized = false;
     return nullptr;
+  };
+  g_ararat_is_shown_browser = [](BrowserWindowInterface* browser) {
+    auto* window = browser->GetWindow();
+    bool recognized = false;
+    return window && g_ararat_shown_browser(window->GetNativeWindow().GetNativeNSWindow(),
+                                            &recognized) == browser;
   };
 }
 
@@ -4614,6 +4621,17 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
 }
 
+- (BOOL)focusLittleWindowPageReverse:(BOOL)reverse {
+  if (self.isClosing || self.isClosingAll || !core_->popup() ||
+      ![self.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] ||
+      ![self.delegate isLittleWindowForWindowHost:self]) return NO;
+  auto* contents = [self presentedActiveContents];
+  if (!contents || !contents->GetRenderWidgetHostView()) return NO;
+  contents->FocusThroughTabTraversal(reverse);
+  contents->Focus();
+  return YES;
+}
+
 - (BOOL)navigateLittleWindow:(NSString*)url {
   if (!url || !g_epoch || !core_->popup() || core_->devtools() || core_->closing() || core_->closed() ||
       closing_all_ || closing_window_ || !browser_ || browser_->IsDeleteScheduled() ||
@@ -5191,6 +5209,32 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return active;
 }
 
+- (NSString*)openLittleLink:(const content::OpenURLParams&)original
+                     source:(content::WebContents*)source item:(NSString*)item {
+  if (!browser_ || browser_->GetProfile() != source->GetBrowserContext() ||
+      self.isClosing || self.isClosingAll || browser_->IsDeleteScheduled() ||
+      (item == nil) != core_->popup()) return nil;
+  auto weak_source = source->GetWeakPtr();
+  NavigateParams params(browser_, original.url, original.transition);
+  params.FillNavigateParamsFromOpenURLParams(original);
+  params.web_app_navigation_data.emplace();
+  params.web_app_navigation_data->SetNavigationCapturingForceOff(true);
+  params.disposition = item ? WindowOpenDisposition::kNewForegroundTab : WindowOpenDisposition::kNewPopup;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
+  chrome::ConfigureTabGroupForNavigation(&params);
+  base::AutoReset<NSString*> opening(&opening_item_, item);
+  Navigate(&params);
+  auto* contents = params.navigated_or_inserted_contents.get();
+  if (!contents) return nil;
+  if (weak_source)
+    blocked_content::PopupTracker::CreateForWebContents(contents, weak_source.get(), original.disposition)
+        ->set_is_trusted(true);
+  if (!item) return nil;
+  [self syncTabs];
+  ARTab* tab = tabs_[[NSValue valueWithPointer:contents]];
+  return [tab.itemId isEqualToString:item] ? tab.liveId : nil;
+}
+
 - (BOOL)openPeekFrom:(content::WebContents*)source
              params:(const content::OpenURLParams&)request
          activation:(ARPeekActivation)activation
@@ -5708,7 +5752,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSMutableArray* entries = [NSMutableArray array];
   NSString* active_id = nil;
   content::WebContents* active = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
-  if (!core_->popup() && (workspace_page_hidden_ || workspace_remote_)) active = nullptr;
+  if (!core_->popup() && (workspace_remote_ ||
+      (workspace_page_hidden_ && browser_ != g_ararat_empty_menu_browser))) active = nullptr;
   for (ARTab* tab in [self tabs]) {
     auto* identity = static_cast<TabIdentity*>(tab.contents->GetUserData(kTabIdentityKey));
     TabStripModel* strip = nullptr;
@@ -6444,6 +6489,41 @@ static ARWindowHost* AraratActiveHostFor(content::WebContents* source) {
 }
 
 static void AraratInstallPeekRouting() {
+  content::g_ararat_is_little_window = [](content::WebContents* source) -> bool {
+    ARWindowHost* host = AraratActiveHostFor(source);
+    return host && !host.isPrivateWindow && !host.isClosing && !host.isClosingAll &&
+        source->GetPrimaryMainFrame()->GetLastCommittedOrigin().scheme() != "chrome-extension" &&
+        [host.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] &&
+        [host.delegate isLittleWindowForWindowHost:host];
+  };
+  g_ararat_take_little_window_focus = [](content::WebContents* source, bool reverse) -> bool {
+    ARWindowHost* host = AraratActiveHostFor(source);
+    if (![host.delegate respondsToSelector:@selector(windowHost:takeLittleWindowFocus:)] ||
+        host.isClosing || host.isClosingAll || !host.window.isKeyWindow) return false;
+    NSResponder* responder = host.window.firstResponder;
+    NSView* page = source->GetNativeView().GetNativeNSView();
+    return [responder isKindOfClass:NSView.class] && [(NSView*)responder isDescendantOf:page] &&
+        [host.delegate windowHost:host takeLittleWindowFocus:reverse];
+  };
+  g_ararat_open_command_link = [](content::WebContents* source, const content::OpenURLParams& request) {
+    if (!content::g_ararat_is_little_window(source)) return false;
+    ARWindowHost* host = AraratActiveHostFor(source);
+    auto* frame = content::RenderFrameHost::FromID(request.source_render_process_id, request.source_render_frame_id);
+    if (!frame || !frame->IsActive() || content::WebContents::FromRenderFrameHost(frame) != source ||
+        frame->GetLastCommittedOrigin().scheme() == "chrome-extension" ||
+        ![host.delegate respondsToSelector:@selector(windowHost:openLittleLink:navigate:)]) return false;
+    auto document = frame->GetWeakDocumentPtr();
+    auto weak_source = source->GetWeakPtr();
+    content::OpenURLParams original(request);
+    [host.delegate windowHost:host openLittleLink:base::SysUTF8ToNSString(request.url.spec())
+                     navigate:^NSString*(id<ARWindowHostAPI> destination, NSString* item) {
+      auto* current = document.AsRenderFrameHostIfValid();
+      if (!current || !current->IsActive() || !weak_source ||
+          AraratActiveHostFor(weak_source.get()) != host) return nil;
+      return [(ARWindowHost*)destination openLittleLink:original source:weak_source.get() item:item];
+    }];
+    return true;
+  };
   content::g_ararat_open_link_peek = [](content::WebContents* source,
                                        const content::OpenURLParams& params) -> bool {
     const auto activation = params.disposition == WindowOpenDisposition::kNewWindow

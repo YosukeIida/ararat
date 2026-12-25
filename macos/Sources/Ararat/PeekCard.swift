@@ -118,7 +118,7 @@ final class PeekCard: NSView {
     func updateBar(url: String, security: String, progress value: Double) {
         let content = URLFieldContent(url: url, hasTab: true)
         address.stringValue = content.text
-        address.lineBreakMode = content.isHost ? .byTruncatingHead : .byTruncatingTail
+        address.lineBreakMode = content.lineBreakMode
         address.toolTip = url
         if self.security != security || connection.image == nil {
             self.security = security

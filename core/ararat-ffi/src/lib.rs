@@ -27,6 +27,11 @@ pub fn command_bar_pasted_text(text: String) -> String {
     ararat_core::command_bar::pasted_text(&text)
 }
 
+#[uniffi::export]
+pub fn disambiguated_profile_label(directory: String, name: String, other_names: Vec<String>) -> String {
+    ararat_core::model::profile_label(&directory, &name, other_names.iter().map(String::as_str))
+}
+
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum SyncFailureKind {
     TemporaryNetwork,
