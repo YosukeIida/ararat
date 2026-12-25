@@ -3,6 +3,7 @@ use crate::storage::Store;
 use crate::sync::{
     initial::{Choices, Preview},
     membership::{AdmissionTarget, RecoveryOffer},
+    transport::MAX_ROTATION_LEASE_FROM_SIGNATURE,
 };
 use std::{path::Path, sync::Arc};
 
@@ -30,7 +31,7 @@ pub struct Recovered {
     pub secrets: EpochSecrets,
     pub not_removed: Vec<Device>,
     device: Device,
-    head: Value,
+    head: Option<Value>,
     parent: Digest,
     approval: Option<Digest>,
 }
@@ -234,7 +235,7 @@ impl RecoveryCandidate<'_> {
                     head,
                     Value::Null,
                 ]);
-                job.phase = Phase::Upload;
+                job.phase = if record.pending() && !replacing { Phase::Check } else { Phase::Upload };
                 return record.save(&pending, &keys.signing, &job, true);
             }
             let (members, _) =
@@ -261,6 +262,7 @@ impl RecoveryCandidate<'_> {
             }
             job.body = array([bytes(plan.parent), uint(payload.size())]);
             let now = client.time()?;
+            job.expires = now.saturating_add(MAX_ROTATION_LEASE_FROM_SIGNATURE);
             record.save(&pending, &keys.signing, &job, true)?;
             let lease = match client.freeze_rotation(
                 job.tip,
@@ -355,7 +357,7 @@ impl RecoveryPlan {
     ) -> Result<Confirmation> {
         let (group, old_epoch, revision, hash) = self.auth.scope();
         let bootstrap = match client.replica_bootstrap(client.time()?, operator) {
-            Err(StoreError(_, Http(401, _))) if resuming && matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) => {
+            Err(StoreError(_, Http(401, _))) if resuming && job.phase != Phase::Committed => {
                 let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
                     .map_err(check_failure)?;
                 if offer.group != group || offer.genesis != self.genesis {
@@ -382,20 +384,26 @@ impl RecoveryPlan {
         if tip.hash == hash {
             return Ok(Confirmation::Unchanged);
         }
-        if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) && roster.admission_revision(&self.device).is_none() {
-            return Ok(Confirmation::NotJoined);
+        match roster.admission_revision(&self.device) {
+            None if job.phase != Phase::Committed => return Ok(Confirmation::NotJoined),
+            Some(at) if at == revision + 1 && roster.admitted_by_recovery(&self.device) => (),
+            _ => return Err(uncertain()),
         }
-        let [entry, _, _, _, _, head, _] = tuple(&job.body)?;
-        let entry = digest(binary(entry)?);
-        if roster.admission_hash(&self.device) != Some(entry)
-            || roster.revision(revision + 1)?.hash != entry {
-            return Err(StoreError::join_changed());
-        }
-        let rotated = !job.lost.is_empty();
+        let admission = roster.revision(revision + 1)?;
+        let head = if matches!(job.phase, Phase::Freeze | Phase::Committed) && tuple::<2>(&job.body).is_ok() {
+            None
+        } else {
+            let [entry, _, _, _, _, head, _] = tuple(&job.body)?;
+            if digest(binary(entry)?) == admission.hash {
+                if admission.epoch != old_epoch + u64::from(!job.lost.is_empty()) {
+                    return Err(StoreError::join_changed());
+                }
+                Some(head.clone())
+            } else {
+                None
+            }
+        };
         let next = tip.epoch;
-        if roster.revision(revision + 1)?.epoch != old_epoch + u64::from(rotated) {
-            return Err(StoreError::join_changed());
-        }
         if !keys.candidate()?.admitted(&roster)? {
             return Ok(Confirmation::Removed);
         }
@@ -410,19 +418,17 @@ impl RecoveryPlan {
         if secrets.verifiers(group, next) != tip.verifiers[..4] {
             return Err(invalid("Invalid recovery handoff"));
         }
-        let not_removed = if rotated { vec![] } else {
-            tip.members.keys().copied()
-                .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
-                .collect()
-        };
+        let not_removed = tip.members.keys().copied()
+            .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
+            .collect();
         Ok(Confirmation::Joined(Recovered {
             epoch: Epoch::from_roster(Arc::new(roster), next, &secrets.content)?,
             secrets,
             device: self.device,
-            head: head.clone(),
+            approval: (head.is_some() && job.lost == self.lost).then_some(self.approval),
+            head,
             parent: self.parent,
             not_removed,
-            approval: (job.lost == self.lost).then_some(self.approval),
         }))
     }
 
@@ -602,14 +608,8 @@ impl RecoveryPlan {
             } else {
                 saved::Writer::transaction(&pending)?.rollback()?;
             }
-            if cancel && job.phase != Phase::Committed {
-                if !matches!(job.phase, Phase::Freeze | Phase::Writing | Phase::Upload | Phase::RejectedAdd | Phase::Abort(_)) {
-                    return Err(invalid("Confirm recovery status before cancelling"));
-                }
-                if self.lost.is_empty() && job.phase != Phase::RejectedAdd {
-                    record.clear(&pending, RotationStep::Review)?;
-                    return Ok(RecoveryStep::Review);
-                }
+            if cancel && !matches!(job.phase, Phase::Committed | Phase::Freeze | Phase::Writing | Phase::Upload | Phase::RejectedAdd | Phase::Abort(_)) {
+                return Err(invalid("Confirm recovery status before cancelling"));
             }
             let now = client.time()?;
             let auth = Some(&self.auth);
@@ -619,7 +619,9 @@ impl RecoveryPlan {
                 Ok(RecoveryStep::Review)
             };
             let mut not_joined = false;
-            if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Committed) {
+            if matches!(job.phase, Phase::Freeze | Phase::Check | Phase::RejectedAdd | Phase::Committed)
+                || cancel && self.lost.is_empty()
+            {
                 match self.confirmed(client, keys, operator, &job, true)? {
                     Confirmation::Removed => return retire(&record),
                     Confirmation::Unchanged | Confirmation::NotJoined if late_add => return Ok(RecoveryStep::Review),
@@ -792,10 +794,11 @@ impl Recovered {
             AdmissionTarget::current(&self.epoch),
             None,
             false,
-            Some(&self.head),
+            self.head.as_ref(),
         )?;
         *download = JoinDownload::default();
-        if current.pin.manifest()?.revision < natural(&tuple::<7>(&tuple::<2>(&self.head)?[0])?[1])?
+        if let Some(head) = &self.head
+            && current.pin.manifest()?.revision < natural(&tuple::<7>(&tuple::<2>(head)?[0])?[1])?
         {
             return Err(invalid("Recovery admission missing"));
         }
@@ -824,7 +827,7 @@ impl Recovered {
         let current = self.current(client, download)?;
         let preview = current.preview(backup, choices)?;
         if approval != preview.approved_content
-            && !(current.pin.hash() == hash_value("manifest", &self.head)
+            && !(self.head.as_ref().is_some_and(|head| current.pin.hash() == hash_value("manifest", head))
                 && Some(approval) == self.approval
                 && current
                     .review_at(backup, choices, self.parent)?
@@ -869,8 +872,10 @@ impl RecoveryPlan {
             {
                 return Err(invalid("Unconfirmed recovery installation"));
             }
-            let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1 {
-                Some(digest(binary(&tuple::<7>(&job.body)?[0])?))
+            let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1
+                && let Ok([entry, ..]) = tuple::<7>(&job.body)
+            {
+                Some(digest(binary(entry)?))
             } else {
                 None
             };

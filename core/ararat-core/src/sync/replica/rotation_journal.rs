@@ -111,10 +111,9 @@ impl Record {
                     continue;
                 }
                 let Ok(job) = self.job(&member.sign) else { continue };
-                if job.approval.is_some() && matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Committed)
+                if job.approval.is_some() && matches!(job.phase, Phase::Freeze | Phase::Check | Phase::RejectedAdd | Phase::Committed)
                     && job.revision == index as u64 && job.tip == roster.revision(job.revision)?.hash
-                    && job.seal == member.seal
-                    && digest(binary(&tuple::<7>(&job.body)?[0])?) == admission.hash {
+                    && job.seal == member.seal {
                     return Ok(true);
                 }
             }
@@ -133,6 +132,21 @@ impl Record {
             Ok(parent) if parent.hash == job.tip => parent,
             _ => return Ok(false),
         };
+        if let Ok(next) = roster.revision(job.revision + 1)
+            && let Some((id, member)) = next.members.iter()
+                .find(|(id, member)| !parent.members.contains_key(*id) && member.seal == job.seal)
+        {
+            if !roster.admitted_by_recovery(id) { return Err(blocked()); }
+            self.job(&member.sign)?;
+            if !roster.tip().members.contains_key(id) { return Ok(false); }
+            if lost.contains(id) { return Ok(true); }
+            return Err(invalid(&format!(
+                "Earlier recovery joined {}", crate::sync::transport::base64url(id)
+            )));
+        }
+        if job.phase == Phase::Freeze && tuple::<2>(&job.body).is_ok() {
+            return if seconds >= job.expires { Ok(false) } else { Err(blocked()) };
+        }
         let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];
         let proposed = roster.with_proposal(job.revision, binary(entry)?)?;
         let (id, member) = proposed.tip().members.iter()
@@ -141,16 +155,11 @@ impl Record {
             return Err(blocked());
         }
         self.job(&member.sign)?;
-        match roster.admission_hash(id) {
-            Some(hash) if hash == proposed.tip().hash && !roster.tip().members.contains_key(id) => Ok(false),
-            Some(hash) if hash == proposed.tip().hash && lost.contains(id) => Ok(true),
-            Some(hash) if hash == proposed.tip().hash => Err(invalid(&format!(
-                "Earlier recovery joined {}", crate::sync::transport::base64url(id)
-            ))),
-            None if job.phase != Phase::Committed && (job.tip != roster.tip().hash
-                || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) => Ok(false),
-            _ => Err(blocked()),
+        if roster.admission_hash(id).is_none() && job.phase != Phase::Committed && (job.tip != roster.tip().hash
+            || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) {
+            return Ok(false);
         }
+        Err(blocked())
     }
 
     pub(super) fn discard_orphan(&mut self, pending: &impl Writer) -> Result<()> {
