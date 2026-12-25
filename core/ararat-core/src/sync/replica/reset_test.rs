@@ -4774,6 +4774,65 @@ fn reset_limits_invalid_pages_across_restarts() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn edited_tab_remains_recoverable_after_reset_and_sync() -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut before = Workspace::default();
+    before.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    before.create_space("w", "Home", "home").unwrap();
+    let mut ops = Vec::new();
+    for (key, body) in records::project(&before)? {
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    before.create_tab("w", "https://lost.test/").unwrap();
+    let id = before.selected("w").unwrap().to_owned();
+    before.rename_tab(&id, "Original").unwrap();
+    let key = Key::v1("item", &id);
+    ops.push(Operation { key: key.clone(), verb: Verb::Delete, body: None });
+    let mut local = before.clone();
+    local.move_item(&id, "home:pinned", 0, false).unwrap();
+    local.create_tab("w", "https://selected.test/").unwrap();
+    let save = |from: &Workspace, to: &Workspace| -> Result<()> {
+        let tx = db.unchecked_transaction()?;
+        capture(&tx, from, to, None)?;
+        crate::storage::write_ops(&tx, &to.to_ops(), false)?;
+        tx.commit()?;
+        Ok(())
+    };
+    save(&before, &local)?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    mac.save_pending()?;
+    mac.image.recovery = Recovery::Matching { floor: 1, edits: mac.pending(), confirmed: false };
+    mac.save()?;
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    mac.image.state.merge_verified(dot, &[], Clock { millis: 1, counter: 0, device: dot.device }, ops)?;
+    db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+    assert!(mac.persist(Change::Reset).is_err());
+    db.execute("DROP TRIGGER interrupt", [])?;
+    let mut edited = local.clone();
+    edited.rename_tab(&id, "Edited later").unwrap();
+    save(&local, &edited)?;
+
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    let reopened = mac.local_workspace()?;
+    assert_eq!(reopened.items[&id].title.as_deref(), Some("Edited later"));
+    let relay = pages(1, initial().0.sign(&A)?);
+    relay.time.set(NOW);
+    mac.local_time = Some((sample(0).wall, sample(0).reading.unwrap()));
+    let client = Client::new(&relay, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    assert_eq!(mac.sync(&client, &READ, &READ, NOW, 128, &reopened)?, Progress::Current);
+    let notice = Notice::RestoreDiscarded {
+        key, title: "Original".into(), url: Some("https://lost.test/".into()), reason: RestoreLoss::AutomaticReset,
+    };
+    assert!(mac.local_workspace()?.items.contains_key(&id) || store.replica_notices()?.1.contains(&notice));
+    Ok(())
+}
+
 fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()> {
     let file = tempfile::NamedTempFile::new().unwrap();
     let pins = std::sync::Arc::new(Pins::default());
@@ -4917,7 +4976,7 @@ fn reset_unsent_tabs(count: usize) -> Result<()> {
     }
     let archived = tab(&mut local, "https://archived.test/");
     local.archive_item(&archived).unwrap();
-    for url in ["", "chrome://newtab/", "about:blank"] { tab(&mut local, url); }
+    for url in ["", "about:blank", "chrome://newtab/"] { tab(&mut local, url); }
     let tx = db.unchecked_transaction()?;
     capture(&tx, &before, &local, None)?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
@@ -4939,6 +4998,8 @@ fn reset_unsent_tabs(count: usize) -> Result<()> {
     assert_eq!(notices.len(), count + 1);
     assert!(notices.contains(&Notice::Matched { discarded: edits }));
     let after = Replica::open(&db, pins.as_ref())?.local_workspace()?;
+    assert!(!after.items.values().any(|item| after.is_archived(&item.id)
+        && matches!(&item.kind, crate::model::ItemKind::Tab { url, .. } if url == crate::edit::NEW_TAB_PAGE)));
     for notice in notices {
         if let Notice::RestoreDiscarded { key, title, url, reason } = notice {
             assert_eq!(reason, RestoreLoss::AutomaticReset);
