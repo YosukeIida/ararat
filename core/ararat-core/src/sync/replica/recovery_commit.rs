@@ -908,6 +908,11 @@ fn replaced_add_requires_new_approval() -> Result<()> {
 }
 
 #[test]
+fn replaced_upload_cannot_cancel_join() -> Result<()> {
+    recovery_restart("upload")
+}
+
+#[test]
 fn replaced_freeze_resumes_join() -> Result<()> {
     recovery_restart("freeze")
 }
@@ -981,7 +986,8 @@ fn recovery_restart(case: &str) -> Result<()> {
     if case != "plan" {
         let owner = g.keys.candidate()?.id;
         job.approval = Some(plan.approval);
-        if case == "add" {
+        if matches!(case, "add" | "upload") {
+            if case == "upload" { job.phase = Phase::Upload; }
             let other = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
             assert_ne!(proposal.roster, other.roster);
             job.body = array([bytes(other.roster), Value::Null, Value::Null, Value::Null, Value::Null,
@@ -1001,6 +1007,8 @@ fn recovery_restart(case: &str) -> Result<()> {
             if case == "orphan" {
                 assert!(record.verify_orphan(epoch.roster(), job.expires - 1, &[]).is_err());
                 assert!(!record.verify_orphan(epoch.roster(), job.expires, &[])?);
+                let joined = epoch.roster().with_proposal(1, &proposal.roster)?;
+                assert!(record.verify_orphan(&joined, job.expires, &[]).is_err());
                 job.phase = Phase::Check;
                 record.save(&Pending(db, pins), &keys.signing, &job, true)?;
                 assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
@@ -1008,7 +1016,21 @@ fn recovery_restart(case: &str) -> Result<()> {
             Ok(())
         })?;
         if case == "orphan" { return Ok(()); }
-        for cancel in [case == "cancel", false] {
+        if case == "freeze" {
+            let public = crypto::public_key(&operator);
+            let joined = epoch.roster().with_proposal(1, &proposal.roster)?;
+            let active = Epoch::from_roster(Arc::new(joined), 1, &g.secrets.content)?;
+            let (remove, _) = Proposal::rotation_roster(&active, &g.keys.signing,
+                &epoch.roster().tip().members, &EpochSecrets::generate()?, [8; 32], &[])?;
+            let removed = Relay(array([
+                uint(2), bytes(digest(&remove.roster)), array([bytes(&g.roster), bytes(&proposal.roster), bytes(&remove.roster)]),
+                Value::Null, g.request.provision_tuple(&g.request.sign(&operator)),
+            ]), Value::Null);
+            let former = Client::new(&removed, origin, epoch.group(), generation, keys.signing.clone())?;
+            assert!(matches!(plan.confirmed(&former, &keys, &public, &job, true)?, Confirmation::Removed));
+            assert!(plan.confirmed(&client, &keys, &[0; 32], &job, true).is_err());
+        }
+        for cancel in [matches!(case, "cancel" | "upload"), false] {
             let step = plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
                 dir.path(), cancel, |_| panic!())?;
             let RecoveryStep::Joined(done) = step else { panic!() };
