@@ -82,7 +82,14 @@ impl Intent {
     fn visits_only(&self) -> bool {
         matches!(self.action, Action::Edit) && self.ops.iter().zip(&self.before).all(|(op, before)| {
             if op.verb != Verb::Put || op.key.schema != 1 { return false; }
-            if op.key.kind == "last_selected" { return true; }
+            if op.key.kind == "last_selected" {
+                let minute = |raw: &[u8]| match records::parse(&op.key, raw) {
+                    Ok(Some(records::Body::LastSelected(at))) => Some(at),
+                    _ => None,
+                };
+                return matches!((before.as_deref().and_then(minute), op.body.as_deref().and_then(minute)),
+                    (Some(old), Some(new)) if new.saturating_sub(old) < 60);
+            }
             let (Ok(Some(mut old)), Ok(Some(new))) = (
                 item_body(&op.key, before.as_deref()), item_body(&op.key, op.body.as_deref())
             ) else { return false };
@@ -198,15 +205,15 @@ impl Pace {
     pub(super) fn observe(&mut self, image: &Image, now: u64) -> Option<u64> {
         let mut queued = image.queue.iter().skip(usize::from(image.attempt.is_some()))
             .rev().filter(|i| i.sendable_edit());
-        if queued.clone().next().is_none() {
+        let Some(tail) = queued.clone().find(|i| !i.visits_only()) else {
             if image.attempt.is_some() { return Some(now.max(self.jitter_until)); }
+            if queued.next().is_some() {
+                self.window = None;
+                return Some(self.last.saturating_add(300).max(now).max(self.jitter_until));
+            }
             self.window = None;
             self.limit = None;
             return None;
-        }
-        let Some(tail) = queued.clone().find(|i| !i.visits_only()) else {
-            self.window = None;
-            return Some(self.last.saturating_add(300).max(now).max(self.jitter_until));
         };
         let edit = *tail.edits.keys().next().unwrap();
         let (id, first, latest) = self.window
@@ -309,6 +316,11 @@ impl Pace {
         };
         self.limit = limit;
         self.save(db)?;
+        if limit.is_none() && self.jitter_until <= now && self.window.is_none()
+            && due.is_some_and(|at| at > now)
+        {
+            return Ok(Some(Progress::Current));
+        }
         let mut at = due.unwrap_or(now).max(self.jitter_until);
         match limit {
             Some(Limit::Validation) => return Err(invalid("Unexpected validation limit")),
