@@ -1,11 +1,16 @@
 ---
 id: TASK-095
 title: バックアップから戻した Mac の置き換えの画面の文を，利用者の言葉にする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-18T07:01:58Z'
-labels: []
+updated_date: '2026-12-25T01:39:06Z'
+labels:
+  - unit:restored-mac-text
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/restored-mac-text.md
 ordinal: 101000
 ---
 
@@ -22,3 +27,9 @@ replacepins-1.md の画面案を design が採った（replace-design-1.md）．
 - [ ] #3 確認済みの履歴に届かないときは上の文で止まり，送信しない
 - [ ] #4 端末 ID の全文は確認画面だけに出る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．土台は Preview の後の同期の仕事をまとめた版（after-sync）
+<!-- SECTION:NOTES:END -->
