@@ -4,7 +4,7 @@ title: 30 日以上離れた Mac が自動で作り直した時も，失った�
 status: Review
 assignee: []
 created_date: '2026-12-24T23:48:37Z'
-updated_date: '2026-12-25T01:11:47Z'
+updated_date: '2026-12-25T02:10:51Z'
 labels:
   - unit:lost-tab-notices-3
 dependencies:
@@ -50,4 +50,6 @@ owner に聞いていること: A. 今のままか，B. 失ったタブの題名
 2026-12-25: 再レビュー（reports/review-200b.txt）で，途中で終わった作り直しの後に編集したタブが，次の同期で知らせなしに消えると分かった．残ったタブの知らせを外す処理を，丸ごと削って直す．まれに余分な知らせが出るのは受け入れる．子（Codex）に渡した
 
 2026-12-25: 直した（lost-tab-notices-3，bc9ea3e4）．知らせを外す処理を削り，途中で終わった後の処理を元の形に戻した．core 180 件が合格．画面のコードは，Swift 176 件が合格した版から変わっていない．親が差分を読み，問題なし．残りは中継の試験
+
+2026-12-25: まとめた版の中継の試験で lost_reimport_before_profile_deletion が初めて流れ，失敗した．元の仕事だけの版でも同じ．製品ではなく試験の前提の誤り: 表示中の Space のプロファイルの行だけが Archive に出るのに，そのプロファイルの Space が無い窓から Clear していた．直して合格（59b8dd13）
 <!-- SECTION:NOTES:END -->
