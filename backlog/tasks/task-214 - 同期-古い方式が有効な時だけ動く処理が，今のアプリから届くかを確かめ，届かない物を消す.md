@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T19:44:31Z'
+updated_date: '2026-12-25T19:46:21Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -83,4 +83,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 落ちた 20 件の判定（reports/world-failures-final.txt）: 今の同期の不具合が 2 つ（TASK-227 並べ替えが移動を取り消す，TASK-228 入れ物の入れ替えで同期が止まる），仕様の違いが 15 件（期待を直して戻した），土台の作り方が 2 件
 
 2026-12-26: 今の同期で動くようにした古い試験（sync_tree 37，sync_no_space 1，sync_shortcuts 2，古い仕組みだけを見る 14）を develop に統合した
+
+2026-12-26: 4-2（古い復旧，鍵の交代，v1 の要求）を develop に統合した（071720f7，製品 583 行の削除）．消した試験 7 件の対応は親が確認した．次の全試験のまとまりで中継と乱数を流す．次は 4-3．その前に，残りの古い試験の file（sync_reorder は TASK-227 で移している）を今の同期の土台へ移す
 <!-- SECTION:NOTES:END -->
