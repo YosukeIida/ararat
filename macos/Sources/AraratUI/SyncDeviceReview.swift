@@ -158,6 +158,7 @@ extension WorkspaceSyncStatus {
             return Self.changedReview
         default: break
         }
+        if let damage { return damage.message }
         if restoredWriter != nil {
             if let replacementCheckHeading { return replacementCheckHeading }
             if failureKind == .replacementHistoryNotCovered { return error }
@@ -180,6 +181,22 @@ extension WorkspaceSyncStatus {
             }
             return name.map { "Removing “\($0)”…" } ?? "Changing the recovery phrase…"
         }
+    }
+}
+
+extension SyncLocalDamage {
+    var message: String {
+        "Ararat can’t read some of the sync data saved on this Mac. " + (self == .position
+            ? "Your spaces, tabs and unsent edits stay on this Mac."
+            : "Your spaces and tabs stay on this Mac, including tabs you added.")
+    }
+
+    var consequence: String {
+        if self == .position {
+            return "Ararat will remove the damaged record. If asked, choose Review Replacement to sync again. Without this record, Ararat can’t tell whether the sync server is hiding newer changes."
+        }
+        let deleted = self == .state ? " Tabs you deleted on other Macs may also come back on all your Macs." : ""
+        return "You’ll need another Mac in the group or the recovery phrase. If this is the only Mac in the group, you’ll need the recovery phrase. Items you deleted here may come back if the deletion wasn’t sent.\(deleted) Afterward, remove this Mac’s earlier entry under Devices."
     }
 }
 

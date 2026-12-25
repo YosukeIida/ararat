@@ -515,7 +515,7 @@ private func statusDatabasePath() throws -> String {
     let join = try #require(controls.components(separatedBy: "case .join(let removal, let preview):").last?
         .components(separatedBy: "case .replacement(let review").first)
     #expect(join.contains("SyncRemovalSummary(removal)") && !join.contains("keep"))
-    for label in ["Pair a Mac", "Pair with another Mac", "Show Recovery Phrase", "Join with a recovery phrase", "Remove…", "Change Recovery Phrase…", "Review Replacement…"] {
+    for label in ["Pair a Mac", "Pair with another Mac", "Show Recovery Phrase", "Join with a recovery phrase", "Remove…", "Change Recovery Phrase…", "Review Replacement…", "Repair Sync…"] {
         #expect(controls.contains("Button(\"\(label)\""))
     }
     for action in ["Re-enroll",
