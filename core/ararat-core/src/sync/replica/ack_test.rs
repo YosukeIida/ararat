@@ -1756,3 +1756,32 @@ fn rejoin_after_the_previous_state_changes_requires_new_approval() {
     });
     assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
 }
+
+#[test]
+fn installing_a_backup_with_a_previous_state_over_a_fresh_store_requires_new_approval() -> Result<()> {
+    let backup_dir = tempfile::tempdir()?;
+    let backup = backup_dir.path().join("backup.sqlite");
+    drop(crate::storage::Store::open(&backup).unwrap());
+    let (state, _, _) = crate::sync::initial::retired_tab();
+    let (_, directory, pin) = initial();
+    let map = Map { items: BTreeMap::new(), bitmap: vec![] };
+    {
+        let db = Connection::open(&backup)?;
+        Replica::install(&db, &Pins::default(), pin, directory, map.clone(), (*state).clone())?;
+    }
+    let backup_workspace = crate::storage::load(&Connection::open(&backup)?)?;
+    let target_dir = tempfile::tempdir()?;
+    let target_path = target_dir.path().join("local.sqlite");
+    let (store, _) = crate::storage::Store::open_pinned(&target_path, None, std::sync::Arc::new(Pins::default())).unwrap();
+    store.write_confirmed(backup_workspace.to_ops())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let creator = Creator {
+        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+    };
+    let choices = Default::default();
+    let approval = creator.preview(&backup, &choices)?.approved_content;
+    let result = creator.install_as(&store, &backup, &choices, approval, Some(&[]));
+    assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
+    Ok(())
+}

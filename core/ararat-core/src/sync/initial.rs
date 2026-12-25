@@ -2347,3 +2347,121 @@ fn rejoining_preserves_archived_folders_splits_and_their_ordered_tabs() {
         }
     }
 }
+
+#[cfg(test)]
+fn deleted_item_remote(state: &State, key: &Key) -> State {
+    let mut remote = state.clone();
+    let delete = Operation { key: key.clone(), verb: Verb::Delete, body: None };
+    let device = [2; 32];
+    remote
+        .merge_verified(
+            Dot { epoch: 1, device, seq: 1 }.into(),
+            &[],
+            Clock { millis: 2, counter: 0, device },
+            records::expand(&delete, Some(&remote_records(state)[key])).unwrap(),
+        )
+        .unwrap();
+    remote
+}
+
+#[test]
+fn rejoining_keeps_a_tab_that_only_inherits_archive_after_a_remote_deletion() {
+    let profile = ProfileId([4; 16]);
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), profile);
+    shared.create_space("w", "Extra", "extra").unwrap();
+    shared.create_tab("w", "https://example.test/").unwrap();
+    let tab = shared.selected("w").unwrap().to_owned();
+    shared.move_item(&tab, "extra:pinned", 0, false).unwrap();
+    shared.create_folder("folder", "Folder", "extra:pinned", 0, &[tab.clone()]).unwrap();
+    shared.retired_profiles.insert(profile);
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &shared, 1);
+    let local = previous.workspace(&Workspace::default()).unwrap();
+    let before = items(&records::project(&local).unwrap()).unwrap();
+    assert_eq!(before[&tab].state, records::ItemState::Live);
+    assert_eq!(before["folder"].state, records::ItemState::Archived);
+    let key = Key::v1("item", &tab);
+    let remote = deleted_item_remote(&previous, &key);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&tab);
+    assert_ne!(mapped, tab);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
+}
+
+#[test]
+fn rejoining_keeps_deleted_archived_folders_and_splits_separate() {
+    for split in [false, true] {
+        let (_, base_local, id) = retired_tab();
+        let mut local = base_local;
+        local.items.get_mut(&id).unwrap().kind = if split {
+            ItemKind::Split { orientation: crate::model::Orientation::Horizontal, width_factors: vec![] }
+        } else {
+            ItemKind::Folder
+        };
+        let mut previous = LogState::default();
+        publish_for_preview(&mut previous, &local, 1);
+        let key = Key::v1("item", &id);
+        let remote = deleted_item_remote(&previous, &key);
+        let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+        let mapped = review.mapping.id(&id);
+        assert_ne!(mapped, id, "split={split}");
+        assert!(review.added.contains(&Key::v1("item", &mapped)), "split={split}");
+    }
+}
+
+#[test]
+fn rejoining_does_not_match_an_archived_tab_from_a_previous_profile() {
+    let (_, base_local, id) = retired_tab();
+    let new_profile = ProfileId([5; 16]);
+    let mut previous_local = base_local.clone();
+    previous_local.retired_profiles.insert(new_profile);
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &previous_local, 1);
+    let mut local = base_local;
+    local.retired_profiles.insert(new_profile);
+    local.items.get_mut(&id).unwrap().profile_id = Some(new_profile);
+    let key = Key::v1("item", &id);
+    let remote = deleted_item_remote(&previous, &key);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&id);
+    assert_ne!(mapped, id);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
+}
+
+#[test]
+fn rejoining_does_not_match_an_archived_tab_from_a_previous_record_of_another_kind() {
+    let (_, local, id) = retired_tab();
+    let mut previous_workspace = local.clone();
+    previous_workspace.items.get_mut(&id).unwrap().kind = ItemKind::Folder;
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &previous_workspace, 1);
+    let mut remote_workspace = local.clone();
+    let tab = remote_workspace.items.get_mut(&id).unwrap();
+    tab.lifecycle = crate::model::Lifecycle::Open;
+    tab.archive = None;
+    tab.membership.parent = Some("extra:today".into());
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &remote_workspace, 1);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&id);
+    assert_ne!(mapped, id);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
+}
+
+#[test]
+fn rejoining_does_not_match_an_archived_tab_with_a_live_shared_record_of_another_kind() {
+    let (previous, local, id) = retired_tab();
+    let mut remote_workspace = local.clone();
+    let peer = remote_workspace.items.get_mut(&id).unwrap();
+    peer.kind = ItemKind::Folder;
+    peer.lifecycle = crate::model::Lifecycle::Open;
+    peer.archive = None;
+    peer.membership.parent = Some("extra:today".into());
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &remote_workspace, 1);
+    let review = replica_preview([1; 16], &local, &Choices::default(), &remote, Some(&previous)).unwrap();
+    let mapped = review.mapping.id(&id);
+    assert_ne!(mapped, id);
+    assert!(review.added.contains(&Key::v1("item", &mapped)));
+}
