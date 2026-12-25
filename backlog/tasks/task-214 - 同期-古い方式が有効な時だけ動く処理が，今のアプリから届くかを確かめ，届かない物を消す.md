@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T14:45:06Z'
+updated_date: '2026-12-25T16:07:19Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -69,4 +69,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 ��3 番目のまとまり）．残りは，古い送受信とチェックポイント，write_local と store.rs の分岐，enable_sync と sync_enabled
 
 2026-12-25: 設計書の古い記述を消した（DeepSeek が 1 回で完了）．まだコードに残る古い処理の記述の一覧は reports/old-protocol-docs.txt
+
+2026-12-26: 4 番目（古い送受信とチェックポイント）は，先に読むだけの調査で単位の切り方と試験の対応を決める（DeepSeek，old-log-survey）
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: 復旧の取り消しの返事を失い，Keychain の計画も失うと�
 status: Review
 assignee: []
 created_date: '2026-12-25T14:44:23Z'
-updated_date: '2026-12-25T16:00:45Z'
+updated_date: '2026-12-25T16:07:19Z'
 labels:
   - unit:orphan-abort
 dependencies: []
@@ -27,4 +27,6 @@ ordinal: 230000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 再現した（試験 orphan_recovery_abort）．親が 1 条件を足して直した．子（Claude）がレビュー中
+
+2026-12-26: レビューは合格（reports/orphan-abort-review.txt）．全試験を流している
 <!-- SECTION:NOTES:END -->
