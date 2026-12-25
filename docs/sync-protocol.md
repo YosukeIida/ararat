@@ -148,6 +148,8 @@ The macOS adapter uses a non-synchronizable, device-only data-protection Keychai
 
 Settings displays both writer IDs before replacement. Its additive preview uses a SQLite backup of the restored records. When independent pins survive, the client verifies ancestry before presenting the preview and again during installation. Without pins it displays the rollback limitation. Approval replaces the writer under the new identity. A fresh SQLite backup keeps the restored records and unsent intents.
 
+Offer repair only when a check of the local database, pin and credentials finds unreadable or inconsistent data. A relay response never triggers it. After confirmation, remove credentials if needed, then unreadable replica state, then the pin. Keep readable replica state as the baseline for rejoining. A valid pin at or above the local floor is not damage. Skip the check while recovery or pairing is unfinished. Between saving the replica and saving the new credentials, a healthy Mac looks like one that lost its keys, and removing the replica state or pin then would leave the recovery unable to finish. A Keychain read error is not a missing entry. Run the check again immediately before removing anything, and stop if the result changed.
+
 In the [state protocol](sync-redesign.md), replacing a copy older than the collection boundary always verifies the chain from that boundary to the head. The range from the copy to the boundary cannot be verified. Section 1 of that document lists the copies made before or during a key rotation that cannot be replaced. Section 4 describes what happens when the relay reports a false collection floor.
 
 ## 5. Device removal and epoch transition
