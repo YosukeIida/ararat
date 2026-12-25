@@ -2395,6 +2395,34 @@ fn rejoin_keeps_unsent_children_in_today_unless_the_space_is_deleted() -> Result
 }
 
 #[test]
+fn rejoin_after_reordering_a_folder_keeps_its_deleted_tabs_deleted() -> Result<()> {
+    let mut local = rejoin_workspace();
+    let id = local.selected("w").unwrap().to_owned();
+    local.create_folder("folder", "Folder", "extra:pinned", 0, std::slice::from_ref(&id)).unwrap();
+    local.create_folder("other", "Other", "extra:pinned", 1, &[]).unwrap();
+    let mut previous = State::default();
+    publish_rejoin(&mut previous, &Workspace::default(), &local, 1, None)?;
+    let mut shared = local.clone();
+    shared.delete_folder("folder").unwrap();
+    assert!(shared.is_archived(&id));
+    let mut retained = previous.clone();
+    publish_rejoin(&mut retained, &local, &shared, 2, None)?;
+    let mut collected = retained.clone();
+    collected.replace_verified(vec![], "item", "folder")?;
+    local.move_item("folder", "extra:pinned", 1, false).unwrap();
+    for remote in [&retained, &collected] {
+        let preview = crate::sync::initial::replica_preview(
+            [42; 16], &local, &Default::default(), remote, Some(&previous),
+        )?;
+        assert!(preview.ready());
+        assert!(preview.rejoin.removed.contains(&Key::v1("item", &id)));
+        assert_eq!(preview.mapping.id(&id), id);
+        assert!(!preview.added.iter().any(|key| key.id == id));
+    }
+    Ok(())
+}
+
+#[test]
 fn rejoin_keeps_a_manually_closed_pane_when_the_split_expires() -> Result<()> {
     use crate::sync::initial::replica_preview;
     let mut base = rejoin_workspace();

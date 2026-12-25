@@ -424,12 +424,12 @@ fn reconcile_rejoin(
         }
         let automatic = !split && archived && !was_archived && local.ancestors(id)
             .find_map(|a| a.archive.as_ref()).is_some_and(|info| info.source == "automatic");
-        let shared_archive = shared_archived
-            && (gone || !split && !archived && known_space
-                || local.ancestors(id).any(|a| deleted.contains(&Key::v1("item", &a.id))));
+        let archived_by_deletion = shared_archived
+            && (gone || local.ancestors(id).any(|a| deleted.contains(&Key::v1("item", &a.id))));
+        let shared_archive = archived_by_deletion || shared_archived && !split && !archived && known_space;
         let follow_peer = !split && peer.is_some() && (gone || automatic);
         if !deleted.contains(&key) && !shared_archive && !follow_peer { continue; }
-        if !split && peer.is_some() && local.ancestors(id).skip(1).any(|parent| {
+        if !split && peer.is_some() && !archived_by_deletion && local.ancestors(id).skip(1).any(|parent| {
             current.get(&parent.id).is_some_and(|row| {
                 prior_items.get(&parent.id).is_none_or(|old| !old.same_placement(row))
             })
