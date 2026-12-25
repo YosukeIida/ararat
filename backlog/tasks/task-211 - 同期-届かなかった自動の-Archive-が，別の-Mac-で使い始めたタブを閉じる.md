@@ -1,17 +1,17 @@
 ---
 id: TASK-211
 title: '同期: 届かなかった自動の Archive が，別の Mac で使い始めたタブを閉じる'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-25T00:28:02Z'
-updated_date: '2026-12-25T01:24:50Z'
+updated_date: '2026-12-25T01:35:20Z'
 labels:
-  - unit:stale-auto-archive
+  - unit:stale-auto-archive-2
 dependencies:
   - TASK-182
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/stale-auto-archive.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/stale-auto-archive-2.md
 priority: medium
 ordinal: 217000
 ---
@@ -36,4 +36,7 @@ ordinal: 217000
 2026-12-25: 子（Codex）に渡した．土台は TASK-177 と 182 の版
 
 2026-12-25: 実装が完了（ea8284f2）．受信した後，中継で成立していない自動の Archive を最新の状態で判定し直し，期限切れの物だけを送る．144 件が合格と報告．子（Claude）がレビュー中
+
+2026-12-25: レビュー（reports/review-211.txt）で，アプリの経路で直っていることは確かめた．統合を止める指摘が 1 件: 片方のペインを閉じた分割があると，判定し直しがエラーになり，その Mac の送受信が止まり続ける．子（Codex）が直している
+- 後で: まだ署名していない自動の Archive は，別の Mac が期限の設定を延ばしても取り消されない（前からある）
 <!-- SECTION:NOTES:END -->
