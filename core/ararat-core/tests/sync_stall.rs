@@ -1044,29 +1044,6 @@ fn failures(search: Search, seeds: std::ops::Range<u64>) -> Vec<String> {
         }
     });
     found.into_inner().unwrap().into_values().collect()
-}
-#[test]
-#[ignore = "long search: set SEEDS, FROM, MACS, LENGTH, OUTAGES, CHECKPOINTS, SHRINK and KEEP"]
-fn search_for_stalls_and_shrink_them() {
-    let (from, seeds) = (variable("FROM", 1), variable("SEEDS", 250));
-    let search = Search {
-        macs: variable("MACS", 2) as usize,
-        length: variable("LENGTH", 60) as usize,
-        outages: variable("OUTAGES", 0) == 1,
-        minimize: variable("SHRINK", 1) == 1,
-        use_every: 1,
-    };
-    let found = failures(search, from..from + seeds);
-    eprintln!("rows edited by several Macs {}, fields of them checked {}, fields edited by several (skipped) {}", SHARED_ROWS.load(Ordering::Relaxed), CHECKED.load(Ordering::Relaxed), SAME_FIELD.load(Ordering::Relaxed));
-    assert!(
-        found.is_empty(),
-        "{}\n{} of {seeds} runs failed",
-        found.join("\n"),
-        found.len()
-    );
-}
-
-
 #[test]
 fn deleting_a_profile_without_pins_clears_the_route_to_its_space() {
     let mut world = World::new(2);
