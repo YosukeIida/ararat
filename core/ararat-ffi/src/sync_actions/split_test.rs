@@ -7716,24 +7716,12 @@ fn retired_profile_edits(seed: u64, action: AfterDeletion) {
         assert_eq!(drain(&a, &mac, &current), 0);
         assert_eq!(drain(&b, &other, &joined), 0);
     }
-    let mut copies = None;
     for store in [&a, &b, &c] {
         let v = store.store.replica_local().unwrap();
         assert!(v.retired_profiles.contains(&deleted));
         let mut actual = tabs(store);
         actual.sort();
-        assert!(expected.iter().all(|id| actual.binary_search(id).is_ok()));
-        let task_167_copies: Vec<_> = actual.into_iter().filter(|id| expected.binary_search(id).is_err()).map(|id| {
-            let copy = &v.items[&id];
-            assert!(sent && id.starts_with("sync-") && v.is_archived(&id) && v.space_of(&id).is_none());
-            assert!(items.iter().any(|source| {
-                let original = &v.items[source];
-                original.profile_id == Some(deleted) && original.kind == copy.kind && original.title == copy.title
-            }));
-            (id, copy.kind.clone(), copy.title.clone())
-        }).collect();
-        assert!(task_167_copies.len() < items.len());
-        assert_eq!(copies.get_or_insert_with(|| task_167_copies.clone()), &task_167_copies);
+        assert_eq!(actual, expected);
         assert!(items.iter().all(|id| v.is_archived(id)));
         assert!(!v.spaces.iter().any(|s| s.id == "extra" || s.id == "named"));
         assert!(store.routing().rules.is_empty());

@@ -1943,7 +1943,7 @@ fn publish_for_preview(state: &mut LogState, shared: &Workspace, seq: u64) {
     let ops = records::project(shared)
         .unwrap()
         .into_iter()
-        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "item" | "routing_rule"))
+        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "profile_deletion" | "item" | "routing_rule"))
         .map(|(key, raw)| Operation {
             key,
             verb: if seq == 1 { Verb::Create } else { Verb::Put },
@@ -2118,5 +2118,27 @@ fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
             let wanted: Vec<_> = expected.children(parent).iter().map(|item| item.id.as_str()).collect();
             assert_eq!(actual, wanted, "{case} {choice:?}");
         }
+    }
+}
+
+#[test]
+fn rejoining_preserves_tabs_archived_by_profile_deletion() {
+    let profile = ProfileId([4; 16]);
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), profile);
+    shared.create_space("w", "Extra", "extra").unwrap();
+    shared.create_tab("w", "https://example.test/").unwrap();
+    let id = shared.selected("w").unwrap().to_owned();
+    shared.retired_profiles.insert(profile);
+    let mut state = LogState::default();
+    publish_for_preview(&mut state, &shared, 1);
+    let mut local = state.workspace(&Workspace::default()).unwrap();
+    assert!(local.is_archived(&id));
+    for _ in 0..3 {
+        let review = replica_preview([1; 16], &local, &Choices::default(), &state).unwrap();
+        assert!(review.ready(), "{:?}", review.conflicts);
+        assert_eq!(review.mapping.id(&id), id);
+        assert!(!review.added.iter().any(|key| key.kind == "item"));
+        local = state.workspace(&local).unwrap();
     }
 }
