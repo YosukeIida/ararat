@@ -1,10 +1,10 @@
 ---
 id: TASK-200
 title: 30 日以上離れた Mac が自動で作り直した時も，失ったタブを知らせる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T23:48:37Z'
-updated_date: '2026-12-25T00:02:50Z'
+updated_date: '2026-12-25T00:17:20Z'
 labels:
   - unit:lost-tab-notices
 dependencies:
@@ -36,4 +36,6 @@ owner に聞いていること: A. 今のままか，B. 失ったタブの題名
 2026-12-25 owner の決定: B．失ったタブの題名と URL を，今ある知らせと同じ形で Settings の Sync に出し，開き直せるようにする．TASK-159 の残りと同じコードなので，1 つの子に一緒に渡す．TASK-131（知らせ）と TASK-201（作り直し）が同じファイルを変えているので，その後に始める
 
 2026-12-25: 200 と 159 の残りを 1 つの子（Codex）に渡した．土台は 131 と 201 を合わせた版
+
+2026-12-25: 実装が完了（451305b2）．500 件を失った時の保存は約 11 ms．子（Claude）がレビューと Swift の試験をしている．中継の試験は乱数の後
 <!-- SECTION:NOTES:END -->

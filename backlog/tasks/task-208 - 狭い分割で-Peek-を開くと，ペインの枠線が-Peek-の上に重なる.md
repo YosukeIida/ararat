@@ -1,11 +1,16 @@
 ---
 id: TASK-208
 title: 狭い分割で Peek を開くと，ペインの枠線が Peek の上に重なる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T00:05:03Z'
-labels: []
+updated_date: '2026-12-25T00:17:20Z'
+labels:
+  - unit:split-peek-border
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/split-peek-border.md
 priority: medium
 ordinal: 214000
 ---
@@ -20,3 +25,9 @@ ordinal: 214000
 <!-- AC:BEGIN -->
 - [ ] #1 分割で Peek を開いた時，枠線が Peek の上に出ない．Peek を閉じると，枠線が今までどおり出る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 208 と 210 を 1 つの子（Codex）に渡した
+<!-- SECTION:NOTES:END -->
