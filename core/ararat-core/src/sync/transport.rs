@@ -172,10 +172,11 @@ pub struct RotationLease {
 }
 
 const ROTATION_CHUNKS: u64 = 998;
+pub(super) const MAX_ROTATION_LEASE_FROM_SIGNATURE: u64 = 1800 + 120;
 
 fn rotation_expiry(value: &Value, signed_at: u64) -> Result<u64> {
     let expires = natural(value)?;
-    if expires <= signed_at || expires - signed_at > 1800 + 120 {
+    if expires <= signed_at || expires - signed_at > MAX_ROTATION_LEASE_FROM_SIGNATURE {
         return Err(invalid("Invalid rotation lease expiry"));
     }
     Ok(expires)

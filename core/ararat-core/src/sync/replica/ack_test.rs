@@ -2517,3 +2517,404 @@ fn rejoin_keeps_a_restored_tab_that_expired_again() -> Result<()> {
     assert!(review.added.contains(&Key::v1("item", &review.mapping.id(&tab))));
     Ok(())
 }
+
+
+fn first_join_workspace() -> Workspace {
+    let mut ws = rejoin_workspace();
+    let tab = ws.selected("w").unwrap().to_owned();
+    let mut item = ws.items.remove(&tab).unwrap();
+    item.id = "spec".into();
+    ws.items.insert("spec".into(), item);
+    ws.windows.get_mut("w").unwrap().selected = Some("spec".into());
+    ws.last_selected.clear();
+    ws.set_tab_url("spec", "https://spec.test/").unwrap();
+    for (id, url) in [("one", "https://one.test/"), ("two", "https://two.test/")] {
+        let mut item = ws.items["spec"].clone();
+        item.id = id.into();
+        item.membership.order = format!("{}{id}", item.membership.order);
+        let crate::model::ItemKind::Tab { url: page, .. } = &mut item.kind else { unreachable!() };
+        *page = url.into();
+        ws.items.insert(id.into(), item);
+    }
+    ws.create_folder("folder", "Folder", "extra:pinned", 0, &["spec".into()]).unwrap();
+    ws
+}
+
+fn with_split(ws: &mut Workspace) {
+    let split = ws.make_split("two", "one", crate::model::SplitSide::Right).unwrap().1.split;
+    let mut row = ws.items.remove(&split).unwrap();
+    row.id = "split".into();
+    ws.items.insert("split".into(), row);
+    for id in ["one", "two"] {
+        ws.items.get_mut(id).unwrap().membership.parent = Some("split".into());
+    }
+    ws.move_item("split", "folder", 0, false).unwrap();
+}
+
+fn on_another_mac(ws: &Workspace) -> Workspace {
+    let mut other = ws.clone();
+    let id = crate::model::ProfileId([5; 16]);
+    other.profile_bindings.insert("Default".into(), id);
+    for item in other.items.values_mut() {
+        if item.profile_id.is_some() { item.profile_id = Some(id); }
+    }
+    other
+}
+
+struct FirstJoin {
+    store: crate::storage::Store,
+    here: Workspace,
+    there: Workspace,
+    path: std::path::PathBuf,
+    pins: std::sync::Arc<Pins>,
+    _dir: tempfile::TempDir,
+}
+
+fn first_join(
+    shared: &Workspace, local: &Workspace,
+    mut answer: impl FnMut(&crate::sync::initial::Conflict) -> crate::sync::initial::Choice,
+) -> Result<(FirstJoin, Vec<(String, String)>)> {
+    use crate::sync::initial::{Choices, Resolution, publication_operations, remote_records};
+    let mut state = State::default();
+    if !shared.spaces.is_empty() { publish_rejoin(&mut state, &Workspace::default(), shared, 1, None)?; }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("joining.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    store.write_confirmed(local.to_ops())?;
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let creator = Creator {
+        pairing: None, pin, directory, map: Map::default(), state: state.clone(), group: [42; 16], client: &client,
+    };
+    let mut choices = Choices::default();
+    for (name, id) in &local.profile_bindings {
+        if let Some(to) = shared.profile_bindings.get(name) && to != id {
+            choices.profiles.insert(crate::sync::wire::hex(&id.0), crate::sync::wire::hex(&to.0));
+        }
+    }
+    let mut asked = vec![];
+    let preview = loop {
+        let preview = creator.preview(&backup, &choices)?;
+        if preview.ready() { break preview; }
+        assert!(asked.len() < 40, "{:?}", preview.conflicts);
+        assert!(!preview.conflicts.is_empty(), "{:?}", preview.too_large);
+        choices = preview.choices.clone();
+        let q = &preview.conflicts[0];
+        asked.push((q.key.id.clone(), q.field.clone()));
+        let choice = answer(q);
+        if q.field == "directory" {
+            choices.directories.insert(q.key.id.clone(), "Profile 2".into());
+        } else {
+            choices.values.push(Resolution { key: q.key.clone(), field: q.field.clone(), choice });
+        }
+    };
+    let mut after = state.clone();
+    let seen: Vec<_> = (!shared.spaces.is_empty()).then(|| Dot { epoch: 1, device: [1; 32], seq: 1 }.into()).into_iter().collect();
+    for (n, ops) in preview.batches.iter().enumerate() {
+        let device = [2; 32];
+        let seq = n as u64 + 1;
+        let clock = Clock { millis: seq + 1, counter: 0, device };
+        let current = remote_records(&after);
+        let mut fields = vec![];
+        for op in publication_operations(ops.clone(), &current, clock)? {
+            fields.extend(records::expand(&op, current.get(&op.key).map(Vec::as_slice))?);
+        }
+        after.merge_verified(Dot { epoch: 1, device, seq }.into(), &seen, clock, fields)?;
+    }
+    let there = after.workspace(shared)?;
+    creator.install(&store, &backup, &choices, preview.approved_content)?;
+    let installed = store.replica_local()?;
+    installed.check_tree().unwrap();
+    let here = after.workspace(&installed)?;
+    here.check_tree().unwrap();
+    Ok((FirstJoin { store, here, there, path, pins, _dir: dir }, asked))
+}
+
+fn same_on_both_macs(join: &FirstJoin, case: &str) -> Result<()> {
+    let rows = |ws: &Workspace| -> Result<BTreeMap<Key, serde_json::Value>> {
+        let mut rows = BTreeMap::new();
+        for (key, raw) in records::project(ws)? {
+            if !matches!(key.kind.as_str(), "last_selected" | "profile_name") { rows.insert(key, serde_json::from_slice(&raw)?); }
+        }
+        Ok(rows)
+    };
+    let (here, there) = (rows(&join.here)?, rows(&join.there)?);
+    for key in here.keys().chain(there.keys()) {
+        assert_eq!(here.get(key), there.get(key), "{case} {key:?}");
+    }
+    Ok(())
+}
+
+fn pages(ws: &Workspace, archived: bool) -> Vec<String> {
+    let mut urls: Vec<_> = ws.items.values().filter(|item| ws.is_archived(&item.id) == archived)
+        .filter_map(|item| match &item.kind {
+            crate::model::ItemKind::Tab { url, .. } => Some(url.clone()),
+            _ => None,
+        }).collect();
+    urls.sort();
+    urls
+}
+
+#[test]
+fn first_join_asks_once_about_a_url_when_both_macs_deleted_the_space() -> Result<()> {
+    use crate::sync::initial::Choice;
+    for split in [false, true] {
+        for changed in ["one", "spec"] {
+            let mut base = first_join_workspace();
+            if split { with_split(&mut base); }
+            let mut shared = base.clone();
+            let mut local = on_another_mac(&base);
+            local.set_tab_url(changed, "https://local.test/").unwrap();
+            shared.delete_space("extra").unwrap();
+            local.delete_space("extra").unwrap();
+            for choice in [Choice::Local, Choice::Remote, Choice::KeepBoth] {
+                let case = format!("{split} {changed} {choice:?}");
+                let (join, asked) = first_join(&shared, &local, |_| choice)?;
+                assert_eq!(asked, [(changed.to_owned(), "kind.url".to_owned())], "{case}");
+                let mut expected = pages(if choice == Choice::Local { &local } else { &shared }, true);
+                if choice == Choice::KeepBoth {
+                    expected.push("https://local.test/".into());
+                    expected.sort();
+                }
+                assert_eq!(pages(&join.here, true), expected, "{case}");
+                assert!(pages(&join.here, false).is_empty(), "{case}");
+                same_on_both_macs(&join, &case)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn first_join_keeps_one_archived_row_when_one_mac_moved_it_before_deleting_the_space() -> Result<()> {
+    for row in ["split", "spec"] {
+        for here in [false, true] {
+            let mut base = first_join_workspace();
+            with_split(&mut base);
+            let mut shared = base.clone();
+            let mut local = on_another_mac(&base);
+            let moved = if here { &mut local } else { &mut shared };
+            let order = moved.items[row].membership.order.clone();
+            moved.move_item(row, "extra:pinned", 0, false).unwrap();
+            let at = if row == "split" { 1 } else { 0 };
+            moved.move_item(row, "folder", at, false).unwrap();
+            assert_ne!(moved.items[row].membership.order, order);
+            shared.delete_space("extra").unwrap();
+            local.delete_space("extra").unwrap();
+            let case = format!("{row} {here}");
+            let (join, asked) = first_join(&shared, &local, |q| panic!("{q:?}"))?;
+            assert!(asked.is_empty());
+            assert_eq!(pages(&join.here, true), pages(&shared, true), "{case}");
+            assert_eq!(join.here.items[row].membership.parent, shared.items[row].membership.parent, "{case}");
+            assert_eq!(join.here.items[row].membership.order, shared.items[row].membership.order, "{case}");
+            same_on_both_macs(&join, &case)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn first_join_uses_the_latest_archive_time_of_rows_both_macs_archived() -> Result<()> {
+    for newer_here in [false, true] {
+        let mut base = first_join_workspace();
+        with_split(&mut base);
+        let mut shared = base.clone();
+        let mut local = on_another_mac(&base);
+        shared.delete_space("extra").unwrap();
+        local.delete_space("extra").unwrap();
+        let at = NOW * 1000;
+        shared.items.get_mut("folder").unwrap().lifecycle_changed_at = at - u64::from(newer_here) * 1000;
+        local.items.get_mut("folder").unwrap().lifecycle_changed_at = at - u64::from(!newer_here) * 1000;
+        let (join, _) = first_join(&shared, &local, |q| panic!("{q:?}"))?;
+        assert_eq!(join.here.items["folder"].lifecycle_changed_at, at, "{newer_here}");
+        assert_eq!(join.here.archive().len(), shared.archive().len());
+        for id in ["folder", "split", "one", "two", "spec"] {
+            assert!(join.here.is_archived(id));
+            assert_eq!(join.here.items[id].membership.parent, shared.items[id].membership.parent);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn first_join_keeps_a_split_made_here_before_both_macs_deleted_its_space() -> Result<()> {
+    for parent in ["extra:today", "folder"] {
+        let base = first_join_workspace();
+        let mut shared = base.clone();
+        let mut local = on_another_mac(&base);
+        let split = local.make_split("one", "two", crate::model::SplitSide::Right).unwrap().1.split;
+        local.move_item(&split, parent, 0, false).unwrap();
+        let wanted: Vec<_> = local.children(&split).iter().map(|i| i.kind.clone()).collect();
+        shared.delete_space("extra").unwrap();
+        local.delete_space("extra").unwrap();
+        let (join, _) = first_join(&shared, &local, |q| panic!("{q:?}"))?;
+        let mut here = join.here.clone();
+        let splits: Vec<_> = here.items.values().filter(|i| matches!(i.kind, crate::model::ItemKind::Split { .. })).map(|i| i.id.clone()).collect();
+        assert_eq!(splits.len(), 1, "{parent}");
+        assert!(here.is_archived(&splits[0]));
+        here.restore_item("w", &splits[0]).unwrap();
+        let found: Vec<_> = here.children(&splits[0]).iter().map(|i| i.kind.clone()).collect();
+        assert_eq!(found, wanted, "{parent}");
+        same_on_both_macs(&join, parent)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn first_upload_and_first_join_keep_rows_archived_by_a_deletion() -> Result<()> {
+    for join in [false, true] {
+        for deletion in ["folder", "space", "last space", "profile"] {
+            let mut local = on_another_mac(&first_join_workspace());
+            with_split(&mut local);
+            local.rename_tab("one", "Custom").unwrap();
+            match deletion {
+                "folder" => { local.delete_folder("folder").unwrap(); }
+                _ => { local.delete_space("extra").unwrap(); }
+            }
+            if matches!(deletion, "last space" | "profile") {
+                local.register_profile_bindings(vec!["Profile 1".into()], false).unwrap();
+                for op in local.create_space_in_profile_ops("Other", "other", "Profile 1").unwrap() { local.apply(&op); }
+                local.delete_space("home").unwrap();
+            }
+            if deletion == "profile" {
+                use crate::storage::{ProfileDeletionStep, Store};
+                let dir = tempfile::tempdir()?;
+                let store = Store::open(&dir.path().join("profile.sqlite")).unwrap().0;
+                store.write_confirmed(local.to_ops())?;
+                store.delete_profile("Default".into(), ProfileDeletionStep::Begin { fallback: "Profile 1".into(), rule_count: 0 })?;
+                store.delete_profile("Default".into(), ProfileDeletionStep::Finish)?;
+                local = store.replica_local()?;
+            }
+            let mut shared = Workspace::default();
+            if join {
+                shared.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+                shared.profile_names.insert("Default".into(), first_join_workspace().profile_names["Default"].clone());
+                shared.create_space("w", "Shared", "shared").unwrap();
+            }
+            let case = format!("{join} {deletion}");
+            let (mut joined, _) = first_join(&shared, &local, |q| {
+                assert!(deletion == "profile" && q.field == "directory", "{q:?}");
+                crate::sync::initial::Choice::Remote
+            })?;
+            if join && matches!(deletion, "folder" | "space") { same_on_both_macs(&joined, &case)?; }
+            for id in ["split", "one", "two", "spec"] {
+                let (row, before) = (&joined.here.items[id], &local.items[id]);
+                assert!(joined.here.is_archived(id), "{case} {id}");
+                assert_eq!((&row.kind, &row.title), (&before.kind, &before.title), "{case} {id}");
+            }
+            assert_eq!(joined.here.items["one"].membership.parent.as_deref(), Some("split"), "{case}");
+            assert!(joined.here.archive().iter().any(|i| i.id == "split"), "{case}");
+            if matches!(deletion, "folder" | "space") || join && deletion == "last space" {
+                joined.here.restore_item("w", "split").unwrap();
+                for id in ["one", "two"] { assert!(!joined.here.is_archived(id), "{case}"); }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn first_join_from_an_older_copy_keeps_rows_of_a_space_deleted_there() -> Result<()> {
+    let shared = first_join_workspace();
+    let mut local = shared.clone();
+    local.create_space("w", "New", "new").unwrap();
+    local.create_tab("w", "https://copy.test/").unwrap();
+    let id = local.selected("w").unwrap().to_owned();
+    local.delete_space("new").unwrap();
+    let (join, _) = first_join(&shared, &local, |q| panic!("{q:?}"))?;
+    assert!(join.here.is_archived(&id));
+    assert_eq!(join.here.items[&id].kind, local.items[&id].kind);
+    same_on_both_macs(&join, "older copy")
+}
+
+#[test]
+fn first_join_moves_the_window_rule_and_default_to_the_matched_space() -> Result<()> {
+    use crate::model::{Profile, ProfileId, ProfileName};
+    use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
+    let make = |profile: u8, id: &str| {
+        let mut ws = Workspace::default();
+        ws.profile_bindings.insert("Default".into(), ProfileId([profile; 16]));
+        ws.profile_names.insert("Default".into(), ProfileName { name: "Home".into(), user_renamed: true });
+        ws.create_space("w", "Space", id).unwrap();
+        ws
+    };
+    let shared = make(4, "shared");
+    let mut local = make(5, "mine");
+    let route = |id: &str| Destination::Space(SpaceTarget::Space(id.into()));
+    local.add_rule(Rule {
+        id: "local-rule".into(),
+        conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "probe.test".into() }],
+        destination: route("mine"),
+        profile: Profile::Default,
+    }).unwrap();
+    local.set_default_destination(route("mine")).unwrap();
+    let (join, _) = first_join(&shared, &local, |q| panic!("{q:?}"))?;
+    assert_eq!(join.here.spaces.len(), 1);
+    assert_eq!(join.here.windows["w"].shown_space.as_deref(), Some("shared"));
+    assert_eq!(join.here.routing_default, route("shared"));
+    assert_eq!(join.here.routing_rules["local-rule"].rule.destination, route("shared"));
+    same_on_both_macs(&join, "matched space")
+}
+
+#[test]
+fn tab_recreated_before_the_first_upload_keeps_its_new_title() -> Result<()> {
+    let mut local = first_join_workspace();
+    let (join, _) = first_join(&Workspace::default(), &local, |q| panic!("{q:?}"))?;
+    local = join.here.clone();
+    let tab = local.items["one"].clone();
+    join.store.write_confirmed(local.archive_item("one").unwrap())?;
+    join.store.write_confirmed(local.delete_archive_item("one").unwrap())?;
+    let op = crate::model::Op::Put(crate::model::Record::Item(tab));
+    local.apply(&op);
+    join.store.write_confirmed(vec![op])?;
+    join.store.write_confirmed(local.rename_tab("one", "Restored").unwrap())?;
+    let FirstJoin { store, path, pins, _dir, .. } = join;
+    drop(store);
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    assert_eq!(store.replica_local()?.items["one"].title.as_deref(), Some("Restored"));
+    let sent = store.with_replica(|mac| Ok(mac.image.queue.iter().flat_map(|i| &i.ops)
+        .rfind(|op| op.key == Key::v1("item", "one")).cloned()))?.unwrap();
+    let body: records::ItemBody = serde_json::from_slice(sent.body.as_ref().unwrap())?;
+    assert_eq!(body.title.as_deref(), Some("Restored"));
+    Ok(())
+}
+
+#[test]
+fn first_join_after_random_edits_and_answers_match_on_both_macs() -> Result<()> {
+    use crate::{model::Theme, sync::initial::Choice};
+    for seed in 1u64..=40 {
+        let mut dice = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut pick = |n: usize| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            (dice >> 11) as usize % n
+        };
+        let mut base = first_join_workspace();
+        if pick(2) == 0 { with_split(&mut base); }
+        let mut macs = [base.clone(), on_another_mac(&base)];
+        let delete = pick(2) == 0;
+        for ws in &mut macs {
+            for _ in 0..1 + pick(5) {
+                let id = ["spec", "one", "two"][pick(3)];
+                let tag = pick(100_000);
+                match pick(4) {
+                    0 => { ws.set_tab_url(id, &format!("https://example.test/{tag}")).unwrap(); }
+                    1 => { ws.rename_tab(id, &format!("Tab {tag}")).unwrap(); }
+                    2 => { ws.rename_space("home", &format!("Home {tag}")).unwrap(); }
+                    _ => { ws.set_theme([Theme::Dark, Theme::Light][pick(2)]); }
+                }
+            }
+            if delete { ws.delete_space("extra").unwrap(); }
+        }
+        let [shared, local] = macs;
+        let (join, _) = first_join(&shared, &local, |q| {
+            [Choice::Local, Choice::Remote, Choice::KeepBoth][pick(if q.keep_both { 3 } else { 2 })]
+        }).unwrap_or_else(|error| panic!("seed {seed}: {error:?}"));
+        same_on_both_macs(&join, &format!("seed {seed}"))?;
+    }
+    Ok(())
+}

@@ -11,13 +11,11 @@ use ararat_core::{
     model::{Id, ItemKind, Lifecycle, Op, SplitSide, Theme, Workspace},
     storage::Store,
     sync::{
-        InitialRole, Publication, PublicationStep,
         catchup::{CatchUp, Staged},
-        crypto::{Epoch, Sealed, digest, epoch_key, public_key},
-        initial::{Choice, Choices, Resolution},
+        crypto::{Epoch, Sealed, epoch_key, public_key},
         roster::Replacement,
-        transport::{Client, Lease},
-        wire::{Head, Key, Operation, Verb},
+        transport::Client,
+        wire::{Head, Key},
     },
 };
 use zeroize::Zeroizing;
@@ -851,84 +849,6 @@ fn a_re_enrolled_mac_gets_a_repaired_tree() {
     workspace.clone().select_item("w", &shared).unwrap();
 }
 
-#[test]
-fn a_mac_that_joins_later_gets_a_repaired_tree() {
-    let mut world = World::with_members(3, 2);
-    world.macs[0].open_tab(SHARED);
-    world.macs[0].edit(|workspace| empty_folder(workspace).unwrap());
-    world.settle().unwrap();
-    sign_concurrently(&mut world, 0, [&delete_folder, &enter_folder]);
-    let epoch = world.relay.epoch.clone();
-    let marker = Operation {
-        key: Key::v1("initial_ready", "workspace"),
-        verb: Verb::Create,
-        body: Some(b"true".to_vec()),
-    };
-    let state = world.macs[0].store().sync_state().unwrap();
-    world.clock += 10;
-    let marker = seal(&state, &epoch, &A, vec![marker], world.clock);
-    world.relay.append(marker);
-
-    let (path, backup) = (temporary("joiner"), temporary("joiner-backup"));
-    let (store, _) = reopen(&path);
-    store.sync_backup(backup.clone()).unwrap();
-    let mut choices = Choices::default();
-    for (id, directory) in [(PROFILE.0, "Default"), (SECOND_ID.0, SECOND)] {
-        let id = ararat_core::sync::wire::hex(&id);
-        choices.directories.insert(id, directory.into());
-    }
-    let staged = stage(&world, &epoch, C, &store);
-    let unresolved = store
-        .sync_initial_preview(&epoch, &staged, &backup, &choices)
-        .unwrap();
-    choices.values = unresolved
-        .conflicts
-        .into_iter()
-        .map(|conflict| Resolution {
-            key: conflict.key,
-            field: conflict.field,
-            choice: Choice::Remote,
-        })
-        .collect();
-    let preview = store
-        .sync_initial_preview(&epoch, &staged, &backup, &choices)
-        .unwrap();
-    let lease = Lease {
-        id: [8; 16],
-        expires: world.clock / 1000 + 10,
-        checkpoint: digest(&world.relay.snapshot.manifest),
-        heads: world.relay.heads(),
-    };
-    let publication = Publication {
-        role: InitialRole::Joiner,
-        lease: lease.clone(),
-        approval: preview.approved_content,
-        choices,
-        backup,
-        device: device(&C),
-    };
-    store
-        .sync_begin_initial(epoch.clone(), staged, publication, world.clock)
-        .unwrap();
-    let workspace = loop {
-        let step = store
-            .sync_initial_step(
-                epoch.clone(),
-                stage(&world, &epoch, C, &store),
-                lease.clone(),
-                Zeroizing::new(C),
-                world.clock,
-            )
-            .unwrap();
-        match step {
-            PublicationStep::Append(blob) => world.relay.append(*blob),
-            PublicationStep::Installed(workspace) => break workspace,
-            _ => panic!("unexpected publication transition"),
-        }
-    };
-    workspace.check_tree().unwrap();
-    assert_eq!(shown(&workspace), shown(&world.macs[0].workspace));
-}
 
 fn use_first_space(workspace: &mut Workspace) -> Vec<Op> {
     let mut ops = new_first_space(workspace).unwrap();
