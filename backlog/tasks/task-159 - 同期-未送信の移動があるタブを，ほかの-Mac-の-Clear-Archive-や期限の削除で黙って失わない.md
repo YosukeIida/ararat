@@ -1,10 +1,10 @@
 ---
 id: TASK-159
 title: '同期: 未送信の移動があるタブを，ほかの Mac の Clear Archive や期限の削除で黙って失わない'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-23T17:55:09Z'
-updated_date: '2026-12-25T02:20:02Z'
+updated_date: '2026-12-25T10:20:24Z'
 labels:
   - unit:lost-tab-notices-3
 dependencies:
@@ -26,10 +26,10 @@ ordinal: 165000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 移動した側の内容を新しい ID で作り直して残すか，削除を勝たせて失ったタブを知らせるかを，比べた結果とともに design が決め，設計書に書いている
-- [ ] #2 大きすぎて送れない場合，オフラインの場合，1 年の期限の場合で，移動した側のタブが黙って消えない
-- [ ] #3 全部の Mac と後から参加した Mac の内容が一致し，内容が二重にならない
-- [ ] #4 移動の無いタブは，Clear Archive と期限で今までどおり消える
-- [ ] #5 共有する記録の形と中継を変えない
+- [x] #2 大きすぎて送れない場合，オフラインの場合，1 年の期限の場合で，移動した側のタブが黙って消えない
+- [x] #3 全部の Mac と後から参加した Mac の内容が一致し，内容が二重にならない
+- [x] #4 移動の無いタブは，Clear Archive と期限で今までどおり消える
+- [x] #5 共有する記録の形と中継を変えない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -116,4 +116,6 @@ ordinal: 165000
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

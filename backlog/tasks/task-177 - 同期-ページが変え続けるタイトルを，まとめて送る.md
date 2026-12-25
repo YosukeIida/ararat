@@ -1,10 +1,10 @@
 ---
 id: TASK-177
 title: '同期: ページが変え続けるタイトルを，まとめて送る'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T03:03:37Z'
-updated_date: '2026-12-25T02:20:03Z'
+updated_date: '2026-12-25T10:20:26Z'
 labels:
   - unit:activity-pacing-held
 dependencies: []
@@ -23,10 +23,10 @@ ordinal: 183000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 ページが 5 秒ごとにタイトルを変えても，1 日の行数が枠の 1 割以下に収まる
-- [ ] #2 変化が止まった後，最後のタイトルがほかの Mac に届く
-- [ ] #3 利用者が付けた名前と URL の変更は，今と同じ早さで届く
-- [ ] #4 タイトルだけの変更が残っている間に終了しても，次の起動の後に届く
+- [x] #1 ページが 5 秒ごとにタイトルを変えても，1 日の行数が枠の 1 割以下に収まる
+- [x] #2 変化が止まった後，最後のタイトルがほかの Mac に届く
+- [x] #3 利用者が付けた名前と URL の変更は，今と同じ早さで届く
+- [x] #4 タイトルだけの変更が残っている間に終了しても，次の起動の後に届く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -53,4 +53,6 @@ ordinal: 183000
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

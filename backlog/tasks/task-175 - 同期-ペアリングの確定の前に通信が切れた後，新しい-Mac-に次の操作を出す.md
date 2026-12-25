@@ -1,10 +1,10 @@
 ---
 id: TASK-175
 title: '同期: ペアリングの確定の前に通信が切れた後，新しい Mac に次の操作を出す'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T02:54:58Z'
-updated_date: '2026-12-25T02:20:03Z'
+updated_date: '2026-12-25T10:20:25Z'
 labels:
   - unit:pairing-next-step
 dependencies: []
@@ -23,9 +23,9 @@ ordinal: 181000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 通信が戻った後は，通信の失敗の文を消し，元の Mac の確定を待っていることを出す
-- [ ] #2 元の Mac が中断した時，または一定の時間が過ぎた時は，Cancel Pairing と新しい招待を案内する
-- [ ] #3 通信が短く切れただけの時は，操作なしでペアリングが続く方法があるかを調べ，結果を記録する
+- [x] #1 通信が戻った後は，通信の失敗の文を消し，元の Mac の確定を待っていることを出す
+- [x] #2 元の Mac が中断した時，または一定の時間が過ぎた時は，Cancel Pairing と新しい招待を案内する
+- [x] #3 通信が短く切れただけの時は，操作なしでペアリングが続く方法があるかを調べ，結果を記録する
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -40,4 +40,6 @@ ordinal: 181000
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．syncinvitation の画面検査は，この変更の後に流していない．次の全 VM で流す．
 <!-- SECTION:NOTES:END -->

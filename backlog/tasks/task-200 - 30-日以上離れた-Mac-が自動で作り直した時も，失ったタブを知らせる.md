@@ -1,10 +1,10 @@
 ---
 id: TASK-200
 title: 30 日以上離れた Mac が自動で作り直した時も，失ったタブを知らせる
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T23:48:37Z'
-updated_date: '2026-12-25T02:20:04Z'
+updated_date: '2026-12-25T10:20:27Z'
 labels:
   - unit:lost-tab-notices-3
 dependencies:
@@ -27,7 +27,7 @@ owner に聞いていること: A. 今のままか，B. 失ったタブの題名
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 決めたとおりに出る．利用者が確認して捨てた時の表示は変わらない
+- [x] #1 決めたとおりに出る．利用者が確認して捨てた時の表示は変わらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -56,4 +56,6 @@ owner に聞いていること: A. 今のままか，B. 失ったタブの題名
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

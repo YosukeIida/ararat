@@ -1,10 +1,10 @@
 ---
 id: TASK-186
 title: '試験: 中継を使う Rust の試験が，実行の一覧から漏れないようにする'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T07:04:16Z'
-updated_date: '2026-12-25T02:20:03Z'
+updated_date: '2026-12-25T10:20:26Z'
 labels:
   - unit:relay-test-list
 dependencies:
@@ -24,9 +24,9 @@ server/scripts/rust-http.mjs の一覧に手で足す形なので，足し忘れ
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 上の 6 本を npm の試験が流す
-- [ ] #2 一覧に無い試験があると，npm の試験が名前を出して失敗する
-- [ ] #3 わざと外す試験は，名前と理由を 1 か所に書く
+- [x] #1 上の 6 本を npm の試験が流す
+- [x] #2 一覧に無い試験があると，npm の試験が名前を出して失敗する
+- [x] #3 わざと外す試験は，名前と理由を 1 か所に書く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -41,4 +41,6 @@ server/scripts/rust-http.mjs の一覧に手で足す形なので，足し忘れ
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

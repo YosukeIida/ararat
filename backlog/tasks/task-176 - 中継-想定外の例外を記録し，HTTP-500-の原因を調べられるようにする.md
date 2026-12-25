@@ -1,10 +1,10 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-25T02:20:03Z'
+updated_date: '2026-12-25T10:20:25Z'
 labels:
   - unit:relay-error-analytics-fix
 dependencies: []
@@ -23,8 +23,8 @@ server/src/wire.ts の failure() は，HttpError 以外の例外を 500 にし�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 HttpError でない例外の名前と文を，要求の種類と一緒にログへ残す．本文，鍵，グループ ID，端末 ID は残さない
-- [ ] #2 本番でもこのログを読める設定にするかを決め，理由を docs に書く
+- [x] #1 HttpError でない例外の名前と文を，要求の種類と一緒にログへ残す．本文，鍵，グループ ID，端末 ID は残さない
+- [x] #2 本番でもこのログを読める設定にするかを決め，理由を docs に書く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -77,4 +77,6 @@ owner に聞いていること: 計測用の Worker（ararat-sync-measure）を�
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．本番の中継への配備は，次の中継の更新で行う（owner の承認が要る）．
 <!-- SECTION:NOTES:END -->

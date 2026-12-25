@@ -1,10 +1,10 @@
 ---
 id: TASK-197
 title: タブが無い窓から，新しい窓とプライベートの窓が開かない
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-updated_date: '2026-12-25T00:04:59Z'
+updated_date: '2026-12-25T10:20:27Z'
 labels:
   - unit:empty-window-tabs-fix
 dependencies: []
@@ -29,8 +29,8 @@ ordinal: 203000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 タブが無い窓が前面でも，メニューとキーの両方で，通常の窓とプライベートの窓が開く
-- [ ] #2 タブがある時の動作は変わらない
+- [x] #1 タブが無い窓が前面でも，メニューとキーの両方で，通常の窓とプライベートの窓が開く
+- [x] #2 タブがある時の動作は変わらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -51,4 +51,6 @@ ordinal: 203000
 直しと Swift の試験は済み．engine の build の後，検証の子が VM で見直す
 
 2026-12-25: macOS 27 の VM の再確認で全項目が合格（reports/verify-vm-after-preview-2.txt，画像は data/afterpreview2-hand）．残りは次の Preview の後の統合
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-138
 title: 復旧の切り替え中の終了の後に，前の参加の要求が遅れて成立すると抜けられない問題を直す
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-23T00:06:26Z'
-updated_date: '2026-12-25T02:20:02Z'
+updated_date: '2026-12-25T10:20:24Z'
 labels:
   - unit:recovery-late-join-2
 dependencies: []
@@ -23,9 +23,9 @@ Stable の条件．参加だけの復旧の応答を失い，端末を外す復�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 4 つが重なった状態から，画面の操作だけで同期に戻れる
-- [ ] #2 前の候補が参加していない場合の動作は変わらない
-- [ ] #3 未送信の編集が 1 回だけ届く
+- [x] #1 4 つが重なった状態から，画面の操作だけで同期に戻れる
+- [x] #2 前の候補が参加していない場合の動作は変わらない
+- [x] #3 未送信の編集が 1 回だけ届く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -49,4 +49,6 @@ Stable の条件．参加だけの復旧の応答を失い，端末を外す復�
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
 
 2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

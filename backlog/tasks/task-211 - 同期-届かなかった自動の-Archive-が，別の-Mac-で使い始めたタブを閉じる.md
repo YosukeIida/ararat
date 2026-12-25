@@ -1,10 +1,10 @@
 ---
 id: TASK-211
 title: '同期: 届かなかった自動の Archive が，別の Mac で使い始めたタブを閉じる'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T00:28:02Z'
-updated_date: '2026-12-25T01:41:33Z'
+updated_date: '2026-12-25T10:20:27Z'
 labels:
   - unit:stale-auto-archive-2
 dependencies:
@@ -26,8 +26,8 @@ ordinal: 217000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 上の順で，選んで使っているタブが開いたまま残る
-- [ ] #2 利用者が自分で入れた Archive は，今までどおり届く
+- [x] #1 上の順で，選んで使っているタブが開いたまま残る
+- [x] #2 利用者が自分で入れた Archive は，今までどおり届く
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -41,4 +41,6 @@ ordinal: 217000
 - 後で: まだ署名していない自動の Archive は，別の Mac が期限の設定を延ばしても取り消されない（前からある）
 
 2026-12-25: 直した（5862718a）．再現の 3 通りが通り，106 件が合格．レビューの子が写しで確かめたのと同じ 1 行の直し．日本語の仕様書も英語とそろえた．残りは，まとめた版での全試験と統合
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

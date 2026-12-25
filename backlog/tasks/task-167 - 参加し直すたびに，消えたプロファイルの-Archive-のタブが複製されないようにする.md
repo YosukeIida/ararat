@@ -1,10 +1,10 @@
 ---
 id: TASK-167
 title: 参加し直すたびに，消えたプロファイルの Archive のタブが複製されないようにする
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-23T23:53:02Z'
-updated_date: '2026-12-25T02:27:42Z'
+updated_date: '2026-12-25T10:20:25Z'
 labels:
   - unit:rejoin-archive-copies-2
 dependencies: []
@@ -23,9 +23,9 @@ ordinal: 173000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 この形で何度参加し直しても，タブの数が増えない
-- [ ] #2 元のタブと，手元だけの編集が失われない
-- [ ] #3 乱数の試験の合格の条件を，タブの数の一致に戻す
+- [x] #1 この形で何度参加し直しても，タブの数が増えない
+- [x] #2 元のタブと，手元だけの編集が失われない
+- [x] #3 乱数の試験の合格の条件を，タブの数の一致に戻す
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -48,4 +48,6 @@ ordinal: 173000
 
 2026-12-25: 条件を守る試験を足した（rejoin-guard-tests，f0194538）．7 つのうち 6 つは，外すと失敗する．残る 1 つ（どの Space にも属さない）は，その前の修復で必ず成り立つので試験を作らない．まとまりに入れるのは，調査が終わってから
 - DeepSeek の実績（7 件目）: 1 回で通った．直しは 0 回．約 21 分
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

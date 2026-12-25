@@ -4,7 +4,7 @@ title: プライベートの窓の新規ページで，文字が背景に埋も�
 status: Review
 assignee: []
 created_date: '2026-12-24T12:26:48Z'
-updated_date: '2026-12-24T22:39:42Z'
+updated_date: '2026-12-25T10:20:28Z'
 labels:
   - unit:private-new-tab
 dependencies: []
@@ -23,7 +23,7 @@ ordinal: 193000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 明暗の両方の外観で，プライベートの新規ページの文字が読める（コントラスト比 4.5:1 以上）
+- [x] #1 明暗の両方の外観で，プライベートの新規ページの文字が読める（コントラスト比 4.5:1 以上）
 - [ ] #2 以前の版で起きるかを確認し，原因を記録している
 <!-- AC:END -->
 
@@ -44,4 +44,6 @@ ordinal: 193000
 - VM で見る: ライトとダークの両方の表示と，開く時と外観の切り替えで白く光らないか．光るなら，incognito_tab.css に背景を直接書く小さい patch に替える．
 
 2026-12-25: macOS 27 の VM で，ライトとダークの両方で読め，白く光るコマは無い．残りは次の Preview の後の統合．補足: ライトでは，はみ出す大きさの時にスクロールバーだけが白い
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．#2 は未確認: v0.0.10 か preview.1 を macOS 27 のライトで開いて見る
 <!-- SECTION:NOTES:END -->

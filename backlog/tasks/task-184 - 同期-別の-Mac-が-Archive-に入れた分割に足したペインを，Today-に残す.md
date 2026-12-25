@@ -1,10 +1,10 @@
 ---
 id: TASK-184
 title: '同期: 別の Mac が Archive に入れた分割に足したペインを，Today に残す'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T04:19:28Z'
-updated_date: '2026-12-25T04:26:33Z'
+updated_date: '2026-12-25T10:20:26Z'
 labels:
   - unit:pane-added-split-3
 dependencies: []
@@ -23,8 +23,8 @@ A が分割を Archive に入れて送り，まだ受信していない B がそ
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 B が足したペインは，受信の後も Today に残る
-- [ ] #2 A が Archive に入れたほかのペインは，Archive に入る
+- [x] #1 B が足したペインは，受信の後も Today に残る
+- [x] #2 A が Archive に入れたほかのペインは，Archive に入る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -48,4 +48,6 @@ A が分割を Archive に入れて送り，まだ受信していない B がそ
 2026-12-25: 条件を足した版（061294d4）で，sync_http 189 件，sync::replica 158 件が合格．after-sync-3 に統合済み．残りは中継の全試験と乱数
 
 2026-12-25: after-sync-3（b707ec57）で全試験が合格（Rust 1520，中継 969，乱数 1097800 から 40 種）．残りは統合
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->
