@@ -116,7 +116,9 @@ impl<'a> Creator<'a> {
         let local = storage::load(&db)?;
         let previous = if installed(&db)? {
             let image = installed_image(&db)?.0;
-            if image.older_or_conflicting(self.group, self.pin.manifest()?.revision, self.pin.hash())? {
+            if matches!(image.recovery, Recovery::Fork(_))
+                || image.older_or_conflicting(self.group, self.pin.manifest()?.revision, self.pin.hash())?
+            {
                 None
             } else {
                 image.state_for_group(self.group)?
