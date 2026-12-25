@@ -2963,7 +2963,6 @@ fn rejoin_restores_an_archived_split_after_the_other_mac_remakes_it() -> Result<
 }
 
 #[test]
-#[ignore = "TASK-223"]
 fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
     use crate::sync::initial::Choice;
     let mut base = first_join_workspace();
