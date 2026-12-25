@@ -9272,6 +9272,123 @@ fn old_boundary(follower: bool) {
     }
 }
 
+#[test]
+#[ignore]
+fn pin_missing_replacement_keeps_unsent_edit() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent-pin.test".into()).unwrap();
+    b.store.flush().unwrap();
+    let unsent = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    *other.pins.lock().unwrap() = None;
+    drop(b);
+    let mac = Arc::new(Mac::default());
+    let b = open(&dir.join("b.sqlite"), mac.clone());
+    let error = b.run_replica_sync(kb.clone(), mac.clone(), true, true).err().unwrap();
+    assert!(matches!(&error, CoreError::Store { message } | CoreError::Sync { message, .. } if message == "Restored sync writer"), "{error:?}");
+    assert!(!b.replica_writer_identity(kb.clone()).unwrap().pins_survived);
+    let review = b.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    assert!(review.reset.is_none());
+    let replaced = b.replace_replica_writer(kb.clone(), review, mac.clone()).unwrap();
+    assert!(mac.pins.lock().unwrap().is_some());
+    assert_eq!(b.run_replica_sync(replaced, mac.clone(), true, true).unwrap().pending, 0);
+    settle_copy(&a, &owner, &mut ka);
+    assert!(tabs(&b).contains(&unsent));
+    assert!(tabs(&a).contains(&unsent));
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn old_db_replacement_keeps_unsent_edit_above_floor() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    let backup = dir.join("old.sqlite");
+    rusqlite::Connection::open(dir.join("b.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()]).unwrap();
+    let old_pin = other.pins.lock().unwrap().clone().unwrap();
+    a.create_tab("w".into(), "https://after-backup.test".into()).unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    advance(61_000);
+    b.run_replica_sync(kb.clone(), other.clone(), false, true).unwrap();
+    let current_pin = other.pins.lock().unwrap().clone().unwrap();
+    assert_ne!(old_pin, current_pin);
+    drop(b);
+    let mac = Arc::new(Mac::default());
+    *mac.pins.lock().unwrap() = Some(current_pin);
+    let restored = open(&backup, mac.clone());
+    let before = tabs(&restored);
+    restored.create_tab("w".into(), "https://unsent-old.test".into()).unwrap();
+    restored.store.flush().unwrap();
+    let unsent = tabs(&restored).into_iter().find(|id| !before.contains(id)).unwrap();
+    let error = restored.run_replica_sync(kb.clone(), mac.clone(), true, true).err().unwrap();
+    assert!(matches!(&error, CoreError::Store { message } | CoreError::Sync { message, .. } if message == "Restored sync writer"), "{error:?}");
+    let review = restored.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    assert!(review.reset.is_none(), "the backup must remain at or above the collection floor");
+    let replaced = restored.replace_replica_writer(kb.clone(), review, mac.clone()).unwrap();
+    assert_eq!(restored.run_replica_sync(replaced, mac.clone(), true, true).unwrap().pending, 0);
+    settle_copy(&a, &owner, &mut ka);
+    assert!(tabs(&restored).contains(&unsent));
+    assert!(tabs(&a).contains(&unsent));
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn recovery_without_rotation_record_can_cancel_and_restart() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://recover-record.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    drop(b);
+    rusqlite::Connection::open(&path).unwrap()
+        .execute("DELETE FROM sync_rotation WHERE slot=-1", []).unwrap();
+    let reopen = || open(&path, mac.clone());
+    assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+    assert!(matches!(reopen().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+    assert!(mac.recovery_read().unwrap().is_none());
+    assert!(tabs(&reopen()).contains(&created));
+    stage_recovery(&reopen(), &mac, &group, dir.join("again").display().to_string(), vec![]).unwrap();
+    let mut installed = None;
+    for _ in 0..20 {
+        match reopen().advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let mut ka = group.credential_bytes().unwrap();
+    let b = reopen();
+    for _ in 0..2 {
+        settle_copy(&b, &mac, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    assert!(tabs(&a).contains(&created));
+    assert!(tabs(&b).contains(&created));
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
 #[path = "replacement_test.rs"]
 mod replacement_test;
 
