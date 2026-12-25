@@ -316,11 +316,6 @@ impl Pace {
         };
         self.limit = limit;
         self.save(db)?;
-        if limit.is_none() && self.jitter_until <= now && self.window.is_none()
-            && due.is_some_and(|at| at > now)
-        {
-            return Ok(Some(Progress::Current));
-        }
         let mut at = due.unwrap_or(now).max(self.jitter_until);
         match limit {
             Some(Limit::Validation) => return Err(invalid("Unexpected validation limit")),
@@ -330,7 +325,15 @@ impl Pace {
             ) => at = at.max(t),
             None => {}
         }
-        Ok((at > now).then_some(Progress::Wait(at)))
+        Ok((at > now).then(|| self.wait_progress(now, at)))
+    }
+
+    pub(super) fn wait_progress(&self, now: u64, at: u64) -> Progress {
+        if self.limit.is_none() && self.jitter_until <= now && self.window.is_none() {
+            Progress::Current
+        } else {
+            Progress::Wait(at)
+        }
     }
 
     pub(super) fn refused(&mut self, limit: Limit) {
