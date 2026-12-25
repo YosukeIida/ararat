@@ -73,9 +73,9 @@ curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/
 
 ```sh
 export MEASURE_ORIGIN=https://ararat-sync-measure.invalid
-npm exec -- cf deploy --dry-run --mode measure
-npm exec -- cf deploy --mode measure
-npm exec -- vite --mode measure-probe --port 18760
+pnpm exec cf deploy --dry-run --mode measure
+pnpm exec cf deploy --mode measure
+pnpm exec vite --mode measure-probe --port 18760
 ```
 
 3. In another terminal, note the UTC time and send one synthetic request. Expect HTTP 500 without `Retry-After`.
@@ -87,7 +87,7 @@ curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' 
 ```
 
 4. Run the SQL command above with `SELECT * FROM ararat_sync_errors_measure ORDER BY timestamp DESC LIMIT 50`. Allow time for ingestion. Expect one new row with `POST`, `/v2/groups/:group/epochs/:epoch/commit`, `HttpError`, `Exception message omitted` and three false flags. Check every column, including `dataset`, `timestamp`, `_sample_interval`, the index, unused fields and any extra metadata. Stop production rollout if the row is missing, duplicated, or contains a literal URL, group, epoch value, IP, header, body, key or other identifying data.
-5. Even if the check fails, stop the local probe, verify the account and remove the temporary Worker with `npm exec -- cf workers delete ararat-sync-measure`. Undo only the temporary config edits. Treat test rows as retained for three months. Obtain separate owner approval before production deployment.
+5. Even if the check fails, stop the local probe, verify the account and remove the temporary Worker with `pnpm exec cf workers delete ararat-sync-measure`. Undo only the temporary config edits. Treat test rows as retained for three months. Obtain separate owner approval before production deployment.
 
 ## Sync limits for Mac owners
 

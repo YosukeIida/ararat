@@ -5,7 +5,7 @@ Run these commands from the repository root. Only the first command rewrites `ve
 ```sh
 (cd core && UPDATE_SYNC_V2=1 cargo test --release -p ararat-core --lib shared_vectors)
 (cd core && cargo test --release -p ararat-core --lib shared_vectors)
-(cd server && node_modules/.bin/vitest run test/state.test.ts test/state-rotation.test.ts)
+(cd server && pnpm exec vitest run test/state.test.ts test/state-rotation.test.ts)
 ```
 
 Each JSON value is lowercase hex of one canonical CBOR value. The Rust test in `vectors.rs` fixes the synthetic signing seeds (32 bytes of 07 for the writer and 1f for the parent), epoch secret (32 bytes of 08), nonces (24 repetitions of 0e, 0f, 10 or 11) and Unix time (1800000000 seconds). Never use these inputs outside tests. Normal sealing draws a fresh nonce.

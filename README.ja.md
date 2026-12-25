@@ -32,7 +32,7 @@ xattr -dr com.apple.quarantine "/Applications/Ararat Preview.app" # Preview
 
 ## 開発
 
-設計は `docs/architecture.md` にある．開発用のシェル（`nix/flake.nix`，direnv が読み込む）が Rust のツールチェーンと，REA 用の Node.js・Ghidra・JDK を提供する（REA は `~/workspace/github.com/morluto/rea` で `npm ci && npm run build` を実行してから使う）．このシェルは `DEVELOPER_DIR` を nix の apple-sdk に向け，Xcode の `swift` と `swiftc` が見えなくなるため，Swift と REA は下の `xc` 関数を通して実行する．
+設計は `docs/architecture.md` にある．開発用のシェル（`nix/flake.nix`，direnv が読み込む）が Rust のツールチェーンと，REA 用の Node.js・Ghidra・JDK を提供する（REA は `~/workspace/github.com/morluto/rea` で `pnpm install --frozen-lockfile && pnpm run build` を実行してから使う）．このシェルは `DEVELOPER_DIR` を nix の apple-sdk に向け，Xcode の `swift` と `swiftc` が見えなくなるため，Swift と REA は下の `xc` 関数を通して実行する．
 
 ```sh
 (cd core && cargo test)                 # 中核のテスト

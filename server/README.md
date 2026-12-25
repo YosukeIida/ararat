@@ -3,14 +3,14 @@
 Run these commands in `server/` with the repository's Node 22 devshell.
 
 ```sh
-npm ci
-npm test
-npm exec -- cf dev
+pnpm install --frozen-lockfile
+pnpm test
+pnpm exec cf dev
 ```
 
 The dev server binds `http://127.0.0.1:8787`. Each start uses an empty local SQLite Durable Object. Stop the dev server before running the tests. The Vitest suite runs inside workerd. The HTTP test starts the same local Worker, builds the Rust Core test and uses `curl` over loopback. Its two SQLite stores use disposable synthetic data.
 
-The regular `npm test` run receives and installs 260 unnamed tabs. To run the same check with 20,000 tabs, run `node scripts/rust-http.mjs --large-cycle`.
+The regular `pnpm test` run receives and installs 260 unnamed tabs. To run the same check with 20,000 tabs, run `node scripts/rust-http.mjs --large-cycle`.
 
 ### Add a Rust relay test
 
@@ -22,7 +22,7 @@ Mark the test with `#[ignore]` so Cargo skips it until the local Worker is ready
 | `-p ararat-core --test sync_http` | `state` |
 | `-p ararat-ffi --lib` | `sync_actions::cycle_test` |
 
-Run `npm test`. The runner includes new tests in these modules automatically. For a test that needs a separate run, record its full name and reason in [rust-http.mjs](scripts/rust-http.mjs). An unclassified name, a stale exclusion, or an exact match that runs zero tests fails the suite.
+Run `pnpm test`. The runner includes new tests in these modules automatically. For a test that needs a separate run, record its full name and reason in [rust-http.mjs](scripts/rust-http.mjs). An unclassified name, a stale exclusion, or an exact match that runs zero tests fails the suite.
 
 ## Check the deployment environment
 
@@ -67,14 +67,14 @@ The Free daily quota is shared across the account. On the production account, an
 Only design runs private staging. Set MEASURE_ORIGIN to the internal HTTPS origin without a trailing slash and set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN with the permissions below. Use the dedicated measurement Worker through a remote Service Binding. Run one load at a time. After logs arrive, repeat only the last command if samples are missing.
 
 ```sh
-npm exec -- cf deploy --dry-run --mode measure
-npm exec -- cf deploy --mode measure
+pnpm exec cf deploy --dry-run --mode measure
+pnpm exec cf deploy --mode measure
 mkdir -p ../.scratch
 node scripts/sync-load.mjs --staging --stagger --speed 1 > ../.scratch/load.json
 node scripts/sync-load.mjs --report ../.scratch/load.json
 ```
 
-After saving the results or abandoning the run, design checks the account and Worker name and removes the dedicated Worker with `npm exec -- cf workers delete ararat-sync-measure`.
+After saving the results or abandoning the run, design checks the account and Worker name and removes the dedicated Worker with `pnpm exec cf workers delete ararat-sync-measure`.
 
 The staging table sums Worker and Durable Object CPU milliseconds including alarm invocations. The fixture uses synthetic data and a shared in-memory reference state. It does not measure two Macs or their local stores.
 
@@ -94,8 +94,8 @@ tree=$(git rev-parse "$commit:server/src") || exit 1
 printf '%s %s\n' "$commit" "$tree"
 test "$tree" = "${REVIEWED_TREE:?}" || exit 1
 test -z "$(git status --porcelain -- src)" || exit 1
-npm ci
-npm test
+pnpm install --frozen-lockfile
+pnpm test
 worker=ararat-sync-rehearsal
 gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
 node scripts/rehearsal.mjs smoke "$worker" "$gen"
@@ -119,7 +119,7 @@ node scripts/rehearsal.mjs deploy "$worker" "$gen"
    In a second terminal, start the following command from `server/` for the same account. Wait for the connection before running the test in the first terminal. Stop the stream with Ctrl+C after the run.
 
 ```sh
-./node_modules/.bin/cf observability tail --worker ararat-sync-rehearsal >"../.scratch/relay-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
+pnpm exec cf observability tail --worker ararat-sync-rehearsal >"../.scratch/relay-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
 ```
 
 ```sh
@@ -153,8 +153,8 @@ The `staging` mode uses a separate generation, script name and synthetic operato
 After the owner authorizes staging and makes the scoped Cloudflare token and account ID available in the shell, design runs:
 
 ```sh
-npm exec -- cf deploy --dry-run --mode staging
-npm exec -- cf deploy --mode staging
+pnpm exec cf deploy --dry-run --mode staging
+pnpm exec cf deploy --mode staging
 sync_start_ms=$(node -p 'Date.now()')
 node scripts/rust-http.mjs --staging
 sync_end_ms=$(node -p 'Date.now()')
@@ -187,7 +187,7 @@ Only `--mode ararat-production` selects the public Worker. Vite’s default buil
 
    ```sh
    export ARARAT_OPERATOR_PUBLIC_KEY='<public line from keygen>'
-   npm exec -- cf deploy --dry-run --mode ararat-production
+   pnpm exec cf deploy --dry-run --mode ararat-production
    ```
 
 2. Check `.cloudflare/output/v1/workers/default/worker.config.json` against the deployment record. The Worker is `ararat-sync`, its only Custom Domain is `ararat-sync.iodine2.net`, and both `workersDev` and `previewUrls` are false. Check the rate-limit namespaces for `SOURCE_LIMIT` and `GROUP_LIMIT` (3 and 4 in production, 1 and 2 in staging). Compare the full public key in the file because the CLI abbreviates it. Use these same values in Settings → Sync on both Macs and when signing the request.
@@ -207,7 +207,7 @@ Only `--mode ararat-production` selects the public Worker. Vite’s default buil
    Use read-only access. Call `GET /accounts/{account_id}/workers/durable_objects/namespaces` and select the production Worker's `Relay` namespace. [List its objects](https://developers.cloudflare.com/api/durable-objects/namespaces/objects/methods/list/) with `GET /accounts/{account_id}/workers/durable_objects/namespaces/{namespace_id}/objects`. Follow the cursor through all pages and sum the lengths of the `result` arrays. Finish the check only after three zero counts. If any count is positive, stop and verify that no group exists. If the check fails or finds any objects, leave group creation on hold until resolved.
 
    ```sh
-   npm exec -- cf deploy --mode ararat-production
+   pnpm exec cf deploy --mode ararat-production
    ```
 
 4. Verify that the Worker lists the Custom Domain as active with TLS and that workers.dev and preview URLs remain disabled. Check that `GET https://ararat-sync.iodine2.net/v1/time` returns HTTP 200 and the second element of the CBOR array matches the recorded generation. Verify that ingress rejects `/v1/extra/../time` with `curl --path-as-is` before provisioning.
