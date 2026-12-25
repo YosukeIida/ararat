@@ -1,10 +1,10 @@
 ---
 id: TASK-094
 title: Show Recovery Phrase で本人確認が通らないときに，理由をボタンのそばに出す
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-18T06:35:27Z'
-updated_date: '2026-12-25T04:00:45Z'
+updated_date: '2026-12-25T10:06:57Z'
 labels:
   - unit:recovery-phrase-auth-fix
 dependencies: []
@@ -49,4 +49,6 @@ design の VM: Show Recovery Phrase を 2 回（AX とマウス）押した後�
 2026-12-25: engine の build が完了（after-sync-3，b707ec57）．子（Claude，VM g44）が画面を確認中
 
 2026-12-25: VM（g44）で，待機の表示，取り消し，失敗の後の再試行，要求が 1 つだけ，成功の後に 24 語が出ることを確認（24 語は記録していない）．残りは統合
+
+2026-12-25: 全試験と VM の確認に合格した版（b707ec57）を develop に統合した（c84d9171）
 <!-- SECTION:NOTES:END -->

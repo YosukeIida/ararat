@@ -1,10 +1,10 @@
 ---
 id: TASK-055
 title: プロファイルのスペースがないときも，Little Window を閉じたページを Archive に残す
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-16T21:31:14Z'
-updated_date: '2026-12-25T04:00:45Z'
+updated_date: '2026-12-25T10:06:57Z'
 labels:
   - unit:local-archive-paths
   - unit:little-window-no-space
@@ -41,4 +41,6 @@ Little Window を閉じると，ページは Archive に保存される（docs/a
 2026-12-25: Swift 160 件が合格．合格の条件は Rust の試験（閉じる，Space を作って戻す，別の Mac への同期）と文書で満たした．残りは，まとまりに入れて全試験と統合
 
 2026-12-25: VM（g44）でも，Archive に残り，同じプロファイルに Space を作ると戻せることを確認．残りは統合
+
+2026-12-25: 全試験と VM の確認に合格した版（b707ec57）を develop に統合した（c84d9171）
 <!-- SECTION:NOTES:END -->

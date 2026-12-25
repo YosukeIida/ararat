@@ -1,10 +1,10 @@
 ---
 id: TASK-210
 title: ページ内の検索を開き直すと，件数が「0 of 3」と出る
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T00:05:10Z'
-updated_date: '2026-12-25T02:13:12Z'
+updated_date: '2026-12-25T10:06:58Z'
 labels:
   - unit:split-peek-border
 dependencies: []
@@ -36,4 +36,6 @@ ordinal: 216000
 2026-12-25: 検証の子が Swift 222 件を流して合格（38499e46）．残りは engine の build と VM
 
 2026-12-25: macOS 27 の VM で合格（reports/verify-vm-after-preview-3.txt）．残りは統合
+
+2026-12-25: 全試験と VM の確認に合格した版（b707ec57）を develop に統合した（c84d9171）
 <!-- SECTION:NOTES:END -->

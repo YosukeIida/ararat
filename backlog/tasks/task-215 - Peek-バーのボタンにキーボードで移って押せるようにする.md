@@ -1,10 +1,10 @@
 ---
 id: TASK-215
 title: 'Peek: バーのボタンにキーボードで移って押せるようにする'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T02:48:13Z'
-updated_date: '2026-12-25T04:00:45Z'
+updated_date: '2026-12-25T10:06:58Z'
 labels:
   - unit:peek-bar-keys
 dependencies: []
@@ -42,4 +42,6 @@ TASK-188 の VM の確認（reports/verify-vm-press-key.txt）で見つかった
 2026-12-25: engine の build が完了（after-sync-3，b707ec57）．子（Claude，VM g44）が画面を確認中
 
 2026-12-25: VM（g44）で確認が終わった（reports/verify-vm-after-sync-3.txt）．Tab の移動，枠，スペース 1 回，Escape，⌘O，分割，全画面が C1 と C2 で合格．Open as Tab は，直前の版でも一覧に出ていた．前の回の『出ない』は，名前の調べ方の誤り．自動の検査 10 件が合格，クラッシュ 0．C2 で一覧が空になる件は前からあるので別の task．残りは統合
+
+2026-12-25: 全試験と VM の確認に合格した版（b707ec57）を develop に統合した（c84d9171）
 <!-- SECTION:NOTES:END -->
