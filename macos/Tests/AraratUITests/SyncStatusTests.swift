@@ -3565,7 +3565,7 @@ func rotationPreparationNetworkFailureLeavesTheRosterAlone() async throws {
 }
 
 @MainActor
-private final class PhraseAuthenticationFixture: RecoveryPhraseAuthentication {
+final class PhraseAuthenticationFixture: RecoveryPhraseAuthentication {
     var available = true
     var availabilityError: Error?
     var replies: [@Sendable (Bool, Error?) -> Void] = []

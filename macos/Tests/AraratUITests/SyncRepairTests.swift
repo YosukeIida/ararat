@@ -178,13 +178,17 @@ private enum Break: String, CaseIterable, Sendable {
     func tick() async { _ = await perform { $0.tick(force: true) } }
 
     func shown(_ id: String) -> String? {
+        let screen = SyncSettingsModel(sync: sync)
+        screen.status = model.status
+        return shown(id, in: SyncSettingsPane(model: screen))
+    }
+
+    func shown(_ id: String, in root: some View) -> String? {
         func find(_ view: NSView) -> String? {
             if let marker = view as? SettingsMarkerView, marker.identifier?.rawValue == id { return marker.text ?? "" }
             return view.subviews.compactMap(find).first
         }
-        let screen = SyncSettingsModel(sync: sync)
-        screen.status = model.status
-        let host = NSHostingView(rootView: SyncSettingsPane(model: screen))
+        let host = NSHostingView(rootView: root)
         host.frame = NSRect(x: 0, y: 0, width: 700, height: 1600)
         host.layoutSubtreeIfNeeded()
         return find(host)
@@ -477,10 +481,161 @@ private func checkingIsShownWhileTheDataIsRead() async throws {
     #expect(SyncLocalDamage.position.message == "Ararat can’t read some of the sync data saved on this Mac. Your spaces, tabs and unsent edits stay on this Mac.")
     for damage in [SyncLocalDamage.membership, .state] {
         #expect(damage.message == "Ararat can’t read some of the sync data saved on this Mac. Your spaces and tabs stay on this Mac, including tabs you added.")
-        #expect(damage.consequence.hasPrefix("You’ll need another Mac in the group or the recovery phrase. If this is the only Mac in the group, you’ll need the recovery phrase."))
-        #expect(damage.consequence.contains("Items you deleted here may come back if the deletion wasn’t sent."))
+        #expect(damage.consequence.hasPrefix("Ararat will remove any sync keys saved on this Mac. You’ll need another Mac in the group or the recovery phrase. If this is the only Mac in the group, you’ll need the recovery phrase."))
+        let moved = damage == .state ? "moved, archived or restored" : "moved or archived"
+        #expect(damage.consequence.contains("If your latest changes weren’t sent, tabs you \(moved) may appear twice, items you deleted may come back, and settings and shortcuts you reset may change back."))
+        #expect(damage.phraseNotice(saved: true)?.hasSuffix("If the phrase was changed on another Mac, the one saved here may no longer work.") == true)
+        #expect(damage.phraseNotice(saved: false)?.hasPrefix("Ararat can’t read a recovery phrase on this Mac.") == true)
         #expect(damage.consequence.hasSuffix("Afterward, remove this Mac’s earlier entry under Devices."))
         #expect(damage.consequence.contains("Tabs you deleted on other Macs may also come back on all your Macs.") == (damage == .state))
     }
     #expect(!SyncLocalDamage.position.consequence.contains("recovery phrase"))
+    #expect(SyncLocalDamage.position.consequence.contains("If this Mac hasn’t synced for a long time, the next step may ask you to discard its unsent edits to match the sync group."))
+    #expect(SyncLocalDamage.position.phraseNotice(saved: true) == nil)
+}
+
+@MainActor
+private func phraseModel(_ mac: RepairMac, _ contexts: [PhraseAuthenticationFixture]) -> SyncSettingsModel {
+    var remaining = contexts
+    let model = SyncSettingsModel(sync: mac.sync, makePhraseAuthentication: { remaining.removeFirst() })
+    model.status = mac.model.status
+    model.attach()
+    return model
+}
+
+@MainActor
+private func repairView(_ model: SyncSettingsModel, _ damage: SyncLocalDamage) -> SyncRepairConfirmation {
+    SyncRepairConfirmation(model: model, damage: damage) {}
+}
+
+@Test(arguments: Break.allCases, [false, true]) @MainActor
+private func phraseIsOfferedWhenTheKeysAreReadable(_ damage: Break, corrupt: Bool) async throws {
+    if corrupt && damage != .image && damage != .database { return }
+    let mac = try RepairMac(damage) { if corrupt { try $0.slot.save(Data([0])) } }
+    defer { mac.model.detach() }
+    await mac.tick()
+    let kind = damage.kind
+    #expect(mac.model.status.damage == kind)
+    let saved = !corrupt && damage != .keys
+    let view = repairView(mac.model, kind)
+    #expect(mac.shown("sync-repair-phrase-notice", in: view) == kind.phraseNotice(saved: saved))
+    #expect((mac.shown("sync-repair-phrase", in: view) != nil) == (saved && kind != .position))
+}
+
+@Test(arguments: [Break.outbox, .image, .database]) @MainActor
+private func phraseIsShownBeforeTheKeysAreRemoved(_ damage: Break) async throws {
+    let mac = try RepairMac(damage)
+    defer { mac.model.detach() }
+    await mac.tick()
+    let kind = damage.kind
+    let refused = PhraseAuthenticationFixture()
+    let cancelled = PhraseAuthenticationFixture()
+    let accepted = PhraseAuthenticationFixture()
+    let model = phraseModel(mac, [refused, cancelled, accepted])
+    defer { model.detach() }
+
+    model.revealPhrase()
+    let refusedReply = try #require(refused.replies.first)
+    refusedReply(false, nil)
+    try await waitUntil { !model.busy }
+    guard case .failed = model.phraseReveal else { Issue.record("The refusal was not explained"); return }
+    model.revealPhrase()
+    model.cancelPhraseAuthentication()
+    let cancelledReply = try #require(cancelled.replies.first)
+    cancelledReply(true, nil)
+    _ = await mac.perform { _ in }
+    let hidden = model.phrase == nil
+    #expect(hidden && cancelled.invalidations == 1 && !model.busy)
+
+    model.revealPhrase()
+    let acceptedReply = try #require(accepted.replies.first)
+    acceptedReply(true, nil)
+    try await waitUntil { !model.busy }
+    let credentials = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group).credentials
+    let words = try #require(model.phrase?.words)
+    let matches = try words == syncSavedPhrase(bytes: credentials) && words.split(separator: " ").count == 24
+    #expect(matches)
+    let leaked = String(reflecting: model.status).contains(words)
+    #expect(!leaked)
+    #expect(try mac.log.events.isEmpty && mac.slot.read(.group) == group)
+    model.finishPhrase(saved: true)
+    let closed = model.phrase == nil
+    #expect(closed && mac.log.events.isEmpty && model.status.damage == kind)
+
+    model.repair(kind)
+    try await waitUntil { !model.busy && mac.model.status.damage == nil }
+    #expect(mac.log.events == keyOrder + ["database", "pin"])
+    try mac.expectNextScreen(damage)
+}
+
+@Test @MainActor
+private func repairWithoutSavingThePhraseEndsAuthentication() async throws {
+    let mac = try RepairMac(.image)
+    defer { mac.model.detach() }
+    await mac.tick()
+    let context = PhraseAuthenticationFixture()
+    let model = phraseModel(mac, [context])
+    defer { model.detach() }
+    model.revealPhrase()
+    model.repair(.state)
+    #expect(context.invalidations == 1)
+    try await waitUntil { !model.busy && mac.model.status.damage == nil }
+    let contextReply = try #require(context.replies.first)
+    contextReply(true, nil)
+    _ = await mac.perform { _ in }
+    let hidden = model.phrase == nil
+    #expect(hidden)
+    try mac.expectNextScreen(.image)
+}
+
+@Test @MainActor
+private func interruptedRepairStopsOfferingARemovedPhrase() async throws {
+    let mac = try RepairMac(.image)
+    defer { mac.model.detach() }
+    await mac.tick()
+    #expect(mac.model.status.phraseSaved)
+    mac.log.interrupt(at: "database")
+    #expect(await mac.perform { try $0.repairSync(.state) } != nil)
+    #expect(mac.model.status.damage == .state && !mac.model.status.phraseSaved)
+}
+
+@Test(arguments: ["group", "rejoin", "database", "pin"]) @MainActor
+private func unlockedKeychainOffersTheInterruptedRepairAgain(_ stage: String) async throws {
+    let mac = try RepairMac(.image)
+    defer { mac.model.detach() }
+    await mac.tick()
+    #expect(mac.model.status.damage == .state)
+    mac.log.interrupt(at: stage)
+    let slot = mac.slot
+    mac.store.onCheck = { slot.fail(lockedKeychain) }
+    #expect(await mac.perform { try $0.repairSync(.state) } != nil)
+    mac.store.onCheck = nil
+    let start = ContinuousClock.now
+    _ = await mac.perform { $0.tick(now: start + .seconds(30)) }
+    #expect(mac.model.status.damage == nil)
+    slot.fail(nil)
+    _ = await mac.perform { $0.tick(now: start + .seconds(31)) }
+    #expect(mac.model.status.damage == nil)
+    _ = await mac.perform { $0.tick(now: start + .seconds(60)) }
+    #expect(mac.model.status.damage == .state && mac.shown("sync-repair") != nil)
+    #expect(await mac.perform { try $0.repairSync(.state) } == nil)
+    try mac.expectNextScreen(.image)
+}
+
+@Test @MainActor
+private func unreadableApprovedReplacementIsCheckedOnce() async throws {
+    let mac = try RepairMac { mac in
+        var saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+        saved.credentials = Data([0])
+        saved.replacement = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: Data(repeating: 1, count: 32), newDevice: Data(repeating: 7, count: 32),
+            candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: nil))
+        try mac.slot.save(JSONEncoder().encode(saved))
+        try mac.platform.removePins()
+    }
+    defer { mac.model.detach() }
+    let start = ContinuousClock.now
+    for i in 0..<60 { _ = await mac.perform { $0.tick(now: start + .seconds(5 * i)) } }
+    #expect(mac.store.checks == 1 && mac.model.status.damage == nil && mac.model.status.error != nil)
+    await mac.tick()
+    #expect(mac.store.checks == 2)
 }
