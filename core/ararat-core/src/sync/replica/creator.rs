@@ -107,23 +107,20 @@ impl<'a> Creator<'a> {
         })
     }
 
-    fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest, Option<Vec<u8>>)> {
+    fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest, Option<State>)> {
         self.review_at(backup, choices, self.pin.hash())
     }
 
-    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<Vec<u8>>)> {
+    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<State>)> {
         let db = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let local = storage::load(&db)?;
         let previous = if !local.retired_profiles.is_empty() && installed(&db)? {
-            let (image, anchor) = installed_image(&db)?;
-            let group = fixed::<16>(&tuple::<6>(&image.pin.manifest()?.scope)?[2])?;
-            (group == self.group).then_some((image.state, anchor))
+            installed_image(&db)?.0.state_for_group(self.group)?
         } else {
             None
         };
-        let (state, anchor) = previous.unzip();
         let baseline = version(&local)?;
-        let mut preview = initial::replica_preview(self.group, &local, choices, &self.state, state.as_ref())?;
+        let mut preview = initial::replica_preview(self.group, &local, choices, &self.state, previous.as_ref())?;
         preview.approved_content = digest(&pack(&(
             head,
             self.pairing.map(|(anchor, _)| anchor),
@@ -131,7 +128,7 @@ impl<'a> Creator<'a> {
             baseline,
             preview.approved_content,
         ))?);
-        Ok((preview, baseline, anchor))
+        Ok((preview, baseline, previous))
     }
 
     pub fn preview(&self, backup: &Path, choices: &Choices) -> Result<Preview> {
@@ -151,7 +148,7 @@ impl<'a> Creator<'a> {
     pub(super) fn install_as(
         self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, change: Change<'_>,
     ) -> Result<()> {
-        let (mut preview, baseline, anchor) = self.review(backup, choices)?;
+        let (mut preview, baseline, previous) = self.review(backup, choices)?;
         let recovering = matches!(change, Change::Recover);
         let changed = || if self.pairing.is_some() || recovering {
             storage::StoreError::join_changed()
@@ -182,9 +179,12 @@ impl<'a> Creator<'a> {
             old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
             replica.anchor = Some(db.query_row("SELECT anchor FROM sync_replica WHERE slot=0", [], |r| r.get(0))?);
             independent = Some(pins.read()?);
+            if previous.is_some() && previous != old.state_for_group(self.group)? { return Err(changed()); }
             true
-        } else { false };
-        if anchor.is_some() && anchor != replica.anchor { return Err(changed()); }
+        } else {
+            if previous.is_some() { return Err(changed()); }
+            false
+        };
         replica.image.contact.installed = Some(replica.contact(seconds));
         let mut pending = preview.local_only.clone();
         let edit = crypto::random()?;
@@ -331,6 +331,11 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
 }
 
 impl Image {
+    fn state_for_group(self, group: Group) -> Result<Option<State>> {
+        let prior = fixed::<16>(&tuple::<6>(&self.pin.manifest()?.scope)?[2])?;
+        Ok((prior == group).then_some(self.state))
+    }
+
     pub(super) fn check_previous_group(&self, roster: &Roster) -> Result<bool> {
         let prior = self.pin.manifest()?;
         let same = fixed::<16>(&tuple::<6>(&prior.scope)?[2])? == roster.group;
