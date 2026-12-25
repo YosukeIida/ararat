@@ -1427,3 +1427,64 @@ fn only_the_previous_group_can_match_an_archived_tab_from_the_backup() -> Result
     assert_ne!(review.mapping.id(&id), id);
     Ok(())
 }
+
+struct Clocked;
+impl Transport for Clocked {
+    fn execute(&self, _: Request) -> Result<Response> {
+        Ok(Response { status: 200, body: encode(&array([uint(NOW), bytes([43; 16])])) })
+    }
+}
+
+fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    drop(crate::storage::Store::open(&path).unwrap());
+    let (state, _, id) = crate::sync::initial::retired_tab();
+    let map = Map { items: BTreeMap::new(), bitmap: vec![] };
+    {
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, map.clone(), (*state).clone())?;
+        let mut mac = Replica::open(&db, &*pins)?;
+        mac.image.removed = true;
+        mac.image.notices.push(Notice::RestoreDiscarded {
+            key: Key::v1("item", "x"), title: "t".into(), url: None, reason: RestoreLoss::RemoteDeletion,
+        });
+        mac.save()?;
+    }
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    assert!(store.replica_retired()?);
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (m, directory, _) = initial();
+    let other = public_key(&[46; 32]);
+    let pin = StatePin::from_trusted(
+        &encode(&m.sign(&A)?), vec![(public_key(&A), [1; 16]), (other, [2; 16])], &directory, digest(&other),
+    )?;
+    let creator = Creator {
+        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+    };
+    let choices = Default::default();
+    let approval = creator.preview(&backup, &choices)?.approved_content;
+    store.with_replica(change)?;
+    assert!(store.replica_backup_matches(&backup)?);
+    let result = creator.install_as(&store, &backup, &choices, approval, Change::Recover);
+    assert!(store.replica_local()?.is_archived(&id));
+    result
+}
+
+#[test]
+fn rejoin_after_dismissing_a_restore_notice_keeps_the_approval() -> Result<()> {
+    rejoin_after_backup(|mac| mac.dismiss_restores(mac.restore_offset(), 1))
+}
+
+#[test]
+fn rejoin_after_the_previous_state_changes_requires_new_approval() {
+    let result = rejoin_after_backup(|mac| {
+        mac.image.state.high_water.counter += 1;
+        mac.save()
+    });
+    assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
+}
