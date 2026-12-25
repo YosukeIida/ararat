@@ -7,6 +7,10 @@ mod sync_signed_fields_legacy;
 mod sync_future_legacy;
 #[path = "legacy/sync_stall.rs"]
 mod sync_stall_legacy;
+#[path = "legacy/sync_hold.rs"]
+mod sync_hold_legacy;
+#[path = "legacy/sync_rounds.rs"]
+mod sync_rounds_legacy;
 
 #[path = "legacy/sync_tree.rs"]
 mod sync_tree_legacy;
