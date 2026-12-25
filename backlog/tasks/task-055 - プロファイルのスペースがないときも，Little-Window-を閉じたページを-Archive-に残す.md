@@ -1,14 +1,18 @@
 ---
 id: TASK-055
 title: プロファイルのスペースがないときも，Little Window を閉じたページを Archive に残す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T21:31:14Z'
-updated_date: '2026-12-24T20:23:59Z'
+updated_date: '2026-12-25T02:28:09Z'
 labels:
   - unit:local-archive-paths
+  - unit:little-window-no-space
 dependencies:
   - TASK-194
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/little-window-no-space.md
 ordinal: 61000
 ---
 
@@ -26,3 +30,9 @@ Little Window を閉じると，ページは Archive に保存される（docs/a
 - [ ] #3 同期中の別の Mac でも，同じページが Archive に届く
 - [ ] #4 docs/architecture.md の記述と動作が一致する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した
+<!-- SECTION:NOTES:END -->

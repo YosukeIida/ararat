@@ -1,14 +1,18 @@
 ---
 id: TASK-047
 title: お気に入りのタブを分割しても，分割とタブをアーカイブできるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T14:42:29Z'
-updated_date: '2026-12-24T20:23:59Z'
+updated_date: '2026-12-25T02:28:09Z'
 labels:
   - unit:local-archive-paths
+  - unit:favorite-split-archive
 dependencies:
   - TASK-194
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/favorite-split-archive.md
 type: bug
 ordinal: 53000
 ---
@@ -24,3 +28,9 @@ ordinal: 53000
 - [ ] #1 お気に入りのタブを分割した後，分割と中のタブをアーカイブでき，復元もできる
 - [ ] #2 今のコードで失敗するテストがある
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した
+<!-- SECTION:NOTES:END -->
