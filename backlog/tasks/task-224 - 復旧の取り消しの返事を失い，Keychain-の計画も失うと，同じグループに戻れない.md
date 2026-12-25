@@ -1,10 +1,12 @@
 ---
 id: TASK-224
 title: 復旧の取り消しの返事を失い，Keychain の計画も失うと，同じグループに戻れない
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-25T14:44:23Z'
-labels: []
+updated_date: '2026-12-25T16:00:45Z'
+labels:
+  - unit:orphan-abort
 dependencies: []
 priority: low
 ordinal: 230000
@@ -20,3 +22,9 @@ ordinal: 230000
 <!-- AC:BEGIN -->
 - [ ] #1 再現する試験があり，期限の後にフレーズとペアリングのどちらでも戻れる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 再現した（試験 orphan_recovery_abort）．親が 1 条件を足して直した．子（Claude）がレビュー中
+<!-- SECTION:NOTES:END -->
