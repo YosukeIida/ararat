@@ -1491,6 +1491,8 @@ fn captured(db: &Connection, after: i64) -> Result<Vec<(i64, Intent)>> {
 
 #[cfg(test)]
 mod ack_test;
+#[cfg(test)]
+mod selection_write_test;
 
 #[cfg(feature = "test-counts")]
 impl Replica<'_> {
