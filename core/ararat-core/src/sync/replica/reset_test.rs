@@ -4772,3 +4772,102 @@ fn reset_limits_invalid_pages_across_restarts() -> Result<()> {
     assert_eq!(Replica::open(&db, &pins)?.image.revision()?, 2);
     Ok(())
 }
+
+fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let pins = std::sync::Arc::new(Pins::default());
+    let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
+    let db = Connection::open(file.path())?;
+    install(&db, &pins)?;
+    let mut before = Workspace::default();
+    before.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    before.create_space("w", "Home", "home").unwrap();
+    before.create_tab("w", "https://kept.test/").unwrap();
+    let kept = before.selected("w").unwrap().to_owned();
+    let mut ops = Vec::new();
+    for (key, body) in records::project(&before)? {
+        ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
+    }
+    before.create_folder("folder", "Docs", "home:pinned", 0, &[]).unwrap();
+    let mut ids = BTreeSet::new();
+    for i in 0..count {
+        before.create_tab("w", &format!("https://lost.test/{i}")).unwrap();
+        let id = before.selected("w").unwrap().to_owned();
+        before.move_item(&id, "folder", 0, false).unwrap();
+        ids.insert(id);
+    }
+    before.create_tab("w", "https://rename.test/").unwrap();
+    let renamed = before.selected("w").unwrap().to_owned();
+    before.create_tab("w", "https://own.test/").unwrap();
+    let own = before.selected("w").unwrap().to_owned();
+    let mut local = before.clone();
+    local.create_folder("target", "Target", "home:pinned", 0, &[]).unwrap();
+    for id in ["folder", &kept, &own] { local.move_item(id, "target", 0, false).unwrap(); }
+    local.rename_tab(&renamed, "Rename only").unwrap();
+    let lost = ids.first().unwrap();
+    local.rename_tab(lost, "Latest").unwrap();
+    let tx = db.unchecked_transaction()?;
+    capture(&tx, &before, &local, None)?;
+    let moved = local.clone();
+    local.archive_item(&own).unwrap();
+    local.delete_archive_item(&own).unwrap();
+    capture(&tx, &moved, &local, None)?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    let mut mac = Replica::open(&db, pins.as_ref())?;
+    mac.save_pending()?;
+    let edits = mac.pending();
+    assert!(edits > 0);
+    mac.image.recovery = Recovery::Matching { floor: 1, edits, confirmed };
+    let dot = merge::Dot { epoch: 1, device: [1; 32], incarnation: [2; 16], seq: 1 };
+    mac.image.state.merge_verified(dot, &[], Clock { millis: 1, counter: 0, device: dot.device }, ops)?;
+    if interrupt {
+        db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
+        assert!(mac.persist(Change::Reset).is_err());
+        assert!(crate::storage::load(&db)?.items.contains_key(lost));
+        assert!(store.replica_notices()?.1.is_empty());
+        db.execute("DROP TRIGGER interrupt", [])?;
+    } else {
+        let start = std::time::Instant::now();
+        mac.persist(Change::Reset)?;
+        eprintln!("{count} tabs reset and saved in {:?}", start.elapsed());
+    }
+    for _ in 0..2 {
+        let mac = Replica::open(&db, pins.as_ref())?;
+        let after = mac.local_workspace()?;
+        assert!(after.items.contains_key(&kept));
+        assert!(ids.iter().all(|id| !after.items.contains_key(id)));
+        let start = std::time::Instant::now();
+        let (_, notices) = store.replica_notices()?;
+        eprintln!("read {} notices in {:?}", notices.len(), start.elapsed());
+        assert_eq!(notices.len(), 1 + if confirmed { 0 } else { count });
+        assert!(notices.contains(&Notice::Matched { discarded: edits }));
+        let mut expected = if confirmed { BTreeSet::new() } else { ids.clone() };
+        for notice in notices {
+            if let Notice::RestoreDiscarded { key, title, url, .. } = notice {
+                assert!(expected.remove(&key.id));
+                let crate::model::ItemKind::Tab { url: original, .. } = &local.items[&key.id].kind else { panic!() };
+                assert_eq!(url.as_ref(), Some(original));
+                if key.id == *lost { assert_eq!(title, "Latest"); }
+            }
+        }
+        assert!(expected.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_moves_survive_reset_interruption_only_for_automatic_matching() -> Result<()> {
+    reset_moved_tabs(false, 2, true)?;
+    reset_moved_tabs(true, 2, false)
+}
+
+#[test]
+#[ignore]
+fn lost_move_notice_cost() -> Result<()> {
+    for _ in 0..5 {
+        for count in [1, 500] { reset_moved_tabs(false, count, false)?; }
+    }
+    Ok(())
+}

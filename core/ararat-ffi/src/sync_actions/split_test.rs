@@ -10254,3 +10254,60 @@ fn expiry_other_profile() {
     a.restore_item(w(), id, None).unwrap();
     assert_eq!(counts("w"), (0, 0));
 }
+
+#[test]
+#[ignore]
+fn lost_direct_archive_expiry() {
+    let (a, mac, dir, group, peer, other) = pair();
+    let remote = gone_tab(&a, "remote");
+    let local = gone_tab(&a, "local");
+    let untouched = gone_tab(&a, "untouched");
+    let rest = gone_tab(&a, "rest");
+    for id in [&remote, &local, &untouched] { a.archive_item("w".into(), id.clone()).unwrap(); }
+    converge(&a, &mac, &group, &peer, &other);
+    advance_364_days(&a, &mac, &group, &peer, &other);
+    let pin = a.store.replica_local().unwrap().spaces.iter().find(|s| s.id == "home").unwrap().pinned.clone();
+    a.restore_item("w".into(), remote.clone(), None).unwrap();
+    a.move_item("w".into(), remote.clone(), pin, 0, false).unwrap();
+    a.select_item("w".into(), rest).unwrap();
+    advance(2 * 86_400_000);
+    other.lose_reply.lock().unwrap().replace("/commit".into());
+    let b = &peer.0;
+    assert!(b.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, false).is_err());
+    assert!(other.lose_reply.lock().unwrap().is_none());
+    b.restore_item("w".into(), local.clone(), None).unwrap();
+    advance(61_000);
+    drain(b, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    for store in [&a, b, &late.0] {
+        for id in [&local, &remote, &untouched] { assert!(!item_exists(store, id)); }
+    }
+    assert_eq!(discarded_reasons(&a), [format!("{remote} RemoteDeletion")]);
+    assert_eq!(discarded_reasons(b), [format!("{local} LocalExpiry")]);
+    assert!(discarded_reasons(&late.0).is_empty());
+}
+
+#[test]
+#[ignore]
+fn lost_reimport_before_profile_deletion() {
+    let (a, mac, dir, group, peer, other) = pair();
+    import(&a, 2, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let old = a.store.replica_local().unwrap().items["tab-00000"].profile_id;
+    import(&a, 2, "pin-default");
+    assert_ne!(a.store.replica_local().unwrap().items["tab-00000"].profile_id, old);
+    delete_named_profile(&peer.0);
+    advance(61_000);
+    drain(&peer.0, &other, &peer.1);
+    converge(&a, &mac, &group, &peer, &other);
+    let (late, _) = late_join(&a, &mac, &dir, &group, false);
+    let mut expected = Vec::new();
+    for id in ["tab-00000", "tab-00001"] {
+        if !item_exists(&a, id) { expected.push(format!("{id} RemoteDeletion")); }
+    }
+    let mut notices = discarded_reasons(&a);
+    notices.sort();
+    assert_eq!(notices, expected);
+    for store in [&peer.0, &late.0] { assert!(discarded_reasons(store).is_empty()); }
+}

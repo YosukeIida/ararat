@@ -8,6 +8,9 @@ import Testing
 @testable import AraratUI
 
 private final class StatusStore: WorkspaceStore, @unchecked Sendable {
+    var recentSpace: String? = "home"
+    override func mostRecentSpace() -> String? { recentSpace }
+
     private var expiryCalls: [String] = []
     private var subtractions: [UInt64] = []
     var expiryWindows: [String] { lock.withLock { expiryCalls } }
@@ -1686,6 +1689,7 @@ func restoreFailureIsVisibleEvenWhenPaused() async throws {
     for kind in ["normal", "review"] {
         let (path, platform, store, slot) = try statusParts()
         store.recordPolls = true
+        store.recentSpace = kind == "review" ? nil : "home"
         store.progress = kind == "review" ? .review(review: SyncResetReview(reason: .missingProofs, edits: 1, generation: 3)) : .current
         store.loss = SyncRestoreNotice(first: 0, count: 2, title: "Lost", url: "https://a.test/", reason: .remoteDeletion)
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
@@ -1704,7 +1708,8 @@ func restoreFailureIsVisibleEvenWhenPaused() async throws {
         let before = height()
         model.openRestore(notice) { _, done in done(false) }
         try await waitUntil { height() > before }
-        #expect(model.status.restoreError == "Couldn’t open the tab. Try again.")
+        let expected = kind == "review" ? "Couldn’t open the tab. Create a space, then try again." : "Couldn’t open the tab. Try again."
+        #expect(model.status.restoreError == expected)
         store.dismissFailure = .Store(message: "Could not save")
         for all in [false, true] {
             model.dismissRestore(notice, all: all)
@@ -3992,4 +3997,13 @@ func archiveExpirySwitchesProfileWithoutWaiting() async throws {
     store.expiryGate.signal()
     await withCheckedContinuation { done in sync.perform({ _ in () }) { _ in done.resume() } }
     #expect(store.expiryWindows == ["w", "w"])
+}
+
+@Test func lostTabReasonsIdentifyExpiryAndAutomaticMatching() {
+    let expiry = SyncRestoreNotice(first: 0, count: 1, title: "Notes", url: nil, reason: .localExpiry)
+    #expect(expiry.heading == "Tab expired in Archive")
+    #expect(expiry.message == "“Notes” expired in Archive on this Mac before your change was sent.")
+    let reset = SyncRestoreNotice(first: 1, count: 1, title: "Trip", url: nil, reason: .automaticReset)
+    #expect(reset.heading == "Tab lost during sync")
+    #expect(reset.message == "“Trip” was missing from the shared workspace when this Mac synced. Your move wasn’t sent.")
 }
