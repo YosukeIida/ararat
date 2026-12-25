@@ -4,7 +4,7 @@ title: 次の Preview の前の画面の確認を 1 回の VM で済ませる
 status: To Do
 assignee: []
 created_date: '2026-12-24T19:38:20Z'
-updated_date: '2026-12-25T00:43:13Z'
+updated_date: '2026-12-25T10:06:57Z'
 labels:
   - unit:preview-screens
 dependencies:
@@ -28,7 +28,7 @@ ordinal: 201000
 - [ ] #1 161: Peek のアドレスの tooltip と VoiceOver，⌘O とホバーと押下の表示，検索欄の件数の VoiceOver の通知
 - [x] #2 170: アドレスを VoiceOver がボタンとして読み，押して入力欄を開ける
 - [ ] #3 152: 右クリックからの翻訳の実行と Show Original
-- [ ] #4 156 と 118: 再試行の時刻の表示と，118 の #15 の画面
+- [x] #4 156 と 118: 再試行の時刻の表示と，118 の #15 の画面
 - [x] #5 コントラストを上げる設定，長い名前，暗い外観，幅の狭い分割
 <!-- AC:END -->
 
@@ -42,4 +42,8 @@ ordinal: 201000
 2026-12-25: #4 の 156 は確認した．118 の #15 は TASK-118 で済み
 
 2026-12-25 訂正: #4 のうち 156 は確認したが，118 の #15 の画面（フレーズの変更の確定の後に終了し，起動し直すと，そのことが伝わり，新しいフレーズを表示できる）はまだ見ていない．印を外した．Preview の前の全 VM の確認で見る
+
+2026-12-25: #4 の 118 の #15 を VM（macOS 27，caf4416e）で見て合格．フレーズの変更の確定の直後に強制終了 → 起動し直すと Settings › Sync に「Save your new recovery phrase. Your previous phrase no longer works.」が出て，24 語を表示でき，Done の後は再起動しても出ない．起動しただけの窓には案内は出ない．画像は data/gate027-hand
+
+2026-12-25: 全 VM（26.4 は合格．27 は 3 項目を新しい VM で流し直して 2 回とも合格）の後，0.0.11-preview.2 を公開した
 <!-- SECTION:NOTES:END -->

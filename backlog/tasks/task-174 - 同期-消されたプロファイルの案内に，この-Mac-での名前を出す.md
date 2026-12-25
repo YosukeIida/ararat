@@ -1,10 +1,10 @@
 ---
 id: TASK-174
 title: '同期: 消されたプロファイルの案内に，この Mac での名前を出す'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T02:54:57Z'
-updated_date: '2026-12-24T20:23:12Z'
+updated_date: '2026-12-25T10:20:25Z'
 labels:
   - unit:profile-notice-name
 dependencies: []
@@ -23,8 +23,8 @@ ordinal: 180000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 retired_profile の 2 つの文に，Settings → Profiles に出る名前と同じ名前が出る
-- [ ] #2 同じ名前のプロファイルが 2 つある時も，どちらかが分かる
+- [x] #1 retired_profile の 2 つの文に，Settings → Profiles に出る名前と同じ名前が出る
+- [x] #2 同じ名前のプロファイルが 2 つある時も，どちらかが分かる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,6 @@ ordinal: 180000
 62afd42b で中継 3 件，Swift 92 件（1 件ずつ実行）が合格．画面は TASK-195 で見る
 
 親が差分を読み，触った範囲の試験が合格（Rust 20，Swift 191）．レビューの子は使わない．残りは次の Preview の後の統合だけ
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

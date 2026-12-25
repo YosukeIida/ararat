@@ -1,9 +1,10 @@
 ---
 id: TASK-079
 title: 最初の同期の再開と完了で，別の Mac の送信を待たせすぎないようにする
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-17T13:04:23Z'
+updated_date: '2026-12-25T10:37:50Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-059 の審査で見つかった小さい 2 点（stackmove-review-1.md の 
 - [ ] #1 最初の同期の再開で，リースの待ちが 1 回 60 秒以内になり，Retry ですぐ試す
 - [ ] #2 最初の同期が終わった直後にリースが返される
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 閉じる．原因だった初回公開のリースは，今の同期の方式では使わない（reports/oldsync-1.md の 4）．鍵の交代と重なった時の待ち時間は，この task の対象ではない
+<!-- SECTION:NOTES:END -->

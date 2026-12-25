@@ -1,10 +1,10 @@
 ---
 id: TASK-179
 title: 'Little Window: 拡張機能の一覧を，読み込みが終わった時に更新する'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T03:56:21Z'
-updated_date: '2026-12-24T20:28:50Z'
+updated_date: '2026-12-25T10:20:26Z'
 labels:
   - unit:lw-extensions-refresh
 dependencies: []
@@ -23,8 +23,8 @@ ordinal: 185000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 切り替えの直後に開いた一覧に，拡張機能の読み込みの後で項目が出る
-- [ ] #2 拡張機能が無いプロファイルでは，無いことが分かる表示が出る
+- [x] #1 切り替えの直後に開いた一覧に，拡張機能の読み込みの後で項目が出る
+- [x] #2 拡張機能が無いプロファイルでは，無いことが分かる表示が出る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,4 +39,6 @@ ordinal: 185000
 親が差分を読んだ．新しい試験を含めると，テストのプロセスが途中で終わる．親が原因を調べている．直るまで統合しない
 
 2026-12-25: 試験の問題を直した（6db83335）．performClick が AppKit のイベント用のスレッドを起動し，その後のイベントがメインの run loop を止めて，試験のプロセスが途中で終わっていた．33 件と 50 件が最後まで流れて合格．残りは次の Preview の後の統合
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

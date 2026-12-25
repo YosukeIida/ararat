@@ -1,12 +1,17 @@
 ---
 id: TASK-214
 title: '同期: 古い方式が有効な時だけ動く処理が，今のアプリから届くかを確かめ，届かない物を消す'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-labels: []
+updated_date: '2026-12-25T05:13:44Z'
+labels:
+  - unit:old-sync-removal
 dependencies:
   - TASK-172
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/old-sync-removal.md
 priority: low
 ordinal: 220000
 ---
@@ -19,7 +24,25 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 sync_enabled が真になる道を全部挙げ，利用者の Mac で起きるかを file:line で示している
+- [x] #1 sync_enabled が真になる道を全部挙げ，利用者の Mac で起きるかを file:line で示している
 - [ ] #2 届かない処理と，それだけを守る試験を消し，消した理由を commit log に書いている
 - [ ] #3 古い版の DB から更新した Mac の動作が変わらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 届くかの調査を子（DeepSeek．読むだけ）に渡した
+
+2026-12-25: DeepSeek の調査（reports/old-sync-reach.txt）．製品の入口から sync_configuration の行を書く処理は無く，0.0.9 と 0.0.10 の DB は移行で行が消える．sync_enabled が真の枝は，どれも製品から届かない．消す時は，旧 DB の移行とローカルのデータの保持を守る試験（legacy_tree_test，t4_old_database など）を残す．実装は，まとめている同期の仕事を統合した後に Codex へ出す（initial.rs，creator.rs が重なるため）
+- DeepSeek の実績（6 件目，調査）: 1 回で完了．約 13 分
+
+2026-12-25: まとまりを after-sync-4 に合わせられたので，統合を待たずに，それを土台にして子（Codex）に渡した
+
+2026-12-25: 子が，古い方式を有効にする公開の入口を 1 つ見つけて止まった（sync_check.rs:83 の open_sync_pins_fixture）．使うのは LegacyCleanupTests だけで，製品からの呼び出しは無い．古い DB を作る試験の入口として残し，続けてもらった．DeepSeek の調査の『Swift からの呼び出し無し』は，この点で不正確だった
+
+2026-12-25: 最初のまとまりが届いた（old-sync-removal，957ef431 と dc506dd4．製品で約 120 行の削除）．古い方式の Archive の表示とその控えを消した．画面に返す内容は，古い方式が無効な時の道と同じ．親が差分を読んだ．全試験を流している
+- 残りの切り方（子の提案．reports/old-sync-removal-2.txt）: (1) sync_archive_view，sync_clear_preview と古い Clear の待ち行列，(2) 古い初回の公開と再登録，(3) 古い送受信とチェックポイント，(4) sync_enabled と残りの分岐．Codex の週の残りが少ないので，次の週の枠で続ける
+
+2026-12-25: 最初のまとまりを含む版で，Rust 1526 件と Swift 1535 件が合格．after-sync-4 に加えた
+<!-- SECTION:NOTES:END -->

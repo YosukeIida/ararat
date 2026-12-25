@@ -1,11 +1,12 @@
 ---
 id: TASK-153
 title: server/ のパッケージマネージャを npm から pnpm に切り替える
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-23T14:11:12Z'
-updated_date: '2026-12-24T20:24:00Z'
-labels: []
+updated_date: '2026-12-25T10:44:50Z'
+labels:
+  - unit:server-pnpm
 dependencies:
   - TASK-186
   - TASK-194
@@ -27,10 +28,19 @@ Node は残す（cf は Bun のランタイムに対応していない）．パ�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 nix/flake.nix の devshell に pnpm があり，package.json の packageManager で版を固定する
-- [ ] #2 pnpm-lock.yaml は pnpm import で package-lock.json から作り，直接の依存と workerd，miniflare の版が変わっていない．package-lock.json は削除する
-- [ ] #3 インストール時スクリプトは，必要なパッケージ（workerd，esbuild など）だけを許可する
-- [ ] #4 server/README.md，README.ja.md，docs，scripts に npm と npx のコマンドが残っていない．node_modules を直接参照する rehearsal.mjs と fixture の手順も動く
+- [x] #1 nix/flake.nix の devshell に pnpm があり，package.json の packageManager で版を固定する
+- [x] #2 pnpm-lock.yaml は pnpm import で package-lock.json から作り，直接の依存と workerd，miniflare の版が変わっていない．package-lock.json は削除する
+- [x] #3 インストール時スクリプトは，必要なパッケージ（workerd，esbuild など）だけを許可する
+- [x] #4 server/README.md，README.ja.md，docs，scripts に npm と npx のコマンドが残っていない．node_modules を直接参照する rehearsal.mjs と fixture の手順も動く
 - [ ] #5 pnpm install --frozen-lockfile の後，中継サーバーの試験が失敗 0 件．各 mode の cf deploy --dry-run の Worker の設定が切り替え前と同じで，デプロイ前の環境変数の検査も効く
-- [ ] #6 server/.gitignore の /.wrangler/ を削除する．cf が読む WRANGLER_ で始まる環境変数の検査は残す
+- [x] #6 server/.gitignore の /.wrangler/ を削除する．cf が読む WRANGLER_ で始まる環境変数の検査は残す
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 待っていた公開が済んだので，子（DeepSeek）に渡した
+
+2026-12-25: 実装が完了し，develop に統合した（ef3f009f）．親が差分を読み，lock の 161 件の版が全部同じことを確かめた．別の repo（REA）の手順まで pnpm に変えていたので戻した（指示書の対象の書き方が広すぎた）．残りは #5 の，Rust から中継を使う試験（次の全試験で流す）
+- DeepSeek の実績（9 件目，実装）: 1 回で完了．親の直しは README の 1 か所
+<!-- SECTION:NOTES:END -->

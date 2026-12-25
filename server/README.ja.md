@@ -3,14 +3,14 @@
 リポジトリのNode 22 devshellで `server/` に入り，次を実行する．
 
 ```sh
-npm ci
-npm test
-npm exec -- cf dev
+pnpm install --frozen-lockfile
+pnpm test
+pnpm exec cf dev
 ```
 
 開発サーバーは `http://127.0.0.1:8787` で待ち受け，起動ごとに空のSQLite Durable Objectを使う．テストの前に開発サーバーを止める．Vitestはworkerd内で動く．HTTPテストは同じWorkerをローカルで起動し，Rust Coreのテストをビルドして，ループバック上で `curl` を使う．2つのSQLiteストアには合成データを使う．
 
-通常の `npm test` では，名前のないタブ260件を受信して導入する．同じ試験を20,000件で実行するには，`node scripts/rust-http.mjs --large-cycle` を使う．
+通常の `pnpm test` では，名前のないタブ260件を受信して導入する．同じ試験を20,000件で実行するには，`node scripts/rust-http.mjs --large-cycle` を使う．
 
 ## 配備前の環境確認
 
@@ -55,14 +55,14 @@ Freeの日次枠はアカウントで共有する．本番と同じアカウン�
 非公開のステージングではdesignだけが次を実行する．MEASURE_ORIGINに末尾のスラッシュを除いた内部HTTPSオリジンを設定し，次節の権限でCLOUDFLARE_ACCOUNT_IDとCLOUDFLARE_API_TOKENを設定する．計測専用WorkerにはリモートのService Bindingで接続する．複数の計測を同時に実行しない．ログが不足した場合は，反映後に最後のコマンドだけを再実行する．
 
 ```sh
-npm exec -- cf deploy --dry-run --mode measure
-npm exec -- cf deploy --mode measure
+pnpm exec cf deploy --dry-run --mode measure
+pnpm exec cf deploy --mode measure
 mkdir -p ../.scratch
 node scripts/sync-load.mjs --staging --stagger --speed 1 > ../.scratch/load.json
 node scripts/sync-load.mjs --report ../.scratch/load.json
 ```
 
-結果を保存したら，designは対象アカウントと計測専用Worker名を確認し，`npm exec -- cf workers delete ararat-sync-measure` で削除する．試験を中止した場合も削除する．
+結果を保存したら，designは対象アカウントと計測専用Worker名を確認し，`pnpm exec cf workers delete ararat-sync-measure` で削除する．試験を中止した場合も削除する．
 
 ステージングではアラームを含むWorkerとDurable ObjectのCPU時間をミリ秒で合計する．この負荷試験では合成データとメモリ上の共通の参照状態を使う．Mac実機2台とローカルストアの計測は別途行う．
 
@@ -82,8 +82,8 @@ tree=$(git rev-parse "$commit:server/src") || exit 1
 printf '%s %s\n' "$commit" "$tree"
 test "$tree" = "${REVIEWED_TREE:?}" || exit 1
 test -z "$(git status --porcelain -- src)" || exit 1
-npm ci
-npm test
+pnpm install --frozen-lockfile
+pnpm test
 worker=ararat-sync-rehearsal
 gen=$(node -p 'crypto.randomBytes(16).toString("hex")')
 node scripts/rehearsal.mjs smoke "$worker" "$gen"
@@ -107,7 +107,7 @@ node scripts/rehearsal.mjs deploy "$worker" "$gen"
    別の端末で同じアカウントの `server/` から次を起動し，接続を確認してから元の端末で試験を始める．終了後に Ctrl+C で記録を止める．
 
 ```sh
-./node_modules/.bin/cf observability tail --worker ararat-sync-rehearsal >"../.scratch/relay-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
+pnpm exec cf observability tail --worker ararat-sync-rehearsal >"../.scratch/relay-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
 ```
 
 ```sh
@@ -141,8 +141,8 @@ node scripts/rehearsal.mjs delete "$worker" "$gen"
 オーナーがステージングを承認し，権限を絞ったCloudflareトークンとアカウントIDをシェル環境に設定した後，designは次を実行する．
 
 ```sh
-npm exec -- cf deploy --dry-run --mode staging
-npm exec -- cf deploy --mode staging
+pnpm exec cf deploy --dry-run --mode staging
+pnpm exec cf deploy --mode staging
 sync_start_ms=$(node -p 'Date.now()')
 node scripts/rust-http.mjs --staging
 sync_end_ms=$(node -p 'Date.now()')
@@ -175,7 +175,7 @@ Durable Object の時点を指定した復元を含め，中継の DB を過去�
 
    ```sh
    export ARARAT_OPERATOR_PUBLIC_KEY='<keygenが出力した公開鍵>'
-   npm exec -- cf deploy --dry-run --mode ararat-production
+   pnpm exec cf deploy --dry-run --mode ararat-production
    ```
 
 2. `.cloudflare/output/v1/workers/default/worker.config.json` をデプロイの記録と照合する．Worker名は `ararat-sync`，Custom Domainは `ararat-sync.iodine2.net` のみで，`workersDev` と `previewUrls` は両方ともfalseである．`SOURCE_LIMIT` と `GROUP_LIMIT` のnamespaceは本番では順に3と4，ステージングでは1と2である．CLIは公開鍵を省略して表示するため，ファイルで全文を確認する．両方のMacの「Settings → Sync」と作成依頼の署名には同じ値を使う．
@@ -195,7 +195,7 @@ Durable Object の時点を指定した復元を含め，中継の DB を過去�
    読み取り専用で `GET /accounts/{account_id}/workers/durable_objects/namespaces` を呼び，本番Workerの `Relay` の名前空間を選ぶ．[オブジェクト一覧](https://developers.cloudflare.com/api/durable-objects/namespaces/objects/methods/list/)の `GET /accounts/{account_id}/workers/durable_objects/namespaces/{namespace_id}/objects` を呼ぶ．次のページがあればカーソルをたどり，全ページの `result` の件数を合計する．3回とも0件なら確認を終える．1件でもあれば作業を止め，グループがないことを確かめる．確認に失敗した場合も含め，解決するまでグループを作らない．
 
    ```sh
-   npm exec -- cf deploy --mode ararat-production
+   pnpm exec cf deploy --mode ararat-production
    ```
 
 4. WorkerのCustom Domainが有効でTLSが使え，workers.devとプレビューURLが無効であることを確認する．`GET https://ararat-sync.iodine2.net/v1/time` がHTTP 200を返し，CBOR配列の第2要素が記録した世代と一致することを確認する．グループ作成前に `curl --path-as-is` で `/v1/extra/../time` を送り，入口で拒否されることも確認する．

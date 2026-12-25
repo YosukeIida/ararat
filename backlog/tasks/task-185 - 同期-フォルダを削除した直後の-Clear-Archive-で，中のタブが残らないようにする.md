@@ -1,10 +1,10 @@
 ---
 id: TASK-185
 title: '同期: フォルダを削除した直後の Clear Archive で，中のタブが残らないようにする'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T05:51:28Z'
-updated_date: '2026-12-25T00:57:52Z'
+updated_date: '2026-12-25T10:20:26Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,16 +19,16 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 上の手順で，タブが両方の Mac から消える
-- [ ] #2 別の Mac が期限を延ばすか名前を変えた項目は，Clear の後も残る
-- [ ] #3 送信の応答を失って送り直した時も同じ
-- [ ] #4 A がフォルダを削除して Clear を確認した後，B が中のタブを復元して送ると，そのタブは消えずに残る（Archive に入るのは可）
-- [ ] #5 3 枚の分割で，1 枚を Close Pane で閉じて同期し，残りを Separate Tab from Split で外してすぐ Clear Archive すると，閉じたタブが両方の Mac から消える
-- [ ] #6 フォルダの中の分割を Archive に入れて同期し，フォルダを削除してすぐ Clear すると，分割の行も DB から消える
-- [ ] #7 乱数の検査が，Clear の後に残った物が両方の Mac の一覧に見えて，もう一度の Clear で消えることを実際に試す．185-kept-* の例外は全部消す
-- [ ] #8 A が Clear を確認した後，B がその分割（フォルダの中の分割も）を戻して Archive に入れ直し，先に送ると，中のタブは残って一覧に見え，もう一度の Clear で両方の Mac から消える
-- [ ] #9 別の Mac が Space の名前を変えただけでは，その中のタブは残らず，1 回の Clear で消える
-- [ ] #10 旧版で確認して未送信だった Clear は，更新の後に Archive に戻って一覧に見え，何も消えない．署名済みの Clear が拒否されて戻った時も同じ
+- [x] #1 上の手順で，タブが両方の Mac から消える
+- [x] #2 別の Mac が期限を延ばすか名前を変えた項目は，Clear の後も残る
+- [x] #3 送信の応答を失って送り直した時も同じ
+- [x] #4 A がフォルダを削除して Clear を確認した後，B が中のタブを復元して送ると，そのタブは消えずに残る（Archive に入るのは可）
+- [x] #5 3 枚の分割で，1 枚を Close Pane で閉じて同期し，残りを Separate Tab from Split で外してすぐ Clear Archive すると，閉じたタブが両方の Mac から消える
+- [x] #6 フォルダの中の分割を Archive に入れて同期し，フォルダを削除してすぐ Clear すると，分割の行も DB から消える
+- [x] #7 乱数の検査が，Clear の後に残った物が両方の Mac の一覧に見えて，もう一度の Clear で消えることを実際に試す．185-kept-* の例外は全部消す
+- [x] #8 A が Clear を確認した後，B がその分割（フォルダの中の分割も）を戻して Archive に入れ直し，先に送ると，中のタブは残って一覧に見え，もう一度の Clear で両方の Mac から消える
+- [x] #9 別の Mac が Space の名前を変えただけでは，その中のタブは残らず，1 回の Clear で消える
+- [x] #10 旧版で確認して未送信だった Clear は，更新の後に Archive に戻って一覧に見え，何も消えない．署名済みの Clear が拒否されて戻った時も同じ
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -62,4 +62,6 @@ Mac 1 台だけで起きる．フォルダの中のタブを Archive に入れ�
 2026-12-25: 実装と審査は済み，全試験も合格（8e872fb8）．乱数 500 種（TASK-194）の後に統合する
 
 2026-12-25: develop に統合した（caf4416e）．残りは条件の照合
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

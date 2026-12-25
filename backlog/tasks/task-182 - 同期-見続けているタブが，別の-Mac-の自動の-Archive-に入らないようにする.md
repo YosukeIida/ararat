@@ -1,10 +1,10 @@
 ---
 id: TASK-182
 title: '同期: 見続けているタブが，別の Mac の自動の Archive に入らないようにする'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T04:08:48Z'
-updated_date: '2026-12-25T00:57:53Z'
+updated_date: '2026-12-25T10:20:26Z'
 labels:
   - unit:activity-pacing-held
 dependencies: []
@@ -23,8 +23,8 @@ B で開いて見続けているタブが，別の Mac の自動の Archive に�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 どれかの Mac で見続けているタブは，ほかの Mac の自動の Archive に入らない
-- [ ] #2 見続けているだけで増える送信の行数を測り，1 日の枠に対する割合を記録する
+- [x] #1 どれかの Mac で見続けているタブは，ほかの Mac の自動の Archive に入らない
+- [x] #2 見続けているだけで増える送信の行数を測り，1 日の枠に対する割合を記録する
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -45,4 +45,10 @@ B で開いて見続けているタブが，別の Mac の自動の Archive に�
 2026-12-25: 仕上げを子（Codex）に渡した
 
 2026-12-25: 仕上げが完了（activity-pacing-held，d8cb0ef0）．送れない編集がある時も，20 分間の 80 回すべてで同期済みと扱う．親が差分を読み，問題なし．残りは Swift と中継の試験
+
+2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
+
+2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

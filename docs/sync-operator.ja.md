@@ -73,9 +73,9 @@ curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/
 
 ```sh
 export MEASURE_ORIGIN=https://ararat-sync-measure.invalid
-npm exec -- cf deploy --dry-run --mode measure
-npm exec -- cf deploy --mode measure
-npm exec -- vite --mode measure-probe --port 18760
+pnpm exec cf deploy --dry-run --mode measure
+pnpm exec cf deploy --mode measure
+pnpm exec vite --mode measure-probe --port 18760
 ```
 
 3. 別の端末でUTC時刻を記録し，試験用の要求を1回送信する．HTTP 500が返り，`Retry-After`がないことを確認する．
@@ -87,7 +87,7 @@ curl -sS -D - -o /dev/null -H 'X-Measure-Run: 0123456789abcdef0123456789abcdef' 
 ```
 
 4. 上記のSQLを`SELECT * FROM ararat_sync_errors_measure ORDER BY timestamp DESC LIMIT 50`に変更し，取り込み後に実行する．新しい行は1件で，`POST`，`/v2/groups/:group/epochs/:epoch/commit`，`HttpError`，`Exception message omitted`が入り，真偽値はすべて偽になる．`dataset`，`timestamp`，`_sample_interval`，インデックス，未使用の列，追加のメタデータを含む全列を確認する．行の欠落や重複がある場合，または実際のURL，グループID，エポック番号，IP，ヘッダー，本文，鍵など利用者の特定につながる値がある場合は本番配備を中止する．
-5. 成否にかかわらずローカルのプローブを停止し，アカウントを確認して`npm exec -- cf workers delete ararat-sync-measure`で計測用Workerを削除する．一時的な設定変更だけを元に戻す．試験の行は3か月間残るものとして扱う．本番配備には別途ownerの承認を得る．
+5. 成否にかかわらずローカルのプローブを停止し，アカウントを確認して`pnpm exec cf workers delete ararat-sync-measure`で計測用Workerを削除する．一時的な設定変更だけを元に戻す．試験の行は3か月間残るものとして扱う．本番配備には別途ownerの承認を得る．
 
 ## Macを使う方へ　同期の制限
 

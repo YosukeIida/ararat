@@ -82,7 +82,7 @@ if (import.meta.main) {
   const { worker, args: cf } = plan(process.argv.slice(2));
   process.chdir(fileURLToPath(new URL("../", import.meta.url)));
   const env = { ...process.env, REHEARSAL_WORKER: worker.name, REHEARSAL_HEX: worker.generation.toString("hex") };
-  if (cf) await command("./node_modules/.bin/cf", cf, env);
+  if (cf) await command("pnpm", ["exec", "cf", ...cf], env);
   else await run(action, worker, env);
   process.exit(0);
 }
