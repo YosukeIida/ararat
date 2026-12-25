@@ -333,7 +333,10 @@ impl World {
             };
             retries += 1;
             if retries > 64 {
-                break;
+                return Err(Stop {
+                    stage: "sync",
+                    error: format!("Still waiting until {until}"),
+                });
             }
             self.clock = self.clock.max(until.saturating_mul(1_000)).max(self.clock + 1_000);
             self.set_clocks();
