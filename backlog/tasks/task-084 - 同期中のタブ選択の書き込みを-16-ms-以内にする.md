@@ -1,12 +1,12 @@
 ---
 id: TASK-084
 title: 同期中のタブ選択の書き込みを 16 ms 以内にする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T16:43:08Z'
-updated_date: '2026-12-25T17:07:29Z'
+updated_date: '2026-12-25T17:15:24Z'
 labels:
-  - unit:sync-open-cost
+  - unit:selection-write-fast
 dependencies:
   - TASK-074
 priority: medium
@@ -29,4 +29,6 @@ TASK-074 から分けた（design の決定，2026-12-18）．Stable の後に�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 症状は今の方式にもある．★ 選択のたびに，全件の読み込み 2 回，全件の書き出し 2 回，全キーの比較 1 回が走る（sync/store.rs の write，replica.rs の capture と changes）．33.75 ms は古い方式の値なので測り直す．一歩目は，Window と LastSelected だけの編集で全件の読み込みを省く道
+
+2026-12-26: 選択だけの書き込みで全件を読まない道を子（DeepSeek，selection-write-fast）に渡した
 <!-- SECTION:NOTES:END -->
