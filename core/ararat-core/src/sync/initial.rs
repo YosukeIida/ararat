@@ -389,6 +389,8 @@ fn reconcile_rejoin(
     let mut stranded = BTreeSet::new();
     let mut unmatched = BTreeSet::new();
     let current = items(source)?;
+    let mut splits = BTreeMap::<String, Vec<Key>>::new();
+    let mut unchanged = BTreeSet::new();
     let moved = |parent: &crate::model::Item| {
         current.get(&parent.id).is_some_and(|row| {
             prior_items.get(&parent.id).is_none_or(|old| !old.same_placement(row))
@@ -396,13 +398,22 @@ fn reconcile_rejoin(
     };
     for (id, item) in &current {
         let key = Key::v1("item", id);
+        let split = local.outermost_split(id);
+        if let Some(root) = &split {
+            splits.entry(root.clone()).or_default().push(key.clone());
+        }
         let space = local.space_of(id);
         let gone = space.is_some_and(|s| deleted_spaces.contains(&s.id));
         if gone { stranded.insert(id.clone()); }
         let matches = |other: &&ItemBody| other.profile == item.profile
             && std::mem::discriminant(&other.kind) == std::mem::discriminant(&item.kind);
         let Some(old) = prior_items.get(id).filter(matches) else {
-            if gone && remote.contains_key(id) { unmatched.insert(id.clone()); }
+            if gone {
+                if remote.contains_key(id) { unmatched.insert(id.clone()); }
+                if let Some(root) = split.filter(|root| remote.contains_key(root)) {
+                    unmatched.insert(root);
+                }
+            }
             continue;
         };
         let peer = remote.get(id).filter(matches);
@@ -415,21 +426,40 @@ fn reconcile_rejoin(
             continue;
         }
         let automatic = archived && !was_archived && local.ancestors(id)
-            .any(|a| a.archive.as_ref().is_some_and(|info| info.source == "automatic"));
+            .find_map(|a| a.archive.as_ref()).is_some_and(|info| info.source == "automatic");
         let shared_archive = archive_root(id, remote).is_some()
             && (!archived && space.is_none_or(|s| shown.contains_key(&Key::v1("space", &s.id)))
                 || local.ancestors(id).any(|a| deleted.contains(&Key::v1("item", &a.id))));
-        if deleted.contains(&key) || peer.is_some() && (gone || automatic || shared_archive) {
-            if peer.is_some() && local.ancestors(id).skip(1).any(moved) { continue; }
-            let mut projected = old.clone();
-            projected.retention = None;
-            projected.membership.hlc = item.membership.hlc.clone();
-            if automatic {
-                projected.state = item.state;
-                projected.archived_at = item.archived_at;
-                projected.source_today = item.source_today.clone();
+        let remove = deleted.contains(&key) || peer.is_some() && (gone || automatic || shared_archive);
+        if !remove && (split.is_none() || peer.is_none()) { continue; }
+        if peer.is_some() && local.ancestors(id).skip(1).any(moved) { continue; }
+        let mut projected = old.clone();
+        projected.retention = None;
+        projected.membership.hlc = item.membership.hlc.clone();
+        if automatic {
+            projected.state = item.state;
+            projected.archived_at = item.archived_at;
+            projected.source_today = item.source_today.clone();
+        }
+        if projected == *item && (split.is_none() || archived == was_archived || automatic) {
+            if split.is_some() { unchanged.insert(id); }
+            if remove { removed.insert(key); }
+        }
+    }
+    for (id, old) in &prior_items {
+        if let Some(parent) = &old.membership.parent
+            && current.get(id).and_then(|row| row.membership.parent.as_ref()) != Some(parent)
+        {
+            unchanged.remove(parent);
+        }
+    }
+    for members in splits.values() {
+        if members.iter().all(|key| unchanged.contains(&key.id)) {
+            if members.iter().any(|key| removed.contains(key)) {
+                removed.extend(members.iter().cloned());
             }
-            if projected == *item { removed.insert(key); }
+        } else {
+            for key in members { removed.remove(key); }
         }
     }
     for key in &removed {
