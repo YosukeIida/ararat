@@ -3552,6 +3552,7 @@ private func phraseWindow(_ model: SyncSettingsModel) -> NSWindow {
     let window = SettingsWindow(contentRect: NSRect(x: -20000, y: -20000, width: 700, height: 900),
                                 styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    window.animationBehavior = .none
     window.contentViewController = NSHostingController(rootView: SyncSettingsPane(model: model))
     window.orderFront(nil)
     window.contentView?.layoutSubtreeIfNeeded()
