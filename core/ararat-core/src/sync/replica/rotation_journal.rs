@@ -123,8 +123,9 @@ impl Record {
 
     pub(super) fn verify_orphan(&self, roster: &Roster, seconds: u64, lost: &[Device]) -> Result<bool> {
         let blocked = || invalid("Finish the pending recovery first");
-        let data = self.0.as_deref().and_then(|raw| raw.get(64..)).ok_or_else(blocked)?;
-        let job: Job = unpack(data)?;
+        let raw = self.0.as_deref().ok_or_else(blocked)?;
+        let Some(data) = raw.get(64..) else { return Ok(false) };
+        let Ok(job) = unpack::<Job>(data) else { return Ok(false) };
         if job.approval.is_none() {
             return Err(blocked());
         }
@@ -132,13 +133,12 @@ impl Record {
             Ok(parent) if parent.hash == job.tip => parent,
             _ => return Ok(false),
         };
-        if let Ok(next) = roster.revision(job.revision + 1)
+        if let Ok(next) = roster.revision(job.revision.saturating_add(1))
             && let Some((id, member)) = next.members.iter()
                 .find(|(id, member)| !parent.members.contains_key(*id) && member.seal == job.seal)
         {
             if !roster.admitted_by_recovery(id) { return Err(blocked()); }
-            self.job(&member.sign)?;
-            if !roster.tip().members.contains_key(id) { return Ok(false); }
+            if self.job(&member.sign).is_err() || !roster.tip().members.contains_key(id) { return Ok(false); }
             if lost.contains(id) { return Ok(true); }
             return Err(invalid(&format!(
                 "Earlier recovery joined {}", crate::sync::transport::base64url(id)
@@ -148,13 +148,13 @@ impl Record {
             return if seconds >= job.expires { Ok(false) } else { Err(blocked()) };
         }
         let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];
-        let proposed = roster.with_proposal(job.revision, binary(entry)?)?;
+        let Ok(proposed) = roster.with_proposal(job.revision, binary(entry)?) else { return Ok(false) };
         let (id, member) = proposed.tip().members.iter()
             .find(|(id, _)| !parent.members.contains_key(*id)).ok_or_else(blocked)?;
         if !proposed.admitted_by_recovery(id) || member.seal != job.seal {
             return Err(blocked());
         }
-        self.job(&member.sign)?;
+        if self.job(&member.sign).is_err() { return Ok(false); }
         if roster.admission_hash(id).is_none() && job.phase != Phase::Committed && (job.tip != roster.tip().hash
             || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) {
             return Ok(false);
@@ -173,15 +173,14 @@ impl Record {
             .0
             .as_deref()
             .ok_or_else(|| invalid("No pending rotation"))?;
-        let (signature, data) = raw
-            .split_at_checked(64)
-            .ok_or_else(|| invalid("Incomplete rotation"))?;
+        let unreadable = || invalid("Unreadable sync record");
+        let (signature, data) = raw.split_at_checked(64).ok_or_else(unreadable)?;
         crypto::verify(
             signer,
             &crypto::item::statement("local-rotation", &bytes(data)),
             signature.try_into().unwrap(),
-        )?;
-        unpack(data)
+        ).map_err(|_| unreadable())?;
+        unpack(data).map_err(|_| unreadable())
     }
 
     fn write(
@@ -406,7 +405,7 @@ impl Record {
                 .optional()?;
             return Ok(hash.map(RotationStatus::Unseen));
         }
-        let job = self.job(&candidate.sign)?;
+        let Ok(job) = self.job(&candidate.sign) else { return Ok(Some(RotationStatus::Pending(vec![]))) };
         if candidate.seal != job.seal {
             return Err(invalid("Rotation key changed"));
         }
@@ -422,8 +421,8 @@ impl Record {
 impl Replica<'_> {
     pub fn can_cancel_rotation(&self, keys: &DeviceKeys) -> Result<bool> {
         let record = Record::load(self.db)?;
-        Ok(record.pending() && matches!(record.job(&keys.candidate()?.sign)?.phase,
-            Phase::Freeze | Phase::Writing | Phase::Upload | Phase::Renew))
+        Ok(record.pending() && record.job(&keys.candidate()?.sign).map_or(true, |job| matches!(job.phase,
+            Phase::Freeze | Phase::Writing | Phase::Upload | Phase::Renew)))
     }
 
     pub fn rotation_status(&self, keys: &DeviceKeys) -> Result<Option<RotationStatus>> {
@@ -435,7 +434,11 @@ impl Replica<'_> {
         let Some(raw) = &record.0 else { return Ok(None) };
         let local = self.image.pin.stored.local;
         let signer = roster.tip().members.get(&local).ok_or_else(|| invalid("Missing sponsor"))?;
-        let job = record.job(&signer.sign)?;
+        let Ok(job) = record.job(&signer.sign) else {
+            let epoch = roster.tip().epoch;
+            let notice = roster.revisions.iter().find(|r| r.epoch == epoch).map(|r| r.hash);
+            return Ok(Some((digest(raw), notice)));
+        };
         let prior = roster.revision(job.revision)?;
         let next = roster.revision(job.revision.checked_add(1).ok_or_else(|| invalid("Invalid rotation revision"))?)?;
         let own = match job.phase {

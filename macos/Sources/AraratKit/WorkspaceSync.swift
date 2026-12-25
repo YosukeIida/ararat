@@ -187,7 +187,7 @@ public struct WorkspaceSyncStatus: Sendable {
     private static let recoveryPhraseMessages: [(raw: String, message: String)] = [
         ("Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.",
          "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."),
-        ("Invalid sync signature",
+        ("Unreadable sync record",
          "Ararat can’t read the unfinished recovery on this Mac. Enter your recovery phrase again to continue. Your edits stay on this Mac."),
     ]
 
@@ -355,13 +355,13 @@ public struct WorkspaceSyncStatus: Sendable {
     public var deployment: SyncDeployment?
     package static let devicesChanged = "Devices changed. Review the list again before continuing."
     package static func knownStatusMessage(_ error: String, rotating: Bool = false, recovery: Bool = false) -> String? {
-        if recovery { return recoveryPhraseMessage(error) }
+        if recovery && error != "Invalid sync signature" { return recoveryPhraseMessage(error) }
         return switch error {
         case "Rotation review does not match verified roster":
             WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:
             "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
-        case "Reset verification failed", "Invalid reset root":
+        case "Reset verification failed", "Invalid reset root", "Invalid sync signature":
             "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later."
         case "Invalid proposed transition":
             "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again."

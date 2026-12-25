@@ -432,6 +432,15 @@ impl RecoveryPlan {
         }))
     }
 
+    fn unread(&self, seal: Device) -> Job {
+        let (_, _, revision, tip) = self.auth.scope();
+        Job {
+            approval: Some(self.approval), tip, revision, seal, lost: self.lost.clone(), keep: self.keep.clone(),
+            reviewed: self.reviewed.clone(), phase: Phase::Freeze, conflicts: 0,
+            body: array([bytes(self.parent), uint(0)]), next: 0, expires: 0,
+        }
+    }
+
     pub fn check_conflict(&self, client: &Client<'_>, operator: &Device) -> Result<()> {
         self.auth.check_conflict(client, self.generation, operator, Some(self.parent))
     }
@@ -582,7 +591,21 @@ impl RecoveryPlan {
             }
             let candidate = keys.candidate()?;
             let mut job = match record.job(&candidate.sign) {
+                Err(error) if error.0 == "Unreadable sync record" && self.lost.is_empty() => {
+                    let mut done = match self.confirmed(client, keys, operator, &self.unread(candidate.seal), true)? {
+                        Confirmation::Joined(done) => done,
+                        _ => return Ok(RecoveryStep::Review),
+                    };
+                    done.approval = Some(self.approval);
+                    return Ok(RecoveryStep::Joined(done));
+                }
                 Err(error) if !self.lost.is_empty() => {
+                    if error.0 == "Unreadable sync record"
+                        && let Confirmation::Joined(mut done) = self.confirmed(client, keys, operator, &self.unread(candidate.seal), true)?
+                    {
+                        done.approval = Some(self.approval);
+                        return Ok(RecoveryStep::Joined(done));
+                    }
                     let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
                         .map_err(check_failure)?;
                     if offer.genesis != self.genesis || offer.authorization().scope() != self.auth.scope() {
@@ -593,7 +616,7 @@ impl RecoveryPlan {
                     if record.verify_orphan(epoch.roster(), client.fresh_time()?, &self.lost)? {
                         return Ok(RecoveryStep::Review);
                     }
-                    return Err(error);
+                    return if error.0 == "Unreadable sync record" { Ok(RecoveryStep::Review) } else { Err(error) };
                 }
                 result => result?,
             };
@@ -847,8 +870,9 @@ impl Recovered {
     ) -> Result<()> {
         let current = self.current(client, download)?;
         let preview = current.preview(backup, choices)?;
+        let head_matches = match &self.head { Some(head) => current.pin.hash() == hash_value("manifest", head), None => current.pin.manifest()?.signer == self.device };
         if approval != preview.approved_content
-            && !(self.head.as_ref().is_some_and(|head| current.pin.hash() == hash_value("manifest", head))
+            && !(head_matches
                 && Some(approval) == self.approval
                 && current
                     .review_at(backup, choices, self.parent)?
@@ -886,17 +910,24 @@ impl RecoveryPlan {
             if !record.pending() {
                 return Ok(());
             }
-            let job = record.job(&keys.candidate()?.sign)?;
             let seal = keys.candidate()?.seal;
-            if job.phase != Phase::Committed
-                || !self.late_add(&job, seal) && !self.matches_confirmation(&job, seal)?
+            let readable = match record.job(&keys.candidate()?.sign) {
+                Ok(job) => Some(job),
+                Err(error) if error.0 == "Unreadable sync record" && manifest.signer == self.device => None,
+                Err(error) => return Err(error),
+            };
+            if let Some(job) = &readable
+                && (job.phase != Phase::Committed
+                    || !self.late_add(job, seal) && !self.matches_confirmation(job, seal)?)
             {
                 return Err(invalid("Unconfirmed recovery installation"));
             }
-            let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1
-                && let Ok([entry, ..]) = tuple::<7>(&job.body)
-            {
-                Some(digest(binary(entry)?))
+            let rotated = readable.as_ref().map_or(!self.lost.is_empty(), |job| !job.lost.is_empty() && tuple::<7>(&job.body).is_ok());
+            let notice = if rotated && natural(&scope[3])? == epoch + 1 {
+                Some(match readable.as_ref().and_then(|job| tuple::<7>(&job.body).ok()) {
+                    Some([entry, ..]) => digest(binary(entry)?),
+                    None => fixed::<32>(&scope[5])?,
+                })
             } else {
                 None
             };
