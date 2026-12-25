@@ -119,6 +119,14 @@ public final class URLFieldBackgroundButton: NSButton {
     }
 }
 
+extension NSButton {
+    func showPasswordOffer(_ title: String?) {
+        isHidden = title == nil
+        setAccessibilityLabel(title ?? "")
+        toolTip = title
+    }
+}
+
 /// One of the field's two 24 pt buttons: Copy Link and the site controls.
 @MainActor
 public class URLFieldButton: NSButton {
@@ -163,12 +171,6 @@ public class URLFieldButton: NSButton {
         super.viewDidHide()
         isHovered = false
         isPressed = false
-    }
-
-    func showPasswordOffer(_ title: String?) {
-        isHidden = title == nil
-        setAccessibilityLabel(title ?? "")
-        toolTip = title
     }
 
     // S3: a click on Copy Link or the site controls must not take focus from the page. With Full

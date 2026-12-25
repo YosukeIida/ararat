@@ -48,18 +48,22 @@ impl Staged {
     pub fn state(&self) -> &LogState {
         &self.state
     }
-    pub fn matches_lease(&self, lease: &super::transport::Lease) -> bool {
-        self.advertised == lease.checkpoint && self.state.heads() == lease.heads
-    }
 
     pub fn checkpoint(&self) -> Digest {
         self.checkpoint
     }
+
+    pub fn needs_active_author(&self) -> bool {
+        self.retired
+    }
+
+    pub fn needs_checkpoint(&self) -> bool {
+        self.needs_active_author() || tail_due(self.raw.values().map(Vec::len))
+    }
 }
 
-pub struct VerifiedPrefix {
-    pub state: LogState,
-    pub frozen: Vec<Head>,
+fn tail_due(lengths: impl ExactSizeIterator<Item = usize>) -> bool {
+    lengths.len() >= 512 || lengths.map(|length| length + 128).sum::<usize>() >= 4 * LOG_LIMIT
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -121,7 +125,6 @@ struct Stream {
 enum Replay<'a> {
     Tail,
     Retired(&'a Pins),
-    Prefix,
 }
 
 impl CatchUp<'_> {
@@ -156,16 +159,6 @@ impl CatchUp<'_> {
         self.fetch(client, self.initial_pins(device), false)
     }
 
-    pub fn fetch_reenrollment(
-        &self,
-        client: &Client<'_>,
-        pins: Option<Pins>,
-        device: Device,
-    ) -> Result<Staged> {
-        let pins = pins.unwrap_or_else(|| self.initial_pins(device));
-        self.fetch_for_publication(client, pins, false)
-    }
-
     fn initial_pins(&self, device: Device) -> Pins {
         Pins {
             group: self.epoch.group(),
@@ -183,15 +176,6 @@ impl CatchUp<'_> {
         self.fetch_checkpoint(client, pins, has_pending, false, None, false)
     }
 
-    pub fn fetch_for_publication(
-        &self,
-        client: &Client<'_>,
-        pins: Pins,
-        pending: bool,
-    ) -> Result<Staged> {
-        self.receive(client, pins, pending, None)
-    }
-
     pub fn receive(
         &self,
         client: &Client<'_>,
@@ -200,48 +184,6 @@ impl CatchUp<'_> {
         store: Option<&Store>,
     ) -> Result<Staged> {
         self.receive_from(client, pins, pending, store, true)
-    }
-
-    pub fn paused_writer(
-        &self, client: &Client<'_>, mut pins: Pins, store: &Store,
-    ) -> Result<bool> {
-        let target = client.heads(self.epoch.epoch(), self.relay_millis / 1000, self.read_seed)?;
-        client.check_acks(self.epoch, &target)?;
-        let own = |head: &&Head| head.dot.device == pins.device;
-        let current = pins.roster_hash == target.roster && target.base == pins.base
-            && target.heads.iter().find(own) == pins.heads.iter().find(own)
-            && matches!(store.verified_tail(self.epoch, &mut pins, target.checkpoint, false)?, Some((_, _, false)));
-        Ok(current)
-    }
-
-    pub fn restart(
-        &self,
-        client: &Client<'_>,
-        pins: Option<Pins>,
-        device: Device,
-        pending: bool,
-        store: &Store,
-    ) -> Result<Staged> {
-        let staged = self.preview(client, pins, device, pending, store)?;
-        store.finish_check()?;
-        Ok(staged)
-    }
-
-    pub fn preview(
-        &self,
-        client: &Client<'_>,
-        pins: Option<Pins>,
-        device: Device,
-        pending: bool,
-        store: &Store,
-    ) -> Result<Staged> {
-        self.receive_from(
-            client,
-            pins.unwrap_or_else(|| self.initial_pins(device)),
-            pending,
-            Some(store),
-            false,
-        )
     }
 
     fn receive_from(
@@ -530,193 +472,6 @@ impl CatchUp<'_> {
         result
     }
 
-    pub fn check_frozen(
-        &self,
-        client: &Client<'_>,
-        lease: &super::transport::Lease,
-        now: u64,
-    ) -> Result<()> {
-        let target = client.heads(self.epoch.epoch(), now, self.read_seed)?;
-        if target.roster != self.epoch.roster_tip()
-            || target.base != self.epoch.base()
-            || target.heads != lease.heads
-            || target.checkpoint != lease.checkpoint
-        {
-            return Err(invalid("The frozen rotation roster or heads changed."));
-        }
-        Ok(())
-    }
-
-    pub fn rotation_state(
-        &self,
-        client: &Client<'_>,
-        stage: Staged,
-        lease: &super::transport::Lease,
-    ) -> Result<LogState> {
-        let now = client.fresh_time()?;
-        if lease.expires <= now
-            || stage.roster != self.epoch.roster_tip()
-            || stage.advertised != lease.checkpoint
-        {
-            return Err(invalid("The frozen rotation target changed."));
-        }
-        self.check_frozen(client, lease, now)?;
-        if stage.matches_lease(lease) {
-            return Ok(stage.state);
-        }
-        let fresh = CatchUp {
-            relay_millis: now.saturating_mul(1000),
-            ..*self
-        };
-        let next = fresh.extend_lease(client, &stage, &lease.heads)?;
-        if client.fresh_time()? >= lease.expires {
-            return Err(invalid("The rotation lease expired."));
-        }
-        Ok(next.state)
-    }
-
-    pub(super) fn extend_lease(
-        &self,
-        client: &Client<'_>,
-        staged: &Staged,
-        heads: &[Head],
-    ) -> Result<Staged> {
-        let saved = Some((staged.state.clone(), staged.raw.clone()));
-        let mut rejected = None;
-        let mut next = match self.download(
-            client,
-            staged.advertised,
-            heads,
-            Replay::Tail,
-            false,
-            saved,
-            None,
-            &mut rejected,
-        ) {
-            Err(e) if e.0 == RANGE_HEAD => {
-                let fresh =
-                    client.heads(self.epoch.epoch(), self.relay_millis / 1000, self.read_seed)?;
-                return Err(invalid(
-                    if rejected.is_some_and(|end| fresh.heads.contains(&end)) {
-                        "Log index contradicts the signed object"
-                    } else {
-                        "Exclusive checkpoint cut changed"
-                    },
-                ));
-            }
-            result => result?,
-        };
-        next.links.extend(staged.links.clone());
-        Ok(Staged {
-            history: staged.history,
-            state: next.state,
-            raw: next.raw,
-            links: next.links,
-            old_cutoff: heads.to_vec(),
-            pins: staged.pins.clone(),
-            roster: staged.roster,
-            advertised: staged.advertised,
-            checkpoint: staged.checkpoint,
-            checkpoint_cutoff: staged.checkpoint_cutoff.clone(),
-            checkpoint_frontier: staged.checkpoint_frontier,
-            directories: BTreeMap::new(),
-            confirmed_recovery: staged.confirmed_recovery,
-            retired: staged.retired,
-            notice: None,
-        })
-    }
-
-    pub fn verified_prefix(
-        &self,
-        client: &Client<'_>,
-        cutoff: &[Head],
-        confirmed_clock_repair: bool,
-    ) -> Result<VerifiedPrefix> {
-        self.prefix(client, cutoff, confirmed_clock_repair, None)
-    }
-
-    pub fn resume_prefix(
-        &self,
-        client: &Client<'_>,
-        cutoff: &[Head],
-        repair: bool,
-        store: &Store,
-    ) -> Result<VerifiedPrefix> {
-        self.prefix(client, cutoff, repair, Some(store))
-    }
-
-    fn prefix(
-        &self,
-        client: &Client<'_>,
-        cutoff: &[Head],
-        confirmed_clock_repair: bool,
-        store: Option<&Store>,
-    ) -> Result<VerifiedPrefix> {
-        self.with_target(client, |target, rejected| {
-            self.check_prefix(
-                client,
-                cutoff,
-                confirmed_clock_repair,
-                store,
-                target,
-                rejected,
-            )
-        })
-    }
-
-    fn check_prefix(
-        &self,
-        client: &Client<'_>,
-        cutoff: &[Head],
-        confirmed_clock_repair: bool,
-        store: Option<&Store>,
-        target: Target,
-        rejected: &mut Option<Head>,
-    ) -> Result<VerifiedPrefix> {
-        if target.roster != self.epoch.roster_tip()
-            || target.base != self.epoch.base()
-            || cutoff.iter().any(|head| {
-                !target.heads.iter().any(|end| {
-                    head.dot.device == end.dot.device
-                        && head.dot.epoch == end.dot.epoch
-                        && (head.dot.seq < end.dot.seq || head == end)
-                })
-            })
-        {
-            return Err(invalid("Recovery cutoff is outside the frozen heads"));
-        }
-        let journal = store
-            .map(|db| {
-                Journal::new(
-                    db,
-                    client,
-                    self,
-                    cutoff,
-                    None,
-                    ("prefix", confirmed_clock_repair),
-                )
-            })
-            .transpose()?;
-        let staged = self.download(
-            client,
-            self.epoch.base(),
-            cutoff,
-            Replay::Prefix,
-            confirmed_clock_repair,
-            None,
-            journal.as_ref(),
-            rejected,
-        );
-        if let Some(db) = store {
-            db.check_waiting(staged.as_ref().err().map_or("confirmation", |e| &e.0));
-        }
-        let staged = staged?;
-        Ok(VerifiedPrefix {
-            state: staged.state,
-            frozen: target.heads,
-        })
-    }
-
     fn download(
         &self,
         client: &Client<'_>,
@@ -902,7 +657,6 @@ impl CatchUp<'_> {
                     }
                     let dot = item.advertised.dot;
                     let keep = match replay {
-                        Replay::Prefix => false,
                         Replay::Tail => true,
                         Replay::Retired(pins) => {
                             let pin = pins.heads.iter().find(|p| p.dot.device == device);
@@ -914,9 +668,7 @@ impl CatchUp<'_> {
                     if keep {
                         data.links.insert(dot, item.advertised.digest);
                     }
-                    if !matches!(replay, Replay::Prefix) {
-                        data.raw.insert(dot, item.raw);
-                    }
+                    data.raw.insert(dot, item.raw);
                     data.checked += 1;
                     checked = checked.saturating_add(1);
                     since_save += 1;
@@ -956,9 +708,6 @@ impl CatchUp<'_> {
         }
         if let Some(j) = journal {
             j.progress(step, checked, None);
-            if matches!(replay, Replay::Prefix) && (since_save > 0 || data.checked == 0) {
-                j.save(&data)?;
-            }
         }
         Ok(data)
     }

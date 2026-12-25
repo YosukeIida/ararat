@@ -27,6 +27,11 @@ pub fn command_bar_pasted_text(text: String) -> String {
     ararat_core::command_bar::pasted_text(&text)
 }
 
+#[uniffi::export]
+pub fn disambiguated_profile_label(directory: String, name: String, other_names: Vec<String>) -> String {
+    ararat_core::model::profile_label(&directory, &name, other_names.iter().map(String::as_str))
+}
+
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum SyncFailureKind {
     TemporaryNetwork,
@@ -515,8 +520,7 @@ impl WorkspaceStore {
             let workspace = self.workspace.lock().unwrap();
             (workspace.clone(), self.store.waiting_clear())
         };
-        let view = self.store.snapshot_archive_view(workspace.clone()).unwrap_or(workspace);
-        snapshot_with_clear(view, &window_id, &waiting)
+        snapshot_with_clear(workspace, &window_id, &waiting)
     }
 
     pub fn folder_drag_rows(&self, window_id: String, folder_id: String) -> Vec<Row> {

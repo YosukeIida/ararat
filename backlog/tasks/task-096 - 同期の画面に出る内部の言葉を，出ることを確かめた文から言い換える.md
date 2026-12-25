@@ -4,8 +4,13 @@ title: 同期の画面に出る内部の言葉を，出ることを確かめた�
 status: To Do
 assignee: []
 created_date: '2026-12-18T07:01:59Z'
+updated_date: '2026-12-25T02:47:08Z'
 labels: []
-dependencies: []
+dependencies:
+  - TASK-214
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/sync-internal-words.md
 ordinal: 102000
 ---
 
@@ -17,7 +22,18 @@ ordinal: 102000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 一覧の各文に，画面に出る／出ないの確認結果と根拠（試験か再現）が付く
+- [x] #1 一覧の各文に，画面に出る／出ないの確認結果と根拠（試験か再現）が付く
 - [ ] #2 出ると確かめた文は，内部の言葉（pins，fence，incarnation，writer，roster，epoch など）を含まない文で表示される
 - [ ] #3 出ないと確かめた文は一覧から外れている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 画面に出る文と出ない文を分ける調査を子（DeepSeek．読むだけ）に渡した
+
+2026-12-25: DeepSeek の調査（reports/sync-internal-words.txt）．内部の言葉を含む文 203 件: 画面に出うる 105，別の文に替わる 18，製品から届かない 69，決められない 11．
+- 案（親）: 105 件を 1 つずつ言い換えない．利用者がすることで 5 つに分かれる（待つ 2，もう一度試す 11，入力か確認をやり直す 29，別の Mac で外して参加し直す 5，助けを求める 58）ので，誤りに 5 つの種類のどれかを付け，画面には種類ごとの文を 1 つずつ出す．元の文は，報告用の小さい詳細に残す
+- 届かない 69 件は，ほとんどが古い同期の方式の物．TASK-214 で消えるので，先に 214 を行う
+- DeepSeek の実績（8 件目，調査）: 1 回で完了．約 22 分．前の一覧の 2 つのファイルは，作業場所の外で読めなかった（指示書の書き方の誤り．次から写しを worktree に置く）
+<!-- SECTION:NOTES:END -->

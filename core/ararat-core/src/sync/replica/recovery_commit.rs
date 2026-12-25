@@ -3,6 +3,7 @@ use crate::storage::Store;
 use crate::sync::{
     initial::{Choices, Preview},
     membership::{AdmissionTarget, RecoveryOffer},
+    transport::MAX_ROTATION_LEASE_FROM_SIGNATURE,
 };
 use std::{path::Path, sync::Arc};
 
@@ -30,7 +31,7 @@ pub struct Recovered {
     pub secrets: EpochSecrets,
     pub not_removed: Vec<Device>,
     device: Device,
-    head: Value,
+    head: Option<Value>,
     parent: Digest,
     approval: Option<Digest>,
 }
@@ -181,8 +182,8 @@ impl RecoveryCandidate<'_> {
             }
             if !replacing && record.pending() && !record.removed_by(epoch.roster())? {
                 let previous = record.job(&keys.candidate()?.sign)?;
-                if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_))
-                    || matches!(previous.phase, Phase::Abort(_)) && previous.tip == job.tip
+                if !matches!(previous.phase, Phase::Check | Phase::RejectedAdd | Phase::Freeze | Phase::Upload | Phase::Abort(_))
+                    || matches!(previous.phase, Phase::Freeze | Phase::Upload | Phase::Abort(_)) && previous.tip == job.tip
                     || previous.approval.is_none()
                     || previous.seal != job.seal
                     || epoch.roster().revision(previous.revision)?.hash != previous.tip
@@ -191,7 +192,9 @@ impl RecoveryCandidate<'_> {
                     return Err(uncertain());
                 }
                 if previous.tip == job.tip && previous.lost.is_empty() && plan.lost.is_empty() {
-                    let head = &tuple::<7>(&previous.body)?[5];
+                    let Ok(JobBody::Full([_, _, _, _, _, head, _])) = previous.shape() else {
+                        return Err(invalid("Unexpected CBOR tuple length"));
+                    };
                     if Manifest::from_signed(&keys.candidate()?.sign, &encode(head))?.parent == Some(plan.parent) {
                         save(checked)?;
                         job.body = previous.body;
@@ -234,7 +237,7 @@ impl RecoveryCandidate<'_> {
                     head,
                     Value::Null,
                 ]);
-                job.phase = Phase::Upload;
+                job.phase = if record.pending() && !replacing { Phase::Check } else { Phase::Upload };
                 return record.save(&pending, &keys.signing, &job, true);
             }
             let (members, _) =
@@ -261,6 +264,7 @@ impl RecoveryCandidate<'_> {
             }
             job.body = array([bytes(plan.parent), uint(payload.size())]);
             let now = client.time()?;
+            job.expires = now.saturating_add(MAX_ROTATION_LEASE_FROM_SIGNATURE);
             record.save(&pending, &keys.signing, &job, true)?;
             let lease = match client.freeze_rotation(
                 job.tip,
@@ -355,7 +359,7 @@ impl RecoveryPlan {
     ) -> Result<Confirmation> {
         let (group, old_epoch, revision, hash) = self.auth.scope();
         let bootstrap = match client.replica_bootstrap(client.time()?, operator) {
-            Err(StoreError(_, Http(401, _))) if resuming && matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) => {
+            Err(StoreError(_, Http(401, _))) if resuming && job.phase != Phase::Committed => {
                 let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
                     .map_err(check_failure)?;
                 if offer.group != group || offer.genesis != self.genesis {
@@ -382,20 +386,27 @@ impl RecoveryPlan {
         if tip.hash == hash {
             return Ok(Confirmation::Unchanged);
         }
-        if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) && roster.admission_revision(&self.device).is_none() {
-            return Ok(Confirmation::NotJoined);
+        match roster.admission_revision(&self.device) {
+            None if job.phase != Phase::Committed => return Ok(Confirmation::NotJoined),
+            Some(at) if at == revision + 1 && roster.admitted_by_recovery(&self.device) => (),
+            _ => return Err(uncertain()),
         }
-        let [entry, _, _, _, _, head, _] = tuple(&job.body)?;
-        let entry = digest(binary(entry)?);
-        if roster.admission_hash(&self.device) != Some(entry)
-            || roster.revision(revision + 1)?.hash != entry {
-            return Err(StoreError::join_changed());
-        }
-        let rotated = !job.lost.is_empty();
+        let admission = roster.revision(revision + 1)?;
+        let head = match job.shape()? {
+            JobBody::Short | JobBody::Digest(_) if matches!(job.phase, Phase::Freeze | Phase::Committed) => None,
+            JobBody::Full([entry, _, _, _, _, head, _]) => {
+                if digest(binary(entry)?) == admission.hash {
+                    if admission.epoch != old_epoch + u64::from(!job.lost.is_empty()) {
+                        return Err(StoreError::join_changed());
+                    }
+                    Some(head.clone())
+                } else {
+                    None
+                }
+            }
+            _ => return Err(invalid("Unexpected CBOR tuple length")),
+        };
         let next = tip.epoch;
-        if roster.revision(revision + 1)?.epoch != old_epoch + u64::from(rotated) {
-            return Err(StoreError::join_changed());
-        }
         if !keys.candidate()?.admitted(&roster)? {
             return Ok(Confirmation::Removed);
         }
@@ -410,20 +421,27 @@ impl RecoveryPlan {
         if secrets.verifiers(group, next) != tip.verifiers[..4] {
             return Err(invalid("Invalid recovery handoff"));
         }
-        let not_removed = if rotated { vec![] } else {
-            tip.members.keys().copied()
-                .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
-                .collect()
-        };
+        let not_removed = tip.members.keys().copied()
+            .filter(|id| !self.keep.contains(id) && (self.lost.contains(id) || self.reviewed.contains(id)))
+            .collect();
         Ok(Confirmation::Joined(Recovered {
             epoch: Epoch::from_roster(Arc::new(roster), next, &secrets.content)?,
             secrets,
             device: self.device,
-            head: head.clone(),
+            approval: (head.is_some() && job.lost == self.lost).then_some(self.approval),
+            head,
             parent: self.parent,
             not_removed,
-            approval: (job.lost == self.lost).then_some(self.approval),
         }))
+    }
+
+    fn unread(&self, seal: Device) -> Job {
+        let (_, _, revision, tip) = self.auth.scope();
+        Job {
+            approval: Some(self.approval), tip, revision, seal, lost: self.lost.clone(), keep: self.keep.clone(),
+            reviewed: self.reviewed.clone(), phase: Phase::Freeze, conflicts: 0,
+            body: array([bytes(self.parent), uint(0)]), next: 0, expires: 0,
+        }
     }
 
     pub fn check_conflict(&self, client: &Client<'_>, operator: &Device) -> Result<()> {
@@ -516,7 +534,8 @@ impl RecoveryPlan {
             && job.seal == seal && job.lost == self.lost && job.keep == self.keep && job.reviewed == self.reviewed {
             return Ok(true);
         }
-        if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_)) {
+        if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Abort(_))
+            || matches!(job.phase, Phase::Freeze | Phase::Upload) && job.tip != tip {
             return Ok(false);
         }
         Err(invalid("Recovery confirmation changed"))
@@ -575,7 +594,35 @@ impl RecoveryPlan {
             }
             let candidate = keys.candidate()?;
             let mut job = match record.job(&candidate.sign) {
-                Err(error) if !self.lost.is_empty() => {
+                Err(error) if error.0 == "Unreadable sync record" || !self.lost.is_empty() => {
+                    if error.0 == "Unreadable sync record" {
+                        match self.confirmed(client, keys, operator, &self.unread(candidate.seal), true)? {
+                            Confirmation::Joined(mut done) => {
+                                let (_, old_epoch, revision, _) = self.auth.scope();
+                                let admission = done.epoch.roster().revision(revision + 1)?;
+                                let mut job = self.unread(candidate.seal);
+                                job.phase = Phase::Committed;
+                                if admission.epoch == old_epoch {
+                                    job.lost.clear();
+                                    job.keep.clear();
+                                    job.reviewed.clear();
+                                } else {
+                                    job.expires = 0;
+                                    job.body = array([bytes(admission.hash), Value::Null, Value::Null]);
+                                }
+                                record.save(&pending, &keys.signing, &job, true)?;
+                                done.approval = done.not_removed.is_empty().then_some(self.approval);
+                                return Ok(RecoveryStep::Joined(done));
+                            }
+                            Confirmation::Removed => {
+                                removed(record.fingerprint().ok_or_else(|| invalid("Missing recovery journal"))?)?;
+                                record.clear(&pending, RotationStep::Review)?;
+                                return Ok(RecoveryStep::Review);
+                            }
+                            _ if self.lost.is_empty() => return Ok(RecoveryStep::Review),
+                            _ => (),
+                        }
+                    }
                     let offer = client.lookup_at("v2", Zeroizing::new(self.auth.entropy), client.time()?)
                         .map_err(check_failure)?;
                     if offer.genesis != self.genesis || offer.authorization().scope() != self.auth.scope() {
@@ -586,7 +633,7 @@ impl RecoveryPlan {
                     if record.verify_orphan(epoch.roster(), client.fresh_time()?, &self.lost)? {
                         return Ok(RecoveryStep::Review);
                     }
-                    return Err(error);
+                    return if error.0 == "Unreadable sync record" { Ok(RecoveryStep::Review) } else { Err(error) };
                 }
                 result => result?,
             };
@@ -602,16 +649,18 @@ impl RecoveryPlan {
             } else {
                 saved::Writer::transaction(&pending)?.rollback()?;
             }
-            if cancel && job.phase != Phase::Committed {
-                if !matches!(job.phase, Phase::Freeze | Phase::Writing | Phase::Upload | Phase::RejectedAdd | Phase::Abort(_)) {
-                    return Err(invalid("Confirm recovery status before cancelling"));
-                }
-                if self.lost.is_empty() && job.phase != Phase::RejectedAdd {
+            if cancel && !matches!(job.phase, Phase::Committed | Phase::Freeze | Phase::Writing | Phase::Upload | Phase::RejectedAdd | Phase::Abort(_)) {
+                return Err(invalid("Confirm recovery status before cancelling"));
+            }
+            let abandon_upload = cancel && self.lost.is_empty() && job.phase == Phase::Upload;
+            let now = match client.time() {
+                Ok(now) => now,
+                Err(_) if abandon_upload => {
                     record.clear(&pending, RotationStep::Review)?;
                     return Ok(RecoveryStep::Review);
                 }
-            }
-            let now = client.time()?;
+                Err(error) => return Err(error),
+            };
             let auth = Some(&self.auth);
             let mut retire = |record: &Record| {
                 removed(record.fingerprint().ok_or_else(|| invalid("Missing recovery journal"))?)?;
@@ -619,9 +668,23 @@ impl RecoveryPlan {
                 Ok(RecoveryStep::Review)
             };
             let mut not_joined = false;
-            if matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Committed) {
-                match self.confirmed(client, keys, operator, &job, true)? {
+            if matches!(job.phase, Phase::Freeze | Phase::Check | Phase::RejectedAdd | Phase::Committed)
+                || cancel && self.lost.is_empty()
+            {
+                let confirmation = match self.confirmed(client, keys, operator, &job, true) {
+                    Ok(confirmation) => confirmation,
+                    Err(_) if abandon_upload => {
+                        record.clear(&pending, RotationStep::Review)?;
+                        return Ok(RecoveryStep::Review);
+                    }
+                    Err(error) => return Err(error),
+                };
+                match confirmation {
                     Confirmation::Removed => return retire(&record),
+                    Confirmation::Unchanged | Confirmation::NotJoined if abandon_upload => {
+                        record.clear(&pending, RotationStep::Review)?;
+                        return Ok(RecoveryStep::Review);
+                    }
                     Confirmation::Unchanged | Confirmation::NotJoined if late_add => return Ok(RecoveryStep::Review),
                     Confirmation::NotJoined => not_joined = true,
                     Confirmation::Unchanged => (),
@@ -650,7 +713,7 @@ impl RecoveryPlan {
                     match client.abort_rotation(id, auth, now) {
                         Ok(()) => {}
                         Err(error @ StoreError(_, Http(code @ (401 | 409), _))) => {
-                            if tuple::<7>(&job.body).is_ok() {
+                            if matches!(job.shape(), Ok(JobBody::Full(_))) {
                                 let live = code == 401 && client.fresh_time()? < job.expires;
                                 match self.confirmed(client, keys, operator, &job, true)? {
                                     Confirmation::Joined(_) => {
@@ -685,7 +748,9 @@ impl RecoveryPlan {
                     Err(e) => Err(e),
                 };
             }
-            let [entry, _, lease, index, ..] = tuple::<7>(&job.body)?;
+            let Ok(JobBody::Full([entry, _, lease, index, ..])) = job.shape() else {
+                return Err(invalid("Unexpected CBOR tuple length"));
+            };
             let id = (!lease.is_null()).then(|| fixed::<16>(lease)).transpose()?;
             if cancel || not_joined || job.phase == Phase::Writing {
                 return review(id, &mut record, job);
@@ -792,10 +857,11 @@ impl Recovered {
             AdmissionTarget::current(&self.epoch),
             None,
             false,
-            Some(&self.head),
+            self.head.as_ref(),
         )?;
         *download = JoinDownload::default();
-        if current.pin.manifest()?.revision < natural(&tuple::<7>(&tuple::<2>(&self.head)?[0])?[1])?
+        if let Some(head) = &self.head
+            && current.pin.manifest()?.revision < natural(&tuple::<7>(&tuple::<2>(head)?[0])?[1])?
         {
             return Err(invalid("Recovery admission missing"));
         }
@@ -823,8 +889,9 @@ impl Recovered {
     ) -> Result<()> {
         let current = self.current(client, download)?;
         let preview = current.preview(backup, choices)?;
+        let head_matches = match &self.head { Some(head) => current.pin.hash() == hash_value("manifest", head), None => current.pin.manifest()?.signer == self.device };
         if approval != preview.approved_content
-            && !(current.pin.hash() == hash_value("manifest", &self.head)
+            && !(head_matches
                 && Some(approval) == self.approval
                 && current
                     .review_at(backup, choices, self.parent)?
@@ -870,7 +937,11 @@ impl RecoveryPlan {
                 return Err(invalid("Unconfirmed recovery installation"));
             }
             let notice = if !job.lost.is_empty() && natural(&scope[3])? == epoch + 1 {
-                Some(digest(binary(&tuple::<7>(&job.body)?[0])?))
+                match job.shape() {
+                    Ok(JobBody::Digest(hash)) => Some(fixed::<32>(hash)?),
+                    Ok(JobBody::Full([entry, ..])) => Some(digest(binary(entry)?)),
+                    _ => None,
+                }
             } else {
                 None
             };
@@ -899,6 +970,66 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
 
 #[test]
 fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
+    recovery_restart("plan")
+}
+
+#[test]
+fn replaced_add_requires_new_approval() -> Result<()> {
+    recovery_restart("add")
+}
+
+#[test]
+fn replaced_upload_cannot_cancel_join() -> Result<()> {
+    recovery_restart("upload")
+}
+
+#[test]
+fn replaced_upload_cancels_offline() -> Result<()> {
+    recovery_restart("offline")
+}
+
+#[test]
+fn replaced_upload_cancels_without_relay_time() -> Result<()> {
+    recovery_restart("offline_time")
+}
+
+#[test]
+fn replaced_freeze_resumes_join() -> Result<()> {
+    recovery_restart("freeze")
+}
+
+#[test]
+fn replaced_freeze_cannot_cancel_join() -> Result<()> {
+    recovery_restart("cancel")
+}
+
+#[test]
+fn orphan_freeze_waits_until_expiry() -> Result<()> {
+    recovery_restart("orphan")
+}
+
+#[test]
+fn confirmed_requires_admission_at_next_revision() -> Result<()> {
+    recovery_restart("revision")
+}
+
+#[test]
+fn confirmed_rejects_pairing_as_recovery() -> Result<()> {
+    recovery_restart("paired")
+}
+
+#[test]
+fn orphan_rejects_pairing_as_recovery() -> Result<()> {
+    recovery_restart("paired_orphan")
+}
+
+#[test]
+fn orphan_rejects_paired_proposal() -> Result<()> {
+    recovery_restart("paired_proposal")
+}
+
+#[cfg(test)]
+fn recovery_restart(case: &str) -> Result<()> {
     use crate::sync::membership::Genesis;
     use crate::sync::replica::ack_test::Pins;
     use crate::sync::transport::{Request, Response, Transport};
@@ -908,6 +1039,8 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         fn execute(&self, request: Request) -> Result<Response> {
             let body = if request.url.ends_with("/v1/time") {
                 array([uint(1_796_000_000), bytes([43; 16])])
+            } else if request.url.ends_with("/freeze") {
+                return Ok(Response { status: 403, body: encode(&array([uint(403), Value::Null])) });
             } else if request.url.ends_with("/devices") {
                 self.1.clone()
             } else {
@@ -937,7 +1070,7 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         generation, genesis: g.keys.candidate()?.sign, device: candidate.id, approval: [2; 32], parent: [1; 32],
         reviewed: vec![], lost: vec![], keep: vec![],
     };
-    let job = Job {
+    let mut job = Job {
         approval: Some([1; 32]), tip: epoch.roster_tip(), revision: 1, seal: candidate.seal,
         lost: vec![], keep: vec![], reviewed: vec![], phase: Phase::Check, conflicts: 0,
         body: array([bytes(&proposal.roster), proposal.handoffs(), Value::Null, Value::Null, Value::Null,
@@ -951,6 +1084,168 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         schema(db)?;
         Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
     })?;
+    if case != "plan" {
+        let owner = g.keys.candidate()?.id;
+        job.approval = Some(plan.approval);
+        if matches!(case, "offline" | "offline_time") {
+            job.phase = Phase::Upload;
+            let other = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+            assert_ne!(proposal.roster, other.roster);
+            job.body = array([bytes(other.roster), Value::Null, Value::Null, Value::Null, Value::Null,
+                array([text("replacement")]), Value::Null]);
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+            })?;
+            struct Offline(bool);
+            impl Transport for Offline {
+                fn execute(&self, request: Request) -> Result<Response> {
+                    if !self.0 && request.url.ends_with("/v1/time") {
+                        return Ok(Response { status: 200, body: encode(&array([uint(1_796_000_000), bytes([43; 16])])) });
+                    }
+                    Err(invalid("offline"))
+                }
+            }
+            let offline = Offline(case == "offline_time");
+            let failing = Client::new(&offline, origin, epoch.group(), generation, keys.signing.clone())?;
+            let step = plan.advance_with(&open().unwrap().0, &failing, &keys, &crypto::public_key(&operator),
+                dir.path(), true, |_| panic!())?;
+            assert!(matches!(step, RecoveryStep::Review));
+            let pending = open().unwrap().0.with_replica_connection(|db, _| {
+                Ok(Record::recovery(db, false)?.pending())
+            })?;
+            assert!(!pending);
+            return Ok(());
+        }
+        if case == "revision" {
+            plan.lost = vec![owner];
+            plan.reviewed = vec![owner];
+            job.lost = plan.lost.clone();
+            job.reviewed = plan.reviewed.clone();
+            job.phase = Phase::Freeze;
+            job.body = array([bytes(plan.parent), uint(42)]);
+            job.expires = 1_796_001_800;
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+            })?;
+            let other = DeviceKeys::generate()?;
+            let first = Proposal::add(&epoch, &g.secrets, other.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+            let second_roster = epoch.roster().with_proposal(1, &first.roster)?;
+            let second = Epoch::from_roster(Arc::new(second_roster), 1, &g.secrets.content)?;
+            let third = Proposal::add(&second, &g.secrets, keys.admit(&AdmissionTarget::current(&second), None)?, None)?;
+            let joined = second.roster().with_proposal(2, &third.roster)?;
+            assert_eq!(joined.admission_revision(&candidate.id), Some(3));
+            assert!(joined.admitted_by_recovery(&candidate.id));
+            let ahead = Relay(array([
+                uint(1), bytes(digest(&third.roster)),
+                array([bytes(&g.roster), bytes(&first.roster), bytes(&third.roster)]),
+                bytes(&third.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
+            ]), Value::Null);
+            let ahead = Client::new(&ahead, origin, epoch.group(), generation, keys.signing.clone())?;
+            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true);
+            assert!(matches!(result, Err(error) if error.0 == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
+            return Ok(());
+        }
+        if case == "paired" {
+            let paired = Proposal::add(&epoch, &g.secrets,
+                keys.admit(&AdmissionTarget::current(&epoch), Some([7; 16]))?, Some(&g.keys))?;
+            let joined = epoch.roster().with_proposal(1, &paired.roster)?;
+            assert_eq!(joined.admission_revision(&candidate.id), Some(2));
+            assert!(!joined.admitted_by_recovery(&candidate.id));
+            let ahead = Relay(array([
+                uint(1), bytes(digest(&paired.roster)),
+                array([bytes(&g.roster), bytes(&paired.roster)]),
+                bytes(&paired.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
+            ]), Value::Null);
+            let ahead = Client::new(&ahead, origin, epoch.group(), generation, keys.signing.clone())?;
+            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true);
+            assert!(matches!(result, Err(error) if error.0 == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
+            return Ok(());
+        }
+        if case == "paired_orphan" {
+            let paired = Proposal::add(&epoch, &g.secrets,
+                keys.admit(&AdmissionTarget::current(&epoch), Some([7; 16]))?, Some(&g.keys))?;
+            let joined = epoch.roster().with_proposal(1, &paired.roster)?;
+            assert!(!joined.admitted_by_recovery(&candidate.id));
+            open().unwrap().0.with_replica_connection(|db, _| {
+                let error = Record::recovery(db, false)?.verify_orphan(&joined, job.expires, &[candidate.id]).unwrap_err();
+                assert_eq!(error.0, "Finish the pending recovery first");
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        if case == "paired_proposal" {
+            let paired = Proposal::add(&epoch, &g.secrets,
+                keys.admit(&AdmissionTarget::current(&epoch), Some([7; 16]))?, Some(&g.keys))?;
+            job.body = array([bytes(&paired.roster), paired.handoffs(), Value::Null, Value::Null, Value::Null,
+                Value::Null, Value::Null]);
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                let mut record = Record::recovery(db, false)?;
+                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                let error = record.verify_orphan(epoch.roster(), 0, &[]).unwrap_err();
+                assert_eq!(error.0, "Finish the pending recovery first");
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        if matches!(case, "add" | "upload") {
+            if case == "upload" { job.phase = Phase::Upload; }
+            let other = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+            assert_ne!(proposal.roster, other.roster);
+            job.body = array([bytes(other.roster), Value::Null, Value::Null, Value::Null, Value::Null,
+                array([text("replacement")]), Value::Null]);
+        } else {
+            plan.lost = vec![owner];
+            plan.reviewed = vec![owner];
+            job.lost = plan.lost.clone();
+            job.reviewed = plan.reviewed.clone();
+            job.phase = Phase::Freeze;
+            job.body = array([bytes(plan.parent), uint(42)]);
+            job.expires = 1_796_001_800;
+        }
+        open().unwrap().0.with_replica_connection(|db, pins| {
+            let mut record = Record::recovery(db, false)?;
+            record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+            if case == "orphan" {
+                assert!(record.verify_orphan(epoch.roster(), job.expires - 1, &[]).is_err());
+                assert!(!record.verify_orphan(epoch.roster(), job.expires, &[])?);
+                let joined = epoch.roster().with_proposal(1, &proposal.roster)?;
+                assert!(record.verify_orphan(&joined, job.expires, &[]).is_err());
+                assert!(record.verify_orphan(&joined, job.expires, &[candidate.id])?);
+                job.phase = Phase::Committed;
+                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                assert!(record.verify_orphan(&joined, job.expires, &[candidate.id])?);
+                assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
+                job.phase = Phase::Check;
+                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
+            }
+            Ok(())
+        })?;
+        if case == "orphan" { return Ok(()); }
+        if case == "freeze" {
+            let public = crypto::public_key(&operator);
+            let joined = epoch.roster().with_proposal(1, &proposal.roster)?;
+            let active = Epoch::from_roster(Arc::new(joined), 1, &g.secrets.content)?;
+            let (remove, _) = Proposal::rotation_roster(&active, &g.keys.signing,
+                &epoch.roster().tip().members, &EpochSecrets::generate()?, [8; 32], &[])?;
+            let removed = Relay(array([
+                uint(2), bytes(digest(&remove.roster)), array([bytes(&g.roster), bytes(&proposal.roster), bytes(&remove.roster)]),
+                Value::Null, g.request.provision_tuple(&g.request.sign(&operator)),
+            ]), Value::Null);
+            let former = Client::new(&removed, origin, epoch.group(), generation, keys.signing.clone())?;
+            assert!(matches!(plan.confirmed(&former, &keys, &public, &job, true)?, Confirmation::Removed));
+            assert!(plan.confirmed(&client, &keys, &[0; 32], &job, true).is_err());
+        }
+        for cancel in [matches!(case, "cancel" | "upload"), false] {
+            let step = plan.advance_with(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator),
+                dir.path(), cancel, |_| panic!())?;
+            let RecoveryStep::Joined(done) = step else { panic!() };
+            assert!(done.approval.is_none());
+            assert_eq!(done.not_removed, plan.lost);
+            assert_eq!(done.epoch.roster_tip(), digest(&proposal.roster));
+        }
+        return Ok(());
+    }
     let unchanged = Relay(array([
         uint(1), bytes(epoch.roster_tip()), array([bytes(&g.roster)]), Value::Null,
         g.request.provision_tuple(&g.request.sign(&operator)),

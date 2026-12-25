@@ -4532,7 +4532,7 @@ fn ten_space_deletions_send_together() {
     for id in &unseen { assert!(view.is_archived(id)); }
 }
 
-fn restore_again_after_rejoining(phrase: bool, delete: bool) {
+fn rejoin_with_unsent_restore(phrase: bool, delete: bool) {
     let (a, mac, dir, group, peer, other) = pair();
     let b = &peer.0;
     let mut ka = group.credential_bytes().unwrap();
@@ -4544,6 +4544,21 @@ fn restore_again_after_rejoining(phrase: bool, delete: bool) {
     converge(&a, &mac, &group, &peer, &other);
     advance_364_days(&a, &mac, &group, &peer, &other);
     let original = retention_row(b, &id);
+    let child = gone_tab(&a, "deleted-folder");
+    a.create_folder("w".into(), "removed".into(), "Removed".into(), "gone:pinned".into(), 0, vec![child.clone()]).unwrap();
+    let nested = delete.then(|| {
+        let inside = gone_tab(&a, "inside");
+        a.create_folder("w".into(), "folder".into(), "Folder".into(), "gone:pinned".into(), 0, vec![inside.clone()]).unwrap();
+        let pane = gone_tab(&a, "pane");
+        let split = a.add_split_pane("w".into(), pane.clone(), crate::SplitSide::Right).unwrap();
+        let renamed = gone_tab(&a, "renamed");
+        (inside, pane, split, renamed)
+    });
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    if let Some((_, _, _, renamed)) = &nested {
+        b.rename_tab("w".into(), renamed.clone(), "Local name".into()).unwrap();
+    }
     let now = NOW.load(SeqCst);
     let view = b.store.replica_local().unwrap();
     let due = b.store.with_replica(|r| r.archive_retention(&view, now)).unwrap().deadlines[&id];
@@ -4555,6 +4570,7 @@ fn restore_again_after_rejoining(phrase: bool, delete: bool) {
     });
     b.store.flush().unwrap();
     assert!(b.replica_pending().unwrap().edits > 0);
+    a.delete_folder("w".into(), "removed".into()).unwrap();
     if delete { a.live_delete_space("w".into(), "gone".into()).unwrap(); }
     settle_copy(&a, &mac, &mut ka);
     remove_and_switch(&a, &mac, &group, &[peer.1.device.keys.candidate().unwrap().id]);
@@ -4574,45 +4590,54 @@ fn restore_again_after_rejoining(phrase: bool, delete: bool) {
     settle_copy(&a, &mac, &mut ka);
     let (late, third) = late_join(&a, &mac, &dir, &current, false);
     settle_copy(b, &other, &mut kb);
-    for w in [&a, b, &late.0] {
-        no_live_item_under_a_removed_space(w);
-        let view = w.store.replica_local().unwrap();
-        assert!(view.is_archived(&id));
-        assert_eq!(retention_row(w, &id), original);
-        if let Some(extra) = &extra { assert!(view.items.contains_key(extra)); }
-    }
-    same_contents(&a, &late.0);
-    if delete { return; }
     assert!(NOW.load(SeqCst) < due);
-    b.restore_item("w".into(), id.clone(), None).unwrap();
     let mut kc = late.1.credential_bytes().unwrap();
     for elapsed in [61_000, 2 * 86_400_000] {
         advance(elapsed);
         settle_copy(b, &other, &mut kb);
         settle_copy(&a, &mac, &mut ka);
         settle_copy(&late.0, &third, &mut kc);
-        for w in [&a, b, &late.0] {
+        for (w, used_deleted_space) in [(&a, true), (b, true), (&late.0, false)] {
             let view = w.store.replica_local().unwrap();
-            assert!(view.items.contains_key(&id) && !view.is_archived(&id));
-            assert_eq!(retention_row(w, &id), (None, None));
+            assert!(!view.items.contains_key("removed"));
+            assert!(view.is_archived(&child));
+            assert_eq!(view.items.values().filter(|i| matches!(&i.kind,
+                ararat_core::model::ItemKind::Tab { url, .. } if url == "https://deleted-folder.test/")).count(), 1);
+            assert!(view.items.contains_key(&id));
+            assert_eq!(view.is_archived(&id), delete);
+            assert_eq!(retention_row(w, &id), (if delete { original.0 } else { None }, None));
+            assert_eq!(view.items.values().filter(|i| matches!(&i.kind,
+                ararat_core::model::ItemKind::Tab { url, .. } if url == "https://keep.test/")).count(), 1);
+            if let Some((inside, pane, split, renamed)) = &nested {
+                assert!(!view.spaces.iter().any(|s| s.title == "Gone"));
+                for item in [inside, pane, &split.split, &split.pane, renamed, extra.as_ref().unwrap()] {
+                    assert!(view.items.contains_key(item) && view.is_archived(item), "{item}");
+                }
+                assert_eq!(view.items[renamed].title.as_deref(), Some("Local name"));
+                if used_deleted_space { assert_eq!(view.selected("w"), None); }
+            }
         }
+        same_contents(&a, b);
+        same_contents(&a, &late.0);
     }
     assert!(NOW.load(SeqCst) > due);
-    same_contents(&a, b);
-    same_contents(&a, &late.0);
 }
 
 #[test]
 #[ignore]
-fn restore_again_after_pairing() { restore_again_after_rejoining(false, false); }
+fn rejoin_restore_by_pairing() { rejoin_with_unsent_restore(false, false); }
 
 #[test]
 #[ignore]
-fn restore_again_after_phrase() { restore_again_after_rejoining(true, false); }
+fn rejoin_restore_by_phrase() { rejoin_with_unsent_restore(true, false); }
 
 #[test]
 #[ignore]
-fn phrase_after_space_deletion() { restore_again_after_rejoining(true, true); }
+fn rejoin_deleted_space_by_pairing() { rejoin_with_unsent_restore(false, true); }
+
+#[test]
+#[ignore]
+fn rejoin_deleted_space_by_phrase() { rejoin_with_unsent_restore(true, true); }
 
 #[test]
 #[ignore]
@@ -10348,4 +10373,90 @@ fn lost_reimport_before_profile_deletion() {
     assert_eq!(notices, ["tab-00000", "tab-00001"].map(|id|
         (format!("Article number {id}"), format!("https://example.com/articles/{id}"))));
     for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
+}
+
+fn split_item(w: &WorkspaceStore, id: &str) -> ararat_core::sync::records::ItemBody {
+    let rows = w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
+    serde_json::from_slice(rows[&Key::v1("item", id)].operation.body.as_ref().unwrap()).unwrap()
+}
+
+fn held_split_action(action: &str) {
+    let (a, mac, _dir, group, peer, other) = pair();
+    let add = |url: &str| {
+        let before = tabs(&a);
+        a.create_tab("w".into(), url.into()).unwrap();
+        tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap()
+    };
+    let large = add("https://large.test");
+    let one = add("https://one.test");
+    let two = add("https://two.test");
+    a.create_folder("w".into(), "folder".into(), "Folder".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    let split = a.make_split("w".into(), two.clone(), one.clone(), crate::SplitSide::Right).unwrap().split;
+    a.move_item("w".into(), split.clone(), "folder".into(), 0, false).unwrap();
+    a.archive_item("w".into(), one.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    let huge = format!("data:text/html,{}", "x".repeat(1_049_000));
+    a.set_tab_url("w".into(), large.clone(), huge).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 1);
+    match action {
+        "rename open" => a.rename_tab("w".into(), two.clone(), "Open renamed".into()).unwrap(),
+        "restore archived" => a.restore_item("w".into(), one.clone(), None).unwrap(),
+        "rename archived" => a.rename_tab("w".into(), one.clone(), "Archived renamed".into()).unwrap(),
+        _ => unreachable!(),
+    };
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 1);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    for w in [&a, &peer.0] {
+        assert_eq!(split_item(w, &one).membership.parent.as_deref(), Some(split.as_str()), "{action}");
+        assert_eq!(split_item(w, &two).membership.parent.as_deref(), Some(split.as_str()), "{action}");
+        match action {
+            "rename open" => {
+                assert_eq!(split_item(w, &two).title.as_deref(), Some("Open renamed"));
+                assert_eq!(split_item(w, &two).state, ararat_core::sync::records::ItemState::Live);
+                assert!(!w.store.replica_local().unwrap().is_archived(&two));
+            }
+            "restore archived" => {
+                assert_eq!(split_item(w, &one).state, ararat_core::sync::records::ItemState::Live);
+                let view = w.store.replica_local().unwrap();
+                assert!(view.items.contains_key(&one) && !view.is_archived(&one), "{action}");
+            }
+            "rename archived" => {
+                assert_eq!(split_item(w, &one).title.as_deref(), Some("Archived renamed"));
+                assert_eq!(split_item(w, &one).state, ararat_core::sync::records::ItemState::Archived);
+            }
+            _ => unreachable!(),
+        }
+    }
+    a.set_tab_url("w".into(), large.clone(), "https://small.test".into()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&peer.0, &other, &peer.1), 0);
+    converge(&a, &mac, &group, &peer, &other);
+    for w in [&a, &peer.0] {
+        let ararat_core::model::ItemKind::Tab { url, .. } = &w.store.replica_local().unwrap().items[&large].kind else { panic!() };
+        assert_eq!(url, "https://small.test");
+        assert_eq!(split_item(w, &one).membership.parent.as_deref(), Some(split.as_str()), "{action}");
+    }
+}
+
+#[test]
+#[ignore]
+fn held_split_open_pane_rename_keeps_the_parent() {
+    held_split_action("rename open");
+}
+
+#[test]
+#[ignore]
+fn held_split_archived_pane_restore_keeps_the_parent() {
+    held_split_action("restore archived");
+}
+
+#[test]
+#[ignore]
+fn held_split_archived_pane_rename_keeps_the_parent() {
+    held_split_action("rename archived");
 }

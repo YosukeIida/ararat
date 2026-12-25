@@ -2,7 +2,7 @@ use super::*;
 use ararat_core::model::{ArchiveAfter, Item, Profile};
 use std::collections::{BTreeMap, HashSet};
 
-use super::clear4a::Names;
+use crate::sync_support::local_state::Names;
 struct Peer {
     db: Connection,
     pins: MemoryPins,

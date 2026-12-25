@@ -1,10 +1,10 @@
 ---
 id: TASK-207
 title: 'Little Window: 長いホスト名で，ドメインの部分が見えない'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T00:04:59Z'
-updated_date: '2026-12-25T00:31:43Z'
+updated_date: '2026-12-25T10:06:57Z'
 labels:
   - unit:little-window-domain
 dependencies:
@@ -24,7 +24,7 @@ Little Window のバーは，長いホスト名の末尾を省略するので，
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 長いホスト名でも，登録ドメインの部分が必ず見える．Peek と同じ省略の仕方になる
+- [x] #1 長いホスト名でも，登録ドメインの部分が必ず見える．Peek と同じ省略の仕方になる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,8 @@ Little Window のバーは，長いホスト名の末尾を省略するので，
 2026-12-25: 実装が完了（5567edb1）．登録ドメインの幅を必ず残し，狭い窓では二段にする．検証の子が Swift の試験を流している．見た目が変わるので，VM の画像を owner に見せる
 
 2026-12-25: 検証の子が Swift 124 件を流して合格（5567edb1）．残りは engine の build と VM，owner に見た目を見せること
+
+2026-12-25: macOS 27 の VM で確かめた（reports/verify-vm-after-preview-3.txt）．幅 800，640，480，400，320，240 でドメインと Space 名の先頭が見え，ボタンは重ならない．画像を owner に送った．見た目の返事待ち
+
+2026-12-25: 全試験と VM の確認に合格した版（b707ec57）を develop に統合した（c84d9171）
 <!-- SECTION:NOTES:END -->

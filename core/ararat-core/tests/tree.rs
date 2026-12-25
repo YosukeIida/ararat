@@ -1,5 +1,5 @@
 use ararat_core::import::arc_sidebar;
-use ararat_core::model::{Hlc, Item, ItemKind, Lifecycle, Membership, Op, Orientation, ProfileId, Record, Workspace};
+use ararat_core::model::{Hlc, Item, ItemKind, Lifecycle, Membership, Op, Orientation, ProfileId, Record, SplitSide, Workspace};
 
 const FIXTURE: &str = include_str!("fixtures/arc-sidebar-synthetic.json");
 
@@ -210,4 +210,163 @@ fn an_item_below_a_moved_one_is_repaired_too() {
     assert!(ws.is_archived("split"));
     assert_eq!(parent(&ws, "below"), Some(today));
     assert_eq!(parent(&ws, "inside").as_deref(), Some("below"));
+}
+
+fn home_workspace() -> Workspace {
+    let mut ws = Workspace::default();
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+    ws
+}
+
+fn tab_in_home(ws: &mut Workspace, url: &str) -> String {
+    ws.create_tab("w", url).unwrap();
+    ws.selected("w").unwrap().to_owned()
+}
+
+fn visible_without(ws: &Workspace, root: &str, hidden: &[&str]) -> Vec<String> {
+    ws.outline(root).into_iter()
+        .map(|(_, item)| item.id.clone())
+        .filter(|id| !hidden.contains(&id.as_str()))
+        .collect()
+}
+
+#[test]
+fn collapse_splits_reparents_an_archived_pane_to_the_split_source_today() {
+    let mut ws = home_workspace();
+    let one = tab_in_home(&mut ws, "https://one.test/");
+    let two = tab_in_home(&mut ws, "https://two.test/");
+    let split = ws.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+    ws.move_item(&split, "folder", 0, false).unwrap();
+    ws.archive_item(&one).unwrap();
+    let archived_at = ws.items[&one].lifecycle_changed_at;
+    let order = ws.items[&one].membership.order.clone();
+    let before_archive: Vec<_> = ws.archive().iter().map(|item| (item.id.clone(), item.lifecycle_changed_at)).collect();
+    let before = visible_without(&ws, "home:pinned", &[&split]);
+    let mut restored = ws.clone();
+    restored.restore_item("w", &one).unwrap();
+    assert_eq!(parent(&restored, &one).as_deref(), Some(split.as_str()));
+    ws.collapse_splits();
+    ws.check_tree().unwrap();
+    assert!(!ws.items.contains_key(&split));
+    assert_eq!(parent(&ws, &two).as_deref(), Some("folder"));
+    assert_eq!(parent(&ws, &one).as_deref(), Some("home:today"));
+    assert_eq!(ws.items[&one].membership.previous_parent.as_deref(), Some(split.as_str()));
+    assert_eq!(ws.items[&one].membership.order, order);
+    assert_eq!(ws.items[&one].lifecycle_changed_at, archived_at);
+    assert_eq!(visible_without(&ws, "home:pinned", &[&split]), before);
+    assert_eq!(ws.archive().iter().map(|item| (item.id.clone(), item.lifecycle_changed_at)).collect::<Vec<_>>(), before_archive);
+    assert!(ws.clone().repair_tree().is_empty());
+    let mut restored = ws.clone();
+    restored.restore_item("w", &one).unwrap();
+    assert_eq!(parent(&restored, &one).as_deref(), Some("home:today"));
+}
+
+#[test]
+fn collapse_splits_reparents_both_archived_panes_when_no_pane_is_open() {
+    let mut ws = home_workspace();
+    let one = tab_in_home(&mut ws, "https://one.test/");
+    let two = tab_in_home(&mut ws, "https://two.test/");
+    let split = ws.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+    ws.move_item(&split, "folder", 0, false).unwrap();
+    ws.archive_item(&one).unwrap();
+    ws.archive_item(&two).unwrap();
+    let orders: Vec<_> = [&one, &two].iter().map(|id| ws.items[*id].membership.order.clone()).collect();
+    let before_archive: Vec<_> = ws.archive().iter().map(|item| (item.id.clone(), item.lifecycle_changed_at)).collect();
+    let before = visible_without(&ws, "home:pinned", &[&split]);
+    ws.collapse_splits();
+    ws.check_tree().unwrap();
+    assert!(!ws.items.contains_key(&split));
+    for (id, order) in [&one, &two].into_iter().zip(orders) {
+        assert_eq!(parent(&ws, id).as_deref(), Some("home:today"));
+        assert_eq!(ws.items[id].membership.previous_parent.as_deref(), Some(split.as_str()));
+        assert_eq!(ws.items[id].membership.order, order);
+        assert!(ws.is_archived(id));
+    }
+    assert_eq!(visible_without(&ws, "home:pinned", &[&split]), before);
+    assert_eq!(ws.archive().iter().map(|item| (item.id.clone(), item.lifecycle_changed_at)).collect::<Vec<_>>(), before_archive);
+    assert!(ws.clone().repair_tree().is_empty());
+}
+
+#[test]
+fn collapse_splits_leaves_an_archived_split_whole() {
+    let mut ws = home_workspace();
+    let one = tab_in_home(&mut ws, "https://one.test/");
+    let two = tab_in_home(&mut ws, "https://two.test/");
+    let split = ws.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+    ws.move_item(&split, "folder", 0, false).unwrap();
+    ws.archive_item(&split).unwrap();
+    let before = ws.clone();
+    let visible = visible_without(&ws, "home:pinned", &[]);
+    ws.collapse_splits();
+    ws.check_tree().unwrap();
+    assert_eq!(ws, before);
+    assert_eq!(visible_without(&ws, "home:pinned", &[]), visible);
+    assert!(ws.is_archived(&split));
+}
+
+#[test]
+fn collapse_splits_keeps_the_visible_order_when_only_one_of_three_panes_is_open() {
+    let mut ws = home_workspace();
+    let one = tab_in_home(&mut ws, "https://one.test/");
+    let two = tab_in_home(&mut ws, "https://two.test/");
+    let split = ws.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+    let three = ws.add_split_pane(&one, SplitSide::Right).unwrap().1.pane;
+    ws.move_item(&split, "folder", 0, false).unwrap();
+    ws.archive_item(&two).unwrap();
+    ws.archive_item(&three).unwrap();
+    let orders: Vec<_> = [&two, &three].iter().map(|id| ws.items[*id].membership.order.clone()).collect();
+    let before_archive: Vec<_> = ws.archive().iter().map(|item| (item.id.clone(), item.lifecycle_changed_at)).collect();
+    let before = visible_without(&ws, "home:pinned", &[&split]);
+    assert_eq!(ws.split_factors(&split).unwrap().len(), 1);
+    ws.collapse_splits();
+    ws.check_tree().unwrap();
+    assert!(!ws.items.contains_key(&split));
+    assert_eq!(parent(&ws, &one).as_deref(), Some("folder"));
+    for (id, order) in [&two, &three].into_iter().zip(orders) {
+        assert_eq!(parent(&ws, id).as_deref(), Some("home:today"));
+        assert_eq!(ws.items[id].membership.previous_parent.as_deref(), Some(split.as_str()));
+        assert_eq!(ws.items[id].membership.order, order);
+    }
+    assert_eq!(visible_without(&ws, "home:pinned", &[&split]), before);
+    assert_eq!(ws.archive().iter().map(|item| (item.id.clone(), item.lifecycle_changed_at)).collect::<Vec<_>>(), before_archive);
+    assert!(ws.clone().repair_tree().is_empty());
+}
+
+#[test]
+fn collapse_splits_reparents_archived_panes_through_nested_splits() {
+    let mut ws = home_workspace();
+    let one = tab_in_home(&mut ws, "https://one.test/");
+    let two = tab_in_home(&mut ws, "https://two.test/");
+    let three = tab_in_home(&mut ws, "https://three.test/");
+    let four = tab_in_home(&mut ws, "https://four.test/");
+    let outer = ws.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+    ws.move_item(&outer, "folder", 0, false).unwrap();
+    ws.items.remove(&two);
+    let mut inner = ws.items[&outer].clone();
+    inner.id = "inner".into();
+    inner.membership.parent = Some(outer.clone());
+    inner.membership.order = ws.items[&one].membership.order.clone();
+    if let ItemKind::Split { width_factors, .. } = &mut inner.kind { *width_factors = Vec::new(); }
+    ws.items.insert("inner".into(), inner);
+    ws.items.get_mut(&one).unwrap().membership.parent = Some("inner".into());
+    ws.items.get_mut(&three).unwrap().membership.parent = Some("inner".into());
+    ws.items.get_mut(&four).unwrap().membership.parent = Some(outer.clone());
+    ws.archive_item(&three).unwrap();
+    ws.archive_item(&four).unwrap();
+    let three_order = ws.items[&three].membership.order.clone();
+    let four_order = ws.items[&four].membership.order.clone();
+    let before = visible_without(&ws, "home:pinned", &[&outer, "inner"]);
+    ws.collapse_splits();
+    ws.check_tree().unwrap();
+    assert!(!ws.items.contains_key(&outer) && !ws.items.contains_key("inner"));
+    assert_eq!(parent(&ws, &one).as_deref(), Some("folder"));
+    assert_eq!(parent(&ws, &three).as_deref(), Some("home:today"));
+    assert_eq!(ws.items[&three].membership.previous_parent.as_deref(), Some("inner"));
+    assert_eq!(ws.items[&three].membership.order, three_order);
+    assert_eq!(parent(&ws, &four).as_deref(), Some("home:today"));
+    assert_eq!(ws.items[&four].membership.previous_parent.as_deref(), Some(outer.as_str()));
+    assert_eq!(ws.items[&four].membership.order, four_order);
+    assert_eq!(visible_without(&ws, "home:pinned", &[&outer, "inner"]), before);
+    assert!(ws.clone().repair_tree().is_empty());
 }

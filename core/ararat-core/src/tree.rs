@@ -171,10 +171,11 @@ impl Workspace {
         let mut splits: Vec<_> = self.items.values().filter(|item| matches!(item.kind, ItemKind::Split { .. }) && !self.is_archived(&item.id))
             .map(|item| (Reverse(self.ancestors(&item.id).count()), item.id.clone())).collect();
         splits.sort();
+        let mut removed = BTreeSet::new();
         for (_, id) in splits {
             let factors = self.split_factors(&id).unwrap();
             match factors.as_slice() {
-                [] => { self.items.remove(&id); }
+                [] => { self.items.remove(&id); removed.insert(id); }
                 [(child_id, _)] => {
                     let split = self.items.remove(&id).unwrap();
                     let child = self.items.get_mut(child_id).unwrap();
@@ -187,12 +188,25 @@ impl Workspace {
                             if *key == id { *key = child_id.clone(); }
                         }
                     }
+                    removed.insert(id);
                 }
                 _ => {
                     if let ItemKind::Split { width_factors, .. } = &mut self.items.get_mut(&id).unwrap().kind {
                         *width_factors = factors;
                     }
                 }
+            }
+        }
+        let mut orphans: Vec<_> = self.items.values()
+            .filter(|item| item.membership.parent.as_deref().is_some_and(|parent| removed.contains(parent)))
+            .map(|item| item.id.clone()).collect();
+        orphans.sort();
+        for id in orphans {
+            if matches!(self.items[&id].kind, ItemKind::Container) {
+                let item = self.items.get_mut(&id).unwrap();
+                item.membership.previous_parent = item.membership.parent.take();
+            } else if !self.detached_archive(&id) {
+                self.repair_item(&id, false);
             }
         }
     }

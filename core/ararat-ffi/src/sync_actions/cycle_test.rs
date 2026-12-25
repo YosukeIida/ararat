@@ -95,6 +95,8 @@ pub struct Mac {
     refuse_install: std::sync::atomic::AtomicBool,
     refuse_pin: std::sync::atomic::AtomicBool,
     hide_deletions: AtomicU64,
+    hide_deletions_persistent: AtomicU64,
+    hidden_deletions: AtomicUsize,
     boundary: Mutex<Option<Value>>,
     stale_boundary: Mutex<Option<Value>>,
     reported_floor: Mutex<Option<(u64, Value)>>,
@@ -369,18 +371,25 @@ impl SyncPlatform for Mac {
             page.as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[0].as_array_mut().unwrap()[4] = uint(revision);
             return Ok(SyncHttpResponse { status, retry_after, body: encode(&page) });
         }
-        let hidden = self.hide_deletions.load(SeqCst);
+        let hidden_once = self.hide_deletions.load(SeqCst);
+        let hidden = hidden_once.max(self.hide_deletions_persistent.load(SeqCst));
         if hidden > 0 && status == 200 && q.url.ends_with("/page") {
             let mut page = decode(&body, 2 * LOG_LIMIT).unwrap();
-            let rows = page.as_array_mut().unwrap()[2].as_array_mut().unwrap();
-            let count = rows.len();
-            rows.retain(|row| {
-                let row = row.as_array().unwrap();
-                let value = decode(row[2].as_bytes().unwrap(), LOG_LIMIT).unwrap();
-                let deleted = value.as_array().unwrap()[0].as_array().unwrap()[3].as_bool().unwrap();
-                !deleted || u64::try_from(row[0].as_integer().unwrap()).unwrap() > hidden
-            });
-            if rows.len() < count { self.hide_deletions.store(0, SeqCst); }
+            if let Some(fields) = page.as_array_mut() && fields.len() == 6 {
+                let rows = fields[2].as_array_mut().unwrap();
+                let count = rows.len();
+                rows.retain(|row| {
+                    let row = row.as_array().unwrap();
+                    let value = decode(row[2].as_bytes().unwrap(), LOG_LIMIT).unwrap();
+                    let deleted = value.as_array().unwrap()[0].as_array().unwrap()[3].as_bool().unwrap();
+                    !deleted || u64::try_from(row[0].as_integer().unwrap()).unwrap() > hidden
+                });
+                let removed = count - rows.len();
+                if removed > 0 {
+                    self.hidden_deletions.fetch_add(removed, SeqCst);
+                    if hidden_once > 0 { self.hide_deletions.store(0, SeqCst); }
+                }
+            }
             return Ok(SyncHttpResponse { status, retry_after, body: encode(&page) });
         }
         if q.url.contains("/bootstrap?after=") {
@@ -1902,6 +1911,89 @@ fn approved_join_survives_continuous_edits() {
     left.sort();
     right.sort();
     assert_eq!(left, right);
+}
+
+#[test]
+#[ignore]
+fn phrase_join_keeps_syncing_after_a_hidden_tombstone() {
+    let (a, mac, dir, group) = creator();
+    let owner = group.credential_bytes().unwrap();
+    let gone = archived(&a, "https://review.test/hidden-join");
+    a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap();
+    a.confirm_replica_clear_archive("w".into(), vec![crate::ClearArchiveItem { id: gone.clone(), label: String::new() }]).unwrap();
+    assert_eq!(a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap().pending, 0);
+    assert!(!tabs(&a).contains(&gone));
+
+    let (b, other) = second(&dir, "b");
+    let backup = dir.join("before-b").display().to_string();
+    other.hide_deletions_persistent.store(u64::MAX, SeqCst);
+    stage_recovery(&b, &other, &group, backup, vec![]).unwrap();
+    let hidden_before_install = other.hidden_deletions.load(SeqCst);
+    let keys = finish_phrase_install(&b, &other);
+    assert!(hidden_before_install > 0);
+    assert!(other.hidden_deletions.load(SeqCst) > hidden_before_install);
+    assert!(b.replica_active());
+    assert!(!tabs(&b).contains(&gone));
+
+    advance(61_000);
+    let before_a = tabs(&a);
+    a.create_tab("w".into(), "https://review.test/after-join".into()).unwrap();
+    let a_added = tabs(&a).into_iter().find(|id| !before_a.contains(id)).unwrap();
+    let cycle = a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+
+    advance(61_000);
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert!(cycle.installed);
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&b).contains(&a_added));
+
+    advance(61_000);
+    let before_b = tabs(&b);
+    b.create_tab("w".into(), "https://review.test/from-b".into()).unwrap();
+    let b_added = tabs(&b).into_iter().find(|id| !before_b.contains(id)).unwrap();
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+
+    other.hide_deletions_persistent.store(0, SeqCst);
+    advance(61_000);
+    let before_a = tabs(&a);
+    a.create_tab("w".into(), "https://review.test/after-hiding".into()).unwrap();
+    let later_a = tabs(&a).into_iter().find(|id| !before_a.contains(id)).unwrap();
+    let cycle = a.run_replica_sync(owner.clone(), mac.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&a).contains(&b_added));
+
+    advance(61_000);
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert!(cycle.installed);
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&b).contains(&later_a));
+
+    advance(61_000);
+    let before_b = tabs(&b);
+    b.create_tab("w".into(), "https://review.test/from-b-after".into()).unwrap();
+    let later_b = tabs(&b).into_iter().find(|id| !before_b.contains(id)).unwrap();
+    let cycle = b.run_replica_sync(keys.clone(), other.clone(), false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+
+    advance(61_000);
+    let cycle = a.run_replica_sync(owner, mac, false, false).unwrap();
+    assert_eq!(cycle.pending, 0);
+    assert!(matches!(cycle.progress, SyncReplicaProgress::Current));
+    assert!(tabs(&a).contains(&later_b));
+    let mut left = tabs(&a);
+    let mut right = tabs(&b);
+    left.sort();
+    right.sort();
+    assert_eq!(left, right);
+    assert!(!left.contains(&gone));
 }
 
 #[test]
@@ -6420,7 +6512,7 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         let ready = preview(choices.clone());
         assert!(ready.readiness, "{}", ready.preview_json);
         let review: serde_json::Value = serde_json::from_str(&ready.preview_json).unwrap();
-        assert!(review["summary"].to_string().contains("returning.test"), "{}", review["summary"]);
+        assert_eq!(review["summary"].to_string().contains("returning.test"), another, "{}", review["summary"]);
         let confirm = || action.confirm(b.clone(), SyncInitialApproval { backup:backup.clone(), approval:ready.approval.clone(), choices:choices.clone(), creator:false },
             SyncReplicaRecoverySelection { lost:vec![], keep:vec![], reviewed:vec![] },other.clone()).unwrap();
         confirm();
@@ -6462,10 +6554,10 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
     split_test::no_live_item_under_a_removed_space(&a);
     split_test::no_live_item_under_a_removed_space(&b);
     if let Some(id) = unsent { assert!(tabs(&b).contains(&id) && tabs(&a).contains(&id)); }
-    if !another {
-        let state = a.store.replica_local().unwrap();
+    for store in [&a.store, &b.store] {
+        let state = store.replica_local().unwrap();
         assert_eq!(state.items.values().filter(|i| matches!(&i.kind,
-            ararat_core::model::ItemKind::Tab { url, .. } if url.contains("returning.test"))).count(), 1);
+            ararat_core::model::ItemKind::Tab { url, .. } if url.contains("returning.test"))).count(), usize::from(another));
     }
     remove_and_switch(&a, &mac, &current, &[new]);
     assert!(run().is_err());
@@ -6889,7 +6981,13 @@ fn update_page_title(a: &WorkspaceStore, title: &str) {
 
 #[test]
 #[ignore]
-fn recovery_restart_late_add() {
+fn recovery_restart_late_add() { restart_late_add(false); }
+
+#[test]
+#[ignore]
+fn recovery_restart_late_add_before_freeze() { restart_late_add(true); }
+
+fn restart_late_add(freeze: bool) {
     let (a, owner, dir, group) = creator();
     let (b, mac) = second(&dir, "recover");
     let reopen = || open(&dir.join("recover.sqlite"), mac.clone());
@@ -6901,12 +6999,21 @@ fn recovery_restart_late_add() {
     assert!(resume().is_err());
     let held = mac.held_switch.lock().unwrap().take().unwrap();
     let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
-    mac.stop_after_plan.store(true, SeqCst);
+    if freeze {
+        *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/freeze")));
+    } else {
+        mac.stop_after_plan.store(true, SeqCst);
+    }
     assert!(stage_recovery(&reopen(), &mac, &group, backup("stop"), lost.clone()).is_err());
+    mac.before.lock().unwrap().take();
     assert!(!mac.stop_after_plan.load(SeqCst));
     let saved = mac.recovery_read().unwrap().unwrap();
-    assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Review));
-    assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    if freeze {
+        assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+    } else {
+        assert!(matches!(resume().unwrap(), SyncReplicaRecoveryStep::Review));
+        assert!(mac.recovery_read().unwrap().as_ref() == Some(&saved));
+    }
     assert_eq!(mac.request(held).unwrap().status, 200);
 
     for stop in [&mac.refuse_credentials, &mac.stop_after_plan] {
@@ -7301,6 +7408,82 @@ fn recovery_phrase_rotate() { delayed_recovery(true, "rotate"); }
 
 #[test]
 #[ignore]
+fn recovery_changed_phrase_freeze() { changed_phrase_recovery("freeze"); }
+
+#[test]
+#[ignore]
+fn recovery_changed_phrase_upload() { changed_phrase_recovery("upload"); }
+
+fn changed_phrase_recovery(case: &str) {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let reopen = || open(&path, mac.clone());
+    let backup = |name| dir.join(name).display().to_string();
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    let lost = if case == "freeze" {
+        vec![group.device.keys.candidate().unwrap().id.to_vec()]
+    } else {
+        vec![]
+    };
+    if case == "freeze" {
+        mac.lose_reply.lock().unwrap().replace("/freeze".into());
+        assert!(stage_recovery(&b, &mac, &group, backup("first"), lost).is_err());
+    } else {
+        stage_recovery(&b, &mac, &group, backup("first"), lost).unwrap();
+        assert!(matches!(stage_recovery(&b, &mac, &group, backup("same"), vec![]),
+            Err(CoreError::Store { message }) if message == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
+    }
+    drop(b);
+    advance(1_900_000);
+    remove_and_switch(&a, &owner, &group, &[]);
+    let SyncReplicaProgress::Rotated { credentials } =
+        a.run_replica_sync(group.credential_bytes().unwrap(), owner.clone(), true, true).unwrap().progress
+    else { panic!() };
+    let after = restore_replica_group(credentials, owner.clone()).unwrap();
+    let before_count = after.replica_devices().unwrap().len();
+    let deployment = || SyncDeployment {
+        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    };
+    assert!(start_replica_recovery(group.recovery_phrase().unwrap(), deployment(), mac.clone()).is_err());
+    drop(start_replica_recovery(after.recovery_phrase().unwrap(), deployment(), mac.clone()).unwrap());
+    mac.stop_after_plan.store(true, SeqCst);
+    assert!(stage_recovery(&reopen(), &mac, &after, backup("stop"), vec![]).is_err());
+    assert!(!mac.stop_after_plan.load(SeqCst));
+    assert!(matches!(reopen().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
+    assert!(matches!(reopen().advance_replica_recovery(None, mac.clone()).unwrap(), SyncReplicaRecoveryStep::Review));
+    stage_recovery(&reopen(), &mac, &after, backup("again"), vec![]).unwrap();
+    drop(reopen());
+    let mut installed = None;
+    for _ in 0..30 {
+        match reopen().advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let b = reopen();
+    let current = restore_replica_group(kb.clone(), mac.clone()).unwrap();
+    assert_eq!(current.replica_devices().unwrap().len(), before_count + 1);
+    let mut ka = after.credential_bytes().unwrap();
+    for _ in 0..2 {
+        settle_copy(&a, &owner, &mut ka);
+        settle_copy(&b, &mac, &mut kb);
+    }
+    assert!(tabs(&b).contains(&created));
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
 fn recovery_changed_cancel_0() { changed_during_upload(0, true); }
 
 #[test]
@@ -7515,7 +7698,21 @@ fn orphan_recovery_broken() { orphan_recovery("broken"); }
 #[ignore]
 fn orphan_recovery_freeze() { orphan_recovery("freeze"); }
 
+#[test]
+#[ignore]
+fn orphan_recovery_abort() { orphan_recovery("abort"); }
+
+#[test]
+#[ignore]
+fn orphan_pair_freeze() { orphan_recovery("freeze_pair"); }
+
+#[test]
+#[ignore]
+fn orphan_pair_abort() { orphan_recovery("abort_pair"); }
+
 fn orphan_recovery(case: &str) {
+    let pair = case.ends_with("_pair");
+    let case = case.trim_end_matches("_pair");
     let (a, owner, dir, group) = creator();
     let (b, mac) = second(&dir, "recover");
     let path = dir.join("recover.sqlite");
@@ -7524,13 +7721,18 @@ fn orphan_recovery(case: &str) {
     let before = tabs(&b);
     b.create_tab("w".into(), "https://orphan.test".into()).unwrap();
     let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
-    let lost = if matches!(case, "rotate" | "freeze" | "expired") {
+    let lost = if matches!(case, "rotate" | "freeze" | "abort" | "expired") {
         vec![group.device.keys.candidate().unwrap().id.to_vec()]
     } else { vec![] };
-    if case == "freeze" { mac.lose_reply.lock().unwrap().replace("/freeze".into()); }
+    let unsent = matches!(case, "freeze" | "abort");
+    if unsent { mac.lose_reply.lock().unwrap().replace("/freeze".into()); }
     let staged = stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), lost);
-    assert_eq!(staged.is_err(), case == "freeze");
+    assert_eq!(staged.is_err(), unsent);
     drop(b);
+    if case == "abort" {
+        mac.lose_reply.lock().unwrap().replace("/abort".into());
+        assert!(next().is_err() && mac.lose_reply.lock().unwrap().is_none());
+    }
     if case == "joined" { assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending)); }
     advance(1_900_000);
     let plan = mac.recovery_read().unwrap().unwrap();
@@ -7543,23 +7745,36 @@ fn orphan_recovery(case: &str) {
     }
     let saved = record();
     mac.recovery_clear(plan).unwrap();
+    if unsent {
+        assert!(matches!(stage_recovery(&open_b(), &mac, &group, dir.join("early").display().to_string(), vec![]),
+            Err(CoreError::Store { message }) if message == "Finish the pending recovery first"));
+        assert!(mac.recovery_read().unwrap().is_none() && saved == record());
+    }
     let mut ka = group.credential_bytes().unwrap();
     settle_copy(&a, &owner, &mut ka);
     let mut current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
-    if case == "joined" || case == "broken" || case == "freeze" {
+    if case == "joined" {
         assert!(stage_recovery(&open_b(), &mac, &current, dir.join("denied").display().to_string(), vec![]).is_err());
         assert!(mac.recovery_read().unwrap().is_none());
         assert!(saved == record());
         assert!(tabs(&open_b()).contains(&created));
-        if case != "joined" { return; }
         let removed = current.replica_devices().unwrap().into_iter().find(|d| !d.own).unwrap().id;
         remove_and_switch(&a, &owner, &current, &[sync_fixed(removed).unwrap()]);
-    } else if !matches!(case, "same" | "expired") {
+    } else if case == "broken" {
+        stage_recovery(&open_b(), &mac, &current, dir.join("denied").display().to_string(), vec![]).unwrap();
+        assert!(mac.recovery_read().unwrap().is_some());
+        assert!(record() != saved);
+        assert!(tabs(&open_b()).contains(&created));
+    } else if !matches!(case, "same" | "expired" | "freeze" | "abort") {
         switch_epoch(&a, &owner, &current);
     }
     settle_copy(&a, &owner, &mut ka);
     current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
-    assert!(record() == saved);
+    if case == "broken" {
+        assert!(record() != saved);
+    } else {
+        assert!(record() == saved);
+    }
     if case == "interrupt" {
         db.execute_batch("CREATE TRIGGER stop BEFORE INSERT ON sync_rotation BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
         assert!(stage_recovery(&open_b(), &mac, &current, dir.join("interrupted").display().to_string(), vec![]).is_err());
@@ -7567,10 +7782,19 @@ fn orphan_recovery(case: &str) {
         db.execute_batch("DROP TRIGGER stop").unwrap();
         assert!(matches!(open_b().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
     }
-    stage_recovery(&open_b(), &mac, &current, dir.join("again").display().to_string(), vec![]).unwrap();
-    assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
-    assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Installed));
-    let mut kb = mac.installed.lock().unwrap().clone().unwrap();
+    let again = dir.join("again").display().to_string();
+    let mut kb = if pair {
+        let peer = admit(&a, &owner, &current, &open_b(), &mac, again);
+        install(&peer, &mac).unwrap();
+        peer.1.credential_bytes().unwrap()
+    } else {
+        if case != "broken" {
+            stage_recovery(&open_b(), &mac, &current, again, vec![]).unwrap();
+        }
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Installed));
+        mac.installed.lock().unwrap().clone().unwrap()
+    };
     let b = open_b();
     settle_copy(&b, &mac, &mut kb);
     settle_copy(&a, &owner, &mut ka);
@@ -7853,8 +8077,31 @@ fn orphan_route(state: &str, pair: bool) {
                     let mut broken = saved.clone();
                     broken[0] ^= 1;
                     db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [&broken]).unwrap();
-                    assert!(stage_recovery(&b, &copy, &current(&ka), dir.join("broken").display().to_string(), lost).is_err());
-                    assert!(broken == record() && Some(plan) == copy.recovery_read().unwrap() && tabs(&b).contains(&created));
+                    stage_recovery(&b, &copy, &current(&ka), dir.join("broken").display().to_string(), lost).unwrap();
+                    assert!(broken != record() && tabs(&b).contains(&created));
+                    let mut installed = None;
+                    for _ in 0..20 {
+                        match b.advance_replica_recovery(None, copy.clone()).unwrap() {
+                            SyncReplicaRecoveryStep::Pending => (),
+                            SyncReplicaRecoveryStep::Installed => {
+                                installed = copy.installed.lock().unwrap().clone();
+                                break;
+                            }
+                            _ => panic!("unexpected recovery step"),
+                        }
+                    }
+                    let mut kb = installed.unwrap();
+                    drop(b);
+                    let b = open(&path, copy.clone());
+                    for _ in 0..2 {
+                        settle_copy(&b, &copy, &mut kb);
+                        settle_copy(&a, &owner, &mut ka);
+                    }
+                    assert!(tabs(&b).contains(&created));
+                    assert!(tabs(&a).contains(&created));
+                    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+                    split_test::same_contents(&a, &b);
+                    assert_eq!(copy.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
                     return;
                 }
                 let resumed = b.advance_replica_recovery(None, copy.clone());
@@ -7933,6 +8180,148 @@ fn orphan_route(state: &str, pair: bool) {
     assert!(tabs(&a).contains(&created));
     split_test::same_contents(&a, &b);
     assert_eq!(copy.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn orphan_phrase_other_group_hash() { orphan_joins_other_group(false, true); }
+
+#[test]
+#[ignore]
+fn orphan_pair_other_group_hash() { orphan_joins_other_group(false, false); }
+
+#[test]
+#[ignore]
+fn orphan_phrase_other_group_revision() { orphan_joins_other_group(true, true); }
+
+#[test]
+#[ignore]
+fn orphan_pair_other_group_revision() { orphan_joins_other_group(true, false); }
+
+fn orphan_joins_other_group(higher: bool, phrase: bool) {
+    let (source_store, source_mac, dir, source_group) = creator();
+    let mut source_keys = source_group.credential_bytes().unwrap();
+    if higher {
+        settle_copy(&source_store, &source_mac, &mut source_keys);
+        for _ in 0..2 {
+            let current = restore_replica_group(source_keys.clone(), source_mac.clone()).unwrap();
+            switch_epoch(&source_store, &source_mac, &current);
+            settle_copy(&source_store, &source_mac, &mut source_keys);
+        }
+    }
+    let source = restore_replica_group(source_keys, source_mac.clone()).unwrap();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    stage_recovery(&b, &mac, &source, dir.join("first").display().to_string(), vec![]).unwrap();
+    let plan = mac.recovery_read().unwrap().unwrap();
+    mac.recovery_clear(plan).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let pending = || db.query_row("SELECT EXISTS(SELECT 1 FROM sync_rotation)", [], |r| r.get::<_, bool>(0)).unwrap();
+    assert!(pending());
+    let local = tabs(&b);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !local.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    let backup = dir.join("join").display().to_string();
+    SECOND_GROUP.store(true, SeqCst);
+    let (target, target_mac, _target_dir, target_group) = creator();
+    let mut kb = if phrase {
+        stage_recovery(&b, &mac, &target_group, backup, vec![]).unwrap();
+        drop(b);
+        let mut installed = None;
+        for _ in 0..20 {
+            match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
+                SyncReplicaRecoveryStep::Pending => (),
+                SyncReplicaRecoveryStep::Installed => {
+                    installed = mac.installed.lock().unwrap().clone();
+                    break;
+                }
+                _ => panic!("unexpected recovery step"),
+            }
+        }
+        installed.unwrap()
+    } else {
+        let joined = admit(&target, &target_mac, &target_group, &b, &mac, backup);
+        let keys = joined.1.credential_bytes().unwrap();
+        install(&joined, &mac).unwrap();
+        assert!(!pending());
+        drop(joined);
+        drop(b);
+        keys
+    };
+    let b = open(&path, mac.clone());
+    assert!(!pending());
+    assert!(local.iter().all(|id| tabs(&b).contains(id)));
+    assert!(tabs(&b).contains(&created));
+    let mut kt = target_group.credential_bytes().unwrap();
+    for _ in 0..2 {
+        settle_copy(&target, &target_mac, &mut kt);
+        settle_copy(&b, &mac, &mut kb);
+    }
+    SECOND_GROUP.store(false, SeqCst);
+    assert!(local.iter().all(|id| tabs(&target).contains(id)));
+    assert!(tabs(&target).contains(&created));
+    assert!(tabs(&b).contains(&created));
+    assert_eq!(tabs(&target).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn recovery_old_record_new_phrase() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    drop(b);
+    let old_path = dir.join("old.sqlite");
+    rusqlite::Connection::open(&path).unwrap()
+        .execute("VACUUM INTO ?1", [old_path.to_str().unwrap()]).unwrap();
+    let old = rusqlite::Connection::open(&old_path).unwrap()
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    let saved = mac.recovery_read().unwrap().unwrap();
+    mac.recovery_clear(saved).unwrap();
+    let b = open(&path, mac.clone());
+    stage_recovery(&b, &mac, &group, dir.join("second").display().to_string(), vec![]).unwrap();
+    let newer = rusqlite::Connection::open(&path).unwrap()
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    assert_ne!(old, newer);
+    drop(b);
+    rusqlite::Connection::open(&path).unwrap()
+        .execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [&old]).unwrap();
+    let b = open(&path, mac.clone());
+    let resumed = b.advance_replica_recovery(None, mac.clone());
+    assert!(matches!(&resumed, Ok(SyncReplicaRecoveryStep::Review)), "{:?}", resumed.err());
+    drop(b);
+    let b = open(&path, mac.clone());
+    stage_recovery(&b, &mac, &group, dir.join("again").display().to_string(), vec![]).unwrap();
+    drop(b);
+    let mut installed = None;
+    for _ in 0..20 {
+        match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let b = open(&path, mac.clone());
+    let mut ka = group.credential_bytes().unwrap();
+    for _ in 0..2 {
+        settle_copy(&a, &owner, &mut ka);
+        settle_copy(&b, &mac, &mut kb);
+    }
+    assert!(tabs(&b).contains(&created));
+    assert!(tabs(&a).contains(&created));
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
 }
 
 fn cancel_recovery_case(rotate: bool, fault: &str) {
@@ -8914,6 +9303,681 @@ fn old_boundary(follower: bool) {
         settle_copy(&a,&mac,&mut ka);
         split_test::same_contents(&a,&b);
     }
+}
+
+#[test]
+#[ignore]
+fn pin_missing_replacement_keeps_unsent_edit() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent-pin.test".into()).unwrap();
+    b.store.flush().unwrap();
+    let unsent = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    *other.pins.lock().unwrap() = None;
+    drop(b);
+    let mac = Arc::new(Mac::default());
+    let b = open(&dir.join("b.sqlite"), mac.clone());
+    let error = b.run_replica_sync(kb.clone(), mac.clone(), true, true).err().unwrap();
+    assert!(matches!(&error, CoreError::Store { message } | CoreError::Sync { message, .. } if message == "Restored sync writer"), "{error:?}");
+    assert!(!b.replica_writer_identity(kb.clone()).unwrap().pins_survived);
+    let review = b.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    assert!(review.reset.is_none());
+    let replaced = b.replace_replica_writer(kb.clone(), review, mac.clone()).unwrap();
+    assert!(mac.pins.lock().unwrap().is_some());
+    assert_eq!(b.run_replica_sync(replaced, mac.clone(), true, true).unwrap().pending, 0);
+    settle_copy(&a, &owner, &mut ka);
+    assert!(tabs(&b).contains(&unsent));
+    assert!(tabs(&a).contains(&unsent));
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn old_db_replacement_keeps_unsent_edit_above_floor() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&peer, &other).unwrap();
+    let mut kb = peer.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    let backup = dir.join("old.sqlite");
+    rusqlite::Connection::open(dir.join("b.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()]).unwrap();
+    let old_pin = other.pins.lock().unwrap().clone().unwrap();
+    a.create_tab("w".into(), "https://after-backup.test".into()).unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    advance(61_000);
+    b.run_replica_sync(kb.clone(), other.clone(), false, true).unwrap();
+    let current_pin = other.pins.lock().unwrap().clone().unwrap();
+    assert_ne!(old_pin, current_pin);
+    drop(b);
+    let mac = Arc::new(Mac::default());
+    *mac.pins.lock().unwrap() = Some(current_pin);
+    let restored = open(&backup, mac.clone());
+    let before = tabs(&restored);
+    restored.create_tab("w".into(), "https://unsent-old.test".into()).unwrap();
+    restored.store.flush().unwrap();
+    let unsent = tabs(&restored).into_iter().find(|id| !before.contains(id)).unwrap();
+    let error = restored.run_replica_sync(kb.clone(), mac.clone(), true, true).err().unwrap();
+    assert!(matches!(&error, CoreError::Store { message } | CoreError::Sync { message, .. } if message == "Restored sync writer"), "{error:?}");
+    let review = restored.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    assert!(review.reset.is_none(), "the backup must remain at or above the collection floor");
+    let replaced = restored.replace_replica_writer(kb.clone(), review, mac.clone()).unwrap();
+    assert_eq!(restored.run_replica_sync(replaced, mac.clone(), true, true).unwrap().pending, 0);
+    settle_copy(&a, &owner, &mut ka);
+    assert!(tabs(&restored).contains(&unsent));
+    assert!(tabs(&a).contains(&unsent));
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
+fn recovery_without_rotation_record_can_cancel_and_restart() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://recover-record.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    drop(b);
+    rusqlite::Connection::open(&path).unwrap()
+        .execute("DELETE FROM sync_rotation WHERE slot=-1", []).unwrap();
+    let reopen = || open(&path, mac.clone());
+    assert!(reopen().can_cancel_replica_recovery(mac.clone()).unwrap());
+    assert!(matches!(reopen().cancel_replica_recovery(mac.clone()).unwrap(), SyncReplicaRecoveryStep::Cancelled));
+    assert!(mac.recovery_read().unwrap().is_none());
+    assert!(tabs(&reopen()).contains(&created));
+    stage_recovery(&reopen(), &mac, &group, dir.join("again").display().to_string(), vec![]).unwrap();
+    let mut installed = None;
+    for _ in 0..20 {
+        match reopen().advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let mut ka = group.credential_bytes().unwrap();
+    let b = reopen();
+    for _ in 0..2 {
+        settle_copy(&b, &mac, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    assert!(tabs(&a).contains(&created));
+    assert!(tabs(&b).contains(&created));
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+fn corrupt_sync_rotation(path: &std::path::Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut record: Vec<u8> = db
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get(0))
+        .unwrap();
+    record[0] ^= 1;
+    db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [record]).unwrap();
+}
+
+#[test]
+#[ignore]
+fn corrupt_recovery_record_can_resume_and_restart() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://corrupt-recovery.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    drop(b);
+    corrupt_sync_rotation(&path);
+    let next = open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    assert!(matches!(&next, Ok(SyncReplicaRecoveryStep::Review)), "{:?}", next.err());
+    let reopened = open(&path, mac.clone());
+    assert!(tabs(&reopened).contains(&created));
+    stage_recovery(&reopened, &mac, &group, dir.join("again").display().to_string(), vec![]).unwrap();
+    let mut installed = None;
+    for _ in 0..20 {
+        match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let mut ka = group.credential_bytes().unwrap();
+    let b = open(&path, mac.clone());
+    for _ in 0..2 {
+        settle_copy(&b, &mac, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    let devices = restore_replica_group(ka, owner).unwrap().replica_devices().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices.iter().map(|d| &d.id).collect::<std::collections::BTreeSet<_>>().len(), 2);
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert!(tabs(&b).contains(&created));
+    split_test::same_contents(&a, &b);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+fn recovery_record_corrupt_after_commit(rotate: bool) {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let lost = if rotate {
+        let (old, other) = second(&dir, "old");
+        let peer = admit(&a, &owner, &group, &old, &other, dir.join("backup-old").display().to_string());
+        install(&peer, &other).unwrap();
+        let lost = peer.1.device.keys.candidate().unwrap().id.to_vec();
+        advance(61_000);
+        a.run_replica_sync(group.credential_bytes().unwrap(), owner.clone(), true, true).unwrap();
+        vec![lost]
+    } else {
+        vec![]
+    };
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent-recovery.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    if rotate { advance(61_000); }
+    stage_recovery(&b, &mac, &group, dir.join("backup").display().to_string(), lost.clone()).unwrap();
+    drop(b);
+    let route = if rotate { "/switch" } else { "/devices" };
+    let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    let mut committed = false;
+    for _ in 0..40 {
+        let result = next();
+        match result {
+            Ok(SyncReplicaRecoveryStep::Pending) => (),
+            other => panic!("unexpected recovery step: {:?}", other.err()),
+        }
+        if mac.log.lock().unwrap().iter().any(|r| r.2.ends_with(route) && r.3 == 200) {
+            committed = true;
+            break;
+        }
+    }
+    assert!(committed, "relay did not accept the recovery");
+    corrupt_sync_rotation(&path);
+    let done = next();
+    assert!(matches!(&done, Ok(SyncReplicaRecoveryStep::Installed)), "{:?}", done.err());
+    let mut kb = mac.installed.lock().unwrap().clone().unwrap();
+    let b = open(&path, mac.clone());
+    for _ in 0..2 {
+        settle_copy(&b, &mac, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let devices = current.replica_devices().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices.iter().map(|d| &d.id).collect::<std::collections::BTreeSet<_>>().len(), 2);
+    if rotate {
+        assert!(!devices.iter().any(|d| lost.contains(&d.id)));
+        assert_eq!(current.epoch_number(), 2);
+    } else {
+        assert_eq!(current.epoch_number(), 1);
+    }
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(tabs(&b).iter().filter(|id| **id == created).count(), 1);
+    split_test::same_contents(&a, &b);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+    let notice = b.unseen_recovery_phrase(kb, mac.clone()).unwrap();
+    assert_eq!(notice.is_some(), rotate);
+}
+
+#[test]
+#[ignore]
+fn recovery_record_corrupt_after_commit_installs_once() { recovery_record_corrupt_after_commit(false); }
+
+#[test]
+#[ignore]
+fn recovery_record_corrupt_after_removal_shows_new_phrase() { recovery_record_corrupt_after_commit(true); }
+
+fn corrupt_rotation_prepared(cancel: bool) {
+    let (a, owner, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    settle_copy(&a, &owner, &mut keys);
+    let review = a.review_replica_rotation(keys.clone(), vec![], owner.clone()).unwrap();
+    a.prepare_replica_rotation(keys.clone(), review, vec![], owner.clone()).unwrap();
+    let commits = owner.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count();
+    let before = tabs(&a);
+    a.create_tab("w".into(), "https://unsent-corrupt-rotation.test".into()).unwrap();
+    let created = tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap();
+    a.store.flush().unwrap();
+    drop(a);
+    let path = dir.join("a.sqlite");
+    corrupt_sync_rotation(&path);
+    let reopened = open(&path, owner.clone());
+    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { .. }));
+    assert!(reopened.can_cancel_replica_rotation(keys.clone()).unwrap());
+    let step = reopened.advance_replica_rotation(keys.clone(), cancel, owner.clone()).unwrap();
+    assert!(matches!(step, SyncReplicaRotation::Review));
+    drop(reopened);
+    let reopened = open(&path, owner.clone());
+    settle_copy(&reopened, &owner, &mut keys);
+    let current = restore_replica_group(keys.clone(), owner.clone()).unwrap();
+    assert_eq!(current.epoch_number(), 1);
+    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Idle));
+    assert_eq!(tabs(&reopened).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(owner.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), commits + 1);
+}
+
+#[test]
+#[ignore]
+fn corrupt_rotation_record_can_resume_and_sync() { corrupt_rotation_prepared(false); }
+
+#[test]
+#[ignore]
+fn corrupt_rotation_record_can_cancel_and_sync() { corrupt_rotation_prepared(true); }
+
+#[test]
+#[ignore]
+fn corrupt_rotation_record_after_switch_moves_to_new_key() {
+    let (a, owner, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    settle_copy(&a, &owner, &mut keys);
+    let review = a.review_replica_rotation(keys.clone(), vec![], owner.clone()).unwrap();
+    a.prepare_replica_rotation(keys.clone(), review, vec![], owner.clone()).unwrap();
+    *owner.lose_reply.lock().unwrap() = Some("/switch".into());
+    for _ in 0..40 {
+        if a.advance_replica_rotation(keys.clone(), false, owner.clone()).is_err() { break; }
+    }
+    assert!(owner.lose_reply.lock().unwrap().is_none());
+    let commits = owner.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count();
+    let before = tabs(&a);
+    a.create_tab("w".into(), "https://unsent-new-key.test".into()).unwrap();
+    let created = tabs(&a).into_iter().find(|id| !before.contains(id)).unwrap();
+    a.store.flush().unwrap();
+    drop(a);
+    let path = dir.join("a.sqlite");
+    corrupt_sync_rotation(&path);
+    let reopened = open(&path, owner.clone());
+    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { .. }));
+    let step = reopened.advance_replica_rotation(keys.clone(), false, owner.clone()).unwrap();
+    assert!(matches!(step, SyncReplicaRotation::Installing));
+    drop(reopened);
+    let reopened = open(&path, owner.clone());
+    settle_copy(&reopened, &owner, &mut keys);
+    let current = restore_replica_group(keys.clone(), owner.clone()).unwrap();
+    assert_eq!(current.epoch_number(), 2);
+    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Unseen { .. }));
+    assert_eq!(tabs(&reopened).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(owner.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), commits + 1);
+}
+
+fn flip_rotation_record(path: &std::path::Path, at: usize) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut record: Vec<u8> = db
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get(0))
+        .unwrap();
+    record[at] ^= 0x80;
+    db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [record]).unwrap();
+}
+
+fn preview_new_phrase(
+    workspace: &Arc<WorkspaceStore>,
+    mac: &Arc<Mac>,
+    group: &SyncGroupAction,
+    backup: &str,
+) -> Result<(), CoreError> {
+    workspace.initial_sync_backup(backup.into()).unwrap();
+    let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
+        origin: loopback().into(),
+        generation: GENERATION.to_vec(),
+        operator: public_key(&OPERATOR).to_vec(),
+    }, mac.clone())?;
+    action.preview(backup.into(), "{}".into(), vec![], mac.clone()).map(|_| ())
+}
+
+fn finish_after_corrupt(rotate: bool) {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let lost = if rotate {
+        let (old, other) = second(&dir, "old");
+        let peer = admit(&a, &owner, &group, &old, &other, dir.join("bo").display().to_string());
+        install(&peer, &other).unwrap();
+        let lost = peer.1.device.keys.candidate().unwrap().id.to_vec();
+        settle_copy(&a, &owner, &mut ka);
+        vec![lost]
+    } else {
+        vec![]
+    };
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent-recovery.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    advance(61_000);
+    stage_recovery(&b, &mac, &current, dir.join("first").display().to_string(), lost.clone()).unwrap();
+    drop(b);
+    let route = if rotate { "/switch" } else { "/devices" };
+    let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    for _ in 0..40 {
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+        if mac.log.lock().unwrap().iter().any(|r| r.2.ends_with(route) && r.3 == 200) {
+            break;
+        }
+    }
+    let before_other = tabs(&a);
+    a.create_tab("w".into(), "https://other-mac.test".into()).unwrap();
+    let other = tabs(&a).into_iter().find(|id| !before_other.contains(id)).unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    flip_rotation_record(&path, 0);
+    let first = {
+        let w = open(&path, mac.clone());
+        let result = w.advance_replica_recovery(None, mac.clone());
+        drop(w);
+        result
+    };
+    assert!(matches!(&first, Ok(SyncReplicaRecoveryStep::NeedsApproval { not_removed, .. }) if not_removed.is_empty()), "{:?}", first.err());
+    assert!(mac.recovery_read().unwrap().is_some());
+    let reopened = open(&path, mac.clone());
+    let backup = dir.join("updated").display().to_string();
+    reopened.initial_sync_backup(backup.clone()).unwrap();
+    let saved = mac.recovery_read().unwrap().unwrap();
+    let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
+    let initial = reopened.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let installed = reopened.advance_replica_recovery(Some(SyncInitialApproval {
+        backup,
+        choices,
+        approval: initial.approval,
+        creator: false,
+    }), mac.clone());
+    assert!(matches!(&installed, Ok(SyncReplicaRecoveryStep::Installed)), "{:?}", installed.err());
+    assert!(mac.recovery_read().unwrap().is_none());
+    let mut kb = mac.installed.lock().unwrap().clone().unwrap();
+    let b = open(&path, mac.clone());
+    for _ in 0..2 {
+        settle_copy(&b, &mac, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let devices = current.replica_devices().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices.iter().map(|d| &d.id).collect::<std::collections::BTreeSet<_>>().len(), 2);
+    if rotate {
+        assert!(!devices.iter().any(|d| lost.contains(&d.id)));
+        assert_eq!(current.epoch_number(), 2);
+    } else {
+        assert_eq!(current.epoch_number(), 1);
+    }
+    assert!(tabs(&a).contains(&other));
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert!(tabs(&b).contains(&created));
+    assert!(tabs(&b).contains(&other));
+    split_test::same_contents(&a, &b);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+    let notice = b.unseen_recovery_phrase(kb, mac.clone()).unwrap();
+    assert_eq!(notice.is_some(), rotate);
+}
+
+#[test]
+#[ignore]
+fn finish_add() { finish_after_corrupt(false); }
+
+#[test]
+#[ignore]
+fn finish_rotate() { finish_after_corrupt(true); }
+
+fn finish_reopen_after_rewrite_case(rotate: bool) {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let lost = if rotate {
+        let (old, other) = second(&dir, "old");
+        let peer = admit(&a, &owner, &group, &old, &other, dir.join("bo").display().to_string());
+        install(&peer, &other).unwrap();
+        let lost = peer.1.device.keys.candidate().unwrap().id.to_vec();
+        settle_copy(&a, &owner, &mut ka);
+        vec![lost]
+    } else {
+        vec![]
+    };
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://reopen-unsent.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    advance(61_000);
+    stage_recovery(&b, &mac, &current, dir.join("first").display().to_string(), lost).unwrap();
+    drop(b);
+    let route = if rotate { "/switch" } else { "/devices" };
+    let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    for _ in 0..40 {
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+        if mac.log.lock().unwrap().iter().any(|r| r.2.ends_with(route) && r.3 == 200) {
+            break;
+        }
+    }
+    let before_other = tabs(&a);
+    a.create_tab("w".into(), "https://reopen-other.test".into()).unwrap();
+    let other = tabs(&a).into_iter().find(|id| !before_other.contains(id)).unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    flip_rotation_record(&path, 0);
+    mac.refuse_credentials.store(true, SeqCst);
+    let attempt = {
+        let w = open(&path, mac.clone());
+        let result = w.advance_replica_recovery(None, mac.clone());
+        drop(w);
+        result
+    };
+    assert!(attempt.is_err(), "{:?}", attempt.err());
+    assert!(!mac.refuse_credentials.load(SeqCst));
+    assert!(mac.installed.lock().unwrap().is_none());
+    assert!(mac.recovery_read().unwrap().is_some());
+    let reopened = open(&path, mac.clone());
+    let reopened_step = reopened.advance_replica_recovery(None, mac.clone());
+    assert!(matches!(&reopened_step, Ok(SyncReplicaRecoveryStep::NeedsApproval { .. })), "{:?}", reopened_step.err());
+    let backup = dir.join("updated").display().to_string();
+    reopened.initial_sync_backup(backup.clone()).unwrap();
+    let saved = mac.recovery_read().unwrap().unwrap();
+    let choices = serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["choices"].as_str().unwrap().to_owned();
+    let initial = reopened.preview_recovered_merge(backup.clone(), choices.clone(), mac.clone()).unwrap();
+    let installed = reopened.advance_replica_recovery(Some(SyncInitialApproval {
+        backup,
+        choices,
+        approval: initial.approval,
+        creator: false,
+    }), mac.clone());
+    assert!(matches!(&installed, Ok(SyncReplicaRecoveryStep::Installed)), "{:?}", installed.err());
+    let mut kb = mac.installed.lock().unwrap().clone().unwrap();
+    let b = open(&path, mac.clone());
+    for _ in 0..2 {
+        settle_copy(&b, &mac, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    assert!(tabs(&a).contains(&other));
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert!(tabs(&b).contains(&created));
+    split_test::same_contents(&a, &b);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+    assert_eq!(b.unseen_recovery_phrase(kb, mac.clone()).unwrap().is_some(), rotate);
+}
+
+#[test]
+#[ignore]
+fn finish_reopen_after_rewrite() { finish_reopen_after_rewrite_case(false); }
+
+#[test]
+#[ignore]
+fn finish_rotate_reopen_after_rewrite() { finish_reopen_after_rewrite_case(true); }
+
+fn removed_after_corrupt(rotate: bool) {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let lost = if rotate {
+        let (old, other) = second(&dir, "old");
+        let peer = admit(&a, &owner, &group, &old, &other, dir.join("bo").display().to_string());
+        install(&peer, &other).unwrap();
+        let lost = peer.1.device.keys.candidate().unwrap().id.to_vec();
+        settle_copy(&a, &owner, &mut ka);
+        vec![lost]
+    } else {
+        vec![]
+    };
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let current = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    stage_recovery(&b, &mac, &current, dir.join("first").display().to_string(), lost).unwrap();
+    drop(b);
+    let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    if rotate {
+        for _ in 0..40 {
+            next().unwrap();
+            if mac.log.lock().unwrap().iter().any(|r| r.2.ends_with("/switch") && r.3 == 200) {
+                break;
+            }
+        }
+    } else {
+        assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+    }
+    settle_copy(&a, &owner, &mut ka);
+    let now = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let id = now.replica_devices().unwrap().into_iter().find(|d| !d.own).unwrap().id;
+    remove_and_switch(&a, &owner, &now, &[sync_fixed(id).unwrap()]);
+    settle_copy(&a, &owner, &mut ka);
+    flip_rotation_record(&path, 0);
+    let resumed = next();
+    assert!(matches!(&resumed, Ok(SyncReplicaRecoveryStep::Review)), "{:?}", resumed.err());
+    assert!(mac.recovery_read().unwrap().is_none());
+    let w = open(&path, mac.clone());
+    assert!(!w.can_cancel_replica_recovery(mac.clone()).unwrap());
+    let phrase = preview_new_phrase(&w, &mac, &restore_replica_group(ka, owner).unwrap(), &dir.join("np").display().to_string());
+    assert!(phrase.is_ok(), "{:?}", phrase.err());
+    assert!(matches!(next(), Err(CoreError::Store { message, .. }) if message == "Missing recovery plan."));
+}
+
+#[test]
+#[ignore]
+fn removed_corrupt() { removed_after_corrupt(false); }
+
+#[test]
+#[ignore]
+fn removed_rotate_corrupt() { removed_after_corrupt(true); }
+
+#[test]
+#[ignore]
+fn lost_plan_corrupt() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    drop(b);
+    let next = || open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    assert!(matches!(next().unwrap(), SyncReplicaRecoveryStep::Pending));
+    let plan = mac.recovery_read().unwrap().unwrap();
+    mac.recovery_clear(plan).unwrap();
+    flip_rotation_record(&path, 0);
+    settle_copy(&a, &owner, &mut ka);
+    let now = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let id = now.replica_devices().unwrap().into_iter().find(|d| !d.own).unwrap().id;
+    let stopped = stage_recovery(&open(&path, mac.clone()), &mac, &now, dir.join("again").display().to_string(), vec![]);
+    assert!(matches!(&stopped, Err(CoreError::Store { message })
+        if *message == format!("Earlier recovery joined {}", ararat_core::sync::transport::base64url(&id))), "{:?}", stopped.err());
+    assert_eq!(restore_replica_group(ka.clone(), owner.clone()).unwrap().replica_devices().unwrap().len(), 2);
+    stage_recovery(&open(&path, mac.clone()), &mac, &now, dir.join("remove").display().to_string(), vec![id.clone()]).unwrap();
+    let mut installed = None;
+    for _ in 0..40 {
+        match next().unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let b = open(&path, mac.clone());
+    for _ in 0..2 {
+        settle_copy(&b, &mac, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+    }
+    let current = restore_replica_group(ka, owner).unwrap();
+    let devices = current.replica_devices().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert!(!devices.iter().any(|d| d.id == id));
+    assert_eq!(current.epoch_number(), 2);
+}
+
+#[test]
+#[ignore]
+fn late_corrupt() {
+    let (_a, _owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let reopen = || open(&path, mac.clone());
+    let resume = || reopen().advance_replica_recovery(None, mac.clone());
+    stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), vec![]).unwrap();
+    drop(b);
+    mac.hold_switch.store(true, SeqCst);
+    assert!(resume().is_err());
+    let held = mac.held_switch.lock().unwrap().take().unwrap();
+    let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/freeze")));
+    assert!(stage_recovery(&reopen(), &mac, &group, dir.join("stop").display().to_string(), lost.clone()).is_err());
+    mac.before.lock().unwrap().take();
+    assert_eq!(mac.request(held).unwrap().status, 200);
+    flip_rotation_record(&path, 0);
+    let result = resume();
+    assert!(matches!(&result, Ok(SyncReplicaRecoveryStep::NeedsApproval { not_removed, .. }) if *not_removed == lost), "{:?}", result.err());
+    assert!(mac.installed.lock().unwrap().is_none());
+    assert!(mac.recovery_read().unwrap().is_some());
+}
+
+#[test]
+#[ignore]
+fn expiry_flip() {
+    let (_a, _owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let lost = vec![group.device.keys.candidate().unwrap().id.to_vec()];
+    mac.lose_reply.lock().unwrap().replace("/freeze".into());
+    assert!(stage_recovery(&b, &mac, &group, dir.join("first").display().to_string(), lost.clone()).is_err());
+    drop(b);
+    let record: Vec<u8> = rusqlite::Connection::open(&path).unwrap()
+        .query_row("SELECT data FROM sync_rotation WHERE slot=-1", [], |r| r.get(0))
+        .unwrap();
+    flip_rotation_record(&path, record.len() - 4);
+    advance(1_900_000);
+    advance(1_900_000);
+    let resumed = open(&path, mac.clone()).advance_replica_recovery(None, mac.clone());
+    assert!(matches!(&resumed, Ok(SyncReplicaRecoveryStep::Review)), "{:?}", resumed.err());
+    stage_recovery(&open(&path, mac.clone()), &mac, &group, dir.join("again").display().to_string(), lost).unwrap();
+    let mut installed = None;
+    for _ in 0..40 {
+        match open(&path, mac.clone()).advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let kb = installed.unwrap();
+    let devices = restore_replica_group(kb, mac).unwrap().replica_devices().unwrap();
+    assert_eq!(devices.len(), 1);
 }
 
 #[path = "replacement_test.rs"]

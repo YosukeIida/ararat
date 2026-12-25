@@ -215,7 +215,7 @@ final class LittleWindowCheckState {
                                      "failed_conditions": names.filter { conditions[$0] != true },
                                      "wait": waitName, "images": images, "details": details]
         if screen { result["unverified"] = [
-            "A Little Window with no extensions: the Extensions popover opens empty",
+            "A Little Window with no extensions: the Extensions popover shows \"No extensions\"",
             "The hover and pressed fills (no cursor in the VM)",
         ] }
         return result

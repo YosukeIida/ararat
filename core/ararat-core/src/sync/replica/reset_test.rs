@@ -2921,6 +2921,10 @@ fn check_join(a: &Admissions, next: Epoch, head: Value, rows: Value, deleted: bo
     } else {
         map.items.insert(fixed(id)?, desc);
     }
+    if !deleted {
+        let cut = HeadCut { revision: pin.manifest()?.revision, hash: pin.hash(), floor: 1 };
+        assert!(verify(&pin, &directory, Source::Pinned(Map::default()), &[], cut).is_err());
+    }
     let candidate = verify(
         &pin,
         &directory,
@@ -4724,6 +4728,20 @@ fn clear_prunes_inherited_tabs_but_keeps_explicit_archives() -> Result<()> {
 
 #[test]
 fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
+    remote_tab_purge(crate::model::Lifecycle::Open, false)
+}
+
+#[test]
+fn startup_receive_deletion_keeps_the_selected_page() -> Result<()> {
+    remote_tab_purge(crate::model::Lifecycle::Unloaded, false)
+}
+
+#[test]
+fn startup_receive_archive_and_deletion_keeps_the_selected_page() -> Result<()> {
+    remote_tab_purge(crate::model::Lifecycle::Unloaded, true)
+}
+
+fn remote_tab_purge(lifecycle: crate::model::Lifecycle, archive_first: bool) -> Result<()> {
     let (db, pins) = setup()?;
     db.execute_batch("CREATE TABLE records(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id));
         CREATE TABLE journal(kind TEXT,id TEXT,body TEXT);
@@ -4731,19 +4749,32 @@ fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
         BEGIN SELECT RAISE(ABORT, 'interrupted'); END")?;
     db.execute_batch(crate::sync::store::SCHEMA)?;
     let mut local = Workspace::default();
+    local.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
     local.create_space("w", "Home", "home").unwrap();
     local.create_tab("w", "https://gone.test").unwrap();
     let gone = local.selected("w").unwrap().to_owned();
     local.create_tab("w", "https://keep.test").unwrap();
     local.select_item("other", &gone).unwrap();
+    local.items.get_mut(&gone).unwrap().lifecycle = lifecycle;
     let tx = db.unchecked_transaction()?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
     let mut mac = Replica::open(&db, &pins)?;
     let device = [3; 32];
     let old = mac.image.state.clone();
+    let first = merge::Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 };
+    let mut deps = vec![];
+    if archive_first {
+        let mut peer = local.clone();
+        peer.archive_item(&gone).unwrap();
+        let key = Key::v1("item", &gone);
+        let body = records::project(&peer)?[&key].clone();
+        let archive = Operation { key, verb: Verb::Create, body: Some(body) };
+        mac.image.state.merge_verified(first, &[], Clock { millis: 10, counter: 0, device }, records::expand(&archive, None)?)?;
+        deps.push(first);
+    }
     mac.image.state.merge_verified(
-        merge::Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 }, &[],
+        merge::Dot { seq: first.seq + deps.len() as u64, ..first }, &deps,
         Clock { millis: 11, counter: 0, device },
         vec![Operation { key: Key::v1("item", &gone), verb: Verb::Delete, body: None }],
     )?;
@@ -4758,9 +4789,10 @@ fn remote_tab_purge_replays_with_the_interrupted_install() -> Result<()> {
     let saved = Replica::open(&db, &pins)?.local_workspace()?;
     assert!(!saved.items.contains_key(&gone));
     assert_eq!(saved.selected("w"), local.selected("w"));
-    let replacement = saved.selected("other").unwrap();
+    let replacement = saved.selected("other").expect("the replacement must be selected");
     assert_ne!(replacement, gone);
     assert_eq!(saved.items[replacement].kind, local.items[&gone].kind);
+    assert_eq!(saved.items.values().filter(|i| i.kind == local.items[&gone].kind).count(), 1);
     assert_eq!(saved.history_purges.len(), 1);
     let (profile, id, stamp) = saved.history_purges.values().next().unwrap();
     assert_eq!(profile, &crate::model::Profile::Default);

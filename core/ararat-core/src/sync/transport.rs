@@ -4,13 +4,13 @@ use std::{collections::BTreeMap, sync::{Arc, Mutex}};
 
 use super::{
     Result,
-    crypto::{self, Sealed, item::hash_value},
+    crypto::{self, item::hash_value},
     invalid,
     membership::{
         Candidate, EpochSecrets, Genesis, OperatorAction, OperatorStatement, Proposal,
         RecoveryAuthorization, RecoveryOffer,
     },
-    snapshot::{CHUNK_PAYLOAD, Snapshot},
+    snapshot::CHUNK_PAYLOAD,
     wire::*,
 };
 
@@ -31,18 +31,12 @@ impl Method {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub struct DailyLimit {
-    pub reset: Option<u64>,
-}
-
 pub struct Limits {
     pub logs: u64,
     pub bytes: u64,
     pub metadata: u64,
     pub available: u64,
     pub(super) used: u64,
-    reset: Option<u64>,
 }
 
 impl Limits {
@@ -66,11 +60,7 @@ impl Limits {
         if used > 50_000 || reset.is_some_and(|at| at != (seconds / 86400 + 1).saturating_mul(86400)) {
             return Err(invalid("Invalid daily write limits"));
         }
-        Ok(Limits { logs, bytes, metadata, available, used, reset })
-    }
-
-    pub fn daily_reset(&self, charge: u64) -> Option<DailyLimit> {
-        (50_000 - self.used < charge).then_some(DailyLimit { reset: self.reset })
+        Ok(Limits { logs, bytes, metadata, available, used })
     }
 }
 
@@ -80,12 +70,6 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub response_limit: usize,
-}
-
-impl Request {
-    pub fn is_history_range(&self) -> bool {
-        self.method == Method::Get && (self.url.contains("/log-range?") || self.url.contains("/proof-range?"))
-    }
 }
 
 pub struct Response {
@@ -131,9 +115,7 @@ pub trait Transport {
     fn execute(&self, request: Request) -> Result<Response>;
 }
 
-pub(super) const CUT_MOVED: &str = "Checkpoint cut changed during publication";
 pub(super) const RANGE_HEAD: &str = "Relay rejected the fixed history end";
-pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -156,14 +138,6 @@ pub struct Bootstrap {
     pub handoff: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Lease {
-    pub id: Group,
-    pub expires: u64,
-    pub checkpoint: Digest,
-    pub heads: Vec<Head>,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct RotationLease {
     pub id: Group,
@@ -172,10 +146,11 @@ pub struct RotationLease {
 }
 
 const ROTATION_CHUNKS: u64 = 998;
+pub(super) const MAX_ROTATION_LEASE_FROM_SIGNATURE: u64 = 1800 + 120;
 
 fn rotation_expiry(value: &Value, signed_at: u64) -> Result<u64> {
     let expires = natural(value)?;
-    if expires <= signed_at || expires - signed_at > 1800 + 120 {
+    if expires <= signed_at || expires - signed_at > MAX_ROTATION_LEASE_FROM_SIGNATURE {
         return Err(invalid("Invalid rotation lease expiry"));
     }
     Ok(expires)
@@ -243,11 +218,6 @@ impl<'a> Client<'a> {
             pair_version: "v1",
             download: None,
         })
-    }
-
-    pub fn under_lease(mut self) -> Self {
-        self.leased = true;
-        self
     }
 
     pub fn with_relay_clock(mut self, clock: &'a dyn Fn() -> Result<u64>) -> Self {
@@ -329,16 +299,6 @@ impl<'a> Client<'a> {
         Ok(seconds)
     }
 
-    pub fn create(
-        &self,
-        genesis: &Genesis,
-        operator: &Device,
-        signature: &[u8; 64],
-        seconds: u64,
-    ) -> Result<()> {
-        self.create_at(genesis, operator, signature, seconds, None)
-    }
-
     pub fn create_replica(
         &self,
         genesis: &Genesis,
@@ -391,89 +351,6 @@ impl<'a> Client<'a> {
         Ok(())
     }
 
-    pub fn acquire_initial(&self, roster: Digest, seconds: u64) -> Result<Lease> {
-        self.request_lease(
-            array([text("initial"), bytes(roster), Value::Null]),
-            seconds,
-        )
-    }
-
-    pub fn renew_initial(&self, id: Group, seconds: u64) -> Result<Lease> {
-        let lease = self.request_lease(array([text("renew"), bytes(id)]), seconds)?;
-        if lease.id != id {
-            return Err(invalid("Relay changed the lease during renewal"));
-        }
-        Ok(lease)
-    }
-
-    pub(super) fn with_renewal<T>(&self, lease: &Lease, seconds: u64, read: impl FnOnce(&Client<'_>) -> Result<T>) -> Result<T> {
-        let expiry = std::cell::Cell::new(lease.expires);
-        let clock = || {
-            let now = self.request_time(seconds)?;
-            if now.saturating_add(300) >= expiry.get() {
-                expiry.set(self.renew_initial(lease.id, now)?.expires);
-            }
-            Ok(now)
-        };
-        let client = Client::new(self.transport, &self.origin, self.group, self.generation, self.signing.clone())?;
-        read(&client.with_relay_clock(&clock))
-    }
-
-    pub fn release_initial(&self, id: Group, seconds: u64) -> Result<()> {
-        let path = format!("{}/exclusive-lease", self.group_route());
-        let raw = self.execute(
-            Method::Post,
-            &path,
-            encode(&array([text("release"), bytes(id)])),
-            128,
-            Some(Auth {
-                seconds,
-                epoch: None,
-                read_key: None,
-                recovery: None,
-            }),
-        )?;
-        if raw != encode(&array([])) {
-            return Err(invalid("Invalid lease release receipt"));
-        }
-        Ok(())
-    }
-
-    fn request_lease(&self, body: Value, seconds: u64) -> Result<Lease> {
-        self.request_lease_with(
-            body,
-            Auth {
-                seconds,
-                epoch: None,
-                read_key: None,
-                recovery: None,
-            },
-        )
-    }
-
-    fn request_lease_with(&self, body: Value, auth: Auth<'_>) -> Result<Lease> {
-        let path = format!("{}/exclusive-lease", self.group_route());
-        let request = || self.execute(Method::Post, &path, encode(&body), 1024, Some(auth));
-        let raw = match request() {
-            Err(error) if error.0 == "Relay request failed" && tuple::<3>(&body).is_ok() => {
-                request()?
-            }
-            result => result?,
-        };
-        let value = decode(&raw, 1024)?;
-        let [id, expires, checkpoint, frozen] = tuple(&value)?;
-        let expires = natural(expires)?;
-        if expires <= auth.seconds {
-            return Err(invalid("Relay issued an expired lease"));
-        }
-        Ok(Lease {
-            id: fixed(id)?,
-            expires,
-            checkpoint: fixed(checkpoint)?,
-            heads: heads(frozen)?,
-        })
-    }
-
     pub(super) fn submit_admission(&self, proposal: &Proposal, head: Value, seconds: u64) -> Result<()> {
         let mut body = proposal.value();
         body.as_array_mut().unwrap().extend([head, Value::Null]);
@@ -481,29 +358,6 @@ impl<'a> Client<'a> {
             encode(&body), 256, Some(Auth { seconds, epoch: None, read_key: None, recovery: None }))?;
         self.proposal_receipt(raw, proposal)?;
         Ok(())
-    }
-
-    pub fn submit_membership(&self, proposal: &Proposal, seconds: u64) -> Result<(u64, Digest)> {
-        let path = format!("{}/membership", self.group_route());
-        let auth = Auth { seconds, epoch: None, read_key: None, recovery: None };
-        if let Some(rotation) = &proposal.rotation {
-            self.upload_snapshot_chunks(&rotation.snapshot, rotation.lease, auth)?;
-        }
-        self.proposal_receipt(
-            self.execute(
-                Method::Post,
-                &path,
-                encode(&proposal.value()),
-                256,
-                Some(Auth {
-                    seconds,
-                    epoch: None,
-                    read_key: None,
-                    recovery: None,
-                }),
-            )?,
-            proposal,
-        )
     }
 
     pub(super) fn rotation_request(
@@ -591,62 +445,6 @@ impl<'a> Client<'a> {
         let (value, _) = self.rotation_request("abort", array([bytes(id)]), recovery, seconds)?;
         if !value.is_null() {
             return Err(invalid("Invalid rotation abort response"));
-        }
-        Ok(())
-    }
-
-    pub fn acquire_rotation(&self, roster: Digest, snapshot: Group, seconds: u64) -> Result<Lease> {
-        self.request_lease(array([text("rotation"), bytes(roster), bytes(snapshot)]), seconds)
-    }
-
-    pub fn release_rotation(&self, id: Group, recovery: Option<&RecoveryAuthorization>, seconds: u64) -> Result<()> {
-        let seed = recovery.map(RecoveryAuthorization::admit_seed);
-        let auth = Self::rotation_auth(recovery.zip(seed.as_deref()), seconds);
-        let raw = self.execute(Method::Post, &format!("{}/exclusive-lease", self.group_route()),
-            encode(&array([text("release"), bytes(id)])), 128, Some(auth))?;
-        let [] = tuple(&decode(&raw, 128)?)?;
-        Ok(())
-    }
-
-    pub fn renew_rotation(
-        &self, lease: Group, candidate: Candidate, recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> Result<()> {
-        let Some(recovery) = recovery else {
-            self.renew_initial(lease, seconds)?;
-            return Ok(());
-        };
-        let (group, epoch, revision, _) = recovery.scope();
-        if group != self.group || candidate.sign != crypto::public_key(&self.signing) {
-            return Err(invalid("Rotation renewal does not match the candidate"));
-        }
-        let seed = recovery.admit_seed();
-        let path = format!("/v1/recovery/{}/prepare", base64url(&recovery.locator()));
-        let body = encode(&array([bytes(group), uint(epoch), uint(revision), bytes(candidate.id),
-            bytes(candidate.sign), bytes(candidate.seal), bytes(lease)]));
-        let raw = self.execute(Method::Post, &path, body, 128,
-            Some(Self::rotation_auth(Some((recovery, &seed)), seconds)))?;
-        let value = decode(&raw, 128)?;
-        let [expiry] = tuple(&value)?;
-        if natural(expiry)? <= seconds { return Err(invalid("Relay returned an expired rotation registration")); }
-        Ok(())
-    }
-
-    pub fn put_rotation_chunk(
-        &self, lease: Group, index: usize, chunk: Vec<u8>, recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> Result<()> {
-        let seed = recovery.map(RecoveryAuthorization::admit_seed);
-        self.upload_snapshot_chunk(lease, index, chunk, Self::rotation_auth(recovery.zip(seed.as_deref()), seconds))
-    }
-
-    pub fn commit_rotation(
-        &self, body: Vec<u8>, expected: Digest, revision: u64, recovery: Option<&RecoveryAuthorization>, seconds: u64,
-    ) -> Result<()> {
-        let seed = recovery.map(RecoveryAuthorization::admit_seed);
-        let route = recovery.map_or_else(|| format!("{}/membership", self.group_route()), |recovery|
-            format!("/v1/recovery/{}/devices", base64url(&recovery.locator())));
-        let raw = self.execute(Method::Post, &route, body, 256, Some(Self::rotation_auth(recovery.zip(seed.as_deref()), seconds)))?;
-        if raw != encode(&array([uint(revision), bytes(expected)])) {
-            return Err(invalid("Rotation receipt names a different roster entry"));
         }
         Ok(())
     }
@@ -748,101 +546,6 @@ impl<'a> Client<'a> {
         Ok((revision, hash))
     }
 
-    pub fn publish_checkpoint(
-        &self,
-        snapshot: &Snapshot,
-        roster: Digest,
-        lease: Option<Group>,
-        seconds: u64,
-        progress: Option<&crate::storage::Store>,
-    ) -> Result<Digest> {
-        let manifest = decode(&snapshot.manifest, CHUNK_LIMIT)?;
-        let [statement, _] = tuple(&manifest)?;
-        let snapshot_id = fixed::<16>(&tuple::<11>(statement)?[4])?;
-        let body = encode(&array([bytes(snapshot_id), bytes(roster), lease.map_or(Value::Null, bytes)]));
-        let auth = Auth {
-            seconds,
-            epoch: None,
-            read_key: None,
-            recovery: None,
-        };
-        let scope = self.group_route();
-        let route = format!("{scope}/snapshot-stage");
-        let mut opened = self.execute(Method::Post, &route, body.clone(), 128, Some(auth));
-        for _ in 0..88 {
-            if !opened.as_ref().is_err_and(|error| error.0 == SNAPSHOT_CLEANUP) { break; }
-            opened = self.execute(Method::Post, &route, body.clone(), 128, Some(auth));
-        }
-        let raw = opened?;
-        let response = decode(&raw, 128)?;
-        let [stage, expires] = tuple(&response)?;
-        let stage = fixed::<16>(stage)?;
-        let mut expires = natural(expires)?;
-        if expires <= seconds {
-            return Err(invalid("Expired checkpoint stage"));
-        }
-        let start = match progress {
-            Some(store) => store.checkpoint_position(stage)?,
-            None => 0,
-        };
-        for (index, chunk) in snapshot.chunks.iter().enumerate().skip(start) {
-            let now = self.request_time(seconds)?;
-            if expires <= now.saturating_add(600) {
-                if let Some(id) = lease { self.renew_initial(id, now)?; }
-                let raw = self.execute(Method::Post, &route, encode(&array([text("renew"), bytes(stage)])), 128, Some(auth))?;
-                let value = decode(&raw, 128)?;
-                let [id, end] = tuple(&value)?;
-                expires = natural(end)?;
-                if fixed::<16>(id)? != stage || expires <= now {
-                    return Err(invalid("Invalid checkpoint stage renewal"));
-                }
-            }
-            self.upload_snapshot_chunk(stage, index, chunk.clone(), auth)?;
-            if let Some(store) = progress { store.checkpoint_uploaded(stage, index + 1)?; }
-        }
-        let body = encode(&array([bytes(stage), bytes(&snapshot.manifest)]));
-        let raw = self.execute(
-            Method::Post,
-            &format!("{scope}/snapshots"),
-            body,
-            128,
-            Some(auth),
-        ).map_err(|error| {
-            if error.0 == "Relay returned HTTP 409" { invalid(CUT_MOVED) } else { error }
-        })?;
-        let hash = crypto::digest(&snapshot.manifest);
-        if raw != encode(&array([bytes(hash)])) {
-            return Err(invalid("Relay committed a different checkpoint"));
-        }
-        Ok(hash)
-    }
-
-    fn upload_snapshot_chunks(
-        &self,
-        snapshot: &Snapshot,
-        stage: Group,
-        auth: Auth<'_>,
-    ) -> Result<()> {
-        for (index, chunk) in snapshot.chunks.iter().enumerate() {
-            self.upload_snapshot_chunk(stage, index, chunk.clone(), auth)?;
-        }
-        Ok(())
-    }
-
-    fn upload_snapshot_chunk(&self, stage: Group, index: usize, chunk: Vec<u8>, auth: Auth<'_>) -> Result<()> {
-        let path = format!("{}/snapshot-stage/{}/{index}", self.group_route(), base64url(&stage));
-        let expected = encode(&array([bytes(crypto::digest(&chunk))]));
-        let raw = self.execute(Method::Put, &path, chunk, 128, Some(auth))?;
-        if raw != expected {
-            return Err(invalid("Relay stored a different checkpoint chunk"));
-        }
-        Ok(())
-    }
-
-    pub fn lookup_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
-        self.lookup_at("v1", EpochSecrets::entropy(phrase)?, seconds)
-    }
-
     pub fn lookup_replica_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
         self.lookup_at("v2", EpochSecrets::entropy(phrase)?, seconds)
     }
@@ -884,12 +587,6 @@ impl<'a> Client<'a> {
         Ok((self.verify_recovery(offer, &bootstrap)?, bootstrap.revisions))
     }
 
-    pub fn prepare_recovery(
-        &self, offer: &RecoveryOffer, candidate: Candidate, lease: Option<Group>, seconds: u64,
-    ) -> Result<u64> {
-        self.register_recovery("v1", offer, candidate, lease, seconds)
-    }
-
     fn register_recovery(
         &self, version: &str,
         offer: &RecoveryOffer,
@@ -927,78 +624,12 @@ impl<'a> Client<'a> {
         Ok(expires)
     }
 
-    pub fn begin_recovery(
-        &self,
-        offer: &RecoveryOffer,
-        candidate: Candidate,
-        operator: &Device,
-        seconds: u64,
-    ) -> Result<crypto::Epoch> {
-        self.prepare_recovery(offer, candidate, None, seconds)?;
-        self.recovery_epoch(offer, operator, seconds)
-    }
-
-    pub fn recovery_epoch(&self, offer: &RecoveryOffer, operator: &Device, seconds: u64) -> Result<crypto::Epoch> {
-        self.verify_recovery(offer, &self.bootstrap(seconds, operator)?)
-    }
-
     fn verify_recovery(&self, offer: &RecoveryOffer, bootstrap: &Bootstrap) -> Result<crypto::Epoch> {
         let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
         if bootstrap.tip != epoch.roster_tip() || bootstrap.epoch != epoch.epoch() {
             return Err(invalid("Recovery lookup and signed bootstrap disagree"));
         }
         Ok(epoch)
-    }
-
-    pub fn submit_recovery(
-        &self,
-        offer: &RecoveryOffer,
-        proposal: &Proposal,
-        seconds: u64,
-    ) -> Result<(u64, Digest)> {
-        let seed = EpochSecrets::recovery_key(&offer.secrets.recovery, "admit");
-        let auth = Auth::recovery(seconds, offer, &seed);
-        if let Some(rotation) = &proposal.rotation {
-            self.upload_snapshot_chunks(&rotation.snapshot, rotation.lease, auth)?;
-        }
-        let path = format!(
-            "/v1/recovery/{}/devices",
-            base64url(&EpochSecrets::locator(&offer.secrets.recovery))
-        );
-        let raw = self.execute(
-            Method::Post,
-            &path,
-            encode(&proposal.value()),
-            256,
-            Some(auth),
-        )?;
-        self.proposal_receipt(raw, proposal)
-    }
-
-    pub fn acquire_recovery_rotation(
-        &self,
-        offer: &RecoveryOffer,
-        snapshot: Group,
-        seconds: u64,
-    ) -> Result<Lease> {
-        let seed = EpochSecrets::recovery_key(&offer.secrets.recovery, "admit");
-        self.request_lease_with(
-            array([text("rotation"), bytes(offer.tip), bytes(snapshot)]),
-            Auth::recovery(seconds, offer, &seed),
-        )
-    }
-
-    pub fn bootstrap(&self, seconds: u64, operator: &Device) -> Result<Bootstrap> {
-        self.bootstrap_after(seconds, operator, Vec::new())
-    }
-
-    pub fn bootstrap_after(
-        &self,
-        seconds: u64,
-        operator: &Device,
-        revisions: Vec<Vec<u8>>,
-    ) -> Result<Bootstrap> {
-        self.bootstrap_at(&self.group_route(), seconds, operator, revisions)
     }
 
     pub fn replica_bootstrap(&self, seconds: u64, operator: &Device) -> Result<Bootstrap> {
@@ -1399,53 +1030,6 @@ impl<'a> Client<'a> {
         Ok(links.iter().map(encode).collect())
     }
 
-    pub fn limits(&self, epoch: u64, seconds: u64, key: &[u8; 32]) -> Result<Limits> {
-        let raw = self.read(
-            &format!("{}/limits", self.epoch_route(epoch)),
-            epoch,
-            seconds,
-            key,
-            256,
-        )?;
-        let value = decode(&raw, 256)?;
-        Limits::parse(&value, seconds)
-    }
-
-    pub fn append(&self, sealed: &Sealed, seconds: u64) -> Result<()> {
-        let path = format!(
-            "{}/blobs/{}",
-            self.epoch_route(sealed.header.epoch),
-            base64url(&sealed.header.name)
-        );
-        let raw = self.execute(
-            Method::Put,
-            &path,
-            sealed.raw.clone(),
-            512,
-            Some(Auth {
-                seconds,
-                epoch: Some(sealed.header.epoch),
-                read_key: None,
-                recovery: None,
-            }),
-        )?;
-        let expected = match sealed.header.coordinate {
-            Coordinate::Log(seq) => array([
-                uint(sealed.header.epoch),
-                bytes(sealed.header.device),
-                uint(seq),
-                bytes(sealed.chain),
-            ]),
-            _ => return Err(invalid("Only a log can be appended")),
-        };
-        if raw != encode(&expected) {
-            return Err(invalid(
-                "Relay acknowledgment does not match the sealed edit",
-            ));
-        }
-        Ok(())
-    }
-
     fn execute(
         &self,
         method: Method,
@@ -1506,9 +1090,6 @@ impl<'a> Client<'a> {
             if response.status == 409 && target.starts_with("/v2/recovery/") {
                 return Err(super::Error::http_retry(409, response.lease_wait().filter(|t| *t > 0)));
             }
-            if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
-                return Err(invalid(SNAPSHOT_CLEANUP));
-            }
             if let Some(seconds) = response.lease_wait() {
                 return Err(invalid(&format!(
                     "Waiting for the exclusive sync lease. It expires in {seconds} seconds unless renewed."
@@ -1516,16 +1097,6 @@ impl<'a> Client<'a> {
             }
             if response.status == 507 && target.starts_with("/v2/") {
                 return Err(super::Error::http_retry(507, response.delay(507)));
-            }
-            if response.status == 507 && target.starts_with("/v1/") && response.body == encode(&array([uint(507), uint(300)])) {
-                return Err(invalid(
-                    "Sending is waiting for a checkpoint. The relay log limit is 1,024 entries or 8 MiB.",
-                ));
-            }
-            if response.status == 507 && method == Method::Put && target.contains("/blobs/") {
-                return Err(invalid(
-                    "Sending is waiting for relay storage or write quota. Edits remain on this Mac.",
-                ));
             }
             return Err(super::Error::http(response.status));
         }
@@ -1701,7 +1272,7 @@ mod tests {
     }
 
     #[test]
-    fn relay_limit_preserves_v1_checkpoint_and_bounds_v2_delays() {
+    fn relay_limit_bounds_v2_delays() {
         struct Limited(Value);
         impl Transport for Limited {
             fn execute(&self, _: Request) -> Result<Response> {
@@ -1713,12 +1284,6 @@ mod tests {
             let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
             let run = |url| client.execute(Method::Post, url, vec![], 128, None).unwrap_err();
             assert_eq!(run("/v2/recovery/test/prepare"), super::super::Error::http_retry(507, expected));
-            let v1 = run("/v1/recovery/test/prepare");
-            if seconds == 300 {
-                assert!(v1.0.contains("waiting for a checkpoint"));
-            } else {
-                assert_eq!(v1, super::super::Error::http(507));
-            }
         }
         let relay = Limited(array([uint(507)]));
         let client = Client::new(&relay, loopback(), [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
@@ -1740,15 +1305,5 @@ mod tests {
             assert!(read(&fields).is_err());
             fields[index] = saved;
         }
-    }
-
-    #[test]
-    fn daily_quota_boundary() {
-        let mut fields = [0, 0, 0, 0, 0, 0, 49992, 0, 86400].map(uint);
-        let limits = Limits::parse(&array(fields.clone()), 1).unwrap();
-        assert_eq!(limits.daily_reset(9), Some(DailyLimit { reset: Some(86400) }));
-        assert_eq!(limits.daily_reset(8), None);
-        fields[8] = Value::Null;
-        assert_eq!(Limits::parse(&array(fields), 1).unwrap().daily_reset(9), Some(DailyLimit { reset: None }));
     }
 }

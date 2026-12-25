@@ -155,7 +155,7 @@ DOは確定またはACK更新から1分以内に回収の可否を判定し，�
 
 中継がこの範囲で早すぎる回収位置を示すと，参加した Mac はその位置以下の削除の証拠を失う．新しい回収位置より後の削除の印は引き続き照合に使い，自分の確定の記録も残す．
 
-中継が実際より先の回収位置を返し，それを信じたMacが鍵を交代すると，ほかのMacは履歴の分岐として同期を止める．交代するMacは信じた位置以下の削除の印を新しい初期状態に含めず，受け取るMacは自分が知る回収位置で印を照合するためである．交代したMacも，実際の回収位置が信じた位置より前にある間に停止する．中継が正しい応答に戻っても，自動では再開しない．停止したMacは，RetryかAraratの起動の時だけ名簿を取得する．ほかのMacから外されたか，置き換えられたことを署名で確認できた時だけその状態を保存し，それ以外は停止したまま何も保存しない．外された後は，ペアリングかフレーズでの復旧で同期に戻れる．全部のMacが停止し，新しいMacも用意できない場合は，その場で戻る方法がない．参加したMacだけでなく，元からいるMacが交代しても起きる．境界の署名の検査だけでは防げない．中継は，まだ回収していない位置の本物のマニフェストを境界として返せるためである．停止中は，削除したタブは戻らず，未送信の編集は端末に残る．参加し直すと未送信の編集は1回だけ届くが，停止したMacがまだ受け取っていなかった削除のタブは，手元のタブとして加わり，全部のMacに戻ることがある．正しい中継では起きない．停止を防ぐ対策はTASK-143で扱う．
+中継が実際より先の回収位置を返し，それを信じたMacが鍵を交代すると，ほかのMacは履歴の分岐として同期を止める．交代するMacは信じた位置以下の削除の印を新しい初期状態に含めず，受け取るMacは自分が知る回収位置で印を照合するためである．交代したMacも，実際の回収位置が信じた位置より前にある間に停止する．中継が正しい応答に戻っても，自動では再開しない．停止したMacは，RetryかAraratの起動の時だけ名簿を取得する．ほかのMacから外されたか，置き換えられたことを署名で確認できた時だけその状態を保存し，それ以外は停止したまま何も保存しない．外された後は，ペアリングかフレーズでの復旧で同期に戻れる．全部のMacが停止し，新しいMacも用意できない場合は，その場で戻る方法がない．参加したMacだけでなく，元からいるMacが交代しても起きる．境界の署名の検査だけでは防げない．中継は，まだ回収していない位置の本物のマニフェストを境界として返せるためである．停止中は，削除したタブは戻らず，未送信の編集は端末に残る．参加し直すと未送信の編集は1回だけ届く．共有状態が前回のレプリカより古くなければ，前回のレプリカにあり手元で変更していないタブは，削除の印の回収後も復活しない．正しい中継では起きない．停止を防ぐ対策はTASK-143で扱う．
 
 ### 復元がACKを止めている場合
 
@@ -272,12 +272,13 @@ Dotはepoch，端末世代，書き手の確定連番の組で操作を識別す
 
 位置をmanifestに残すと，ペアリング直後のMacも名簿変更を検証したMacと同じ上限を使える．衝突の判定に使う観測を残せるうえ，ペアリングや復旧の際に別途履歴を渡して信頼性を確かめる必要もない．無関係な確定で親が進んでも，書き手は準備済みの編集を再利用できる．依存先を親の位置と一致させると，他のMacが確定するたびに編集を作り直し，同じ先頭を取り合うことになる．全員の履歴をKeychainに置くと，確定の数に応じてpinが大きくなる．各Macが自分の確定だけを手元に記録すれば，pinを大きくせずに，中継が自分の偽の履歴を他の書き手に見せたことを検出できる．
 
-移動先にできるTodayと，タイマーだけで期限を迎える項目のリレー時刻による判定は同期仕様§§6–7に従う．
+移動先にできるTodayと自動アーカイブの条件は同期仕様§§6–7に従う．自動アーカイブの期限を過ぎても，スナップショットには記録済みの配置を表示する．
 
 - 所属，所有者，アーカイブ状態はitem_placeで一緒に扱う．プロファイルが変わる子孫を原子的に移動する．並行して作られた子は移動先の経路全体を検査して修復する．フォルダの循環は移動HLCとIDで解消する．有効な旧親，元のToday，同じプロファイル内の利用可能なToday，Archiveの順に試す．スペースの削除と競合して新規作成や移動の行き先がなくなった場合は，Today への移動よりも，同じプロファイルの Archive にその項目と配下の項目を残す処理を優先する．手元にそのスペースがあり，同じ送信キューにその再作成が含まれる場合は，スペースと項目を別々に送信しても項目を元の位置に保つ．復元先は，手元の編集を共有行に適用した後の配置で判定する．復元先の Space が同時に削除されていれば，表示用の時刻を維持し，保存期限を解除して項目を Archive に残す．フォルダや分割を削除する Mac は，送信直前に削除対象を再確認し，最新の共有行から，親を失う live の子を特定する．元の Today，次に同じプロファイルで利用可能な Today を試し，どちらもなければ Archive に置く．子がフォルダや分割なら，その配下の項目も一緒に移る．削除後に移動やペイン追加を送る Mac も，同じ規則で行き先を決める．未送信の編集で指定したフォルダや分割が削除された場合は，受信直後から同じ規則で配置し，Today に戻るタブは開いた状態と選択を維持する．子の配置と親の削除は同じ commit で送る．送信上限を超える場合は子の配置を先に送り，親を最後に削除する．途中で停止しても未送信の子には元の親が残る．旧 Preview などから，親がなく，その親をルートに持つ Space もない live の行を受信した場合は，項目とその子孫を同じプロファイルの Archive に表示する．この表示のために編集を送信することはない．プロファイル削除時の救出とローカルの対応付けの規則を残す．ツリー修復後，splitを畳む前にアーカイブの継承を計算する．修復自体は編集を生成しない．
+- 未送信の新しいタブが分割内にあり，別のMacがその分割か外側の分割をArchiveに入れた場合は，タブをTodayに移す．受信内容を保存するトランザクションで，この移動を通常の編集として記録する．このMacに分割の未送信の編集があれば，最初の編集前と最後の編集後のアーカイブ状態を比較する．状態が異なれば，ペインを分割に残す．Spaceごと削除された場合は，ペインをArchiveに残す．
 - フォルダの外への移動が保留中なら，そのフォルダやさらに外側のフォルダを Archive に入れる編集は，移動を送れるまで待つ．関係のない編集は引き続き送る．
 - 同じ順序キーはID順に並べる．key_betweenに厳密な区間を渡せないときは両端を照合し，該当範囲のキーを振り直して挿入する．上限を超える振り直しだけを§6の手順で分ける．不可分な移動は上限を超えると保留し，理由を示す．
-- Clear Archiveは確認したIDを固定する．タイマーだけで対象になる項目には新しいリレー時刻を使う．各バッチの直前に再判定し，利用再開，復元，後からの追加を保護する．進捗と操作IDを保存し，競合，クラッシュ，日次上限から再開する．
+- Clear Archiveは確認したIDを固定する．Todayに残っているタブは対象に含めない．各バッチの直前に再判定し，利用再開，復元，後からの追加を保護する．進捗と操作IDを保存し，競合，クラッシュ，日次上限から再開する．
 - 同期中に Archive の行で Delete を選ぶと，その行と分割内のタブだけを Clear Archive の送信キューに入れる．対象はすぐに非表示になり，再起動しても表示されない．別の Mac で復元済みのタブは，削除の確定前に復元を受信すると残る．タブを閉じて破棄する操作は別に扱う．行に大きすぎて送れないタブがある場合，Delete はその行をすぐに削除するため，別の Mac で先に復元したタブも，復元を受信する前なら消えることがある．
 - このMacで項目がArchiveから出たら，その編集と同じトランザクションでIDを記録し，それ以前に確認した未署名のClear Archiveから除く．フォルダやスプリットの復元でArchiveから出る子も含む．再びアーカイブした項目を削除するには，新しい確認が必要になる．予約後，署名して保存する前に最新の編集を取り込む．署名済みの要求は同じ内容で再送する．拒否されたら再署名の前に復元を反映する．自分の削除が受理されて復元したタブが消えた場合は，再びアーカイブしていても通知を残す．
 
@@ -334,7 +335,7 @@ Dotはepoch，端末世代，書き手の確定連番の組で操作を識別す
 
 手動操作または定期処理でArchiveへの移動を記録するとき，暗号化した配置情報に操作時のリレーUTCを起点として記録する．プロトコル§§6–7の活動時刻と同じ方法で補正し，必要なら再起動後の最初の標本を使う．splitと一緒に新たにArchiveに入るペインにはsplitの起点を使う．独立してArchiveに入ったタブは元の起点または対象外の扱いを維持する．フォルダを削除して親を外すとき，祖先から Archive の状態を継承していたタブや分割は，削除時刻を Archive に入った時刻として記録する．Archive にある最も近い祖先に起点があれば，削除時刻から保存期間を数える．起点がなければ，保存期限の対象外のままにする．項目自体が既に Archive にある場合は，元の時刻を維持する．
 
-Archiveへの移動が記録されるまで，画面でArchiveに表示されても，期限の判定，7日前の件数，期限切れの削除の対象に含めない．2台のMacが同じタブを移した場合は，統合後に残った移動の記録から365日後を期限とする．長期間オフラインだったMacの記録が採用されると，期限が遅くなることがある．
+Archiveへの移動が記録されるまで，期限の判定，7日前の件数，期限切れの削除の対象に含めない．2台のMacが同じタブを移した場合は，統合後に残った移動の記録から365日後を期限とする．長期間オフラインだったMacの記録が採用されると，期限が遅くなることがある．
 
 修復や設定変更だけでは保存期間を開始しない．親がなくなった項目の Archive 表示には共有行のアーカイブ時刻を使い，時刻がなければ採用した配置の HLC のミリ秒値を使う．復元するとその期間は終了する．設定変更，編集，再試行，鍵交代では起点と対象外の区別を維持する．回収後に同じIDで再作成したタブは，以前の起点を引き継がない．再びArchiveに移した時点を新しい起点とする．
 
@@ -532,7 +533,7 @@ v2の復旧の仮登録と端末追加で通常枠が不足した場合と，交
 | 名簿 | snapshots.tsの定期公開とチェックポイント置換 | pairing.ts，membership.tsの認可，snapshots.tsの仮置きとチャンク検査 | membership.tsの初期状態切り替え，snapshots.tsの記述子一覧と回収 |
 | 鍵と形式 | ログ用ドメインとチェックポイントの切断位置への依存 | crypto.rsの暗号処理，wire.rsのCBOR，pairing.rs，membership.rs，roster.rs，clock.rs | crypto.rsの項目IDと暗号化，snapshot.rsのマニフェスト，証明，交代用一覧 |
 | 送受信 | catchup.rsの再生とverified_prefix，transport.rsのpublish_checkpointと再開 | initial.rsの加算型プレビュー，pins.rsの独立保存 | catchup.rsの連続性検証とページ取得，transport.rsの枠，確定，ACK，pins.rsの新形式 |
-| 手元のデータ | merge.rsのバッチ履歴，store.rsのsync_logとチェックポイント専用表 | records.rs，records/fields.rs，merge.rsのwinnerとselected，../tree.rsの修復，archive.rs，sync_clear，sync_clear_cursor，sync_outboxの意図 | merge.rsのフロンティアを持つState，store.rsの検証済み一覧，試行の保存，有効化記録，再設定トランザクション |
+| 手元のデータ | merge.rsのバッチ履歴，store.rsのsync_logとチェックポイント専用表，sync/archive.rs | records.rs，records/fields.rs，merge.rsのwinnerとselected，../tree.rsの修復，sync_clear，sync_clear_cursor，sync_outboxの意図 | merge.rsのフロンティアを持つState，store.rsの検証済み一覧，試行の保存，有効化記録，再設定トランザクション |
 | クライアント | SyncPace.swiftの残り日数 | SyncPlatformAdapter.swift，WorkspaceSync.swiftの保留件数，SyncPace.swiftのSyncDailyLimit.message | core/ararat-ffi/src/sync_actions/cycle.rsの進捗，WorkspaceSync.swiftの再接続と再設定，SyncPace.swiftの頻度制御，SyncSettingsCheck.swiftの受入試験 |
 
 ### 過去の時点への復旧を消す範囲
@@ -543,7 +544,7 @@ v2の復旧の仮登録と端末追加で通常枠が不足した場合と，交
 |---|---|---|
 | membership.rs，roster.rs | `RevisionDraft.recovery`，上書き用の `RecoveryRotation.frozen` と `.floor`，`Proposal::recover_rotate` の独立した切断位置と承認，`RecoveryApproval`，`Roster::sign_recovery`，`Revision.recovery`，`Recovery`，`confirmed` の検証分岐，`historical_clock_allowed` | フレーズによる認可，紛失・残留端末の選択，検証した現在状態全体に対する署名付き交代 |
 | catchup.rs，catchup/resume.rs，transport.rs | `VerifiedPrefix`，`verified_prefix`，`resume_prefix`，`prefix`，`check_prefix`，`Replay::Prefix`，`confirmed_clock_repair`，`lift_clock`，`CatchUp.recovery_approval` と再開時の照合，`fetch_target` の除外範囲の承認，`prove` の除外検査，`HistoryPage.exclusion` | 現在状態，固定した位置，pinの検証 |
-| crypto.rs，snapshot.rs，merge.rs，store.rs，store/initial_publish.rs | `seal_rotation` の時計の上書き，`epoch_base.recovery` による署名済み下限の検査，過去の時計の例外，`Staged.confirmed_recovery` の分岐，除外したローカルコピーの導入 | 通常のHLC検査，未送信編集，初回公開．`can_mark_initial_ready` とstore/initial_publish.rsでは上書きの有無に代えて現在状態の署名付き復旧交代を確認する． |
+| crypto.rs，snapshot.rs，merge.rs，store.rs，store/initial_publish.rs | `seal_rotation` の時計の上書き，`epoch_base.recovery` による署名済み下限の検査，過去の時計の例外，`Staged.confirmed_recovery` の分岐，除外したローカルコピーの導入 | 通常のHLC検査，未送信編集．`can_mark_initial_ready` とstore/initial_publish.rsでは上書きの有無に代えて現在状態の署名付き復旧交代を確認する． |
 | objects.ts，membership.ts，storage.ts，streams.ts | 名簿の `override`，`proposal` と `commit` の `next.override`，署名済み時計下限と部分的な切断位置の分岐，`epoch_close.frozen` と `.cutoff` の区別，`proofScope` の除外範囲と `range`，`proofs` での返却 | 固定した現在の先頭，名簿署名，epochのACKの検証 |
 | sync_actions/session/reenrollment.rs | `SyncRecoveryStream`，`SyncRecoveryCut`，`recovery_streams`，`verify_recovery_cut` | `sync_reset_proof`，`fence_sync_restore`，`prepare_sync_replacement`，`replace_sync_writer`，`reenrollment_preview`，`begin_reenrollment` |
 | sync_actions/session/rotation.rs，sync_actions.rs，lib.rs | 旧入口 `begin_recovery_upload`，`SyncRecoverySelection` の `cutoff_cbor`，`frozen_cbor`，`reset_millis`，`prepare_rotation` の確認済み分岐 `Cut::Reviewed` と時計下限，`SyncCycle.recovery_approval` | 現在状態だけの送信と再開，`start_sync_recovery`，`recovery_candidates`，紛失・残留端末の選択，`reenrollment_approval` |

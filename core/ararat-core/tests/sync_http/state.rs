@@ -7,83 +7,15 @@ use ararat_core::sync::{
     replica::*,
     snapshot::state::*,
 };
+use crate::sync_support::local_state::{
+    LocalState, Mac, NOW, archive_client, commit_fields, initial, install_floor, install_members,
+    retry, start, tuple,
+};
 use rusqlite::Connection;
 use std::{
     cell::{Cell, RefCell},
     sync::atomic::Ordering,
 };
-
-const NOW: u64 = 1796000000;
-fn initial() -> Vec<u8> {
-    encode(
-        &Manifest {
-            scope: array([
-                uint(2),
-                bytes(GENERATION),
-                bytes(GROUP),
-                uint(1),
-                uint(1),
-                bytes([9; 32]),
-            ]),
-            revision: 1,
-            positions: array([]),
-            root: state_root(Tree::default().root(), [8; 32], &[]),
-            transition: [7; 32],
-            parent: None,
-            signer: device(&A),
-        }
-        .sign(&A)
-        .unwrap(),
-    )
-}
-fn start(db: &Connection, pins: &MemoryPins, key: Digest) {
-    install_floor(db, pins, key, 0);
-}
-fn install_floor(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64) {
-    install_members(db, pins, key, floor, &[A, B]);
-}
-fn install_members(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64, members: &[Digest]) {
-    use ararat_core::sync::catchup::continuity::{HeadCut, Source, verify};
-    let directory = Directory {
-        base: [8; 32],
-        entries: vec![],
-    };
-    let pin = StatePin::from_trusted(
-        &initial(),
-        members.iter().enumerate().map(|(i, k)| (public_key(k), [i as u8 + 1; 16])).collect(),
-        &directory,
-        device(&key),
-    )
-    .unwrap();
-    let pin = verify(
-        &pin,
-        &directory,
-        Source::Pinned(Map {
-            items: Default::default(),
-            bitmap: vec![],
-        }),
-        &[],
-        HeadCut {
-            revision: 1,
-            hash: pin.hash(),
-            floor,
-        },
-    )
-    .unwrap()
-    .pin;
-    Replica::install(
-        db,
-        pins,
-        pin,
-        directory,
-        Map {
-            items: Default::default(),
-            bitmap: vec![],
-        },
-        State::default(),
-    )
-    .unwrap();
-}
 fn edit(id: &str) -> Operation {
     Operation {
         key: Key::v1("future", id),
@@ -674,12 +606,6 @@ fn page(rev: u64, base: u8) -> Response {
         ])),
     }
 }
-fn retry(status: u16, delay: Value) -> Response {
-    Response {
-        status,
-        body: encode(&array([uint(status.into()), delay])),
-    }
-}
 #[test]
 fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
     let relay = Script(
@@ -731,194 +657,11 @@ fn cursor_survives_quota_one_freeze_under_churn_and_restart_on_base_change() {
     assert!(Replica::open(&db, &pins).unwrap().needs_fetch(2).unwrap());
 }
 
-#[derive(Default)]
-struct LocalState {
-    interrupt_commit: Cell<bool>,
-    lose_commit_reply: Cell<bool>,
-    expiry_refusal: Cell<Option<Value>>,
-    time_reads: Cell<u32>,
-    fail_time: Cell<bool>,
-    relay_time: Cell<u64>,
-    commits: RefCell<Vec<Value>>,
-    busy: Cell<bool>,
-    expire: Cell<bool>,
-    substitute: RefCell<Option<Value>>,
-    origin: RefCell<Option<(Value, Digest, u64)>>,
-    restarts: Cell<u32>,
-    lose_body: Cell<bool>,
-}
 #[path = "archive_clear.rs"]
 mod clear4a;
 #[path = "archive_races.rs"]
 mod review4a;
 
-impl Transport for LocalState {
-    fn execute(&self, r: Request) -> Result<Response, StoreError> {
-        if r.url.ends_with("/release") {
-            return Ok(Response {status: 200, body: encode(&Value::Null)});
-        }
-        if r.url.ends_with("/time") {
-            self.time_reads.set(self.time_reads.get() + 1);
-            if self.fail_time.take() {
-                return Err(StoreError::new("clock unavailable".into()));
-            }
-            return Ok(Response {
-                status: 200,
-                body: encode(&array([uint(self.relay_time.get()), bytes(GENERATION)])),
-            });
-        }
-        if r.url.ends_with("/limits") {
-            return Ok(Response {
-                status: 200,
-                body: encode(&array([0; 8].map(uint).into_iter().chain([Value::Null]))),
-            });
-        }
-        let value = decode(&r.body, LOG_LIMIT).unwrap();
-        let now = r
-            .headers
-            .iter()
-            .find(|(k, _)| k == "Ararat-Auth-Time")
-            .unwrap()
-            .1
-            .parse::<u64>()
-            .unwrap();
-        let mut commits = self.commits.borrow_mut();
-        let (initial_head, base, first) = self
-            .origin
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| (decode(&initial(), LOG_LIMIT).unwrap(), [8; 32], 1));
-        let head = commits
-            .last()
-            .map(|v| tuple::<2>(&tuple::<2>(v)[0])[1].clone())
-            .unwrap_or(initial_head);
-        let rev = first + commits.len() as u64;
-        let body = match r.url.rsplit('/').next().unwrap() {
-            "page" => {
-                let [cursor, limit, _] = tuple(&value);
-                let (after, start, last) = if let Some(n) = cursor.as_integer() {
-                    (
-                        u64::try_from(n).unwrap(),
-                        u64::try_from(n).unwrap(),
-                        &[255; 32][..],
-                    )
-                } else {
-                    let [_, after, start, last] = tuple(cursor);
-                    (
-                        u64::try_from(after.as_integer().unwrap()).unwrap(),
-                        u64::try_from(start.as_integer().unwrap()).unwrap(),
-                        last.as_bytes().unwrap().as_slice(),
-                    )
-                };
-                let mut rows = std::collections::BTreeMap::new();
-                let mut proofs = vec![];
-                for (i, commit) in commits
-                    .iter()
-                    .enumerate()
-                    .skip((start - first).saturating_sub(1) as usize)
-                {
-                    let [proof, bodies] = tuple(commit);
-                    let index = i as u64 + first + 1;
-                    if index > after {
-                        proofs.push(array([uint(index), bytes(encode(proof))]));
-                    }
-                    let batch = &tuple::<2>(&tuple::<2>(proof)[0])[0];
-                    for (w, row) in tuple::<6>(batch)[5]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .zip(bodies.as_array().unwrap())
-                    {
-                        let [id, desc] = tuple(w);
-                        rows.insert(
-                            id.as_bytes().unwrap(),
-                            (
-                                index,
-                                array([
-                                    uint(index),
-                                    id.clone(),
-                                    bytes(encode(&array([desc.clone(), row.clone()]))),
-                                ]),
-                            ),
-                        );
-                    }
-                }
-                let mut items = rows
-                    .into_iter()
-                    .filter(|(key, (index, _))| (*index, key.as_slice()) > (start, last))
-                    .map(|(_, item)| item)
-                    .collect::<Vec<_>>();
-                items.sort_by_key(|v| v.0);
-                if self.lose_body.replace(false) {
-                    items.pop();
-                }
-                let room = usize::try_from(limit.as_integer().unwrap()).unwrap() - proofs.len();
-                let done = items.len() <= room;
-                items.truncate(room);
-                let (pos, key) = if done {
-                    (rev, bytes([255; 32]))
-                } else if let Some((index, item)) = items.last() {
-                    (*index, tuple::<3>(item)[1].clone())
-                } else {
-                    (start, bytes(last))
-                };
-                array([
-                    head,
-                    array(proofs),
-                    array(items.into_iter().map(|p| p.1)),
-                    array([bytes(base), uint(rev), uint(pos), key]),
-                    Value::Bool(done),
-                    Value::Null,
-                ])
-            }
-            "slot" => {
-                if self.busy.replace(false) {
-                    return Ok(retry(409, uint(3)));
-                }
-                let now = if self.expire.replace(false) {
-                    now - 6
-                } else {
-                    now
-                };
-                let ticket = array([
-                    value,
-                    bytes([self.restarts.get() as u8; 16]),
-                    uint(now),
-                    uint(now + 5),
-                    bytes(ararat_core::sync::crypto::item::hash_value(
-                        "manifest", &head,
-                    )),
-                    uint(rev + 1),
-                ]);
-                array([ticket, head, uint(0)])
-            }
-            "commit" => {
-                if self.interrupt_commit.take() {
-                    return Err(StoreError::new("offline".into()));
-                }
-                if commit_fields(&value)[2].is_array()
-                    && let Some(delay) = self.expiry_refusal.take()
-                {
-                    return Ok(retry(507, delay));
-                }
-                if self.restarts.get() == 0 {
-                    self.restarts.set(1);
-                    return Ok(retry(409, Value::Null));
-                }
-                commits.push(self.substitute.take().unwrap_or(value));
-                if self.lose_commit_reply.take() {
-                    return Err(StoreError::new("reply lost".into()));
-                }
-                array([uint(rev + 1), bytes(request_digest(&r.body).unwrap())])
-            }
-            _ => panic!(),
-        };
-        Ok(Response {
-            status: 200,
-            body: encode(&body),
-        })
-    }
-}
 #[test]
 fn one_commit_after_eviction_busy_and_crashes_around_receiving_pin() {
     let relay = LocalState::default();
@@ -3709,6 +3452,26 @@ mod restore_notices {
                 .collect()
         }
     }
+    #[test]
+    fn little_window_reaches_the_peer_with_no_spaces_on_either_mac() {
+        let mut before = Workspace::default();
+        before.profile_bindings.insert("Default".into(), PROFILE);
+        before.profile_names.insert(
+            "Default".into(),
+            ProfileName { name: "Home".into(), user_renamed: true },
+        );
+        let pair = Pair::new(&before);
+        let mut closed = before.clone();
+        closed.archive_little_window("w", &Default::default(), "https://little.test", "Little").unwrap();
+        let id = closed.archive()[0].id.clone();
+        pair.edits(&[before.clone(), closed.clone()]);
+        pair.sync(true, NOW + 2, &closed);
+        pair.sync(false, NOW + 3, &before);
+        let peer = Replica::open(&pair.b, &pair.pb).unwrap().workspace(&before).unwrap();
+        assert_eq!(peer.archive()[0].id, id);
+        assert_eq!(peer.archive()[0].display_title(), "Little");
+    }
+
     fn calm(ws: &mut Workspace) {
         ws.last_selected.clear();
     }
@@ -4899,14 +4662,6 @@ fn archive_retention_little_window_but_not_detached_repair() {
     assert_eq!(notice.deadlines[&little], (NOW + 365 * 86400) * 1000);
 }
 
-fn archive_client(relay: &dyn Transport, key: Digest) -> SyncClient<'_> {
-    SyncClient::new(relay, loopback(), GROUP, GENERATION, Zeroizing::new(key)).unwrap()
-}
-
-fn commit_fields(value: &Value) -> &[Value; 6] {
-    tuple(&tuple::<2>(&tuple::<2>(&tuple::<2>(value)[0])[0])[0])
-}
-
 #[test]
 fn archive_retention_refusal_leaves_edits_and_receives_running() {
     for delay in [Value::Null, uint(1234)] {
@@ -5727,4 +5482,394 @@ fn clear_clock(ahead: bool, expire: bool) {
     assert!(net.reads.get() > 0);
     assert_eq!(net.slots.get(), if expire { 2 } else { 1 });
     assert!(!mac.workspace(&ws).unwrap().items.contains_key(&id));
+}
+
+mod held_split {
+    use super::*;
+    use ararat_core::model::{ItemKind, Lifecycle, SplitSide};
+    use ararat_core::sync::replica::Limit;
+
+    fn too_large() -> String {
+        format!("data:text/html,{}", "x".repeat(1_049_000))
+    }
+
+    fn split_workspace() -> (Workspace, String, String, String, String, String) {
+        let mut ws = Workspace::default();
+        ws.profile_bindings.insert("Default".into(), PROFILE);
+        ws.profile_names.insert(
+            "Default".into(),
+            ProfileName { name: "Home".into(), user_renamed: true },
+        );
+        ws.create_space("w", "Home", "home").unwrap();
+        ws.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+        ws.create_tab("w", "https://one.test").unwrap();
+        let one = ws.selected("w").unwrap().to_owned();
+        ws.create_tab("w", "https://two.test").unwrap();
+        let two = ws.selected("w").unwrap().to_owned();
+        let split = ws.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+        ws.move_item(&split, "folder", 0, false).unwrap();
+        ws.archive_item(&one).unwrap();
+        ws.create_tab("w", "https://large.test").unwrap();
+        let large = ws.selected("w").unwrap().to_owned();
+        (ws, "folder".into(), split, one, two, large)
+    }
+
+    struct Pair {
+        a: Connection,
+        b: Connection,
+        pa: MemoryPins,
+        pb: MemoryPins,
+        relay: LocalState,
+    }
+
+    impl Pair {
+        fn new(shared: &Workspace) -> Self {
+            let relay = LocalState::default();
+            relay.restarts.set(1);
+            relay.relay_time.set(NOW);
+            let p = Pair {
+                a: Connection::open_in_memory().unwrap(),
+                b: Connection::open_in_memory().unwrap(),
+                pa: MemoryPins::default(),
+                pb: MemoryPins::default(),
+                relay,
+            };
+            start(&p.a, &p.pa, A);
+            start(&p.b, &p.pb, B);
+            p.queue(true, &Workspace::default(), shared);
+            assert_eq!(p.sync(true, NOW, shared).unwrap(), Progress::Current);
+            assert_eq!(p.sync(false, NOW + 1, shared).unwrap(), Progress::Current);
+            p
+        }
+
+        fn queue(&self, first: bool, before: &Workspace, after: &Workspace) {
+            let (db, pins) = if first { (&self.a, &self.pa) } else { (&self.b, &self.pb) };
+            Replica::open(db, pins).unwrap().queue_workspace(before, after).unwrap();
+        }
+
+        fn sync(&self, first: bool, at: u64, ws: &Workspace) -> Result<Progress, StoreError> {
+            let (db, pins, key) = if first {
+                (&self.a, &self.pa, A)
+            } else {
+                (&self.b, &self.pb, B)
+            };
+            let client = SyncClient::new(
+                &self.relay, loopback(), GROUP, GENERATION, Zeroizing::new(key),
+            ).unwrap();
+            Replica::open(db, pins).unwrap().sync(&client, &CONTENT, &CONTENT, at, 128, ws)
+        }
+
+        fn winners(&self, first: bool) -> std::collections::BTreeMap<Key, ararat_core::sync::merge::Entry> {
+            let (db, pins) = if first { (&self.a, &self.pa) } else { (&self.b, &self.pb) };
+            Replica::open(db, pins).unwrap().state().winners()
+        }
+
+        fn view(&self, first: bool, ws: &Workspace) -> Workspace {
+            let (db, pins) = if first { (&self.a, &self.pa) } else { (&self.b, &self.pb) };
+            Replica::open(db, pins).unwrap().workspace(ws).unwrap()
+        }
+
+        fn pending(&self, first: bool) -> (usize, Option<Limit>) {
+            let (db, pins) = if first { (&self.a, &self.pa) } else { (&self.b, &self.pb) };
+            let mac = Replica::open(db, pins).unwrap();
+            let status = mac.send_status().unwrap();
+            (mac.pending(), status.limit)
+        }
+    }
+
+    fn shared(rows: std::collections::BTreeMap<Key, ararat_core::sync::merge::Entry>) -> std::collections::BTreeMap<Key, ararat_core::sync::merge::Entry> {
+        rows.into_iter()
+            .filter(|(key, _)| !(key.schema == 1 && key.kind == "last_selected"))
+            .collect()
+    }
+
+    fn item_map(view: &Workspace) -> std::collections::HashMap<String, ararat_core::model::Item> {
+        let mut items = view.items.clone();
+        for item in items.values_mut() {
+            item.lifecycle_changed_at = 0;
+        }
+        items
+    }
+
+    fn apply(ws: &mut Workspace, one: &str, two: &str, action: &str) {
+        match action {
+            "rename_open" | "rename_plain" => ws.rename_tab(two, "Open renamed").unwrap(),
+            "restore_archived" => ws.restore_item("w", one).unwrap(),
+            "rename_archived" => ws.rename_tab(one, "Archived renamed").unwrap(),
+            _ => unreachable!(),
+        };
+    }
+
+    fn baseline(initial: &Workspace, one: &str, two: &str, action: &str) -> (Workspace, Workspace, std::collections::BTreeMap<Key, ararat_core::sync::merge::Entry>, std::collections::BTreeMap<Key, ararat_core::sync::merge::Entry>) {
+        let p = Pair::new(initial);
+        let mut next = initial.clone();
+        apply(&mut next, one, two, action);
+        p.queue(true, initial, &next);
+        assert_eq!(p.sync(true, NOW + 3, &next).unwrap(), Progress::Current);
+        assert_eq!(p.sync(false, NOW + 4, initial).unwrap(), Progress::Current);
+        (p.view(true, &next), p.view(false, initial), p.winners(true), p.winners(false))
+    }
+
+    fn check(action: &str) {
+        let (initial, _folder, split, one, two, large) = split_workspace();
+        let (base_a, base_b, base_winners_a, base_winners_b) = baseline(&initial, &one, &two, action);
+        let p = Pair::new(&initial);
+        let mut huge = initial.clone();
+        huge.set_tab_url(&large, &too_large()).unwrap();
+        p.queue(true, &initial, &huge);
+        assert_eq!(p.sync(true, NOW + 2, &huge).unwrap(), Progress::Current);
+        assert_eq!(p.pending(true).1, Some(Limit::Oversized));
+        let mut after = huge.clone();
+        apply(&mut after, &one, &two, action);
+        p.queue(true, &huge, &after);
+        assert_eq!(p.sync(true, NOW + 3, &after).unwrap(), Progress::Current);
+        assert_eq!(p.sync(false, NOW + 4, &initial).unwrap(), Progress::Current);
+        assert_eq!(shared(p.winners(true)), shared(base_winners_a), "{action}");
+        assert_eq!(shared(p.winners(false)), shared(base_winners_b), "{action}");
+        let (held_a, held_b) = (p.view(true, &after), p.view(false, &initial));
+        assert_eq!(item_map(&held_a), item_map(&base_a), "{action}");
+        assert_eq!(item_map(&held_b), item_map(&base_b), "{action}");
+        assert_eq!(held_a.spaces, base_a.spaces, "{action}");
+        assert_eq!(held_b.spaces, base_b.spaces, "{action}");
+        let rows = p.winners(true);
+        let body: ararat_core::sync::records::ItemBody = serde_json::from_slice(
+            rows[&Key::v1("item", &one)].operation.body.as_ref().unwrap()
+        ).unwrap();
+        assert_eq!(body.membership.parent.as_deref(), Some(split.as_str()), "{action}");
+        let mut small = after.clone();
+        small.set_tab_url(&large, "https://small.test").unwrap();
+        p.queue(true, &after, &small);
+        assert_eq!(p.sync(true, NOW + 5, &small).unwrap(), Progress::Current);
+        assert_eq!(p.sync(false, NOW + 6, &initial).unwrap(), Progress::Current);
+        assert_eq!(p.pending(true), (0, None), "{action}");
+        assert_eq!(p.pending(false), (0, None), "{action}");
+        assert_eq!(p.winners(true), p.winners(false), "{action}");
+        for (first, view) in [(true, p.view(true, &small)), (false, p.view(false, &initial))] {
+            let ItemKind::Tab { url, .. } = &view.items[&large].kind else { panic!() };
+            assert_eq!(url, "https://small.test", "{action}");
+            let rows = p.winners(first);
+            let body: ararat_core::sync::records::ItemBody = serde_json::from_slice(
+                rows[&Key::v1("item", &one)].operation.body.as_ref().unwrap()
+            ).unwrap();
+            match action {
+                "rename_open" => {
+                    assert_eq!(view.items[&two].title.as_deref(), Some("Open renamed"));
+                    assert_eq!(view.items[&two].lifecycle, Lifecycle::Open);
+                    let open: ararat_core::sync::records::ItemBody = serde_json::from_slice(
+                        rows[&Key::v1("item", &two)].operation.body.as_ref().unwrap()
+                    ).unwrap();
+                    assert_eq!(open.state, ararat_core::sync::records::ItemState::Live);
+                }
+                "restore_archived" => {
+                    assert!(!view.is_archived(&one));
+                    if first {
+                        assert_eq!(view.items[&one].lifecycle, Lifecycle::Open);
+                    }
+                    assert_eq!(body.state, ararat_core::sync::records::ItemState::Live);
+                }
+                "rename_archived" => {
+                    assert_eq!(view.items[&one].title.as_deref(), Some("Archived renamed"));
+                    assert_eq!(view.items[&one].lifecycle, Lifecycle::Archived);
+                    assert_eq!(body.state, ararat_core::sync::records::ItemState::Archived);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn held_rename_of_the_open_pane_keeps_split_parent() {
+        check("rename_open");
+    }
+
+    #[test]
+    fn held_restore_of_the_archived_pane_keeps_split_parent() {
+        check("restore_archived");
+    }
+
+    #[test]
+    fn held_rename_of_the_archived_pane_keeps_split_parent() {
+        check("rename_archived");
+    }
+
+    #[test]
+    fn oversized_space_deletion_archives_a_peer_split_on_both_macs() {
+        let mut initial = Workspace::default();
+        initial.profile_bindings.insert("Default".into(), PROFILE);
+        initial.profile_names.insert(
+            "Default".into(),
+            ProfileName { name: "Home".into(), user_renamed: true },
+        );
+        initial.create_space("w", "Home", "home").unwrap();
+        initial.create_space("w", "Big", "big").unwrap();
+        let mut make = |url: &str| {
+            initial.create_tab("w", url).unwrap();
+            initial.selected("w").unwrap().to_owned()
+        };
+        let one = make("https://split-one.test");
+        let two = make("https://split-two.test");
+        let fill1 = make("https://fill-one.test");
+        let fill2 = make("https://fill-two.test");
+        let p = Pair::new(&initial);
+        let mut a = initial.clone();
+        a.rename_tab(&fill1, &"a".repeat(600_000)).unwrap();
+        p.queue(true, &initial, &a);
+        assert_eq!(p.sync(true, NOW + 2, &a).unwrap(), Progress::Current);
+        let mut a2 = a.clone();
+        a2.rename_tab(&fill2, &"b".repeat(600_000)).unwrap();
+        p.queue(true, &a, &a2);
+        assert_eq!(p.sync(true, NOW + 3, &a2).unwrap(), Progress::Current);
+        assert_eq!(p.sync(false, NOW + 4, &a2).unwrap(), Progress::Current);
+
+        let mut peer = a2.clone();
+        let split = peer.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+        peer.archive_item(&one).unwrap();
+        p.queue(false, &a2, &peer);
+        assert_eq!(p.sync(false, NOW + 5, &peer).unwrap(), Progress::Current);
+
+        let mut deleted = a2.clone();
+        deleted.delete_space("big").unwrap();
+        p.queue(true, &a2, &deleted);
+        let before = p.relay.commits.borrow().len();
+        assert_eq!(p.sync(true, NOW + 6, &deleted).unwrap(), Progress::Current);
+        let commits = p.relay.commits.borrow().len() - before;
+        assert!(commits >= 2, "Space deletion must be split across commits");
+        assert_eq!(p.sync(false, NOW + 7, &peer).unwrap(), Progress::Current);
+        assert_eq!(p.pending(true), (0, None));
+        assert_eq!(p.pending(false), (0, None));
+        assert_eq!(p.winners(true), p.winners(false));
+        for view in [p.view(true, &deleted), p.view(false, &peer)] {
+            assert!(view.is_archived(&one), "the archived pane must stay in Archive");
+            assert!(view.is_archived(&two), "the open pane must become archived");
+            assert!(view.is_archived(&split) || view.archive().iter().any(|item| item.id == split));
+            assert!(view.archive().iter().any(|item| item.id == split), "the split tab must appear in Archive");
+        }
+    }
+
+    #[test]
+    fn deleting_a_space_after_changing_its_profile_keeps_a_peer_split() {
+        use ararat_core::model::{Op, Profile, ProfileId, Record};
+        let mut initial = Workspace::default();
+        initial.profile_bindings.insert("Default".into(), PROFILE);
+        initial.profile_bindings.insert("Profile 1".into(), ProfileId([5; 16]));
+        initial.profile_names.insert("Default".into(), ProfileName { name: "Home".into(), user_renamed: true });
+        initial.profile_names.insert("Profile 1".into(), ProfileName { name: "Work".into(), user_renamed: true });
+        initial.create_space("w", "Other", "other").unwrap();
+        initial.create_space("w", "Big", "big").unwrap();
+        let mut make = |url: &str| {
+            initial.create_tab("w", url).unwrap();
+            initial.selected("w").unwrap().to_owned()
+        };
+        let fills = [make("https://fill-one.test"), make("https://fill-two.test")];
+        let p = Pair::new(&initial);
+
+        let mut a = initial.clone();
+        let mut space = a.spaces.iter().find(|s| s.id == "big").unwrap().clone();
+        space.profile = Profile::from_directory("Profile 1");
+        let roots: Vec<_> = [&space.today, &space.pinned].into_iter().chain(&space.favorites).cloned().collect();
+        let mut ops: Vec<_> = a.items.values()
+            .filter(|item| roots.contains(&item.id) || item.membership.parent.as_ref().is_some_and(|id| roots.contains(id)))
+            .cloned().map(|mut item| {
+                item.profile_id = Some(ProfileId([5; 16]));
+                Op::Put(Record::Item(item))
+            }).collect();
+        ops.push(Op::Put(Record::Space(space)));
+        for op in &ops { a.apply(op); }
+        p.queue(true, &initial, &a);
+
+        let mut peer = initial.clone();
+        peer.create_tab("w", "https://split-one.test").unwrap();
+        let one = peer.selected("w").unwrap().to_owned();
+        peer.create_tab("w", "https://split-two.test").unwrap();
+        let two = peer.selected("w").unwrap().to_owned();
+        peer.make_split(&two, &one, SplitSide::Right).unwrap();
+        peer.archive_item(&one).unwrap();
+        p.queue(false, &initial, &peer);
+        assert_eq!(p.sync(false, NOW + 5, &peer).unwrap(), Progress::Current);
+        assert_eq!(p.sync(true, NOW + 6, &a).unwrap(), Progress::Current);
+        for (id, at) in fills.iter().zip(NOW + 7..) {
+            let before = a.clone();
+            a.rename_tab(id, &"a".repeat(600_000)).unwrap();
+            p.queue(true, &before, &a);
+            assert_eq!(p.sync(true, at, &a).unwrap(), Progress::Current);
+        }
+
+        let mut deleted = a.clone();
+        deleted.delete_space("big").unwrap();
+        p.queue(true, &a, &deleted);
+        let before = p.relay.commits.borrow().len();
+        assert_eq!(p.sync(true, NOW + 11, &deleted).unwrap(), Progress::Current);
+        assert!(p.relay.commits.borrow().len() - before >= 2);
+        assert_eq!(p.sync(false, NOW + 13, &peer).unwrap(), Progress::Current);
+        assert_eq!((p.pending(true), p.pending(false)), ((0, None), (0, None)));
+        assert_eq!(p.winners(true), p.winners(false));
+        for view in [p.view(true, &deleted), p.view(false, &peer)] {
+            assert!(view.is_archived(&one) && !view.is_archived(&two));
+            assert_eq!(view.items[&two].membership.parent.as_deref(), Some("other:today"));
+        }
+    }
+
+    fn check_unchanged(initial: &Workspace, large: &str, one: &str, two: &str, action: &str) {
+        let (base_a, base_b, base_winners_a, base_winners_b) = baseline(initial, one, two, action);
+        let p = Pair::new(initial);
+        let mut huge = initial.clone();
+        huge.set_tab_url(large, &too_large()).unwrap();
+        p.queue(true, initial, &huge);
+        assert_eq!(p.sync(true, NOW + 2, &huge).unwrap(), Progress::Current);
+        assert_eq!(p.pending(true).1, Some(Limit::Oversized));
+        let mut after = huge.clone();
+        apply(&mut after, one, two, action);
+        p.queue(true, &huge, &after);
+        assert_eq!(p.sync(true, NOW + 3, &after).unwrap(), Progress::Current);
+        assert_eq!(p.sync(false, NOW + 4, initial).unwrap(), Progress::Current);
+        assert_eq!(shared(p.winners(true)), shared(base_winners_a), "{action}");
+        assert_eq!(shared(p.winners(false)), shared(base_winners_b), "{action}");
+        let (held_a, held_b) = (p.view(true, &after), p.view(false, initial));
+        assert_eq!(item_map(&held_a), item_map(&base_a), "{action}");
+        assert_eq!(item_map(&held_b), item_map(&base_b), "{action}");
+        assert_eq!(held_a.spaces, base_a.spaces, "{action}");
+        assert_eq!(held_b.spaces, base_b.spaces, "{action}");
+        let mut small = after.clone();
+        small.set_tab_url(large, "https://small.test").unwrap();
+        p.queue(true, &after, &small);
+        assert_eq!(p.sync(true, NOW + 5, &small).unwrap(), Progress::Current);
+        assert_eq!(p.sync(false, NOW + 6, initial).unwrap(), Progress::Current);
+        assert_eq!(p.pending(true), (0, None), "{action}");
+        assert_eq!(p.pending(false), (0, None), "{action}");
+        assert_eq!(p.winners(true), p.winners(false), "{action}");
+    }
+
+    #[test]
+    fn held_edits_with_a_two_pane_split_and_a_plain_tab_are_unchanged() {
+        let mut open = Workspace::default();
+        open.profile_bindings.insert("Default".into(), PROFILE);
+        open.profile_names.insert(
+            "Default".into(),
+            ProfileName { name: "Home".into(), user_renamed: true },
+        );
+        open.create_space("w", "Home", "home").unwrap();
+        open.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+        open.create_tab("w", "https://one.test").unwrap();
+        let one = open.selected("w").unwrap().to_owned();
+        open.create_tab("w", "https://two.test").unwrap();
+        let two = open.selected("w").unwrap().to_owned();
+        let split = open.make_split(&two, &one, SplitSide::Right).unwrap().1.split;
+        open.move_item(&split, "folder", 0, false).unwrap();
+        open.create_tab("w", "https://large.test").unwrap();
+        let large = open.selected("w").unwrap().to_owned();
+        check_unchanged(&open, &large, &one, &two, "rename_open");
+
+        let mut plain = Workspace::default();
+        plain.profile_bindings.insert("Default".into(), PROFILE);
+        plain.profile_names.insert(
+            "Default".into(),
+            ProfileName { name: "Home".into(), user_renamed: true },
+        );
+        plain.create_space("w", "Home", "home").unwrap();
+        plain.create_tab("w", "https://plain.test").unwrap();
+        let plain_tab = plain.selected("w").unwrap().to_owned();
+        plain.create_tab("w", "https://large.test").unwrap();
+        let large = plain.selected("w").unwrap().to_owned();
+        check_unchanged(&plain, &large, &plain_tab, &plain_tab, "rename_plain");
+    }
 }

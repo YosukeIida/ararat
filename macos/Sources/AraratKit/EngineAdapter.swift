@@ -155,6 +155,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         guard let url = live?.url ?? next.url else { return }
         select(id: next.id, url: url)
     }
+    package var checkSplitFocusRing: NSView { splitFocusRing }
     public func checkSplitFocus() -> (panes: [String: NSRect], ring: NSRect?, ringWidth: CGFloat, ringPassesHits: Bool, ringAbovePage: Bool, frozen: Bool, dividers: [NSRect], dividerEdgesHit: Bool) {
         let panes = displayedSplit.map { SplitGeometry(root: $0, bounds: card.bounds).panes } ?? [:]
         let parent = card.superview
@@ -194,6 +195,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public var allowsAutomaticPeek: (@MainActor (any ARTabAPI) -> Bool)?
     public var onCheckPeekPreferenceRead: ((String?, String, Bool) -> Void)?
     public var onRetainPeek: (@MainActor (any ARPeekAPI, any ARTabAPI) -> Bool)?
+    public var onTakeFocusFromPeek: (@MainActor (any ARPeekAPI, Bool) -> Bool)?
     public var onPeekStateChanged: (@MainActor () -> Void)?
     public var onQuitProfileSwitch: (@MainActor () -> Void)?
     public var onCloseStarted: (@MainActor () -> Void)?
@@ -648,6 +650,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func windowHost(_ host: any ARWindowHostAPI, retainPeek peek: any ARPeekAPI, source: any ARTabAPI) -> Bool {
         MainActor.assumeIsolated { onRetainPeek?(peek, source) ?? false }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, takeFocusFromPeek peek: any ARPeekAPI, reverse: Bool) -> Bool {
+        MainActor.assumeIsolated { onTakeFocusFromPeek?(peek, reverse) == true }
     }
 
     public func peekStateChanged(forWindowHost host: any ARWindowHostAPI) {

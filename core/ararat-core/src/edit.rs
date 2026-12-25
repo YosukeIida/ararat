@@ -1161,22 +1161,21 @@ impl Workspace {
     pub fn archive_little_window(&mut self, window: &str, profile: &Profile, url: &str, title: &str) -> Result<Vec<Op>, EditError> {
         if self.profile_deletions.contains_key(profile.directory()) { return Ok(Vec::new()); }
         if self.is_private() || url.is_empty() || url == "about:blank" { return Ok(Vec::new()); }
-        let space = self.recent_space_for_profile(window, profile)
+        let today = self.recent_space_for_profile(window, profile)
             .and_then(|id| self.spaces.iter().find(|space| space.id == id))
-            .ok_or_else(|| EditError("no space for Little Window profile".into()))?;
+            .map(|space| &space.today);
+        if today.is_none() && !self.is_regular_profile(profile.directory()) {
+            return Err(EditError("unknown Little Window profile".into()));
+        }
+        let first = today.and_then(|parent| self.children(parent).first().copied());
         let item = crate::model::Item {
             id: self.fresh_id(),
             profile_id: self.logical_profile_id(profile.directory()),
             title: None,
             membership: crate::model::Membership {
-                parent: Some(space.today.clone()),
+                parent: today.cloned(),
                 previous_parent: None,
-                order: crate::order::key_between(
-                    None,
-                    self.children(&space.today)
-                        .first()
-                        .map(|item| item.membership.order.as_str()),
-                ),
+                order: crate::order::key_between(None, first.map(|item| item.membership.order.as_str())),
                 hlc: Default::default(),
             },
             kind: ItemKind::Tab {
@@ -1189,7 +1188,7 @@ impl Workspace {
                 profile: profile.clone(),
                 source: "littleArc".into(),
                 group: None,
-                source_today: Some(space.today.clone()),
+                source_today: today.cloned(),
             }),
         };
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
@@ -2018,20 +2017,13 @@ impl Workspace {
     }
 
     pub(crate) fn derive_sync_archive(&self, now: u64, pending: &std::collections::BTreeSet<Id>) -> Result<Self, EditError> {
-        Ok(self.sync_archive_expiry(now, pending)?.0)
-    }
-
-    pub(crate) fn sync_archive_expiry(&self, now: u64, pending: &std::collections::BTreeSet<Id>) -> Result<(Self, u64, u64), EditError> {
         let mut view = self.clone();
-        let mut first = u64::MAX;
-        let mut next_expiry = u64::MAX;
         view.repair_tree();
         let protected = view.archive_selection_protection();
         let mut expired = std::collections::HashMap::new();
         let mut outlines = Vec::new();
         for space in &view.spaces {
             let threshold = view.archive_after.get(&space.profile).copied().unwrap_or_default().millis() / 60_000;
-            first = first.min(now / 60_000 + threshold + 1);
             let outline = view.outline_entries(&space.today);
             for (_, item, _) in &outline {
                 if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) {
@@ -2040,23 +2032,20 @@ impl Workspace {
                 let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).chain(view.repaired_today.get(&item.id)).max()
                     .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
                 let expiry = last + threshold + 1;
-                first = first.min(expiry);
                 if protected.contains(&item.id) || view.ancestors(&item.id).any(|p| pending.contains(&p.id)) {
                     continue;
                 }
                 if now / 60_000 >= expiry {
                     expired.insert(item.id.as_str(), expiry * 60_000);
-                } else {
-                    next_expiry = next_expiry.min(expiry);
                 }
             }
             outlines.push(outline);
         }
-        if expired.is_empty() { return Ok((view, first, next_expiry)); }
+        if expired.is_empty() { return Ok(view); }
         view.check_tree().map_err(EditError)?;
         let mut next = view.clone();
         next.archive_expired(outlines, expired)?;
-        Ok((next, first, next_expiry))
+        Ok(next)
     }
 
     pub fn refresh_selected_today(&mut self, now: u64) -> Vec<Op> {

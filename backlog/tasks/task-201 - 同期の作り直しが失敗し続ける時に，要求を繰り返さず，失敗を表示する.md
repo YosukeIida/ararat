@@ -1,10 +1,10 @@
 ---
 id: TASK-201
 title: 同期の作り直しが失敗し続ける時に，要求を繰り返さず，失敗を表示する
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T23:48:39Z'
-updated_date: '2026-12-25T00:12:45Z'
+updated_date: '2026-12-25T10:20:27Z'
 labels:
   - unit:reset-retry-limit
 dependencies: []
@@ -23,7 +23,7 @@ ordinal: 207000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 壊れた応答が続くと，待ちの後に繰り返しが止まり，失敗の文が出る．正しい応答に戻れば，利用者の操作なしか，画面の操作 1 つで再開する
+- [x] #1 壊れた応答が続くと，待ちの後に繰り返しが止まり，失敗の文が出る．正しい応答に戻れば，利用者の操作なしか，画面の操作 1 つで再開する
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,4 +34,10 @@ ordinal: 207000
 2026-12-25: 実装が完了（782fd1f1）．取り直しは 1 回まで，その後は 5 分から最長 6 時間まで待ちを延ばし，失敗の文を出す．再起動しても数え直さない．Swift の試験を流している．中継の試験は乱数の後
 
 2026-12-25: 検証の子が Swift 173 件を流して合格．残りは中継の試験（乱数の後）
+
+2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
+
+2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．
 <!-- SECTION:NOTES:END -->

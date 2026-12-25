@@ -137,6 +137,7 @@ typedef struct {
 @property(nonatomic, copy, nullable) NSString* itemId;
 @property(nonatomic, readonly, copy) NSString* title;
 @property(nonatomic, readonly, copy) NSString* url;
+@property(nonatomic, readonly, nullable) NSString* registrableDomain;
 @property(nonatomic, readonly, nullable) NSImage* favicon;
 - (NSDictionary<NSString*, id>*)checkFaviconState;
 @property(nonatomic, readonly) BOOL isLoading;
@@ -255,6 +256,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 @property(nonatomic, readonly) BOOL showsOpenAsTabHint;
 - (void)setPresented:(BOOL)presented;
 - (void)focus;
+- (BOOL)focusPageReverse:(BOOL)reverse NS_SWIFT_NAME(focusPage(reverse:));
 - (void)restoreSourceFocus;
 - (void)goBack;
 - (void)goForward;
@@ -321,11 +323,16 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (void)windowHost:(id<ARWindowHostAPI>)host invalidateSwitcherThumbnailForTab:(id<ARTabAPI>)tab;
 - (nullable NSString*)windowHost:(id<ARWindowHostAPI>)host windowTitleForPresentedPage:(nullable NSString*)pageTitle;
 - (void)tabCloseCancelled:(NSString*)itemId commandId:(NSString*)commandId;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host takeLittleWindowFocus:(BOOL)reverse;
 - (BOOL)isLittleWindowForWindowHost:(id<ARWindowHostAPI>)host;
+- (void)windowHost:(id<ARWindowHostAPI>)host openLittleLink:(NSString*)url
+          navigate:(NSString* _Nullable (^)(id<ARWindowHostAPI> destination, NSString* _Nullable item))navigate;
 - (BOOL)shiftClickPeekEnabledForWindowHost:(id<ARWindowHostAPI>)host;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host allowsAutomaticPeekFromTab:(id<ARTabAPI>)tab;
 - (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab
                 activation:(ARPeekActivation)activation crossSite:(BOOL)crossSite destination:(NSString*)destination;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host takeFocusFromPeek:(id<ARPeekAPI>)peek reverse:(BOOL)reverse
+    NS_SWIFT_NAME(windowHost(_:takeFocusFromPeek:reverse:));
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host retainPeek:(id<ARPeekAPI>)peek source:(id<ARTabAPI>)source;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host revealTab:(id<ARTabAPI>)tab;
 - (void)windowHost:(id<ARWindowHostAPI>)host discardQuitTab:(id<ARTabAPI>)tab;
@@ -421,6 +428,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)checkMoveTab:(id<ARTabAPI>)tab toHost:(id<ARWindowHostAPI>)destination;
 - (nullable NSDictionary<NSString*, id>*)navigationTarget;
 - (BOOL)navigateURL:(NSString*)url target:(NSDictionary<NSString*, id>*)target;
+- (BOOL)focusLittleWindowPageReverse:(BOOL)reverse NS_SWIFT_NAME(focusLittleWindowPage(reverse:));
 - (BOOL)navigateLittleWindow:(NSString*)url;
 - (void)findAction:(NSString*)action text:(NSString*)text selection:(NSRange)selection liveId:(NSString*)liveId profile:(NSString*)profile;
 - (nullable NSString*)activeItemId;

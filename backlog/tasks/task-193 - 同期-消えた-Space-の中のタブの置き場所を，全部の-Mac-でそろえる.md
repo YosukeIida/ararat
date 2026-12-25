@@ -1,10 +1,10 @@
 ---
 id: TASK-193
 title: '同期: 消えた Space の中のタブの置き場所を，全部の Mac でそろえる'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-24T19:06:16Z'
-updated_date: '2026-12-25T00:57:52Z'
+updated_date: '2026-12-25T11:47:59Z'
 labels:
   - unit:sync-removed-space
 dependencies: []
@@ -30,10 +30,10 @@ ordinal: 199000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 1097353 の順で，元の 2 台，後から参加した Mac，復旧フレーズの Mac，手元を作り直した Mac，消えた Space を一度も受け取っていない Mac の全部で，タブが Archive に出る
-- [ ] #2 Preview の Mac が書いた行と，既にある行でも，#1 と同じようにそろう．Arc から取り込んだ Space でも同じ
-- [ ] #3 そろえたタブの復元，削除，Clear Archive が普通に動き，戻したタブはまた Archive に入らない．設計書のとおり，1 年の期限は付かない
-- [ ] #4 Preview の Mac と混ざっても，行の書き直しが往復せず，同期が止まらない
+- [x] #1 1097353 の順で，元の 2 台，後から参加した Mac，復旧フレーズの Mac，手元を作り直した Mac，消えた Space を一度も受け取っていない Mac の全部で，タブが Archive に出る
+- [x] #2 Preview の Mac が書いた行と，既にある行でも，#1 と同じようにそろう．Arc から取り込んだ Space でも同じ
+- [x] #3 そろえたタブの復元，削除，Clear Archive が普通に動き，戻したタブはまた Archive に入らない．設計書のとおり，1 年の期限は付かない
+- [x] #4 Preview の Mac と混ざっても，行の書き直しが往復せず，同期が止まらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -60,4 +60,8 @@ ordinal: 199000
 2026-12-25: VM で，別の Mac が消したフォルダへ移した，開いているタブが，両方の Mac で Today に残り，ページも開いたままなことを確かめた
 
 2026-12-25: develop に統合した（caf4416e）．残りは条件の照合
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．#4 は未確認: 片方を preview.1 の実物にした 2 台で 1097353 の順を行い，その後の同期で中継の revision が増えないことを見る
+
+2026-12-25: 公開した preview.1 と preview.2 の実物を混ぜて確かめた（data/mixed-preview，reports/mixed-preview.txt）．役を入れ替えて 2 巡し，どちらも両方の Mac で Archive にそろい，12 分置いても送信は 0 回．B が消えた Space を一度も受け取っていない時だけ，preview.1 では Today，preview.2 では Archive と分かれたが，送り合いは起きず，preview.2 に更新するとそろった．2 台は同じ VM の別のプロファイル
 <!-- SECTION:NOTES:END -->

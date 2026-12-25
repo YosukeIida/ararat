@@ -87,6 +87,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "net/base/net_errors.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "ui/views/controls/button/md_text_button.h"
@@ -706,6 +707,13 @@ class TabContentsObserver : public content::WebContentsObserver,
 - (NSString*)itemId { DCHECK([NSThread isMainThread]); return [host_ itemIdForTab:self]; }
 - (NSString*)title { DCHECK([NSThread isMainThread]); return title_; }
 - (NSString*)url { DCHECK([NSThread isMainThread]); return url_; }
+- (NSString*)registrableDomain {
+  DCHECK([NSThread isMainThread]);
+  const GURL url(base::SysNSStringToUTF8(url_));
+  const auto domain = net::registry_controlled_domains::GetDomainAndRegistry(
+      url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  return domain.empty() ? nil : base::SysUTF8ToNSString(domain);
+}
 - (NSImage*)favicon {
   if (!contents_) return nil;
   auto& controller = contents_->GetController();

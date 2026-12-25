@@ -1,5 +1,5 @@
 use super::*;
-use crate::sync::{membership::DeviceKeys, transport::Bootstrap};
+use crate::sync::{membership::DeviceKeys, transport::{Bootstrap, MAX_ROTATION_LEASE_FROM_SIGNATURE}};
 
 #[derive(Serialize, Deserialize, PartialEq)]
 pub(super) enum Phase {
@@ -111,10 +111,9 @@ impl Record {
                     continue;
                 }
                 let Ok(job) = self.job(&member.sign) else { continue };
-                if job.approval.is_some() && matches!(job.phase, Phase::Check | Phase::RejectedAdd | Phase::Committed)
+                if job.approval.is_some() && matches!(job.phase, Phase::Freeze | Phase::Check | Phase::RejectedAdd | Phase::Committed)
                     && job.revision == index as u64 && job.tip == roster.revision(job.revision)?.hash
-                    && job.seal == member.seal
-                    && digest(binary(&tuple::<7>(&job.body)?[0])?) == admission.hash {
+                    && job.seal == member.seal {
                     return Ok(true);
                 }
             }
@@ -124,30 +123,49 @@ impl Record {
 
     pub(super) fn verify_orphan(&self, roster: &Roster, seconds: u64, lost: &[Device]) -> Result<bool> {
         let blocked = || invalid("Finish the pending recovery first");
-        let data = self.0.as_deref().and_then(|raw| raw.get(64..)).ok_or_else(blocked)?;
-        let job: Job = unpack(data)?;
-        let entry = &tuple::<7>(&job.body).map_err(|_| blocked())?[0];
-        let parent = roster.revision(job.revision)?;
-        if parent.hash != job.tip || job.approval.is_none() {
+        let expired = |expires: u64| {
+            seconds >= expires || expires > seconds.saturating_add(MAX_ROTATION_LEASE_FROM_SIGNATURE)
+        };
+        let raw = self.0.as_deref().ok_or_else(blocked)?;
+        let Some(data) = raw.get(64..) else { return Ok(false) };
+        let Ok(job) = unpack::<Job>(data) else { return Ok(false) };
+        if job.approval.is_none() {
             return Err(blocked());
         }
-        let proposed = roster.with_proposal(job.revision, binary(entry)?)?;
+        let parent = match roster.revision(job.revision) {
+            Ok(parent) if parent.hash == job.tip => parent,
+            _ => return Ok(false),
+        };
+        if let Ok(next) = roster.revision(job.revision.saturating_add(1))
+            && let Some((id, _)) = next.members.iter()
+                .find(|(id, member)| !parent.members.contains_key(*id) && member.seal == job.seal)
+        {
+            if !roster.admitted_by_recovery(id) { return Err(blocked()); }
+            if !roster.tip().members.contains_key(id) { return Ok(false); }
+            if lost.contains(id) { return Ok(true); }
+            return Err(invalid(&format!(
+                "Earlier recovery joined {}", crate::sync::transport::base64url(id)
+            )));
+        }
+        if matches!(job.phase, Phase::Freeze | Phase::Abort(_)) && matches!(job.shape(), Ok(JobBody::Short)) {
+            return if expired(job.expires) { Ok(false) } else { Err(blocked()) };
+        }
+        let entry = match job.shape() {
+            Ok(JobBody::Full([entry, ..])) => entry,
+            _ => return Err(blocked()),
+        };
+        let Ok(proposed) = roster.with_proposal(job.revision, binary(entry)?) else { return Ok(false) };
         let (id, member) = proposed.tip().members.iter()
             .find(|(id, _)| !parent.members.contains_key(*id)).ok_or_else(blocked)?;
         if !proposed.admitted_by_recovery(id) || member.seal != job.seal {
             return Err(blocked());
         }
-        self.job(&member.sign)?;
-        match roster.admission_hash(id) {
-            Some(hash) if hash == proposed.tip().hash && !roster.tip().members.contains_key(id) => Ok(false),
-            Some(hash) if hash == proposed.tip().hash && lost.contains(id) => Ok(true),
-            Some(hash) if hash == proposed.tip().hash => Err(invalid(&format!(
-                "Earlier recovery joined {}", crate::sync::transport::base64url(id)
-            ))),
-            None if job.phase != Phase::Committed && (job.tip != roster.tip().hash
-                || job.lost.is_empty() || job.expires > 0 && seconds >= job.expires) => Ok(false),
-            _ => Err(blocked()),
+        if self.job(&member.sign).is_err() { return Ok(false); }
+        if roster.admission_hash(id).is_none() && job.phase != Phase::Committed && (job.tip != roster.tip().hash
+            || job.lost.is_empty() || job.expires > 0 && expired(job.expires)) {
+            return Ok(false);
         }
+        Err(blocked())
     }
 
     pub(super) fn discard_orphan(&mut self, pending: &impl Writer) -> Result<()> {
@@ -161,15 +179,14 @@ impl Record {
             .0
             .as_deref()
             .ok_or_else(|| invalid("No pending rotation"))?;
-        let (signature, data) = raw
-            .split_at_checked(64)
-            .ok_or_else(|| invalid("Incomplete rotation"))?;
+        let unreadable = || invalid("Unreadable sync record");
+        let (signature, data) = raw.split_at_checked(64).ok_or_else(unreadable)?;
         crypto::verify(
             signer,
             &crypto::item::statement("local-rotation", &bytes(data)),
             signature.try_into().unwrap(),
-        )?;
-        unpack(data)
+        ).map_err(|_| unreadable())?;
+        unpack(data).map_err(|_| unreadable())
     }
 
     fn write(
@@ -274,7 +291,23 @@ pub(super) fn chunk(db: &Connection, n: usize, expected: &Value, rejoin: bool) -
     Ok(raw)
 }
 
+pub(super) enum JobBody<'a> {
+    Short,
+    Digest(&'a Value),
+    Full(&'a [Value; 7]),
+}
+
 impl Job {
+    pub(super) fn shape(&self) -> Result<JobBody<'_>> {
+        if tuple::<2>(&self.body).is_ok() {
+            return Ok(JobBody::Short);
+        }
+        if let Ok([digest, _, _]) = tuple::<3>(&self.body) {
+            return Ok(JobBody::Digest(digest));
+        }
+        tuple::<7>(&self.body).map(JobBody::Full)
+    }
+
     pub fn review(
         client: &Client<'_>,
         epoch: &Epoch,
@@ -394,7 +427,7 @@ impl Record {
                 .optional()?;
             return Ok(hash.map(RotationStatus::Unseen));
         }
-        let job = self.job(&candidate.sign)?;
+        let Ok(job) = self.job(&candidate.sign) else { return Ok(Some(RotationStatus::Pending(vec![]))) };
         if candidate.seal != job.seal {
             return Err(invalid("Rotation key changed"));
         }
@@ -410,8 +443,8 @@ impl Record {
 impl Replica<'_> {
     pub fn can_cancel_rotation(&self, keys: &DeviceKeys) -> Result<bool> {
         let record = Record::load(self.db)?;
-        Ok(record.pending() && matches!(record.job(&keys.candidate()?.sign)?.phase,
-            Phase::Freeze | Phase::Writing | Phase::Upload | Phase::Renew))
+        Ok(record.pending() && record.job(&keys.candidate()?.sign).map_or(true, |job| matches!(job.phase,
+            Phase::Freeze | Phase::Writing | Phase::Upload | Phase::Renew)))
     }
 
     pub fn rotation_status(&self, keys: &DeviceKeys) -> Result<Option<RotationStatus>> {
@@ -423,7 +456,11 @@ impl Replica<'_> {
         let Some(raw) = &record.0 else { return Ok(None) };
         let local = self.image.pin.stored.local;
         let signer = roster.tip().members.get(&local).ok_or_else(|| invalid("Missing sponsor"))?;
-        let job = record.job(&signer.sign)?;
+        let Ok(job) = record.job(&signer.sign) else {
+            let epoch = roster.tip().epoch;
+            let notice = roster.revisions.iter().find(|r| r.epoch == epoch).map(|r| r.hash);
+            return Ok(Some((digest(raw), notice)));
+        };
         let prior = roster.revision(job.revision)?;
         let next = roster.revision(job.revision.checked_add(1).ok_or_else(|| invalid("Invalid rotation revision"))?)?;
         let own = match job.phase {

@@ -1,67 +1,5 @@
 use super::*;
 use std::collections::HashSet;
-#[derive(Default)]
-pub(super) struct Names(pub(super) MemoryPins);
-impl PinStorage for Names {
-    fn allocate_profiles(
-        &self,
-        n: u64,
-        _: Vec<String>,
-        _: Vec<String>,
-    ) -> Result<Vec<String>, StoreError> {
-        Ok((0..n).map(|i| format!("Sync-{i}")).collect())
-    }
-    fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
-        self.0.read()
-    }
-    fn compare_and_set(&self, old: Option<&[u8]>, new: &[u8]) -> Result<(), StoreError> {
-        self.0.compare_and_set(old, new)
-    }
-}
-struct Mac {
-    store: Store,
-    key: Digest,
-    _dir: tempfile::TempDir,
-}
-impl Mac {
-    fn new(key: Digest) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("db");
-        let pins = Arc::new(Names::default());
-        let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
-        start(&Connection::open(&path).unwrap(), &pins.0, key);
-        drop(store);
-        let (store, _) = Store::open_pinned(&path, None, pins).unwrap();
-        Mac {
-            store,
-            key,
-            _dir: dir,
-        }
-    }
-    fn view(&self) -> Workspace {
-        self.store.with_replica(|r| r.local_workspace()).unwrap()
-    }
-    fn edit(&self, f: impl FnOnce(&mut Workspace) -> Vec<ararat_core::model::Op>) {
-        let mut w = self.view();
-        let ops = f(&mut w);
-        self.store.write_confirmed(ops).unwrap();
-    }
-    fn sync(&self, relay: &LocalState, at: u64) {
-        self.try_sync(relay, at).unwrap();
-    }
-    fn try_sync(&self, relay: &LocalState, at: u64) -> Result<Progress, StoreError> {
-        let c = archive_client(relay, self.key);
-        self.store
-            .with_replica(|r| {
-                let l = r.local_workspace()?;
-                r.sync(&c, &CONTENT, &CONTENT, at, 128, &l)
-            })
-    }
-    fn clear(&self) {
-        let ids: HashSet<String> = self.view().archive().iter().map(|i| i.id.clone()).collect();
-        self.store.confirm_replica_clear("w".into(), ids).unwrap();
-    }
-}
 fn pair() -> (LocalState, Mac, Mac, String) {
     let relay = LocalState::default();
     relay.restarts.set(1);
@@ -483,4 +421,292 @@ fn auto_archive_retry_after_closing_a_pane() {
 #[test]
 fn auto_archive_retry_when_another_mac_archives_a_pane_during_the_outage() {
     retry_with_one_open_pane(PaneChange::ArchivedDuringOutage);
+}
+
+mod pending_pane {
+    use super::*;
+    use ararat_core::model::SplitSide;
+
+    fn paced(mac: &Mac, relay: &LocalState, at: u64) -> Result<Progress, StoreError> {
+        relay.relay_time.set(NOW + at);
+        let client = archive_client(relay, mac.key);
+        mac.store.with_replica(|r| {
+            let local = r.local_workspace()?;
+            r.schedule(NOW + at, false)?;
+            r.sync_with_clock(&client, &CONTENT, &CONTENT, relay.busy_ack_after.get().is_some(), true, &local, &mut None).sync
+        })
+    }
+
+    fn check(case: &str) {
+        let (relay, a, b, left) = pair();
+        let right = a.view().selected("w").unwrap().to_owned();
+        a.edit(|w| w.make_split(&left, &right, SplitSide::Right).unwrap().0);
+        if case == "space" {
+            a.edit(|w| w.create_space("w2", "Second", "two").unwrap());
+        }
+        if case == "nested" {
+            use ararat_core::model::{Op, Record};
+            a.edit(|w| w.create_tab("w", "https://outer.test").unwrap());
+            let outer = a.view().selected("w").unwrap().to_owned();
+            a.edit(|w| {
+                let mut inner = w.items[&w.outermost_split(&left).unwrap()].clone();
+                let (mut ops, change) = w.add_split_pane(&outer, SplitSide::Right).unwrap();
+                inner.membership.parent = Some(change.split);
+                ops.push(Op::Put(Record::Item(inner)));
+                ops
+            });
+        }
+        paced(&a, &relay, 61).unwrap();
+        paced(&b, &relay, 62).unwrap();
+        let split = b.view().outermost_split(&left).unwrap();
+        let today = b.view().spaces[0].today.clone();
+        if case == "restore" {
+            b.edit(|w| w.archive_item(&split).unwrap());
+            paced(&b, &relay, 150).unwrap();
+            b.edit(|w| w.restore_item("w", &split).unwrap());
+        }
+        let pane = if case == "drag" {
+            b.edit(|w| w.create_tab("w", "https://drag.test").unwrap());
+            b.view().selected("w").unwrap().to_owned()
+        } else {
+            let mut local = b.view();
+            let (mut ops, added) = local.add_split_pane(&left, SplitSide::Right).unwrap();
+            ops.extend(local.select_item("w", &added.pane).unwrap());
+            if case == "oversized" {
+                use ararat_core::model::{ItemKind, Op, Record};
+                let mut item = local.items[&added.pane].clone();
+                item.kind = ItemKind::Tab { url: format!("data:text/plain,{}", "x".repeat(LOG_LIMIT + 1)), saved_title: None };
+                ops.push(Op::Put(Record::Item(item)));
+            }
+            b.store.write_confirmed(ops).unwrap();
+            added.pane
+        };
+        match case {
+            "archive" => b.edit(|w| w.archive_item(&split).unwrap()),
+            "auto" => b.edit(|w| {
+                let mut ops = w.create_tab("w", "https://selected.test").unwrap();
+                ops.extend(w.auto_archive(w.last_selected[&pane] + 14 * 3_600_000).unwrap());
+                ops
+            }),
+            "oversized" => {
+                paced(&b, &relay, 200).unwrap();
+                b.edit(|w| w.archive_item(&split).unwrap());
+            }
+            "reorder" => b.edit(|w| w.move_pane(&pane, false).unwrap()),
+            "drag" | "rejoin" => {
+                if case == "rejoin" {
+                    b.edit(|w| w.separate_pane(&pane).unwrap());
+                }
+                b.edit(|w| w.make_split(&pane, &left, SplitSide::Right).unwrap().0);
+            }
+            "reopen" => {
+                b.edit(|w| w.close_item(&pane).unwrap());
+                relay.interrupt_commit.set(true);
+                assert_eq!(paced(&b, &relay, 150).unwrap_err().0, "offline");
+                b.edit(|w| w.restore_item("w", &pane).unwrap());
+            }
+            "undo" => {
+                let (ops, batch) = b.view().clear_today("home").unwrap();
+                b.store.write_confirmed(ops).unwrap();
+                b.edit(|w| w.undo_clear_today("w", &batch, None).unwrap());
+            }
+            "restore" | "add" | "rename" | "nested" | "space" => {}
+            _ => unreachable!(),
+        }
+        if case != "restore" {
+            a.edit(|w| w.archive_item(&split).unwrap());
+            if case == "space" {
+                a.edit(|w| w.delete_space("home").unwrap());
+            }
+            paced(&a, &relay, 250).unwrap();
+        }
+        if case == "rename" {
+            relay.busy_ack_after.set(Some(1));
+            assert_eq!(paced(&b, &relay, 500).unwrap_err(), StoreError::http(429));
+            assert_eq!(b.view().items[&pane].membership.parent.as_ref(), Some(&today));
+            b.edit(|w| w.rename_tab(&pane, "Mine").unwrap());
+        }
+        paced(&b, &relay, 1000).unwrap();
+        if case == "reopen" {
+            b.edit(|w| w.create_tab("w", "https://later.test").unwrap());
+            let later = b.view().selected("w").unwrap().to_owned();
+            paced(&b, &relay, 1400).unwrap();
+            paced(&a, &relay, 1500).unwrap();
+            assert!(a.view().items.contains_key(&later));
+        }
+        if case == "oversized" {
+            a.edit(|w| w.create_tab("w", "https://later.test").unwrap());
+            paced(&a, &relay, 1400).unwrap();
+            paced(&b, &relay, 1800).unwrap();
+            assert!(b.view().is_archived(&pane));
+            return;
+        }
+        paced(&a, &relay, 2000).unwrap();
+        if case == "add" {
+            assert_eq!(b.view().selected("w"), Some(pane.as_str()));
+        }
+        for view in [b.view(), a.view()] {
+            assert_eq!(view.is_archived(&split), case != "restore");
+            assert_eq!(view.is_archived(&left), case != "restore");
+            assert_eq!(view.is_archived(&pane), matches!(case, "archive" | "auto" | "space"));
+            if case == "space" { continue; }
+            let parent = if matches!(case, "archive" | "auto" | "restore") { &split } else { &today };
+            assert_eq!(view.items[&pane].membership.parent.as_ref(), Some(parent));
+            if case == "rename" {
+                assert_eq!(view.items[&pane].title.as_deref(), Some("Mine"));
+            }
+        }
+    }
+
+    #[test]
+    fn add() { check("add"); }
+
+    #[test]
+    fn archived_outer_split() { check("nested"); }
+
+    #[test]
+    fn deleted_space() { check("space"); }
+
+    #[test]
+    fn archive() { check("archive"); }
+
+    #[test]
+    fn automatic_archive() { check("auto"); }
+
+    #[test]
+    fn archive_while_the_new_pane_is_too_large_to_send() { check("oversized"); }
+
+    #[test]
+    fn reorder() { check("reorder"); }
+
+    #[test]
+    fn rejoin() { check("rejoin"); }
+
+    #[test]
+    fn drag() { check("drag"); }
+
+    #[test]
+    fn reopen() { check("reopen"); }
+
+    #[test]
+    fn restore() { check("restore"); }
+
+    #[test]
+    fn undo() { check("undo"); }
+
+    #[test]
+    fn rename() { check("rename"); }
+}
+
+#[test]
+fn clearing_a_folder_drops_its_collapsed_state_on_both_macs() {
+    let (relay, a, b, id) = pair();
+    a.edit(|w| w.create_space("w", "Trip", "trip").unwrap());
+    a.edit(|w| w.create_folder("f", "F", "trip:pinned", 0, &[]).unwrap());
+    a.edit(|w| w.move_item(&id, "f", 0, false).unwrap());
+    a.sync(&relay, NOW + 100);
+    b.sync(&relay, NOW + 101);
+    for m in [&a, &b] { m.edit(|w| w.set_folder_collapsed("f", true).unwrap()); }
+    a.edit(|w| w.delete_space("trip").unwrap());
+    a.sync(&relay, NOW + 200);
+    b.sync(&relay, NOW + 201);
+    let ids = a.store.replica_clear_preview(a.view(), Some(&ararat_core::model::Profile::Default));
+    a.store.confirm_replica_clear("w".into(), ids.into_iter().collect()).unwrap();
+    a.sync(&relay, NOW + 300);
+    b.sync(&relay, NOW + 301);
+    for (n, m) in [("a", &a), ("b", &b)] {
+        let v = m.view();
+        assert!(!v.items.contains_key("f") && !v.items.contains_key(&id));
+        assert!(!v.folder_collapsed.contains_key("f"), "{n}");
+    }
+}
+
+#[test]
+fn clear_keeps_a_tab_restored_between_the_list_and_the_confirmation() {
+    let (relay, a, b, id) = pair();
+    a.edit(|w| w.create_tab("w", "https://gone.test").unwrap());
+    let gone = a.view().selected("w").unwrap().to_owned();
+    a.edit(|w| w.create_tab("w", "https://last.test").unwrap());
+    for i in [&id, &gone] { a.edit(|w| w.archive_item(i).unwrap()); }
+    a.sync(&relay, NOW + 100);
+    b.sync(&relay, NOW + 101);
+    let count = |m: &Mac, i: &str| m.view().history_purges.values().filter(|(_, x, _)| x == i).count();
+    let before = count(&a, &id);
+    let listed: HashSet<String> = a.store.replica_clear_preview(a.view(), Some(&ararat_core::model::Profile::Default)).into_iter().collect();
+    assert_eq!(listed.len(), 2);
+    b.edit(|w| w.restore_item("w", &id).unwrap());
+    b.sync(&relay, NOW + 200);
+    a.sync(&relay, NOW + 201);
+    assert!(!a.view().is_archived(&id));
+    a.store.confirm_replica_clear("w".into(), listed).unwrap();
+    assert!(!a.store.waiting_clear().contains(&id));
+    a.sync(&relay, NOW + 300);
+    b.sync(&relay, NOW + 301);
+    for m in [&a, &b] {
+        assert!(m.view().items.contains_key(&id) && !m.view().is_archived(&id));
+        assert!(!m.view().items.contains_key(&gone));
+    }
+    assert_eq!(count(&a, &id), before);
+}
+
+#[test]
+fn clear_keeps_a_tab_moved_into_a_deleted_space() {
+    for b_first in [false, true] {
+        let (relay, a, b, arriving) = pair();
+        a.edit(|w| w.create_space("w", "Trip", "trip").unwrap());
+        a.edit(|w| w.create_folder("f", "F", "trip:pinned", 0, &[]).unwrap());
+        a.edit(|w| w.create_tab("w", "https://old.test").unwrap());
+        let old = a.view().selected("w").unwrap().to_owned();
+        a.edit(|w| w.move_item(&old, "f", 0, false).unwrap());
+        a.edit(|w| w.show_space("w", "home").unwrap());
+        a.sync(&relay, NOW + 100);
+        b.sync(&relay, NOW + 101);
+        b.edit(|w| w.move_item(&arriving, "f", 0, false).unwrap());
+        a.edit(|w| w.delete_space("trip").unwrap());
+        let ids = a.store.replica_clear_preview(a.view(), Some(&ararat_core::model::Profile::Default));
+        assert!(ids.contains(&old) && !ids.contains(&arriving));
+        a.store.confirm_replica_clear("w".into(), ids.into_iter().collect()).unwrap();
+        let (x, y) = if b_first { (&b, &a) } else { (&a, &b) };
+        for (i, m) in [x, y, x, y, x, y].into_iter().enumerate() { m.sync(&relay, NOW + 200 + 100 * i as u64); }
+        for m in [&a, &b] {
+            let v = m.view();
+            assert!(v.items.contains_key(&arriving));
+        }
+    }
+}
+
+#[test]
+fn a_retried_automatic_archive_keeps_a_split_with_one_archived_pane() {
+    use ararat_core::model::{Op, Record, SplitSide};
+    for one_archived in [false, true] {
+        let (relay, a, b, other) = pair();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let old = now - 14 * 3_600_000;
+        let (mut left, mut split) = (String::new(), String::new());
+        a.edit(|w| {
+            let mut ops = w.create_tab("w", "https://left.test").unwrap();
+            left = w.selected("w").unwrap().to_owned();
+            ops.extend(w.create_tab("w", "https://right.test").unwrap());
+            let right = w.selected("w").unwrap().to_owned();
+            let (more, change) = w.make_split(&left, &right, SplitSide::Right).unwrap();
+            ops.extend(more);
+            split = change.split;
+            if one_archived { ops.extend(w.archive_item(&right).unwrap()); }
+            ops.extend(w.create_tab("w", "https://current.test").unwrap());
+            for id in [&left, &right, &split] {
+                let op = Op::Put(Record::LastSelected { item: id.clone(), at: old });
+                w.apply(&op);
+                ops.push(op);
+            }
+            ops
+        });
+        a.sync(&relay, NOW + 50);
+        b.sync(&relay, NOW + 51);
+        a.edit(|w| w.auto_archive(now).unwrap());
+        assert!(a.view().is_archived(&left));
+        retry_after(&relay, &a, &b, || b.edit(|w| w.rename_tab(&other, "unrelated").unwrap()));
+        for mac in [&a, &b] {
+            assert!(mac.view().is_archived(&split) && mac.view().is_archived(&left), "{one_archived}");
+        }
+    }
 }

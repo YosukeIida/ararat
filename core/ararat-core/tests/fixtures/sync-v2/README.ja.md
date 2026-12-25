@@ -5,7 +5,7 @@
 ```sh
 (cd core && UPDATE_SYNC_V2=1 cargo test --release -p ararat-core --lib shared_vectors)
 (cd core && cargo test --release -p ararat-core --lib shared_vectors)
-(cd server && node_modules/.bin/vitest run test/state.test.ts test/state-rotation.test.ts)
+(cd server && pnpm exec vitest run test/state.test.ts test/state-rotation.test.ts)
 ```
 
 JSONの各値は，正準CBORのバイト列を小文字の16進数で表したもの．`vectors.rs`で署名鍵のシード（書き手は07，親の署名者は1fを各32バイト），エポック秘密鍵（08を32バイト），nonce（0e，0f，10，11の各値を24バイトずつ），Unix時刻（1800000000秒）を固定する．これらの合成値は試験だけに使う．通常の暗号化では毎回新しいnonceを生成する．

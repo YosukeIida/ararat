@@ -184,9 +184,20 @@ public struct WorkspaceSyncStatus: Sendable {
         return Removal(selection: selection, devices: reviewedDeviceIDs)
     }
 
+    private static let recoveryPhraseMessages: [(raw: String, message: String)] = [
+        ("Ararat couldn’t confirm whether this Mac joined. Resume recovery to check.",
+         "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."),
+        ("Unreadable sync record",
+         "Ararat can’t read the unfinished recovery on this Mac. Enter your recovery phrase again to continue. Your edits stay on this Mac."),
+    ]
+
+    private static func recoveryPhraseMessage(_ error: String) -> String? {
+        recoveryPhraseMessages.first { $0.raw == error || $0.message == error }?.message
+    }
+
     public var offerNewPhrase: Bool {
         recovery == .pending && rotationLimit == nil &&
-            error == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."
+            error.flatMap { Self.recoveryPhraseMessage($0) } != nil
     }
 
     public fileprivate(set) var canCancelRecovery = false
@@ -343,13 +354,14 @@ public struct WorkspaceSyncStatus: Sendable {
     fileprivate var showsPending: Bool { active && !setupAvailable && !publishing && reset == nil }
     public var deployment: SyncDeployment?
     package static let devicesChanged = "Devices changed. Review the list again before continuing."
-    package static func knownStatusMessage(_ error: String, rotating: Bool = false) -> String? {
-        switch error {
+    package static func knownStatusMessage(_ error: String, rotating: Bool = false, recovery: Bool = false) -> String? {
+        if recovery && error != "Invalid sync signature" { return recoveryPhraseMessage(error) }
+        return switch error {
         case "Rotation review does not match verified roster":
             WorkspaceSyncStatus.devicesChanged
         case WorkspaceSyncStatus.historyConflict:
             "Sync stopped because this Mac’s history doesn’t match the group. Your edits stay on this Mac. To sync again, remove this Mac under Devices on another Mac, then click \(rotating ? "Resume" : "Retry") here."
-        case "Reset verification failed", "Invalid reset root":
+        case "Reset verification failed", "Invalid reset root", "Invalid sync signature":
             "Ararat couldn’t verify the sync data from the server. Your edits stay on this Mac. Ararat will try again later."
         case "Invalid proposed transition":
             "Ararat couldn’t prepare this Mac’s edits to send. Your edits stay on this Mac. Click Retry. If this continues, remove this Mac under Devices on another Mac, then pair it again."
@@ -410,7 +422,14 @@ public struct WorkspaceSyncStatus: Sendable {
     public var epoch: UInt64 = 1
     public var pinsPresent: Bool?
     public var error: String? {
-        didSet { failureKind = .other; reviewReplacementAgain = false }
+        didSet {
+            failureKind = .other
+            reviewReplacementAgain = false
+            if recovery == .pending, let error,
+               let message = Self.knownStatusMessage(error, recovery: true), error != message {
+                self.error = message
+            }
+        }
     }
     package fileprivate(set) var reviewReplacementAgain = false
     package private(set) var failureKind: SyncFailureKind = .other
@@ -1047,6 +1066,12 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func invalid(_ message: String) -> CoreError { .Store(message: message) }
 
+    private func mappedRecoveryError(_ error: Error) -> Error {
+        guard status.recovery == .pending, let message = status.error,
+              message != (error as? CoreError)?.storeMessage else { return error }
+        return invalid(message)
+    }
+
     private func message(_ error: Error) -> String {
         (error as? CoreError)?.storeMessage ?? error.localizedDescription
     }
@@ -1254,7 +1279,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             publishRecovery()
         } catch {
             try recoveryFailure(error)
-            throw error
+            throw mappedRecoveryError(error)
         }
     }
 
@@ -1394,6 +1419,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                     status = WorkspaceSyncStatus()
                     status.recovery = .pending
                     try recoveryFailure(error)
+                    throw mappedRecoveryError(error)
                 }
                 throw error
             }

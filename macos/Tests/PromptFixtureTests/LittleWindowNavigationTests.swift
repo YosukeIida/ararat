@@ -15,6 +15,7 @@ import Testing
     @objc dynamic var url = "https://private.test/page"
     @objc dynamic var title = "Page"
     @objc dynamic var liveId = "active"
+    @objc var registrableDomain: String? { nil }
     @objc var passwordOffer: ARPasswordOfferState { ARPasswordOfferState() }
 }
 
@@ -23,6 +24,11 @@ import Testing
     let value = LittleWindowTestWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
     var navigated: [String] = []
     var commands: [String] = []
+    var pageFocus: [Bool] = []
+    @objc(focusLittleWindowPageReverse:) func focusPage(_ reverse: Bool) -> Bool {
+        pageFocus.append(reverse)
+        return value.makeFirstResponder(nil)
+    }
     @objc(runCommand:) func runCommand(_ command: String) -> Bool { commands.append(command); return true }
     var pageURL = "https://example.test/"
     var opened: [String] = []
@@ -56,7 +62,14 @@ import Testing
     func querySearchSuggestions(_ text: String, completion: ([[String: String]]) -> Void) {}
     var pages: [PopupNavigationTab] = []
     @objc(tabs) func tabs() -> [Any] { pages }
-    @objc(setProfileDirectory:) func setProfileDirectory(_ profile: String) -> Bool { true }
+    @objc(setProfileDirectory:) func setProfileDirectory(_ profile: String) -> Bool { self.profile = profile; return true }
+    var browserReady = true
+    @objc(hasBrowserForProfile:) func hasBrowser(forProfile name: String) -> Bool { browserReady && name == profile }
+    @objc(prepareTransferProfile:) func prepareTransferProfile(_ name: String) { browserReady = true }
+    var extensions: [[String: Any]] = []
+    @objc(extensionActionsWithIconSize:)
+    func extensionActions(withIconSize size: UInt) -> [[String: Any]] { extensions }
+    @objc(setExtensionAnchor:) func setExtensionAnchor(_ rect: NSRect) {}
     @objc(extensionManagementURL:) func extensionManagementURL(_ id: String) -> String? { "chrome://extensions/?id=\(id)" }
     @objc(navigationTarget) func navigationTarget() -> NSDictionary? { nil }
     @objc(navigateLittleWindow:) func navigateLittleWindow(_ url: String) -> Bool { navigated.append(url); pageURL = url; return true }
@@ -66,6 +79,160 @@ import Testing
         openedProfiles.append(profile)
         return true
     }
+}
+
+@Test @MainActor
+func littleWindowTabTraversal() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let host = LittleWindowNavigationHost()
+    let api = try #require(host as? any ARWindowHostAPI)
+    let popup = PopupHost()
+    popup.host = api
+    popup.rootView.addSubview(popup.card)
+    let window = host.value
+    window.contentView = popup.rootView
+    let origin = Runtime(windowID: "origin")
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default",
+                                            frame: .zero, url: nil, commandBarVisible: false)
+    let previous = URLFieldButton.fullKeyboardAccess
+    defer {
+        URLFieldButton.fullKeyboardAccess = previous
+        controller.close()
+        popup.littleWindow = nil
+    }
+    let delegate: any ARWindowHostDelegate = popup
+    let bar = controller.bar
+    bar.model.pageURL = "about:blank"
+    window.contentView?.layoutSubtreeIfNeeded()
+    @MainActor func tab(_ reverse: Bool) throws -> Bool {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: reverse ? .shift : [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+        return controller.filterKeyDown(event) == nil
+    }
+    URLFieldButton.fullKeyboardAccess = { false }
+    #expect(delegate.windowHost?(api, takeLittleWindowFocus: false) != true)
+    URLFieldButton.fullKeyboardAccess = { true }
+    #expect(try !tab(false))
+    let stops = ["Profile", "Address", "Copy Link", "Extensions", "Choose a space"]
+    for reverse in [false, true] {
+        try #require(delegate.windowHost?(api, takeLittleWindowFocus: reverse) == true)
+        for label in reverse ? Array(stops.reversed()) : stops {
+            let button = try #require(window.firstResponder as? NSButton)
+            #expect(button.accessibilityLabel()?.hasPrefix(label) == true)
+            #expect(try tab(reverse))
+        }
+    }
+    #expect(host.pageFocus == [false, true])
+    bar.profileEnabled = false
+    bar.model.pageURL = nil
+    bar.model.passwordOfferTitle = "Save password"
+    bar.model.updateHistory(active: "a", tabs: [["live_id": "a", "canGoBack": true]])
+    try #require(delegate.windowHost?(api, takeLittleWindowFocus: false) == true)
+    #expect((window.firstResponder as? NSButton)?.accessibilityLabel() == "Back")
+    #expect(try tab(false))
+    #expect((window.firstResponder as? NSButton)?.accessibilityLabel()?.hasPrefix("Address") == true)
+    #expect(try tab(false))
+    #expect(window.firstResponder === controller.checkPasswordOfferButton)
+    #expect(try tab(false))
+    #expect((window.firstResponder as? NSButton)?.accessibilityLabel() == "Extensions")
+}
+
+@Test @MainActor
+func littleWindowExtensionsRefreshAfterOpening() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let origin = Runtime(windowID: "origin")
+    origin.browserCheckMode = "screen-little-window"
+    func open(_ profile: String) throws -> (LittleWindowNavigationHost, LittleWindowController) {
+        let host = LittleWindowNavigationHost()
+        host.profile = profile
+        let popup = PopupHost()
+        popup.host = try #require(host as? any ARWindowHostAPI)
+        popup.rootView.addSubview(popup.card)
+        host.value.contentView = popup.rootView
+        let controller = LittleWindowController(popup: popup, origin: origin, profile: profile,
+                                                frame: .zero, url: nil, commandBarVisible: false)
+        host.value.animationBehavior = .none
+        host.value.orderFront(nil)
+        return (host, controller)
+    }
+    let (host, controller) = try open("Profile 1")
+    let popup = controller.popup
+    let api = try #require(popup.host)
+    defer {
+        controller.close()
+        popup.littleWindow = nil
+        host.value.orderOut(nil)
+    }
+
+    controller.showExtensions()
+    let panel = try #require(controller.checkExtensionPanel)
+    try #require(panel.checkItems.isEmpty)
+    let emptyLabel = try #require(panel.subviews.compactMap { $0 as? NSTextField }.first)
+    #expect(emptyLabel.stringValue == "No extensions" && !emptyLabel.isHidden)
+    let oneRowSize = panel.bounds.size
+
+    let first: [String: Any] = ["id": "loaded-extension", "enabled": true]
+    host.extensions = [first]
+    popup.extensionActionsChanged(forWindowHost: api)
+    try #require(controller.checkExtensionPanel?.checkItems == ["loaded-extension"])
+    #expect(emptyLabel.isHidden)
+    let row = try #require(panel.subviews.compactMap { $0 as? ExtensionActionsRow }.first)
+    let button = try #require(row.checkButton("loaded-extension"))
+    let panelWindow = try #require(panel.window)
+    try #require(panelWindow.makeFirstResponder(button) && panelWindow.firstResponder === button)
+
+    let extraIDs = (2...5).map { "extension-\($0)" }
+    host.extensions += extraIDs.map { ["id": $0, "enabled": true] }
+    popup.extensionActionsChanged(forWindowHost: api)
+    #expect(panel.bounds.height == oneRowSize.height + 32)
+    #expect(panel.bounds.width == oneRowSize.width)
+    #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
+    #expect(panel.window === panelWindow && panelWindow.firstResponder === button)
+    panel.layoutSubtreeIfNeeded()
+    let lastTile = try #require(row.checkButton("extension-5"))
+    #expect(panel.bounds.contains(panel.convert(lastTile.bounds, from: lastTile)))
+
+    let menu = try #require(button.menuProvider?(button.item, button))
+    let menuDelegate = try #require(menu.delegate)
+    menuDelegate.menuWillOpen?(menu)
+    host.extensions = [["id": "extension-5", "enabled": true]]
+    popup.extensionActionsChanged(forWindowHost: api)
+    #expect(controller.checkExtensionPanel === panel)
+    #expect(panel.checkItems == ["loaded-extension"] + extraIDs)
+    #expect(menu.item(withTitle: "Manage Extension")?.isEnabled == true)
+    menuDelegate.menuDidClose?(menu)
+    #expect(panel.bounds.size == oneRowSize)
+    #expect(panel.checkItems == ["extension-5"])
+
+    controller.closeMenus()
+    #expect(controller.checkExtensionPanel == nil)
+    host.extensions = []
+    popup.extensionActionsChanged(forWindowHost: api)
+    #expect(controller.checkExtensionPanel == nil)
+    #expect(panel.checkItems == ["extension-5"])
+    controller.close()
+    host.value.orderOut(nil)
+
+    let (newHost, replacement) = try open("Profile 2")
+    let newPopup = replacement.popup
+    defer {
+        replacement.close()
+        newPopup.littleWindow = nil
+        newHost.value.orderOut(nil)
+    }
+    replacement.showExtensions()
+    let replacementPanel = try #require(replacement.checkExtensionPanel)
+    try #require(replacementPanel.checkItems.isEmpty)
+    newHost.extensions = [["id": "replacement-extension"]]
+    popup.extensionActionsChanged(forWindowHost: api)
+    newPopup.extensionActionsChanged(forWindowHost: api)
+    #expect(replacementPanel.checkItems.isEmpty)
+    newPopup.extensionActionsChanged(forWindowHost: try #require(newPopup.host))
+    #expect(replacementPanel.checkItems == ["replacement-extension"])
+    #expect(panel.checkItems == ["extension-5"])
 }
 
 @Test @MainActor
@@ -319,6 +486,25 @@ func littleWindowNavigatesItsOwnPopupWithoutAWorkspaceTarget() {
     defer { controller.close(); popup.littleWindow = nil }
     controller.navigate(to: "https://example.test/")
     #expect(host.navigated == ["https://example.test/"])
+}
+
+@Test @MainActor
+func littleWindowReportsTheAddressWhenTheStoreIsUnavailable() async throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let origin = Runtime(windowID: "origin")
+    origin.workspace = WorkspaceAdapter(windowID: "origin")
+    let host = LittleWindowNavigationHost()
+    let popup = PopupHost()
+    popup.rootView.addSubview(popup.card)
+    popup.host = host as? any ARWindowHostAPI
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default",
+                                            frame: .zero, url: host.pageURL, commandBarVisible: false)
+    var address: String?
+    controller.presentArchiveFailure = { address = $0.informativeText }
+    NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: host.value)
+    try await waitUntil(interval: .milliseconds(10)) { address != nil }
+    #expect(address == host.pageURL)
 }
 
 @Test(arguments: [false, true]) @MainActor
@@ -603,4 +789,58 @@ func littleWindowHistoryFollowsOnlyTheActivePage() {
     #expect(!model.canGoBack && !model.canGoForward)
     model.updateHistory(active: "gone", tabs: rows)
     #expect(!model.canGoBack && !model.canGoForward)
+}
+
+@Test(arguments: ["Default", "Profile 1", "Without spaces"]) @MainActor
+func littleWindowCommandLinkUsesTheDestinationShownInTheBar(profile: String) async throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    let origin = Runtime(windowID: "origin", awaitingInitialTabStrip: true)
+    let main = LittleWindowNavigationHost()
+    main.closing = false
+    main.browserReady = false
+    origin.host = try #require(main as? any ARWindowHostAPI)
+    origin.adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin",
+                                       card: NSView(), seedLittleWindow: true, session: session)
+    origin.workspace = WorkspaceAdapter(windowID: "origin", session: session)
+    origin.snapshot = try session.queue.sync { try #require(session.store).snapshot(windowId: "origin") }
+    let page = LittleWindowNavigationHost()
+    page.closing = false
+    page.profile = profile
+    let popup = PopupHost()
+    let source = try #require(page as? any ARWindowHostAPI)
+    popup.host = source
+    popup.rootView.addSubview(popup.card)
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: profile,
+                                           frame: .zero, url: nil, commandBarVisible: false)
+    defer { controller.close(archive: false); popup.littleWindow = nil }
+    let space = profile == "Default" ? "little-reading" : "named"
+    controller.apply(openIn: .space(space), rememberFrame: false, closeAfter: true)
+    let url = "https://example.test/result"
+    var calls = 0
+    let delegate: any ARWindowHostDelegate = popup
+    delegate.windowHost?(source, openLittleLink: url) { destination, row in
+        calls += 1
+        let snapshot = session.queue.sync { session.store!.snapshot(windowId: "origin") }
+        if profile == "Without spaces" {
+            #expect(destination === source && row == nil)
+            #expect(snapshot.shownSpaceId == "little-work")
+        } else {
+            #expect(destination === origin.host && destination.profileDirectory() == profile)
+            #expect(snapshot.shownSpaceId == space && snapshot.selectedId == row)
+            #expect(snapshot.spaces.first { $0.id == space }?.today.first { $0.id == row }?.url == url)
+        }
+        return nil
+    }
+    try await waitUntil(interval: .milliseconds(10)) { calls == 1 }
+    try await waitUntil(interval: .milliseconds(10)) {
+        session.queue.sync {
+            !session.store!.snapshot(windowId: "origin").spaces.contains { $0.today.contains { $0.url == url } }
+        }
+    }
+    #expect(page.closeRequests == 0)
 }

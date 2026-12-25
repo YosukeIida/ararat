@@ -23,12 +23,10 @@ use super::{
 };
 
 mod batches;
-mod checkpoint;
 mod initial_publish;
 pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
 mod rebase;
 mod review;
-pub use initial_publish::{InitialRole, Publication, PublicationStep};
 pub(crate) use rebase::stored_repair;
 pub(crate) use review::retry_after_update;
 use rebase::{rebase_intents, repair_local, replay};
@@ -427,6 +425,59 @@ fn local_only(op: &Op) -> bool {
     }
 }
 
+fn stored_body(tx: &Transaction<'_>, kind: Kind, id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT body FROM records WHERE kind = ?1 AND id = ?2",
+            params![kind.as_str(), id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn selection_view(tx: &Transaction<'_>, ops: &[Op]) -> Result<Option<Workspace>> {
+    let mut selected_items = BTreeSet::new();
+    let mut new_items = BTreeMap::new();
+    for op in ops {
+        match op {
+            Op::Put(Record::Window(_)) | Op::Delete(Kind::Window, _)
+            | Op::Put(Record::FolderState { .. }) | Op::Delete(Kind::FolderState, _) => {}
+            Op::Put(Record::LastSelected { item, .. }) => { selected_items.insert(item.clone()); }
+            Op::Delete(Kind::LastSelected, id) => { selected_items.insert(id.clone()); }
+            Op::Put(Record::Item(item)) => { new_items.insert(item.id.clone(), item.clone()); }
+            _ => return Ok(None),
+        }
+    }
+    let mut view = Workspace::default();
+    for id in &selected_items {
+        if let Some(body) = stored_body(tx, Kind::LastSelected, id)? {
+            let Ok(record) = Record::parse(Kind::LastSelected, id, &body) else { return Ok(None); };
+            view.apply(&Op::Put(record));
+        }
+    }
+    let mut loaded_items = BTreeSet::new();
+    for (id, new) in &new_items {
+        let Some(body) = stored_body(tx, Kind::Item, id)? else { return Ok(None); };
+        let Ok(Record::Item(old)) = Record::parse(Kind::Item, id, &body) else { return Ok(None); };
+        let mut normalized = old.clone();
+        normalized.lifecycle = new.lifecycle;
+        normalized.lifecycle_changed_at = new.lifecycle_changed_at;
+        if old.lifecycle != Lifecycle::Unloaded || new.lifecycle != Lifecycle::Open || normalized != *new {
+            return Ok(None);
+        }
+        view.apply(&Op::Put(Record::Item(old)));
+        loaded_items.insert(id.clone());
+    }
+    for id in selected_items {
+        if loaded_items.contains(&id) { continue; }
+        if let Some(body) = stored_body(tx, Kind::Item, &id)? {
+            let Ok(record @ Record::Item(_)) = Record::parse(Kind::Item, &id, &body) else { return Ok(None); };
+            view.apply(&Op::Put(record));
+        }
+    }
+    Ok(Some(view))
+}
+
 pub(crate) fn write(
     tx: &Transaction<'_>,
     ops: &[Op],
@@ -436,13 +487,27 @@ pub(crate) fn write(
         if ops.iter().all(local_only) {
             return storage::write_ops(tx, ops, true);
         }
-        let before = storage::load(tx)?;
-        storage::write_ops(tx, ops, true)?;
-        return super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()));
+        if let Some(before) = selection_view(tx, ops)? {
+            let mut after = before.clone();
+            for op in ops { after.apply(op); }
+            storage::write_ops(tx, ops, true)?;
+            return super::replica::capture(tx, &before, &after, storage.and_then(|p| p.clock()));
+        }
+        return write_captured(tx, ops, storage);
     }
     write_edits(tx, ops, storage)?;
     if ops.iter().all(local_only) { return Ok(()); }
     prune_clear(tx, storage, None)
+}
+
+pub(in crate::sync) fn write_captured(
+    tx: &Transaction<'_>,
+    ops: &[Op],
+    storage: Option<&dyn PinStorage>,
+) -> Result<()> {
+    let before = storage::load(tx)?;
+    storage::write_ops(tx, ops, true)?;
+    super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()))
 }
 
 fn queued_clear(db: &Connection) -> Result<Vec<String>> {
@@ -1141,36 +1206,8 @@ impl Store {
         })
     }
 
-    pub fn sync_archive_view(&self, mut workspace: Workspace) -> Result<Workspace> {
-        if !self.sync_enabled() {
-            return Ok(workspace);
-        }
-        let Some(reading) = self.pins.as_ref().and_then(|p| p.clock()) else {
-            return Ok(workspace);
-        };
-        self.sync_transaction(move |tx| {
-            if let Some(now) = sample(tx)?.and_then(|sample| sample.corrected_time(&reading)) {
-                let pending = pending_stamps(tx)?;
-                workspace.last_selected = storage::load(tx)?.last_selected;
-                workspace = workspace
-                    .derive_sync_archive(now, &pending)
-                    .map_err(|e| invalid(&e.0))?;
-            }
-            Ok(workspace)
-        })
-    }
-
     pub fn replica_clear_preview(&self, mut view: Workspace, profile: Option<&Profile>) -> Vec<String> {
         Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile))
-    }
-
-    pub fn sync_clear_preview(
-        &self,
-        workspace: Workspace,
-        profile: Option<&Profile>,
-    ) -> Result<Vec<String>> {
-        let mut view = self.sync_archive_view(workspace)?;
-        Ok(Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile)))
     }
 
     pub(super) fn archive_ids(view: &mut Workspace, waiting: &HashSet<String>, include: impl Fn(&Workspace, &str) -> bool) -> Vec<String> {
@@ -1202,126 +1239,18 @@ impl Store {
         ids.into_iter().filter(|id| seen.insert(*id)).cloned().collect()
     }
 
-    pub fn confirm_clear(&self, items: Vec<String>) -> Result<Option<Workspace>> {
-        self.advance_clear(Some(items))
-    }
-
-    pub fn sync_advance_clear(&self) -> Result<Option<Workspace>> {
-        self.advance_clear(None)
-    }
-
-    fn advance_clear(&self, listed: Option<Vec<String>>) -> Result<Option<Workspace>> {
+    pub fn confirm_clear(&self, mut items: Vec<String>) -> Result<Option<Workspace>> {
         let platform = self.pins.clone();
         self.sync_transaction(move |tx| {
-            let mut confirmed = None;
-            if let Some(mut items) = listed {
-                let synced = Scope::read(tx)?.is_some();
-                let mut view = if synced { clear_view(tx, platform.as_deref(), None)? } else { storage::load(tx)? };
-                let archived: HashSet<_> = Self::archive_ids(&mut view, &Default::default(), |_, _| true).into_iter().collect();
-                items.retain(|id| archived.contains(id));
-                if items.is_empty() {
-                    return Ok(None);
-                }
-                if !synced {
-                    let ops = view.delete_archive_ids(items, true);
-                    write(tx, &ops, platform.as_deref())?;
-                    return Ok(Some(storage::load(tx)?));
-                }
-                items.sort_unstable();
-                confirmed = Some(view);
-                tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0) ON CONFLICT(only_row) DO NOTHING", [])?;
-                let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1)
-                    ON CONFLICT(item) DO UPDATE SET ordinal = (SELECT MAX(ordinal) + 1 FROM sync_clear)
-                    WHERE ordinal <= (SELECT staged FROM sync_clear_cursor)")?;
-                for item in items {
-                    insert.execute([item])?;
-                }
-            }
-            let platform = platform.ok_or_else(|| invalid("Independent sync pins are required"))?;
-            let cursor: Option<(i64, i64)> = tx
-                .query_row("SELECT verified, staged FROM sync_clear_cursor", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .optional()?;
-            let Some((mut verified, staged)) = cursor else {
+            let mut view = storage::load(tx)?;
+            let archived: HashSet<_> = Self::archive_ids(&mut view, &Default::default(), |_, _| true).into_iter().collect();
+            items.retain(|id| archived.contains(id));
+            if items.is_empty() {
                 return Ok(None);
-            };
-            let pins = Pins::check(tx, Some(platform.as_ref()))?;
-            if is_fenced(tx)? {
-                return Err(invalid("This sync incarnation is fenced"));
             }
-            let state = load_state(tx)?;
-            if staged > verified {
-                let deleted = deleted_items(&state);
-                let mut pending = BTreeSet::new();
-                scan_pending(tx, |edit| {
-                    if !edit.newer && edit.key.kind == "item" && edit.after.is_none() {
-                        pending.insert(edit.key.id.clone());
-                    }
-                    Ok(())
-                })?;
-                let mut sent = tx.prepare_cached("SELECT item FROM sync_clear WHERE ordinal > ?1 AND ordinal <= ?2")?;
-                for row in sent.query_map([verified, staged], |r| r.get::<_, String>(0))? {
-                    let id = row?;
-                    if !deleted.contains(&id) && pending.contains(&id) {
-                        return Ok(None);
-                    }
-                }
-                verified = staged;
-            }
-            let mut select = tx.prepare_cached(
-                "SELECT ordinal, item FROM sync_clear WHERE ordinal > ?1 ORDER BY ordinal LIMIT 64",
-            )?;
-            loop {
-                let page: Vec<(i64, String)> = select
-                    .query_map([verified], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<std::result::Result<_, _>>()?;
-                let Some((last, _)) = page.last() else {
-                    tx.execute("DELETE FROM sync_clear", [])?;
-                    tx.execute("DELETE FROM sync_clear_cursor", [])?;
-                    pins.write(tx, platform.as_ref())?;
-                    return Ok(None);
-                };
-                let local = match &confirmed {
-                    Some(view) => view,
-                    None => confirmed.insert(clear_view(tx, Some(platform.as_ref()), None)?),
-                };
-                let mut ids: Vec<_> = page.iter()
-                    .filter(|(_, id)| local.is_archived(id))
-                    .map(|(_, id)| id.clone()).collect();
-                if ids.is_empty() {
-                    verified = *last;
-                    continue;
-                }
-                let roots: BTreeSet<_> = ids.iter().filter_map(|id| {
-                    local.ancestors(id)
-                        .filter(|item| matches!(item.kind, ItemKind::Folder | ItemKind::Split { .. }) && local.is_archived(&item.id))
-                        .last()
-                }).map(|item| &item.id).collect();
-                if !roots.is_empty() {
-                    tx.execute("DELETE FROM sync_clear WHERE ordinal <= ?1", [verified])?;
-                    let tree = SidebarTree::new(local);
-                    let mut claim = tx.prepare_cached(
-                        "UPDATE sync_clear SET ordinal = ?1 WHERE item = ?2 AND ordinal > ?3",
-                    )?;
-                    for root in roots {
-                        for item in std::iter::once(&local.items[root]).chain(tree.archived_members(root)) {
-                            if local.is_archived(&item.id) && claim.execute(params![verified, item.id, last])? > 0 {
-                                ids.push(item.id.clone());
-                                verified -= 1;
-                            }
-                        }
-                    }
-                }
-                let ops = local.archive_delete_ops(&ids);
-                tx.execute(
-                    "UPDATE sync_clear_cursor SET verified = ?1, staged = ?2",
-                    params![verified, last],
-                )?;
-                write_edits(tx, &ops, Some(platform.as_ref()))?;
-                repair_local(tx, &state)?;
-                return Ok(Some(storage::load(tx)?));
-            }
+            let ops = view.delete_archive_ids(items, true);
+            write(tx, &ops, platform.as_deref())?;
+            Ok(Some(storage::load(tx)?))
         })
     }
 
@@ -1586,31 +1515,6 @@ impl Store {
             .as_deref()
             .map(Pins::decode)
             .transpose()
-    }
-
-    pub fn pause_sync(&self, error: &super::Error) -> Result<()> {
-        if error.1 != crate::storage::StoreFailure::Other
-            || error.0 == LOCAL_EDIT
-            || error.0 == super::transport::SNAPSHOT_CLEANUP
-        {
-            return Ok(());
-        }
-        let reason = error.0.clone();
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
-        self.sync_transaction(move |tx| {
-            let pins = Pins::check(tx, Some(platform.as_ref()))?;
-            let changed = tx.execute(
-                "UPDATE sync_configuration SET paused = ?1 WHERE paused IS NOT ?1",
-                [&reason],
-            )?;
-            if changed > 0 {
-                pins.write(tx, platform.as_ref())?;
-            }
-            Ok(())
-        })
     }
 
     pub fn fence_restored_sync(&self) -> Result<()> {

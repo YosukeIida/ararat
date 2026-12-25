@@ -12,11 +12,10 @@ enum Action {
     Move,
     Space,
     Retire,
-    Clear,
 }
 use Action::*;
 
-const ACTIONS: [Action; 7] = [Archive, Restore, Delete, Move, Space, Retire, Clear];
+const ACTIONS: [Action; 6] = [Archive, Restore, Delete, Move, Space, Retire];
 
 #[derive(Clone, Copy, Debug)]
 enum Shape {
@@ -73,20 +72,6 @@ fn act(w: &mut World, i: usize, tab: &str, action: Action) -> bool {
             w.delete_second_profile(i).unwrap();
             return true;
         }
-        Clear if archived => {
-            let profile = mac.workspace.archive_display_profile(&root);
-            let ids = mac
-                .store()
-                .sync_clear_preview(mac.workspace.clone(), profile.as_ref())
-                .unwrap();
-            if !ids.contains(&root) {
-                return false;
-            }
-            if let Some(next) = mac.store().confirm_clear(ids).unwrap() {
-                mac.workspace = next;
-            }
-            return true;
-        }
         _ => return false,
     };
     let Ok(ops) = ops else {
@@ -109,7 +94,7 @@ enum Timing {
 }
 
 fn needs_archive(a: Action) -> bool {
-    matches!(a, Restore | Delete | Clear)
+    matches!(a, Restore | Delete)
 }
 
 fn run(
@@ -197,17 +182,6 @@ fn run(
         w.reopen(i);
     }
     w.converge()?;
-    for i in 0..2 {
-        w.reopen(i);
-        if let Some(next) = w.macs[i]
-            .store()
-            .sync_advance_clear()
-            .map_err(at("clear"))?
-        {
-            w.macs[i].workspace = next;
-        }
-    }
-    w.converge()?;
     for mac in &w.macs {
         assert!(mac.store().sync_pending().unwrap().reviews.is_empty());
     }
@@ -245,7 +219,7 @@ fn sweep(timing: Timing) {
     }
     assert_eq!(failed, 0);
     if !matches!(timing, Timing::Serial) {
-        assert_eq!(pairs, 147);
+        assert_eq!(pairs, 108);
     }
 }
 

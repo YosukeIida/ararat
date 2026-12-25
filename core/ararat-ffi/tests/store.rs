@@ -12,6 +12,33 @@ use rusqlite::Connection;
 const FIXTURE: &str = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
 
 #[test]
+fn little_window_closed_without_a_space_survives_reopen_and_restores_in_its_profile() {
+    let path = fresh_db("little-without-space");
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.create_space("w".into(), "Home".into(), "home".into()).unwrap();
+    store.register_regular_profiles(vec!["Work".into()]).unwrap();
+    let url = "https://little.test/";
+    let closed = store.archive_little_window("w".into(), "Work".into(), url.into(), "Little".into()).unwrap();
+    assert!(closed.archive.is_empty());
+    assert_eq!(closed.spaceless_archives.len(), 1);
+    assert_eq!(closed.spaceless_archives[0].profile.directory, "Work");
+    assert_eq!(closed.spaceless_archives[0].tab_count, 1);
+    drop(store);
+
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.create_space_in_profile("w".into(), "New".into(), "new".into(), "Work".into()).unwrap();
+    let shown = store.show_space_selecting("w".into(), "new".into()).unwrap();
+    assert_eq!(shown.archive.len(), 1);
+    let row = &shown.archive[0];
+    assert_eq!(row.url, url);
+    assert_eq!(row.title, "Little");
+    let restored = store.restore_item("w".into(), row.id.clone(), None).unwrap();
+    assert_eq!(restored.selected_id.as_ref(), Some(&row.id));
+    assert_eq!(restored.shown_space_id.as_deref(), Some("new"));
+    assert!(restored.archive.is_empty());
+}
+
+#[test]
 fn clearing_the_visible_archive_keeps_each_spaceless_profiles_tabs() {
     let store = WorkspaceStore::open(fresh_db("archive-counts").display().to_string()).unwrap();
     store.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
@@ -1996,6 +2023,7 @@ fn private_workspace_is_volatile_isolated_and_rejects_persistent_operations() {
     assert!(snapshot.spaces[0].pinned.is_empty() && snapshot.spaces[0].favorites.is_empty());
     assert!(other.snapshot("w".into()).spaces[0].today.is_empty());
     assert!(one.import_arc_sidebar("w".into(), today_fixture(), None, None, None, None, None).is_err());
+    assert!(one.archive_little_window("w".into(), "Default".into(), "https://private.example/".into(), "Private".into()).is_err());
     assert!(one.create_space("w".into(), "x".into(), "x".into()).is_err());
     assert!(one.create_folder("w".into(), "f".into(), "f".into(), "private:today".into(), 0, vec![]).is_err());
     assert!(one.move_item("w".into(), id.clone(), "private:pinned".into(), 0, false).is_err());

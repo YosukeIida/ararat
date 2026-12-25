@@ -313,3 +313,25 @@ fn a_database_written_by_0_0_9_keeps_every_local_record() {
     drop(db);
     assert!(!sync_support::reopen(&path).0.sync_update_notice().unwrap());
 }
+
+#[test]
+fn updating_ends_an_unfinished_clear_and_keeps_its_tabs_in_archive() {
+    use ararat_core::model::Profile;
+    let path = sync_support::temporary("unfinished-clear");
+    let (db, mut ws) = sync_support::reopen(&path);
+    db.write_confirmed(ws.create_space("w", "Home", "home").unwrap()).unwrap();
+    db.write_confirmed(ws.create_tab("w", "https://wait.test").unwrap()).unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    db.write_confirmed(ws.archive_item(&id).unwrap()).unwrap();
+    drop(db);
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute("INSERT INTO sync_clear (item) VALUES (?1)", [&id]).unwrap();
+    sql.execute_batch("INSERT INTO sync_clear_cursor VALUES (1,0,0);
+        INSERT INTO sync_previous_local VALUES (x'01', x'0203', x'0405'); PRAGMA user_version=9;").unwrap();
+    let (db, ws) = sync_support::reopen(&path);
+    let n = |t: &str| sql.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!((n("sync_clear"), n("sync_clear_cursor"), n("sync_previous_local")), (0, 0, 1));
+    assert!(ws.is_archived(&id));
+    assert_eq!(db.replica_clear_preview(ws, Some(&Profile::Default)), [id.clone()]);
+    assert!(!db.confirm_clear(vec![id.clone()]).unwrap().unwrap().items.contains_key(&id));
+}

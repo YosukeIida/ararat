@@ -4,7 +4,7 @@ title: Today に多くのタブがあるときの Clear Today を速くする
 status: To Do
 assignee: []
 created_date: '2026-12-16T20:25:47Z'
-updated_date: '2026-12-24T20:23:59Z'
+updated_date: '2026-12-25T17:07:30Z'
 labels:
   - unit:clear-today-speed
 dependencies:
@@ -29,3 +29,9 @@ Clear Today は，タブが増えると急に遅くなる．同期とは関係�
 - [ ] #4 処理の間にウィンドウの操作が止まるかどうかが報告されている
 - [ ] #5 選択の移り先，取り消し，履歴の結果が修正の前と変わらない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 原因の一部は直っている（全体の検査は 1 回だけ）．残る候補は，1 行ごとの全ウインドウの走査と，次に選ぶタブの線形の探索（edit.rs の archive_today，finish_listed_item）．着手の時に測り直す
+<!-- SECTION:NOTES:END -->

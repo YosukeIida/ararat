@@ -1,10 +1,10 @@
 ---
 id: TASK-160
 title: 'Little Window: 新しいタブで開くリンクを同じ Little Window で開き，戻れるようにする'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-23T18:33:05Z'
-updated_date: '2026-12-24T22:39:42Z'
+updated_date: '2026-12-25T10:20:25Z'
 labels:
   - unit:little-window-links
 dependencies: []
@@ -23,11 +23,11 @@ owner の決定（2026-12-24）．target=_blank のリンクは本体のタブ�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Little Window で，元のページと連携しない target=_blank のリンクを押すと，同じ Little Window で開き，Back で元のページに戻れる
-- [ ] #2 バーに Back と Forward があり，履歴が無い時は無効になる．キーボードと VoiceOver で使える
-- [ ] #3 window.open，rel=opener，フォームの送信（target=_blank），iframe の中の _blank のリンクは別の Little Window で開き，opener と送信内容が失われない
-- [ ] #4 ⌘クリックは，バーの Open in が示す既定の行き先の Space にタブを開き，本体がその Space に切り替わる．プロファイルが違っても同じ．そのプロファイルの Space が無い時は，そのプロファイルの新しい Little Window で開く
-- [ ] #5 設計書と調査の文が，新しい動作に変わっている
+- [x] #1 Little Window で，元のページと連携しない target=_blank のリンクを押すと，同じ Little Window で開き，Back で元のページに戻れる
+- [x] #2 バーに Back と Forward があり，履歴が無い時は無効になる．キーボードと VoiceOver で使える
+- [x] #3 window.open，rel=opener，フォームの送信（target=_blank），iframe の中の _blank のリンクは別の Little Window で開き，opener と送信内容が失われない
+- [x] #4 ⌘クリックは，バーの Open in が示す既定の行き先の Space にタブを開き，本体がその Space に切り替わる．プロファイルが違っても同じ．そのプロファイルの Space が無い時は，そのプロファイルの新しい Little Window で開く
+- [x] #5 設計書と調査の文が，新しい動作に変わっている
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -50,4 +50,6 @@ VM で見る: リンク先の window.opener が無いこと，本体のタブを
 2026-12-25: 親の直しを Codex が確認し，統合を止める指摘は無し（reports/review-160-fix.txt）．Swift 34 件が合格．残りは engine の build と VM．積んだ事: 試験用の偽の host は，Browser を作る待ちの間に窓を閉じた時を試せない
 
 2026-12-25: macOS 27 の VM で，手順の表の全部と，opener が渡らないこと，本体にタブが無い時の⌘クリックが合格．残りは次の Preview の後の統合
+
+2026-12-25: 条件を 1 つずつ develop（7d8dd944）の試験と記録に照合した（reports/match-criteria-1225.txt）．VoiceOver はラベルをコードで確かめた．操作した記録は無い．
 <!-- SECTION:NOTES:END -->
