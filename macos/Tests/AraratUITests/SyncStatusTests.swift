@@ -1251,6 +1251,25 @@ func replicaSchedulesEditsAndWake() async throws {
 }
 
 @Test @MainActor
+func ownerEditAdvancesTheNextVisitSend() throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.unsent = 1
+    store.progress = .wait(retryAtSeconds: 1300, relayNowSeconds: 1000)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    sync.tick(now: start)
+    store.unsent = 2
+    store.sent = []
+    store.progress = .current
+    sync.tick(edited: true, now: start + .seconds(1))
+    sync.tick(now: start + .seconds(3))
+    #expect(store.sent == [])
+    sync.tick(now: start + .seconds(4))
+    #expect(store.sent == [2])
+}
+
+@Test @MainActor
 func flushSendsDuringEditWindow() throws {
     let (path, platform, store, slot) = try statusParts()
     store.recordPolls = true

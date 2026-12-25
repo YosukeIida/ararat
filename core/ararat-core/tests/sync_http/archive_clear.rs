@@ -149,3 +149,30 @@ fn quick_new() {
     b.sync(&relay, NOW + 101);
     assert!(!a.view().items.contains_key(&id));
 }
+
+#[test]
+fn activity_before_unseen_timer_and_clear() {
+    for restore in [false, true] {
+        let (relay, a, b, id) = pair();
+        let late = a.view().last_selected[&id] + 31 * 86_400_000;
+        if restore {
+            b.edit(|w| w.archive_item(&id).unwrap());
+            b.sync(&relay, NOW + 60);
+            b.edit(|w| w.restore_item("w", &id).unwrap());
+        }
+        b.edit(|w| w.select_item_at("w", &id, late).unwrap());
+        b.sync(&relay, NOW + 120);
+        a.edit(|w| {
+            let mut ops = if restore { w.rename_tab(&id, "keep").unwrap() } else { Vec::new() };
+            ops.extend(w.auto_archive(late).unwrap());
+            ops
+        });
+        assert!(a.view().is_archived(&id));
+        a.clear();
+        a.sync(&relay, NOW + 180);
+        b.sync(&relay, NOW + 181);
+        assert!(b.view().items.contains_key(&id), "deleted, restore={restore}");
+        assert!(!b.view().is_archived(&id), "restore={restore}");
+        if restore { assert_eq!(b.view().items[&id].title.as_deref(), Some("keep")); }
+    }
+}

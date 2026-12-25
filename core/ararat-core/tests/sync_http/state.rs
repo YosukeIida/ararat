@@ -40,6 +40,9 @@ fn start(db: &Connection, pins: &MemoryPins, key: Digest) {
     install_floor(db, pins, key, 0);
 }
 fn install_floor(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64) {
+    install_members(db, pins, key, floor, &[A, B]);
+}
+fn install_members(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64, members: &[Digest]) {
     use ararat_core::sync::catchup::continuity::{HeadCut, Source, verify};
     let directory = Directory {
         base: [8; 32],
@@ -47,7 +50,7 @@ fn install_floor(db: &Connection, pins: &MemoryPins, key: Digest, floor: u64) {
     };
     let pin = StatePin::from_trusted(
         &initial(),
-        vec![(public_key(&A), [1; 16]), (public_key(&B), [2; 16])],
+        members.iter().enumerate().map(|(i, k)| (public_key(k), [i as u8 + 1; 16])).collect(),
         &directory,
         device(&key),
     )
