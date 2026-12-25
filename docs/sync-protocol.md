@@ -152,6 +152,10 @@ In the [state protocol](sync-redesign.md), replacing a copy older than the colle
 
 When a removed Mac rejoins, the initial merge preview counts tabs still on that Mac as additions even if another Mac deleted them while it was away, so approving the merge can bring those tabs back.
 
+A profile deletion can race with a tab added on another Mac. The tab then appears in Archive without a Space, while the shared record remains live. On rejoin, the preview keeps the tab ID if the local workspace, the previous replica of this group, and the current group agree on the tab ID, profile ID, and profile deletion. The preview still asks about conflicting URLs. Without that history, it keeps the two tabs separate even if their URLs match.
+
+If the group records a deletion of that tab, the preview respects it when the URL, saved title, and custom title match the previous replica. It preserves a local edit as a new tab.
+
 Before upload or retry, verify the reachable roster from the pin. Send only authorized current-epoch ciphertext. Surviving writers reconcile against the signed old cutoff and automatically rebase valid pending edits (§4). A removed writer keeps its local copy. The branch limit in §1 applies.
 
 An active administrator or provisional recovery candidate verifies the roster, pins and available checkpoint and tail, then acquires the exclusive lease (§8). The relay reserves the rotation budget and freezes its current heads. Verify the final delta from the frozen checkpoint through every head. For recover-rotate, apply §9 to the frozen roster before preparing handoffs. Include the recovering Mac in the new roster. Generate independent `E` and `R`, sign the resulting rotation manifest, and build the new verifiers, recovery capsule and HPKE handoffs for survivors and new members. A recovery candidate binds the manifest with the current recovery-admission signature.
