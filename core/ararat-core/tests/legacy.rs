@@ -17,6 +17,8 @@ mod sync_batches_legacy;
 mod sync_generations_legacy;
 #[path = "legacy/sync_rebase.rs"]
 mod sync_rebase_legacy;
+#[path = "legacy/sync_stop.rs"]
+mod sync_stop_legacy;
 
 #[path = "legacy/sync_tree.rs"]
 mod sync_tree_legacy;
