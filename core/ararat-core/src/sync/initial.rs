@@ -353,6 +353,7 @@ pub(super) fn preview_with_mapping(
 
 #[derive(Default)]
 pub(super) struct Rejoin {
+    remove_or_archive: usize,
     pub(super) removed: BTreeSet<Key>,
     pub(super) stranded: BTreeSet<String>,
     restored: BTreeMap<String, bool>,
@@ -431,7 +432,7 @@ fn reconcile_rejoin(
         });
     }
     local.repair_tree();
-    Ok(Rejoin { removed, restored, stranded, unmatched })
+    Ok(Rejoin { removed, restored, stranded, unmatched, remove_or_archive: 0 })
 }
 
 fn preview_state(
@@ -463,6 +464,7 @@ fn preview_state(
         .filter(|(_, item)| item.operation.verb == Verb::Delete)
         .map(|(key, _)| key)
         .collect();
+    let before_rejoin = local;
     let mut rejoin = Rejoin::default();
     let mut rejoined;
     let local = if let Some(previous) = previous_state {
@@ -984,7 +986,8 @@ fn preview_state(
                             right["membership"] = left["membership"].clone();
                         }
                     }
-                } else if left["state"] != right["state"] {
+                }
+                if left["state"] != right["state"] {
                     for field in ["state", "membership", "source_today", "archived_at"] {
                         left[field] = right[field].clone();
                     }
@@ -1041,6 +1044,21 @@ fn preview_state(
     too_large.extend(implicit.difference(&original_exclusions).cloned());
     if conflicts.is_empty() && too_large.is_empty() {
         super::merge::validate_initial(&shown, &batches)?;
+    }
+    if previous_state.is_some() {
+        let mut merged = remote_refs.items;
+        merged.extend(items(&additions)?);
+        let lost = before_rejoin.items.values().filter(|item| {
+            if matches!(item.kind, ItemKind::Container)
+                || original_exclusions.contains(&Key::v1("item", &item.id)) { return false; }
+            let archived = before_rejoin.is_archived(&item.id);
+            let retained = |id: &String| merged.get(id).is_some_and(|after| {
+                archived || !inherited_archive(after, &merged)
+            });
+            !retained(&item.id) && !mapping.ids.get(&item.id).is_some_and(retained)
+        });
+        rejoin.remove_or_archive = rejoin.removed.iter().filter(|key| key.kind == "space").count()
+            + lost.count();
     }
     let markers: BTreeSet<_> = shown
         .keys()
