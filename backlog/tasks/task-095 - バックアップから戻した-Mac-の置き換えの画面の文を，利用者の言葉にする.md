@@ -1,10 +1,10 @@
 ---
 id: TASK-095
 title: バックアップから戻した Mac の置き換えの画面の文を，利用者の言葉にする
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-18T07:01:58Z'
-updated_date: '2026-12-25T01:42:41Z'
+updated_date: '2026-12-25T01:52:14Z'
 labels:
   - unit:restored-mac-text
 dependencies: []
@@ -34,4 +34,6 @@ replacepins-1.md の画面案を design が採った（replace-design-1.md）．
 2026-12-25: 子（Codex）に渡した．土台は Preview の後の同期の仕事をまとめた版（after-sync）
 
 2026-12-25: 見出しと「Checking sync history…」は入った（6117a838）．通常の本文は，今は無い操作を案内する then choose how to merge your workspaces. を外し，This Mac was restored from a backup. It can’t send edits yet. Review the replacement to reconnect this Mac. にする（親の判断．ownerに報告）．履歴が足りない時は，誤りの種類を 1 つ足して見分ける
+
+2026-12-25: 仕上げが完了（6154f0e6）．確認済みの履歴に届かない時の種類 ReplacementHistoryNotCovered を足した．Rust 265 件が合格．残りは Swift の試験と，画面の確認
 <!-- SECTION:NOTES:END -->
