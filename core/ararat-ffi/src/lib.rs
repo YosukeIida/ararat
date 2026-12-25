@@ -3321,6 +3321,39 @@ mod tests {
         drop(store);
     }
 
+    fn favorite_split_round_trip(whole: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.sqlite");
+        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let space = store.create_space("w".into(), "Work".into(), "work".into()).unwrap();
+        let favorites = space.spaces[0].favorites_id.clone().unwrap();
+        let favorite = |url: &str| {
+            let id = store.create_tab("w".into(), url.into()).unwrap().selected_id.unwrap();
+            store.move_item("w".into(), id.clone(), favorites.clone(), 0, false).unwrap();
+            id
+        };
+        let dragged = favorite("https://a.example");
+        let target = favorite("https://b.example");
+        store.select_item("w".into(), target.clone()).unwrap();
+        let change = store.make_split("w".into(), dragged, target.clone(), SplitSide::Right).unwrap();
+        let id = if whole { change.split } else { target };
+        let archived = store.archive_item("w".into(), id.clone()).unwrap();
+        let entry = archived.archive.iter().find(|entry| entry.id == id).unwrap();
+        assert_eq!(entry.tab_count, if whole { 2 } else { 1 });
+        let restored = store.restore_item("w".into(), id, None).unwrap();
+        assert!(restored.archive.is_empty());
+    }
+
+    #[test]
+    fn favorite_split_archive() {
+        favorite_split_round_trip(true);
+    }
+
+    #[test]
+    fn favorite_split_pane_archive() {
+        favorite_split_round_trip(false);
+    }
+
     #[test]
     fn showing_space_selects_split_member_and_allows_favorite() {
         let temp = tempfile::tempdir().unwrap();
