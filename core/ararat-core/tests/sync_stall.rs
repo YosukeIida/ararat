@@ -1044,6 +1044,8 @@ fn failures(search: Search, seeds: std::ops::Range<u64>) -> Vec<String> {
         }
     });
     found.into_inner().unwrap().into_values().collect()
+}
+
 #[test]
 fn deleting_a_profile_without_pins_clears_the_route_to_its_space() {
     let mut world = World::new(2);
