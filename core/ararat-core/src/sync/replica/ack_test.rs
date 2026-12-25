@@ -2400,3 +2400,42 @@ fn rejoin_keeps_a_restored_tab_that_expired_again() -> Result<()> {
     assert!(review.added.contains(&Key::v1("item", &review.mapping.id(&tab))));
     Ok(())
 }
+
+#[test]
+fn rejoin_keeps_the_remaining_panes_of_an_edited_deleted_split() -> Result<()> {
+    use crate::model::SplitSide;
+    use crate::sync::initial::replica_preview;
+    let mut base = rejoin_workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    let third = base.add_split_pane(&split.pane, SplitSide::Right).unwrap().1.pane;
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+    let mut shared = base.clone();
+    shared.archive_item(&split.split).unwrap();
+    shared.delete_archive_item(&split.split).unwrap();
+    let mut deleted = prior.clone();
+    publish_rejoin(&mut deleted, &base, &shared, 2, None)?;
+    let mut collected = deleted.clone();
+    for id in [&split.split, &tab, &split.pane, &third] {
+        collected.replace_verified(vec![], "item", id)?;
+    }
+    for edit in ["none", "rename", "separate", "reorder"] {
+        let mut local = base.clone();
+        match edit {
+            "rename" => { local.rename_tab(&third, "Edited").unwrap(); }
+            "separate" => { local.separate_pane(&third).unwrap(); }
+            "reorder" => { local.move_pane(&third, false).unwrap(); }
+            _ => {}
+        }
+        for remote in [&deleted, &collected] {
+            let review = replica_preview([1; 16], &local, &Default::default(), remote, Some(&prior))?;
+            assert!(review.ready());
+            for id in [&split.split, &tab, &split.pane, &third] {
+                let key = Key::v1("item", &review.mapping.id(id));
+                assert_eq!(review.added.contains(&key), edit != "none", "{edit} {id}");
+            }
+        }
+    }
+    Ok(())
+}
