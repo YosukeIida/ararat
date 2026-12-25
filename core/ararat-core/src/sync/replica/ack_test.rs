@@ -2338,6 +2338,11 @@ fn rejoin_keeps_added_panes_in_their_split() -> Result<()> {
     rejoin_edited_split("add")
 }
 
+#[test]
+fn rejoin_keeps_added_panes_when_the_space_disappears() -> Result<()> {
+    rejoin_edited_split("delete space")
+}
+
 fn rejoin_edited_split(edit: &str) -> Result<()> {
     use crate::model::SplitSide;
     use crate::sync::initial::replica_preview;
@@ -2357,7 +2362,11 @@ fn rejoin_edited_split(edit: &str) -> Result<()> {
         ids.push(pane);
     }
     let mut shared = base.clone();
-    shared.archive_item(&split.split).unwrap();
+    if edit == "delete space" {
+        shared.delete_space("extra").unwrap();
+    } else {
+        shared.archive_item(&split.split).unwrap();
+    }
     let mut remote = prior.clone();
     publish_rejoin(&mut remote, &base, &shared, 2, None)?;
     let review = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
