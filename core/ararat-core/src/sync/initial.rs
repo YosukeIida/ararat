@@ -222,6 +222,8 @@ impl Mapping {
 pub struct Preview {
     pub(super) choices: Choices,
     meet_removed: bool,
+    #[serde(skip)]
+    pub(super) rejoin: Rejoin,
     pub approved_content: Digest,
     pub heads: Vec<Head>,
     pub mapping: Mapping,
@@ -349,6 +351,89 @@ pub(super) fn preview_with_mapping(
     preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None)
 }
 
+#[derive(Default)]
+pub(super) struct Rejoin {
+    pub(super) removed: BTreeSet<Key>,
+    pub(super) stranded: BTreeSet<String>,
+    restored: BTreeMap<String, bool>,
+    unmatched: BTreeSet<String>,
+}
+
+fn reconcile_rejoin(
+    local: &mut Workspace,
+    source: &Projection,
+    previous: &State,
+    remote: &BTreeMap<String, ItemBody>,
+    shown: &Projection,
+    deleted: &BTreeSet<Key>,
+) -> Result<Rejoin> {
+    let prior = remote_records(previous);
+    let mut removed = BTreeSet::new();
+    let mut restored = BTreeMap::new();
+    let prior_items = items(&prior)?;
+    let mut deleted_spaces = BTreeSet::new();
+    for key in deleted.iter().filter(|k| k.kind == "space") {
+        let (Some(raw), Some(old)) = (source.get(key), prior.get(key)) else { continue };
+        let current: records::SpaceBody = serde_json::from_slice(raw)?;
+        let old: records::SpaceBody = serde_json::from_slice(old)?;
+        if current == old { removed.insert(key.clone()); }
+        if current.profile == old.profile && current.pinned == old.pinned
+            && current.today == old.today && current.favorites == old.favorites
+        {
+            deleted_spaces.insert(&key.id);
+        }
+    }
+    let mut stranded = BTreeSet::new();
+    let mut unmatched = BTreeSet::new();
+    for (id, item) in items(source)? {
+        let key = Key::v1("item", &id);
+        let space = local.space_of(&id);
+        let gone = space.is_some_and(|s| deleted_spaces.contains(&s.id));
+        if gone { stranded.insert(id.clone()); }
+        let matches = |other: &&ItemBody| other.profile == item.profile
+            && std::mem::discriminant(&other.kind) == std::mem::discriminant(&item.kind);
+        let Some(old) = prior_items.get(&id).filter(matches) else {
+            if gone && remote.contains_key(&id) { unmatched.insert(id); }
+            continue;
+        };
+        let peer = remote.get(&id).filter(matches);
+        if !local.is_archived(&id) && inherited_archive(old, &prior_items) {
+            if let Some(peer) = peer
+                && space.is_none_or(|s| gone || shown.contains_key(&Key::v1("space", &s.id)))
+            {
+                restored.insert(id.clone(), old.same_placement(peer));
+            }
+            continue;
+        }
+        let archived_by_deletion = peer.is_some_and(|p| inherited_archive(p, remote))
+            && (gone || local.ancestors(&id).any(|a| deleted.contains(&Key::v1("item", &a.id))));
+        if deleted.contains(&key) || archived_by_deletion {
+            let mut projected = old.clone();
+            projected.retention = None;
+            projected.membership.hlc = item.membership.hlc.clone();
+            if projected == item { removed.insert(key); }
+        }
+    }
+    for key in &removed {
+        if let Some(op) = records::deletion(local, key) { local.apply(&op); }
+        if key.kind == "item" { local.last_selected.remove(&key.id); }
+    }
+    for id in &stranded {
+        let Some(item) = local.items.get(id) else { continue };
+        if item.membership.parent.as_ref().and_then(|p| local.items.get(p))
+            .is_some_and(|p| !matches!(p.kind, ItemKind::Container)) { continue; }
+        let profile = local.placement_profile(item);
+        let item = local.items.get_mut(id).unwrap();
+        item.membership.previous_parent = item.membership.parent.take();
+        item.lifecycle = crate::model::Lifecycle::Archived;
+        item.archive = profile.map(|profile| crate::model::ArchiveInfo {
+            profile, source: "tabs".into(), group: None, source_today: None,
+        });
+    }
+    local.repair_tree();
+    Ok(Rejoin { removed, restored, stranded, unmatched })
+}
+
 fn preview_state(
     group: wire::Group,
     local: &Workspace,
@@ -371,6 +456,24 @@ fn preview_state(
     let mut source = match previous {
         Some(p) => p.source.iter().cloned().collect(),
         None => records::project(local)?,
+    };
+    let deleted: BTreeSet<_> = remote
+        .winners()
+        .into_iter()
+        .filter(|(_, item)| item.operation.verb == Verb::Delete)
+        .map(|(key, _)| key)
+        .collect();
+    let mut rejoin = Rejoin::default();
+    let mut rejoined;
+    let local = if let Some(previous) = previous_state {
+        rejoined = local.clone();
+        rejoin = reconcile_rejoin(&mut rejoined, &source, previous, remote_items, &shown, &deleted)?;
+        if !rejoin.removed.is_empty() || !rejoin.stranded.is_empty() {
+            source = records::project(&rejoined)?;
+        }
+        &rejoined
+    } else {
+        local
     };
     for id in local.profile_bindings.values() {
         let key = Key::v1("profile_name", &wire::hex(&id.0));
@@ -686,12 +789,6 @@ fn preview_state(
     for key in changed_remote.keys() {
         comparison.insert(key.clone(), remote_mapping.record(key, &shown[key])?.1);
     }
-    let deleted: BTreeSet<_> = remote
-        .winners()
-        .into_iter()
-        .filter(|(_, item)| item.operation.verb == Verb::Delete)
-        .map(|(key, _)| key)
-        .collect();
     let mut collision_ids = BTreeSet::new();
     let mut shared_archive = BTreeSet::new();
     let mut extra_panes = BTreeMap::new();
@@ -732,7 +829,10 @@ fn preview_state(
         } else {
             false
         };
-        let compatible = same_retired_item || remote_items.get(id).is_some_and(|peer| {
+        let restoring = rejoin.restored.contains_key(id) && remote_items.get(id).is_some_and(|peer| {
+            mapping.record_profile(&key, &item.profile) == remote_mapping.record_profile(&key, &peer.profile)
+        });
+        let compatible = restoring || same_retired_item || remote_items.get(id).is_some_and(|peer| {
             if std::mem::discriminant(&peer.kind) != kind
                 || item.state != peer.state
                 || archived != inherited_archive(peer, remote_items)
@@ -747,7 +847,7 @@ fn preview_state(
             }
             local_owners.get(id).map(|space| mapping.id(space)) == remote_owners.get(id).cloned()
         });
-        if keep_both || original_exclusions.contains(&key) || collides && !compatible {
+        if keep_both || original_exclusions.contains(&key) || rejoin.unmatched.contains(id) || collides && !compatible {
             collision_ids.insert(id.clone());
         }
     }
@@ -864,14 +964,27 @@ fn preview_state(
         }
         if let Some(remote_raw) = comparison.get(&key) {
             let mut left: Value = serde_json::from_slice(&value)?;
-            let right: Value = serde_json::from_slice(remote_raw)?;
+            let shared: Value = serde_json::from_slice(remote_raw)?;
+            let mut right = shared.clone();
             if key.kind == "item" {
-                if shared_archive.contains(&key.id) {
+                let stranded = rejoin.stranded.contains(&key.id) && right["state"] == "archived";
+                if shared_archive.contains(&key.id) || stranded {
                     for field in ["membership", "source_today"] {
                         left[field] = right[field].clone();
                     }
+                    if stranded { left["archived_at"] = right["archived_at"].clone(); }
                 }
-                if left["state"] != right["state"] {
+                if let Some(same_placement) = rejoin.restored.get(&key.id) {
+                    right.as_object_mut().ok_or_else(|| invalid("Invalid shared item"))?.remove("retention");
+                    if left["state"] == "live" && right["state"] == "archived" {
+                        for field in ["state", "source_today", "archived_at"] {
+                            right[field] = left[field].clone();
+                        }
+                        if *same_placement {
+                            right["membership"] = left["membership"].clone();
+                        }
+                    }
+                } else if left["state"] != right["state"] {
                     for field in ["state", "membership", "source_today", "archived_at"] {
                         left[field] = right[field].clone();
                     }
@@ -902,12 +1015,12 @@ fn preview_state(
                 original_key,
                 "",
                 left,
-                right.clone(),
+                right,
                 &default,
                 &resolutions,
                 &mut conflicts,
             )?;
-            if merged != right {
+            if merged != shared {
                 additions.insert(key, serde_json::to_vec(&merged)?);
             }
         } else {
@@ -946,6 +1059,9 @@ fn preview_state(
         &choices,
         review_version(&original, Some(review_local))?,
         &held,
+        &rejoin.removed,
+        &rejoin.stranded,
+        &rejoin.restored,
         deleted.iter().filter(|key| key.kind != "last_selected").collect::<Vec<_>>(),
         &conflicts,
         &local_only,
@@ -959,6 +1075,7 @@ fn preview_state(
         .cloned()
         .collect();
     Ok(Preview {
+        rejoin,
         held,
         empty_spaces: use_shared.into_iter().cloned().collect(),
         choices,
