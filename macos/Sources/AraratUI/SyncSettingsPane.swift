@@ -105,10 +105,42 @@ struct SyncSettingsChoices: Codable, Sendable {
 }
 
 @MainActor
+protocol RecoveryPhraseAuthentication: AnyObject {
+    func availability() -> (available: Bool, error: Error?)
+    func authenticate(reply: @escaping @Sendable (Bool, Error?) -> Void)
+    func invalidate()
+}
+
+extension LAContext: RecoveryPhraseAuthentication {
+    func availability() -> (available: Bool, error: Error?) {
+        var error: NSError?
+        let available = canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        return (available, error)
+    }
+
+    func authenticate(reply: @escaping @Sendable (Bool, Error?) -> Void) {
+        evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Show the sync recovery phrase", reply: reply)
+    }
+}
+
+@MainActor
 final class SyncSettingsModel: ObservableObject {
-    @Published var status = WorkspaceSyncStatus()
-    @Published private var running = false
-    var busy: Bool { running || status.restoreBusy }
+    @Published var status = WorkspaceSyncStatus() {
+        didSet {
+            if case .loadFailed = phraseReveal, status.lastVerified != oldValue.lastVerified || status.rotation != oldValue.rotation {
+                phraseReveal = .idle
+            }
+            clearOperationWait()
+        }
+    }
+    @Published private var running = false {
+        didSet { clearOperationWait() }
+    }
+    private func clearOperationWait() {
+        if case .waitingForOperation = phraseReveal, !operationBusy { phraseReveal = .idle }
+    }
+    private var operationBusy: Bool { running || status.restoreBusy }
+    var busy: Bool { operationBusy || phraseReveal.inProgress }
     @Published var error: String?
     @Published var preview: SyncInitialPreview? {
         didSet { if preview == nil { reviewNotice = nil } }
@@ -131,12 +163,30 @@ final class SyncSettingsModel: ObservableObject {
     fileprivate weak var windowAnchor: NSView?
 
     enum RootMode: Hashable { case create, pairing, recovery, newPhrase }
-    private var auth: LAContext?
-    private var authID: UUID?
+    enum PhraseReveal {
+        case idle
+        case authenticating(UUID, RecoveryPhraseAuthentication)
+        case reading(UUID)
+        case failed(String)
+        case loadFailed(String, syncRequired: Bool)
+        case waitingForOperation
+
+        var inProgress: Bool {
+            switch self {
+            case .authenticating, .reading: true
+            case .idle, .failed, .loadFailed, .waitingForOperation: false
+            }
+        }
+    }
+    @Published private(set) var phraseReveal: PhraseReveal = .idle
+    private let makePhraseAuthentication: @MainActor () -> RecoveryPhraseAuthentication
     private let observerID = UUID()
     let sync: WorkspaceSync
 
-    init(sync: WorkspaceSync) { self.sync = sync }
+    init(sync: WorkspaceSync, makePhraseAuthentication: @escaping @MainActor () -> RecoveryPhraseAuthentication = { LAContext() }) {
+        self.sync = sync
+        self.makePhraseAuthentication = makePhraseAuthentication
+    }
 
     func attach() {
         sync.observe(id: observerID) { [weak self] event in
@@ -178,16 +228,14 @@ final class SyncSettingsModel: ObservableObject {
                 }
             case .sponsorApproval(let device), .joinApproval(let device): pairApproval = device
             case .pairingFinished: closePairing()
-            case .phraseCreated: revealPhrase()
+            case .phraseCreated:
+                if windowAnchor?.window?.isVisible == true { revealPhrase() }
             }
         }
     }
 
     func detach() {
-        auth?.invalidate()
-        auth = nil
-        authID = nil
-        phrase = nil
+        closePhraseReveal()
         sync.observe(id: observerID, nil)
         if rootMode == .recovery || rootMode == .newPhrase {
             sync.perform({ $0.discardRecoveryInput() }) { _ in }
@@ -250,23 +298,63 @@ final class SyncSettingsModel: ObservableObject {
     }
 
     func revealPhrase() {
-        let context = LAContext()
+        guard !phraseReveal.inProgress, phrase == nil else { return }
+        let context = makePhraseAuthentication()
+        let availability = context.availability()
+        guard availability.available else {
+            phraseAuthenticationFailed(availability.error)
+            return
+        }
         let id = UUID()
-        authID = id
-        auth = context
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Show the sync recovery phrase") { [weak self] valid, _ in
+        phraseReveal = .authenticating(id, context)
+        context.authenticate { [weak self] valid, error in
             DispatchQueue.main.async {
-                guard let self, self.authID == id else { return }
-                self.auth = nil
-                if valid {
-                    self.run({ try $0.showPhrase() }) {
-                        if self.authID == id { self.phrase = $0 }
-                        self.authID = nil
-                    }
+                guard let self, case .authenticating(let request, _) = self.phraseReveal, request == id else { return }
+                guard valid else {
+                    self.phraseAuthenticationFailed(error)
+                    return
                 }
-                else { self.error = "Device authentication failed." }
+                self.readPhrase(id: id)
             }
         }
+    }
+
+    private func phraseAuthenticationFailed(_ error: Error?) {
+        phraseReveal = .failed(error?.localizedDescription ?? "This Mac can’t authenticate you.")
+    }
+
+    private func readPhrase(id: UUID) {
+        guard !operationBusy else {
+            phraseReveal = .waitingForOperation
+            return
+        }
+        phraseReveal = .reading(id)
+        sync.perform({ try $0.showPhrase() }) { [weak self] result in
+            guard let self, case .reading(let request) = self.phraseReveal, request == id else { return }
+            switch result {
+            case .success(let phrase):
+                self.phrase = phrase
+                self.phraseReveal = .idle
+            case .failure(let error):
+                let reason = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+                let message = self.operationMessage(reason)
+                self.phraseReveal = .loadFailed(message, syncRequired: reason == "Finish syncing before showing the recovery phrase")
+                self.announceOperation(message)
+            }
+        }
+    }
+
+    func cancelPhraseAuthentication() {
+        guard case .authenticating(_, let context) = phraseReveal else { return }
+        phraseReveal = .failed("Authentication canceled.")
+        context.invalidate()
+    }
+
+    func closePhraseReveal() {
+        let previous = phraseReveal
+        phraseReveal = .idle
+        if case .authenticating(_, let context) = previous { context.invalidate() }
+        phrase = nil
     }
 
     func finishPhrase(saved: Bool) {
@@ -612,7 +700,10 @@ struct SyncSettingsPane: View {
         }
         .onChange(of: model.rootMode) { words = "" }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
-            if let window = model.windowAnchor?.window, $0.object as? NSWindow === window { words = "" }
+            if let window = model.windowAnchor?.window, $0.object as? NSWindow === window {
+                words = ""
+                model.closePhraseReveal()
+            }
         }
         .onChange(of: model.preview != nil) {
             if model.preview != nil && model.status.recoverySelection != nil { clearRecovery() }
@@ -657,9 +748,6 @@ struct SyncSettingsPane: View {
                 }.disabled(model.busy).confirmationDialog("Cancel Pairing?", isPresented: $confirmPairingExit) {
                     Button("Cancel Pairing", role: .destructive) { model.reviewLater(restartWithPhrase: true) }
                 }
-            }
-            if model.error == "Finish syncing before showing the recovery phrase" {
-                Button("Sync Now") { model.run { $0.retry() } }
             }
             if model.status.canRetry && !model.status.rotating && !model.status.recovery.blocksSync && model.status.restoredWriter == nil {
                 Button("Retry") { model.run { $0.retry() } }.disabled(model.busy || model.status.receiving)
@@ -786,7 +874,7 @@ struct SyncSettingsPane: View {
     }
 
     private var deviceCard: some View {
-        card("Devices") {
+        card("Devices", disableWhenBusy: false) {
             if let notice = model.status.movedNotice { Text(verbatim: notice) }
             if let notice = model.status.phraseNotice {
                 Text(verbatim: notice).background { SettingsMarker(id: "sync-phrase-notice") }
@@ -812,13 +900,38 @@ struct SyncSettingsPane: View {
                 .disabled(!model.status.membershipAvailable)
                 Button("Show Recovery Phrase", action: model.revealPhrase)
             }
-            .disabled(model.status.receiving)
+            .disabled(model.busy || model.status.receiving)
+            switch model.phraseReveal {
+            case .authenticating:
+                HStack {
+                    ProgressView("Waiting for authentication…").controlSize(.small)
+                    Button("Cancel", action: model.cancelPhraseAuthentication)
+                        .accessibilityLabel("Cancel recovery phrase authentication")
+                }
+            case .reading:
+                ProgressView("Loading the recovery phrase…").controlSize(.small)
+            case .waitingForOperation:
+                Text("Wait for the current sync operation to finish, then choose Show Recovery Phrase again.")
+            case .failed(let reason):
+                Text(verbatim: reason).foregroundStyle(.red).textSelection(.enabled)
+            case .loadFailed(let message, let syncRequired):
+                Text(verbatim: message).foregroundStyle(.red).textSelection(.enabled)
+                if syncRequired {
+                    Button("Sync Now") { model.run { $0.retry() } }
+                        .disabled(model.busy || model.status.receiving)
+                }
+            case .idle:
+                EmptyView()
+            }
             Button("Change Recovery Phrase…") { reviewRotation([]) }.disabled(!canRotate)
+        }
+        .onDisappear {
+            if model.phrase == nil { model.closePhraseReveal() }
         }
     }
 
     private var canRotate: Bool {
-        model.status.membershipAvailable && model.status.rotation == .idle && !model.status.receiving && !model.pairing
+        !model.busy && model.status.membershipAvailable && model.status.rotation == .idle && !model.status.receiving && !model.pairing
     }
 
     private var pairingCard: some View {
