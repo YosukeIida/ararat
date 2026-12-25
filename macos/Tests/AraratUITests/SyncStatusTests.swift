@@ -2762,6 +2762,33 @@ func uncertainRecoveryStaysPendingUntilResumed() async throws {
 }
 
 @Test @MainActor
+func invalidSyncSignatureOffersNewPhrase() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    try slot.recoverySave(expected: nil, next: Data([9]))
+    store.cancellable = false
+    let message = "Ararat can’t read the unfinished recovery on this Mac. Enter your recovery phrase again to continue. Your edits stay on this Mac."
+    store.recoverySteps = [.failure(.Store(message: "Invalid sync signature")), .success(.pending)]
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    var announced: [String] = []
+    model.announceOperation = { announced.append($0) }
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.offerNewPhrase }
+    #expect(model.status.error == message)
+    #expect(model.status.operationMessage == message)
+    #expect(model.status.recovery == .pending && !model.status.canCancelRecovery)
+    #expect(announced.contains(message) && !announced.contains("Invalid sync signature"))
+    #expect(WorkspaceSyncStatus.knownStatusMessage("Invalid sync signature") == nil)
+    #expect(SyncSettingsPane.statusMessage("Invalid sync signature") == "Invalid sync signature")
+    var idle = WorkspaceSyncStatus()
+    idle.error = "Invalid sync signature"
+    #expect(!idle.offerNewPhrase)
+}
+
+@Test @MainActor
 func recoveryCancellationWaitsOffMainThreadAndCanRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot
