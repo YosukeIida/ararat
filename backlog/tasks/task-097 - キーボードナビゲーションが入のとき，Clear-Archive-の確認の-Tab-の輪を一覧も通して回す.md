@@ -1,12 +1,12 @@
 ---
 id: TASK-097
 title: キーボードナビゲーションが入のとき，Clear Archive の確認の Tab の輪を一覧も通して回す
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-18T09:13:35Z'
-updated_date: '2026-12-24T20:24:19Z'
+updated_date: '2026-12-25T00:04:58Z'
 labels:
-  - unit:clear-archive-tab-loop
+  - unit:clear-archive-tab-loop-fix
 dependencies: []
 references:
   - >-
@@ -31,4 +31,16 @@ design の前面の VM（focusring-design-2.md）: キーボードナビゲー�
 
 <!-- SECTION:NOTES:BEGIN -->
 実装の子（Codex）に渡した．統合は次の Preview の後
+
+2026-12-25: 実装が完了（08a63098）．親が差分を読み，設定が切の状態で Swift の 24 件が合格．残りは，入の状態の VM での確認
+
+2026-12-25: VM で，設定が入の時は直っていない（一覧から出られない）．切の時と，枠とスクロールは合格．新しい子（Codex）が直している
+
+2026-12-25: 直し直した（3f77cbc5）．AppKit のキーの順に頼らず，このシートの Tab だけを受け取って次の部品へ移す．親が差分を読み，問題なし．検証の子が Swift の試験を流している．次は VM
+
+2026-12-25: 検証の子が Swift 41 件を流して合格（3f77cbc5）．次は VM
+
+直しと Swift の試験は済み．engine の build の後，検証の子が VM で見直す
+
+2026-12-25: macOS 27 の VM の再確認で全項目が合格（reports/verify-vm-after-preview-2.txt，画像は data/afterpreview2-hand）．残りは次の Preview の後の統合
 <!-- SECTION:NOTES:END -->

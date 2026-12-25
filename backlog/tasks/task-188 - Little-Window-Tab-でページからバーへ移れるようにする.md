@@ -1,14 +1,17 @@
 ---
 id: TASK-188
 title: 'Little Window: Tab でページからバーへ移れるようにする'
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-24T13:02:48Z'
-updated_date: '2026-12-24T20:23:59Z'
+updated_date: '2026-12-24T23:58:12Z'
 labels:
   - unit:little-window-tab-key
 dependencies:
   - TASK-160
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/little-window-tab-key.md
 priority: low
 ordinal: 194000
 ---
@@ -25,3 +28,13 @@ macOS のキーボードナビゲーションを入れても，Tab と Shift-Tab
 - [ ] #2 隠れているボタンと無効なボタンには止まらない
 - [ ] #3 メインウィンドウでの動作を確認し，同じ問題があれば記録している
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．基点は TASK-160 の版
+
+2026-12-25: 実装が完了（20ae2878）．検証の子が Swift の試験を流している．残りは engine の build と VM．本体の窓にも同じ問題がある（直していない）
+
+2026-12-25: 検証の子が Swift 65 件を流して合格（20ae2878）．残りは engine の build と VM（docs/vm-checks.md の Little Window keyboard navigation）
+<!-- SECTION:NOTES:END -->

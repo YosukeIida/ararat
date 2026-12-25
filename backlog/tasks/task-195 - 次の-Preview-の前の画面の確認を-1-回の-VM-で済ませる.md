@@ -4,7 +4,7 @@ title: 次の Preview の前の画面の確認を 1 回の VM で済ませる
 status: To Do
 assignee: []
 created_date: '2026-12-24T19:38:20Z'
-updated_date: '2026-12-24T20:23:59Z'
+updated_date: '2026-12-25T00:05:22Z'
 labels:
   - unit:preview-screens
 dependencies:
@@ -31,3 +31,11 @@ ordinal: 201000
 - [ ] #4 156 と 118: 再試行の時刻の表示と，118 の #15 の画面
 - [ ] #5 コントラストを上げる設定，長い名前，暗い外観，幅の狭い分割
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: #1，#2，#5 は同期の組を待たずに，097・173・197 の VM の確認で一緒に見る．#4 は同期の組の版で見る
+
+2026-12-25: #1（件数の通知を除く），#2，#5 を見た．見つけた問題は TASK-207〜210．残りは #3（VM が外につながらず翻訳を実行できない）と #4（同期の版で見る）
+<!-- SECTION:NOTES:END -->

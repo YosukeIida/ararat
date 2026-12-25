@@ -1,16 +1,16 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: Review
+status: Blocked
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T20:23:12Z'
+updated_date: '2026-12-24T23:55:37Z'
 labels:
-  - unit:relay-error-log
+  - unit:relay-error-analytics-fix
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/relay-error-log.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/relay-error-analytics.md
 priority: medium
 ordinal: 182000
 ---
@@ -37,4 +37,35 @@ server/src/wire.ts の failure() は，HttpError 以外の例外を 500 にし�
 fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の --checkpoint）．--cycle は同期の組の全試験で流す
 
 親が差分を読み，問題なし．レビューの子は使わない．残りは同期の組の後の統合と，owner の承認の後の配備
+
+2026-12-25: 親の確認に加えて，Claude Opus の子がレビュー中
+
+2026-12-25: Claude Opus のレビューで，統合を止める指摘（reports/review-176.txt）．親の「問題なし」は取り消す．
+- 独自の記録に，Cloudflare が要求の URL を自動で付ける．URL の path にグループ ID が入るため，「グループ ID は残さない」に反する．自動の伏せ字は，同じ形の値の約 14% で外れる（計算値）．
+- 根拠は公開資料と第三者の実測．このアカウントの実物では未確認．計測用の Worker で確かめる（配備は owner の承認が要る）．
+- 直しの候補: Tail Worker で本文だけを残す（レビューの推奨）か，path の残留を受け入れて文書を直す．owner が決める．
+- ほかに，DO のリセット，過負荷，接続断を区別できないこと，HttpError(500) が記録されないことも直す．
+- 次の Preview の中継の更新には含めない．
+
+2026-12-25 owner の決定: 記録先を console.error（Workers Logs）から Workers Analytics Engine の writeDataPoint() に替える．本番の Workers Logs は無効に戻す．
+- 理由: 本番は Workers Free で，Tail Worker は有料プラン専用なので使えない．URL の path の残留を受け入れる案は，グループ ID を残さない条件を満たさないので採らない．Analytics Engine は Free で 1 日 10 万件まで書け，保存は 3 か月．docs に URL が自動で付く記載は無い．設定は @cloudflare/config の bindings.analyticsEngineDataset() にある（型定義で確認）．
+- 渡す値は，今の console.error と同じ許可リスト方式の項目だけにする．index にも利用者の値を入れない．書き込みの失敗で応答を変えない．
+- レビューの指摘 2 も一緒に直す: retryable，overloaded，durableObjectReset を真偽値で記録し，DO のリセット・過負荷・接続断を見分ける．指摘 3 の HttpError(500) も記録する．
+- docs（sync-operator の英語版と日本語版）に，保存先，保存期間，SQL API での読み方，必要な token の権限（Account Analytics Read），強制終了では記録が残らないことを書く．
+- 未確認: 保存された行に，渡した値と時刻以外の利用者を特定できる項目が付かないこと．計測用の Worker で実物の行を見て確かめる．計測用と本番の配備は，どちらも準備ができた時点で owner の承認を取る．
+次: 親が上の内容で直しの子を出す．owner の回答待ちは解消した
+
+2026-12-25: Analytics Engine に替える実装を子（Codex）に渡した．配備はしない
+
+2026-12-25: Analytics Engine に替えた（d81ff5b3）．子（Claude）がレビューと軽い試験をしている．配備はまだ
+
+2026-12-25: Claude Opus のレビューで，利用者の値が入る道は無く，統合を止める指摘も無し（reports/review-176b.txt）．tsc，Node 10 件，Vitest 144 件が合格．直す点が 3 つ: 未認証の送信元が記録を増やせる，Analytics Engine の有効化の手順が無い，発生位置の読み方．枠が空いたら子（Codex）に渡す（envelopes/pstack/relay-error-analytics-fix.md）
+
+2026-12-25: 仕上げを子（Codex）に渡した
+
+2026-12-25: レビューの 4 点を直した（755239fd）．検証の子が軽い試験を流している．残りは中継の試験（乱数の後）と，計測用の配備（owner の承認）
+
+2026-12-25: 仕上げの版（755239fd）で，tsc，Node 10 件，Vitest 145 件が合格．中継の試験は乱数 500 種の後．
+
+owner に聞いていること: 計測用の Worker（ararat-sync-measure）を配備し，エラーを 1 件起こして，保存された行に URL，IP，グループ ID が付かないかを見て，Worker を消してよいか．本番には触らない
 <!-- SECTION:NOTES:END -->

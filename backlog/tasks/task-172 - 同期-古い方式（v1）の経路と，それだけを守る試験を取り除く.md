@@ -1,10 +1,10 @@
 ---
 id: TASK-172
 title: '同期: 古い方式（v1）の経路と，それだけを守る試験を取り除く'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T02:03:42Z'
-updated_date: '2026-12-24T19:38:22Z'
+updated_date: '2026-12-24T23:22:55Z'
 labels: []
 dependencies: []
 priority: medium
@@ -29,4 +29,6 @@ ordinal: 178000
 
 <!-- SECTION:NOTES:BEGIN -->
 実装と審査が済み．同期の組の task で統合する
+
+2026-12-25: 実装と審査は済み，全試験も合格（8e872fb8）．乱数 500 種（TASK-194）の後に統合する
 <!-- SECTION:NOTES:END -->

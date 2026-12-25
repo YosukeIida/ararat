@@ -34,10 +34,12 @@ public enum ToastPresentation {
         return icon
     }
 
-    public static func announce(_ message: String, from toast: NSView, checking: ((String) -> Void)?) {
+    public typealias Post = @MainActor (NSView, NSAccessibility.Notification, [NSAccessibility.NotificationUserInfoKey: Any]) -> Void
+
+    public static func announce(_ message: String, from toast: NSView, checking: ((String) -> Void)? = nil,
+                                post: Post = NSAccessibility.post(element:notification:userInfo:)) {
         checking?(message)
-        NSAccessibility.post(element: toast, notification: .announcementRequested,
-                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        post(toast, .announcementRequested, [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 }
 
@@ -76,7 +78,7 @@ public final class SidebarContainerView: NSView {
             }
             guard let overlay else { return }
             overlay.frame = page.frame
-            addSubview(overlay, positioned: .above, relativeTo: page)
+            addSubview(overlay, positioned: .below, relativeTo: toast)
         }
     }
     public var checkToastState: (visible: Bool, frame: NSRect, page: NSRect, generation: Int, message: String) {

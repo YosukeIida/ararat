@@ -6685,6 +6685,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 150:
       guard let find = container?.findBar, find.isHidden else { return }
       guard !host.checkCloseFindEnabled() else { fail("find command remained enabled after hide"); return }
+      guard !find.finalUpdate && find.matches == 0 else { fail("closed Find retained its previous result"); return }
       keyboardResults["find_visibility"] = true
       keyboardResults["find_previous"] = true
       send("find", "f", 3)
@@ -6692,6 +6693,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 151:
       guard let find = container?.findBar, !find.isHidden else { return }
       guard find.field.stringValue == "ararat-find" else { fail("find text lost after reopen"); return }
+      guard find.finalUpdate && find.matches == 3 else { return }
       host.checkNavigate(baseURL + "?find-navigation", disposition: "current")
       browserCheckPhase = 152
     case 152:

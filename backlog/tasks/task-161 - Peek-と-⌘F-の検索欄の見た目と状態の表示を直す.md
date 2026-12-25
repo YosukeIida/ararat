@@ -4,7 +4,7 @@ title: Peek と ⌘F の検索欄の見た目と状態の表示を直す
 status: Review
 assignee: []
 created_date: '2026-12-23T18:33:06Z'
-updated_date: '2026-12-24T20:23:13Z'
+updated_date: '2026-12-25T00:05:22Z'
 labels: []
 dependencies: []
 priority: medium
@@ -20,9 +20,9 @@ owner の決定（2026-12-24）．いまの画面: ~/.config/herdr-agent-team/ar
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Peek: バーが背景の幕と見分けられ，区切り線と影が明暗の両方の外観で見える
-- [ ] #2 Peek: アドレスは，アドレス欄と同じ規則のドメインと接続の状態のアイコンで示し，全文を tooltip と VoiceOver で読める
+- [x] #2 Peek: アドレスは，アドレス欄と同じ規則のドメインと接続の状態のアイコンで示し，全文を tooltip と VoiceOver で読める
 - [x] #3 Peek: 読み込み中の進捗がバーの下端に出る
-- [ ] #4 Peek: Open as Tab が Little Window の Open in と同じ形で ⌘O を示し，Back，Forward，Close にホバーと押下の表示がある
+- [x] #4 Peek: Open as Tab が Little Window の Open in と同じ形で ⌘O を示し，Back，Forward，Close にホバーと押下の表示がある
 - [x] #5 Peek: VoiceOver にダイアログの役割と名前が伝わる
 - [x] #6 検索欄: 標準のフォーカス枠を使わず，バーの縁でフォーカスが分かる．影があり，ページの右上から 8 pt 離れ，全部の角が丸い
 - [x] #7 検索欄: 検索のアイコン，右寄せの件数，区切り線，ホバーの表示がある．入力が空の時は前後のボタンが無効になる
@@ -39,4 +39,8 @@ owner の決定（2026-12-24）．いまの画面: ~/.config/herdr-agent-team/ar
 残りは画面の確認だけ．画面の確認をまとめる task で見る
 
 実装済み．レビューの子は動いていない．残りは VM での画面の確認で，TASK-195 でまとめて行う（未着手）
+
+2026-12-25: 統合は済み．画面の確認だけが残り，誰も担当していなかった．097・173・197 の VM の確認で一緒に見る
+
+2026-12-25: VM（macOS 27）で #2 と #4 を確認した．#8 は，通知を受け取る方法が VM に無く確認できていない．コードと試験で通知が出ることを確かめる形に替える
 <!-- SECTION:NOTES:END -->
