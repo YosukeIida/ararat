@@ -4,7 +4,7 @@ title: 'Little Window: Tab でページからバーへ移れるようにする'
 status: Review
 assignee: []
 created_date: '2026-12-24T13:02:48Z'
-updated_date: '2026-12-25T02:42:24Z'
+updated_date: '2026-12-25T02:48:13Z'
 labels:
   - unit:little-window-tab-key
   - unit:little-window-press-key
@@ -48,4 +48,6 @@ macOS のキーボードナビゲーションを入れても，Tab と Shift-Tab
 2026-12-25: Swift 133 件が合格．アプリを作り直し，VM（g43）で，前に不合格だった操作を確かめている
 
 2026-12-25: VM（g43）で，前に不合格だった操作は全部合格: 3 つのボタンがスペースで 1 回だけ動く，長押しでも 1 回，鍵の枠が見える，入力欄のスペースは取られない．自動の検査 8 件も合格．本体の窓と Peek の確認の途中
+
+2026-12-25: VM（g43）の確認が終わった（reports/verify-vm-press-key.txt）．バーのボタンはスペースで 1 回だけ動き，鍵の枠も見える．自動の検査 8 件が合格，クラッシュ 0．Return で動かないのは macOS の標準のボタンと同じで，対象にしない．残りは統合
 <!-- SECTION:NOTES:END -->
