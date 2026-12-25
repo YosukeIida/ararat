@@ -918,6 +918,16 @@ fn replaced_upload_cannot_cancel_join() -> Result<()> {
 }
 
 #[test]
+fn replaced_upload_cancels_offline() -> Result<()> {
+    recovery_restart("offline")
+}
+
+#[test]
+fn replaced_upload_cancels_without_relay_time() -> Result<()> {
+    recovery_restart("offline_time")
+}
+
+#[test]
 fn replaced_freeze_resumes_join() -> Result<()> {
     recovery_restart("freeze")
 }
@@ -930,6 +940,26 @@ fn replaced_freeze_cannot_cancel_join() -> Result<()> {
 #[test]
 fn orphan_freeze_waits_until_expiry() -> Result<()> {
     recovery_restart("orphan")
+}
+
+#[test]
+fn confirmed_requires_admission_at_next_revision() -> Result<()> {
+    recovery_restart("revision")
+}
+
+#[test]
+fn confirmed_rejects_pairing_as_recovery() -> Result<()> {
+    recovery_restart("paired")
+}
+
+#[test]
+fn orphan_rejects_pairing_as_recovery() -> Result<()> {
+    recovery_restart("paired_orphan")
+}
+
+#[test]
+fn orphan_rejects_paired_proposal() -> Result<()> {
+    recovery_restart("paired_proposal")
 }
 
 #[cfg(test)]
@@ -991,6 +1021,106 @@ fn recovery_restart(case: &str) -> Result<()> {
     if case != "plan" {
         let owner = g.keys.candidate()?.id;
         job.approval = Some(plan.approval);
+        if matches!(case, "offline" | "offline_time") {
+            job.phase = Phase::Upload;
+            let other = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+            assert_ne!(proposal.roster, other.roster);
+            job.body = array([bytes(other.roster), Value::Null, Value::Null, Value::Null, Value::Null,
+                array([text("replacement")]), Value::Null]);
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+            })?;
+            struct Offline(bool);
+            impl Transport for Offline {
+                fn execute(&self, request: Request) -> Result<Response> {
+                    if !self.0 && request.url.ends_with("/v1/time") {
+                        return Ok(Response { status: 200, body: encode(&array([uint(1_796_000_000), bytes([43; 16])])) });
+                    }
+                    Err(invalid("offline"))
+                }
+            }
+            let offline = Offline(case == "offline_time");
+            let failing = Client::new(&offline, origin, epoch.group(), generation, keys.signing.clone())?;
+            let step = plan.advance_with(&open().unwrap().0, &failing, &keys, &crypto::public_key(&operator),
+                dir.path(), true, |_| panic!())?;
+            assert!(matches!(step, RecoveryStep::Review));
+            let pending = open().unwrap().0.with_replica_connection(|db, _| {
+                Ok(Record::recovery(db, false)?.pending())
+            })?;
+            assert!(!pending);
+            return Ok(());
+        }
+        if case == "revision" {
+            plan.lost = vec![owner];
+            plan.reviewed = vec![owner];
+            job.lost = plan.lost.clone();
+            job.reviewed = plan.reviewed.clone();
+            job.phase = Phase::Freeze;
+            job.body = array([bytes(plan.parent), uint(42)]);
+            job.expires = 1_796_001_800;
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+            })?;
+            let other = DeviceKeys::generate()?;
+            let first = Proposal::add(&epoch, &g.secrets, other.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
+            let second_roster = epoch.roster().with_proposal(1, &first.roster)?;
+            let second = Epoch::from_roster(Arc::new(second_roster), 1, &g.secrets.content)?;
+            let third = Proposal::add(&second, &g.secrets, keys.admit(&AdmissionTarget::current(&second), None)?, None)?;
+            let joined = second.roster().with_proposal(2, &third.roster)?;
+            assert_eq!(joined.admission_revision(&candidate.id), Some(3));
+            assert!(joined.admitted_by_recovery(&candidate.id));
+            let ahead = Relay(array([
+                uint(1), bytes(digest(&third.roster)),
+                array([bytes(&g.roster), bytes(&first.roster), bytes(&third.roster)]),
+                bytes(&third.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
+            ]), Value::Null);
+            let ahead = Client::new(&ahead, origin, epoch.group(), generation, keys.signing.clone())?;
+            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true);
+            assert!(matches!(result, Err(error) if error.0 == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
+            return Ok(());
+        }
+        if case == "paired" {
+            let paired = Proposal::add(&epoch, &g.secrets,
+                keys.admit(&AdmissionTarget::current(&epoch), Some([7; 16]))?, Some(&g.keys))?;
+            let joined = epoch.roster().with_proposal(1, &paired.roster)?;
+            assert_eq!(joined.admission_revision(&candidate.id), Some(2));
+            assert!(!joined.admitted_by_recovery(&candidate.id));
+            let ahead = Relay(array([
+                uint(1), bytes(digest(&paired.roster)),
+                array([bytes(&g.roster), bytes(&paired.roster)]),
+                bytes(&paired.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
+            ]), Value::Null);
+            let ahead = Client::new(&ahead, origin, epoch.group(), generation, keys.signing.clone())?;
+            let result = plan.confirmed(&ahead, &keys, &crypto::public_key(&operator), &job, true);
+            assert!(matches!(result, Err(error) if error.0 == "Ararat couldn’t confirm whether this Mac joined. Resume recovery to check."));
+            return Ok(());
+        }
+        if case == "paired_orphan" {
+            let paired = Proposal::add(&epoch, &g.secrets,
+                keys.admit(&AdmissionTarget::current(&epoch), Some([7; 16]))?, Some(&g.keys))?;
+            let joined = epoch.roster().with_proposal(1, &paired.roster)?;
+            assert!(!joined.admitted_by_recovery(&candidate.id));
+            open().unwrap().0.with_replica_connection(|db, _| {
+                let error = Record::recovery(db, false)?.verify_orphan(&joined, job.expires, &[candidate.id]).unwrap_err();
+                assert_eq!(error.0, "Finish the pending recovery first");
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        if case == "paired_proposal" {
+            let paired = Proposal::add(&epoch, &g.secrets,
+                keys.admit(&AdmissionTarget::current(&epoch), Some([7; 16]))?, Some(&g.keys))?;
+            job.body = array([bytes(&paired.roster), paired.handoffs(), Value::Null, Value::Null, Value::Null,
+                Value::Null, Value::Null]);
+            open().unwrap().0.with_replica_connection(|db, pins| {
+                let mut record = Record::recovery(db, false)?;
+                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                let error = record.verify_orphan(epoch.roster(), 0, &[]).unwrap_err();
+                assert_eq!(error.0, "Finish the pending recovery first");
+                Ok(())
+            })?;
+            return Ok(());
+        }
         if matches!(case, "add" | "upload") {
             if case == "upload" { job.phase = Phase::Upload; }
             let other = Proposal::add(&epoch, &g.secrets, keys.admit(&AdmissionTarget::current(&epoch), None)?, None)?;

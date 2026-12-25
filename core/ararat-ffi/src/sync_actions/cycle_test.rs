@@ -7408,6 +7408,75 @@ fn recovery_phrase_rotate() { delayed_recovery(true, "rotate"); }
 
 #[test]
 #[ignore]
+fn recovery_changed_phrase_freeze() { changed_phrase_recovery("freeze"); }
+
+#[test]
+#[ignore]
+fn recovery_changed_phrase_upload() { changed_phrase_recovery("upload"); }
+
+fn changed_phrase_recovery(case: &str) {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "recover");
+    let path = dir.join("recover.sqlite");
+    let reopen = || open(&path, mac.clone());
+    let backup = |name| dir.join(name).display().to_string();
+    let before = tabs(&b);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    let created = tabs(&b).into_iter().find(|id| !before.contains(id)).unwrap();
+    b.store.flush().unwrap();
+    let lost = if case == "freeze" {
+        vec![group.device.keys.candidate().unwrap().id.to_vec()]
+    } else {
+        vec![]
+    };
+    if case == "freeze" {
+        mac.lose_reply.lock().unwrap().replace("/freeze".into());
+        assert!(stage_recovery(&b, &mac, &group, backup("first"), lost).is_err());
+    } else {
+        stage_recovery(&b, &mac, &group, backup("first"), lost).unwrap();
+    }
+    drop(b);
+    advance(1_900_000);
+    remove_and_switch(&a, &owner, &group, &[]);
+    let SyncReplicaProgress::Rotated { credentials } =
+        a.run_replica_sync(group.credential_bytes().unwrap(), owner.clone(), true, true).unwrap().progress
+    else { panic!() };
+    let after = restore_replica_group(credentials, owner.clone()).unwrap();
+    let before_count = after.replica_devices().unwrap().len();
+    let deployment = || SyncDeployment {
+        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    };
+    assert!(start_replica_recovery(group.recovery_phrase().unwrap(), deployment(), mac.clone()).is_err());
+    drop(start_replica_recovery(after.recovery_phrase().unwrap(), deployment(), mac.clone()).unwrap());
+    stage_recovery(&reopen(), &mac, &after, backup("again"), vec![]).unwrap();
+    drop(reopen());
+    let mut installed = None;
+    for _ in 0..30 {
+        match reopen().advance_replica_recovery(None, mac.clone()).unwrap() {
+            SyncReplicaRecoveryStep::Pending => (),
+            SyncReplicaRecoveryStep::Installed => {
+                installed = mac.installed.lock().unwrap().clone();
+                break;
+            }
+            _ => panic!("unexpected recovery step"),
+        }
+    }
+    let mut kb = installed.unwrap();
+    let b = reopen();
+    let current = restore_replica_group(kb.clone(), mac.clone()).unwrap();
+    assert_eq!(current.replica_devices().unwrap().len(), before_count + 1);
+    let mut ka = after.credential_bytes().unwrap();
+    for _ in 0..2 {
+        settle_copy(&a, &owner, &mut ka);
+        settle_copy(&b, &mac, &mut kb);
+    }
+    assert!(tabs(&b).contains(&created));
+    assert_eq!(tabs(&a).iter().filter(|id| **id == created).count(), 1);
+    assert_eq!(mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), 1);
+}
+
+#[test]
+#[ignore]
 fn recovery_changed_cancel_0() { changed_during_upload(0, true); }
 
 #[test]
