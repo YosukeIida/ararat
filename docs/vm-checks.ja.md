@@ -641,6 +641,16 @@ VMの終了検査で新規データベースを使い，`screen-settings-air-tra
 撮影の成否だけではどのメニューが開いたか分からないため，2枚目と4枚目でメニューの位置とMost Recent Spaceの表示を確認する．
 `conditions` の `capture`，`row_destination`，`default_stored`，`default_routes`，`command_bar_ime` がすべて真で，`failed_conditions` が空であることを確認する．
 
+## Little Windowのキーボードナビゲーション
+
+使い捨てのVMで，[Little Window keyboard navigation](vm-checks.md#little-window-keyboard-navigation)のテストページをLittle Windowで開く．
+システム設定の「キーボード」で「キーボードナビゲーション」を切にしてから入にし，それぞれの設定でFirstに `a b` と入力する．
+空白が入り，バーのボタンが作動しないことを確認する．以降は設定を入にする．
+
+1. Lastをクリックし，Tabで「Copy Link」に移動する．スペースキーを少し長く押して離す．コピーの通知が1回だけ表示され，FirstにペーストするとページのURLが入ることを確認する．
+2. FirstからShift-Tabで「Choose a space」に移動する．スペースキーを1回押すとSpaceのメニューが開き，開いたままになることを確認する．Escapeで閉じる．
+3. [Little Window site and destination](vm-checks.md#little-window-site-and-destination)の手順3で，テスト用の認証情報を送信する．保存を拒否せずにダイアログを閉じる．TabとShift-Tabの両方向から鍵のボタン「Save Password…」に移動し，「Copy Link」と同じフォーカスの枠が見えることを確認する．幅240，320，400 ptでも枠を確認する．スペースキーを1回押すと，保存ダイアログが1回だけ開くことを確認する．
+
 ## Little Windowのプロファイル切り替え
 
 `screen-little-window@windows` の `profile_switch` では，切り替え後に同じURLを開いたProfile 1のLittle Windowが1つだけ残り，呼び出し元の窓がDefaultのままであることを確認する．

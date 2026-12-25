@@ -1139,6 +1139,18 @@ page in a new Little Window. Use physical Tab and Shift-Tab presses.
    direction changes its value to Handled and keeps the caret there.
    Click Inner 2 and verify Shift-Tab visits Inner 1 and First before
    entering the bar.
+5. Click First and type `a b`. Check that the field contains the space
+   and no bar action runs. Repeat with Keyboard navigation off, then
+   turn it back on.
+6. From Last, Tab to **Copy Link**. Hold Space briefly, then release it.
+   Expect one copy notification. Paste into First and check the URL.
+   From First, press Shift-Tab to focus **Choose a space**. Press Space
+   once. The space menu opens and stays open. Press Escape to close it.
+7. Repeat step 3 of [Little Window site and destination](#little-window-site-and-destination)
+   with dummy credentials. Dismiss the prompt and use Tab and Shift-Tab
+   to reach **Save Password…**. Compare its ring with **Copy Link**.
+   Check the ring again at 240, 320, and 400 pt. Press Space once.
+   The save prompt reopens once.
 
 Blink sends `TakeFocus` after it exhausts the page. The native bar selects
 each responder explicitly because AppKit key view order alone failed in
