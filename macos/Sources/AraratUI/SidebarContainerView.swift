@@ -78,7 +78,7 @@ public final class SidebarContainerView: NSView {
             }
             guard let overlay else { return }
             overlay.frame = page.frame
-            addSubview(overlay, positioned: .above, relativeTo: page)
+            addSubview(overlay, positioned: .below, relativeTo: toast)
         }
     }
     public var checkToastState: (visible: Bool, frame: NSRect, page: NSRect, generation: Int, message: String) {
