@@ -321,3 +321,52 @@ fn interrupted_auto_archive_uses_the_new_profile_interval() {
     });
     assert!(!b.view().is_archived(&id));
 }
+
+enum PaneChange {
+    ArchivedBefore,
+    ClosedBefore,
+    ArchivedDuringOutage,
+}
+
+fn retry_with_one_open_pane(change: PaneChange) {
+    let (relay, a, b, left) = pair();
+    let right = a.view().selected("w").unwrap().to_owned();
+    a.edit(|w| w.make_split(&left, &right, ararat_core::model::SplitSide::Right).unwrap().0);
+    let idle = sync_idle_tab(&relay, &a, &b);
+    if !matches!(change, PaneChange::ArchivedDuringOutage) {
+        b.edit(|w| if matches!(change, PaneChange::ClosedBefore) {
+            w.close_item(&right).unwrap()
+        } else {
+            w.archive_item(&right).unwrap()
+        });
+        b.sync(&relay, NOW + 60);
+        a.sync(&relay, NOW + 61);
+    }
+    let now = a.view().last_selected[&idle] + 14 * 3_600_000;
+    a.edit(|w| w.auto_archive(now).unwrap());
+    assert!(a.view().is_archived(&idle));
+    retry_after(&relay, &a, &b, || {
+        if matches!(change, PaneChange::ArchivedDuringOutage) {
+            b.edit(|w| w.archive_item(&right).unwrap());
+        }
+        b.edit(|w| w.rename_tab(&left, "from B").unwrap());
+    });
+    assert_eq!(a.view().items[&left].title.as_deref(), Some("from B"));
+    assert!(b.view().is_archived(&idle));
+    assert_eq!(a.store.with_replica(|r| Ok(r.pending())).unwrap(), 0);
+}
+
+#[test]
+fn auto_archive_retry_after_archiving_a_pane() {
+    retry_with_one_open_pane(PaneChange::ArchivedBefore);
+}
+
+#[test]
+fn auto_archive_retry_after_closing_a_pane() {
+    retry_with_one_open_pane(PaneChange::ClosedBefore);
+}
+
+#[test]
+fn auto_archive_retry_when_another_mac_archives_a_pane_during_the_outage() {
+    retry_with_one_open_pane(PaneChange::ArchivedDuringOutage);
+}
