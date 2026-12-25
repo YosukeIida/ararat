@@ -4,7 +4,7 @@ title: 文字の上の右クリックでも，ページの翻訳を選べるよ�
 status: Review
 assignee: []
 created_date: '2026-12-24T02:36:02Z'
-updated_date: '2026-12-24T23:22:54Z'
+updated_date: '2026-12-25T00:04:59Z'
 labels:
   - unit:text-menu-translate-check-fix
 dependencies:
@@ -42,4 +42,6 @@ TASK-152 で，何も無い所の右クリックには Translate to … が出�
 2026-12-25: 画面試験の直しを子（Codex）に渡した
 
 2026-12-25: 画面試験を直した（5b4eca10）．単語の選択は contextmenu の後に更新されるのに，その前に確かめていた．製品は変えていない．次は VM
+
+2026-12-25: macOS 27 の VM の再確認で全項目が合格（reports/verify-vm-after-preview-2.txt，画像は data/afterpreview2-hand）．残りは次の Preview の後の統合
 <!-- SECTION:NOTES:END -->

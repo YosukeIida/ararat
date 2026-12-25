@@ -4,7 +4,7 @@ title: タブが無い窓から，新しい窓とプライベートの窓が開�
 status: Review
 assignee: []
 created_date: '2026-12-24T20:28:49Z'
-updated_date: '2026-12-24T23:22:56Z'
+updated_date: '2026-12-25T00:04:59Z'
 labels:
   - unit:empty-window-tabs-fix
 dependencies: []
@@ -49,4 +49,6 @@ ordinal: 203000
 2026-12-25: 直した（e2feba11）．画面が空の間は選択中のタブを伝えない処理が原因．検査 empty は，検査中に窓が表示されないことを見落としていた．親が差分を読み，問題なし．次は engine の build と VM
 
 直しと Swift の試験は済み．engine の build の後，検証の子が VM で見直す
+
+2026-12-25: macOS 27 の VM の再確認で全項目が合格（reports/verify-vm-after-preview-2.txt，画像は data/afterpreview2-hand）．残りは次の Preview の後の統合
 <!-- SECTION:NOTES:END -->
