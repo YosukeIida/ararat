@@ -235,6 +235,7 @@ func littleWindowShowsTheSiteAndSpaceTogether() throws {
                 let open = try #require(bar.subviews.first { $0.accessibilityLabel() == "Open in " + space })
                 #expect(open.toolTip == "Open in " + space && !open.isHidden)
                 let title = try #require(open.subviews.compactMap { $0 as? NSTextField }.first)
+                #expect(title.lineBreakMode == .byTruncatingTail)
                 let visible = try visibleText(title)
                 #expect(open.bounds.contains(title.frame) && !title.isHidden)
                 #expect(visible.hasPrefix("Open in R") && visible.hasSuffix("…"))
@@ -243,6 +244,7 @@ func littleWindowShowsTheSiteAndSpaceTogether() throws {
             }
         }
     }
+    model.spaces = [.init(id: "work", title: "Work")]
     for url in ["https://127.0.0.1:8443/", "https://[2001:db8::1]:9443/", "https://مثال.إختبار/",
                 "https://例え.テスト/", "file:///tmp/report.pdf", "chrome://settings/"] {
         model.pageURL = url
@@ -272,6 +274,10 @@ func littleWindowWrapsAnOversizedRegisteredLabel() throws {
     #expect(address.frame.height >= 2 * 13)
     #expect(bar.bounds.contains(address.frame))
     #expect(!bar.addressButton.frame.intersects(bar.checkOpenFrame))
+    bar.setFrameSize(NSSize(width: 1200, height: 48))
+    bar.layoutSubtreeIfNeeded()
+    #expect(bar.intrinsicContentSize.height == 48)
+    #expect(try visibleText(address) == domain)
 }
 
 @Test @MainActor
