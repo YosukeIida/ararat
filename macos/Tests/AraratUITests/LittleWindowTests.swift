@@ -500,6 +500,45 @@ func littleWindowAddressAndHistoryAtMinimumWidth() throws {
 }
 
 @Test @MainActor
+func littleWindowSpacePressesOnlyTheFocusedButtonOnce() throws {
+    _ = NSApplication.shared
+    let previous = URLFieldButton.fullKeyboardAccess
+    URLFieldButton.fullKeyboardAccess = { true }
+    defer { URLFieldButton.fullKeyboardAccess = previous }
+    let frame = NSRect(x: 0, y: 0, width: 800, height: 48)
+    let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let bar = LittleWindowBarView(frame: frame)
+    window.contentView = bar
+    bar.model.pageURL = "https://example.org/"
+    bar.model.passwordOfferTitle = "Save Password…"
+    var actions: [String] = []
+    bar.onPasswordOffer = { actions.append("save") }
+    bar.onCopy = { actions.append("copy") }
+    bar.onChooseSpace = { actions.append("choose") }
+
+    func space() throws {
+        for (type, repeated) in [(NSEvent.EventType.keyDown, false), (.keyDown, true), (.keyUp, false)] {
+            let event = try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: " ",
+                charactersIgnoringModifiers: " ", isARepeat: repeated, keyCode: 49))
+            window.sendEvent(event)
+        }
+    }
+    try #require(bar.moveFocus(from: bar.addressButton, reverse: false))
+    try #require(window.firstResponder === bar.checkPasswordOfferButton)
+    try space()
+    #expect(actions == ["save"])
+    try #require(bar.moveFocus(from: bar.checkPasswordOfferButton, reverse: false))
+    try space()
+    #expect(actions == ["save", "copy"])
+    try #require(bar.moveFocus(from: nil, reverse: true))
+    try space()
+    #expect(actions == ["save", "copy", "choose"])
+}
+
+@Test @MainActor
 func littleWindowButtonsClearPointerColorWhenHidden() throws {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 48), styleMask: [.titled],
                           backing: .buffered, defer: false)
@@ -514,15 +553,16 @@ func littleWindowButtonsClearPointerColorWhenHidden() throws {
     bar.model = model
     bar.layout()
     let extensions = try #require(bar.subviews.first { $0.accessibilityLabel() == "Extensions" })
-    let save = try #require(bar.subviews.compactMap { $0 as? URLFieldButton }.first { $0.role == .passwordOffer })
+    let save = bar.checkPasswordOfferButton
     let event = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
         timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
     try #require(!extensions.isHidden && !save.isHidden)
     let plain = extensions.layer?.backgroundColor
     extensions.mouseEntered(with: event)
     #expect(extensions.layer?.backgroundColor != plain)
+    let saveFill = save.layer?.backgroundColor
     save.mouseEntered(with: event)
-    save.isPressed = true
+    #expect(save.layer?.backgroundColor != saveFill)
     bar.setFrameSize(NSSize(width: 320, height: 48))
     bar.layout()
     #expect(extensions.isHidden)
@@ -534,7 +574,7 @@ func littleWindowButtonsClearPointerColorWhenHidden() throws {
     bar.model = model
     bar.layout()
     #expect(!save.isHidden && !extensions.isHidden)
-    #expect(!save.isHovered && !save.isPressed)
+    #expect(save.layer?.backgroundColor == saveFill)
     #expect(extensions.layer?.backgroundColor == plain)
 }
 
