@@ -7711,12 +7711,20 @@ fn retired_profile_edits(seed: u64, action: AfterDeletion) {
         same_contents(&a, &b);
         return;
     }
-    let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
-    if restart == 2 { b = reopen(b); }
-    let joined = readmit_rule_peer(&a, &mac, &current, &b, &other, dir.join("rejoin").display().to_string(), phrase);
-    advance(61_000);
-    assert_eq!(drain(&b, &other, &joined), 0);
-    assert_eq!(drain(&a, &mac, &current), 0);
+    let (mut current, mut joined) = (group, old);
+    expected.sort();
+    for round in 0..3 {
+        current = remove_rule_peer(&a, &mac, &current, &b, &other, &joined);
+        if round == 0 && restart == 2 { b = reopen(b); }
+        let backup = dir.join(format!("rejoin-{round}")).display().to_string();
+        joined = readmit_rule_peer(&a, &mac, &current, &b, &other, backup, round == 2 && phrase);
+        advance(61_000);
+        assert_eq!(drain(&b, &other, &joined), 0);
+        assert_eq!(drain(&a, &mac, &current), 0);
+        let mut actual = tabs(&b);
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
     let (c, third) = second(&dir, "third");
     expected.extend(tabs(&c));
     expected.sort();
@@ -7728,24 +7736,12 @@ fn retired_profile_edits(seed: u64, action: AfterDeletion) {
         assert_eq!(drain(&a, &mac, &current), 0);
         assert_eq!(drain(&b, &other, &joined), 0);
     }
-    let mut copies = None;
     for store in [&a, &b, &c] {
         let v = store.store.replica_local().unwrap();
         assert!(v.retired_profiles.contains(&deleted));
         let mut actual = tabs(store);
         actual.sort();
-        assert!(expected.iter().all(|id| actual.binary_search(id).is_ok()));
-        let task_167_copies: Vec<_> = actual.into_iter().filter(|id| expected.binary_search(id).is_err()).map(|id| {
-            let copy = &v.items[&id];
-            assert!(sent && id.starts_with("sync-") && v.is_archived(&id) && v.space_of(&id).is_none());
-            assert!(items.iter().any(|source| {
-                let original = &v.items[source];
-                original.profile_id == Some(deleted) && original.kind == copy.kind && original.title == copy.title
-            }));
-            (id, copy.kind.clone(), copy.title.clone())
-        }).collect();
-        assert!(task_167_copies.len() < items.len());
-        assert_eq!(copies.get_or_insert_with(|| task_167_copies.clone()), &task_167_copies);
+        assert_eq!(actual, expected);
         assert!(items.iter().all(|id| v.is_archived(id)));
         assert!(!v.spaces.iter().any(|s| s.id == "extra" || s.id == "named"));
         assert!(store.routing().rules.is_empty());
