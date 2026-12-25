@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T13:19:59Z'
+updated_date: '2026-12-25T13:22:53Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -58,4 +58,7 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-25: 3 番目のまとまり（古い初回の公開と再登録）を子（DeepSeek，old-publication-removal）に渡した
 
 2026-12-25: 3 番目は，製品の削除が 685 行で上限（600 行）を超えると分かり，変更せずに止まった（reports/old-publication-removal.txt に呼び出しの一覧）．親が上限を 800 行にし，新しい子（DeepSeek，old-publication-removal-2）に続きを渡した．write_local と store.rs の分岐は次に回す
+
+2026-12-25: 続きの子も，表の食い違い（残す sync_initial_needs_cut が Publish::save を呼ぶ）で変更せずに止まった．親が save を残すと決め，小さい食い違いでは止まらない指示にして，新しい子（old-publication-removal-3）に渡した
+- DeepSeek の実績（16〜18 件目）: 調査は正確だが，指示書の条件に厳しく従って 2 回止まった．上限と，食い違いの時の扱いを，先に指示書に書く
 <!-- SECTION:NOTES:END -->
