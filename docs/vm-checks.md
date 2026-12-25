@@ -1105,13 +1105,47 @@ either label loses its reserved space. Page requests below 240 pt use a
 240 pt window to fit the controls. If the domain alone exceeds the address
 row, the bar grows into the page area to show the whole host.
 
+## Peek keyboard navigation
+
+Use a disposable VM and both compositors. Serve the [Little Window test page](#little-window-keyboard-navigation)
+and a link to it. Shift-click the link to open Peek. With Keyboard navigation
+off, compare Tab, Shift-Tab and Space with the previous build. Expect the
+same behavior. Turn on **System Settings > Keyboard > Keyboard navigation**.
+
+1. Type `a b` in First. Tab visits Inner 1, Inner 2 and Trap. Tab and
+   Shift-Tab in Trap change its value to Handled and keep focus there.
+2. Click Last. Press Tab three times. Expect a ring on Open as Tab, then
+   Close Peek, then a caret in First. Reverse with Shift-Tab back to Last.
+   Check that only one ring appears and that neither disabled arrow gets it.
+3. For a separate history check, add `<a href="#one">One</a><a href="#two">Two</a>`
+   to the page. Reopen Peek and click One, then Two. Hold Space briefly
+   on Back. Expect one history step to `#one`. Tab through Back, Forward,
+   Open as Tab and Close Peek. Press Space on Forward and expect `#two`.
+   Skip hidden or disabled buttons.
+4. Hold Space on Close Peek. Only Peek closes. Reopen it and hold Space on
+   Open as Tab. Expect one new tab. Repeat with Escape and ⌘O respectively.
+5. Keep a Peek in each of two source tabs. Switch tabs while the bar has
+   focus, then press Tab. Repeat immediately after closing Peek, in a narrow
+   split and in browser fullscreen. Focus must stay in the visible page or
+   its bar. Check that the pane border stays below Peek.
+6. In Accessibility Inspector, inspect Open as Tab by pointing at it, then
+   expand the Peek group from the window root. Compare both results with
+   the button list before and after Tab reaches the button. Expect
+   `AXButton` named Open as Tab, identifier `peek-open-as-tab`, and
+   `AXPress`. Record the role, title, description, identifier, focused state
+   and parent chain for it and `peek-close`. If the list omits it, save the
+   unfiltered tree and the list query. Check whether the query uses only
+   the description, whether the title holds the name, and which ancestor
+   first omits the child. Capture the focused AX element at any stop
+   without a ring. A successful mouse click alone does not pass this check.
+
 ## Little Window keyboard navigation
 
 Use a disposable VM. Serve this HTML and a second page containing only
 `<p>Empty</p>` over loopback. Use the same profile and window size on the
 TASK-160 build and the candidate. Record the focus order with Keyboard
-navigation off in both builds. Also compare the main window and Peek with
-the setting on. These sequences should match across builds.
+navigation off in both builds. Also compare the main window with the
+setting on. These sequences should match across builds.
 
 ```html
 <input value="First">
