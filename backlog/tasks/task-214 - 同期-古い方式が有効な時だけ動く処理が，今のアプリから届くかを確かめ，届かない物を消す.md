@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T04:46:32Z'
+updated_date: '2026-12-25T05:13:44Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -43,4 +43,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 
 2026-12-25: 最初のまとまりが届いた（old-sync-removal，957ef431 と dc506dd4．製品で約 120 行の削除）．古い方式の Archive の表示とその控えを消した．画面に返す内容は，古い方式が無効な時の道と同じ．親が差分を読んだ．全試験を流している
 - 残りの切り方（子の提案．reports/old-sync-removal-2.txt）: (1) sync_archive_view，sync_clear_preview と古い Clear の待ち行列，(2) 古い初回の公開と再登録，(3) 古い送受信とチェックポイント，(4) sync_enabled と残りの分岐．Codex の週の残りが少ないので，次の週の枠で続ける
+
+2026-12-25: 最初のまとまりを含む版で，Rust 1526 件と Swift 1535 件が合格．after-sync-4 に加えた
 <!-- SECTION:NOTES:END -->
