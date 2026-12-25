@@ -1,11 +1,16 @@
 ---
 id: TASK-184
 title: '同期: 別の Mac が Archive に入れた分割に足したペインを，Today に残す'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T04:19:28Z'
-labels: []
+updated_date: '2026-12-25T01:41:33Z'
+labels:
+  - unit:pane-added-split
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/pane-added-to-archived-split.md
 priority: medium
 ordinal: 190000
 ---
@@ -21,3 +26,9 @@ A が分割を Archive に入れて送り，まだ受信していない B がそ
 - [ ] #1 B が足したペインは，受信の後も Today に残る
 - [ ] #2 A が Archive に入れたほかのペインは，Archive に入る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．土台は TASK-211 の版
+<!-- SECTION:NOTES:END -->

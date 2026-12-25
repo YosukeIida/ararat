@@ -1,13 +1,12 @@
 ---
 id: TASK-192
 title: 大きい Archive で，同期の状態を開く処理を速くする
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T18:25:50Z'
-updated_date: '2026-12-25T00:58:04Z'
+updated_date: '2026-12-25T01:41:33Z'
 labels:
   - unit:sync-open-cost
-  - unit:replica-open-warm
 dependencies: []
 references:
   - >-
@@ -47,4 +46,7 @@ Archive が大きいと，タブを 1 件消すたびに，同期の状態を DB
 - 目標の 0.3 秒には届かないが（0.38 秒），行の読み込みだけで約 0.31 秒かかるため，この値で受け入れる
 
 2026-12-25: 仕上げを子（DeepSeek）に渡した
+
+2026-12-25: 仕上げが完了（852ff89e）．同期で内容が変わった直後の 1 件の削除も，10,000 件で 1.49 秒から 0.37 秒（中央値）．親が差分を読み，問題なし．残りは，まとめた版での全試験と統合
+- DeepSeek の実績（5 件目）: 1 回で通った．直しは 0 回．約 43 分（計測とほかの負荷を含む）
 <!-- SECTION:NOTES:END -->
