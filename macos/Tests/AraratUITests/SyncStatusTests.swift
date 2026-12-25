@@ -928,7 +928,7 @@ func approveAgainAfterSyncRecovers() async throws {
         #expect(model.pairing && model.pairApproval == identity)
         #expect(model.invite?.code == "12345678")
         #expect(channel.approvals == 0)
-        #expect(model.status.approvalNotice == "This Mac isn’t up to date yet. Click Approve Pairing again when Connection shows Up to date.")
+        #expect(model.status.approvalNotice == "When this message disappears, click Approve Pairing again.")
         if scenario == "cancel" {
             try sync.cancelPairing()
             try await waitUntil { !model.pairing }

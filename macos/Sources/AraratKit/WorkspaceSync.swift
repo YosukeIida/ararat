@@ -2466,7 +2466,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             guard status.devices.count < 8 else { return interruptPairing(invalid("Sync group is full")) }
             do { try requirePairingWriter() }
             catch {
-                status.approvalNotice = "This Mac isn’t up to date yet. Click Approve Pairing again when Connection shows Up to date."
+                status.approvalNotice = "When this message disappears, click Approve Pairing again."
                 emit(.status(status))
                 return
             }
