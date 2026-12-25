@@ -4,7 +4,7 @@ title: 外された Mac が再参加した時に，ほかの Mac で消した Sp
 status: In Progress
 assignee: []
 created_date: '2026-12-23T13:01:43Z'
-updated_date: '2026-12-25T10:49:39Z'
+updated_date: '2026-12-25T11:00:28Z'
 labels:
   - unit:rejoin-deleted-items-3
 dependencies: []
@@ -61,4 +61,6 @@ ordinal: 157000
 2026-12-25 owner の決定: A．「そのMacで変えていないタブは戻さない」．削除の記録が回収された後も戻さない．合格の条件 3 を書き換えた．Codex の新しい子（rejoin-collected-deletions，土台は after-sync-4）に渡した
 
 2026-12-25: 回収の後も戻さない変更が完了（bcf4eec3．試験 7a5ce7ef，文書 771e88fd）．組み合わせ 4,578 通りで，回収の前と後の結果の差 0，停止 0，件数のずれ 0，失われた編集 0．はじめの形では改名した Space が 94 通りで失われたので，新しい ID を付ける条件を足した．子（Claude）がレビュー中．親が全試験を流している
+
+2026-12-25: 子（Claude）のレビュー（reports/rejoin-collected-review.txt）: 統合を止める指摘は無し．ただし，履歴の食い違いで止まった Mac が，前回の revision を追い越した別の枝に参加し直すと，その Mac にしか無いタブが消える．中継の DB が戻った時だけ起きるが，この変更で入ったデータを失う道なので，親の判断で統合の前に直す（DeepSeek，rejoin-fork-keep）．前からある 2 件は TASK-217 と 218 にした
 <!-- SECTION:NOTES:END -->

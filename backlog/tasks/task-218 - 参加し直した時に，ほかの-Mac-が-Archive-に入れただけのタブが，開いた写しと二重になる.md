@@ -1,0 +1,24 @@
+---
+id: TASK-218
+title: 参加し直した時に，ほかの Mac が Archive に入れただけのタブが，開いた写しと二重になる
+status: To Do
+assignee: []
+created_date: '2026-12-25T11:00:20Z'
+labels: []
+dependencies:
+  - TASK-151
+priority: medium
+ordinal: 224000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+外された Mac で変えていないタブを，ほかの Mac が Archive に入れただけの場合，参加し直すと，開いた写しが新しい ID で戻り，Archive の分と二重になる．前からある．根拠は reports/review-151.txt の task 1，reports/rejoin-collected-review.txt の (b) の 3
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 外された Mac で変えていないタブは，参加し直すと，ほかの Mac と同じ Archive の 1 件だけになる
+- [ ] #2 外された Mac で変えたタブは失われない
+<!-- AC:END -->

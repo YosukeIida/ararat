@@ -1,0 +1,24 @@
+---
+id: TASK-217
+title: 参加し直した時に，自動で Archive に入っただけのタブが，ほかの Mac で消しても戻る
+status: To Do
+assignee: []
+created_date: '2026-12-25T11:00:18Z'
+labels: []
+dependencies:
+  - TASK-151
+priority: low
+ordinal: 223000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+外された Mac でも，期限による自動の Archive は動く．そのタブをほかの Mac が完全に消した後に参加し直すと，利用者は何も変えていないのに「手元で変えた」と判定され，新しい ID で Archive に加わる．削除の記録の回収の前でも後でも同じ．開いた状態では戻らない．前からある．根拠は reports/rejoin-collected-review.txt の (b) の 2．owner の決定（TASK-151）は「そのMacで変えていないタブは戻さない」
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 自動で Archive に入っただけのタブは，参加し直しても戻らない
+- [ ] #2 利用者が自分で Archive に入れたタブは，今の決まりのまま残る
+<!-- AC:END -->
