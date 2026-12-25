@@ -1,11 +1,16 @@
 ---
 id: TASK-181
 title: '同期: 別の Mac で削除されたタブの「戻る」「進む」の履歴を，この Mac からも消す'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-24T04:04:32Z'
-labels: []
+updated_date: '2026-12-25T00:00:09Z'
+labels:
+  - unit:remote-history-purge
 dependencies: []
+references:
+  - >-
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/remote-history-purge.md
 priority: medium
 ordinal: 187000
 ---
@@ -23,3 +28,9 @@ ordinal: 187000
 - [ ] #3 既に残っている，持ち主のタブが無い履歴ファイルも消える
 - [ ] #4 Archive に入れただけのタブ，移したタブ，復元したタブの履歴は，今の規則のまま
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 子（Codex）に渡した．削除を変えるので，後で別の子がレビューする
+<!-- SECTION:NOTES:END -->
