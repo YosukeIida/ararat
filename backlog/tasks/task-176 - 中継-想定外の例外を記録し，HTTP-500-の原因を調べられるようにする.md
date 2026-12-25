@@ -1,10 +1,10 @@
 ---
 id: TASK-176
 title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べられるようにする'
-status: Blocked
+status: Review
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-24T23:55:37Z'
+updated_date: '2026-12-25T00:35:55Z'
 labels:
   - unit:relay-error-analytics-fix
 dependencies: []
@@ -68,4 +68,9 @@ fdeb805d で server の試験が全部合格（Node 11，Vitest 143，Rust の -
 2026-12-25: 仕上げの版（755239fd）で，tsc，Node 10 件，Vitest 145 件が合格．中継の試験は乱数 500 種の後．
 
 owner に聞いていること: 計測用の Worker（ararat-sync-measure）を配備し，エラーを 1 件起こして，保存された行に URL，IP，グループ ID が付かないかを見て，Worker を消してよいか．本番には触らない
+
+2026-12-25 owner の承認: 計測用の Worker（ararat-sync-measure）の配備，エラー 1 件，保存された行の確認，Worker の削除．本番は含まない
+
+2026-12-25: 計測用の Worker で実物の行を確かめた（data/measure-176/rows.json）．行は 1 件で，入っているのは，メソッド，経路の型，例外の型，診断，3 つの真偽値，発生位置，dataset，時刻，サンプリングの間隔だけ．URL，グループ ID，エポック番号，IP，端末，本文，鍵は，どの列にも無い．Worker は削除し，設定も戻した．試験の行は約 3 か月残る．
+残り: 中継の試験（乱数の後），次の Preview の後の統合，本番の配備（owner の承認が別に要る）．実際の Durable Object のリセットなどでの値は未確認
 <!-- SECTION:NOTES:END -->
