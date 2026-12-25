@@ -825,9 +825,9 @@ fn preview_state(
             }
             if !remote_items.contains_key(&key_after.id)
                 && let Some(parent) = item.membership.parent.as_ref()
-                && let Some(row) = remote_items.get(parent)
-                && !remote_refs.placement(parent, row)
+                && remote_items.contains_key(parent)
                 && local.is_archived(&key.id)
+                && !remote_refs.accepts(&key_after.id, &Body::Item(item.clone()), None)
             {
                 item.membership.previous_parent = item.membership.parent.take();
                 item.state = records::ItemState::Archived;
