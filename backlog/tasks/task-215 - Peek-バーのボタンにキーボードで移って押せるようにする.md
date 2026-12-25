@@ -4,7 +4,7 @@ title: 'Peek: バーのボタンにキーボードで移って押せるように
 status: In Progress
 assignee: []
 created_date: '2026-12-25T02:48:13Z'
-updated_date: '2026-12-25T02:55:03Z'
+updated_date: '2026-12-25T02:57:14Z'
 labels:
   - unit:peek-bar-keys
 dependencies: []
@@ -32,4 +32,6 @@ TASK-188 の VM の確認（reports/verify-vm-press-key.txt）で見つかった
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した
+
+2026-12-25: 原因: Peek のページの端で Tab を押した時に，Chromium から Swift のバーへフォーカスを渡す処理が無い（PeekContentsDelegate に TakeFocus が無い）．ボタンもスペースの処理を持たない．engine/ararat の自前のコードを変える案で進める（Chromium 本体の patch は足さない）．engine の build と VM が要る
 <!-- SECTION:NOTES:END -->
