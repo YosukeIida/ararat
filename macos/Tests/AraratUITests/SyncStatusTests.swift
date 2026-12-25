@@ -277,6 +277,19 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     }
 }
 
+func fixtureGroup() throws -> Data {
+    let seed = Data(repeating: 45, count: 32)
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation
+    let content = [Int](repeating: 44, count: 32)
+    let values: [String: Any] = [
+        "origin": "https://relay.test", "group": [Int](repeating: 42, count: 16),
+        "generation": [Int](repeating: 43, count: 16), "genesis": Array(key), "operator": Array(key),
+        "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": 1
+    ]
+    let credentials = try JSONSerialization.data(withJSONObject: values)
+    return try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: false, replica: true))
+}
+
 private struct FixtureCredentials: SyncCredentialSlot {
     let store: StatusStore
     let data: Data
@@ -284,16 +297,7 @@ private struct FixtureCredentials: SyncCredentialSlot {
 
     init(store: StatusStore) throws {
         self.store = store
-        let seed = Data(repeating: 45, count: 32)
-        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation
-        let content = [Int](repeating: 44, count: 32)
-        let values: [String: Any] = [
-            "origin": "https://relay.test", "group": [Int](repeating: 42, count: 16),
-            "generation": [Int](repeating: 43, count: 16), "genesis": Array(key), "operator": Array(key),
-            "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": 1
-        ]
-        let credentials = try JSONSerialization.data(withJSONObject: values)
-        data = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: false, replica: true))
+        data = try fixtureGroup()
     }
 
     func contains(_ item: SyncCredentialItem) -> Bool { marker == item || item == .group && store.replicaActive() }
@@ -378,6 +382,7 @@ func syncStatusDuringReceive() async throws {
     #expect(during.status.pending?.queued == pending)
     let delayed = try #require(sync.pendingRead)
     store.turnOff()
+    try platform.removePins()
     await withCheckedContinuation { done in
         sync.perform({ $0.retry() }) { _ in done.resume() }
     }
@@ -770,6 +775,7 @@ func syncStatusCancellingPairingClearsItsError() async throws {
 func syncStatusIgnoresSavedLegacyJobs() async throws {
     let (path, platform, store, slot) = try statusParts()
     store.turnOff()
+    try platform.removePins()
     platform.onRequest = { Issue.record("Legacy job reached the relay") }
     for item in [SyncCredentialItem.rotation, .replacement, .recoveryCandidate] {
         try slot.save(Data([1]), as: item)
@@ -809,6 +815,7 @@ func syncStatusTheCountStaysOnTheScreenDuringEdits() async throws {
 func syncStatusStartingPairingOrRotationEndsSetup() async throws {
     let (path, platform, store, _) = try statusParts()
     store.turnOff()
+    try platform.removePins()
     let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: StatusSlot([:]), installed: {})
     let model = SyncSettingsModel(sync: sync)
     model.attach()
@@ -3901,7 +3908,8 @@ func cancelRecoveryWithChangedPhrase() async throws {
     model.attach()
     defer { model.detach() }
     sync.tick()
-    try await waitUntil { model.status.error != nil || model.status.active || model.status.setupAvailable }
+    try await waitUntil { model.status.error != nil || model.status.active || model.status.setupAvailable || model.status.damage != nil }
+    #expect(model.status.damage == (state == "pins" ? .membership : nil))
     let offered = state == "absent" || state.hasSuffix("After")
     #expect(model.status.canRejoin == offered)
     #expect((model.status.error == WorkspaceSyncStatus.keysMissing) == offered)
@@ -4248,6 +4256,7 @@ func connectionHeadingAfterRelaunch(_ state: String) async throws {
     switch state {
     case "off":
         store.turnOff()
+        try platform.removePins()
         try slot.remove(.group)
         expected = "Sync is off"
     case "copy":
