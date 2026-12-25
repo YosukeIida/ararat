@@ -4,7 +4,7 @@ title: '同期: 消えた Space の中のタブの置き場所を，全部の Ma
 status: Review
 assignee: []
 created_date: '2026-12-24T19:06:16Z'
-updated_date: '2026-12-24T22:01:26Z'
+updated_date: '2026-12-25T00:42:57Z'
 labels:
   - unit:sync-removed-space
 dependencies: []
@@ -56,4 +56,6 @@ ordinal: 199000
 2026-12-25: レビューの退行を直した（fb3db9ba）．親が差分を読み，問題なし．中継の固定試験を流し直している．以前の一覧では，名前が途中までの 12 行のために 145 件ほどが流れていなかったので，それも流す
 
 2026-12-25: fb3db9ba で，中継の固定試験 583 件（以前は流れていなかった 146 件を含む）が全部合格
+
+2026-12-25: VM で，別の Mac が消したフォルダへ移した，開いているタブが，両方の Mac で Today に残り，ページも開いたままなことを確かめた
 <!-- SECTION:NOTES:END -->
