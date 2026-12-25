@@ -2143,8 +2143,8 @@ fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
     }
 }
 
-#[test]
-fn rejoining_preserves_tabs_archived_by_profile_deletion() {
+#[cfg(test)]
+pub(super) fn retired_tab() -> (LogState, Workspace, String) {
     let profile = ProfileId([4; 16]);
     let mut shared = Workspace::default();
     shared.profile_bindings.insert("Default".into(), profile);
@@ -2154,13 +2154,89 @@ fn rejoining_preserves_tabs_archived_by_profile_deletion() {
     shared.retired_profiles.insert(profile);
     let mut state = LogState::default();
     publish_for_preview(&mut state, &shared, 1);
-    let mut local = state.workspace(&Workspace::default()).unwrap();
+    let local = state.workspace(&Workspace::default()).unwrap();
     assert!(local.is_archived(&id));
+    (state, local, id)
+}
+
+#[test]
+fn rejoining_preserves_tabs_archived_by_profile_deletion() {
+    let (state, mut local, id) = retired_tab();
     for _ in 0..3 {
         let review = replica_preview([1; 16], &local, &Choices::default(), &state, Some(&state)).unwrap();
         assert!(review.ready(), "{:?}", review.conflicts);
         assert_eq!(review.mapping.id(&id), id);
-        assert!(!review.added.iter().any(|key| key.kind == "item"));
+        assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"));
         local = state.workspace(&local).unwrap();
+        assert!(local.is_archived(&id));
+        assert_eq!(local.items.values().filter(|i| matches!(i.kind, ItemKind::Tab { .. })).count(), 1);
     }
+}
+
+#[test]
+fn matching_url_and_id_without_a_shared_record_preserves_both_tabs() {
+    let (state, mut local, id) = retired_tab();
+    local.items.get_mut(&id).unwrap().title = Some("Only here".into());
+    let (other, _, _) = retired_tab();
+    let review = replica_preview([1; 16], &local, &Choices::default(), &state, Some(&other)).unwrap();
+    assert!(review.ready());
+    let copy = review.mapping.id(&id);
+    assert_ne!(copy, id);
+    let op = review.batches.iter().flatten().find(|op| op.key == Key::v1("item", &copy)).unwrap();
+    let tab: ItemBody = serde_json::from_slice(op.body.as_ref().unwrap()).unwrap();
+    assert_eq!(tab.title.as_deref(), Some("Only here"));
+    assert_eq!(tab.state, records::ItemState::Archived);
+}
+
+#[test]
+fn rejoining_a_retired_profile_honors_the_url_choice() {
+    let (state, mut local, id) = retired_tab();
+    let ItemKind::Tab { url, .. } = &mut local.items.get_mut(&id).unwrap().kind else { unreachable!() };
+    *url = "https://edited.test/".into();
+    let preview = |choices: &Choices| replica_preview([1; 16], &local, choices, &state, Some(&state)).unwrap();
+    let question = preview(&Choices::default());
+    assert_eq!(question.conflicts.len(), 1);
+    assert!(question.conflicts[0].keep_both);
+    for choice in [Choice::Local, Choice::Remote, Choice::KeepBoth] {
+        let mut choices = question.choices.clone();
+        choices.values.push(Resolution { key: Key::v1("item", &id), field: "kind.url".into(), choice });
+        let review = preview(&choices);
+        assert!(review.ready(), "{:?}", review.conflicts);
+        let mut merged = remote_records(&state);
+        for op in review.batches.iter().flatten() {
+            merged.insert(op.key.clone(), op.body.clone().unwrap());
+        }
+        let mut urls: Vec<_> = items(&merged).unwrap().into_values().map(|item| {
+            let ItemBodyKind::Tab { url, .. } = item.kind else { unreachable!() };
+            url
+        }).collect();
+        urls.sort();
+        match choice {
+            Choice::Local => assert_eq!(urls, ["https://edited.test/"]),
+            Choice::Remote => assert_eq!(urls, ["https://example.test/"]),
+            Choice::KeepBoth => assert_eq!(urls, ["https://edited.test/", "https://example.test/"]),
+        }
+    }
+}
+
+#[test]
+fn rejoining_respects_a_remote_deletion_unless_the_archived_tab_was_edited() {
+    let (state, previous, id) = retired_tab();
+    let mut remote = (*state).clone();
+    let key = Key::v1("item", &id);
+    let delete = Operation { key: key.clone(), verb: Verb::Delete, body: None };
+    let device = [2; 32];
+    remote.merge_verified(
+        Dot { epoch: 1, device, seq: 1 }.into(), &[],
+        Clock { millis: 2, counter: 0, device },
+        records::expand(&delete, Some(&remote_records(&state)[&key])).unwrap(),
+    ).unwrap();
+    let preview = |local| replica_preview([1; 16], local, &Choices::default(), &remote, Some(&state)).unwrap();
+    let review = preview(&previous);
+    assert!(review.ready());
+    assert!(!review.batches.iter().flatten().any(|op| op.key.kind == "item"));
+    assert!(!remote.workspace(&previous).unwrap().items.contains_key(&id));
+    let mut edited = previous.clone();
+    edited.items.get_mut(&id).unwrap().title = Some("Local edit".into());
+    assert!(preview(&edited).added.iter().any(|key| key.kind == "item" && key.id != id));
 }

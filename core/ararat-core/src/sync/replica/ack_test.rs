@@ -1404,3 +1404,26 @@ fn version_twelve_pending_edit_survives_schema_upgrade() -> Result<()> {
     assert_eq!(ws.spaces[0].id, "pending");
     Ok(())
 }
+
+#[test]
+fn only_the_previous_group_can_match_an_archived_tab_from_the_backup() -> Result<()> {
+    let backup = tempfile::NamedTempFile::new()?;
+    drop(crate::storage::Store::open(backup.path()).unwrap());
+    let db = Connection::open(backup.path())?;
+    let (state, _, id) = crate::sync::initial::retired_tab();
+    let (_, directory, pin) = initial();
+    let map = Map { items: BTreeMap::new(), bitmap: vec![] };
+    Replica::install(&db, &Pins::default(), pin, directory, map.clone(), (*state).clone())?;
+    assert!(crate::storage::load(&db)?.is_archived(&id));
+    let client = Client::new(&Http, loopback(), [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let mut creator = Creator {
+        pairing: None, pin, directory, map, state: (*state).clone(), group: [42; 16], client: &client,
+    };
+    let review = creator.preview(backup.path(), &Default::default())?;
+    assert_eq!(review.mapping.id(&id), id);
+    creator.group = [99; 16];
+    let review = creator.preview(backup.path(), &Default::default())?;
+    assert_ne!(review.mapping.id(&id), id);
+    Ok(())
+}

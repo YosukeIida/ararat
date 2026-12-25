@@ -7699,12 +7699,20 @@ fn retired_profile_edits(seed: u64, action: AfterDeletion) {
         same_contents(&a, &b);
         return;
     }
-    let current = remove_rule_peer(&a, &mac, &group, &b, &other, &old);
-    if restart == 2 { b = reopen(b); }
-    let joined = readmit_rule_peer(&a, &mac, &current, &b, &other, dir.join("rejoin").display().to_string(), phrase);
-    advance(61_000);
-    assert_eq!(drain(&b, &other, &joined), 0);
-    assert_eq!(drain(&a, &mac, &current), 0);
+    let (mut current, mut joined) = (group, old);
+    expected.sort();
+    for round in 0..3 {
+        current = remove_rule_peer(&a, &mac, &current, &b, &other, &joined);
+        if round == 0 && restart == 2 { b = reopen(b); }
+        let backup = dir.join(format!("rejoin-{round}")).display().to_string();
+        joined = readmit_rule_peer(&a, &mac, &current, &b, &other, backup, round == 2 && phrase);
+        advance(61_000);
+        assert_eq!(drain(&b, &other, &joined), 0);
+        assert_eq!(drain(&a, &mac, &current), 0);
+        let mut actual = tabs(&b);
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
     let (c, third) = second(&dir, "third");
     expected.extend(tabs(&c));
     expected.sort();
