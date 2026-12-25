@@ -1,10 +1,10 @@
 ---
 id: TASK-198
 title: 65 件以上の Clear Archive で，分割のペインが Today に戻る
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T20:42:34Z'
-updated_date: '2026-12-25T01:13:00Z'
+updated_date: '2026-12-25T01:28:39Z'
 labels:
   - unit:clear-large-split
   - unit:clear-large-split-test
@@ -44,4 +44,7 @@ Archive に 62〜63 件のタブと 2 ペインの分割を 1 つ置き，まと
 - ほかの指摘は TASK-206
 
 2026-12-25: アプリの経路で 64 件の境界をまたぐ試験と，仕様書の文の直しを子（DeepSeek）に渡した．製品のコードは変えない
+
+2026-12-25: 試験と文書の仕上げが完了（68b3fe13）．アプリの経路で 64 件の境界をまたぎ，並べ替えを外すと失敗する．sync_http の clear_ 21 件，archive_ 28 件が合格．中継の試験が残り
+- DeepSeek の実績（4 件目）: 1 回で通った．直しは 0 回
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: 復旧の切り替え中の終了の後に，前の参加の要求が遅�
 status: Review
 assignee: []
 created_date: '2026-12-23T00:06:26Z'
-updated_date: '2026-12-25T01:23:16Z'
+updated_date: '2026-12-25T01:28:39Z'
 labels:
   - unit:recovery-late-join-2
 dependencies: []
@@ -43,4 +43,6 @@ Stable の条件．参加だけの復旧の応答を失い，端末を外す復�
 - 残り: 中継の試験 recovery_restart_late_add
 - 後で: VoiceOver がこの知らせを自動で読まない．Devices から外した後も，OK を押すまで文が残る
 - 知らせが残ったまま 0.0.11-preview.1 に戻すと同期できない（リリースノートの下書き: design/next-notes/task-138-recovery.md）
+
+2026-12-25: 今の版（8455cdc9）の Swift 180 件が合格
 <!-- SECTION:NOTES:END -->
