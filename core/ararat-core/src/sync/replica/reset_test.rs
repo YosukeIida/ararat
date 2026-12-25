@@ -1779,7 +1779,7 @@ fn pending_count_includes_captured_clear_once_across_import() -> Result<()> {
         .chain([0])
         .map(|n| n.to_string())
         .collect::<Vec<_>>();
-    mac.image.queue_clear(&ids)?;
+    mac.image.queue_clear(&ids, &Workspace::default())?;
     assert_eq!(mac.image.queue.len(), 2);
     assert_eq!(mac.image.queue[1].ops.len(), 1);
     for clear in mac.image.queue.drain(..) {

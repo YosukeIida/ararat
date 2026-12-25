@@ -149,3 +149,117 @@ fn quick_new() {
     b.sync(&relay, NOW + 101);
     assert!(!a.view().items.contains_key(&id));
 }
+
+fn many_archived_splits() -> (Workspace, Vec<String>) {
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), PROFILE);
+    ws.profile_names.insert(
+        "Default".into(),
+        ProfileName {
+            name: "Home".into(),
+            user_renamed: true,
+        },
+    );
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://template.test").unwrap();
+    let template = ws.selected("w").unwrap().to_owned();
+    let base = ws.items.remove(&template).unwrap();
+    let mut solo = base.clone();
+    solo.id = "solo".into();
+    solo.title = Some("Solo".into());
+    solo.kind = ararat_core::model::ItemKind::Tab {
+        url: "https://solo.test".into(),
+        saved_title: None,
+    };
+    solo.membership.parent = Some("home:today".into());
+    solo.membership.previous_parent = None;
+    solo.membership.order = "1".into();
+    solo.lifecycle = ararat_core::model::Lifecycle::Open;
+    solo.lifecycle_changed_at = 1;
+    solo.archive = None;
+    ws.items.insert(solo.id.clone(), solo);
+    for i in 0..33 {
+        let panes = if i < 25 { 3 } else { 2 };
+        let split_id = format!("split-{i:02}");
+        let mut split = base.clone();
+        split.id = split_id.clone();
+        split.title = None;
+        split.kind = ararat_core::model::ItemKind::Split {
+            orientation: ararat_core::model::Orientation::Horizontal,
+            width_factors: Vec::new(),
+        };
+        split.membership.parent = Some("home:today".into());
+        split.membership.previous_parent = None;
+        split.membership.order = format!("A{i:04}Z");
+        split.lifecycle = ararat_core::model::Lifecycle::Open;
+        split.lifecycle_changed_at = 1;
+        split.archive = None;
+        ws.items.insert(split_id.clone(), split);
+        for j in 0..panes {
+            let pane_id = format!("pane-{i:02}-{j}");
+            let mut pane = base.clone();
+            pane.id = pane_id;
+            pane.title = Some(format!("Pane {i}-{j}"));
+            pane.kind = ararat_core::model::ItemKind::Tab {
+                url: format!("https://pane-{i}-{j}.test"),
+                saved_title: None,
+            };
+            pane.membership.parent = Some(split_id.clone());
+            pane.membership.previous_parent = None;
+            pane.membership.order = format!("B{}Z", j + 1);
+            pane.lifecycle = ararat_core::model::Lifecycle::Open;
+            pane.lifecycle_changed_at = 1;
+            pane.archive = None;
+            ws.items.insert(format!("pane-{i:02}-{j}"), pane);
+        }
+    }
+    for i in (0..33).rev() {
+        ws.archive_item(&format!("split-{i:02}")).unwrap();
+    }
+    ws.archive_item("solo").unwrap();
+    let listed: Vec<_> = std::iter::once("solo".to_string())
+        .chain((0..33).flat_map(|i| {
+            let panes = if i < 25 { 3 } else { 2 };
+            std::iter::once(format!("split-{i:02}"))
+                .chain((0..panes).map(move |j| format!("pane-{i:02}-{j}")))
+        }))
+        .collect();
+    (ws, listed)
+}
+
+#[test]
+fn clear_archive_app_path_removes_archived_splits_across_chunks() {
+    let (ws, listed) = many_archived_splits();
+    let panes: Vec<_> = listed
+        .iter()
+        .filter(|id| id.starts_with("pane-"))
+        .cloned()
+        .collect();
+    assert_eq!(panes[63], "pane-21-0");
+    assert_eq!(panes[64], "pane-21-1");
+    let relay = LocalState::default();
+    relay.restarts.set(1);
+    let (a, b) = (Mac::new(A), Mac::new(B));
+    a.edit(|w| {
+        let ops = ws.to_ops();
+        *w = ws.clone();
+        ops
+    });
+    a.sync(&relay, NOW);
+    b.sync(&relay, NOW + 1);
+    let profile = ws.spaces[0].profile.clone();
+    let ids = a.store.replica_clear_preview(a.view(), Some(&profile));
+    assert_eq!(ids.len(), 125);
+    assert_eq!(ids, listed);
+    let commits = relay.commits.borrow().len();
+    a.store
+        .confirm_replica_clear("w".into(), ids.iter().cloned().collect())
+        .unwrap();
+    a.sync(&relay, NOW + 100);
+    b.sync(&relay, NOW + 101);
+    assert_eq!(relay.commits.borrow().len() - commits, 2);
+    for mac in [&a, &b] {
+        let view = mac.view();
+        assert!(ids.iter().all(|id| !view.items.contains_key(id)));
+    }
+}

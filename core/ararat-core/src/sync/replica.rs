@@ -507,9 +507,9 @@ impl Image {
         }
     }
 
-    fn queue_clear(&mut self, ids: &[String]) -> Result<()> {
+    fn queue_clear(&mut self, ids: &[String], view: &Workspace) -> Result<()> {
         let mut seen = self.waiting_clear();
-        let ops: Vec<_> = ids
+        let mut ops: Vec<_> = ids
             .iter()
             .filter(|id| seen.insert((*id).clone()))
             .map(|id| Operation {
@@ -518,6 +518,7 @@ impl Image {
                 body: None,
             })
             .collect();
+        ops.sort_by_cached_key(|op| std::cmp::Reverse(view.ancestors(&op.key.id).count()));
         let edit = crypto::random()?;
         for chunk in ops.chunks(64) {
             self.queue.push_back(Intent {
@@ -896,7 +897,7 @@ impl<'a> Replica<'a> {
         self.save()
     }
     pub fn clear_archive(&mut self, ids: &[String]) -> Result<()> {
-        self.image.queue_clear(ids)?;
+        self.image.queue_clear(ids, &self.image.shared_tree(&[])?)?;
         self.save()
     }
     fn membership_staged(&self) -> Result<bool> {
@@ -1322,7 +1323,7 @@ pub(crate) fn capture_clear(
         return Ok(false);
     }
     let prior = image.queue.len();
-    image.queue_clear(&archived)?;
+    image.queue_clear(&archived, &local)?;
     for intent in image.queue.iter().skip(prior) {
         enqueue_captured(db, intent)?;
     }
