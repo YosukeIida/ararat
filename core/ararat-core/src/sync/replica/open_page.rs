@@ -2,6 +2,11 @@ use super::*;
 use crate::sync::store;
 use crate::model::{ItemKind, Lifecycle, Op, Record};
 
+fn has_url(kind: &ItemKind) -> bool {
+    matches!(kind, ItemKind::Tab { url, .. }
+        if !matches!(url.trim(), "" | "about:blank" | "chrome://newtab" | crate::edit::NEW_TAB_PAGE))
+}
+
 fn selected(local: &Workspace) -> BTreeMap<String, Vec<String>> {
     let mut pages = BTreeMap::<String, Vec<String>>::new();
     for (window, state) in &local.windows {
@@ -55,8 +60,6 @@ impl Image {
         for op in reflected_ops(self, &local, &pending, refresh)? { after.apply(&op); }
         self.repair_pending(&mut after, &incoming)?;
         pages.retain(|id, _| !after.items.contains_key(id));
-        let has_url = |kind: &ItemKind| matches!(kind, ItemKind::Tab { url, .. }
-            if !matches!(url.trim(), "" | "about:blank" | "chrome://newtab" | crate::edit::NEW_TAB_PAGE));
         if !reset_changes.is_empty() {
             for item in local.items.values() {
                 if has_url(&item.kind)
@@ -93,17 +96,6 @@ impl Image {
         Ok(pages)
     }
 
-    pub(super) fn remove_preserved_notices(&mut self, pending: &BTreeSet<Key>, local: &Workspace) -> bool {
-        let Some(start) = self.page_notice_start else { return false };
-        let count = self.notices.len();
-        let mut added = self.notices.split_off(start);
-        added.retain(|n| !matches!(n, Notice::RestoreDiscarded {
-            key, reason: RestoreLoss::AutomaticReset, ..
-        } if pending.contains(key) || !local.items.contains_key(&key.id) || local.is_archived(&key.id)));
-        self.notices.extend(added);
-        self.notices.len() != count
-    }
-
     pub(super) fn keep_open_pages(&self, staged: &BTreeMap<String, Vec<String>>, local: &Workspace, after: &mut Workspace, now: u64) -> Vec<Op> {
         let mut ops = vec![];
         let mut current = selected(local);
@@ -124,8 +116,10 @@ impl Image {
                         ops.extend(created);
                         continue;
                     }
-                    let profile = local.archive_display_profile(&id).unwrap_or_default();
-                    ops.push(after.archive_sync_page(item.clone(), profile, now));
+                    if has_url(&item.kind) {
+                        let profile = local.archive_display_profile(&id).unwrap_or_default();
+                        ops.push(after.archive_sync_page(item.clone(), profile, now));
+                    }
                 }
             } else if !after.is_archived(&id) {
                 continue;

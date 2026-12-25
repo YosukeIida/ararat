@@ -4887,9 +4887,9 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         assert!(mac.persist(Change::Reset).is_err());
         assert!(crate::storage::load(&db)?.items.contains_key(&lost));
         assert!(store.replica_notices()?.1.is_empty());
-        let survivor = ids.pop_last().unwrap();
+        let survivor = ids.last().unwrap();
         let mut edited = local.clone();
-        edited.rename_tab(&survivor, "Edited later").unwrap();
+        edited.rename_tab(survivor, "Edited later").unwrap();
         let tx = db.unchecked_transaction()?;
         capture(&tx, &local, &edited, None)?;
         crate::storage::write_ops(&tx, &edited.to_ops(), false)?;
@@ -4898,7 +4898,7 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         assert!(store.replica_notices()?.1.is_empty());
         db.execute("DROP TRIGGER interrupt", [])?;
         let reopened = Replica::open(&db, pins.as_ref())?;
-        assert_eq!(reopened.local_workspace()?.items[&survivor].title.as_deref(), Some("Edited later"));
+        assert_eq!(reopened.local_workspace()?.items[survivor].title.as_deref(), Some("Edited later"));
         assert_eq!(reopened.notices(), store.replica_notices()?.1);
     } else {
         let start = std::time::Instant::now();
@@ -4909,7 +4909,9 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         let mac = Replica::open(&db, pins.as_ref())?;
         let after = mac.local_workspace()?;
         assert!(after.items.contains_key(&kept));
-        assert!(ids.iter().all(|id| !after.items.contains_key(id)));
+        for id in &ids {
+            assert_eq!(after.items.contains_key(id), interrupt && Some(id) == ids.last());
+        }
         let start = std::time::Instant::now();
         let (_, notices) = store.replica_notices()?;
         eprintln!("read {} notices in {:?}", notices.len(), start.elapsed());
