@@ -1,16 +1,16 @@
 ---
 id: TASK-151
 title: 外された Mac が再参加した時に，ほかの Mac で消した Space とタブが戻らないようにする
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-23T13:01:43Z'
-updated_date: '2026-12-25T02:35:50Z'
+updated_date: '2026-12-25T02:52:25Z'
 labels:
-  - unit:rejoin-deleted-items
+  - unit:rejoin-deleted-items-3
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/rejoin-deleted-items-2.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/rejoin-deleted-items-3.md
 priority: medium
 ordinal: 157000
 ---
@@ -46,4 +46,7 @@ ordinal: 157000
 2026-12-25: 実装が完了（c6726ea6）．前回の記録と一致する，変えていない物だけに削除を反映し，戻したタブは元の 1 件だけを戻す．確認の画面の要約に，除く件数と Archive に移す件数を足した．子（Claude）がレビュー中．中継の試験は親が流す
 
 2026-12-25: 中継の試験で，ペアリングで参加し直すと，消したフォルダがまだ戻ると分かった（rejoin_restore_by_pairing，rejoin_deleted_space_by_pairing）．フレーズの経路では戻らない．レビューの結果と一緒に直しに戻す
+
+2026-12-25: レビュー（reports/review-151.txt）で，消しすぎは 0 件．統合を止める指摘: (1) 戻したタブがあると，参加の確認がエラーで止まる組み合わせが 14 通り，(2) 削除の記録は，残った Mac が受け取り終えると数分で回収され，その後に参加し直すと，この直しはほとんど効かない．子（Codex）が (1) と件数と試験を直している
+- **owner に聞いている**: 合格の条件 3（回収された後は今の動作のまま）を変え，前回の記録にあって今のグループに無い，変えていない項目を「消された」と扱うか（親の推奨: 変える）
 <!-- SECTION:NOTES:END -->
