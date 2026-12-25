@@ -1956,7 +1956,7 @@ fn rejoin_restored_tabs_after_space_deletion() -> Result<()> {
         };
         base.archive_item(&root).unwrap();
         let mut prior = State::default();
-        publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+        publish_rejoin(&mut prior, &Workspace::default(), &base, 1, Some(&root))?;
         for edit in ["restore", "rename", "new space", "move home", "move new"] {
             let moved = edit.starts_with("move");
             if moved && !split { continue; }
@@ -2000,7 +2000,15 @@ fn rejoin_restored_tabs_after_space_deletion() -> Result<()> {
                         answers.values.push(Resolution {
                             key: question.key.clone(), field: question.field.clone(), choice,
                         });
-                        assert!(preview(&answers)?.ready(), "{split} {edit} {change}");
+                        let resolved = preview(&answers)?;
+                        assert!(resolved.ready(), "{split} {edit} {change}");
+                        if moved && change != "restore" {
+                            let key = Key::v1("item", &root);
+                            let op = resolved.batches.iter().flatten().find(|op| op.key == key)
+                                .unwrap_or(&remote.winning()[&key].operation);
+                            let body: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+                            assert_eq!(body.retention, None);
+                        }
                     }
                 }
             }
@@ -2010,14 +2018,87 @@ fn rejoin_restored_tabs_after_space_deletion() -> Result<()> {
 }
 
 #[test]
-fn rejoin_requires_both_parent_deletion_and_shared_archive_to_drop_a_live_tab() -> Result<()> {
+fn rejoin_follows_shared_archive_for_unchanged_split_panes() -> Result<()> {
+    use crate::sync::initial::replica_preview;
+    let mut local = rejoin_workspace();
+    let tab = local.selected("w").unwrap().to_owned();
+    let split = local.add_split_pane(&tab, crate::model::SplitSide::Right).unwrap().1;
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &local, 1, None)?;
+    let mut shared = local.clone();
+    shared.archive_item(&split.split).unwrap();
+    let mut remote = prior.clone();
+    publish_rejoin(&mut remote, &local, &shared, 2, None)?;
+    let review = replica_preview([1; 16], &local, &Default::default(), &remote, Some(&prior))?;
+    assert!(review.ready());
+    assert!(!review.added.iter().any(|k| k.kind == "item"));
+    Ok(())
+}
+
+#[test]
+fn rejoin_ignores_only_automatic_archive_without_edits() -> Result<()> {
+    use crate::sync::initial::replica_preview;
+    let mut base = rejoin_workspace();
+    let id = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://selected.test/").unwrap();
+    base.last_selected.insert(id.clone(), 1);
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+    let mut shared = base.clone();
+    shared.archive_item(&id).unwrap();
+    shared.delete_archive_item(&id).unwrap();
+    let mut deleted = prior.clone();
+    publish_rejoin(&mut deleted, &base, &shared, 2, None)?;
+    let mut collected = deleted.clone();
+    collected.replace_verified(vec![], "item", &id)?;
+    for edit in ["none", "rename", "manual"] {
+        let mut local = base.clone();
+        if edit == "manual" {
+            local.archive_item(&id).unwrap();
+        } else {
+            if edit == "rename" { local.rename_tab(&id, "Edited").unwrap(); }
+            local.auto_archive(u64::MAX).unwrap();
+        }
+        assert!(local.is_archived(&id));
+        for remote in [&prior, &deleted, &collected] {
+            let review = replica_preview([1; 16], &local, &Default::default(), remote, Some(&prior))?;
+            assert!(review.ready());
+            assert_eq!(review.added.iter().any(|k| k.kind == "item"), edit != "none", "{edit}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rejoin_restores_into_a_new_space_without_the_old_deadline() -> Result<()> {
+    use crate::sync::initial::replica_preview;
+    let mut local = rejoin_workspace();
+    let id = local.selected("w").unwrap().to_owned();
+    local.archive_item(&id).unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &local, 1, Some(&id))?;
+    local.create_space("w", "Fresh", "fresh").unwrap();
+    local.restore_item("w", &id).unwrap();
+    local.move_item(&id, "fresh:pinned", 0, false).unwrap();
+    let review = replica_preview([1; 16], &local, &Default::default(), &prior, Some(&prior))?;
+    assert!(review.ready());
+    assert_eq!(review.mapping.id(&id), id);
+    let op = review.batches.iter().flatten().find(|op| op.key == Key::v1("item", &id)).unwrap();
+    let tab: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+    assert_eq!(tab.membership.parent.as_deref(), Some("fresh:pinned"));
+    assert_eq!(tab.retention, None);
+    Ok(())
+}
+
+#[test]
+fn rejoin_follows_shared_moves_and_archive_only_for_matching_items() -> Result<()> {
     use crate::sync::initial::replica_preview;
     let local = rejoin_workspace();
     let id = local.selected("w").unwrap();
     for (previous, delete, archive, keep) in [
         ("same", true, true, false),
-        ("same", true, false, true),
-        ("same", false, true, true),
+        ("same", true, false, false),
+        ("same", false, true, false),
         ("missing", true, true, true),
         ("other roots", true, true, true),
         ("other profile", true, true, true),
