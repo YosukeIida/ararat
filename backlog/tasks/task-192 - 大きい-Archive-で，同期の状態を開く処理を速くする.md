@@ -1,10 +1,10 @@
 ---
 id: TASK-192
 title: 大きい Archive で，同期の状態を開く処理を速くする
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-24T18:25:50Z'
-updated_date: '2026-12-25T00:27:02Z'
+updated_date: '2026-12-25T00:40:29Z'
 labels:
   - unit:sync-open-cost
   - unit:replica-open-speed
@@ -39,4 +39,6 @@ Archive が大きいと，タブを 1 件消すたびに，同期の状態を DB
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．基点は同期の組（8e872fb8）
+
+2026-12-25: 実装が完了（72d824d7）．1 件の削除は，10,000 件で 1.53 秒から 0.38 秒，2,000 件で 0.31 秒から 0.08 秒（中央値）．アプリを開いた後の最初の 1 回は約 1.46 秒のまま．0.3 秒に届かないのは，行の読み込みだけで約 0.31 秒かかるため．子（Claude）が，検査が弱まっていないかをレビュー中
 <!-- SECTION:NOTES:END -->
