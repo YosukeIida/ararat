@@ -4,7 +4,7 @@ title: 同期の作り直しが失敗し続ける時に，要求を繰り返さ�
 status: Review
 assignee: []
 created_date: '2026-12-24T23:48:39Z'
-updated_date: '2026-12-25T02:14:36Z'
+updated_date: '2026-12-25T02:20:04Z'
 labels:
   - unit:reset-retry-limit
 dependencies: []
@@ -36,4 +36,6 @@ ordinal: 207000
 2026-12-25: 検証の子が Swift 173 件を流して合格．残りは中継の試験（乱数の後）
 
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
+
+2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
 <!-- SECTION:NOTES:END -->

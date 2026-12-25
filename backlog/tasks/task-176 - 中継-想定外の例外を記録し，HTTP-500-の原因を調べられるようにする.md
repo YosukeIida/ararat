@@ -4,7 +4,7 @@ title: '中継: 想定外の例外を記録し，HTTP 500 の原因を調べら�
 status: Review
 assignee: []
 created_date: '2026-12-24T03:01:57Z'
-updated_date: '2026-12-25T02:14:35Z'
+updated_date: '2026-12-25T02:20:03Z'
 labels:
   - unit:relay-error-analytics-fix
 dependencies: []
@@ -75,4 +75,6 @@ owner に聞いていること: 計測用の Worker（ararat-sync-measure）を�
 残り: 中継の試験（乱数の後），次の Preview の後の統合，本番の配備（owner の承認が別に要る）．実際の Durable Object のリセットなどでの値は未確認
 
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
+
+2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
 <!-- SECTION:NOTES:END -->

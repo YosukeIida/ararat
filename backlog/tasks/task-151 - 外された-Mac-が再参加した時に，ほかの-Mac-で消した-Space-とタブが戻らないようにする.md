@@ -4,13 +4,13 @@ title: 外された Mac が再参加した時に，ほかの Mac で消した Sp
 status: In Progress
 assignee: []
 created_date: '2026-12-23T13:01:43Z'
-updated_date: '2026-12-25T02:05:18Z'
+updated_date: '2026-12-25T02:20:02Z'
 labels:
   - unit:rejoin-deleted-items
 dependencies: []
 references:
   - >-
-    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/rejoin-deleted-items.md
+    /Users/yosuke/.config/herdr-agent-team/ararat/envelopes/pstack/rejoin-deleted-items-2.md
 priority: medium
 ordinal: 157000
 ---
@@ -40,4 +40,6 @@ ordinal: 157000
 2026-12-23（決定 328）: 再参加で，未送信の「Archive から戻す」編集が失われ，タブが古い期限のまま Archive に戻る件（審査 2-64）も，ここで直す．原因は同じく，再参加で手元の内容を加え直す処理．Preview では既知の問題として載せる．
 
 2026-12-25: 子（Codex）に渡した．土台は次のまとまり（after-sync-2）
+
+2026-12-25: 今の版でも起きることを試験で確かめた（3d081801）．外された Mac で Archive から戻したタブは，元のタブを 1 件だけ戻し，古い保存期限を解く（合格の条件 1 と 5 のとおり．前の決まりは，元を Archive に残して別のタブを開く形だった）．同じ子が続けて実装中
 <!-- SECTION:NOTES:END -->

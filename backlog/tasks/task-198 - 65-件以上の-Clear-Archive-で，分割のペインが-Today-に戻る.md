@@ -4,7 +4,7 @@ title: 65 件以上の Clear Archive で，分割のペインが Today に戻る
 status: Review
 assignee: []
 created_date: '2026-12-24T20:42:34Z'
-updated_date: '2026-12-25T02:14:36Z'
+updated_date: '2026-12-25T02:20:04Z'
 labels:
   - unit:clear-large-split
   - unit:clear-large-split-test
@@ -49,4 +49,6 @@ Archive に 62〜63 件のタブと 2 ペインの分割を 1 つ置き，まと
 - DeepSeek の実績（4 件目）: 1 回で通った．直しは 0 回
 
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
+
+2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
 <!-- SECTION:NOTES:END -->

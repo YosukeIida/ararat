@@ -4,7 +4,7 @@ title: '試験: 中継を使う Rust の試験が，実行の一覧から漏れ�
 status: Review
 assignee: []
 created_date: '2026-12-24T07:04:16Z'
-updated_date: '2026-12-25T02:14:36Z'
+updated_date: '2026-12-25T02:20:03Z'
 labels:
   - unit:relay-test-list
 dependencies:
@@ -39,4 +39,6 @@ server/scripts/rust-http.mjs の一覧に手で足す形なので，足し忘れ
 2026-12-25: 実装が完了（88497c32）．手書きの一覧をやめ，バイナリの一覧から自動で作る．親が差分を読み，問題なし．残りは，乱数 500 種の後に検証の子が npm の全試験を流すこと
 
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
+
+2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: '同期: ペアリングの確定の前に通信が切れた後，新し�
 status: Review
 assignee: []
 created_date: '2026-12-24T02:54:58Z'
-updated_date: '2026-12-25T02:14:35Z'
+updated_date: '2026-12-25T02:20:03Z'
 labels:
   - unit:pairing-next-step
 dependencies: []
@@ -38,4 +38,6 @@ ordinal: 181000
 2026-12-25: 検証の子が Swift 173 件を流して合格．残りは中継を使う確認（syncinvitation，syncsettings．乱数の後）
 
 2026-12-25: 10 件をまとめた版（pstack/after-sync/work，9e16c7e5）で，中継の試験 967 件，Rust 1466 件，乱数 40 種が合格．不合格は 200 の試験の前提の誤り 1 件だけで，直して合格した．Swift の全試験は流し直し中．残りは，次の Preview の後の統合
+
+2026-12-25: Swift の全試験 1520 件も合格（--no-parallel）
 <!-- SECTION:NOTES:END -->
