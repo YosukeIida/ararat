@@ -2347,3 +2347,106 @@ fn rejoining_preserves_archived_folders_splits_and_their_ordered_tabs() {
         }
     }
 }
+
+#[test]
+fn rejoining_restores_the_split_and_both_panes_in_place() {
+    let mut local = Workspace::default();
+    local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    local.create_space("w", "Extra", "extra").unwrap();
+    local.create_tab("w", "https://one.test/").unwrap();
+    let first = local.selected("w").unwrap().to_owned();
+    let (_, split) = local.add_split_pane(&first, crate::model::SplitSide::Right).unwrap();
+    local.archive_item(&split.split).unwrap();
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &local, 1);
+    local.restore_item("w", &split.split).unwrap();
+    let review = replica_preview([1; 16], &local, &Choices::default(), &previous, Some(&previous)).unwrap();
+    assert!(review.ready(), "{:?}", review.conflicts);
+    for id in [split.split, first, split.pane] {
+        assert_eq!(review.mapping.id(&id), id);
+    }
+}
+
+#[test]
+fn rejoining_a_restored_tab_reviews_concurrent_edits_and_survives_permanent_deletion() {
+    let mut local = Workspace::default();
+    local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    local.create_space("w", "Extra", "extra").unwrap();
+    local.create_tab("w", "https://one.test/").unwrap();
+    let id = local.selected("w").unwrap().to_owned();
+    local.rename_tab(&id, "One").unwrap();
+    local.archive_item(&id).unwrap();
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &local, 1);
+    let mut shared = local.clone();
+    local.restore_item("w", &id).unwrap();
+    let tab = shared.items.get_mut(&id).unwrap();
+    tab.title = Some("Two".into());
+    tab.kind = ItemKind::Tab { url: "https://two.test/".into(), saved_title: None };
+    tab.membership.parent = Some("extra:pinned".into());
+    let mut remote = LogState::default();
+    publish_for_preview(&mut remote, &shared, 1);
+    let preview = |state: &State, prior| replica_preview([1; 16], &local, &Choices::default(), state, prior).unwrap();
+    let review = preview(&remote, Some(&previous));
+    assert_eq!(review.mapping.id(&id), id);
+    for field in ["title", "kind.url", "membership"] {
+        assert!(review.conflicts.iter().any(|c| c.field == field), "{:?}", review.conflicts);
+    }
+    assert_ne!(preview(&remote, None).mapping.id(&id), id);
+    let mut deleted = (*previous).clone();
+    let key = Key::v1("item", &id);
+    let op = Operation { key: key.clone(), verb: Verb::Delete, body: None };
+    let device = [2; 32];
+    deleted.merge_verified(
+        Dot { epoch: 1, device, seq: 1 }.into(), &[],
+        Clock { millis: 2, counter: 0, device },
+        records::expand(&op, Some(&remote_records(&previous)[&key])).unwrap(),
+    ).unwrap();
+    let review = preview(&deleted, Some(&previous));
+    assert!(review.ready());
+    let new_id = review.mapping.id(&id);
+    assert_ne!(new_id, id);
+    assert!(review.added.contains(&Key::v1("item", &new_id)));
+    let collected = preview(&State::default(), Some(&previous));
+    assert!(collected.added.contains(&key));
+}
+
+#[test]
+fn rejoining_only_drops_a_space_with_both_a_matching_record_and_a_tombstone() {
+    let mut local = Workspace::default();
+    local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    local.create_space("w", "Extra", "extra").unwrap();
+    local.create_tab("w", "https://extra.test/").unwrap();
+    let mut previous = LogState::default();
+    publish_for_preview(&mut previous, &local, 1);
+    let mut remote = (*previous).clone();
+    let device = [2; 32];
+    let rows = remote_records(&previous);
+    let deletes = rows.iter().filter(|(k, _)| matches!(k.kind.as_str(), "space" | "item"))
+        .flat_map(|(key, raw)| records::expand(&Operation {
+            key: key.clone(), verb: Verb::Delete, body: None,
+        }, Some(raw)).unwrap()).collect();
+    remote.merge_verified(Dot { epoch: 1, device, seq: 1 }.into(), &[],
+        Clock { millis: 2, counter: 0, device }, deletes).unwrap();
+    let added = |local: &Workspace, remote: &State, prior| {
+        let review = replica_preview([1; 16], local, &Choices::default(), remote, prior).unwrap();
+        assert!(review.ready(), "{:?}", review.conflicts);
+        review.added.iter().filter(|k| matches!(k.kind.as_str(), "space" | "item")).count()
+    };
+    assert_eq!(added(&local, &remote, Some(&previous)), 0);
+    assert_eq!(added(&local, &remote, None), 2);
+    assert_eq!(added(&local, &State::default(), Some(&previous)), 2);
+    let mut edited = local.clone();
+    edited.rename_space("extra", "Edited").unwrap();
+    assert_eq!(added(&edited, &remote, Some(&previous)), 1);
+    let id = edited.selected("w").unwrap().to_owned();
+    edited.rename_tab(&id, "New name").unwrap();
+    let review = replica_preview([1; 16], &edited, &Choices::default(), &remote, Some(&previous)).unwrap();
+    assert!(review.ready());
+    let new_id = review.mapping.id(&id);
+    assert_ne!(new_id, id);
+    let op = review.batches.iter().flatten().find(|op| op.key == Key::v1("item", &new_id)).unwrap();
+    let saved: ItemBody = serde_json::from_slice(op.body.as_ref().unwrap()).unwrap();
+    assert_eq!(saved.title.as_deref(), Some("New name"));
+    assert_eq!(saved.state, records::ItemState::Archived);
+}

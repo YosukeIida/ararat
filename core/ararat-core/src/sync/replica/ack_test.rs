@@ -1757,7 +1757,7 @@ fn rejoin_after_the_previous_state_changes_requires_new_approval() {
     assert_eq!(result, Err(crate::storage::StoreError::join_changed()));
 }
 
-fn rejoin_tab(delete: bool) -> Result<()> {
+fn rejoin_tab(delete: bool, restore: bool) -> Result<()> {
     use crate::sync::initial::{publication_operations, remote_records};
     let mut shared = Workspace::default();
     shared.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
@@ -1766,14 +1766,30 @@ fn rejoin_tab(delete: bool) -> Result<()> {
     shared.create_space("w", "Extra", "extra").unwrap();
     shared.create_tab("w", "https://rejoin.test/").unwrap();
     let id = shared.selected("w").unwrap().to_owned();
-    if !delete { shared.archive_item(&id).unwrap(); }
+    if restore { shared.archive_item(&id).unwrap(); }
+    let folder_child = (!delete).then(|| {
+        shared.create_tab("w", "https://folder.test/").unwrap();
+        let child = shared.selected("w").unwrap().to_owned();
+        shared.create_folder("folder", "Folder", "extra:pinned", 0, std::slice::from_ref(&child)).unwrap();
+        child
+    });
+    let nested = (delete && restore).then(|| {
+        shared.create_tab("w", "https://inside.test/").unwrap();
+        let inside = shared.selected("w").unwrap().to_owned();
+        shared.create_folder("folder", "Folder", "extra:pinned", 0, std::slice::from_ref(&inside)).unwrap();
+        shared.create_tab("w", "https://pane.test/").unwrap();
+        let pane = shared.selected("w").unwrap().to_owned();
+        let (_, split) = shared.add_split_pane(&pane, crate::model::SplitSide::Right).unwrap();
+        shared.create_tab("w", "https://renamed.test/").unwrap();
+        (inside, pane, split, shared.selected("w").unwrap().to_owned())
+    });
     let mut state = State::default();
     let publish = |state: &mut State, before: &Workspace, after: &Workspace, seq| -> Result<()> {
         let device = [1; 32];
         let clock = Clock { millis: seq, counter: 0, device };
         let current = remote_records(state);
         let mut ops = changes(before, after, &BTreeSet::new(), None)?.unwrap().ops;
-        if !delete {
+        if restore && seq == 1 {
             let tab = ops.iter_mut().find(|op| op.key == Key::v1("item", &id)).unwrap();
             let mut body: records::ItemBody = serde_json::from_slice(tab.body.as_ref().unwrap())?;
             body.retention = Some(NOW * 1000 - 364 * 86_400_000);
@@ -1798,15 +1814,23 @@ fn rejoin_tab(delete: bool) -> Result<()> {
     }
     let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
     let mut local = store.replica_local()?;
+    let before = shared.clone();
     if delete {
-        let before = shared.clone();
         shared.delete_space("extra").unwrap();
-        publish(&mut state, &before, &shared, 2)?;
     } else {
+        shared.delete_folder("folder").unwrap();
+    }
+    publish(&mut state, &before, &shared, 2)?;
+    if restore {
         store.write_confirmed(local.restore_item("w", &id).unwrap())?;
     }
+    let extra = if let Some((_, _, _, renamed)) = &nested {
+        store.write_confirmed(local.rename_tab(renamed, "Edited").unwrap())?;
+        store.write_confirmed(local.create_tab("w", "https://new.test/").unwrap())?;
+        Some(local.selected("w").unwrap().to_owned())
+    } else { None };
     store.with_replica(|mac| {
-        if !delete { assert!(!mac.image.queue.is_empty()); }
+        if restore { assert!(!mac.image.queue.is_empty()); }
         mac.image.removed = true;
         mac.save()
     })?;
@@ -1828,24 +1852,52 @@ fn rejoin_tab(delete: bool) -> Result<()> {
     creator.install_as(&store, &backup, &choices, preview.approved_content, Some(&[]))?;
     let view = store.replica_local()?;
     view.check_tree().unwrap();
-    if !delete {
+    if restore {
         let after = NOW * 1000 + 2 * 86_400_000;
         let retention = store.with_replica(|mac| mac.archive_retention(&view, after))?;
         assert_eq!(retention.deadlines.get(&id), None);
+        let projected = records::project(&view)?;
+        for op in preview.batches.iter().flatten().filter(|op| op.key.kind == "item") {
+            let mut expected: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            let actual: records::ItemBody = serde_json::from_slice(&projected[&op.key])?;
+            expected.membership.hlc = actual.membership.hlc.clone();
+            expected.retention = None;
+            assert_eq!(actual, expected);
+        }
     }
     assert_eq!(view.spaces.len(), shared.spaces.len());
     assert!(view.items.contains_key(&id));
     assert_eq!(view.is_archived(&id), delete);
-    assert_eq!(view.items.values().filter(|i| matches!(i.kind, crate::model::ItemKind::Tab { .. })).count(), 1);
+    if delete {
+        assert_eq!(view.selected("w"), None);
+    }
+    if let Some(child) = folder_child {
+        assert!(!view.items.contains_key("folder"));
+        assert!(view.is_archived(&child));
+    }
+    let count = if nested.is_some() { 6 } else { 2 };
+    assert!(preview.review()?["summary"].to_string().contains(&format!("Remove or archive on this Mac · {count}")));
+    if let Some((inside, pane, split, renamed)) = nested {
+        for item in [inside, pane, split.split, split.pane, renamed.clone(), extra.unwrap()] {
+            assert!(view.items.contains_key(&item) && view.is_archived(&item), "{item}");
+        }
+        assert_eq!(view.items[&renamed].title.as_deref(), Some("Edited"));
+    }
+    assert_eq!(view.items.values().filter(|i| matches!(i.kind, crate::model::ItemKind::Tab { .. })).count(), if delete && restore { 6 } else if delete { 1 } else { 2 });
     Ok(())
 }
 
 #[test]
 fn rejoin_skips_a_deleted_space_and_its_unchanged_tab() -> Result<()> {
-    rejoin_tab(true)
+    rejoin_tab(true, false)
 }
 
 #[test]
 fn rejoin_keeps_an_unsent_restore_in_a_surviving_space() -> Result<()> {
-    rejoin_tab(false)
+    rejoin_tab(false, true)
+}
+
+#[test]
+fn rejoin_archives_unsent_edits_in_a_deleted_space() -> Result<()> {
+    rejoin_tab(true, true)
 }
