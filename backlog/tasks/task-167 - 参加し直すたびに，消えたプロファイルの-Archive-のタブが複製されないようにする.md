@@ -1,12 +1,12 @@
 ---
 id: TASK-167
 title: 参加し直すたびに，消えたプロファイルの Archive のタブが複製されないようにする
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-23T23:53:02Z'
-updated_date: '2026-12-25T01:13:47Z'
+updated_date: '2026-12-25T01:24:50Z'
 labels:
-  - unit:rejoin-archive-copies
+  - unit:rejoin-archive-copies-2
 dependencies: []
 references:
   - >-
@@ -38,4 +38,6 @@ ordinal: 173000
 2026-12-25: 実装が完了（73669baa）．前に同じグループで共有した記録がある時だけ，同じタブとみなす．core 178 件，sync_initial 60 件，FFI 78 件が合格と報告．子（Claude）がレビュー中．中継の試験 random_retired_profile が残り
 
 2026-12-25: レビュー（reports/review-167.txt）で，タブを黙って失う道は無かった．統合を止める指摘が 1 件: 参加の確認の途中で「復元できなかったタブ」の知らせを OK で閉じると，何度承認しても確定できない．フォルダと分割の中のタブは，まだ参加し直すたびに増える．両方を続けて直す（envelopes/pstack/rejoin-archive-copies-2.md．書く枠が空いたら最初に出す）
+
+2026-12-25: 直しを子（Codex）に渡した
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-211
 title: '同期: 届かなかった自動の Archive が，別の Mac で使い始めたタブを閉じる'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T00:28:02Z'
-updated_date: '2026-12-25T01:12:15Z'
+updated_date: '2026-12-25T01:24:50Z'
 labels:
   - unit:stale-auto-archive
 dependencies:
@@ -34,4 +34,6 @@ ordinal: 217000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-25: 子（Codex）に渡した．土台は TASK-177 と 182 の版
+
+2026-12-25: 実装が完了（ea8284f2）．受信した後，中継で成立していない自動の Archive を最新の状態で判定し直し，期限切れの物だけを送る．144 件が合格と報告．子（Claude）がレビュー中
 <!-- SECTION:NOTES:END -->
