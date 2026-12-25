@@ -3116,6 +3116,40 @@ fn held_rebase_can_remove_the_last_operation() -> Result<()> {
 }
 
 #[test]
+fn old_notice_database_keeps_recovery_notice_until_dismissed() -> Result<()> {
+    #[derive(Serialize)]
+    enum OldNotice {
+        Matched { discarded: usize },
+    }
+
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let matched = Notice::Matched { discarded: 4 };
+    mac.image.notices.push(matched.clone());
+    mac.save()?;
+    let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica WHERE slot=0", [], |row| row.get(0))?;
+    let old = pack(&[OldNotice::Matched { discarded: 4 }])?;
+    assert!(raw.windows(old.len()).any(|bytes| bytes == old));
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.notices(), &[matched]);
+    let notice = Notice::NotRemoved { devices: vec![[7; 32]] };
+    mac.image.notices.push(notice.clone());
+    mac.image.notices.push(Notice::RestoreDiscarded {
+        key: edit("tab").key, title: "Tab".into(), url: None, reason: RestoreLoss::RemoteDeletion,
+    });
+    mac.save()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.dismiss_restores(0, 1)?;
+    mac.dismiss_match()?;
+    mac.dismiss_not_removed(&[[8; 32]])?;
+    let mut mac = Replica::open(&db, &pins)?;
+    assert_eq!(mac.notices(), &[notice]);
+    mac.dismiss_not_removed(&[[7; 32]])?;
+    assert!(Replica::open(&db, &pins)?.notices().is_empty());
+    Ok(())
+}
+
+#[test]
 fn restore_dismissal_only_consumes_the_displayed_range() -> Result<()> {
     let (db, pins) = setup()?;
     let mut mac = Replica::open(&db, &pins)?;

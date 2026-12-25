@@ -896,11 +896,13 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
     use crate::sync::replica::ack_test::Pins;
     use crate::sync::transport::{Request, Response, Transport};
 
-    struct Relay(Value);
+    struct Relay(Value, Value);
     impl Transport for Relay {
         fn execute(&self, request: Request) -> Result<Response> {
             let body = if request.url.ends_with("/v1/time") {
                 array([uint(1_796_000_000), bytes([43; 16])])
+            } else if request.url.ends_with("/devices") {
+                self.1.clone()
             } else {
                 assert!(request.url.contains("/bootstrap?"));
                 self.0.clone()
@@ -920,10 +922,10 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
     let relay = Relay(array([
         uint(1), bytes(digest(&proposal.roster)), array([bytes(&g.roster), bytes(&proposal.roster)]),
         bytes(&proposal.boxes[&candidate.id]), g.request.provision_tuple(&g.request.sign(&operator)),
-    ]));
+    ]), Value::Null);
     let client = Client::new(&relay, origin, epoch.group(), generation, keys.signing.clone())?;
     let raw = encode(&array([bytes(epoch.group()), uint(1), bytes(epoch.roster_tip()), bytes(&g.capsule), uint(1)]));
-    let plan = RecoveryPlan {
+    let mut plan = RecoveryPlan {
         auth: RecoveryOffer::open(g.secrets.recovery.clone(), &raw)?.authorization(),
         generation, genesis: g.keys.candidate()?.sign, device: candidate.id, approval: [2; 32], parent: [1; 32],
         reviewed: vec![], lost: vec![], keep: vec![],
@@ -942,9 +944,25 @@ fn reconfirmed_join_resumes_the_earlier_admission() -> Result<()> {
         schema(db)?;
         Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
     })?;
+    let unchanged = Relay(array([
+        uint(1), bytes(epoch.roster_tip()), array([bytes(&g.roster)]), Value::Null,
+        g.request.provision_tuple(&g.request.sign(&operator)),
+    ]), array([uint(2), bytes(digest(&proposal.roster))]));
+    let retry = Client::new(&unchanged, origin, epoch.group(), generation, keys.signing.clone())?;
+    let backup = dir.path().join("backup");
+    open().unwrap().0.sync_backup(backup.clone())?;
+    let advance = |plan: &RecoveryPlan| plan.advance(&open().unwrap().0, &retry, &keys, &crypto::public_key(&operator), &backup);
+    assert!(matches!(advance(&plan)?, RecoveryStep::Review));
+    plan.approval = [1; 32];
+    assert!(matches!(advance(&plan)?, RecoveryStep::Pending));
+    plan.approval = [2; 32];
     for _ in 0..2 {
         let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), dir.path())?;
-        assert!(matches!(step, RecoveryStep::Joined(_)));
+        assert!(matches!(step, RecoveryStep::Joined(done) if done.not_removed.is_empty()));
     }
+    plan.lost = vec![g.keys.candidate()?.id];
+    plan.reviewed = plan.lost.clone();
+    let step = plan.advance(&open().unwrap().0, &client, &keys, &crypto::public_key(&operator), &backup)?;
+    assert!(matches!(step, RecoveryStep::Joined(done) if done.not_removed == plan.lost));
     Ok(())
 }

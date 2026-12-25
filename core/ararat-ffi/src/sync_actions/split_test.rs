@@ -2978,14 +2978,14 @@ fn quiet_receive_after_dismissing_a_restore_reloads_once() {
     let (store, g, _) = &peer;
     advance(61_000);
     let full = store.run_replica_sync(g.credential_bytes().unwrap(), other.clone(), true, false).unwrap();
-    let shown = store.replica_restore_notice().unwrap().unwrap();
+    let shown = store.replica_notices().unwrap().restore.unwrap();
     let quiet = quiet_receive(store, &other, g);
     assert_eq!((quiet.pending, quiet.pending_items, quiet.sealed), (full.pending, full.pending_items, full.sealed));
     assert!(full.limit.is_none());
     assert_eq!((quiet.matched, quiet.devices, quiet.group), (full.matched, full.devices, full.group));
     let counts = store.replica_pending().unwrap();
     assert_eq!((counts.edits, counts.items, counts.sealed), (0, 0, 0));
-    let again = store.replica_restore_notice().unwrap().unwrap();
+    let again = store.replica_notices().unwrap().restore.unwrap();
     assert_eq!((shown.first, shown.count, shown.url), (again.first, again.count, again.url));
     assert!(store.dismiss_replica_restores(shown.first, shown.count).unwrap().is_none());
     let before = FULL_RECEIVES.get();
@@ -2993,7 +2993,7 @@ fn quiet_receive_after_dismissing_a_restore_reloads_once() {
     assert!(matches!(first.progress, SyncReplicaProgress::Current));
     assert_eq!(FULL_RECEIVES.get(), before + 1);
     quiet_receive(store, &other, g);
-    assert!(store.replica_restore_notice().unwrap().is_none());
+    assert!(store.replica_notices().unwrap().restore.is_none());
 }
 
 #[test]
@@ -7818,7 +7818,7 @@ fn notices_during_first_install() {
     assert_eq!(drain(&a, &mac, &group), 0);
     let db = rusqlite::Connection::open(dir.join("a.sqlite")).unwrap();
     assert_eq!(db.execute("UPDATE sync_replica SET slot=1 WHERE slot=0", []).unwrap(), 1);
-    assert!(a.replica_restore_notice().unwrap().is_none());
+    assert!(a.replica_notices().unwrap().restore.is_none());
 }
 
 fn clear_pending(mode: &str) {
@@ -7940,7 +7940,7 @@ fn clear_pending(mode: &str) {
         assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
         assert_eq!(db.query_row("SELECT COUNT(*) FROM sync_replica WHERE slot=1", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         assert!(a.store.replica_local().unwrap().items.contains_key(&tab));
-        assert!(a.replica_restore_notice().unwrap().is_none());
+        assert!(a.replica_notices().unwrap().restore.is_none());
         db.execute_batch("DROP TRIGGER interrupt").unwrap();
         a = restart(a, &dir, &mac);
     } else if !mode.starts_with("signed") { advance(61_000); }
@@ -7974,7 +7974,7 @@ fn clear_pending(mode: &str) {
     let mut reopened = None;
     if signed {
         a = restart(a, &dir, &mac);
-        let notice = a.replica_restore_notice().unwrap().unwrap();
+        let notice = a.replica_notices().unwrap().restore.unwrap();
         assert_eq!(notice.title, "https://keep.test/");
         assert_eq!(notice.url.as_deref(), Some("https://keep.test/"));
         assert!(matches!(notice.reason, SyncRestoreLoss::LocalClear));
@@ -7983,7 +7983,7 @@ fn clear_pending(mode: &str) {
         advance(61_000);
         assert_eq!(drain(&a, &mac, &group), 0);
     } else {
-        assert!(a.replica_restore_notice().unwrap().is_none());
+        assert!(a.replica_notices().unwrap().restore.is_none());
     }
     if let Some((p,o)) = &others { converge(&a, &mac, &group, p, o); }
     for store in std::iter::once(&a).chain(others.iter().map(|(p,_)| &p.0)) {
@@ -8089,7 +8089,7 @@ fn clear_pending_arc_reimport() {
     for w in [&a, &peer.0] {
         let db = w.store.replica_local().unwrap();
         assert!(db.items.contains_key("small") && !db.is_archived("small"));
-        assert!(w.replica_restore_notice().unwrap().is_none());
+        assert!(w.replica_notices().unwrap().restore.is_none());
     }
 }
 
@@ -8152,7 +8152,7 @@ fn space_reimport(sent: bool, cleared: bool, extra: usize) {
     converge(&a, &mac, &group, &peer, &other);
     for store in [&a, &peer.0] {
         assert_eq!(places(store), wanted);
-        assert!(store.replica_restore_notice().unwrap().is_none());
+        assert!(store.replica_notices().unwrap().restore.is_none());
     }
 }
 
@@ -8246,7 +8246,7 @@ fn row_delete_restore() {
     for store in [&a, &peer.0] {
         let db = store.store.replica_local().unwrap();
         assert!(db.items.contains_key(&id) && !db.is_archived(&id));
-        assert!(store.replica_restore_notice().unwrap().is_none());
+        assert!(store.replica_notices().unwrap().restore.is_none());
     }
 }
 
