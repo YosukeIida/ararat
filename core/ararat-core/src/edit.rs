@@ -255,21 +255,32 @@ impl Workspace {
         }
     }
 
-    // A new split in the row's place with the row inside it; empty width factors mean equal
-    // panes. The split takes the row's order key, so it sits where the row was.
+    // A new split in the row's place with the row inside it; a favorite row's split joins the
+    // end of the space's pinned list. Empty width factors mean equal panes.
     fn wrap_in_split(&mut self, id: &str, split: &str, now: u64) -> Result<Vec<Op>, EditError> {
         let mut row = self.items.get(id).cloned().ok_or_else(|| EditError(format!("unknown item {id}")))?;
         let parent = row.membership.parent.clone()
             .ok_or_else(|| EditError(format!("item {id} is not in a workspace list")))?;
-        let mut ops = vec![Op::Put(Record::Item(crate::model::Item {
+        let favorite = self.spaces.iter()
+            .find(|space| space.favorites.as_deref() == Some(parent.as_str()))
+            .map(|space| space.pinned.clone());
+        let (parent, order, mut ops) = match favorite {
+            Some(pinned) => {
+                let index = self.active_children(&pinned).len();
+                let (order, ops) = self.item_order(&pinned, index, &HashSet::new(), split)?;
+                (pinned, order, ops)
+            }
+            None => (parent, row.membership.order.clone(), Vec::new()),
+        };
+        ops.push(Op::Put(Record::Item(crate::model::Item {
             id: split.into(), profile_id: row.profile_id, title: None,
             kind: ItemKind::Split { orientation: crate::model::Orientation::Horizontal, width_factors: Vec::new() },
             lifecycle: Lifecycle::Open, lifecycle_changed_at: now, archive: None,
             membership: crate::model::Membership {
                 parent: Some(parent.clone()), previous_parent: Some(parent), hlc: Default::default(),
-                order: row.membership.order.clone(),
+                order,
             },
-        }))];
+        })));
         row.membership.previous_parent = row.membership.parent.replace(split.into());
         row.membership.order = crate::order::key_between(None, None);
         ops.push(Op::Put(Record::Item(row)));

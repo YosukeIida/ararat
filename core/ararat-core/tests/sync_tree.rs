@@ -1139,3 +1139,86 @@ fn a_split_can_end_on_either_mac_while_a_pane_is_held() {
 
 
 
+#[test]
+fn a_favorite_split_lands_last_in_pinned_on_both_macs_and_survives_relaunch_without_pending() {
+    for folder in [false, true] {
+        for origin in [0, 1] {
+            let mut world = World::with_shared_spaces(&[]);
+            let first = world.macs[0].open_tab("https://favorite-first.test");
+            let second = world.macs[0].open_tab("https://favorite-second.test");
+            world.macs[0].edit(|workspace| {
+                let favorites = workspace
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == "home")
+                    .unwrap()
+                    .favorites
+                    .clone()
+                    .unwrap();
+                let mut ops = workspace.move_item(&first, &favorites, 0, false).unwrap();
+                ops.extend(workspace.move_item(&second, &favorites, 1, false).unwrap());
+                ops
+            });
+            if folder {
+                world.macs[0].edit(|workspace| {
+                    workspace.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap()
+                });
+            }
+            world.settle().unwrap();
+            world.macs[origin].edit(|workspace| {
+                workspace.make_split(&first, &second, SplitSide::Right).unwrap().0
+            });
+            world.settle().unwrap();
+            let split = world.macs[0]
+                .workspace
+                .children("home:pinned")
+                .into_iter()
+                .find(|item| matches!(item.kind, ItemKind::Split { .. }))
+                .unwrap()
+                .id
+                .clone();
+            for mac in &world.macs {
+                let workspace = &mac.workspace;
+                workspace.check_tree().unwrap();
+                let space = workspace.spaces.iter().find(|space| space.id == "home").unwrap();
+                let pinned = workspace.children(&space.pinned);
+                assert_eq!(pinned.last().unwrap().id, split);
+                if folder {
+                    assert_eq!(pinned.first().unwrap().id, "folder");
+                }
+                assert!(workspace.children(space.favorites.as_ref().unwrap()).is_empty());
+                assert_eq!(
+                    workspace
+                        .children(&split)
+                        .into_iter()
+                        .map(|item| item.id.clone())
+                        .collect::<Vec<_>>(),
+                    [second.clone(), first.clone()]
+                );
+                let pending = mac.store().sync_pending().unwrap();
+                assert_eq!(
+                    (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
+                    (0, 0, 0, 0, 0, false)
+                );
+                assert!(pending.reviews.is_empty());
+            }
+            let mut ids = vec![split.as_str(), first.as_str(), second.as_str()];
+            if folder {
+                ids.push("folder");
+            }
+            assert_same_and_shared(&world, &ids);
+            for mac in [0, 1] {
+                world.reopen(mac);
+                let pending = world.macs[mac].store().sync_pending().unwrap();
+                assert_eq!(
+                    (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
+                    (0, 0, 0, 0, 0, false)
+                );
+                assert!(pending.reviews.is_empty());
+                world.macs[mac].workspace.check_tree().unwrap();
+            }
+            world.converge().unwrap();
+            assert_same_and_shared(&world, &ids);
+        }
+    }
+}

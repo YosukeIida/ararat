@@ -414,3 +414,193 @@ fn inserting_a_pane_between_three_tied_panes_only_rekeys_one_neighbour() {
     ids.insert(1, change.pane);
     assert_eq!(children(&ws, &split), ids);
 }
+
+fn favorite_workspace(folder: bool) -> (Workspace, String, String, String, String, String) {
+    let mut ws = Workspace::default();
+    ws.create_space("window", "Work", "work").unwrap();
+    if folder {
+        ws.create_folder("folder", "Folder", "work:pinned", 0, &[]).unwrap();
+    }
+    let favorites = ws.spaces[0].favorites.clone().unwrap();
+    let pinned = ws.spaces[0].pinned.clone();
+    let mut ids = Vec::new();
+    for (url, name) in [
+        ("https://first.example/", "First"),
+        ("https://second.example/", "Second"),
+        ("https://third.example/", "Third"),
+    ] {
+        ws.create_tab("window", url).unwrap();
+        let id = ws.selected("window").unwrap().to_string();
+        if let ItemKind::Tab { saved_title, .. } = &mut ws.items.get_mut(&id).unwrap().kind {
+            *saved_title = Some(name.into());
+        }
+        ws.rename_tab(&id, name).unwrap();
+        ws.move_item(&id, &favorites, ids.len(), false).unwrap();
+        ids.push(id);
+    }
+    (
+        ws,
+        favorites,
+        ids[0].clone(),
+        ids[1].clone(),
+        ids[2].clone(),
+        pinned,
+    )
+}
+
+#[test]
+fn favorite_split_lands_last_in_pinned_in_one_edit_and_undo_restores_both_favorites() {
+    for folder in [false, true] {
+        for side in [SplitSide::Left, SplitSide::Right] {
+            let (mut ws, favorites, first, second, third, pinned) = favorite_workspace(folder);
+            ws.select_item("window", &second).unwrap();
+            let before = ws.clone();
+            let windows = ws.windows.clone();
+            let dragged_before = ws.items[&first].clone();
+            let target_before = ws.items[&second].clone();
+            let (ops, change) = replayed_split(&mut ws, |ws| ws.make_split(&first, &second, side));
+            let split = change.split;
+            let item_ops: Vec<_> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Put(ararat_core::model::Record::Item(item)) => Some(item.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(item_ops.len(), 3);
+            assert!(item_ops.contains(&split.as_str()));
+            assert!(item_ops.contains(&first.as_str()));
+            assert!(item_ops.contains(&second.as_str()));
+            let expected_pinned = if folder {
+                vec!["folder".to_string(), split.clone()]
+            } else {
+                vec![split.clone()]
+            };
+            assert_eq!(children(&ws, &pinned), expected_pinned);
+            let expected_children = match side {
+                SplitSide::Left => vec![first.clone(), second.clone()],
+                SplitSide::Right => vec![second.clone(), first.clone()],
+            };
+            assert_eq!(children(&ws, &split), expected_children);
+            assert_eq!(
+                ws.split_factors(&split).unwrap(),
+                vec![(expected_children[0].clone(), 0.5), (expected_children[1].clone(), 0.5)]
+            );
+            assert_eq!(children(&ws, &favorites), vec![third.clone()]);
+            for (id, before_item) in [(&first, &dragged_before), (&second, &target_before)] {
+                let after = &ws.items[id];
+                assert_eq!(after.kind, before_item.kind);
+                assert_eq!(after.title, before_item.title);
+                assert_eq!(after.profile_id, before_item.profile_id);
+                assert_eq!(after.lifecycle, before_item.lifecycle);
+            }
+            assert_eq!(ws.windows, windows);
+            let prior: std::collections::HashMap<_, _> = before
+                .to_ops()
+                .into_iter()
+                .filter_map(|op| match op {
+                    Op::Put(record) => Some(((record.kind(), record.id()), record)),
+                    _ => None,
+                })
+                .collect();
+            let mut undo = Vec::new();
+            for op in &ops {
+                let (kind, id) = match op {
+                    Op::Put(record) => (record.kind(), record.id()),
+                    Op::Delete(kind, id) => (*kind, id.clone()),
+                };
+                match prior.get(&(kind, id.clone())) {
+                    Some(record) => undo.push(Op::Put(record.clone())),
+                    None => undo.push(Op::Delete(kind, id)),
+                }
+            }
+            for op in &undo {
+                ws.apply(op);
+            }
+            assert_eq!(ws, before);
+            assert_eq!(children(&ws, &favorites), [first.clone(), second.clone(), third.clone()]);
+            ws.check_tree().unwrap();
+        }
+    }
+}
+
+#[test]
+fn favorite_split_remains_pinned_when_separated_closed_or_archived_and_after_restore() {
+    for folder in [false, true] {
+        let (mut ws, favorites, first, second, third, pinned) = favorite_workspace(folder);
+        let (_, change) = replayed_split(&mut ws, |ws| ws.make_split(&first, &second, SplitSide::Right));
+        let split = change.split;
+        let split_order = ws.items[&split].membership.order.clone();
+        let pinned_before = if folder {
+            vec!["folder".to_string()]
+        } else {
+            Vec::new()
+        };
+
+        let mut separated = ws.clone();
+        replayed(&mut separated, |ws| ws.separate_pane(&first));
+        assert!(!separated.items.contains_key(&split));
+        assert_eq!(
+            children(&separated, &pinned),
+            [pinned_before.clone(), vec![second.clone()]].concat()
+        );
+        assert_eq!(separated.items[&second].membership.order, split_order);
+        assert_eq!(separated.items[&first].membership.parent.as_deref(), Some("work:today"));
+        assert_eq!(children(&separated, &favorites), vec![third.clone()]);
+
+        let mut closed = ws.clone();
+        replayed(&mut closed, |ws| ws.close_item(&first));
+        assert_eq!(closed.items[&first].lifecycle, Lifecycle::Unloaded);
+        assert_eq!(closed.items[&second].membership.parent.as_deref(), Some(split.as_str()));
+        assert_eq!(closed.items[&split].membership.parent.as_deref(), Some(pinned.as_str()));
+        assert_eq!(children(&closed, &favorites), vec![third.clone()]);
+
+        let mut archived_pane = ws.clone();
+        replayed(&mut archived_pane, |ws| ws.archive_item(&first));
+        assert!(archived_pane.is_archived(&first));
+        let mut collapsed = archived_pane.clone();
+        collapsed.collapse_splits();
+        assert_eq!(collapsed.items[&second].membership.parent.as_deref(), Some(pinned.as_str()));
+        assert_eq!(collapsed.items[&second].membership.order, split_order);
+        assert!(!collapsed.items.contains_key(&split));
+
+        let mut restored_pane = archived_pane.clone();
+        replayed(&mut restored_pane, |ws| ws.restore_item("window", &first));
+        assert_eq!(restored_pane.items[&first].membership.parent.as_deref(), Some(split.as_str()));
+        assert_eq!(restored_pane.items[&split].membership.parent.as_deref(), Some(pinned.as_str()));
+        assert_eq!(children(&restored_pane, &favorites), vec![third.clone()]);
+
+        let mut archived = ws.clone();
+        replayed(&mut archived, |ws| ws.archive_item(&split));
+        assert!(archived.is_archived(&split));
+        assert!(archived.archive().iter().any(|item| item.id == split));
+        let mut restored = archived.clone();
+        replayed(&mut restored, |ws| ws.restore_item("window", &split));
+        assert_eq!(restored.items[&split].membership.parent.as_deref(), Some(pinned.as_str()));
+        assert_eq!(restored.items[&split].membership.order, split_order);
+        assert_eq!(children(&restored, &split), [second.clone(), first.clone()]);
+        assert_eq!(children(&restored, &favorites), vec![third.clone()]);
+        assert!(restored.archive().is_empty());
+    }
+}
+
+#[test]
+fn adding_a_pane_to_a_favorite_tab_places_the_split_last_in_pinned() {
+    for folder in [false, true] {
+        let (mut ws, favorites, first, second, third, pinned) = favorite_workspace(folder);
+        let (_, change) = replayed_split(&mut ws, |ws| ws.add_split_pane(&first, SplitSide::Right));
+        let expected = if folder {
+            vec!["folder".to_string(), change.split.clone()]
+        } else {
+            vec![change.split.clone()]
+        };
+        assert_eq!(children(&ws, &pinned), expected);
+        assert_eq!(children(&ws, &change.split), [first.clone(), change.pane.clone()]);
+        assert_eq!(children(&ws, &favorites), [second.clone(), third.clone()]);
+        assert_eq!(
+            ws.items[&change.pane].membership.parent.as_deref(),
+            Some(change.split.as_str())
+        );
+        ws.check_tree().unwrap();
+    }
+}
