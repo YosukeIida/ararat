@@ -114,7 +114,7 @@ impl<'a> Creator<'a> {
     pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<State>)> {
         let db = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let local = storage::load(&db)?;
-        let previous = if !local.retired_profiles.is_empty() && installed(&db)? {
+        let previous = if installed(&db)? {
             installed_image(&db)?.0.state_for_group(self.group)?
         } else {
             None
@@ -216,6 +216,16 @@ impl<'a> Creator<'a> {
                 expires: 0,
             });
         }
+        let mut reviewed: records::Projection = preview.source.iter()
+            .filter(|(key, _)| key.kind == "routing_rule")
+            .map(|(key, body)| preview.mapping.record(key, body)).collect::<Result<_>>()?;
+        if previous.is_some() {
+            for op in replica.image.queue.iter().flat_map(|intent| &intent.ops) {
+                if op.key.kind == "item" && let Some(body) = &op.body {
+                    reviewed.insert(op.key.clone(), body.clone());
+                }
+            }
+        }
         let state = replica.state().clone();
         let result = replica.persist_anchored(change, independent.clone(), |tx| {
             let local = storage::load(tx)?;
@@ -236,8 +246,7 @@ impl<'a> Creator<'a> {
                     tx.execute_batch("DELETE FROM sync_rotation WHERE slot>=-1; UPDATE sync_rotation SET slot=-3-slot;")?;
                 }
             }
-            let rules = preview.source.iter().filter(|(k, _)| k.kind == "routing_rule").map(|(k, v)| (k, v)).collect();
-            super::super::store::apply_mapping(tx, &local, &preview, rules, &pending, &state, seconds.saturating_mul(1000))
+            super::super::store::apply_mapping(tx, &local, &preview, reviewed, &pending, &state, seconds.saturating_mul(1000))
         });
         store
             .replica_active

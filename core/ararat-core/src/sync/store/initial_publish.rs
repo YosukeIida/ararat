@@ -807,7 +807,7 @@ pub(in crate::sync) fn apply_mapping(
     tx: &Transaction<'_>,
     local: &Workspace,
     preview: &Preview,
-    rules: BTreeMap<&Key, &Vec<u8>>,
+    reviewed: records::Projection,
     pending: &BTreeSet<Key>,
     state: &crate::sync::merge::State,
     now: u64,
@@ -874,7 +874,8 @@ pub(in crate::sync) fn apply_mapping(
     }
     let projected = records::project(&local)?;
     for (key, body) in &projected {
-        let (placed, owned) = mapping.record(key, rules.get(key).copied().unwrap_or(body))?;
+        let (placed, owned) = mapping.record(key, body)?;
+        let owned = reviewed.get(&placed).unwrap_or(&owned);
         let removed = (key != &placed
             || records::entity(&key.kind)
                 && !winners.contains_key(&placed)
@@ -884,8 +885,8 @@ pub(in crate::sync) fn apply_mapping(
             ops.extend(records::deletion(local, key));
         }
         if pending.contains(&placed)
-            && (key != &placed || body != &owned || preview.local_only.contains(&placed))
-            && let Some(body) = records::parse(&placed, &owned)?
+            && (key != &placed || body != owned || preview.local_only.contains(&placed))
+            && let Some(body) = records::parse(&placed, owned)?
         {
             ops.extend(records::materialize(local, &bindings, &placed, body, now)?);
         }
@@ -901,6 +902,17 @@ pub(in crate::sync) fn apply_mapping(
             | Record::HistoryProfile { .. } => {
                 let kind = record.kind();
                 let prior = record.id();
+                let mut record = record;
+                if let Record::Window(window) = &mut record {
+                    let rejoin = &preview.rejoin;
+                    if window.selected.as_ref().is_some_and(|id| rejoin.removed.contains(&Key::v1("item", id))
+                        || rejoin.stranded.contains(id)) {
+                        window.select(None);
+                    }
+                    if window.shown_space.as_ref().is_some_and(|id| rejoin.removed.contains(&Key::v1("space", id))) {
+                        window.shown_space = None;
+                    }
+                }
                 let remapped = mapping.local_record(record);
                 if remapped.id() != prior {
                     ops.push(Op::Delete(kind, prior));

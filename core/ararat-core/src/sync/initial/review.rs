@@ -452,6 +452,9 @@ impl Preview {
         let local = Catalog::new(&self.source)?;
         let shared = Catalog::new(&self.remote)?;
         let mut summary = Vec::new();
+        if self.rejoin.remove_or_archive > 0 {
+            summary.push(format!("Remove or archive on this Mac · {}", self.rejoin.remove_or_archive));
+        }
         let mut questions = vec![];
         let mut blockers = vec![];
         let mut missing = vec![];
@@ -647,7 +650,7 @@ impl Preview {
             }
         }
         for key in shared.rows.keys().filter(|k| {
-            matches!(k.kind.as_str(), "item" | "space" | "routing_rule") && !mapped.contains(*k)
+            matches!(k.kind.as_str(), "item" | "space" | "routing_rule") && !mapped.contains(*k) && !self.rejoin.removed.contains(*k)
         }) {
             incoming.push(shared.addition(key));
         }

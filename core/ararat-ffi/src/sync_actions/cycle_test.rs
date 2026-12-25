@@ -6420,7 +6420,7 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         let ready = preview(choices.clone());
         assert!(ready.readiness, "{}", ready.preview_json);
         let review: serde_json::Value = serde_json::from_str(&ready.preview_json).unwrap();
-        assert!(review["summary"].to_string().contains("returning.test"), "{}", review["summary"]);
+        assert_eq!(review["summary"].to_string().contains("returning.test"), another, "{}", review["summary"]);
         let confirm = || action.confirm(b.clone(), SyncInitialApproval { backup:backup.clone(), approval:ready.approval.clone(), choices:choices.clone(), creator:false },
             SyncReplicaRecoverySelection { lost:vec![], keep:vec![], reviewed:vec![] },other.clone()).unwrap();
         confirm();
@@ -6462,10 +6462,10 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
     split_test::no_live_item_under_a_removed_space(&a);
     split_test::no_live_item_under_a_removed_space(&b);
     if let Some(id) = unsent { assert!(tabs(&b).contains(&id) && tabs(&a).contains(&id)); }
-    if !another {
-        let state = a.store.replica_local().unwrap();
+    for store in [&a.store, &b.store] {
+        let state = store.replica_local().unwrap();
         assert_eq!(state.items.values().filter(|i| matches!(&i.kind,
-            ararat_core::model::ItemKind::Tab { url, .. } if url.contains("returning.test"))).count(), 1);
+            ararat_core::model::ItemKind::Tab { url, .. } if url.contains("returning.test"))).count(), usize::from(another));
     }
     remove_and_switch(&a, &mac, &current, &[new]);
     assert!(run().is_err());
