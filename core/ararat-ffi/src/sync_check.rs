@@ -502,7 +502,8 @@ pub(crate) mod tests {
     fn receive_sync_expiry_only_discards_idle_pages() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("workspace.sqlite");
-        let store = fixture(path.to_string_lossy().into(), Arc::new(Slot::default())).unwrap();
+        let slot = Arc::new(Slot::default());
+        let store = fixture(path.to_string_lossy().into(), slot.clone()).unwrap();
         let start = 60_000_000;
         store.create_space("w".into(), "One".into(), "one".into()).unwrap();
         let tab = || {
@@ -518,20 +519,23 @@ pub(crate) mod tests {
         let (selected, ps) = tab();
         store.show_space("second".into(), "one".into()).unwrap();
         store.select_item("second".into(), a.clone()).unwrap();
-        let limit = start + 12 * 3_600_000;
+        read_relay_time(&slot, start).unwrap();
         let mut workspace = store.workspace.lock().unwrap();
         let ops: Vec<_> = workspace.items.keys().map(|item| Op::Put(Record::LastSelected {
-            item: item.clone(), at: if item == &renewed { limit } else { start },
+            item: item.clone(), at: start,
         })).collect();
         for op in &ops { workspace.apply(op); }
         store.store.write_confirmed(ops).unwrap();
+        pass(&slot, 12 * 3_600_000);
+        store.store.write_confirmed(workspace.stamp_selection(&renewed, start + 12 * 3_600_000)).unwrap();
         drop(workspace);
-        let batch = store.live_auto_archive("w".into(), limit + 60_000).unwrap().unwrap();
+        pass(&slot, 60_000);
+        let batch = store.live_auto_archive("w".into(), 0).unwrap().unwrap();
         assert!(batch.snapshot.archive.iter().any(|entry| entry.id == idle));
         assert_eq!(batch.targets.len(), 1);
         assert_eq!(batch.targets[0].live_id, page);
         finish_expiry(&store, &batch.targets[0]);
-        assert!(store.live_auto_archive("second".into(), limit + 60_000).unwrap().is_none());
+        assert!(store.live_auto_archive("second".into(), 0).unwrap().is_none());
         for (id, live) in [(a, pa), (b, pb), (selected, ps), (renewed, pr)] {
             assert_eq!(store.live_tab(id), Some(live));
         }
@@ -870,12 +874,24 @@ pub(crate) mod tests {
         drop(store);
     }
 
-    fn review_store(name: &str) -> Arc<WorkspaceStore> {
+    fn review_store(name: &str) -> (Arc<WorkspaceStore>, Arc<Slot>) {
         let path = crate::temp_db::fresh_db(name);
-        let store = fixture(path.to_string_lossy().into(), Arc::new(Slot::default())).unwrap();
+        let slot = Arc::new(Slot::default());
+        let store = fixture(path.to_string_lossy().into(), slot.clone()).unwrap();
         store.create_space("w".into(), "One".into(), "one".into()).unwrap();
-        store
+        (store, slot)
     }
+
+    fn read_relay_time(slot: &Arc<Slot>, millis: u64) -> Result<u64, ararat_core::storage::StoreError> {
+        use ararat_core::sync::{transport::Client, wire::{array, bytes, encode, uint}};
+        slot.2.lock().unwrap().push(SyncHttpResponse {
+            status: 200, retry_after: None, body: encode(&array([uint(millis.div_ceil(1000)), bytes(GENERATION)])),
+        });
+        let platform = Platform(slot.clone());
+        Client::new(&platform, "https://clock.test", GROUP, GENERATION, zeroize::Zeroizing::new(DEVICE_SEED))?.fresh_time()
+    }
+
+    fn pass(slot: &Slot, millis: u64) { slot.5.fetch_add(millis, std::sync::atomic::Ordering::SeqCst); }
 
     fn queued_clear(name: &str, count: usize) -> (Arc<WorkspaceStore>, std::path::PathBuf, Arc<Slot>) {
         let path = crate::temp_db::fresh_db(name);
@@ -1012,9 +1028,11 @@ pub(crate) mod tests {
         store.live.lock().unwrap().forget_items(&[target.command.item.clone()].into_iter().collect());
     }
 
-    fn expire(store: &WorkspaceStore) -> Vec<String> {
+    fn expire(store: &WorkspaceStore, slot: &Arc<Slot>) -> Vec<String> {
         let now = store.workspace.lock().unwrap().last_selected.values().max().copied().unwrap();
-        store.live_auto_archive("w".into(), now + 12 * 3_600_000 + 60_000).unwrap().unwrap()
+        read_relay_time(slot, now).unwrap();
+        pass(slot, 12 * 3_600_000 + 60_000);
+        store.live_auto_archive("w".into(), 0).unwrap().unwrap()
             .targets.into_iter().map(|target| {
                 finish_expiry(store, &target);
                 target.live_id
@@ -1028,12 +1046,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_archive_timer_ignores_the_mac_clock_while_syncing() {
+        let (store, slot) = review_store("timer");
+        let (idle, _) = review_tab(&store);
+        review_tab(&store);
+        let archived = || store.workspace.lock().unwrap().is_archived(&idle);
+        let tick = |now| store.live_auto_archive("w".into(), now).unwrap();
+        assert!(tick(u64::MAX).is_none() && !archived());
+        read_relay_time(&slot, 1_796_000_000_000).unwrap();
+        for now in [u64::MAX, 0] {
+            tick(now);
+            assert!(!archived());
+        }
+        pass(&slot, 11 * 3_600_000);
+        slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
+        let platform = Platform(slot.clone());
+        let client = ararat_core::sync::transport::Client::new(
+            &platform, "https://clock.test", GROUP, GENERATION, zeroize::Zeroizing::new(DEVICE_SEED)).unwrap();
+        assert!(client.fresh_time().is_err());
+        tick(u64::MAX);
+        assert!(!archived());
+        pass(&slot, 2 * 3_600_000);
+        assert!(tick(0).is_some() && archived());
+    }
+
+    #[test]
+    fn a_removed_mac_archives_by_its_own_clock() {
+        use ararat_core::sync::wire::{array, encode, uint};
+        let path = crate::temp_db::fresh_db("removed");
+        let slot = Arc::new(Slot::default());
+        let store = fixture(path.display().to_string(), slot.clone()).unwrap();
+        store.create_space("w".into(), "One".into(), "one".into()).unwrap();
+        let (idle, _) = review_tab(&store);
+        review_tab(&store);
+        store.save_replica_pending().unwrap();
+        slot.0.lock().unwrap().take();
+        let proof = encode(&array([array([0; 32].map(uint)), array([])]));
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("INSERT INTO sync_retirement VALUES(1,?1,?2)", rusqlite::params![digest(&public_key(&DEVICE_SEED)), proof]).unwrap();
+        assert!(store.live_auto_archive("w".into(), u64::MAX).unwrap().is_some());
+        assert!(store.workspace.lock().unwrap().is_archived(&idle));
+    }
+
+    #[test]
     fn deleting_one_expired_row_purges_only_that_tab_and_closes_its_page() {
-        let store = review_store("expired-row");
+        let (store, slot) = review_store("expired-row");
         let (idle, page) = review_tab(&store);
         let (other, _) = review_tab(&store);
         review_tab(&store);
-        let closed = expire(&store);
+        let closed = expire(&store, &slot);
         let prior = store.pending_history_purges().unwrap();
         store.acknowledge_history_purges(prior.into_iter().map(|p| p.id).collect()).unwrap();
         let after = store.delete_archive_item("w".into(), idle.clone()).unwrap();
@@ -1048,10 +1109,10 @@ pub(crate) mod tests {
 
     #[test]
     fn review_clear_archive_between_expiry_and_the_tick() {
-        let store = review_store("clear");
+        let (store, slot) = review_store("clear");
         let (idle, page) = review_tab(&store);
         let (_selected, _) = review_tab(&store);
-        let closed = expire(&store);
+        let closed = expire(&store, &slot);
         assert!(store.snapshot("w".into()).archive.iter().any(|entry| entry.id == idle));
         let items = store.replica_clear_archive_preview("w".into()).unwrap();
         assert!(items.iter().any(|item| item.id == idle));
@@ -1062,10 +1123,10 @@ pub(crate) mod tests {
 
     #[test]
     fn review_clear_archive_of_a_row_opened_while_the_sheet_waits() {
-        let store = review_store("sheet");
+        let (store, slot) = review_store("sheet");
         let (idle, old) = review_tab(&store);
         review_tab(&store);
-        let closed = expire(&store);
+        let closed = expire(&store, &slot);
         assert_eq!(closed, [old]);
         let items = store.replica_clear_archive_preview("w".into()).unwrap();
         store.show_space("second".into(), "one".into()).unwrap();
@@ -1080,7 +1141,7 @@ pub(crate) mod tests {
 
     #[test]
     fn review_orphan_of_a_deleted_space() {
-        let store = review_store("orphan");
+        let (store, _) = review_store("orphan");
         let (tab, page) = review_tab(&store);
         let mut local = store.workspace.lock().unwrap();
         let mut received = local.clone();
@@ -1094,11 +1155,11 @@ pub(crate) mod tests {
 
     #[test]
     fn clear_skips_renewed_tabs_and_new_arrivals() {
-        let store = review_store("renewed");
+        let (store, slot) = review_store("renewed");
         let (renewed, page) = review_tab(&store);
         let (expired, expired_page) = review_tab(&store);
         review_tab(&store);
-        let closed = expire(&store);
+        let closed = expire(&store, &slot);
         assert!(closed.contains(&page) && closed.contains(&expired_page));
         let items = store.replica_clear_archive_preview("w".into()).unwrap();
         assert_eq!(items.len(), 2);
@@ -1147,10 +1208,10 @@ pub(crate) mod tests {
 
     #[test]
     fn restoring_an_expired_tab_renews_even_at_the_cached_millisecond() {
-        let store = review_store("same-time");
+        let (store, slot) = review_store("same-time");
         let (id, _) = review_tab(&store);
         review_tab(&store);
-        expire(&store);
+        expire(&store, &slot);
         let listed = store.replica_clear_archive_preview("w".into()).unwrap();
         assert_eq!(listed.len(), 1);
         store.restore_item("w".into(), id.clone(), None).unwrap();

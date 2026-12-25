@@ -272,6 +272,9 @@ impl ararat_core::sync::pins::PinStorage for Platform {
     fn clock(&self) -> Option<ararat_core::sync::clock::Reading> {
         self.0.clock().map(|clock| ararat_core::sync::clock::Reading { boot: clock.boot, monotonic_millis: clock.monotonic_millis })
     }
+    fn relay_sample(&self) -> Option<ararat_core::sync::clock::Sample> {
+        self.0.relay_clock().samples.sample(ararat_core::sync::pins::PinStorage::clock(self)?)
+    }
 }
 
 impl Platform {
@@ -1671,6 +1674,7 @@ impl WorkspaceStore {
     pub fn live_auto_archive(&self, window_id: String, now: u64) -> Result<Option<LiveBatch>, CoreError> {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
+        let Some(now) = self.store.archive_time(&mut workspace, now)? else { return Ok(None) };
         let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
         if self.store.replica_active() {
             ops.extend(workspace.refresh_selected_today(now));

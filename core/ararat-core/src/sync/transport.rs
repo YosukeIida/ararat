@@ -108,7 +108,14 @@ struct RelaySample {
 }
 
 #[derive(Default)]
-pub struct RelayClock(Mutex<BTreeMap<(String, Group), RelaySample>>);
+pub struct RelayClock(Mutex<BTreeMap<(String, Group), RelaySample>>, Mutex<Option<Sample>>);
+
+impl RelayClock {
+    pub fn sample(&self, reading: Reading) -> Option<Sample> {
+        let relay_millis = self.1.lock().unwrap().as_ref()?.corrected_time(&reading)?;
+        Some(Sample { reading, relay_millis })
+    }
+}
 
 pub trait Transport {
     fn relay_clock(&self) -> Option<(Arc<RelayClock>, Option<Reading>)> { None }
@@ -292,9 +299,9 @@ impl<'a> Client<'a> {
         let seconds = number(seconds)?;
         if let Some((clock, Some(reading))) = self.transport.relay_clock() {
             let relay_millis = seconds.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow"))?;
-            clock.0.lock().unwrap().insert(key, RelaySample {
-                time: Sample { reading, relay_millis }, after_401,
-            });
+            let time = Sample { reading, relay_millis };
+            *clock.1.lock().unwrap() = Some(time.clone());
+            clock.0.lock().unwrap().insert(key, RelaySample { time, after_401 });
         }
         Ok(seconds)
     }

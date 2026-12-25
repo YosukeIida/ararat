@@ -38,7 +38,7 @@ impl Change<'_> {
                 let changed = current
                     .winning()
                     .iter()
-                    .filter(|(k, e)| old.get(k) != Some(*e))
+                    .filter(|(k, e)| old.get(k) != Some(*e) || current.activity_changed(state, k))
                     .map(|(k, _)| k.clone())
                     .chain(released.iter().cloned())
                     .collect::<BTreeSet<_>>();

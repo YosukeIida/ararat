@@ -682,7 +682,7 @@ impl Image {
         )).map(|op| (op.key.clone(), reason)).collect()
     }
 
-    pub(super) fn cancel_stale_archives(&mut self, local: &Workspace, foreign: &BTreeSet<String>, released: &mut BTreeSet<Key>) -> Result<()> {
+    pub(super) fn cancel_stale_archives(&mut self, local: &Workspace, foreign: &BTreeSet<String>, released: &mut BTreeSet<Key>, now: u64) -> Result<()> {
         let automatic = |row: &&crate::model::Item| row.archive.as_ref().is_some_and(|a| a.source == "automatic");
         let changed: BTreeSet<_> = foreign.iter().flat_map(|id| local.ancestors(id))
             .filter(automatic).map(|row| &row.id).collect();
@@ -695,8 +695,6 @@ impl Image {
             if !stale.is_empty() {
                 let mut received = self.state.workspace_before_collapse(local)?;
                 received.repair_tree();
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default().as_millis() as u64;
                 for op in received.auto_archive(now).map_err(|e| invalid(&e.0))? {
                     if let crate::model::Op::Put(crate::model::Record::Item(row)) = op {
                         stale.remove(&row.id);

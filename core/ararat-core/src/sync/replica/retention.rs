@@ -221,6 +221,46 @@ impl Replica<'_> {
     }
 }
 
+pub(super) fn relay_millis(pins: &dyn PinStorage) -> u64 {
+    pins.relay_sample().map_or_else(
+        || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+        |sample| sample.relay_millis,
+    )
+}
+
+fn pending_activity(db: &Connection, now: &Sample) -> Result<BTreeMap<String, (u64, u64)>> {
+    let mut pending = BTreeMap::new();
+    for mut intent in pending_image(db)?.queue {
+        let recorded = intent.ops.clone();
+        intent.settle(now.relay_millis / 1000, Some(now.reading.clone()))?;
+        for (old, op) in recorded.iter().zip(&intent.ops) {
+            if op.key.kind != "last_selected" { continue; }
+            let local = intent.local.get(&op.key).unwrap_or(&old.body);
+            if let (Some(local), Some(settled)) = (local, &op.body) {
+                pending.insert(op.key.id.clone(), (serde_json::from_slice(local)?, serde_json::from_slice(settled)?));
+            }
+        }
+    }
+    Ok(pending)
+}
+
+impl crate::storage::Store {
+    pub fn archive_time(&self, local: &mut Workspace, now: u64) -> Result<Option<u64>> {
+        let Some(pins) = self.pins.clone().filter(|_| self.replica_active()) else { return Ok(Some(now)) };
+        let Some(sample) = pins.relay_sample() else {
+            return self.sync_transaction(move |tx| Ok(creator::retired(tx, pins.as_ref())
+                .is_ok_and(|image| image.is_some()).then_some(now)));
+        };
+        let relay_now = sample.relay_millis;
+        for (id, (recorded, settled)) in self.sync_transaction(move |tx| pending_activity(tx, &sample))? {
+            if let Some(at) = local.last_selected.get_mut(&id).filter(|at| **at / 60_000 == recorded) {
+                *at = settled * 60_000;
+            }
+        }
+        Ok(Some(relay_now))
+    }
+}
+
 pub(super) fn keep_folder_exemptions(queue: &mut VecDeque<Intent>, state: &State) -> Result<()> {
     let Some(last) = queue.iter().rposition(|intent| {
         matches!(intent.action, Action::Capture { .. })
@@ -311,6 +351,7 @@ impl Intent {
         let Action::Capture { reading, archived, .. } = &mut self.action else {
             return Ok(());
         };
+        let untimed = reading.is_none();
         let millis = now.saturating_mul(1000);
         let at = current.map_or(millis, |current| {
             Sample {
@@ -327,6 +368,11 @@ impl Intent {
                 let mut item: ItemBody = serde_json::from_slice(raw)?;
                 item.retention = Some(at);
                 *raw = serde_json::to_vec(&item)?;
+            }
+            if op.key.kind == "last_selected" && let Some(raw) = &mut op.body {
+                let local: u64 = serde_json::from_slice(raw)?;
+                let minute = if untimed { local.min(at / 60_000) } else { at / 60_000 };
+                *raw = serde_json::to_vec(&minute)?;
             }
         }
         self.action = Action::Edit;

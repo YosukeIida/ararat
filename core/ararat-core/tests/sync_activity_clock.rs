@@ -1,0 +1,273 @@
+mod sync_support;
+#[path = "sync_world/replica.rs"]
+mod sync_world;
+
+use ararat_core::{
+    model::{Op, Record},
+    storage::Store,
+    sync::{clock::Reading, wire::{Key, Operation, Verb}},
+};
+use sync_world::*;
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+
+fn local(world: &World, skew: i64) -> u64 {
+    world.clock.checked_add_signed(skew).unwrap()
+}
+
+fn open(world: &mut World, mac: usize, url: &str, skew: i64) -> String {
+    let now = local(world, skew);
+    world.macs[mac].edit(|w| {
+        let mut ops = w.create_tab("w", url).unwrap();
+        for op in &mut ops {
+            if let Op::Put(Record::LastSelected { at, .. }) = op {
+                *at = now;
+            }
+            w.apply(op);
+        }
+        ops
+    });
+    world.macs[mac].workspace.selected("w").unwrap().to_owned()
+}
+
+fn select(world: &mut World, mac: usize, id: &str, skew: i64) {
+    let now = local(world, skew);
+    world.macs[mac].edit(|w| w.select_item_at("w", id, now).unwrap());
+}
+
+fn tick(world: &mut World, mac: usize, skew: i64) -> Option<u64> {
+    let now = local(world, skew);
+    let mac = &mut world.macs[mac];
+    let now = mac.store.as_ref().unwrap().archive_time(&mut mac.workspace, now).unwrap()?;
+    mac.edit(|w| {
+        let mut ops = w.auto_archive(now).unwrap();
+        ops.extend(w.refresh_selected_today(now));
+        ops
+    });
+    Some(now)
+}
+
+fn pass(world: &mut World, millis: i64) {
+    world.clock = local(world, millis);
+    world.set_clocks();
+}
+
+fn shared(world: &World, mac: usize, id: &str) -> u64 {
+    serde_json::from_slice(&world.macs[mac].shared()[&Key::v1("last_selected", id)]).unwrap()
+}
+
+fn archived(world: &World, id: &str) -> Vec<bool> {
+    world.macs.iter().map(|mac| mac.workspace.is_archived(id)).collect()
+}
+
+fn send_uncorrected(world: &mut World, mac: usize, id: &str, minute: u64) {
+    let op = Operation {
+        key: Key::v1("last_selected", id),
+        verb: Verb::Put,
+        body: Some(serde_json::to_vec(&minute).unwrap()),
+    };
+    world.macs[mac].store().with_replica(|r| r.queue(vec![op], vec![])).unwrap();
+    world.settle().unwrap();
+}
+
+#[test]
+fn a_fast_mac_keeps_the_tab_shown_on_another_mac() {
+    let mut world = World::new(2);
+    let shown = open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    open(&mut world, 1, "https://other.test", 2 * DAY);
+    assert_eq!(tick(&mut world, 1, 2 * DAY), Some(world.clock));
+    world.settle().unwrap();
+    assert_eq!(archived(&world, &shown), [false, false]);
+    assert_eq!(world.macs[0].workspace.selected("w"), Some(shown.as_str()));
+}
+
+#[test]
+fn tabs_used_on_a_slow_mac_stay_open_on_the_right_mac() {
+    let mut world = World::new(2);
+    let old = open(&mut world, 0, "https://old.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    pass(&mut world, 11 * HOUR);
+    select(&mut world, 1, &old, -2 * DAY);
+    let new = open(&mut world, 1, "https://new.test", -2 * DAY);
+    let used = world.clock / 60_000;
+    pass(&mut world, 2 * HOUR);
+    world.settle().unwrap();
+    for id in [&old, &new] {
+        assert_eq!(shared(&world, 0, id), used);
+        assert_eq!(world.macs[1].workspace.last_selected[id], used * 60_000);
+    }
+    tick(&mut world, 0, 0).unwrap();
+    world.settle().unwrap();
+    assert_eq!(archived(&world, &old), [false, false]);
+    assert_eq!(archived(&world, &new), [false, false]);
+}
+
+#[test]
+fn unsent_use_on_a_skewed_mac_expires_after_the_real_interval() {
+    for skew in [-2 * DAY, 2 * DAY] {
+        let mut world = World::new(1);
+        let id = open(&mut world, 0, "https://first.test", skew);
+        open(&mut world, 0, "https://second.test", skew);
+        pass(&mut world, 11 * HOUR);
+        tick(&mut world, 0, skew).unwrap();
+        assert_eq!(archived(&world, &id), [false], "{skew}");
+        pass(&mut world, 2 * HOUR);
+        tick(&mut world, 0, skew).unwrap();
+        assert_eq!(archived(&world, &id), [true], "{skew}");
+    }
+}
+
+#[test]
+fn selecting_again_after_the_clock_is_fixed_records_the_right_time() {
+    for sent_between in [false, true] {
+        let mut world = World::new(2);
+        let id = open(&mut world, 0, "https://future.test", 30 * DAY);
+        if sent_between {
+            world.settle().unwrap();
+            assert!(shared(&world, 1, &id) <= world.clock / 60_000);
+        }
+        pass(&mut world, HOUR);
+        select(&mut world, 0, &id, 0);
+        let used = world.clock / 60_000;
+        world.settle().unwrap();
+        for mac in 0..2 {
+            assert_eq!(shared(&world, mac, &id), used);
+            assert_eq!(world.macs[mac].workspace.last_selected[&id], used * 60_000);
+        }
+    }
+}
+
+#[test]
+fn a_shared_future_time_yields_to_the_next_use_on_any_mac() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://future.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let future = local(&world, 30 * DAY) / 60_000;
+    send_uncorrected(&mut world, 0, &id, future);
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.last_selected[&id], future * 60_000);
+    }
+    pass(&mut world, HOUR);
+    select(&mut world, 1, &id, 0);
+    let used = world.clock / 60_000;
+    open(&mut world, 1, "https://next.test", 0);
+    world.settle().unwrap();
+    for mac in 0..2 {
+        assert_eq!(shared(&world, mac, &id), future);
+        assert_eq!(world.macs[mac].workspace.last_selected[&id], used * 60_000);
+    }
+    pass(&mut world, 11 * HOUR);
+    tick(&mut world, 0, 0).unwrap();
+    assert!(!world.macs[0].workspace.is_archived(&id));
+    pass(&mut world, 2 * HOUR);
+    tick(&mut world, 0, 0).unwrap();
+    assert!(world.macs[0].workspace.is_archived(&id));
+}
+
+#[test]
+fn a_newer_use_on_another_mac_survives_an_older_unsent_one() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://both.test", 0);
+    world.settle().unwrap();
+    pass(&mut world, HOUR);
+    open(&mut world, 1, "https://away.test", 0);
+    select(&mut world, 1, &id, 2 * DAY);
+    pass(&mut world, HOUR);
+    select(&mut world, 0, &id, 0);
+    let used = world.clock / 60_000;
+    world.sync(0).unwrap();
+    world.settle().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.last_selected[&id], used * 60_000);
+    }
+}
+
+#[test]
+fn the_timer_waits_for_the_relay_clock_after_a_restart() {
+    let mut world = World::new(2);
+    let shown = open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let unsent = open(&mut world, 1, "https://unsent.test", -2 * DAY);
+    world.reopen(1);
+    let pins = world.macs[1].pins.clone();
+    *pins.0.relay.lock().unwrap() = None;
+    *pins.0.reading.lock().unwrap() = Some(Reading { boot: "next".into(), monotonic_millis: 5 });
+    assert_eq!(tick(&mut world, 1, 2 * DAY), None);
+    assert_eq!(archived(&world, &shown), [false, false]);
+    pass(&mut world, HOUR);
+    pins.0.reading.lock().unwrap().as_mut().unwrap().boot = "next".into();
+    let at = world.clock / 1000;
+    let relay = &world.relay;
+    let mac = &mut world.macs[1];
+    let client = sync_support::local_state::archive_client(relay, mac.seed);
+    mac.store.as_ref().unwrap().with_replica(|r| {
+        let local = r.local_workspace()?;
+        r.sync(&client, &CONTENT, &CONTENT, at, 128, &local)
+    }).unwrap();
+    assert_eq!(shared(&world, 1, &unsent), at / 60);
+}
+
+#[test]
+fn a_use_without_a_continuous_clock_keeps_its_time_up_to_the_relay_time() {
+    for (skew, minutes) in [(-HOUR, -60), (30 * DAY, 0)] {
+        let mut world = World::new(2);
+        *world.macs[0].pins.0.reading.lock().unwrap() = None;
+        let id = open(&mut world, 0, "https://untimed.test", skew);
+        let start = local(&world, minutes * 60_000) / 60_000;
+        let client = sync_support::local_state::archive_client(&world.relay, world.macs[0].seed);
+        world.macs[0].store().with_replica(|r| {
+            let local = r.local_workspace()?;
+            r.sync(&client, &CONTENT, &CONTENT, world.clock / 1000, 128, &local)
+        }).unwrap();
+        assert_eq!(shared(&world, 0, &id), start, "{skew}");
+    }
+}
+
+#[test]
+fn a_workspace_without_sync_uses_its_own_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut workspace) = Store::open(&dir.path().join("db")).unwrap();
+    for now in [1, u64::MAX] {
+        assert_eq!(store.archive_time(&mut workspace, now).unwrap(), Some(now));
+    }
+}
+
+#[test]
+fn an_interrupted_archive_on_a_fast_mac_yields_to_a_use_elsewhere() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://idle.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    pass(&mut world, 13 * HOUR);
+    tick(&mut world, 0, 2 * DAY).unwrap();
+    assert!(world.macs[0].workspace.is_archived(&id));
+    world.upload(0, Delivery::LostRequest).unwrap();
+    select(&mut world, 1, &id, 0);
+    world.sync(1).unwrap();
+    world.relay.restarts.set(0);
+    world.settle().unwrap();
+    assert_eq!(archived(&world, &id), [false, false]);
+}
+
+#[test]
+fn an_uncorrected_writer_and_a_corrected_one_stop_sending() {
+    for skew in [-2 * DAY, 2 * DAY] {
+        let mut world = World::new(2);
+        let id = open(&mut world, 0, "https://mixed.test", 0);
+        world.settle().unwrap();
+        select(&mut world, 1, &id, skew);
+        let old = local(&world, skew) / 60_000;
+        send_uncorrected(&mut world, 0, &id, old);
+        let sent = world.relay.commits.borrow().len();
+        for _ in 0..5 {
+            pass(&mut world, 60_000);
+            world.settle().unwrap();
+        }
+        assert_eq!(world.relay.commits.borrow().len(), sent, "{skew}");
+        assert_eq!(world.macs[0].shared(), world.macs[1].shared());
+    }
+}

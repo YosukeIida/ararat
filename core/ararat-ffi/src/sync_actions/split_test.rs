@@ -5682,6 +5682,7 @@ fn repaired_tab_is_protected_locally() {
     let local = a.store.replica_local().unwrap();
     assert!(a.store.with_replica(|r| Ok(r.state().winners().keys().all(|key| key.kind != "repaired_today"))).unwrap());
     let at = local.repaired_today[&id];
+    assert!(at.abs_diff(NOW.load(SeqCst)) < 600_000);
     let mut view = local.clone();
     view.windows.clear();
     view.last_selected.insert(id.clone(), 1);

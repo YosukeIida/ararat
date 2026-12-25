@@ -457,6 +457,28 @@ impl State {
     }
 }
 
+impl State {
+    pub(super) fn activity_changed(&self, old: &Self, key: &Key) -> bool {
+        key.kind == "last_selected" && self.entries.get(key) != old.entries.get(key)
+    }
+
+    pub(super) fn skip_future_activity(&self, ops: &mut [Op], now: u64) -> Result<()> {
+        for op in ops {
+            let Op::Put(crate::model::Record::LastSelected { item, at }) = op else { continue };
+            if *at <= now { continue; }
+            let mut past = None;
+            for entry in self.entries.get(&Key::v1("last_selected", item)).into_iter().flatten() {
+                if let Some(raw) = &entry.operation.body {
+                    let minute: u64 = serde_json::from_slice(raw)?;
+                    past = past.max(Some(minute).filter(|minute| *minute <= now / 60_000));
+                }
+            }
+            if let Some(minute) = past { *at = minute * 60_000; }
+        }
+        Ok(())
+    }
+}
+
 fn displaced(key: &Key, raw: Option<&[u8]>, local: &Workspace) -> Result<bool> {
     let (Some(raw), Some(item)) = (raw, local.items.get(&key.id)) else {
         return Ok(false);

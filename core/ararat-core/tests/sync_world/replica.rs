@@ -12,7 +12,7 @@ use ararat_core::{
     routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition},
     storage::{ProfileDeletionStep, Store, StoreError},
     sync::{
-        clock::Reading,
+        clock::{Reading, Sample},
         records::{self, Projection},
     },
 };
@@ -35,7 +35,7 @@ pub struct Mac {
     pub store: Option<Store>,
     pub workspace: Workspace,
     pub online: bool,
-    pins: Arc<Names>,
+    pub pins: Arc<Names>,
     _dir: tempfile::TempDir,
 }
 
@@ -275,6 +275,10 @@ impl World {
         };
         for mac in &self.macs {
             *mac.pins.0.reading.lock().unwrap() = Some(reading.clone());
+            *mac.pins.0.relay.lock().unwrap() = Some(Sample {
+                reading: reading.clone(),
+                relay_millis: self.clock,
+            });
         }
         reading
     }

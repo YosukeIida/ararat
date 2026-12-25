@@ -479,7 +479,9 @@ fn activate(
                 let directories = missing.into_iter().zip(names).collect();
                 super::store::bind_directories(&tx, &directories, &mut local)?;
             }
-            let ops = reflected_ops(image, &local, &pending, &refresh)?;
+            let relay_now = retention::relay_millis(pins);
+            let mut ops = reflected_ops(image, &local, &pending, &refresh)?;
+            image.state.skip_future_activity(&mut ops, relay_now)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
             save_profile_removals(&tx, &local, &workspace)?;
@@ -490,7 +492,7 @@ fn activate(
             repairs.extend(image.repair_pending(&mut workspace, &incoming)?);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
-            let protected = workspace.protect_repaired_today(&repairs, now);
+            let protected = workspace.protect_repaired_today(&repairs, relay_now);
             repairs.extend(protected);
             crate::storage::write_ops(&tx, &repairs, false)?;
             super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, &mut workspace)?;
@@ -813,7 +815,7 @@ impl<'a> Replica<'a> {
             if (!foreign.is_empty() || self.image.attempt.is_some())
                 && !self.image.queue.is_empty() && tx.table_exists(None, "records")?
             {
-                self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released)?;
+                self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released, retention::relay_millis(self.pins))?;
             }
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
             self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
@@ -1343,6 +1345,7 @@ fn changes(
     if ops.is_empty() {
         return Ok(None);
     }
+    let visits = ops.iter().any(|op| op.key.kind == "last_selected" && op.body.is_some());
     Ok(Some(Intent {
         history: BTreeMap::new(),
         edits: BTreeMap::from([(crypto::random()?, (0..ops.len()).collect())]),
@@ -1351,7 +1354,7 @@ fn changes(
         before: prior,
         ops,
         references: vec![],
-        action: if archived.is_empty() {
+        action: if archived.is_empty() && !visits {
             Action::Edit
         } else {
             Action::Capture {
