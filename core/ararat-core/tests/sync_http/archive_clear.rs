@@ -736,3 +736,39 @@ fn clear_keeps_a_tab_moved_into_a_deleted_space() {
         }
     }
 }
+
+#[test]
+fn a_retried_automatic_archive_keeps_a_split_with_one_archived_pane() {
+    use ararat_core::model::{Op, Record, SplitSide};
+    for one_archived in [false, true] {
+        let (relay, a, b, other) = pair();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let old = now - 14 * 3_600_000;
+        let (mut left, mut split) = (String::new(), String::new());
+        a.edit(|w| {
+            let mut ops = w.create_tab("w", "https://left.test").unwrap();
+            left = w.selected("w").unwrap().to_owned();
+            ops.extend(w.create_tab("w", "https://right.test").unwrap());
+            let right = w.selected("w").unwrap().to_owned();
+            let (more, change) = w.make_split(&left, &right, SplitSide::Right).unwrap();
+            ops.extend(more);
+            split = change.split;
+            if one_archived { ops.extend(w.archive_item(&right).unwrap()); }
+            ops.extend(w.create_tab("w", "https://current.test").unwrap());
+            for id in [&left, &right, &split] {
+                let op = Op::Put(Record::LastSelected { item: id.clone(), at: old });
+                w.apply(&op);
+                ops.push(op);
+            }
+            ops
+        });
+        a.sync(&relay, NOW + 50);
+        b.sync(&relay, NOW + 51);
+        a.edit(|w| w.auto_archive(now).unwrap());
+        assert!(a.view().is_archived(&left));
+        retry_after(&relay, &a, &b, || b.edit(|w| w.rename_tab(&other, "unrelated").unwrap()));
+        for mac in [&a, &b] {
+            assert!(mac.view().is_archived(&split) && mac.view().is_archived(&left), "{one_archived}");
+        }
+    }
+}
