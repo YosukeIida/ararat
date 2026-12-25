@@ -1,10 +1,12 @@
 ---
 id: TASK-218
 title: 参加し直した時に，ほかの Mac が Archive に入れただけのタブが，開いた写しと二重になる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:20Z'
-labels: []
+updated_date: '2026-12-25T11:19:24Z'
+labels:
+  - unit:rejoin-leftovers
 dependencies:
   - TASK-151
 priority: medium
@@ -22,3 +24,9 @@ ordinal: 224000
 - [ ] #1 外された Mac で変えていないタブは，参加し直すと，ほかの Mac と同じ Archive の 1 件だけになる
 - [ ] #2 外された Mac で変えたタブは失われない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 217，218，219 を 1 つの子（Codex，rejoin-leftovers）に渡した
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,12 @@
 ---
 id: TASK-217
 title: 参加し直した時に，自動で Archive に入っただけのタブが，ほかの Mac で消しても戻る
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:00:18Z'
-labels: []
+updated_date: '2026-12-25T11:19:24Z'
+labels:
+  - unit:rejoin-leftovers
 dependencies:
   - TASK-151
 priority: low
@@ -22,3 +24,9 @@ ordinal: 223000
 - [ ] #1 自動で Archive に入っただけのタブは，参加し直しても戻らない
 - [ ] #2 利用者が自分で Archive に入れたタブは，今の決まりのまま残る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 217，218，219 を 1 つの子（Codex，rejoin-leftovers）に渡した
+<!-- SECTION:NOTES:END -->
