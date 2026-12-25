@@ -1,10 +1,12 @@
 ---
 id: TASK-209
 title: 'Little Window: Space の名前が長いと，Open in のボタンの文字が消える'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T00:05:07Z'
-labels: []
+updated_date: '2026-12-25T00:15:58Z'
+labels:
+  - unit:little-window-domain
 dependencies: []
 priority: low
 ordinal: 215000
@@ -20,3 +22,9 @@ Open in のボタンが消えて矢印だけになり，どこに開くかが分
 <!-- AC:BEGIN -->
 - [ ] #1 長い名前は省略して出し，ボタンは残る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-25: 207 と 209 を 1 つの子（Codex）に渡した
+<!-- SECTION:NOTES:END -->

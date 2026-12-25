@@ -1,11 +1,12 @@
 ---
 id: TASK-207
 title: 'Little Window: 長いホスト名で，ドメインの部分が見えない'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T00:04:59Z'
-updated_date: '2026-12-25T00:07:19Z'
-labels: []
+updated_date: '2026-12-25T00:15:58Z'
+labels:
+  - unit:little-window-domain
 dependencies:
   - TASK-188
 references:
@@ -30,4 +31,6 @@ Little Window のバーは，長いホスト名の末尾を省略するので，
 
 <!-- SECTION:NOTES:BEGIN -->
 209 と一緒に 1 つの子に渡す．土台は 188 の版．枠が空いたら始める
+
+2026-12-25: 207 と 209 を 1 つの子（Codex）に渡した
 <!-- SECTION:NOTES:END -->
