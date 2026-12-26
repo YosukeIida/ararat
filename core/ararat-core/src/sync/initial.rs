@@ -1022,6 +1022,30 @@ fn preview_state(
     if mapping.ids.values().collect::<BTreeSet<_>>().len() != mapping.ids.len() {
         return Err(invalid("A preview ID mapping is not injective"));
     }
+    let location_root = |id: &str| {
+        let mut root = Key::v1("item", id);
+        for child in local.ancestors(id) {
+            let Some(parent) = &child.membership.parent else { break };
+            if !rejoin.verified.contains(parent)
+                || remote_items[&child.id].membership.parent.as_ref() != Some(parent)
+                || remote_items[parent].profile != remote_items[id].profile
+            {
+                break;
+            }
+            root = Key::v1("item", parent);
+        }
+        root
+    };
+    if !rejoin.verified.is_empty() {
+        for id in local_items.keys() {
+            if let Some(parent) = local.ancestors(id).find(|a| rejoin.verified.contains(&a.id))
+                && remote_items[&parent.id].profile != local_items[&parent.id].profile
+                && resolutions.get(&(location_root(&parent.id), "membership")) == Some(&Choice::Remote)
+            {
+                mapping.record_profiles.insert(Key::v1("item", id), remote_items[&parent.id].profile.clone());
+            }
+        }
+    }
     let mut remapped = Projection::new();
     let mut local_only = BTreeSet::new();
     for (key, body) in &source {
@@ -1106,17 +1130,7 @@ fn preview_state(
                 if rejoin.verified.contains(&key.id) {
                     let mut use_remote = false;
                     if remote_items[&key.id].profile != local_items[&key.id].profile {
-                        let mut root = key.clone();
-                        for child in local.ancestors(&key.id) {
-                            let Some(parent) = &child.membership.parent else { break };
-                            if !rejoin.verified.contains(parent)
-                                || remote_items[&child.id].membership.parent.as_ref() != Some(parent)
-                                || remote_items[parent].profile != remote_items[&key.id].profile
-                            {
-                                break;
-                            }
-                            root = Key::v1("item", parent);
-                        }
+                        let root = location_root(&key.id);
                         match resolutions.get(&(root.clone(), "membership")) {
                             Some(Choice::Remote) => use_remote = true,
                             Some(Choice::Local) => {}

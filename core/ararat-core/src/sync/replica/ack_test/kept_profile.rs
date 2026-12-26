@@ -620,6 +620,7 @@ fn restored_split_has_one_location_choice_for_all_panes() -> Result<()> {
         .restore_item_in_profile("w", &split.split, Some("Profile 1"))
         .unwrap();
     let (prior, remote) = states(&base, &shared)?;
+    let added = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
     let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
     let question = preview(&answer(7))?;
     assert_eq!(question.conflicts.len(), 1, "{:?}", question.conflicts);
@@ -633,14 +634,14 @@ fn restored_split_has_one_location_choice_for_all_panes() -> Result<()> {
         });
         let review = preview(&c)?;
         assert!(review.ready());
-        for id in [&tab, &split.split, &split.pane] {
+        for id in [&tab, &split.split, &split.pane, &added.pane] {
             assert_eq!(review.mapping.id(id), *id);
             let row = review
                 .batches
                 .iter()
                 .flatten()
                 .find(|op| op.key == Key::v1("item", id));
-            if choice == Choice::Local {
+            if choice == Choice::Local || id == &added.pane {
                 assert!(row.is_some());
             }
             if let Some(op) = row {
@@ -710,5 +711,69 @@ fn a_kept_answer_works_after_a_commit_that_depends_on_another() -> Result<()> {
     publish_after(&mut remote, &base, &retire(&base), (1, 2, 3), (2, 1))?;
     let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
     assert!(review.ready(), "{:?}", review.conflicts);
+    Ok(())
+}
+
+#[test]
+fn shared_folder_location_includes_local_and_recreated_descendants() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    base.create_folder(
+        "folder",
+        "Folder",
+        "extra:pinned",
+        0,
+        std::slice::from_ref(&tab),
+    )
+    .unwrap();
+    base.create_folder("nested", "Nested", "folder", 0, std::slice::from_ref(&tab))
+        .unwrap();
+    let mut shared = retire(&base);
+    shared.items.remove(&tab);
+    shared.last_selected.remove(&tab);
+    for (id, parent) in [("folder", "live:pinned"), ("nested", "folder")] {
+        let mut row = base.items[id].clone();
+        row.profile_id = Some(ProfileId([5; 16]));
+        row.membership.parent = Some(parent.into());
+        shared.items.insert(id.into(), row);
+    }
+    shared.check_tree().unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    base.create_tab("w", "https://offline.test").unwrap();
+    let added = base.selected("w").unwrap().to_owned();
+    base.create_folder(
+        "offline",
+        "Offline",
+        "nested",
+        0,
+        std::slice::from_ref(&added),
+    )
+    .unwrap();
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let mut c = preview(&answer(7))?.choices;
+    for choice in [Choice::Local, Choice::Remote] {
+        c.values = vec![Resolution {
+            key: Key::v1("item", "folder"),
+            field: "membership".into(),
+            choice,
+        }];
+        let review = preview(&c)?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        assert_ne!(review.mapping.id(&tab), tab);
+        for id in [&*tab, "offline", &added] {
+            let key = Key::v1("item", &review.mapping.id(id));
+            let op = review
+                .batches
+                .iter()
+                .flatten()
+                .find(|op| op.key == key)
+                .unwrap();
+            let item: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            assert_eq!(
+                item.profile,
+                wire::hex(&[if choice == Choice::Local { 7 } else { 5 }; 16])
+            );
+        }
+    }
     Ok(())
 }
