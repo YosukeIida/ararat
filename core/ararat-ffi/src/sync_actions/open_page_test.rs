@@ -135,6 +135,8 @@ fn deleted_page_with_a_held_title_reopens_once_after_restart() {
     let notice = b.replica_notices().unwrap().restore.unwrap();
     assert_eq!(notice.count, 1);
     assert!(notice.title == title);
+    assert!(matches!(notice.reason, crate::sync_actions::SyncRestoreLoss::PageAlreadyOpen));
+    assert_eq!(notice.url.as_deref(), Some(url));
     advance(61_000);
     assert_eq!(drain(&b, &other, &joined), 0);
     assert_eq!(drain(&a, &mac, &group), 0);

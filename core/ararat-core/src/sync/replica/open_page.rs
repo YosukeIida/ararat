@@ -87,7 +87,7 @@ impl Image {
             if let Notice::RestoreDiscarded { key, reason, .. } = &notice
                 && key.kind == "item" && pages.contains_key(&key.id)
             {
-                if *reason == RestoreLoss::RemoteDeletion && !self.oversized_title(&local, &key.id)? { continue; }
+                if *reason == RestoreLoss::RemoteDeletion { continue; }
                 notice = Notice::restore(key.clone(), records::project_item(local.items[&key.id].clone(), &local), *reason);
             }
             self.notices.push(notice);
@@ -96,7 +96,8 @@ impl Image {
             let key = Key::v1("item", id);
             let item = &local.items[id];
             if (reset_changes.is_empty() || has_url(&item.kind))
-                && self.page_notice(&key).is_none() && after.sync_page_destination(item, windows).is_none()
+                && self.page_notice(&key).is_none()
+                && (after.sync_page_destination(item, windows).is_none() || self.oversized_title(&local, id)?)
             {
                 self.notices.push(Notice::restore(key, records::project_item(item.clone(), &local), RestoreLoss::RemoteDeletion));
             }
@@ -117,10 +118,11 @@ impl Image {
                 let notice = self.page_notice(&key);
                 let saved = matches!(notice, Some(n @ Notice::RestoreDiscarded { reason, .. })
                     if *n == Notice::restore(key.clone(), records::project_item(item.clone(), local), *reason));
-                let discard_title = saved && matches!(notice, Some(Notice::RestoreDiscarded { reason: RestoreLoss::RemoteDeletion, .. }))
-                    && self.oversized_title(local, &id)?;
+                let remote = matches!(notice, Some(Notice::RestoreDiscarded { reason: RestoreLoss::RemoteDeletion, .. }));
+                let discard_title = remote && matches!(notice, Some(Notice::RestoreDiscarded { title, .. })
+                    if item.title.as_ref() == Some(title)) && self.oversized_title(local, &id)?;
                 if staged.contains_key(&id) || matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
-                    if (discard_title || notice.is_none()) && !local.is_archived(&id) {
+                    if (notice.is_none() || discard_title || (remote && !saved)) && !local.is_archived(&id) {
                         let mut page = item.clone();
                         if discard_title { page.title = None; }
                         if let Ok(Some(created)) = after.recreate_sync_page(page, &windows, now) {

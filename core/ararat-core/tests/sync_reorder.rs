@@ -686,3 +686,66 @@ fn returning_after_an_interrupted_move_depends_on_acceptance() {
         }
     }
 }
+
+#[test]
+fn remote_deletion_after_offline_rename() { remote_deletion("offline"); }
+
+#[test]
+fn remote_deletion_during_rename() { remote_deletion("rename"); }
+
+#[test]
+fn remote_deletion_during_navigation() { remote_deletion("navigate"); }
+
+#[test]
+fn remote_deletion_respects_local_archive_and_delete() {
+    remote_deletion("archive");
+    remote_deletion("delete");
+}
+
+fn remote_deletion(edit: &str) {
+    use ararat_core::sync::replica::Notice;
+    let huge = "あ".repeat(350_000);
+    let (mut world, tab) = World::with_shared_tab();
+    world.macs[0].edit(|w| w.rename_tab(&tab, &huge).unwrap());
+    if edit != "offline" { world.settle().unwrap(); }
+    world.macs[1].edit(|w| w.archive_item(&tab).unwrap());
+    world.send(1);
+    assert!(world.macs[1].store().queue_replica_clear("w".into(), [tab.clone()].into(), true).unwrap());
+    world.send(1);
+    if edit != "offline" {
+        let db = rusqlite::Connection::open(&world.macs[0].path).unwrap();
+        db.execute_batch(&format!("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            WHEN NOT EXISTS(SELECT 1 FROM records WHERE kind='item' AND id='{tab}')
+            BEGIN SELECT RAISE(ABORT,'interrupted'); END")).unwrap();
+        assert!(world.receive(0).is_err());
+        db.execute_batch("DROP TRIGGER interrupt").unwrap();
+        match edit {
+            "rename" => world.macs[0].edit(|w| w.rename_tab(&tab, "Fits").unwrap()),
+            "navigate" => world.macs[0].edit(|w| w.set_tab_url(&tab, "https://shared.test/next").unwrap()),
+            _ => {
+                world.macs[0].edit(|w| w.archive_item(&tab).unwrap());
+                if edit == "delete" { world.macs[0].edit(|w| w.delete_archive_item(&tab).unwrap()); }
+            }
+        }
+        world.reopen(0);
+    }
+    world.receive(0).unwrap();
+    world.settle().unwrap();
+    let view = &world.macs[0].workspace;
+    let pages: Vec<_> = view.items.values().filter(|i| matches!(&i.kind,
+        ItemKind::Tab { url, .. } if url.starts_with("https://shared.test"))).collect();
+    if matches!(edit, "archive" | "delete") {
+        assert!(pages.iter().all(|i| view.is_archived(&i.id)));
+        return;
+    }
+    assert_eq!(pages.len(), 1);
+    let page = pages[0];
+    assert_eq!(view.selected("w"), Some(page.id.as_str()), "{edit}");
+    assert!(!view.is_archived(&page.id));
+    assert!(page.title.as_deref() == (edit == "rename").then_some("Fits"));
+    let expected = if edit == "navigate" { "https://shared.test/next" } else { "https://shared.test" };
+    assert!(matches!(&page.kind, ItemKind::Tab { url, .. } if url == expected));
+    assert!(matches!(world.macs[0].store().replica_notices().unwrap().1.as_slice(),
+        [Notice::RestoreDiscarded { title, url: Some(url), .. }] if title == &huge && url == "https://shared.test"));
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 0);
+}

@@ -58,6 +58,7 @@ struct Credentials {
 #[derive(uniffi::Enum)]
 pub enum SyncRestoreLoss {
     RemoteDeletion,
+    PageAlreadyOpen,
     RetryDeadline,
     LocalClear,
     LocalExpiry,
@@ -85,7 +86,7 @@ pub struct SyncRestoreNotice {
     pub reason: SyncRestoreLoss,
 }
 
-fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
+fn restore_notice(first: u64, notices: &[Notice], workspace: &ararat_core::model::Workspace) -> Option<SyncRestoreNotice> {
     let mut losses = notices.iter().filter_map(|notice| match notice {
         Notice::RestoreDiscarded { title, url, reason, .. } => Some((title, url, reason)),
         Notice::Matched { .. } | Notice::NotRemoved { .. } => None,
@@ -97,6 +98,9 @@ fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
         title: title.clone(),
         url: url.clone(),
         reason: match reason {
+            RestoreLoss::RemoteDeletion if url.as_ref().is_some_and(|url| workspace.items.values().any(|item|
+                matches!(&item.kind, ararat_core::model::ItemKind::Tab { url: current, .. } if current == url)
+                    && !workspace.is_archived(&item.id))) => SyncRestoreLoss::PageAlreadyOpen,
             RestoreLoss::RemoteDeletion => SyncRestoreLoss::RemoteDeletion,
             RestoreLoss::RetryDeadline => SyncRestoreLoss::RetryDeadline,
             RestoreLoss::LocalClear => SyncRestoreLoss::LocalClear,
@@ -104,6 +108,26 @@ fn restore_notice(first: u64, notices: &[Notice]) -> Option<SyncRestoreNotice> {
             RestoreLoss::AutomaticReset => SyncRestoreLoss::AutomaticReset,
         },
     })
+}
+
+#[test]
+fn remote_deletion_notice_tracks_whether_the_address_is_still_open() {
+    let mut workspace = ararat_core::model::Workspace::default();
+    workspace.create_space("w", "Home", "home").unwrap();
+    let url = "https://page.test/";
+    workspace.create_tab("w", url).unwrap();
+    let id = workspace.selected("w").unwrap().to_owned();
+    let notices = [Notice::RestoreDiscarded {
+        key: wire::Key::v1("item", "deleted"), title: "Draft".into(),
+        url: Some(url.into()), reason: RestoreLoss::RemoteDeletion,
+    }];
+    let reason = |workspace: &ararat_core::model::Workspace| restore_notice(0, &notices, workspace).unwrap().reason;
+    assert!(matches!(reason(&workspace), SyncRestoreLoss::PageAlreadyOpen));
+    workspace.set_tab_url(&id, "https://next.test/").unwrap();
+    assert!(matches!(reason(&workspace), SyncRestoreLoss::RemoteDeletion));
+    workspace.set_tab_url(&id, url).unwrap();
+    workspace.archive_item(&id).unwrap();
+    assert!(matches!(reason(&workspace), SyncRestoreLoss::RemoteDeletion));
 }
 
 #[derive(uniffi::Enum, Clone, PartialEq)]
@@ -539,7 +563,7 @@ impl WorkspaceStore {
             Notice::NotRemoved { devices } => Some(devices.iter().map(|id| id.to_vec()).collect()),
             _ => None,
         }).unwrap_or_default();
-        Ok(SyncNotices { restore: restore_notice(first, &notices), not_removed })
+        Ok(SyncNotices { restore: restore_notice(first, &notices, &self.workspace.lock().unwrap()), not_removed })
     }
 
     pub fn dismiss_replica_not_removed(&self, devices: Vec<Vec<u8>>) -> Result<(), CoreError> {
@@ -548,9 +572,10 @@ impl WorkspaceStore {
     }
 
     pub fn dismiss_replica_restores(&self, first: u64, count: u64) -> Result<Option<SyncRestoreNotice>, CoreError> {
+        let workspace = self.workspace.lock().unwrap();
         Ok(self.store.with_replica(|replica| {
             replica.dismiss_restores(first, count)?;
-            Ok(restore_notice(replica.restore_offset(), replica.notices()))
+            Ok(restore_notice(replica.restore_offset(), replica.notices(), &workspace))
         })?)
     }
 

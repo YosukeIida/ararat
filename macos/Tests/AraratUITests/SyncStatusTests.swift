@@ -1853,6 +1853,14 @@ func reopeningSettingsWhileDismissingDoesNotOpenTwice() async throws {
     #expect(action.contains("openExternalSpace((url, true)"))
 }
 
+@Test func alreadyOpenPageKeepsTheNameAndAddressWithoutOfferingAnotherTab() {
+    let notice = SyncRestoreNotice(first: 0, count: 1, title: "Draft", url: "https://example.test/", reason: .pageAlreadyOpen)
+    #expect(notice.heading == "Page already open on this Mac")
+    #expect(notice.message.contains("Draft"))
+    #expect(notice.selectableURL == notice.url)
+    #expect(notice.openableURL == nil)
+}
+
 @Test func restoreURLRemainsSelectableEvenWhenItCanOpen() {
     let url = "file:///local"
     var notice = SyncRestoreNotice(first: 0, count: 1, title: "Local", url: url, reason: .remoteDeletion)
