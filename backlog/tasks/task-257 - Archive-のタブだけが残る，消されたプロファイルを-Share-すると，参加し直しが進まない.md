@@ -1,10 +1,10 @@
 ---
 id: TASK-257
 title: Archive のタブだけが残る，消されたプロファイルを Share すると，参加し直しが進まない
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-26T08:42:51Z'
-updated_date: '2026-12-26T09:30:36Z'
+updated_date: '2026-12-26T09:36:27Z'
 labels:
   - unit:keep-archived-profile
 dependencies: []
@@ -29,4 +29,6 @@ preview.5 の候補の VM（data/gate030-hand/result.md の 5，画像 2-04，2-
 2026-12-26: 子（Codex）が始めた
 
 2026-12-26: 直しが届いた（94af0746，製品 3 行）．原因: Archive の配置の比較が，Share で付く新しい論理 ID を見ていなかった．中継の kept_profile_test 15 件が合格．Claude がレビュー中（keep-archived-review）
+
+2026-12-26: develop に統合した．Claude のレビューは止める指摘 0 件（reports/keep-archived-review-final.txt）．次の VM で，result.md の 5 の順を見る
 <!-- SECTION:NOTES:END -->
