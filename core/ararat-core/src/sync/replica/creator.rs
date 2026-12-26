@@ -155,6 +155,23 @@ impl<'a> Creator<'a> {
     pub(super) fn install_as(
         self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, recovery: Option<&[Device]>,
     ) -> Result<()> {
+        self.publish(store, backup, choices, approval, recovery, None)
+    }
+
+    pub fn start_new_group(
+        self, store: &Store, backup: &Path, credential: Option<(Device, u64)>,
+    ) -> Result<()> {
+        let generation = fixed(&tuple::<6>(&self.pin.manifest()?.scope)?[1])?;
+        store.check_new_group(generation, credential)?;
+        let choices = Choices::default();
+        let approval = self.preview(backup, &choices)?.approved_content;
+        self.publish(store, backup, &choices, approval, None, Some(credential))
+    }
+
+    fn publish(
+        self, store: &Store, backup: &Path, choices: &Choices, approval: Digest,
+        recovery: Option<&[Device]>, restart: Option<Option<(Device, u64)>>,
+    ) -> Result<()> {
         let seconds = self.client.fresh_time()?;
         let current = store.replica_local()?;
         let (mut preview, baseline, previous) = self.review(backup, choices, self.pin.hash(), Some(&current))?;
@@ -185,7 +202,16 @@ impl<'a> Creator<'a> {
             replica.image.notices.push(Notice::NotRemoved { devices: devices.to_vec() });
         }
         let mut independent = None;
-        let prior = if installed(db)? {
+        let prior = if let Some(credential) = restart {
+            let generation = fixed(&tuple::<6>(&replica.image.pin.manifest()?.scope)?[1])?;
+            let copy = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let (old, anchor) = installed_image(&copy)?;
+            old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
+            if previous.is_some() || self.pairing.is_some() { return Err(changed()); }
+            independent = Some(restart_pin(db, pins, generation, credential)?);
+            replica.anchor = Some(anchor);
+            true
+        } else if installed(db)? {
             let old = retired(db, pins)?.ok_or_else(changed)?;
             if self.pairing.is_none() && !recovering { return Err(changed()); }
             old.check_rejoin(self.group, replica.image.revision()?, replica.image.pin.hash(), replica.image.pin.stored.local)?;
@@ -251,7 +277,11 @@ impl<'a> Creator<'a> {
                 Replica::release_orphan_recovery(tx, prior, roster, seconds)?;
             }
             if prior {
-                retired(tx, pins)?;
+                if restart.is_some() {
+                    tx.execute_batch("DELETE FROM sync_rotation; DELETE FROM sync_profile_removals;")?;
+                } else {
+                    retired(tx, pins)?;
+                }
                 if independent != Some(pins.read()?) { return Err(changed()); }
                 tx.execute("DELETE FROM sync_retirement", [])?;
                 tx.execute_batch("DELETE FROM sync_rows; DELETE FROM sync_removals; DELETE FROM sync_pages;
@@ -268,6 +298,27 @@ impl<'a> Creator<'a> {
             .store(installed(db)?, Ordering::Release);
         result
     }
+}
+
+fn restart_pin(
+    db: &Connection, pins: &dyn PinStorage, generation: Group, credential: Option<(Device, u64)>,
+) -> Result<Option<Vec<u8>>> {
+    let (image, anchor) = installed_image(db)?;
+    let manifest = image.pin.manifest()?;
+    let scope = tuple::<6>(&manifest.scope)?;
+    if fixed::<16>(&scope[1])? == generation {
+        return Err(invalid("The operator must set up a new deployment generation before you start a new group."));
+    }
+    let saved = pins.read()?;
+    let eligible = match credential {
+        None => saved.is_none(),
+        Some((device, epoch)) => {
+            image.phrase_copy(db, pins, &anchor, device, epoch)?
+                || retired_for(db, pins, Some(device))?.is_some()
+        }
+    };
+    if !eligible { return Err(invalid("This Mac cannot start a new sync group.")); }
+    Ok(saved)
 }
 
 fn pending_installation(db: &Connection) -> Result<Option<Device>> {
@@ -361,6 +412,12 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
 }
 
 impl Image {
+    fn phrase_copy(&self, db: &Connection, pins: &dyn PinStorage, anchor: &[u8], device: Device, epoch: u64) -> Result<bool> {
+        Ok(device == self.pin.stored.local
+            && (self.handoff.is_some() || epoch > natural(&tuple::<6>(&self.pin.manifest()?.scope)?[3])?)
+            && (pins.read()?.as_deref() != Some(anchor) || self.restored_copy(db, pins)?))
+    }
+
     fn state_for_group(self, group: Group) -> Result<Option<State>> {
         let prior = fixed::<16>(&tuple::<6>(&self.pin.manifest()?.scope)?[2])?;
         Ok((prior == group).then_some(self.state))
@@ -388,6 +445,20 @@ impl Image {
 }
 
 impl Store {
+    pub fn is_phrase_copy(&self, device: Device, epoch: u64) -> Result<bool> {
+        self.with_replica_connection(|db, pins| {
+            let (image, anchor) = installed_image(db)?;
+            image.phrase_copy(db, pins, &anchor, device, epoch)
+        })
+    }
+
+    pub fn check_new_group(&self, generation: Group, credential: Option<(Device, u64)>) -> Result<()> {
+        if self.replica_damage(credential.map(|(device, _)| device))?.is_some() {
+            return Err(invalid("Repair sync on this Mac first."));
+        }
+        self.with_replica_connection(|db, pins| restart_pin(db, pins, generation, credential).map(|_| ()))
+    }
+
     pub fn saved_epoch(&self) -> Result<u64> {
         self.with_replica_connection(|db, _| natural(&tuple::<6>(&saved_image(db)?.0.pin.manifest()?.scope)?[3]))
     }
@@ -455,6 +526,14 @@ impl Store {
             save_retirement(&tx, local, epoch.roster(), entries)?;
             tx.commit()?;
             Ok(())
+        })
+    }
+
+    pub fn finish_new_group(&self, device: Device) -> Result<bool> {
+        self.with_replica_connection(|db, pins| {
+            if !installed(db)? || saved_image(db)?.0.pin.stored.local != device { return Ok(false); }
+            let writer = Replica::load_writer(db, pins, false, Some(&self.replica))?;
+            Ok(!writer.retired() && writer.image.pin.stored.local == device)
         })
     }
 

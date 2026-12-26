@@ -3096,3 +3096,59 @@ fn applying_a_tab_edit_reads_the_workspace_once() -> Result<()> {
     assert_eq!(mac.local_workspace()?.items[&id].kind, edited.items[&id].kind);
     Ok(())
 }
+
+#[test]
+fn new_group_includes_unsent_edits_after_keys_are_lost() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, mut local) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    let (mut head, directory, _) = initial();
+    head.scope = array([uint(2), bytes([2; 16]), bytes([3; 16]), uint(1), uint(1), bytes([9; 32])]);
+    let old = [4; 32];
+    head.signer = digest(&public_key(&old));
+    let pin = StatePin::from_trusted(&encode(&head.sign(&old)?), vec![(public_key(&old), [1; 16])], &directory, head.signer)?;
+    Replica::install(&Connection::open(&path)?, &*pins, pin, directory, Map::default(), State::default())?;
+    drop(store);
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    local.profile_bindings.insert("Default".into(), crate::model::ProfileId([8; 16]));
+    local.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Personal".into(), user_renamed: true });
+    local.retired_profiles.insert(crate::model::ProfileId([5; 16]));
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://unsent.test/").unwrap();
+    store.write_confirmed(local.to_ops())?;
+    let backup = dir.path().join("backup.sqlite");
+    let before = store.sync_backup(backup.clone())?;
+    assert!(store.check_new_group([43; 16], Some((head.signer, 1))).is_err());
+    assert!(store.check_new_group([43; 16], None).is_err());
+    *pins.0.lock().unwrap() = None;
+    assert!(store.check_new_group([2; 16], None).is_err());
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let make = || {
+        let (_, directory, pin) = initial();
+        Creator { pairing: None, pin, directory, map: Map::default(), state: State::default(), group: [42; 16], client: &client }
+    };
+    let creator = make();
+    let choices = Default::default();
+    let preview = creator.preview(&backup, &choices)?;
+    assert!(creator.install(&store, &backup, &choices, preview.approved_content).is_err());
+    let db = Connection::open(&path)?;
+    db.execute("INSERT INTO sync_profile_removals(message) VALUES('old group')", [])?;
+    db.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON sync_replica BEGIN SELECT RAISE(ABORT, 'interrupted'); END;")?;
+    assert!(make().start_new_group(&store, &backup, None).is_err());
+    assert_eq!(store.missing_key_writer()?, Some(head.signer));
+    assert_eq!(store.profile_removals()?.len(), 1);
+    assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
+    db.execute_batch("DROP TRIGGER interrupt")?;
+    make().start_new_group(&store, &backup, None)?;
+    assert!(store.profile_removals()?.is_empty());
+    assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
+    store.with_replica(|r| {
+        assert_eq!(r.image.pin.stored.local, digest(&public_key(&A)));
+        assert!(r.image.notices.is_empty() && r.image.receipt.is_none() && r.image.handoff.is_none());
+        let queued: BTreeSet<_> = r.image.queue.iter().flat_map(|i| i.ops.iter().map(|op| op.key.clone())).collect();
+        assert!(queued.iter().any(|k| k.kind == "profile_deletion"));
+        assert!(queued.iter().any(|k| k.kind == "item"));
+        Ok(())
+    })
+}
