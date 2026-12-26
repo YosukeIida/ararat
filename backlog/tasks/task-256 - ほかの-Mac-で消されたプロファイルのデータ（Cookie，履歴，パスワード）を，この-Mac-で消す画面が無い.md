@@ -1,10 +1,10 @@
 ---
 id: TASK-256
 title: ほかの Mac で消されたプロファイルのデータ（Cookie，履歴，パスワード）を，この Mac で消す画面が無い
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T08:42:50Z'
-updated_date: '2026-12-26T11:30:17Z'
+updated_date: '2026-12-26T16:37:10Z'
 labels: []
 dependencies: []
 priority: high
@@ -27,4 +27,6 @@ preview.5 の候補の VM（data/gate030-hand/result.md の最後，画像 1-07�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: preview.5 のノートの Known issues に書く．owner の返事待ち（案 A を勧めた）
+
+2026-12-27: owner が案 A に決めた．Codex（deleted-elsewhere）が始めた．データの削除なので，統合の前に別の子のレビューを通す
 <!-- SECTION:NOTES:END -->
