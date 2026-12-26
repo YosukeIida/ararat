@@ -251,6 +251,7 @@ impl RecoveryCandidate<'_> {
                 current.directory,
                 current.map,
                 current.state,
+                Some(&store.replica),
             )?;
             let payload =
                 replica
@@ -643,7 +644,7 @@ impl RecoveryPlan {
                 return Ok(RecoveryStep::Review);
             }
             if job.phase == Phase::Committed && installed(db)? && !rejoin {
-                if Replica::open(db, pins)?.image.pin.stored.local != self.device {
+                if Replica::load_writer(db, pins, false, Some(&store.replica))?.image.pin.stored.local != self.device {
                     return Err(invalid("Wrong installed recovery device"));
                 }
             } else {

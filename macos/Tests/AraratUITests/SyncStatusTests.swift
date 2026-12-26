@@ -125,7 +125,18 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     }
     var activeSuccessor: Data?
     override func activeReplicaReplacement() throws -> Data? { activeSuccessor }
-    override func replicaRetired() throws -> Bool { retired }
+    var installsWhenAsked = false
+    private var installsFromQuestions: UInt64 = 0
+    override func syncInstallCount() -> UInt64 {
+        super.syncInstallCount() + lock.withLock { installsFromQuestions }
+    }
+    override func replicaRetired() throws -> Bool {
+        lock.withLock {
+            if installsWhenAsked { installsFromQuestions += 1 }
+            installsWhenAsked = false
+        }
+        return retired
+    }
     var rejoined = false
     override func replicaInstalled(bytes: Data) throws -> Bool { try rejoined || super.replicaInstalled(bytes: bytes) }
     var rotationReads = 0
@@ -559,6 +570,20 @@ func unchangedForegroundReceiveDoesNotReloadTheWorkspace() async throws {
     #expect(store.restoreReads == 3)
     #expect(installs == 0)
     #expect(store.snapshots == 0)
+}
+
+@Test @MainActor
+func anInstallThatAQuestionFinishesReachesTheWindows() throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.installsWhenAsked = true
+    var installs = 0
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: { installs += 1 })
+    sync.tick(now: .now)
+    #expect(store.syncInstallCount() == 1 && !store.installsWhenAsked)
+    #expect(installs == 1)
+    sync.tick(now: .now + .seconds(16))
+    #expect(installs == 1)
 }
 
 @Test @MainActor

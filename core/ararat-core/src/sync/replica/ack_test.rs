@@ -1450,8 +1450,8 @@ fn warm_writer_checks_rows_and_pin_after_another_connection_writes() -> Result<(
     let other = Connection::open(file.path())?;
     let pins = Pins::default();
     install(&db, &pins)?;
-    let verified = VerifiedMap::default();
-    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    let runtime = ReplicaRuntime::default();
+    let open = || Replica::load_writer(&db, &pins, false, Some(&runtime));
     assert_eq!(open()?.pending(), 0);
     other.execute_batch(
         "CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
@@ -1474,7 +1474,7 @@ fn warm_writer_checks_rows_and_pin_after_another_connection_writes() -> Result<(
 fn warm_writer_rejects_a_changed_descriptor_under_the_same_signed_root() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
-    let verified = VerifiedMap::default();
+    let runtime = ReplicaRuntime::default();
     let (mut head, dir, _) = initial();
     let id = [7; 32];
     let desc = |hash| crypto::item::descriptor([1; 16], [2; 16], hash, false);
@@ -1486,7 +1486,7 @@ fn warm_writer_rejects_a_changed_descriptor_under_the_same_signed_root() -> Resu
     )?;
     let map = Map { items: BTreeMap::from([(id, desc([3; 32]))]), bitmap: vec![] };
     Replica::install(&db, &pins, pin, dir, map, State::default())?;
-    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    let open = || Replica::load_writer(&db, &pins, false, Some(&runtime));
     let mut writer = open()?;
     writer.image.map.items.insert(id, desc([4; 32]));
     writer.persist(Change::Reset)?;
@@ -1565,8 +1565,8 @@ fn receive_updates_the_stored_verified_map_without_rebuilding_the_tree() -> Resu
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     install(&db, &pins)?;
-    let verified = VerifiedMap::default();
-    let open = || Replica::load_writer(&db, &pins, false, Some(&verified));
+    let runtime = ReplicaRuntime::default();
+    let open = || Replica::load_writer(&db, &pins, false, Some(&runtime));
     let mut mac = open()?;
     let (map, pin, dir) = changed_receive(&mut mac)?;
     receive_map(&mut mac, map.clone(), pin, &dir)?;
@@ -1583,8 +1583,8 @@ fn interrupted_receive_leaves_the_verified_map_alone() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     install(&db, &pins)?;
-    let verified = VerifiedMap::default();
-    let mut mac = Replica::load_writer(&db, &pins, false, Some(&verified))?;
+    let runtime = ReplicaRuntime::default();
+    let mut mac = Replica::load_writer(&db, &pins, false, Some(&runtime))?;
     let old_map = mac.image.map.clone();
     let (map, pin, dir) = changed_receive(&mut mac)?;
     db.execute_batch(
@@ -1592,7 +1592,7 @@ fn interrupted_receive_leaves_the_verified_map_alone() -> Result<()> {
          BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
     )?;
     assert!(receive_map(&mut mac, map.clone(), pin, &dir).is_err());
-    let cached = verified.lock().unwrap().clone().unwrap();
+    let cached = runtime.verified.lock().unwrap().clone().unwrap();
     assert!(cached.matches(&old_map));
     assert!(!cached.matches(&map));
     Ok(())
@@ -1626,10 +1626,10 @@ fn pin_mismatch_receive_leaves_the_verified_map_alone() -> Result<()> {
     };
     let (_, dir, pin) = initial();
     Replica::install(&db, &late, pin, dir, Map::default(), State::default())?;
-    let verified = VerifiedMap::default();
+    let runtime = ReplicaRuntime::default();
     late.reads.store(0, std::sync::atomic::Ordering::SeqCst);
     late.pass.store(1, std::sync::atomic::Ordering::SeqCst);
-    let mut mac = Replica::load_writer(&db, &late, false, Some(&verified))?;
+    let mut mac = Replica::load_writer(&db, &late, false, Some(&runtime))?;
     let old_map = mac.image.map.clone();
     let (map, pin, dir) = changed_receive(&mut mac)?;
     late.pass.store(2, std::sync::atomic::Ordering::SeqCst);
@@ -1637,7 +1637,7 @@ fn pin_mismatch_receive_leaves_the_verified_map_alone() -> Result<()> {
         receive_map(&mut mac, map.clone(), pin, &dir).err(),
         Some(invalid("Restored sync writer"))
     );
-    let cached = verified.lock().unwrap().clone().unwrap();
+    let cached = runtime.verified.lock().unwrap().clone().unwrap();
     assert!(cached.matches(&old_map));
     assert!(!cached.matches(&map));
     Ok(())
@@ -1680,11 +1680,11 @@ fn warm_writer_rejects_a_changed_bitmap_even_with_a_reused_tree() -> Result<()> 
     writer.image.map.bitmap = vec![128];
     writer.persist(Change::Reset)?;
     drop(writer);
-    let verified = VerifiedMap::default();
-    *verified.lock().unwrap() = Some(std::sync::Arc::new(candidate.cache));
+    let runtime = ReplicaRuntime::default();
+    *runtime.verified.lock().unwrap() = Some(std::sync::Arc::new(candidate.cache));
     let before = tree_builds();
     assert_eq!(
-        Replica::load_writer(&db, &pins, false, Some(&verified)).err(),
+        Replica::load_writer(&db, &pins, false, Some(&runtime)).err(),
         Some(invalid("Invalid verified cache"))
     );
     assert_eq!(tree_builds(), before);

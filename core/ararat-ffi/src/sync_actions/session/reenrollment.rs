@@ -250,7 +250,7 @@ fn replace_writer(
             };
             result.epoch = Arc::new(Epoch::from_roster(roster, installed, &result.secrets.content)?);
         }
-        workspace.reload_after(&mut || Ok(()))
+        Ok(())
     })?;
     Ok(Arc::new(result))
 }
