@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-25T22:31:07Z'
+updated_date: '2026-12-26T00:16:20Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -89,4 +89,8 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 残りの古い試験 256 件を移し終えた（world-port-2，DeepSeek）．今の同期で動く物 62，古い仕組みだけの物 182（tests/legacy/），判定待ち 12（data/task214/failing-2.patch）．判定は子（Claude，world-failures-2）．develop との統合は試験の後
 
 2026-12-26: 古い試験の移し替えを develop に統合した（core の試験 1318 件が合格．製品の変更なし）．次は判定待ち 12 件と，4-3（reports/old-log-survey.txt）
+
+2026-12-26: 判定待ち 12 件の結果（reports/world-failures-2-final.txt）: 不具合 2 件（TASK-233，234），文書の食い違い（TASK-235），直し済み 1，意図どおり 2（空の分割．試験の台帳を直す）．抜き取りで，legacy に入れた 17 件以上が今も起こる場面と分かった．誤って書き換えた期待も 2 件ある（TASK-233）．戻し終わるまで 4-3 で legacy を消さない（world-port-3，DeepSeek）
+
+2026-12-26: 今も起こる場面の試験 28 件を legacy から戻して develop に統合した（world-port-3）．sync_batches は 400 行で 1 本 5 分以上かかったので 100 行にした（主な送信は 2 回以上に分かれる）．保留が残る不具合は TASK-236．legacy に残るのは古い仕組みだけの物で，次は 4-3（TASK-230，233，234 の統合の後）
 <!-- SECTION:NOTES:END -->

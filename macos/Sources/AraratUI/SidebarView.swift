@@ -185,9 +185,9 @@ public final class SidebarView: NSView {
     public var onMove: ((String, String, Int, Bool, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
     var onFolderDragRows: ((String, @escaping ([Row]) -> Void) -> Void)?
     // U25d: the segment menu's commands, the page-half drop and its indicator. `onMakeSplit`
-    // answers whether the split was made, so a refused drop sends the copy back.
+    // answers with the result, or nil for a refused drop, which sends the copy back.
     public var onPaneCommand: ((PaneCommand, String) -> Void)?
-    public var onMakeSplit: ((String, String, SplitSide, @escaping (Bool) -> Void) -> Void)?
+    public var onMakeSplit: ((String, String, SplitSide, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
     // The shown split's axis (nil: no split), so Move's words and the drop zones follow it.
     public var splitIsVertical: ((String) -> Bool?)?
     // The page halves a row can be dropped on (a window point in, the half in container
@@ -208,6 +208,8 @@ public final class SidebarView: NSView {
     var dragClock: () -> TimeInterval = CACurrentMediaTime
     var dragReduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private var dragTimer: Timer?
+    private(set) var dragEventMonitor: Any?
+    private var dragEndObservers: [NSObjectProtocol] = []
     private var dragLastTick: TimeInterval = 0
     private var dragFavoriteIndex: Int?
     private var dragGeneration = 0
@@ -1691,6 +1693,7 @@ public final class SidebarView: NSView {
     isolated deinit {
         if let historyObserver { NotificationCenter.default.removeObserver(historyObserver) }
         if let clickMonitor { removeClickMonitor(clickMonitor) }
+        endDragEvents()
         tooltip.dismiss()
     }
 
@@ -1702,11 +1705,8 @@ public final class SidebarView: NSView {
         gestureExpiryTimer = nil
         cancelMomentumQuiet()
         if window == nil, drag != nil {
-            dragTimer?.invalidate()
-            dragTimer = nil
-            dropIndicator.removeFromSuperlayer()
-            dragFavoriteIndex = nil
-            finishDrag()
+            cancelDrag(animated: false)
+            if drag != nil { settleDrag(accepted: false, animated: false) }
         }
         if let clickMonitor { removeClickMonitor(clickMonitor); self.clickMonitor = nil }
         tooltip.dismiss()
@@ -3503,7 +3503,42 @@ extension SidebarView {
         dragShownPane = shown
         // The zone set is fixed for the drag: only the shown split's own axis offers halves.
         dragShownVertical = shown.flatMap { splitIsVertical?($0) } ?? false
+        beginDragEvents()
         if row.kind != .folder { select(row); listScroll.stopReveal() }
+    }
+
+    private func beginDragEvents() {
+        guard let window else { return }
+        dragEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
+            MainActor.assumeIsolated { self?.takeDragEvent(event) ?? false } ? nil : event
+        }
+        for (name, object) in [(NSWindow.didResignKeyNotification, window), (NSWindow.willCloseNotification, window),
+                               (NSApplication.willHideNotification, NSApp)] as [(Notification.Name, AnyObject?)] {
+            dragEndObservers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cancelDrag(animated: false) }
+            })
+        }
+    }
+
+    private func endDragEvents() {
+        dragTimer?.invalidate()
+        dragTimer = nil
+        if let dragEventMonitor { NSEvent.removeMonitor(dragEventMonitor) }
+        dragEventMonitor = nil
+        dragEndObservers.forEach(NotificationCenter.default.removeObserver)
+        dragEndObservers.removeAll()
+    }
+
+    private func takeDragEvent(_ event: NSEvent) -> Bool {
+        guard let drag else { return false }
+        if event.type == .keyDown {
+            guard event.keyCode == 53 else { return false }
+            cancelDrag()
+            return true
+        }
+        guard event.window === window else { return false }
+        if event.type == .leftMouseUp { drag.inputView.mouseUp(with: event) } else { drag.inputView.mouseDragged(with: event) }
+        return true
     }
 
     func moveDrag(to position: CGPoint) {
@@ -3748,13 +3783,13 @@ extension SidebarView {
     func releaseDrag(at position: CGPoint) -> Bool {
         guard let state = drag else { return false }
         guard state.active else {
+            endDragEvents()
             drag = nil
             refreshPointer()
             return state.row.kind != .folder
         }
         moveDrag(to: position)
-        dragTimer?.invalidate()
-        dragTimer = nil
+        endDragEvents()
         let target = dropTarget
         dropIndicator.removeFromSuperlayer()
         showPaneDrop?(nil)
@@ -3764,9 +3799,13 @@ extension SidebarView {
             // refusal (same row, another list, a private window) sends the copy back like any
             // other refused drop.
             let generation = dragGeneration
-            onMakeSplit(state.row.id, shown, side) { [weak self] accepted in
+            onMakeSplit(state.row.id, shown, side) { [weak self] snapshot in
                 guard let self, self.dragGeneration == generation else { return }
-                self.settleDrag(accepted: accepted)
+                if let snapshot {
+                    self.replaceSnapshot(snapshot)
+                    self.revealSelection(animated: false)
+                }
+                self.settleDrag(accepted: snapshot != nil)
             }
         } else if let move = target.move, let onMove {
             let pinSpace = pinFromTodaySpace(id: state.row.id, container: move.container)
@@ -3787,19 +3826,19 @@ extension SidebarView {
         return true
     }
 
-    private func cancelDrag() {
+    private func cancelDrag(animated: Bool = true) {
         guard drag != nil, !dragSettling else { return }
         dragGeneration += 1
-        dragTimer?.invalidate()
-        dragTimer = nil
+        endDragEvents()
+        (drag?.inputView as? SidebarRowView)?.cancelPress()
         dropTarget = .refused
         dropIndicator.removeFromSuperlayer()
         showPaneDrop?(nil)
         dragSettling = true
-        settleDrag(accepted: false)
+        settleDrag(accepted: false, animated: animated)
     }
 
-    private func settleDrag(accepted: Bool) {
+    private func settleDrag(accepted: Bool, animated: Bool = true) {
         setRefusedDock(nil)
         guard let state = drag else { return }
         if let first = state.sprungFolders.first {
@@ -3814,9 +3853,9 @@ extension SidebarView {
         if accepted, case .dock(let space, _, _) = dropTarget,
            let index = snapshot.spaces.firstIndex(where: { $0.id == space }), dock.subviews.indices.contains(index) {
             destination = dragRect(dock.subviews[index])
-        } else if accepted, let view = rowViews[state.row.id] ?? favoriteTiles[state.row.id] { destination = dragRect(view) }
+        } else if accepted, let view = rowViews[state.row.id] ?? splitOwners[state.row.id].flatMap({ rowViews[$0] }) ?? favoriteTiles[state.row.id] { destination = dragRect(view) }
         else { destination = state.originFrame }
-        guard let copy = dragCopyView, !dragReduceMotion() else { finishDrag(); return }
+        guard animated, let copy = dragCopyView, !dragReduceMotion() else { finishDrag(); return }
         let from = copy.layer?.presentation()?.position ?? copy.layer?.position ?? .zero
         copy.frame = nativeDragRect(destination)
         let animation = CABasicAnimation(keyPath: "position")

@@ -1,10 +1,12 @@
 ---
 id: TASK-230
 title: 並べ替えと移動の重なりの，残る小さい点
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-25T21:23:06Z'
-labels: []
+updated_date: '2026-12-25T23:46:57Z'
+labels:
+  - unit:reorder-leftovers
 dependencies: []
 priority: medium
 ordinal: 236000
@@ -23,3 +25,11 @@ TASK-227 のレビュー（reports/reorder-keeps-move-review-final.txt の (b)�
 - [ ] #3 3 の記述が今の動作と合う
 - [ ] #4 5 の原因が分かり，未送信が残り続けない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（DeepSeek，reorder-leftovers）に渡した．2 の規則は親が決めた: 送信の前に動かして同じ親へ戻した編集は，親を変えていない編集として扱い，相手の移動が残る
+
+2026-12-26: 1〜3 の直しが届いた（reorder-leftovers，f9e4446a，c181b9da，4085a566）．総当たり 4,944 組で食い違いと停止は 0，変わった 83 組は全部，動かして戻した規則で説明できる．5（保留中の復元と相手の削除）は不具合ではない: 開いているページを守るために作り直したタブが，長すぎる題名を引き継いで保留になる．題名を短くすると送られる．レビューは TASK-233 とまとめて行う
+<!-- SECTION:NOTES:END -->
