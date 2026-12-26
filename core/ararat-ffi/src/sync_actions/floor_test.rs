@@ -352,6 +352,34 @@ fn phrase_recovery(kind: &str) {
     agree(&mut seats, &gone, &signed);
 }
 
+fn updated(kind: &str, who: usize) {
+    let (_dir, mut seats, gone, signed) = scene(kind);
+    if who == 0 { assert!(seats[2].sync()); }
+    seats[who].lie(revision(&signed), &signed);
+    assert!(seats[who].sync());
+    if who == 2 { assert!(seats[0].sync()); }
+    seats[who].rotate();
+    seats[who].sync();
+    seats[who].honest();
+    for s in &seats { s.tab(&format!("https://unsent-{}.test", s.name)); }
+    for i in (0..3).filter(|i| *i != who) {
+        for _ in 0..2 { assert!(!released(|| seats[i].sync())); }
+        assert!(seats[i].w.store.with_replica(|r| Ok(r.forked())).unwrap());
+        assert_eq!(seats[i].w.replica_pending().unwrap().edits, 1);
+        seats[i].errors.clear();
+    }
+    agree(&mut seats, &gone, &signed);
+    unsent_once(&seats);
+}
+
+#[test]
+#[ignore]
+fn updated_after_member() { updated("genuine", 0); }
+
+#[test]
+#[ignore]
+fn updated_after_join() { updated("forged", 2); }
+
 #[test]
 #[ignore]
 fn released_author() {
@@ -364,6 +392,36 @@ fn released_author() {
         seats[2].honest();
     });
     for i in [0, 1] { seats[i].tab("https://more.test"); assert!(seats[i].sync(), "{:?}", seats[i].errors); }
+    agree(&mut seats, &gone, &signed);
+}
+
+#[test]
+#[ignore]
+fn updated_after_thirty_days() {
+    let (_dir, mut seats, gone, signed) = scene("genuine");
+    assert!(seats[2].sync());
+    seats[0].lie(revision(&signed), &signed);
+    assert!(seats[0].sync());
+    seats[0].rotate();
+    seats[0].sync();
+    seats[0].honest();
+    seats[1].tab("https://unsent-b.test");
+    for i in [1, 2] {
+        assert!(!released(|| seats[i].sync()));
+        seats[i].errors.clear();
+    }
+    for _ in 0..3 {
+        advance(11 * 86_400_000);
+        for i in [0, 2, 0] { assert!(seats[i].sync(), "{:?}", seats[i].errors); }
+    }
+    let (mac, group) = (seats[0].m.clone(), seats[0].group());
+    let head = split_test::relay_head(&mac, &group).0;
+    wait_for_floor(head, || { for i in [0, 2] { seats[i].sync(); } collection_floor(&mac, &group) });
+    let b = &mut seats[1];
+    let step = b.w.run_replica_sync(b.k.clone(), b.m.clone(), true, false).unwrap();
+    let SyncReplicaProgress::Review { review } = step.progress else { panic!("expected reset") };
+    assert_eq!(review.edits, 1);
+    b.w.confirm_replica_reset(review).unwrap();
     agree(&mut seats, &gone, &signed);
 }
 

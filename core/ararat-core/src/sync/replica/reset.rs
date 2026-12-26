@@ -336,6 +336,12 @@ impl Replica<'_> {
     pub fn forked(&self) -> bool {
         matches!(self.image.recovery, Recovery::Fork(_))
     }
+    pub fn rotation_conflict(&self) -> bool {
+        let Recovery::Fork(proofs) = &self.image.recovery else { return false };
+        proofs.last().and_then(|raw| decode(raw, LOG_LIMIT).ok()).is_some_and(|proof| {
+            tuple::<2>(&proof).ok().and_then(|[event, _]| list(event).ok()?.first()?.as_text()) == Some("rotation")
+        })
+    }
     pub fn review(&self) -> Option<Review> {
         match self.image.recovery {
             Recovery::Stopped(reason, _) => Some(Review {

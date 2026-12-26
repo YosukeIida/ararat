@@ -502,7 +502,7 @@ impl Replica<'_> {
         let resuming = successor.is_some() && self.replaced_by() == successor
             && matches!(self.image.recovery, Recovery::Normal)
             && epoch.roster().replacement_for(self.image.pin.stored.local) == successor;
-        if !resuming && !matches!(self.image.recovery, Recovery::Matching { .. }) {
+        if !resuming && !matches!(self.image.recovery, Recovery::Matching { .. }) && !self.rotation_conflict() {
             self.ensure_running()?;
         }
         let roster = epoch.roster();
@@ -537,6 +537,9 @@ impl Replica<'_> {
                 {
                     return Err(VerifyError::MissingProofs);
                 }
+                if let Recovery::Fork(saved) = &self.image.recovery && !download.pages.proofs.starts_with(saved) {
+                    return Err(VerifyError::Fork);
+                }
                 Self::check_rotations(
                     &self.image.pin,
                     &self.image.directory,
@@ -563,7 +566,7 @@ impl Replica<'_> {
                 return Err(e);
             }
             Err(VerifyError::Fork | VerifyError::Rollback) => {
-                self.conflict(download.pages.proofs)?;
+                if !self.forked() { self.conflict(download.pages.proofs)?; }
                 return Err(invalid("Conflicting rotation history"));
             }
             Err(e @ (VerifyError::InvalidProof(_) | VerifyError::InvalidMembership(_))) if successor.is_some() => {
