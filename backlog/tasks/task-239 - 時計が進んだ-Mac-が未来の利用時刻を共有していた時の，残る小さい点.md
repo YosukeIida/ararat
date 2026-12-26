@@ -1,10 +1,10 @@
 ---
 id: TASK-239
 title: 時計が進んだ Mac が未来の利用時刻を共有していた時の，残る小さい点
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T02:44:46Z'
-updated_date: '2026-12-26T04:59:34Z'
+updated_date: '2026-12-26T05:42:14Z'
 labels:
   - unit:future-activity
 dependencies: []
@@ -20,13 +20,15 @@ TASK-234 の最後のレビュー（reports/activity-clock-review-3.txt の A3�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 1 の再現で，取り込み直した後も Today に残る
-- [ ] #2 2 の仕様書の文と動作が合う
-- [ ] #3 3 の照合が狭まり，1 の食い違いを検出できる
+- [x] #1 1 の再現で，取り込み直した後も Today に残る
+- [x] #2 2 の仕様書の文と動作が合う
+- [x] #3 3 の照合が狭まり，1 の食い違いを検出できる
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 子（Codex，future-activity）が始めた．2 は，20 行以内で見直せなければ仕様書の文を直す
+
+2026-12-26: develop に統合した．core 1,379 件，中継 99 件，乱数 40 種（1099000〜）が合格．2 は製品を直した（15 行．タイマーの前に，今の中継の時刻以下の共有値を見直す．5,000 タブの見込みで 1 分に約 25 ms）
 <!-- SECTION:NOTES:END -->
