@@ -317,3 +317,31 @@ fn a_move_dropped_with_its_generation_leaves_the_place_of_the_tab_made_again() {
     }
     w.assert_both_still_send();
 }
+
+#[test]
+fn edits_after_an_unsent_undo_survive_the_tab_being_made_again_elsewhere() {
+    for reopen in [false, true] {
+        let mut w = World::new(2);
+        let t = w.macs[0].open_tab("https://mine.test");
+        w.macs[0].open_tab("https://other.test");
+        w.settle().unwrap();
+        let again = |m: &Mac| vec![Op::Put(Record::Item(m.workspace.items[&t].clone()))];
+        let (mine, theirs) = (again(&w.macs[0]), again(&w.macs[1]));
+        w.macs[0].edit(|x| x.archive_item(&t).unwrap());
+        w.macs[0].edit(|x| x.delete_archive_item(&t).unwrap());
+        w.macs[0].edit(|x| put(x, mine));
+        w.macs[0].edit(|x| x.rename_tab(&t, "after the undo").unwrap());
+        if reopen {
+            w.reopen(0);
+        }
+        w.macs[1].edit(|x| x.archive_item(&t).unwrap());
+        w.macs[1].edit(|x| x.delete_archive_item(&t).unwrap());
+        w.send(1);
+        w.macs[1].edit(|x| put(x, theirs));
+        w.send(1);
+        w.converge().unwrap();
+        for m in &w.macs {
+            assert_eq!(m.workspace.items[&t].title.as_deref(), Some("after the undo"), "restart {reopen}");
+        }
+    }
+}
