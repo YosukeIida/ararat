@@ -1,9 +1,10 @@
 ---
 id: TASK-254
 title: '消されたタブの作り直しの残り: 仮保存中の改名，2 枚になる Open in New Tab'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T07:27:13Z'
+updated_date: '2026-12-26T19:06:30Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-250 のレビュー（reports/open-window-review-final.txt の (b)1，2，4
 - [ ] #1 1 で，ページが開いたまま 1 枚残る
 - [ ] #2 3 で，既に作り直した時は，2 枚目を作らずそのタブへ移る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: develop に統合した．仮保存中に改名や移動をしてもページが残る．同じ URL が開いている通知には Open in New Tab を出さない．次の候補の VM で見てから Done にする
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-259
 title: Space の無いプロファイルの Archive からタブを戻す時，Space を作る案内を出す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:36:26Z'
-updated_date: '2026-12-26T11:30:17Z'
+updated_date: '2026-12-26T19:06:30Z'
 labels: []
 dependencies: []
 priority: low
@@ -27,4 +27,6 @@ TASK-257 のレビュー（reports/keep-archived-review-final.txt の b1，b2）
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: VM では断る文は出ず，Archive に「Fay / 2 archived tabs / New Space…」の行が出て，Space を作ると復元できた（gate031-hand，5-04，5-09，5-11）．案内は既にあるので，残りは 2 つのプロファイルを同時に Share する試験だけ
+
+2026-12-27: develop に統合した．行に「To restore tabs, choose New Space… first.」を出す．Share から導入，Space を作った後の復元までの試験を足した．次の候補の VM で，行の収まりを見る
 <!-- SECTION:NOTES:END -->
