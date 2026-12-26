@@ -203,9 +203,6 @@ impl Replica<'_> {
             }
             return Ok(None);
         }
-        if self.image.fold_moves(local, paced)? {
-            self.save()?;
-        }
         let q = &self.image.queue;
         let Some(first) = q.front() else {
             return Ok(None);

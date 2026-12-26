@@ -182,7 +182,7 @@ impl Image {
                 .any(|op| op.key == key && op.verb == Verb::Delete)
     }
 
-    fn fold_moves(&mut self, local: &Workspace, paced: bool) -> Result<bool> {
+    fn fold_moves(&mut self, local: &Workspace) -> Result<Option<BTreeSet<Key>>> {
         let mut changes: BTreeMap<_, (_, Vec<_>)> = BTreeMap::new();
         for (i, intent) in self.queue.iter().enumerate() {
             if intent.action.clear() { continue; }
@@ -191,16 +191,16 @@ impl Image {
                 if op.key.kind != "item" { continue; }
                 if let Some((_, rows)) = changes.get_mut(&op.key) {
                     rows.push((i, j));
-                } else if (i == 0 || paced) && op.verb == Verb::Put
+                } else if op.verb == Verb::Put
                     && let Some(old) = item_body(&op.key, intent.before[j].as_deref())?
                     && item_body(&op.key, op.body.as_deref())?.is_some_and(|new| new.membership.parent != old.membership.parent)
                 {
                     changes.insert(op.key.clone(), (old.membership.parent, vec![(i, j)]));
                 }
             }
-            if !paced && changes.is_empty() { break; }
         }
         let mut removed = BTreeSet::new();
+        let mut satisfied = BTreeSet::new();
         for (key, (base, rows)) in changes {
             if rows.len() == 1 { continue; }
             let (start, index) = rows[0];
@@ -220,6 +220,17 @@ impl Image {
                 }
             }
             let Some((last, target)) = end else { continue };
+            let final_op = &self.queue[last].ops[target];
+            if let Some(shared) = self.state.winning().get(&key).and_then(|e| e.operation.body.as_deref())
+                && item_body(&key, final_op.body.as_deref())?.is_some_and(|new| new.membership.parent == base)
+                && self.rebased_edit(final_op, first.before[index].clone(), Some(shared))?
+                    .reapply(Some(shared)).map_err(records::ApplyError::error)?.as_deref() == Some(shared)
+                && !self.queue.iter().take(start).any(|i| i.ops.iter().any(|op| op.key == key))
+            {
+                satisfied.insert(key);
+                removed.extend(rows.into_iter().take_while(|(i, _)| *i <= last));
+                continue;
+            }
             let mut merged = first.part(&[index])?;
             for &(i, j) in rows.iter().take_while(|(i, _)| *i < last) {
                 if i != start {
@@ -235,13 +246,13 @@ impl Image {
             next.references.extend(merged.references);
             next.id = crypto::random()?;
         }
-        if removed.is_empty() { return Ok(false); }
+        if removed.is_empty() { return Ok(None); }
         for (i, j) in removed.into_iter().rev() {
             self.queue[i].remove_op(j);
             self.queue[i].id = crypto::random()?;
         }
         self.queue.retain(|i| !matches!(i.action, Action::Edit) || !i.ops.is_empty());
-        Ok(true)
+        Ok(Some(satisfied))
     }
 
     fn rebased_edit(&self, op: &Operation, before: Option<Vec<u8>>, shared: Option<&[u8]>) -> Result<records::Edit> {
@@ -1018,6 +1029,7 @@ impl Replica<'_> {
         let client = s.client;
         let seconds = s.seconds;
         let mut retried_slot = false;
+        let mut folded = None;
         loop {
             if self.anchor.is_none() || self.pins.read()? != self.anchor {
                 return Err(invalid("Stale writer"));
@@ -1157,6 +1169,14 @@ impl Replica<'_> {
             {
                 schedule.save(self.db)?;
                 return Ok(schedule.wait_progress(now, at));
+            }
+            if folded != Some(self.image.imported)
+                && self.image.queue.front().is_some_and(|i| i.plan == Plan::Open && i.expires == 0)
+            {
+                folded = Some(self.image.imported);
+                if let Some(keys) = self.image.fold_moves(local)? {
+                    self.persist(Change::Rebase(keys))?;
+                }
             }
             let Some((count, mut batch, prepared)) = self.pack(&s, local, now, pace.is_some())?
             else {

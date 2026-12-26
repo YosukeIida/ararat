@@ -641,3 +641,15 @@ fn returning_across_a_large_import_keeps_the_other_macs_move() {
     world.sync(1).unwrap();
     assert_eq!(shared_place(&world.macs[1], &moved), wanted);
 }
+
+#[test]
+fn an_earlier_send_does_not_hide_a_peer_move_after_a_return() {
+    let (mut world, moved, sibling) = three_spaces_tab();
+    world.macs[0].edit(|w| w.rename_tab(&sibling, "Other").unwrap());
+    move_away_and_back(&mut world, &moved, false);
+    world.macs[1].edit(|w| w.move_item(&moved, "trip:pinned", 0, false).unwrap());
+    world.send(1);
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    world.reopen(0);
+    assert_eq!(place(&world.macs[0].workspace, &moved), place(&world.macs[1].workspace, &moved));
+}
