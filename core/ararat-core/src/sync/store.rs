@@ -1001,7 +1001,7 @@ mod purge_tests {
                 assert!(!deleted_items(&state).contains(id));
             }
             let mut result = after.clone();
-            cleanup_removed_items(&tx, &before, &state, &pending_keys(&tx).unwrap(), &mut result).unwrap();
+            cleanup_removed_items(&tx, &before, &state, &local_keys(&tx).unwrap(), &mut result).unwrap();
             assert!(result.history_purges.is_empty());
         }
     }
