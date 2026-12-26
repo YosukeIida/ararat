@@ -31,6 +31,7 @@ type BuildResult<T> = std::result::Result<T, BuildError>;
 enum DestinationRepair {
     Archive,
     Reattach(String),
+    Cycle(BTreeSet<String>),
 }
 
 struct Prepared {
@@ -89,6 +90,7 @@ impl Image {
         let mut child = id.to_owned();
         let rows = self.state.winning();
         while let Some(parent) = &top.membership.parent {
+            if parent == id { return Ok(Some(DestinationRepair::Cycle(visited))); }
             if !visited.insert(parent.clone()) { break; }
             let entry = rows.get(&Key::v1("item", parent));
             if let Some(raw) = entry.and_then(|e| e.operation.body.as_deref()) {
@@ -167,6 +169,42 @@ impl Image {
         Ok(local.empty_splits(deleted, Some(&shared), &pending))
     }
 
+    fn parent_deleted(&self, parent: &str) -> bool {
+        let key = Key::v1("item", parent);
+        self.state
+            .winning()
+            .get(&key)
+            .is_some_and(|row| row.operation.verb == Verb::Delete)
+            || self
+                .queue
+                .iter()
+                .flat_map(|intent| &intent.ops)
+                .any(|op| op.key == key && op.verb == Verb::Delete)
+    }
+
+    fn returns_to_original_parent(&self) -> Result<bool> {
+        let Some(first) = self.queue.front() else { return Ok(false) };
+        if !matches!(first.action, Action::Edit) || !matches!(first.plan, Plan::Open) { return Ok(false); }
+        for (op, before) in first.ops.iter().zip(&first.before) {
+            if op.key.kind != "item" || op.verb != Verb::Put { continue; }
+            let (Some(old), Some(new)) = (item_body(&op.key, before.as_deref())?, item_body(&op.key, op.body.as_deref())?) else { continue };
+            let base = old.membership.parent;
+            if new.membership.parent == base { continue; }
+            let mut current = op.body.clone();
+            for intent in self.queue.iter().skip(1) {
+                if !matches!(intent.action, Action::Edit) || !matches!(intent.plan, Plan::Open) || intent.expires != 0 { return Ok(false); }
+                for (next, before) in intent.ops.iter().zip(&intent.before) {
+                    if next.key != op.key || next.verb != Verb::Put { continue; }
+                    if current != *before { return Ok(false); }
+                    let Some(body) = item_body(&next.key, next.body.as_deref())? else { continue };
+                    current = next.body.clone();
+                    if body.membership.parent == base { return Ok(true); }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn rebased_edit(&self, op: &Operation, before: Option<Vec<u8>>, shared: Option<&[u8]>) -> Result<records::Edit> {
         let mut after = op.body.clone();
         if let (Some(old), Some(mut new), Some(current)) = (
@@ -176,12 +214,7 @@ impl Image {
         )
             && old.membership.parent == new.membership.parent
             && current.membership.parent != old.membership.parent
-            && current.membership.parent.as_ref().is_some_and(|parent| {
-                self.state
-                    .winning()
-                    .get(&Key::v1("item", parent))
-                    .is_none_or(|row| row.operation.verb != Verb::Delete)
-            })
+            && current.membership.parent.as_ref().is_some_and(|parent| !self.parent_deleted(parent))
         {
             new.membership = old.membership;
             after = Some(serde_json::to_vec(&new)?);
@@ -804,6 +837,8 @@ impl Replica<'_> {
         let mut repaired = intent.clone();
         let mut changed = false;
         let mut ancestors = BTreeSet::new();
+        let mut closing = Vec::new();
+        let mut cycle_items = BTreeSet::new();
         for (op, before) in repaired.ops.iter_mut().zip(&mut repaired.before) {
             if op.key.kind != "item" { continue; }
             let Some(raw) = op.body.as_deref() else { continue };
@@ -826,6 +861,11 @@ impl Replica<'_> {
             };
             let Some(repair) = repair else { continue };
             if accepted && !matches!(repair, DestinationRepair::Archive) { continue; }
+            if let DestinationRepair::Cycle(ids) = repair {
+                cycle_items.extend(ids);
+                closing.push(Operation { key: op.key.clone(), verb: op.verb, body: Some(merged) });
+                continue;
+            }
             if let DestinationRepair::Reattach(child) = repair {
                 if child != op.key.id {
                     ancestors.insert(Key::v1("item", &child));
@@ -890,9 +930,16 @@ impl Replica<'_> {
                 if item.state == records::ItemState::Live { ancestors.insert(key); }
             }
         }
-        if !ancestors.is_empty() {
-            let mut workspace = self.image.shared_tree(&[])?;
-            workspace.repair_tree();
+        if !ancestors.is_empty() || !closing.is_empty() {
+            let mut workspace = self.image.shared_tree(&closing)?;
+            let moves = closing.iter().enumerate().map(|(i, op)| (op.key.id.clone(), i)).collect();
+            for action in workspace.repair_tree_with_pending(&moves) {
+                if let crate::model::Op::Put(crate::model::Record::Item(item)) = action
+                    && cycle_items.contains(&item.id)
+                {
+                    ancestors.insert(Key::v1("item", &item.id));
+                }
+            }
             let projected = records::project(&workspace)?;
             for key in ancestors {
                 if repaired.ops.iter().any(|op| op.key == key) { continue; }

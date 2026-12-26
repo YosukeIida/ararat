@@ -203,6 +203,10 @@ impl Replica<'_> {
             }
             return Ok(None);
         }
+        if self.image.returns_to_original_parent()? {
+            let (removed, _) = self.image.rebase_held(local)?;
+            self.persist(Change::Rebase(removed))?;
+        }
         let q = &self.image.queue;
         let Some(first) = q.front() else {
             return Ok(None);
@@ -396,6 +400,9 @@ impl Image {
             op.body = edit
                 .reapply(current.as_deref())
                 .map_err(records::ApplyError::error)?;
+            let base_parent = item_body(key, base.as_deref())?.map(|item| item.membership.parent);
+            let mut moved_away = base_parent.is_some()
+                && item_body(key, original.body.as_deref())?.is_some_and(|item| Some(item.membership.parent) != base_parent);
             let index = all.ops.len();
             all.inherit_edits(first, j, index);
             let mut origins = BTreeMap::from([(i, first)]);
@@ -412,6 +419,15 @@ impl Image {
                     .map_err(records::ApplyError::error)?;
                 all.track_edit(intent, old, &op, body.as_deref(), local)?;
                 op.body = body;
+                moved_away |= base_parent.is_some()
+                    && item_body(key, next.body.as_deref())?.is_some_and(|item| Some(item.membership.parent) != base_parent);
+            }
+            if current.is_some() && moved_away
+                && let Some(after) = item_body(key, op.body.as_deref())?
+                && Some(after.membership.parent) == base_parent
+            {
+                let edit = self.rebased_edit(&op, base.clone(), current.as_deref())?;
+                op.body = edit.reapply(current.as_deref()).map_err(records::ApplyError::error)?;
             }
             if op.body.is_none() {
                 op.verb = Verb::Delete;

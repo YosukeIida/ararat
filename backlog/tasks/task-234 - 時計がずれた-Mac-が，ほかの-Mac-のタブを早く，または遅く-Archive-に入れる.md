@@ -4,7 +4,7 @@ title: 時計がずれた Mac が，ほかの Mac のタブを早く，または
 status: In Progress
 assignee: []
 created_date: '2026-12-25T22:48:30Z'
-updated_date: '2026-12-26T00:56:16Z'
+updated_date: '2026-12-26T01:55:50Z'
 labels:
   - unit:activity-clock
 dependencies: []
@@ -32,4 +32,10 @@ TASK-214 の試験の移し替えで見つかった（reports/world-failures-2-f
 2026-12-26: レビュー（reports/activity-clock-review-final.txt）で統合を止める点が 1 つ: Arc から取り込んだタブの過去の利用時刻が取り込みの時刻になる．2 回目の直しを子（Claude，activity-clock-2）に渡した．自動の Archive が止まったままになる場面も直す
 
 2026-12-26: 2 回目の直しが届いた（activity-clock-2，5e76c94a〜50f2cde5）．Arc の取り込みの時刻，止まったままの timer，グループの作成と最初の参加の時のずれを直した．親の決定: 接続先が分からない Mac は，既定の中継に時刻を聞かず，自分の時計で動かす（activity-clock-3 が直している）．中継がオリジンごと無くなった時は，つながるまで自動の Archive は止まる（既知の限界）．その後に全体をレビューする
+
+2026-12-26: 3 回目の直し（ab897055）で，接続先が分からない Mac はどこにも接続せず，自分の時計で動く．develop と合わせた 0a2bf15d を Codex がレビュー中（activity-clock-review-2）．親が全試験を流している（乱数 1098800）
+
+2026-12-26: Codex のレビュー（reports/activity-clock-review-2-final.txt）で 2 件: 取り込み直しで，使ったばかりのタブが全部の Mac で Archive に入る．最初の参加の時の時刻の補正で，承認と違うプロファイルが導入される．親の決定: 後者の補正（dc22ecc8）は取り除く．直しは activity-clock-4．限界として残す: 12 時間以上遅れた Mac で同期を始めた直後は，使ったばかりのタブが Archive に入ることがある
+
+2026-12-26: 3 回目までの木で中継の全試験を流し，5 件が落ちた（moved_pair，moved_cancel，moved_phrase，stage_select_late_and_navigate，retired_keeps_oversized）．develop では全部合格．4 回目の直しに含めた．乱数 40 種（1098800〜）の結果は下に記す
 <!-- SECTION:NOTES:END -->

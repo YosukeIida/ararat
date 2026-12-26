@@ -933,7 +933,7 @@ fn an_item_returns_to_its_shared_place_while_its_rename_is_in_flight() {
         let folder = &world.macs[0].workspace.items["folder"];
         folder.membership.parent.clone().unwrap()
     };
-    assert_eq!(parent(&world), "moving");
+    assert_eq!(parent(&world), "home:pinned");
     assert_same_and_shared(&world, &["folder", "moving"]);
     world.macs[0].edit(|workspace| workspace.rename_folder("folder", "Mine").unwrap());
     world.sync_with(0, Delivery::LostRequest).unwrap();
@@ -944,7 +944,7 @@ fn an_item_returns_to_its_shared_place_while_its_rename_is_in_flight() {
     });
     world.send(1);
     world.receive(0).unwrap();
-    assert_eq!(parent(&world), "moving");
+    assert_eq!(parent(&world), "home:pinned");
     world.settle().unwrap();
     assert_same_and_shared(&world, &["folder", "moving"]);
     assert_stored_as_shown(&world, "settled");
