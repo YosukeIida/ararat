@@ -1,9 +1,10 @@
 ---
 id: TASK-258
 title: '同期: 導入の再開，ペアリングの承認，写しの置換の間に，消えたタブが書き戻される'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:32:00Z'
+updated_date: '2026-12-26T09:32:25Z'
 labels:
   - unit:reload-every-install
 dependencies: []
@@ -22,3 +23,9 @@ TASK-250 の直しのレビュー（reports/window-review-final.txt の A1〜A3�
 - [ ] #1 3 つの道で，消えたタブが戻らない
 - [ ] #2 導入を確定する所が 1 つにまとまり，必ずメモリも入れ替わる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（Codex）が始めた（reload-every-install）
+<!-- SECTION:NOTES:END -->
