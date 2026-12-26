@@ -1492,6 +1492,48 @@ private func deliveredDragEndsAtOnceWhenItsWindowGoesAway(ending: DeliveredEndin
     scene.expectIdle("\(ending)")
 }
 
+@Test(arguments: ["fav0", "a", "pin"]) @MainActor
+func refusedSplitShowsTheEarlierPageAgain(source: String) throws {
+    let scene = DeliveredDrag()
+    defer { scene.close() }
+    try scene.press(source)
+    try scene.drag(to: CGPoint(x: 700, y: 350))
+    #expect(scene.selections == [source])
+    try scene.send(.leftMouseUp, at: scene.position)
+    #expect(scene.splits == ["\(source)+b"])
+    #expect(scene.selections == [source, "b"] && scene.sidebar.selectedRowID == "b")
+    scene.expectIdle("after the refusal")
+}
+
+@Test @MainActor
+func splitRowRefusedByThePageShowsTheEarlierPageAgain() throws {
+    let space = dragSpace(today: [dragRow("split", "ts", kind: .split), dragRow("left", "split", depth: 1),
+                                  dragRow("right", "split", 1, depth: 1), dragRow("b", "ts", 1)])
+    let scene = DeliveredDrag(space)
+    defer { scene.close() }
+    try scene.press("split")
+    try scene.drag(to: CGPoint(x: 700, y: 350))
+    try scene.send(.leftMouseUp, at: scene.position)
+    #expect(scene.splits.isEmpty && scene.moves.isEmpty)
+    #expect(scene.selections.count == 2 && scene.selections.last == "b" && scene.sidebar.selectedRowID == "b")
+    scene.expectIdle("after the refusal", tiles: [])
+}
+
+@Test @MainActor
+func refusedSplitKeepsAPageChosenWhileItWasDecided() throws {
+    let scene = DeliveredDrag()
+    defer { scene.close() }
+    var answer: ((WorkspaceSnapshot?) -> Void)?
+    scene.sidebar.onMakeSplit = { _, _, _, done in answer = done }
+    try scene.press("a")
+    try scene.drag(to: CGPoint(x: 700, y: 350))
+    try scene.send(.leftMouseUp, at: scene.position)
+    scene.sidebar.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "s", selectedId: "pin", spaces: [dragFixture(), dragSpace("other")]))
+    let refuse = try #require(answer)
+    refuse(nil)
+    #expect(scene.selections == ["a"] && scene.sidebar.selectedRowID == "pin")
+}
+
 @Test @MainActor
 func acceptedSplitIsRevealedAndTheCopyLandsOnItsRow() throws {
     let pins = (0..<25).map { dragRow("p\($0)", "ps", UInt32($0)) }
@@ -1515,4 +1557,5 @@ func acceptedSplitIsRevealedAndTheCopyLandsOnItsRow() throws {
     let frame = scene.sidebar.convert(row.bounds, from: row)
     #expect(scene.sidebar.convert(scroll.bounds, from: scroll).contains(frame))
     #expect(copy.frame == frame)
+    #expect(scene.selections == ["fav1"])
 }

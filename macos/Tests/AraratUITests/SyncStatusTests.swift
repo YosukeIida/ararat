@@ -2635,6 +2635,85 @@ func secondRestoreReviewText(reason: String) async throws {
     return find(host)
 }
 
+@Test @MainActor
+func setUpCardSaysWhatPairingWaitsFor() async throws {
+    let session = WorkspaceSession()
+    _ = try session.openRegularStore(path: statusDatabasePath())
+    let model = SyncSettingsModel(sync: try #require(session.workspaceSync))
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.canSetUp }
+    model.rootMode = .pairing
+    #expect(markerText("sync-setup-waiting", model) == nil)
+    model.pairing = true
+    #expect(markerText("sync-setup-waiting", model) == "Waiting for your other Mac to finish pairing.")
+    model.pairApproval = "0123456789"
+    #expect(markerText("sync-setup-waiting", model) == "Click Approve Pairing to continue.")
+}
+
+@Test(arguments: [(UInt64(0), nil), (1, "1 edit waiting"), (6, "6 edits waiting")] as [(UInt64, String?)]) @MainActor
+func reviewedOldCopyShowsOneEditCount(edits: UInt64, expected: String?) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    store.recordPolls = true
+    store.unsent = 6
+    store.sealed = 1
+    store.pollError = .Store(message: "Restored sync writer")
+    sync.tick()
+    try await waitUntil { model.status.restoredWriter != nil && model.status.pending?.queued == 6 }
+    #expect(markerText("sync-waiting-edits", model) == "6 edits waiting")
+    let old = try #require(model.status.restoredWriter?.device)
+    model.replacement = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
+        candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: SyncCopyReset(revision: 4, edits: edits, pinPresent: true)))
+    #expect(markerText("sync-waiting-edits", model) == expected)
+    #expect(markerText("sync-sealed-edits", model) == nil)
+    model.replacement = nil
+    #expect(markerText("sync-sealed-edits", model) == "1 edit waiting for confirmation")
+}
+
+@Test(arguments: [false, true]) @MainActor
+func interruptedRecoveryWaitsForSpacesInsteadOfOfferingOne(recovering: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    if recovering {
+        try slot.recoverySave(expected: nil, next: Data([9]))
+        store.recoverySteps = [.success(.installed)]
+        store.removedDuringRecovery = true
+    }
+    store.recordPolls = true
+    store.pollError = .Sync(message: "Relay request failed", kind: .temporaryNetwork)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [],
+        profiles: [WorkspaceProfile(directory: "Default", name: "Personal")]))
+    sidebar.setArchiveSync(sync, windowID: "w")
+    let container = SidebarContainerView(sidebar: sidebar, page: NSView())
+    container.frame = NSRect(x: 0, y: 0, width: 960, height: 580)
+    sidebar.onCreatePageChanged = { [weak container] in container?.selectionChanged() }
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    let hints = try #require(views(container).compactMap { $0 as? EmptyPageHints }.first)
+    func words() -> [String] { views(hints).compactMap { ($0 as? NSTextField)?.stringValue } }
+    func buttons() -> [String] { views(hints).compactMap { ($0 as? NSButton)?.title } }
+    let empty = ["No spaces", "Create a space to open tabs."]
+    #expect(words() == empty)
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    sync.tick(force: true)
+    try await waitUntil { model.status.active && model.status.error != nil }
+    let waiting = ["Waiting for sync", "Your spaces will appear when this Mac finishes syncing."]
+    #expect(words() == (recovering ? waiting : empty))
+    #expect(views(hints).compactMap { ($0 as? NSTextField)?.accessibilityLabel() } == words())
+    #expect(buttons() == (recovering ? [] : ["New Space…"]))
+    store.pollError = nil
+    sync.retry()
+    try await waitUntil { model.status.lastVerified != nil }
+    #expect(words() == empty && buttons() == ["New Space…"])
+}
+
 @Test(arguments: ["listed", "removed", "replaced"], [false, true]) @MainActor
 func stoppedSecondRestoreNamesItsEarlierEntry(entry: String, restart: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
