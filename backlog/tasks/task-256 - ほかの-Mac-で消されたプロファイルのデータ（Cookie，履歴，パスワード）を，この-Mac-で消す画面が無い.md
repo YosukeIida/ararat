@@ -4,7 +4,7 @@ title: ほかの Mac で消されたプロファイルのデータ（Cookie，�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T08:42:50Z'
-updated_date: '2026-12-26T16:37:10Z'
+updated_date: '2026-12-26T18:13:45Z'
 labels: []
 dependencies: []
 priority: high
@@ -29,4 +29,8 @@ preview.5 の候補の VM（data/gate030-hand/result.md の最後，画像 1-07�
 2026-12-26: preview.5 のノートの Known issues に書く．owner の返事待ち（案 A を勧めた）
 
 2026-12-27: owner が案 A に決めた．Codex（deleted-elsewhere）が始めた．データの削除なので，統合の前に別の子のレビューを通す
+
+2026-12-27: Codex の実装を Claude がレビューした．止める 1 件（Keep の後に Archive のタブを消すと，履歴ファイルが残る）と，隠れた規則の復活，画面の文を親が直した．develop と合わせた形で全試験を流している
+
+2026-12-27: develop に統合した（52d91e74）．コア 1,278，中継 1,097，Swift 1,609 件が合格．次の候補の VM で，消す，残す，取り消しを見てから Done にする
 <!-- SECTION:NOTES:END -->

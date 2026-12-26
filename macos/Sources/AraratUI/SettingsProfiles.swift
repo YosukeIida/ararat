@@ -262,10 +262,9 @@ private struct SettingsProfileCard: View {
             SettingsCardRow(first: true, hit: model.highlighted == nameRow,
                             marker: SettingsModel.rowMarker(nameRow)) {
                 Text("Profile name").frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Profile name", text: $name)
+                SettingsNameField(label: "Profile name", text: $name) { _ in save() }
                     .labelsHidden()
                     .accessibilityLabel("Profile name for \(profile.name)")
-                    .onSubmit(save)
                 Button("Save", action: save).disabled(!canSave)
             }.id(nameRow)
             SettingsCardRow(hit: model.highlighted == searchRow, marker: SettingsModel.rowMarker(searchRow)) {
@@ -348,7 +347,7 @@ private struct SettingsCreateSpaceInProfile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New Space in profile").font(.headline)
-            TextField("Space name", text: $name)
+            SettingsNameField(label: "Space name", text: $name)
                 .background(SettingsMarker(id: "profile-space-name"))
             Picker("Profile", selection: $directory) {
                 ForEach(choices, id: \.directory) { profile in
