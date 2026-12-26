@@ -1094,6 +1094,41 @@ pub(crate) mod tests {
         for id in &tabs { assert!(workspace.last_selected[id].abs_diff(used) < 120_000); }
     }
 
+    fn clock_credentials(origin: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "origin": origin, "generation": GENERATION, "group": GROUP, "genesis": DEVICE_SEED, "operator": DEVICE_SEED,
+            "signing": DEVICE_SEED, "sealing": DEVICE_SEED, "content": DEVICE_SEED, "recovery": DEVICE_SEED, "epoch": 1,
+        })).unwrap()
+    }
+
+    #[test]
+    fn without_a_relay_origin_the_timer_uses_the_mac_clock_until_a_relay_answers() {
+        for (name, credentials) in [("missing", None), ("broken", Some(b"{".to_vec())), ("origin", Some(clock_credentials("relay")))] {
+            let (store, slot) = review_store(&format!("no-origin-{name}"));
+            let (first, _) = review_tab(&store);
+            let (second, _) = review_tab(&store);
+            let archived = |id: &str| store.workspace.lock().unwrap().is_archived(id);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            let later = now + 13 * 3_600_000;
+            assert!(store.live_auto_archive("w".into(), later).unwrap().is_none() && !archived(&first), "{name}");
+            slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
+            store.read_archive_clock(credentials, slot.clone()).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(slot.2.lock().unwrap().len(), 1, "{name}");
+            store.live_auto_archive("w".into(), now).unwrap();
+            assert!(!archived(&first), "{name}");
+            store.live_auto_archive("w".into(), later).unwrap();
+            assert!(archived(&first) && !archived(&second), "{name}");
+            review_tab(&store);
+            slot.2.lock().unwrap().clear();
+            read_relay_time(&slot, now).unwrap();
+            store.live_auto_archive("w".into(), u64::MAX).unwrap();
+            assert!(!archived(&second), "{name}");
+            pass(&slot, 13 * 3_600_000);
+            store.live_auto_archive("w".into(), 0).unwrap();
+            assert!(archived(&second), "{name}");
+        }
+    }
+
     #[test]
     fn the_archive_timer_gets_the_relay_time_while_sync_is_stopped() {
         use ararat_core::sync::wire::{array, bytes, encode, uint};
@@ -1114,7 +1149,7 @@ pub(crate) mod tests {
             };
             if let Some(sql) = sql { rusqlite::Connection::open(&path).unwrap().execute(sql, []).unwrap(); }
             let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
-            let read = || store.read_archive_clock(None, slot.clone());
+            let read = || store.read_archive_clock(Some(clock_credentials("https://clock.test")), slot.clone());
             slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
             assert!(matches!(read(), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })), "{stop}");
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();

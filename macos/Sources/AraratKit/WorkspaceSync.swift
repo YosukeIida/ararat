@@ -1617,8 +1617,10 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func readArchiveClock(at now: ContinuousClock.Instant) {
         guard !clockRead, pair == nil, now >= pace.receive, pace.ready(at: now), clockPace.ready(at: now),
               store.replicaActive() else { return }
+        let credentials: Data?
+        do { credentials = try localCredentials() } catch { return }
         do {
-            try store.readArchiveClock(credentials: try? localCredentials(), platform: platform)
+            try store.readArchiveClock(credentials: credentials, platform: platform)
             clockRead = true
         } catch CoreError.Sync(_, .temporaryNetwork) {
             _ = clockPace.connectionFailed(at: max(now, .now), jitter: Double.random(in: 0...3))

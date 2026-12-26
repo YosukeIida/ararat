@@ -640,7 +640,11 @@ private func unreadableApprovedReplacementIsCheckedOnce() async throws {
     #expect(mac.store.checks == 2)
 }
 
-private enum Stopped: String, CaseIterable, Sendable { case review, recovery, keysMissing, pin, keys, outbox, image }
+private enum Stopped: String, CaseIterable, Sendable {
+    case review, recovery, keysMissing, keysBroken, pin, keys, outbox, image
+
+    var knowsRelay: Bool { ![.keysMissing, .keysBroken, .keys].contains(self) }
+}
 
 @MainActor private final class StoppedMac {
     let mac: RepairMac
@@ -661,13 +665,14 @@ private enum Stopped: String, CaseIterable, Sendable { case review, recovery, ke
             case .keysMissing:
                 try mac.slot.remove(.group)
                 try mac.platform.removePins()
+            case .keysBroken: try mac.slot.save(Data([1]))
             case .pin, .keys, .outbox, .image: try mac.apply(#require(Break(rawValue: state.rawValue)))
             }
         }
         idle = tab
         if state == .review { mac.store.pollError = .Sync(message: "Sync stopped", kind: .reviewRequired) }
         mac.platform.relay = { [unowned self] request in
-            #expect(request.url.hasSuffix("/v1/time") && request.headers.isEmpty && request.body.isEmpty)
+            #expect(request.url == "https://relay.test/v1/time" && request.headers.isEmpty && request.body.isEmpty)
             return try MainActor.assumeIsolated {
                 requests += 1
                 return try respond()
@@ -683,8 +688,8 @@ private enum Stopped: String, CaseIterable, Sendable { case review, recovery, ke
         }
     }
 
-    func archived(after hours: UInt64) throws -> Bool {
-        mac.platform.millis += hours * 3_600_000
+    func archived(after hours: UInt64, wallOnly: Bool = false) throws -> Bool {
+        if !wallOnly { mac.platform.millis += hours * 3_600_000 }
         let wall = UInt64(Date().timeIntervalSince1970 * 1000) + hours * 3_600_000
         _ = try mac.store.liveAutoArchive(windowId: "w", now: wall)
         return mac.store.snapshot(windowId: "w").archive.contains { $0.id == idle }
@@ -700,18 +705,34 @@ private enum Stopped: String, CaseIterable, Sendable { case review, recovery, ke
 }
 
 @Test(arguments: Stopped.allCases) @MainActor
-private func stoppedSyncReadsTheRelayTimeOnceForTheArchiveTimer(_ state: Stopped) throws {
+private func stoppedSyncAsksOnlyItsOwnRelayForTheArchiveTimer(_ state: Stopped) throws {
     let stopped = try StoppedMac(state)
     defer { stopped.mac.model.detach() }
     #expect(try !stopped.archived(after: 0))
     stopped.respond = { StoppedMac.time() }
     stopped.pass(seconds: 900)
-    #expect(stopped.requests == 1)
+    #expect(stopped.requests == (state.knowsRelay ? 1 : 0))
     #expect(try !stopped.archived(after: 0))
     #expect(try stopped.archived(after: 13))
 }
 
-@Test(arguments: Stopped.allCases, ["offline", "unavailable", "busy", "refused"]) @MainActor
+@Test(arguments: [Stopped.review, .outbox, .keys]) @MainActor
+private func aLockedKeychainHoldsTheArchiveTimerUntilItOpens(_ state: Stopped) throws {
+    let stopped = try StoppedMac(state)
+    defer { stopped.mac.model.detach() }
+    stopped.respond = { StoppedMac.time() }
+    stopped.mac.slot.fail(lockedKeychain)
+    stopped.pass(seconds: 900)
+    #expect(stopped.requests == 0)
+    #expect(try !stopped.archived(after: 13, wallOnly: true))
+    stopped.mac.slot.fail(nil)
+    stopped.pass(seconds: 900)
+    #expect(stopped.requests == (state.knowsRelay ? 1 : 0))
+    #expect(try !stopped.archived(after: 0))
+    #expect(try stopped.archived(after: 13))
+}
+
+@Test(arguments: Stopped.allCases.filter(\.knowsRelay), ["offline", "unavailable", "busy", "refused"]) @MainActor
 private func failedRelayTimeRequestsKeepTheRetryPace(_ state: Stopped, failure: String) throws {
     let stopped = try StoppedMac(state)
     defer { stopped.mac.model.detach() }

@@ -246,11 +246,15 @@ fn pending_activity(db: &Connection, now: &Sample) -> Result<BTreeMap<String, (u
 
 impl crate::storage::Store {
     fn uses_mac_clock(&self, pins: std::sync::Arc<dyn PinStorage>) -> Result<bool> {
+        if self.relay_unknown.load(std::sync::atomic::Ordering::Acquire) { return Ok(true); }
         self.sync_transaction(move |tx| Ok(creator::retired(tx, pins.as_ref()).is_ok_and(|image| image.is_some())))
     }
 
-    pub fn read_archive_clock(&self, transport: &dyn crate::sync::transport::Transport, origin: &str) -> Result<()> {
+    pub fn read_archive_clock(&self, transport: &dyn crate::sync::transport::Transport, origin: Option<&str>) -> Result<()> {
         let Some(pins) = self.pins.clone().filter(|_| self.replica_active()) else { return Ok(()) };
+        let origin = origin.filter(|origin| crate::sync::transport::validate_origin(origin).is_ok());
+        self.relay_unknown.store(origin.is_none(), std::sync::atomic::Ordering::Release);
+        let Some(origin) = origin else { return Ok(()) };
         if pins.relay_sample().is_some() || self.uses_mac_clock(pins)? { return Ok(()); }
         crate::sync::transport::read_clock(transport, origin)
     }
