@@ -4,6 +4,7 @@ title: プロファイルの登録の途中で止まると，一度開くまで�
 status: To Do
 assignee: []
 created_date: '2026-12-26T07:22:16Z'
+updated_date: '2026-12-26T09:07:52Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-248 のレビュー（reports/delete-unopened-review-2-final.txt の (b)）
 - [ ] #1 断る時の文が，一度開いてから消すことを案内する
 - [ ] #2 ProfileDeleteCheck が，登録の無い Sync-… のプロファイルを消す
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 似た残り（reports/fallback-review-2-final.txt の B1）: 代わりの名前の検証に失敗した後は，Retry しか選べず，Cancel Deletion が使えない．起動はできる．検証に失敗した候補を除いて次を選ぶ処理と，取り消せる条件を足す
+<!-- SECTION:NOTES:END -->
