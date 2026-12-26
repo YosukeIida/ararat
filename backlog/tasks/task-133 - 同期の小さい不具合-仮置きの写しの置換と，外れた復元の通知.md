@@ -1,11 +1,12 @@
 ---
 id: TASK-133
 title: '同期の小さい不具合: 仮置きの写しの置換と，外れた復元の通知'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22T17:39:45Z'
-updated_date: '2026-12-25T17:07:30Z'
-labels: []
+updated_date: '2026-12-26T05:43:18Z'
+labels:
+  - unit:copy-replace-small
 dependencies: []
 priority: low
 ordinal: 139000
@@ -32,4 +33,6 @@ ordinal: 139000
 3（決定 269，reports/syncbusy-review-2-48.md の 5）: 写しの置換の途中でグループの先頭が変わり続けると，ペアリング用の「The workspace changed. Choose Review Later, …」が出る．置換の画面にはそのボタンが無い．もう一度押せば進む．前からある．
 
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 3 点とも残る．2 は，replica/reset.rs の discard_restores が Verb::Restore だけを見て，同じファイルの restores() を使っていないため
+
+2026-12-26: 子（Codex，copy-replace-small）が始めた．まず今も起きるかを確かめる
 <!-- SECTION:NOTES:END -->
