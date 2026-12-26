@@ -1754,6 +1754,22 @@ fn rotate_group(a: Admissions) -> Result<(Admissions, Epoch, Zeroizing<Digest>)>
 }
 
 #[test]
+fn late_rotation_by_this_mac_still_prompts_for_the_new_phrase() -> Result<()> {
+    let (a, next, _) = rotated_admissions()?;
+    let (db, pins) = a.setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.set_reset_roster(next.roster())?;
+    mac.image.rotation_install = mac.resolve_rotation(next.roster())?;
+    mac.persist(Change::Receive {
+        rotated: true, state: &mac.image.state.clone(), map: &mac.image.map.clone(), released: BTreeSet::new(),
+        local_deletions: BTreeMap::new(), foreign: BTreeSet::new(), removed: 0,
+    })?;
+    let reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.rotation_status(&a.genesis.keys)?, Some(RotationStatus::Unseen(next.roster_tip())));
+    Ok(())
+}
+
+#[test]
 fn staged_membership_pages_come_before_the_boundary() -> Result<()> {
     let (a, next, _) = rotated_admissions()?;
     let (db, pins) = a.setup()?;

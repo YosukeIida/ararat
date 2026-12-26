@@ -986,7 +986,15 @@ impl<'a> Replica<'a> {
         if replacement.is_none() && (matches!(change, Change::Receive { rotated: true, .. })
             || matches!(change, Change::Reset) && self.image.handoff.is_some())
         {
-            tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [self.image.pin.stored.local])?;
+            let local = self.image.pin.stored.local;
+            tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [local])?;
+            if self.image.rotation_install.is_none()
+                && let Some(roster) = &self.reset_roster
+                && let Some(rotation) = roster.revisions.iter().find(|r| r.epoch == roster.tip().epoch)
+                && rotation.author == local
+            {
+                tx.execute("INSERT INTO sync_rotation_notice VALUES(?1,?2)", params![local, rotation.hash])?;
+            }
         }
         let preserve_pages = replacement.is_none()
             && matches!(change, Change::Receive { .. } | Change::Reset | Change::Rebase(_));

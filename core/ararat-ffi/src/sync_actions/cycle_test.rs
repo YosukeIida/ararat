@@ -9862,13 +9862,20 @@ fn corrupt_rotation_record_can_cancel_and_sync() { corrupt_rotation_prepared(tru
 
 #[test]
 #[ignore]
-fn corrupt_rotation_record_after_switch_moves_to_new_key() {
+fn corrupt_rotation_record_after_switch_moves_to_new_key() { corrupt_switch(false); }
+
+#[test]
+#[ignore]
+fn switch_after_resume_still_announces_the_new_phrase() { corrupt_switch(true); }
+
+fn corrupt_switch(late: bool) {
     let (a, owner, dir, group) = creator();
     let mut keys = group.credential_bytes().unwrap();
     settle_copy(&a, &owner, &mut keys);
     let review = a.review_replica_rotation(keys.clone(), vec![], owner.clone()).unwrap();
     a.prepare_replica_rotation(keys.clone(), review, vec![], owner.clone()).unwrap();
-    *owner.lose_reply.lock().unwrap() = Some("/switch".into());
+    if late { owner.hold_switch.store(true, SeqCst); }
+    else { *owner.lose_reply.lock().unwrap() = Some("/switch".into()); }
     for _ in 0..40 {
         if a.advance_replica_rotation(keys.clone(), false, owner.clone()).is_err() { break; }
     }
@@ -9884,7 +9891,13 @@ fn corrupt_rotation_record_after_switch_moves_to_new_key() {
     let reopened = open(&path, owner.clone());
     assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { .. }));
     let step = reopened.advance_replica_rotation(keys.clone(), false, owner.clone()).unwrap();
-    assert!(matches!(step, SyncReplicaRotation::Installing));
+    if late {
+        assert!(matches!(step, SyncReplicaRotation::Review));
+        let held = owner.held_switch.lock().unwrap().take().unwrap();
+        assert_eq!(owner.request(held).unwrap().status, 200);
+    } else {
+        assert!(matches!(step, SyncReplicaRotation::Installing));
+    }
     drop(reopened);
     let reopened = open(&path, owner.clone());
     settle_copy(&reopened, &owner, &mut keys);

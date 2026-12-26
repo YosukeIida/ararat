@@ -1153,11 +1153,12 @@ impl Replica<'_> {
         self.image.map = candidate.map().clone();
         self.cache = candidate.cache;
         self.image.pin = candidate.pin;
-        self.reset_roster = None;
         self.image.rotation_review = None;
         self.image.contact.installed = Some(contact);
         self.image.contact.pending = None;
-        self.persist_anchored(Change::Reset, replacement, |_| Ok(()))
+        let result = self.persist_anchored(Change::Reset, replacement, |_| Ok(()));
+        self.reset_roster = None;
+        result
     }
 }
 
