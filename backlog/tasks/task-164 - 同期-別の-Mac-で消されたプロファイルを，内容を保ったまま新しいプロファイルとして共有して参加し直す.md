@@ -4,9 +4,9 @@ title: '同期: 別の Mac で消されたプロファイルを，内容を保�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T21:00:19Z'
-updated_date: '2026-12-26T02:43:31Z'
+updated_date: '2026-12-26T02:51:34Z'
 labels:
-  - unit:kept-profile-design
+  - unit:kept-profile
 dependencies: []
 priority: medium
 ordinal: 170000
@@ -29,4 +29,6 @@ ordinal: 170000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 設計を子（Codex，kept-profile-design）に渡した
+
+2026-12-26: 設計が届いた（reports/kept-profile-design-final.txt，data/task164/prototype.patch）．親の決定: この案で進める．別の生きたプロファイルへ既に復元された同じ項目は，自動で動かさず，今ある競合の確認に出す．Rust の部分（164a〜e）を子（Codex，kept-profile）に渡した．画面（164f）は別の単位
 <!-- SECTION:NOTES:END -->
