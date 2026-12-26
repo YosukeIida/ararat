@@ -196,3 +196,45 @@ fn restoring_twice_survives_restarts_rebase_and_a_lost_receipt() {
         assert!(!mac.workspace.items.contains_key(&tab));
     }
 }
+
+fn delete_and_make_again(together: bool, rename: bool) {
+    let mut w = World::new(2);
+    let t = w.macs[0].open_tab("https://mine.test");
+    w.macs[0].open_tab("https://other.test");
+    w.settle().unwrap();
+    if rename {
+        w.macs[0].edit(|x| x.rename_tab(&t, "old generation").unwrap());
+    }
+    let again: Vec<Op> = w.macs[1]
+        .workspace
+        .to_ops()
+        .into_iter()
+        .filter(|op| matches!(op, Op::Put(Record::Item(i)) if i.id == t))
+        .collect();
+    w.macs[1].edit(|x| x.archive_item(&t).unwrap());
+    w.macs[1].edit(|x| x.delete_archive_item(&t).unwrap());
+    w.send(1);
+    if !together {
+        w.receive(0).unwrap();
+        assert!(!w.macs[0].workspace.items.contains_key(&t));
+    }
+    w.macs[1].edit(|x| put(x, again));
+    w.send(1);
+    w.receive(0).unwrap();
+    let purges = w.macs[0].workspace.history_purges.values();
+    assert_eq!(purges.filter(|(_, id, _)| *id == t).count(), usize::from(!together));
+    w.converge().unwrap();
+    for m in &w.macs {
+        assert_eq!(m.workspace.items[&t].title, None);
+    }
+}
+
+#[test]
+fn a_rename_dropped_by_a_deletion_does_not_return_with_the_tab_made_again() {
+    delete_and_make_again(false, true);
+}
+
+#[test]
+fn a_tab_deleted_and_made_again_in_one_receive_keeps_its_history() {
+    delete_and_make_again(true, false);
+}

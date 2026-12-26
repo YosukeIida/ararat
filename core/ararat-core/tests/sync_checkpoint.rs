@@ -1,18 +1,23 @@
 mod sync_support;
-mod sync_world;
-use sync_world::*;
+use sync_support::*;
 use zeroize::Zeroizing;
+
+const START: u64 = 1_796_000_000_000;
 #[test]
 fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry() {
-    let mut world = World::with_shared_spaces(&[]);
-    let mac = &mut world.macs[0];
-    let tabs = ["https://first.test", "https://second.test"].map(|url| mac.open_tab(url));
-    mac.store = None;
-    let path = mac.path.clone();
+    let path = temporary("failed-upgrade");
+    let (db, mut ws) = reopen(&path);
+    let mut ops = ws.create_space("w", "Home", "home").unwrap();
+    ops.extend(ws.create_tab("w", "https://first.test").unwrap());
+    let first = ws.selected("w").unwrap().to_owned();
+    ops.extend(ws.create_tab("w", "https://second.test").unwrap());
+    let second = ws.selected("w").unwrap().to_owned();
+    db.write_confirmed(ops).unwrap();
+    drop(db);
     let pins = sync_support::pins(&path);
-    *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
+    *pins.legacy.lock().unwrap() = Some(vec![7]);
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute_batch(
         "DROP TRIGGER sync_clear_removal;
          DROP TABLE sync_removed;
          DROP TABLE sync_download;
@@ -21,24 +26,25 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
          DROP TABLE sync_checkpoint_retry;
          DROP TABLE sync_checkpoint_upload;
          DROP TABLE sync_checkpoint_progress;
+         INSERT INTO sync_outbox(intent, status) VALUES (x'01', 'queued');
          PRAGMA user_version = 7;
          CREATE INDEX sync_checkpoint_upload ON sync_outbox(status);",
     )
     .unwrap();
-    drop(db);
+    drop(sql);
 
     let before = std::fs::read(&path).unwrap();
     let error = ararat_core::storage::Store::open(&path).err().unwrap();
     assert!(matches!(error, ararat_core::storage::OpenError::Store(ref e) if e.0.contains("sync_checkpoint_upload")), "{error:?}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let sql = rusqlite::Connection::open(&path).unwrap();
     let version = || {
-        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+        sql.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap()
     };
     assert_eq!(version(), 7);
-    let queued: i64 = db
+    let queued: i64 = sql
         .query_row(
             "SELECT count(*) FROM sync_outbox WHERE status = 'queued'",
             [],
@@ -46,23 +52,21 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
         )
         .unwrap();
     assert!(queued > 0);
-    db.execute_batch("DROP INDEX sync_checkpoint_upload")
+    sql.execute_batch("DROP INDEX sync_checkpoint_upload")
         .unwrap();
-    world.reopen(0);
+    let (store, workspace) = reopen(&path);
     assert_eq!(version(), 12);
     assert!(pins.legacy.lock().unwrap().is_none());
     assert_eq!(
-        db.query_row("SELECT count(*) FROM sync_outbox", [], |row| row
+        sql.query_row("SELECT count(*) FROM sync_outbox", [], |row| row
             .get::<_, i64>(0))
             .unwrap(),
         0
     );
-    let mac = &world.macs[0];
-    {
-        for tab in &tabs {
-            assert!(mac.workspace.items.contains_key(tab));
-        }
+    for tab in [&first, &second] {
+        assert!(workspace.items.contains_key(tab));
     }
+    drop(store);
 }
 
 #[test]
@@ -70,25 +74,26 @@ fn newer_database_version_is_refused_without_changing_a_byte() {
     use ararat_core::storage::Store;
     use std::fs;
 
-    let mut world = World::with_shared_spaces(&["trip"]);
-    let mac = &mut world.macs[0];
-    mac.store = None;
-    let db = rusqlite::Connection::open(&mac.path).unwrap();
+    let path = temporary("newer");
+    let (db, mut ws) = reopen(&path);
+    db.write_confirmed(ws.create_space("w", "Trip", "trip").unwrap()).unwrap();
+    drop(db);
+    let db = rusqlite::Connection::open(&path).unwrap();
     let version = ararat_core::storage::SCHEMA_VERSION;
     db.pragma_update(None, "user_version", version + 1).unwrap();
     let check = |suffixes: &[&str]| {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("workspace.sqlite");
-        fs::copy(&mac.path, &path).unwrap();
+        let copy = dir.path().join("workspace.sqlite");
+        fs::copy(&path, &copy).unwrap();
         for suffix in suffixes {
-            fs::copy(format!("{}{suffix}", mac.path.display()), dir.path().join(format!("workspace.sqlite{suffix}"))).unwrap();
+            fs::copy(format!("{}{suffix}", path.display()), dir.path().join(format!("workspace.sqlite{suffix}"))).unwrap();
         }
         let snapshot = || fs::read_dir(dir.path()).unwrap().map(|entry| {
             let entry = entry.unwrap();
             (entry.file_name(), fs::read(entry.path()).unwrap())
         }).collect::<std::collections::BTreeMap<_, _>>();
         let before = snapshot();
-        let error = Store::open(&path).err().unwrap();
+        let error = Store::open(&copy).err().unwrap();
         assert!(snapshot() == before, "workspace files changed ({suffixes:?})");
         assert_eq!(error, ararat_core::storage::OpenError::NewerData);
     };
@@ -96,7 +101,7 @@ fn newer_database_version_is_refused_without_changing_a_byte() {
     check(&["-wal", "-shm"]);
     drop(db);
     check(&[]);
-    let db = rusqlite::Connection::open(&mac.path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
     drop(db);
     check(&[]);
@@ -114,54 +119,62 @@ fn records(db: &rusqlite::Connection) -> Vec<(String, String, String)> {
 #[test]
 fn version_twelve_keeps_local_edits_and_rolls_back_a_failed_reset() {
     for removed in [false, true] {
-        let (mut world, tab) = World::with_shared_tab();
-        let mac = &mut world.macs[0];
-        mac.edit(|w| w.archive_item(&tab).unwrap());
-        mac.open_tab("https://waiting.test");
-        mac.open_tab("https://held.test");
-        mac.store = None;
-        let db = rusqlite::Connection::open(&mac.path).unwrap();
-        db.execute_batch("PRAGMA user_version=8;
+        let path = temporary("reset");
+        let (db, mut ws) = reopen(&path);
+        let mut ops = ws.create_space("w", "Home", "home").unwrap();
+        ops.extend(ws.create_tab("w", "https://shared.test").unwrap());
+        let tab = ws.selected("w").unwrap().to_owned();
+        ops.extend(ws.archive_item(&tab).unwrap());
+        ops.extend(ws.create_tab("w", "https://waiting.test").unwrap());
+        ops.extend(ws.create_tab("w", "https://held.test").unwrap());
+        db.write_confirmed(ops).unwrap();
+        drop(db);
+        let sql = rusqlite::Connection::open(&path).unwrap();
+        sql.execute_batch("PRAGMA user_version=8;
             INSERT OR IGNORE INTO uncaptured_edits VALUES (1);
+            INSERT INTO sync_outbox(intent,status) VALUES(x'01','queued');
+            INSERT INTO sync_outbox(intent,status) VALUES(x'02','queued');
             UPDATE sync_outbox SET status='oversized' WHERE ordinal=(SELECT max(ordinal) FROM sync_outbox);
+            INSERT INTO sync_configuration(only_row,scope,clock) VALUES(1,'{}','{}');
+            INSERT INTO sync_anchor(only_row,pins) VALUES(1,x'01');
             CREATE TRIGGER fail_reset BEFORE DELETE ON sync_anchor BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
         if removed {
-            db.execute_batch(
+            sql.execute_batch(
                 "INSERT INTO sync_fence VALUES (1,'removed'); INSERT INTO sync_removed VALUES (1);",
             )
             .unwrap();
         }
-        let before = records(&db);
+        let before = records(&sql);
         let count = |table: &str| {
-            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+            sql.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
                 r.get::<_, i64>(0)
             })
             .unwrap()
         };
         let version = || {
-            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap()
         };
         let queued = count("sync_outbox");
         assert!(queued > 1);
-        let pins = sync_support::pins(&mac.path);
-        *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
-        assert!(ararat_core::storage::Store::open_pinned(&mac.path, None, pins.clone()).is_err());
+        let pins = sync_support::pins(&path);
+        *pins.legacy.lock().unwrap() = Some(vec![8]);
+        assert!(ararat_core::storage::Store::open_pinned(&path, None, pins.clone()).is_err());
         assert_eq!(version(), 8);
         assert_eq!(count("legacy_sync_notice"), 0);
         assert!(pins.legacy.lock().unwrap().is_some());
         assert_eq!(count("sync_outbox"), queued);
         assert_eq!(count("uncaptured_edits"), 1);
         assert_eq!(count("sync_configuration"), 1);
-        assert_eq!(records(&db), before);
-        db.execute_batch("DROP TRIGGER fail_reset").unwrap();
-        world.reopen(0);
-        assert!(!world.macs[0].store().sync_enabled());
+        assert_eq!(records(&sql), before);
+        sql.execute_batch("DROP TRIGGER fail_reset").unwrap();
+        let (store, _) = reopen(&path);
+        assert!(!store.sync_enabled());
         assert_eq!(version(), 12);
         assert_eq!(count("uncaptured_edits"), 0);
-        assert_eq!(records(&db), before);
+        assert_eq!(records(&sql), before);
         assert!(pins.legacy.lock().unwrap().is_none());
-        for table in db
+        for table in sql
             .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'sync_*'")
             .unwrap()
             .query_map([], |r| r.get::<_, String>(0))
@@ -169,9 +182,11 @@ fn version_twelve_keeps_local_edits_and_rolls_back_a_failed_reset() {
         {
             assert_eq!(count(&table.unwrap()), 0);
         }
+        drop(store);
         *pins.slot.lock().unwrap() = Some(vec![1]);
-        world.reopen(0);
+        let (store, _) = reopen(&path);
         assert_eq!(pins.slot.lock().unwrap().as_deref(), Some([1u8].as_slice()));
+        drop(store);
     }
 }
 
