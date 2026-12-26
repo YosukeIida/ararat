@@ -199,6 +199,7 @@ public final class SidebarView: NSView {
     // The flag itself is `privateWindow` below (U26f's declaration, shared by every private mode).
     // The tab that was showing when the drag began, and the half the pointer is over now.
     private var dragShownPane: String?
+    private var dragShownRow: Row?
     private var dragShownVertical = false
     private(set) var drag: SidebarDragState?
     private(set) var dropTarget = SidebarDrop.refused
@@ -3509,6 +3510,7 @@ extension SidebarView {
         drag = SidebarDragState(inputView: view, row: item, origin: point, originFrame: dragRect(source), position: point)
         dropTarget = .refused
         dragShownPane = shown
+        dragShownRow = snapshotSpace.flatMap { ($0.favorites + $0.pinned + $0.today).first { $0.id == shown } }
         // The zone set is fixed for the drag: only the shown split's own axis offers halves.
         dragShownVertical = shown.flatMap { splitIsVertical?($0) } ?? false
         beginDragEvents()
@@ -3812,7 +3814,7 @@ extension SidebarView {
                 if let snapshot {
                     self.replaceSnapshot(snapshot)
                     self.revealSelection(animated: false)
-                }
+                } else { self.showPageBeforeDrag() }
                 self.settleDrag(accepted: snapshot != nil)
             }
         } else if let move = target.move, let onMove {
@@ -3830,8 +3832,18 @@ extension SidebarView {
                 }
                 self.settleDrag(accepted: snapshot != nil)
             }
-        } else { settleDrag(accepted: false) }
+        } else {
+            if pageHalf(at: position) != nil { showPageBeforeDrag() }
+            settleDrag(accepted: false)
+        }
         return true
+    }
+
+    private func showPageBeforeDrag() {
+        guard let dragged = drag?.row, let shown = dragShownRow, let selected = snapshot.selectedId, selected != shown.id,
+              selected == dragged.id || paneRows(of: dragged.id).contains(where: { $0.id == selected }) else { return }
+        select(shown)
+        listScroll.stopReveal()
     }
 
     private func cancelDrag(animated: Bool = true) {
@@ -3891,6 +3903,7 @@ extension SidebarView {
         drag = nil
         dragSettling = false
         dragShownPane = nil
+        dragShownRow = nil
         dragShownVertical = false
         showPaneDrop?(nil)
         for row in rowViews.values { row.dragSource = false; row.dropHovered = false }
