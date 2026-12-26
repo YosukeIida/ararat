@@ -573,19 +573,6 @@ impl Edit {
         })
     }
 
-    pub(super) fn through(self, last: Self) -> Result<Self> {
-        let mut combined = Self::between(self.key, self.before, last.after)?;
-        combined.generation = self.generation;
-        combined.stamp = last.stamp;
-        combined.extra = self.extra;
-        combined.extra.extend(last.extra);
-        combined.owner_millis = match (self.owner_millis, last.owner_millis) {
-            (Some([first, _]), Some([_, last])) => Some([first, last]),
-            (a, b) => a.or(b),
-        };
-        Ok(combined)
-    }
-
     pub(super) fn starts_generation(&self) -> bool {
         entity(&self.key.kind) && self.before.is_none() && self.after.is_some()
     }
