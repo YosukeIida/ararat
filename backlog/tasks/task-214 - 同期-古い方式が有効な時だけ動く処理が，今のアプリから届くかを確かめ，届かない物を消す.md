@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-26T06:40:57Z'
+updated_date: '2026-12-26T17:10:07Z'
 labels:
   - unit:old-log-4-5
 dependencies:
@@ -66,7 +66,7 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 
 2026-12-25: 3 番目のレビュー（reports/old-publication-review.txt）: 製品を止める指摘は無し．対応表には誤りが多く，両方の Mac が同じ ID の行を持つ初回の参加を見る試験が失われていた．照合した子が書いた 9 件を足し，消したプロファイルの場合も加えた．前からある問題は TASK-222 と 223 に分けた．設計書の古い記述は子（DeepSeek，old-protocol-docs）が直している
 
-��3 番目のまとまり）．残りは，古い送受信とチェックポイント，write_local と store.rs の分岐，enable_sync と sync_enabled
+3 番目のまとまり）．残りは，古い送受信とチェックポイント，write_local と store.rs の分岐，enable_sync と sync_enabled
 
 2026-12-25: 設計書の古い記述を消した（DeepSeek が 1 回で完了）．まだコードに残る古い処理の記述の一覧は reports/old-protocol-docs.txt
 
@@ -76,7 +76,7 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 
 2026-12-26: 4-1（チェックポイント）が届いた（old-checkpoint-removal，6ae4e491，製品 481 行の純減．試験の削除は無し）．親が差分を読み，問題なし．TASK-225 と合わせて統合する．4-3 の前の準備として，古い試験の土台（sync_world）を今の同期に差し替え，本文を変えずに動かす作業を子（DeepSeek，world-on-replica）に渡した
 
-��4-1 チェックポイント）
+4-1 チェックポイント）
 
 2026-12-26: 古い試験の土台を今の同期に差し替える試みの結果（reports/world-on-replica.txt）: sync_tree，sync_no_space，sync_shortcuts の 50 件のうち，24 件は本文のまま通る，14 件は古い仕組みだけを見る，12 件は落ちる．製品の修復の 1 行を外すと 3 件が落ちる．落ちた 12 件とほかの file で試した 8 件が，仕様の違いか今の同期の不具合かを，子（Claude，world-failures）が判定している
 
@@ -105,4 +105,14 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 仕様書の 89 行と 95 行（日本語版）に，古い保留（blocked），journal の番号の説明が残る．最後の単位で，コードと一緒に消す
 
 2026-12-26: 4-5 と 4-6 を develop に統合した（製品 -650 行．試験は変えていない．core 1,254 件が合格）．FFI の sync_check_progress は，書き手がもう無いので常に None．Swift の表示と一緒に最後の単位で消す．次は 4-7（store.rs の古い送受信）と 4-8（古い導入）
+
+2026-12-26: 4-7 を子（DeepSeek，old-log-4-7）が始めた．土台は 246 と 260 を合わせた branch
+
+2026-12-26: 4-7 が届いた（old-log-4-7，製品 約 -700 行．試験は 9 件削除，ほかは今の入口へ書き換え．core 1,269 件が合格）．Claude が消した試験と書き換えを監査中（old-log-4-7-audit）
+
+2026-12-26: 4-7 の監査が終わった．消した 9 件のうち 6 件に，今も必要な期待が混ざっていたので戻した（367c7f28．core 1,274 件が合格）．246 と 260 と 4-7 を合わせた branch は preview.5 の公開の後に統合する．次は 4-8
+
+2026-12-27: 4-7 を develop に統合した（8b416eb8）．4-8 を子（DeepSeek，old-log-4-8）が始めた
+
+2026-12-27: 4-8 を develop に統合した（製品 -733 行，試験は減っていない．core 1,274 件が合格）．5-1 を子（DeepSeek，old-log-5-1）が始めた
 <!-- SECTION:NOTES:END -->

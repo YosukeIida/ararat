@@ -862,11 +862,6 @@ impl LogState {
         self.snapshot_value_at(base, self.high_water())
     }
 
-    pub(super) fn frontier_digest(&self) -> Digest {
-        let value = self.snapshot_value(None);
-        super::crypto::digest(&wire::encode(&value.as_array().expect("snapshot tuple")[3]))
-    }
-
     pub(super) fn snapshot_value_at(&self, base: Option<Digest>, floor: Clock) -> Value {
         wire::array([
             wire::optional(base),

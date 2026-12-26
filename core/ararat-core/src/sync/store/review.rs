@@ -413,36 +413,6 @@ fn detach(tx: &Transaction<'_>, state: &LogState, row: &Row) -> Result<bool> {
     Ok(false)
 }
 
-pub(super) fn keys(db: &Connection) -> Result<BTreeSet<Key>> {
-    let mut query = db.prepare_cached("SELECT intent FROM sync_outbox WHERE status='review'")?;
-    let mut keys = BTreeSet::new();
-    for raw in query.query_map([], |row| row.get::<_, Vec<u8>>(0))? {
-        keys.extend(
-            serde_json::from_slice::<Vec<Edit>>(&raw?)?
-                .into_iter()
-                .map(|edit| edit.key),
-        );
-    }
-    Ok(keys)
-}
-
-pub(super) fn detach_missing(
-    tx: &Transaction<'_>,
-    state: &LogState,
-    excluded: &mut BTreeSet<Key>,
-) -> Result<()> {
-    for row in unsigned(tx)? {
-        if let Some(review) = row.edits.first().and_then(|e| e.review.as_deref())
-            && (review.detached || detach(tx, state, &row)?)
-        {
-            for edit in row.edits {
-                excluded.remove(&edit.key);
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn refresh(
     tx: &Transaction<'_>,
     local: &Workspace,
