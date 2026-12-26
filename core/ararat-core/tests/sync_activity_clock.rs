@@ -524,3 +524,31 @@ fn an_old_import_before_sampling_preserves_the_use_below_a_future_minute() {
     world.settle().unwrap();
     assert_eq!(archived(&world, &id), [false, false]);
 }
+
+#[test]
+fn the_timer_rechecks_a_shared_minute_once_the_relay_reaches_it() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://used.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let future = local(&world, 10 * HOUR) / 60_000;
+    send_uncorrected(&mut world, 0, &id, future);
+    pass(&mut world, HOUR);
+    stamp(&mut world, 1, &id, 0);
+    world.settle().unwrap();
+    let sent = world.relay.commits.borrow().len();
+    pass(&mut world, 13 * HOUR);
+    world.settle().unwrap();
+    for mac in 0..2 {
+        let mut view = world.macs[mac].workspace.clone();
+        world.macs[mac].store().archive_time(&mut view, world.clock).unwrap();
+        assert_eq!(view.last_selected[&id] / 60_000, future);
+        view.auto_archive(world.clock).unwrap();
+        assert!(!view.is_archived(&id));
+    }
+    assert_eq!(world.relay.commits.borrow().len(), sent);
+    pass(&mut world, 9 * HOUR);
+    tick(&mut world, 0, 0).unwrap();
+    world.settle().unwrap();
+    assert_eq!(archived(&world, &id), [true, true]);
+}

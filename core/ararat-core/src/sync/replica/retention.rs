@@ -303,10 +303,23 @@ impl crate::storage::Store {
         let Some(sample) = pins.relay_sample() else { return Ok(self.uses_mac_clock(pins)?.then_some(now)) };
         let relay_now = sample.relay_millis;
         let (stored, pending) = self.sync_transaction(move |tx| {
-            let stored = tx.prepare("SELECT id, CAST(body AS INTEGER) FROM records WHERE kind='last_selected'")?
+            let mut stored = tx.prepare("SELECT id, CAST(body AS INTEGER) FROM records WHERE kind='last_selected'")?
                 .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
                 .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
-            Ok((stored, pending_activity(tx, &sample).ok()))
+            let pending = pending_activity(tx, &sample).ok();
+            if let Some(pending) = &pending {
+                for (id, at) in &mut stored {
+                    if pending.contains_key(id) { continue; }
+                    let mut state = State::default();
+                    journal::load_frontier(tx, &mut state, &Key::v1("last_selected", id))?;
+                    if let Some(minute) = state.past_activity(id, relay_now)?
+                        && minute > *at / 60_000
+                    {
+                        *at = minute * 60_000;
+                    }
+                }
+            }
+            Ok((stored, pending))
         })?;
         for (id, at) in stored {
             if let Some(shown) = local.last_selected.get_mut(&id) { *shown = at; }
