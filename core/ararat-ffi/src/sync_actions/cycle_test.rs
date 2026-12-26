@@ -716,16 +716,7 @@ fn replica_creator_resumes_initial_publication() {
 pub fn open(path: &std::path::Path, mac: Arc<Mac>) -> Arc<WorkspaceStore> {
     let (store, workspace) =
         ararat_core::storage::Store::open_pinned(path, None, Arc::new(Platform(mac))).unwrap();
-    Arc::new(WorkspaceStore {
-        store,
-        workspace: Mutex::new(workspace.into()),
-        live: Mutex::new(ararat_core::live::Live::new()),
-        private: false,
-        sync_installs: Default::default(),
-        archive_installs: Default::default(),
-        sync_page_changes: Default::default(),
-        join_download: Default::default(),
-    })
+    WorkspaceStore::pinned(store, workspace)
 }
 
 #[test]
@@ -1612,18 +1603,21 @@ fn retry_without_the_relay_loads_the_interrupted_pairing() {
     let target = open(&path, mac.clone());
     assert!(target.snapshot("w".into()).spaces.is_empty());
     *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
-    let key = ararat_core::sync::crypto::public_key(&[45; 32]);
-    let credentials = serde_json::to_vec(&serde_json::json!({
-        "origin": "https://relay.test", "generation": ([43; 16]), "group": ([42; 16]),
-        "genesis": key, "operator": key, "signing": ([45; 32]), "sealing": ([45; 32]),
-        "content": ([44; 32]), "recovery": ([44; 32]), "epoch": 1
-    })).unwrap();
-    target.schedule_replica(credentials, mac, true).unwrap_err();
+    target.schedule_replica(fixture_credentials(), mac, true).unwrap_err();
     assert!(target.pending_replica_installation().unwrap().is_none());
     assert_eq!(target.sync_install_count(), 1);
     let view = target.snapshot("w".into());
     assert_eq!(view.spaces.len(), 1);
     assert_eq!(view.spaces[0].today.len(), 1);
+}
+
+fn fixture_credentials() -> Vec<u8> {
+    let key = ararat_core::sync::crypto::public_key(&[45; 32]);
+    serde_json::to_vec(&serde_json::json!({
+        "origin": "https://relay.test", "generation": ([43; 16]), "group": ([42; 16]),
+        "genesis": key, "operator": key, "signing": ([45; 32]), "sealing": ([45; 32]),
+        "content": ([44; 32]), "recovery": ([44; 32]), "epoch": 1
+    })).unwrap()
 }
 
 fn interrupted_install(pinned: bool, pairing: bool) -> (tempfile::TempDir, PathBuf, Arc<Mac>, Vec<u8>) {
@@ -11030,7 +11024,8 @@ fn archive_open_cost() {
     let stores = [2000, 10000].map(|n| {
         let (a, mac, dir) = populated_workspace(n);
         a.clear_today("w".into(), "home".into()).unwrap();
-        ararat_core::sync::replica::install_archive_fixture(&a.store, &a.workspace.lock().unwrap()).unwrap();
+        let local = a.store.replica_local().unwrap();
+        ararat_core::sync::replica::install_archive_fixture(&a.store, &local).unwrap();
         let ids = a.replica_clear_archive_preview("w".into()).unwrap();
         assert_eq!(ids.len(), n);
         (a, mac, dir, ids)

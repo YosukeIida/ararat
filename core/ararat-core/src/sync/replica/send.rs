@@ -1358,7 +1358,7 @@ impl Replica<'_> {
                 schedule.sent(self.db, now, cost, expiry)?;
             }
             if let Some((tx, old)) = guard {
-                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()))?;
+                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()), None)?;
             } else {
                 self.save()?;
             }

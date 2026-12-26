@@ -240,13 +240,36 @@ struct Image {
     imported: i64,
     expiry_retry: u64,
 }
-pub type Reload<'a> = dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()> + 'a;
+
+pub type WorkspaceInstall<'a> = Box<dyn FnOnce(&mut dyn FnMut(Workspace)) -> Result<()> + 'a>;
+type WithWorkspace = dyn Fn(WorkspaceInstall<'_>) -> Result<()> + Send + Sync;
+
+#[derive(Default)]
+pub(crate) struct ReplicaRuntime {
+    pub(crate) verified: std::sync::Arc<VerifiedMap>,
+    install: Option<Box<WithWorkspace>>,
+}
+
+impl crate::storage::Store {
+    pub fn set_workspace_install(&mut self, install: impl Fn(WorkspaceInstall<'_>) -> Result<()> + Send + Sync + 'static) {
+        self.replica.install = Some(Box::new(install));
+    }
+}
+
+fn with_workspace(
+    runtime: Option<&ReplicaRuntime>,
+    run: impl FnOnce(Option<&mut dyn FnMut(Workspace)>) -> Result<()>,
+) -> Result<()> {
+    match runtime.and_then(|r| r.install.as_ref()) {
+        Some(install) => install(Box::new(|publish| run(Some(publish)))),
+        None => run(None),
+    }
+}
 
 pub struct Replica<'a> {
     db: &'a Connection,
-    reload: Option<&'a Reload<'a>>,
     pins: &'a dyn PinStorage,
-    verified: Option<&'a VerifiedMap>,
+    runtime: Option<&'a ReplicaRuntime>,
     anchor: Option<Vec<u8>>,
     saved_notice_count: usize,
     image: Image,
@@ -486,7 +509,7 @@ pub(crate) fn resume_installation(db: &Connection, pins: &dyn PinStorage) -> Res
         )? { return Ok(()); }
     }
     tx.commit()?;
-    activate(db, pins, &image, &anchor, &prior, &refresh)
+    activate(db, pins, &image, &anchor, &prior, &refresh, None)
 }
 
 fn activate(
@@ -496,6 +519,15 @@ fn activate(
     anchor: &[u8],
     prior: &Option<Vec<u8>>,
     refresh: &journal::Refresh,
+    runtime: Option<&ReplicaRuntime>,
+) -> Result<()> {
+    let runtime = runtime.filter(|_| !matches!(refresh, journal::Refresh::None));
+    with_workspace(runtime, |publish| activate_locked(db, pins, image, anchor, prior, refresh, publish))
+}
+
+fn activate_locked(
+    db: &Connection, pins: &dyn PinStorage, image: &Image, anchor: &[u8], prior: &Option<Vec<u8>>,
+    refresh: &journal::Refresh, publish: Option<&mut dyn FnMut(Workspace)>,
 ) -> Result<()> {
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let staged: Vec<u8> =
@@ -577,7 +609,11 @@ fn activate(
     } else if !matches!(refresh, journal::Refresh::None) {
         tx.execute("DELETE FROM sync_pages WHERE NOT EXISTS (SELECT 1 FROM sync_pages WHERE slot=-1)", [])?;
     }
+    let current = publish.as_ref().map(|_| crate::storage::load(&tx)).transpose()?;
     tx.commit()?;
+    if let (Some(publish), Some(current)) = (publish, current) {
+        publish(current);
+    }
     Ok(())
 }
 impl Image {
@@ -739,7 +775,7 @@ impl<'a> Replica<'a> {
         map: Map,
         state: State,
     ) -> Result<()> {
-        Self::new_install(db, pins, pin, directory, map, state)?.persist(Change::Install)
+        Self::new_install(db, pins, pin, directory, map, state, None)?.persist(Change::Install)
     }
 
     fn new_install(
@@ -749,6 +785,7 @@ impl<'a> Replica<'a> {
         directory: Directory,
         map: Map,
         state: State,
+        runtime: Option<&'a ReplicaRuntime>,
     ) -> Result<Self> {
         schema(db)?;
         let image = Image {
@@ -779,9 +816,8 @@ impl<'a> Replica<'a> {
         let cache = image.cache(None)?;
         Ok(Self {
             db,
-            reload: None,
             pins,
-            verified: None,
+            runtime,
             anchor: None,
             saved_notice_count: image.notices.len(),
             image,
@@ -803,7 +839,7 @@ impl<'a> Replica<'a> {
         Self::load_writer(db, pins, false, None)
     }
 
-    pub(crate) fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool, verified: Option<&'a VerifiedMap>) -> Result<Self> {
+    pub(crate) fn load_writer(db: &'a Connection, pins: &'a dyn PinStorage, restoring: bool, runtime: Option<&'a ReplicaRuntime>) -> Result<Self> {
         schema(db)?;
         let tx = db.unchecked_transaction()?;
         let (slot, raw, anchor, prior): (i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>) = tx.query_row(
@@ -811,19 +847,18 @@ impl<'a> Replica<'a> {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor, verified)?;
+        let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor, runtime.map(|r| r.verified.as_ref()))?;
         tx.commit()?;
         if slot == 1 {
-            activate(db, pins, &image, &anchor, &prior, &refresh)?;
+            activate(db, pins, &image, &anchor, &prior, &refresh, runtime)?;
         }
         if !restoring && (pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)?) {
             return Err(invalid("Restored sync writer"));
         }
         let mut replica = Self {
             db,
-            reload: None,
             pins,
-            verified,
+            runtime,
             anchor: Some(anchor),
             rows,
             saved_notice_count: image.notices.len(),
@@ -867,12 +902,15 @@ impl<'a> Replica<'a> {
         if matches!(change, Change::Receive { .. }) {
             self.import_pending()?;
         }
-        let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
-        self.persist_transaction(tx, old, change, replacement, check)
+        let runtime = self.runtime.filter(|_| matches!(change, Change::Install | Change::Recover));
+        with_workspace(runtime, |publish| {
+            let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
+            self.persist_transaction(tx, old, change, replacement, check, publish)
+        })
     }
 
     fn persist_transaction(&mut self, tx: Transaction<'_>, old: Option<Vec<u8>>, mut change: Change,
-        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
+        replacement: Option<Option<Vec<u8>>>, check: impl FnOnce(&Transaction<'_>) -> Result<()>, publish: Option<&mut dyn FnMut(Workspace)>) -> Result<()> {
         if let Change::Receive { state, released, local_deletions, foreign, .. } = &mut change {
             self.image.import_pending(&tx)?;
             self.image.protect_clear(state, foreign)?;
@@ -952,7 +990,7 @@ impl<'a> Replica<'a> {
         if matches!(change, Change::Reset) {
             if !captured(&tx, self.image.imported)?.is_empty() {
                 tx.rollback()?;
-                *self = Self { reload: self.reload, ..Self::open(self.db, self.pins)? };
+                *self = Self::load_writer(self.db, self.pins, false, self.runtime)?;
                 let Recovery::Matching { floor, .. } = self.image.recovery else {
                     return Err(invalid("No pending reset"));
                 };
@@ -984,20 +1022,24 @@ impl<'a> Replica<'a> {
             let (loaded, _, _) = Rows::load(&tx, &saved)?;
             assert!(loaded.queue == self.image.queue, "Saved sync queue differs from memory");
         }
+        let staged = publish.as_ref().map(|_| crate::storage::load(&tx)).transpose()?;
         tx.commit()?;
         #[cfg(feature = "test-counts")]
         if self.image.open_pages.is_some() && let Some(edit) = AFTER_PAGE_STAGE.take() {
             edit();
         }
-        let mut install = || activate(self.db, self.pins, &self.image, &anchor, &prior, &refresh);
-        match self.reload {
-            Some(reload) if !matches!(refresh, journal::Refresh::None) => reload(&mut install)?,
-            _ => install()?,
+        if let (Some(publish), Some(staged)) = (publish, staged) {
+            if let Err(error) = activate_locked(self.db, self.pins, &self.image, &anchor, &prior, &refresh, Some(publish)) {
+                publish(staged);
+                return Err(error);
+            }
+        } else {
+            activate(self.db, self.pins, &self.image, &anchor, &prior, &refresh, self.runtime)?;
         }
-        if let Some(verified) = self.verified
+        if let Some(runtime) = self.runtime
             && self.cache.matches(&self.image.map)
         {
-            let mut slot = verified.lock().unwrap();
+            let mut slot = runtime.verified.lock().unwrap();
             if !slot.as_ref().is_some_and(|cache| cache.matches(&self.image.map)) {
                 *slot = Some(std::sync::Arc::new(self.cache.clone()));
             }
@@ -1626,7 +1668,9 @@ pub fn install_archive_fixture(store: &crate::storage::Store, workspace: &Worksp
         signer: device,
     };
     let pin = StatePin::from_trusted(&encode(&m.sign(&seed)?), vec![(public, dot.incarnation)], &dir, device)?;
-    store.with_replica_connection(|db, pins| Replica::install(db, pins, pin, dir, map, state))?;
+    store.with_replica_connection(|db, pins| {
+        Replica::new_install(db, pins, pin, dir, map, state, Some(&store.replica))?.persist(Change::Install)
+    })?;
     store.replica_active.store(true, std::sync::atomic::Ordering::Release);
     Ok(())
 }
