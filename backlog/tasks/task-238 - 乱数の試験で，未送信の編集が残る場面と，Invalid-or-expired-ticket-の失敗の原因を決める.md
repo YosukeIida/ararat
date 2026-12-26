@@ -1,10 +1,12 @@
 ---
 id: TASK-238
 title: 乱数の試験で，未送信の編集が残る場面と，Invalid or expired ticket の失敗の原因を決める
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T02:34:26Z'
-labels: []
+updated_date: '2026-12-26T02:36:15Z'
+labels:
+  - unit:random-leftovers
 dependencies: []
 priority: high
 ordinal: 244000

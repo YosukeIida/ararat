@@ -1,10 +1,10 @@
 ---
 id: TASK-234
 title: 時計がずれた Mac が，ほかの Mac のタブを早く，または遅く Archive に入れる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T22:48:30Z'
-updated_date: '2026-12-26T01:55:50Z'
+updated_date: '2026-12-26T02:36:15Z'
 labels:
   - unit:activity-clock
 dependencies: []
@@ -38,4 +38,6 @@ TASK-214 の試験の移し替えで見つかった（reports/world-failures-2-f
 2026-12-26: Codex のレビュー（reports/activity-clock-review-2-final.txt）で 2 件: 取り込み直しで，使ったばかりのタブが全部の Mac で Archive に入る．最初の参加の時の時刻の補正で，承認と違うプロファイルが導入される．親の決定: 後者の補正（dc22ecc8）は取り除く．直しは activity-clock-4．限界として残す: 12 時間以上遅れた Mac で同期を始めた直後は，使ったばかりのタブが Archive に入ることがある
 
 2026-12-26: 3 回目までの木で中継の全試験を流し，5 件が落ちた（moved_pair，moved_cancel，moved_phrase，stage_select_late_and_navigate，retired_keeps_oversized）．develop では全部合格．4 回目の直しに含めた．乱数 40 種（1098800〜）の結果は下に記す
+
+2026-12-26: 4 回目の直し（activity-clock-4，e3524f8f まで）で，レビューの 2 件と中継の 5 件，乱数の種 1098803 が直った．develop と合わせた候補 gate030（f0774e74）で全試験を実行中（乱数 1098900）．Codex が最後のレビュー中（activity-clock-review-3）
 <!-- SECTION:NOTES:END -->
