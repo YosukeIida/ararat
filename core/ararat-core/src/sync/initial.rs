@@ -497,6 +497,13 @@ fn preview_state(
     )?;
     let remote_items = &remote_refs.items;
     let mut choices = choices.clone();
+    if choices.inputs.contains_key("kept") {
+        choices.kept.retain(|old, _| {
+            wire::unhex(old).ok().is_none_or(|id| {
+                local.bound_directory(ProfileId(id)).is_some_and(|dir| local.is_regular_profile(dir))
+            })
+        });
+    }
     for (old, new) in &mut choices.kept {
         let from = ProfileId(wire::unhex(old)?);
         if heads.is_some() || !remote_refs.retired.contains(old)

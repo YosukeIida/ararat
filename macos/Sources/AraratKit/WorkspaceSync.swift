@@ -1945,12 +1945,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func withoutKept(_ choices: String) throws -> String? {
-        var json = try JSONSerialization.jsonObject(with: Data(choices.utf8)) as? [String: Any]
-        guard json?.removeValue(forKey: "kept") != nil, let json else { return nil }
-        return String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self)
-    }
-
     public func refreshPreview(choices: String, answers: Data?) throws {
         if recoveryAction != nil || status.recovery.blocksSync {
             return try refreshRecovery(choices: choices, answers: answers)
@@ -2049,18 +2043,10 @@ public final class WorkspaceSync: @unchecked Sendable {
             try SyncReviewDraft.discard(backup: previous)
         }
         let backup = saved.backup
-        let preview: SyncInitialPreview
-        do {
-            preview = if saved.creator {
-                try group.replicaPreview(backup: backup, choices: choices, platform: platform)
-            } else {
-                try group.joinReplicaPreview(workspace: store, backup: backup, choices: choices, platform: platform)
-            }
-        } catch {
-            guard message(error) == "Only a locally active, remotely deleted profile can be shared again",
-                  let remaining = try Self.withoutKept(choices) else { throw error }
-            reviewChanged = true
-            return try self.preview(choices: remaining, answers: answers)
+        let preview = if saved.creator {
+            try group.replicaPreview(backup: backup, choices: choices, platform: platform)
+        } else {
+            try group.joinReplicaPreview(workspace: store, backup: backup, choices: choices, platform: platform)
         }
         if answers != nil || choices != "{}" {
             let review = try JSONSerialization.jsonObject(with: Data(preview.previewJson.utf8)) as? [String: Any]

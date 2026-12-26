@@ -78,4 +78,9 @@ fn only_explicit_new_profile_answers_release_both_namesakes() {
     assert!(replica_preview([1; 16], &local, &choices, &remote, None).is_err());
     local.profile_bindings.remove("Default");
     assert!(replica_preview([1; 16], &local, &choices, &remote, None).is_err());
+    local.profile_names.remove("Default");
+    let remaining = replica_preview([1; 16], &local, &review.choices, &remote, None).unwrap();
+    assert!(remaining.ready());
+    assert_eq!(remaining.choices.kept.len(), 1);
+    assert_eq!(remaining.choices.kept[&b], review.choices.kept[&b]);
 }
