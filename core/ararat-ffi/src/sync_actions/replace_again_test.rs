@@ -449,10 +449,10 @@ fn collected_with_edits() {
 }
 
 fn visit(store: &WorkspaceStore) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let before = store.replica_pending().unwrap().edits;
-    store.select_item("w".into(), tabs(store)[0].clone()).unwrap();
-    store.live_auto_archive("w".into(), now + 2 * 3_600_000).unwrap();
+    let item = tabs(store)[0].clone();
+    let at = store.store.replica_local().unwrap().last_selected[&item] + 2 * 3_600_000;
+    store.store.write_confirmed(vec![ararat_core::model::Op::Put(ararat_core::model::Record::LastSelected { item, at })]).unwrap();
     assert!(store.replica_pending().unwrap().edits > before);
 }
 
