@@ -509,7 +509,7 @@ public final class SidebarContainerView: NSView {
 
     private func updateEmptyPage() {
         let showsCard = sidebar.selectedRowID == nil && !privateWindow && !pageFullscreen
-        emptyPageHints.showNoSpaces(archive: privateWindow ? nil : sidebar.noSpaceArchive, waiting: sidebar.awaitingSpaces, bindings: sidebar.keyBindings)
+        emptyPageHints.showNoSpaces(archive: privateWindow ? nil : sidebar.noSpaceArchive, bindings: sidebar.keyBindings)
         emptyPageHints.isHidden = !showsCard || sidebar.createSpaceOpen
         effectiveAppearance.performAsCurrentDrawingAppearance {
             page.layer?.backgroundColor = showsCard ? EmptyPageHints.cardFill(for: effectiveAppearance).cgColor : nil
