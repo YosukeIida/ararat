@@ -288,7 +288,7 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
     }
 }
 
-private final class CreateSpaceNameField: NSTextField {
+private final class CreateSpaceNameField: NameField {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 }
 
