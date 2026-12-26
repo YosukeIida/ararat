@@ -4,9 +4,9 @@ title: '同期: 別の Mac で消されたプロファイルを，内容を保�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T21:00:19Z'
-updated_date: '2026-12-26T03:52:20Z'
+updated_date: '2026-12-26T04:01:08Z'
 labels:
-  - unit:kept-profile
+  - unit:kept-profile-2
 dependencies: []
 priority: medium
 ordinal: 170000
@@ -35,4 +35,6 @@ ordinal: 170000
 2026-12-26: Rust の部分が届いた（kept-profile，0791b7b1．製品 225 行．preview.1〜4 の受信の試験も合格）．Claude がレビュー中（kept-profile-review）．画面を子（Claude，kept-profile-screen）が実装中
 
 2026-12-26: 画面が届いた（kept-profile-screen，329afac0．Swift の全試験 1,577 件が合格）．VM で見る手順は reports/kept-profile-screen-final.txt．Rust のレビューの後にまとめて統合する
+
+2026-12-26: レビュー（reports/kept-profile-review-final.txt）で，統合を止める不具合が 3 件: 実際のグループで保つ回答が必ず失敗する（依存を持つ Entry の JSON 化），場所の質問で共有側を選ぶと失敗することがある，480 個以上のタブが入ったフォルダで送信が止まったままになる．ディレクトリが消される道，消失，二重化，復活は見つからない．直しは kept-profile-2（Codex）．残る 1 件は TASK-241
 <!-- SECTION:NOTES:END -->
