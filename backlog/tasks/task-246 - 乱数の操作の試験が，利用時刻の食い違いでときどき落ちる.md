@@ -1,10 +1,10 @@
 ---
 id: TASK-246
 title: 乱数の操作の試験が，利用時刻の食い違いでときどき落ちる
-status: Review
+status: To Do
 assignee: []
 created_date: '2026-12-26T06:27:10Z'
-updated_date: '2026-12-26T07:27:15Z'
+updated_date: '2026-12-26T07:42:12Z'
 labels:
   - unit:activity-real-time
 dependencies: []
@@ -33,4 +33,6 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 2026-12-26: 原因が分かり，直しが届いた（reports/activity-real-time-final.txt）．Mac の時刻をそのまま保存し，補正の前に差分を判定していたので，2 日遅れた Mac で使い直した記録が共有されないことがあった．中継の時刻が分かる時は，保存の前に補正する．Claude がレビュー中，乱数 60 種は親が実行中（1099040〜1099079，2000100〜2000119）
 
 2026-12-26: 乱数 60 種のうち 48 種が失敗した．共有された値に，補正前の Mac の時刻が入る．統合しない．レビューの子に原因を調べさせている
+
+2026-12-26: レビュー（reports/activity-real-time-review-final.txt）で，乱数 48 種と中継 3 件の失敗は，試験の照合の側と分かった（data/task246/same_contents.patch の 1 行で全部合格）．製品の補正は正しい．ただし，この直しで増える不具合が 2 件: (1) グループから外された，時計の進んだ Mac で，使ったばかりのタブが再起動の後に Archive に入る．(2) 中継の時刻を得る前は，同じ分の選択 1 回ごとに送信待ちが 1 件増える．親の決定: preview.5 には入れない．前からあるまれな問題なので，2 件を直してから次の版に入れる．作業は branch pstack/activity-real-time/work，足す試験は data/task246/
 <!-- SECTION:NOTES:END -->
