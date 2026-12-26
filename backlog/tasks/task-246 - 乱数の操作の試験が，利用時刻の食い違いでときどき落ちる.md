@@ -4,7 +4,7 @@ title: 乱数の操作の試験が，利用時刻の食い違いでときどき�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:10Z'
-updated_date: '2026-12-26T11:43:26Z'
+updated_date: '2026-12-26T12:10:49Z'
 labels:
   - unit:activity-real-time-2
 dependencies: []
@@ -43,4 +43,6 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 2026-12-26: 残り 2 件と，利用時刻だけが残る原因を activity-real-time-2（Codex）が始めた．preview.5 の後に統合する
 
 2026-12-26: 残り 2 件の直しが届いた（activity-real-time-2，418099fb，reports/activity-real-time-2-final.txt）．利用時刻だけが 1 件残るのは，60 分未満の進みを最大 5 分ためる仕様どおりの動作で，試験の側を直した．Claude がレビュー中（activity-review-2）．中継の試験は VM の後に親が流す
+
+2026-12-26: レビューは止める指摘 0 件（reports/activity-review-2-final.txt）．グループから外された Mac だけ時計を切り替える特別扱いは，別のまれな早すぎる Archive を生むので外した（6ee5896a）．残る制限: 外された Mac の時計が 12 時間以上進んでいると，再起動の後に使ったばかりのタブが Archive に入る．戻せる．中継の全件と乱数は VM の後に流す
 <!-- SECTION:NOTES:END -->
