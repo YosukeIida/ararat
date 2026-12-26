@@ -923,3 +923,56 @@ fn peer_admitted_after_bootstrap() { admit_during("/bootstrap", false); }
 #[test]
 #[ignore]
 fn peer_admitted_after_bootstrap_below_boundary() { admit_during("/bootstrap", true); }
+
+fn commits(mac: &Mac) -> usize {
+    mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count()
+}
+
+#[test]
+#[ignore]
+fn chain_without_receipts() {
+    let mut t = Twice::new(true);
+    let mut made = vec![];
+    for name in ["second", "third", "fourth", "fifth"] {
+        advance(86_400_000);
+        let store = t.s.restore(name);
+        made = vec![add_tab(&store, &format!("https://{name}.test"))];
+        let review = store.review_replica_replacement(t.s.kb.clone(), t.s.mac.clone()).unwrap();
+        assert!(review.reset.is_none());
+        t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+        settle_copy(&t.s.a, &t.s.owner, &mut t.s.ka);
+        drop(store);
+    }
+    let store = t.live();
+    let sent = commits(&t.s.mac);
+    t.settle(&store);
+    assert!(commits(&t.s.mac) > sent);
+    t.delivered(&store, &made);
+    for url in ["https://queued.test", "https://edited.test", "https://first.test", "https://fifth.test"] {
+        assert_eq!(urls(&store, url), 1, "{url}");
+        assert_eq!(urls(&t.s.a, url), 1, "{url}");
+    }
+    let sent = commits(&t.s.mac);
+    t.settle(&store);
+    assert_eq!(commits(&t.s.mac), sent);
+    assert_eq!(store.replica_pending().unwrap().edits, 0);
+}
+
+#[test]
+#[ignore]
+fn receipts_of_every_ancestor() {
+    let mut t = Twice::new(true);
+    for skip in 0..4 {
+        advance(86_400_000);
+        let store = t.s.restore(&format!("turn-{skip}"));
+        let made = [add_tab(&store, &format!("https://turn-{skip}.test"))];
+        let review = store.review_replica_replacement(t.s.kb.clone(), t.s.mac.clone()).unwrap();
+        t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+        if skip % 2 == 0 { continue; }
+        t.settle(&store);
+        t.delivered(&store, &made);
+        let backup = t.s.dir.join("backup.sqlite");
+        std::fs::remove_file(&backup).unwrap();
+        copy_database(&t.s.path, &backup);
+    }
+}
