@@ -840,3 +840,39 @@ fn a_folder_that_cannot_move_in_one_send_is_not_approvable() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn remote_activity_preserves_location_and_exclusion_answers() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let mut shared = retire(&base);
+    shared
+        .restore_item_in_profile("w", &tab, Some("Profile 1"))
+        .unwrap();
+    let (prior, mut remote) = states(&base, &shared)?;
+    base.create_tab("w", "https://private.test").unwrap();
+    let excluded = Key::v1("item", base.selected("w").unwrap());
+    let mut c = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?.choices;
+    c.keep_local.insert(excluded.clone());
+    c.values.push(Resolution {
+        key: Key::v1("item", &tab),
+        field: "membership".into(),
+        choice: Choice::Remote,
+    });
+    let before = replica_preview([1; 16], &base, &c, &remote, Some(&prior))?;
+    assert!(before.ready());
+    let mut active = shared.clone();
+    *active.last_selected.entry(tab.clone()).or_default() += 120_000;
+    publish_after(&mut remote, &shared, &active, (2, 2, 4), (1, 2))?;
+    let after = replica_preview([1; 16], &base, &before.choices, &remote, Some(&prior))?;
+    assert_eq!(after.choices.values.len(), 1);
+    assert!(after.choices.keep_local.contains(&excluded));
+    assert!(after.ready());
+    let mut moved = active.clone();
+    moved.move_item(&tab, "live:pinned", 0, false).unwrap();
+    publish_after(&mut remote, &active, &moved, (1, 3, 5), (2, 2))?;
+    let changed = replica_preview([1; 16], &base, &after.choices, &remote, Some(&prior))?;
+    assert!(!changed.ready());
+    assert!(changed.choices.keep_local.is_empty());
+    Ok(())
+}

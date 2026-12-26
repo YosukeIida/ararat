@@ -641,7 +641,8 @@ fn preview_state(
             group, &choices.kept, &choices.profiles, &choices.directories, &choices.spaces,
             before_rejoin.profile_bindings.iter().collect::<BTreeMap<_, _>>(),
             previous_state.map(|s| s.winning().iter().map(|(key, e)| (key, e.dot, &e.operation)).collect::<Vec<_>>()),
-            source.iter().collect::<Vec<_>>(), shown.iter().collect::<Vec<_>>(), &deleted,
+            review_version(&source, Some(local))?, review_version(&shown, None)?,
+            deleted.iter().filter(|key| key.kind != "last_selected").collect::<Vec<_>>(),
         ))?);
         inputs.insert("kept".into(), wire::hex(&context));
     }
