@@ -1395,7 +1395,7 @@ impl Intent {
             && (self.plan == Plan::Open || index == 0 && self.plan == Plan::Packed)
     }
 
-    fn combine(&mut self, next: &Intent) -> bool {
+    pub(super) fn combine(&mut self, next: &Intent) -> bool {
         if !matches!(next.plan, Plan::Open)
             || !matches!(next.action, Action::Edit)
             || next.expires != 0
@@ -1405,7 +1405,7 @@ impl Intent {
         }
         for (op, before) in next.ops.iter().zip(&next.before) {
             if let Some(prev) = self.ops.iter().find(|p| p.key == op.key)
-                && (op.verb != Verb::Put || prev.verb == Verb::Delete || prev.body != *before)
+                && (op.verb != Verb::Put || prev.verb == Verb::Delete || prev.body != *before && !restores_tab(op, before))
             {
                 return false;
             }
@@ -1413,6 +1413,7 @@ impl Intent {
         for (old, (op, before)) in next.ops.iter().zip(&next.before).enumerate() {
             let new = if let Some(i) = self.ops.iter().position(|p| p.key == op.key) {
                 self.ops[i].body = op.body.clone();
+                if restores_tab(op, before) { self.before[i].clone_from(before); }
                 i
             } else {
                 self.ops.push(op.clone());
@@ -1606,6 +1607,7 @@ fn restore_rebased_onto_removed_space_preserves_the_shared_archive() -> Result<(
     let mut restore = changes(&before, &local, &BTreeSet::new(), None)?.unwrap();
     for i in (0..restore.ops.len()).rev() { if restore.ops[i].key != key { restore.remove_op(i); } }
     assert_eq!(restore.ops.len(), 1);
+    restore.action = Action::Edit;
     let packet = mac.build(&session, &restore, &local, now + 1)?.unwrap();
     let [id, descriptor] = tuple(&list(&packet.writes)?[0])?;
     let (generation, version, _, deleted) = fields(descriptor)?;

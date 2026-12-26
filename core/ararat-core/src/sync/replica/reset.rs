@@ -120,6 +120,7 @@ impl Image {
         for intent in &self.queue {
             if !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
             for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if reset && restores_tab(op, before) { changed.insert(op.key.id.clone()); }
                 if op.key.kind != "item" { continue; }
                 let include = match op.verb {
                     Verb::Create | Verb::Restore => reset,
@@ -163,9 +164,11 @@ impl Image {
             return Ok(obsolete);
         }
         let mut edits = BTreeMap::new();
+        let mut reopened = BTreeSet::new();
         let moved = self.pending_tab_changes(false)?;
         for intent in &self.queue {
             for (op, before) in intent.ops.iter().zip(&intent.before) {
+                if restores_tab(op, before) { reopened.insert(op.key.id.as_str()); }
                 if op.key.kind == "item" {
                     edits.entry(op.key.id.as_str()).or_insert_with(Vec::new).push((op, before));
                 }
@@ -233,7 +236,7 @@ impl Image {
                     }
                     tab = Some(item);
                 }
-                if restored {
+                if restored || reopened.contains(current.id.as_str()) {
                     self.notices.push(Notice::restore(
                         key.clone(),
                         tab,

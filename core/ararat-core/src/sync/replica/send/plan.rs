@@ -448,8 +448,9 @@ impl Image {
             {
                 view.apply(&action);
             }
+            let restored = changes[key].iter().find(|(_, _, _, op, before)| restores_tab(op, before));
             all.ops.push(op);
-            all.before.push(current);
+            all.before.push(restored.map_or(current, |(.., before)| (*before).clone()));
         }
         let unresolved = view
             .items

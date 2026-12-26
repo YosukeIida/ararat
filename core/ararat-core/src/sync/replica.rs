@@ -202,6 +202,12 @@ impl Intent {
     }
 }
 
+const RESTORED: &[u8] = b"0";
+
+fn restores_tab(op: &Operation, before: &Option<Vec<u8>>) -> bool {
+    op.key.kind == "last_selected" && op.body.is_some() && before.as_deref() == Some(RESTORED)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Image {
     pin: StatePin,
@@ -1427,7 +1433,12 @@ fn changes(
     let mut ops = vec![];
     let mut prior = vec![];
     for key in keys {
-        if excluded.contains(key) || old.get(key) == new.get(key) {
+        let restored = key.kind == "last_selected" && new.contains_key(key)
+            && before.is_archived(&key.id) && !after.is_archived(&key.id) && {
+                let item = Key::v1("item", &key.id);
+                item_body(&item, old.get(&item).map(Vec::as_slice))?.is_some_and(|i| i.state == records::ItemState::Archived)
+            };
+        if excluded.contains(key) || !restored && old.get(key) == new.get(key) {
             continue;
         }
         records::Edit::between(key.clone(), old.get(key).cloned(), new.get(key).cloned())?;
@@ -1451,7 +1462,7 @@ fn changes(
             verb,
             body: new.get(key).cloned(),
         });
-        prior.push(old.get(key).cloned());
+        prior.push(if restored { Some(RESTORED.to_vec()) } else { old.get(key).cloned() });
     }
     if ops.is_empty() {
         return Ok(None);
