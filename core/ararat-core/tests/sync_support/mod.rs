@@ -50,6 +50,7 @@ pub struct MemoryPins {
     pub legacy: Mutex<Option<Vec<u8>>>,
     pub fail_after_write: std::sync::atomic::AtomicBool,
     pub reading: Mutex<Option<Reading>>,
+    pub relay: Mutex<Option<Sample>>,
 }
 
 impl PinStorage for MemoryPins {
@@ -82,6 +83,9 @@ impl PinStorage for MemoryPins {
 
     fn clock(&self) -> Option<Reading> {
         self.reading.lock().unwrap().clone()
+    }
+    fn relay_sample(&self) -> Option<Sample> {
+        self.relay.lock().unwrap().clone()
     }
 }
 

@@ -121,6 +121,8 @@ enum Action {
         archived: BTreeSet<String>,
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         restored: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        imported_at: Option<u64>,
     },
     Edit,
     Clear,
@@ -495,7 +497,9 @@ fn activate(
                 let directories = missing.into_iter().zip(names).collect();
                 super::store::bind_directories(&tx, &directories, &mut local)?;
             }
-            let ops = reflected_ops(image, &local, &pending, &refresh)?;
+            let relay_now = retention::relay_millis(pins);
+            let mut ops = reflected_ops(image, &local, &pending, &refresh)?;
+            image.state.skip_future_activity(&mut ops, relay_now)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
             save_profile_removals(&tx, &local, &workspace)?;
@@ -506,7 +510,7 @@ fn activate(
             repairs.extend(image.repair_pending(&mut workspace, &incoming)?);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
-            let protected = workspace.protect_repaired_today(&repairs, now);
+            let protected = workspace.protect_repaired_today(&repairs, relay_now);
             repairs.extend(protected);
             crate::storage::write_ops(&tx, &repairs, false)?;
             super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, &mut workspace)?;
@@ -837,7 +841,7 @@ impl<'a> Replica<'a> {
             if (!foreign.is_empty() || self.image.attempt.is_some())
                 && !self.image.queue.is_empty() && tx.table_exists(None, "records")?
             {
-                self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released)?;
+                self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released, retention::relay_millis(self.pins))?;
             }
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
             self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
@@ -1368,6 +1372,7 @@ fn changes(
     if ops.is_empty() {
         return Ok(None);
     }
+    let visits = ops.iter().any(|op| op.key.kind == "last_selected" && op.body.is_some());
     Ok(Some(Intent {
         history: BTreeMap::new(),
         edits: BTreeMap::from([(crypto::random()?, (0..ops.len()).collect())]),
@@ -1376,13 +1381,14 @@ fn changes(
         before: prior,
         ops,
         references: vec![],
-        action: if archived.is_empty() {
+        action: if archived.is_empty() && !visits {
             Action::Edit
         } else {
             Action::Capture {
                 reading,
                 archived,
                 restored: BTreeSet::new(),
+                imported_at: None,
             }
         },
         local: BTreeMap::new(),
@@ -1403,6 +1409,7 @@ pub(super) fn capture(
     before: &Workspace,
     after: &Workspace,
     reading: Option<super::clock::Reading>,
+    imported: Option<u64>,
 ) -> Result<()> {
     if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, reading.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
@@ -1415,15 +1422,21 @@ pub(super) fn capture(
                 old.title != new.title || old.kind != new.kind || old.profile != new.profile
                     || matches!((old.archived_at, new.archived_at), (Some(a), Some(b)) if a != b)
             };
-            let ids: BTreeSet<_> = waiting_clear(db)?.into_iter().filter(changed).collect();
+            let waiting = match waiting_clear(db) {
+                Err(error) if error == invalid("Invalid saved sync state") =>
+                    intent.ops.iter().filter(|op| op.key.kind == "item").map(|op| op.key.id.clone()).collect(),
+                waiting => waiting?,
+            };
+            let ids: BTreeSet<_> = waiting.into_iter().filter(changed).collect();
             if !ids.is_empty() {
                 if let Action::Capture { restored, .. } = &mut intent.action {
                     *restored = ids;
                 } else {
-                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids };
+                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids, imported_at: None };
                 }
             }
         }
+        if let Action::Capture { imported_at, .. } = &mut intent.action { *imported_at = imported; }
         enqueue_captured(db, &intent)?;
     }
     Ok(())
