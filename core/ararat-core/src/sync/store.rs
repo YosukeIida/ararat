@@ -478,10 +478,15 @@ fn selection_view(tx: &Transaction<'_>, ops: &[Op]) -> Result<Option<Workspace>>
     Ok(Some(view))
 }
 
-pub(crate) fn write(
+pub(crate) fn write(tx: &Transaction<'_>, ops: &[Op], storage: Option<&dyn PinStorage>) -> Result<()> {
+    write_at(tx, ops, storage, None)
+}
+
+pub(crate) fn write_at(
     tx: &Transaction<'_>,
     ops: &[Op],
     storage: Option<&dyn PinStorage>,
+    imported: Option<u64>,
 ) -> Result<()> {
     if super::replica::installed(tx)? {
         if ops.iter().all(local_only) {
@@ -491,9 +496,9 @@ pub(crate) fn write(
             let mut after = before.clone();
             for op in ops { after.apply(op); }
             storage::write_ops(tx, ops, true)?;
-            return super::replica::capture(tx, &before, &after, storage.and_then(|p| p.clock()));
+            return super::replica::capture(tx, &before, &after, storage.and_then(|p| p.clock()), imported);
         }
-        return write_captured(tx, ops, storage);
+        return write_captured(tx, ops, storage, imported);
     }
     write_edits(tx, ops, storage)?;
     if ops.iter().all(local_only) { return Ok(()); }
@@ -504,10 +509,11 @@ pub(in crate::sync) fn write_captured(
     tx: &Transaction<'_>,
     ops: &[Op],
     storage: Option<&dyn PinStorage>,
+    imported: Option<u64>,
 ) -> Result<()> {
     let before = storage::load(tx)?;
     storage::write_ops(tx, ops, true)?;
-    super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()))
+    super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()), imported)
 }
 
 fn queued_clear(db: &Connection) -> Result<Vec<String>> {
