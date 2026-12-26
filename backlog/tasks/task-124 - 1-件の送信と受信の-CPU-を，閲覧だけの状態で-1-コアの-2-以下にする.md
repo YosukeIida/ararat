@@ -1,12 +1,12 @@
 ---
 id: TASK-124
 title: 1 件の送信と受信の CPU を，閲覧だけの状態で 1 コアの 2% 以下にする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22T08:57:12Z'
-updated_date: '2026-12-25T17:07:30Z'
+updated_date: '2026-12-26T02:43:31Z'
 labels:
-  - unit:sync-open-cost
+  - unit:sync-cpu
 dependencies:
   - TASK-123
 ordinal: 130000
@@ -44,4 +44,6 @@ ordinal: 130000
 2026-12-25: 今は子に渡していないので To Do に戻した．残りは受け入れ条件のとおり
 
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 今の方式にそのまま当たる．一歩目の候補は，送る物が無い時も全行を読む schedule_replica（session.rs，replica/pace.rs）
+
+2026-12-26: 計測のし直しと最初の直しを子（Codex，sync-cpu）に渡した
 <!-- SECTION:NOTES:END -->

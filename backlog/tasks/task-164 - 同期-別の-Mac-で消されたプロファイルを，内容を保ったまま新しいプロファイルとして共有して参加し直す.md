@@ -1,10 +1,12 @@
 ---
 id: TASK-164
 title: '同期: 別の Mac で消されたプロファイルを，内容を保ったまま新しいプロファイルとして共有して参加し直す'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-23T21:00:19Z'
-labels: []
+updated_date: '2026-12-26T02:43:31Z'
+labels:
+  - unit:kept-profile-design
 dependencies: []
 priority: medium
 ordinal: 170000
@@ -22,3 +24,9 @@ ordinal: 170000
 - [ ] #2 消された論理 ID は復活しない．別のプロファイルに二重に対応付かない
 - [ ] #3 タブ，フォルダ，分割，規則，設定が失われず，二重にならない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 設計を子（Codex，kept-profile-design）に渡した
+<!-- SECTION:NOTES:END -->
