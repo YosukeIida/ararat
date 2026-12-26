@@ -1,10 +1,10 @@
 ---
 id: TASK-249
 title: 場所の質問で Other Macs を選んだ後，窓の中身が空になる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-26T06:29:00Z'
-updated_date: '2026-12-26T06:35:30Z'
+updated_date: '2026-12-26T07:03:09Z'
 labels:
   - unit:open-window-sync
 dependencies: []
@@ -27,4 +27,6 @@ TASK-164 の VM の確認（不合格 2．画像 2-09，2-10，2-13）で見つ�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 子（Codex，open-window-sync）が始めた
+
+2026-12-26: 直しが届いた（open-window-sync，reports/open-window-sync-final.txt）．親が中継，Swift，core を流している
 <!-- SECTION:NOTES:END -->
