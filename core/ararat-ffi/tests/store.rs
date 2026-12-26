@@ -23,6 +23,7 @@ fn little_window_closed_without_a_space_survives_reopen_and_restores_in_its_prof
     assert_eq!(closed.spaceless_archives.len(), 1);
     assert_eq!(closed.spaceless_archives[0].profile.directory, "Work");
     assert_eq!(closed.spaceless_archives[0].tab_count, 1);
+    assert_eq!(closed.spaceless_archives[0].search_terms, ["Little", url]);
     drop(store);
 
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
@@ -77,12 +78,14 @@ fn a_new_space_shows_its_profiles_archive_again_without_sync() {
         let summary = &elsewhere.spaceless_archives[0];
         assert_eq!(summary.profile.directory, directory);
         assert!(!store.replica_clear_archive_preview("w".into()).unwrap().iter().any(|row| row.id == id));
-        assert!(store.restore_item("w".into(), id.clone(), None).is_err());
+        assert!(matches!(store.restore_item("w".into(), id.clone(), None),
+            Err(CoreError::Edit { message }) if message == "Choose New Space… in this profile before restoring tabs."));
         store.create_space_in_profile("w".into(), "New".into(), "new".into(), directory.into()).unwrap();
         let shown = store.show_space_selecting("w".into(), "new".into()).unwrap();
         assert!(shown.spaceless_archives.is_empty());
         assert_eq!(summary.tab_count, shown.archive.iter().map(|row| row.tab_count).sum::<u32>());
         if directory == "Default" {
+            assert!(summary.search_terms.iter().any(|term| term == "https://b.example.com"));
             assert!(shown.archive.iter().any(|row| row.id == "split-1" && row.tab_count == 2));
             assert!(shown.archive.iter().any(|row| row.id == "tab-spec"));
         }

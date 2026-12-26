@@ -1229,14 +1229,6 @@ impl References {
         Ok(())
     }
 
-    pub(super) fn has_parent(&self, id: &str) -> bool {
-        self.items.contains_key(id)
-            || self
-                .roots
-                .get(id)
-                .is_some_and(|space| self.spaces.contains_key(space))
-    }
-
     pub(super) fn target(&self, target: &Target, profile: Option<&str>) -> bool {
         match target {
             Target::MostRecent => true,
@@ -1248,10 +1240,6 @@ impl References {
                 self.profiles.contains(profile) || self.retired.contains(profile)
             }
         }
-    }
-
-    pub(super) fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
-        self.valid_path(id, item, true, ReferenceCheck::Author)
     }
 
     fn valid_path(

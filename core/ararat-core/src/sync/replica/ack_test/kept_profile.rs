@@ -999,8 +999,9 @@ fn kept_archive_and_space_follow_the_work_tab_location() -> Result<()> {
         .restore_item_in_profile("w", &work, Some("Profile 2"))
         .unwrap();
     let (prior, remote) = states(&base, &shared)?;
-    base.delete_space("extra").unwrap();
-    base.delete_space("home").unwrap();
+    let before = base.to_ops();
+    let mut deletions = base.delete_space("extra").unwrap();
+    deletions.extend(base.delete_space("home").unwrap());
     let mut choices = answer(7);
     choices
         .kept
@@ -1031,6 +1032,35 @@ fn kept_archive_and_space_follow_the_work_tab_location() -> Result<()> {
             ops.any(|op| op.key == Key::v1("item", &work)),
             choice == Choice::Local
         );
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("share.sqlite");
+        let pins = std::sync::Arc::new(Pins::default());
+        crate::storage::Store::open(&path).unwrap().0.write_confirmed(before.clone())?;
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, Map::default(), prior.clone())?;
+        let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+        store.write_confirmed(deletions.clone())?;
+        store.with_replica(|mac| {
+            mac.image.removed = true;
+            mac.save()
+        })?;
+        install_rejoin(&store, dir.path(), Map::default(), remote.clone(), c)?;
+        let mut view = store.replica_local()?;
+        assert_eq!(view.profile_bindings["Default"], ProfileId([7; 16]));
+        assert_eq!(view.profile_bindings["Profile 1"], ProfileId([8; 16]));
+        assert_eq!(view.items[&fay].profile_id, Some(ProfileId([7; 16])));
+        assert!(view.is_archived(&fay));
+        let destination = if choice == Choice::Local { "Profile 1" } else { "Profile 2" };
+        assert_eq!(view.space_of(&work).unwrap().profile.directory(), destination);
+        assert_eq!(view.restore_item("w", &fay).unwrap_err().0,
+            "Choose New Space… in this profile before restoring tabs.");
+        for op in view.create_space_in_profile_ops("Fay", "new", "Default").unwrap() {
+            view.apply(&op);
+        }
+        view.restore_item("w", &fay).unwrap();
+        assert_eq!(view.space_of(&fay).unwrap().id, "new");
     }
     Ok(())
 }

@@ -4,12 +4,11 @@ use std::sync::atomic::Ordering;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Item, ItemKind, Kind, Lifecycle, Op, Profile, ProfileId, Record, SidebarTree, Workspace};
+use crate::model::{ItemKind, Kind, Lifecycle, Op, Profile, ProfileId, Record, SidebarTree, Workspace};
 use crate::storage::{self, Store};
 
 use super::{
     Result,
-    clock::Stamp,
     crypto::{self, Epoch},
     invalid,
     merge::{LogState, persistence::load_state},
@@ -17,17 +16,14 @@ use super::{
     pairing::PairingPin,
     pins::{PinStorage, Pins},
     records::{self, Body, Edit, ItemState},
-    wire::{self, Clock, Device, Digest, Dot, Group, Key, Log, Verb},
+    wire::{self, Clock, Device, Digest, Dot, Group, Key, Verb},
 };
 
-mod batches;
 mod initial_publish;
 pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
 mod rebase;
 mod review;
 pub(crate) use rebase::stored_repair;
-pub(crate) use review::retry_after_update;
-use rebase::{rebase_intents, repair_local, replay};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_configuration (
@@ -188,24 +184,6 @@ pub(super) fn is_fenced(db: &Connection) -> Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sync_fence)", [], |r| r.get(0))?)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewItem {
-    pub key: Key,
-    pub label: String,
-    pub address: Option<String>,
-    pub shared_name: Option<String>,
-    pub shared_place: Option<String>,
-    pub deleted: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewGroup {
-    pub id: String,
-    pub items: Vec<ReviewItem>,
-    pub detached: bool,
-    pub reason: String,
-}
-
 pub(super) fn coordinate(dot: Dot) -> Vec<u8> {
     [
         dot.epoch.to_be_bytes().as_slice(),
@@ -221,32 +199,6 @@ pub(super) fn stored_dot(key: [u8; 48]) -> Dot {
         device: key[8..40].try_into().unwrap(),
         seq: u64::from_be_bytes(key[40..].try_into().unwrap()),
     }
-}
-
-fn load_clock(db: &Connection) -> Result<Clock> {
-    let raw: String = db.query_row("SELECT clock FROM sync_configuration", [], |row| row.get(0))?;
-    Ok(serde_json::from_str(&raw)?)
-}
-
-fn pending_keys(db: &Connection) -> Result<BTreeSet<Key>> {
-    scan_pending(db, |_| Ok(()))
-}
-
-fn scan_pending(
-    db: &Connection,
-    mut visit: impl FnMut(&Edit) -> Result<()>,
-) -> Result<BTreeSet<Key>> {
-    let mut scan = db.prepare_cached("SELECT intent FROM sync_outbox ORDER BY ordinal")?;
-    let mut rows = scan.query([])?;
-    let mut keys = initial_publish::local_keys(db)?;
-    while let Some(row) = rows.next()? {
-        let raw: Vec<u8> = row.get(0)?;
-        for edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
-            visit(&edit)?;
-            keys.insert(edit.key);
-        }
-    }
-    Ok(keys)
 }
 
 pub(crate) fn import_conflict(
@@ -391,277 +343,6 @@ pub(in crate::sync) fn write_captured(
     let before = storage::load(tx)?;
     storage::write_ops(tx, ops, true)?;
     super::replica::capture(tx, &before, &storage::load(tx)?, activity, imported)
-}
-
-const JOURNAL_CURSOR: &str = "CREATE TABLE IF NOT EXISTS sync_journal_cursor (
-    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
-    seq INTEGER NOT NULL
-)";
-
-fn detached_archive(mut item: records::ItemBody, stamp: u64) -> Result<Vec<u8>> {
-    item.state = ItemState::Archived;
-    item.archived_at.get_or_insert(stamp);
-    if item.membership.parent.is_some() {
-        item.membership.previous_parent = item.membership.parent.take();
-    }
-    Ok(serde_json::to_vec(&item)?)
-}
-
-pub(super) const HISTORY: &str = "CREATE TEMP TABLE IF NOT EXISTS sync_history (
-    id INTEGER PRIMARY KEY, version INTEGER, token BLOB, latest BLOB
-)";
-
-const CHECKED: &str = "CREATE TEMP TABLE IF NOT EXISTS sync_checked (
-    id INTEGER PRIMARY KEY, version INTEGER, installed INTEGER, checkpoint BLOB, frontier BLOB
-)";
-
-fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool> {
-    tx.execute_batch(CHECKED)?;
-    tx.execute_batch(HISTORY)?;
-    if tx.execute(
-        "INSERT INTO temp.sync_checked (id, version) VALUES (1, (SELECT data_version FROM pragma_data_version))
-         ON CONFLICT(id) DO UPDATE SET version = excluded.version WHERE version <> excluded.version",
-        [],
-    )? == 0 {
-        return Ok(false);
-    }
-    let uncaptured = tx.execute("DELETE FROM uncaptured_edits", [])? != 0;
-    let local = storage::load(tx)?;
-    let state = load_state(tx)?;
-    let excluded = initial_publish::local_keys(tx)?;
-    let replay = replay(tx, &local, &state)?;
-    let before = replay.visible_records()?;
-    let mut shared_roots = BTreeSet::new();
-    for (key, raw) in before
-        .iter()
-        .filter(|(key, _)| key.kind == "space" && key.schema == 1)
-    {
-        if let Some(Body::Space(space)) = records::parse(key, raw)? {
-            shared_roots.extend([space.pinned, space.today, space.favorites]);
-        }
-    }
-    let after = super::initial::project_archive(&local, Some(&before), &shared_roots)?;
-    let retired = |id: &str| {
-        let key = Key::v1("profile_deletion", id);
-        after.contains_key(&key) && !before.contains_key(&key)
-    };
-    tx.execute_batch(JOURNAL_CURSOR)?;
-    let cursor: Option<i64> = tx
-        .query_row("SELECT seq FROM sync_journal_cursor", [], |row| row.get(0))
-        .optional()?;
-    let mut journal = tx.prepare_cached(
-        "SELECT body IS NULL FROM journal WHERE kind = ?1 AND id = ?2 AND seq > ?3 ORDER BY seq DESC LIMIT 1",
-    )?;
-    let mut edits = Vec::new();
-    let mut deletes = Vec::new();
-    for key in before
-        .keys()
-        .chain(after.keys().filter(|key| !before.contains_key(*key)))
-    {
-        let old = before.get(key);
-        let new = after.get(key);
-        if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
-        if old == new || key.schema != 1 || excluded.contains(key) {
-            continue;
-        }
-        if replay.opaque.contains(key) {
-            if !uncaptured {
-                continue;
-            }
-            let Some(Op::Delete(kind, id)) = records::deletion(&local, key) else {
-                continue;
-            };
-            let deleted = journal.query_row(params![kind.as_str(), id, cursor.unwrap_or(0)],
-                |row| row.get::<_, bool>(0)).optional()?;
-            if deleted != Some(new.is_none()) {
-                continue;
-            }
-            let mut edit = Edit::between(key.clone(), old.cloned(), new.cloned())?;
-            edit.newer = true;
-            edit.generation = replay.generations.get(&edit.entity_key()).copied();
-            note_owner_edit(&mut edit);
-            edits.push(edit);
-            continue;
-        }
-        let mut previous_item = None;
-        if let Some(raw) = old {
-            let Some(body) = records::parse(key, raw)? else {
-                continue;
-            };
-            let needs_evidence = match &body {
-                Body::DeviceLabel(_) | Body::InitialReady(_) => continue,
-                Body::ProfileName(_) | Body::ArchiveAfter(_) => !retired(&key.id),
-                Body::Space(_) | Body::RoutingRule(_) => true,
-                Body::RoutingDefault(target) => {
-                    !matches!(target, records::Target::LittleWindow { profile } if retired(profile))
-                }
-                Body::Settings(settings) if *settings == Default::default() && new.is_none() => {
-                    continue;
-                }
-                _ => false,
-            };
-            if let Body::Item(item) = body {
-                previous_item = Some(item);
-            } else if needs_evidence {
-                let Some(Op::Delete(kind, id)) = records::deletion(&local, key) else {
-                    continue;
-                };
-                let evidence = journal
-                    .query_row(params![kind.as_str(), id, cursor.unwrap_or(0)], |row| {
-                        row.get::<_, bool>(0)
-                    })
-                    .optional()?;
-                if cursor.is_none()
-                    && records::materialize(&local, &local, key, body, 0)?.is_empty()
-                {
-                    if evidence.is_some() {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
-                            params![key.kind, key.id],
-                        )?;
-                    }
-                    continue;
-                }
-                if (cursor.is_some() || new.is_none()) && evidence != Some(new.is_none()) {
-                    continue;
-                }
-            }
-        }
-        let mut value = new.cloned();
-        if let Some(raw) = new {
-            let deleted = |profile: &str| after.contains_key(&Key::v1("profile_deletion", profile));
-            match records::parse(key, raw)? {
-                Some(Body::Space(space)) if old.is_none() && deleted(&space.profile) => continue,
-                Some(Body::RoutingRule(rule)) if old.is_none() && deleted(&rule.profile) => {
-                    continue;
-                }
-                Some(Body::Item(item))
-                    if !previous_item.is_some_and(|prior| {
-                        prior.profile == item.profile && prior.same_placement(&item)
-                    }) && !local.is_archived(&key.id)
-                        && !item
-                            .membership
-                            .parent
-                            .as_ref()
-                            .and_then(|id| local.items.get(id))
-                            .is_some_and(|parent| {
-                                matches!(
-                                    parent.kind,
-                                    crate::model::ItemKind::Split { .. }
-                                        | crate::model::ItemKind::Folder
-                                ) && parent.profile_id == local.items[&key.id].profile_id
-                            })
-                        && (deleted(&item.profile)
-                            || local.item_root(&key.id).is_none_or(|root| {
-                                !shared_roots.contains(root)
-                                    && !local.spaces.iter().any(|space| space.owns_root(root))
-                            })) =>
-                {
-                    value = Some(detached_archive(
-                        item,
-                        local.items[&key.id].lifecycle_changed_at,
-                    )?);
-                    if value.as_ref() == old {
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut edit = Edit::between(key.clone(), old.cloned(), value)?;
-        edit.generation = replay.generations.get(&edit.entity_key()).copied();
-        if key.kind == "last_selected" {
-            if excluded.contains(&Key::v1("item", &key.id)) {
-                continue;
-            }
-            if let Some(raw) = new {
-                let minute: u64 = serde_json::from_slice(raw)?;
-                if let Some(old) = old
-                    && serde_json::from_slice::<u64>(old)? >= minute
-                {
-                    continue;
-                }
-                if let Some(now) = relay_millis {
-                    edit.after = Some(serde_json::to_vec(&minute.min(now / 60_000))?);
-                } else {
-                    edit.stamp = Some(Stamp::Recovered(minute));
-                }
-            } else if local.items.contains_key(&key.id)
-                || !before.contains_key(&Key::v1("item", &key.id))
-            {
-                continue;
-            }
-        }
-        if new.is_none() {
-            deletes.push(edit);
-        } else {
-            edits.push(edit);
-        }
-    }
-    if deletes.is_empty()
-        && !before.keys().any(|key| key.kind == "profile_name")
-        && edits.iter().all(|edit| edit.newer || edit.key.kind == "profile_name")
-    {
-        edits.retain(|edit| edit.newer);
-    }
-    edits.sort_by_cached_key(|edit| match edit.key.kind.as_str() {
-        "profile_name" | "profile_deletion" => (0, 0),
-        "space" => (1, 0),
-        "item" => (2, local.ancestors(&edit.key.id).count()),
-        _ => (3, 0),
-    });
-    let changed = enqueue(tx, &edits)?;
-    Ok(enqueue(tx, &deletes)? || changed)
-}
-
-fn record_journal_position(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch(JOURNAL_CURSOR)?;
-    tx.execute(
-        "INSERT OR REPLACE INTO sync_journal_cursor VALUES (1, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'journal'), 0))",
-        [],
-    )?;
-    Ok(())
-}
-
-fn visible_hold(edit: &Edit) -> bool {
-    edit.key.kind != "last_selected" && !visits(std::slice::from_ref(edit))
-}
-
-fn note_owner_edit(edit: &mut Edit) {
-    if visible_hold(edit) {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default().as_millis() as u64;
-        edit.owner_millis = Some([now, now]);
-    }
-}
-
-fn visits(edits: &[Edit]) -> bool {
-    edits.iter().all(|edit| match edit.key.kind.as_str() {
-        "last_selected" => edit.after.is_some(),
-        "item" => edit.fields == ["kind"] && edit.after.as_deref().is_some_and(|raw| {
-            matches!(records::parse(&edit.key, raw), Ok(Some(Body::Item(item)))
-                if matches!(item.kind, records::ItemBodyKind::Tab { .. }))
-        }),
-        _ => false,
-    })
-}
-
-pub(crate) fn separate_visits(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute(
-        "INSERT OR REPLACE INTO sync_visit_boundary SELECT 1, ordinal FROM sync_outbox ORDER BY ordinal DESC LIMIT 1",
-        [],
-    )?;
-    Ok(())
-}
-
-fn enqueue(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
-    if !edits.is_empty() {
-        tx.execute(
-            "INSERT INTO sync_outbox (intent) VALUES (?1)",
-            [serde_json::to_vec(edits)?],
-        )?;
-    }
-    Ok(!edits.is_empty())
 }
 
 impl Store {
@@ -940,7 +621,7 @@ pub(super) fn cleanup_removed_items(
 
 #[cfg(test)]
 mod purge_tests {
-    use crate::sync::{merge::Batch, wire::Head};
+    use crate::sync::{merge::Batch, wire::{Head, Log}};
     use super::*;
 
     #[test]
@@ -1001,7 +682,7 @@ mod purge_tests {
                 assert!(!deleted_items(&state).contains(id));
             }
             let mut result = after.clone();
-            cleanup_removed_items(&tx, &before, &state, &pending_keys(&tx).unwrap(), &mut result).unwrap();
+            cleanup_removed_items(&tx, &before, &state, &local_keys(&tx).unwrap(), &mut result).unwrap();
             assert!(result.history_purges.is_empty());
         }
     }

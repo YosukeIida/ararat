@@ -62,8 +62,6 @@ final class ArchiveRowView: NSView {
         for view in [icon, title, address, deleteButton, restoreButton] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("\(entry.title), \(Self.displayURL(entry.url))")
-        toolTip = entry.url
         nextKeyView = deleteButton
         deleteButton.nextKeyView = restoreButton
         update(entry: entry)
@@ -105,6 +103,7 @@ final class ArchiveRowView: NSView {
         }
         setAccessibilityLabel("\(entry.title), \(Self.displayURL(entry.url))")
         toolTip = entry.url
+        setAccessibilityHelp(entry.url)
     }
     override func layout() {
         super.layout()

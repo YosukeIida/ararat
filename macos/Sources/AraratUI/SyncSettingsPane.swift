@@ -492,6 +492,7 @@ extension SyncRestoreNotice {
         case .automaticReset: "Tab lost during sync"
         case .localClear: "Tab permanently deleted"
         case .remoteDeletion: url == nil ? "Folder deleted on another Mac" : "Tab deleted on another Mac"
+        case .pageAlreadyOpen: "Page already open on this Mac"
         case .retryDeadline: "Restore not completed"
         }
     }
@@ -502,6 +503,7 @@ extension SyncRestoreNotice {
         case .automaticReset: "“\(title)” was lost during sync before this Mac could send your changes."
         case .localClear: "“\(title)” was already being deleted from Archive when you restored it."
         case .remoteDeletion: "“\(title)” was deleted on another Mac before your change was sent."
+        case .pageAlreadyOpen: "Another Mac deleted the original tab. Its previous name was “\(title)”."
         case .retryDeadline: "“\(title)” couldn’t be restored. Ararat stopped trying to send restores from this Mac after 23 days."
         }
     }
@@ -512,6 +514,7 @@ extension SyncRestoreNotice {
     }
 
     var openableURL: String? {
+        guard reason != .pageAlreadyOpen else { return nil }
         guard let url, url.first?.isWhitespace == false, !url.contains(where: \.isNewline),
               let address = URL(string: url),
               let scheme = address.scheme?.lowercased(), scheme == "https" || scheme == "http",
