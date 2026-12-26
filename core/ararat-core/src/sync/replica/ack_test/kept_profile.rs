@@ -783,6 +783,38 @@ fn shared_folder_location_includes_local_and_recreated_descendants() -> Result<(
 }
 
 #[test]
+fn kept_folder_accounts_for_the_writers_on_each_tab() -> Result<()> {
+    for (members, count, fits) in [(3, 335, true), (4, 335, false), (5, 280, true), (5, 300, false)] {
+        let mut base = workspace();
+        let tab = base.selected("w").unwrap().to_owned();
+        base.create_folder("folder", "Docs", "extra:pinned", 0, std::slice::from_ref(&tab)).unwrap();
+        for i in 1..count {
+            let mut item = base.items[&tab].clone();
+            item.id = format!("tab-{i:05}");
+            item.title = Some(format!("Pinned article {i}"));
+            item.membership.order = format!("V{i:08}z");
+            item.kind = crate::model::ItemKind::Tab {
+                url: format!("https://example.com/articles/{}", item.id),
+                saved_title: Some(format!("Article number {}", item.id)),
+            };
+            base.items.insert(item.id.clone(), item);
+        }
+        let (prior, mut remote) = states(&base, &retire(&base))?;
+        for n in 3..members {
+            let device = [n; 32];
+            remote.advance_verified(Dot { epoch: 1, device, seq: 1 }.into(), &[],
+                Clock { millis: 4, counter: 0, device })?;
+        }
+        let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+        assert_eq!(review.ready(), fits, "{members} Macs, {count} tabs");
+        if !fits {
+            assert_eq!(review.too_large, BTreeSet::from([Key::v1("item", "folder")]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_folder_that_cannot_move_in_one_send_is_not_approvable() -> Result<()> {
     for count in [300, 480, 700, 900] {
         let mut base = workspace();

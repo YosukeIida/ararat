@@ -1242,7 +1242,7 @@ fn preview_state(
     let (batches, mut too_large) = if heads.is_some() {
         prepare_batches(&additions, &shown, &groups)?
     } else {
-        replica_batches(&additions, &shown, &groups, (!choices.kept.is_empty()).then_some(remote_items))?
+        replica_batches(&additions, &shown, &groups, (!choices.kept.is_empty()).then_some(remote_items), remote)?
     };
     too_large.extend(implicit.difference(&original_exclusions).cloned());
     if !choices.kept.is_empty() {
@@ -2141,6 +2141,7 @@ fn replica_batches(
     previous: &Projection,
     rebinds: &BTreeMap<Key, String>,
     shared: Option<&BTreeMap<String, ItemBody>>,
+    state: &State,
 ) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
     let mut batches = Vec::new();
     let mut too_large = BTreeSet::new();
@@ -2152,17 +2153,14 @@ fn replica_batches(
         device: [255; 32],
     };
     for (folder, group) in operation_groups(additions, previous, rebinds, shared)? {
-        let mut cost = 0;
+        let mut fields = Vec::new();
         for mut op in publication_operations(group.clone(), previous, clock)? {
             if folder.is_some() && op.key.kind == "item" {
                 op.verb = Verb::Create;
             }
-            let mut payload = 0;
-            for field in records::expand(&op, previous.get(&op.key).map(Vec::as_slice))? {
-                payload += wire::encode(&field.value()).len() + 256;
-            }
-            cost += (payload + 5).next_multiple_of(1024) + 1024;
+            fields.extend(records::expand(&op, previous.get(&op.key).map(Vec::as_slice))?);
         }
+        let cost = super::replica::initial_size(state, clock, fields, folder.is_some());
         if cost > super::crypto::item::ITEM_LIMIT {
             if let Some(key) = folder {
                 too_large.insert(key);

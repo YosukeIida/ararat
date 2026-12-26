@@ -760,3 +760,74 @@ fn kept_archive_by_pairing() {
 fn kept_archive_by_phrase() {
     kept_archive(true);
 }
+
+fn folder_near_the_limit(members: usize, count: usize) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let mut extra = vec![];
+    for n in 0..members - 2 {
+        let (c, third) = second(&dir, &format!("x{n}"));
+        let j = admit(&a, &mac, &group, &c, &third, dir.join(format!("before-x{n}")).display().to_string());
+        advance(61_000);
+        let preview = |x| j.1.join_replica_preview(c.clone(), j.2.clone(), x, third.clone());
+        let first = preview("{}".into()).unwrap();
+        let (approved, answers) = approve_profiles(&first, DEFAULT_PROFILE, |x| preview(x.clone())).unwrap();
+        j.1.install_replica(c.clone(), j.2.clone(), approved.approval, answers, third.clone()).unwrap();
+        drain(&c, &third, &j.1);
+        advance(61_000);
+        drain(&a, &mac, &group);
+        extra.push((c, third, j));
+    }
+    import(&a, count, "pin-named");
+    converge(&a, &mac, &group, &peer, &other);
+    let old = peer.0.store.replica_local().unwrap().items["folder"].profile_id.unwrap();
+    delete_named_profile(&a);
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let current = leave(&a, &mac, &group, &[&peer.1]);
+    let _ = peer.0.run_replica_sync(peer.1.credential_bytes().unwrap(), other.clone(), true, true);
+    drop(peer);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let backup = dir.join("kept-b").display().to_string();
+    let j = admit(&a, &mac, &current, &b, &other, backup.clone());
+    let preview = |x| j.1.join_replica_preview(b.clone(), backup.clone(), x, other.clone()).unwrap();
+    let mut next = preview("{}".into());
+    for _ in 0..5 {
+        let Some(more) = keep(&next, old, "Local").filter(|_| !next.readiness) else { break };
+        next = preview(more);
+    }
+    let info: serde_json::Value = serde_json::from_str(&next.preview_json).unwrap();
+    if !next.readiness {
+        assert_eq!(info["oversized"][0]["key"]["id"], "folder");
+        return;
+    }
+    j.1.install_replica(b.clone(), backup.clone(), next.approval, info["choices"].to_string(), other.clone()).unwrap();
+    for _ in 0..4 {
+        for s in [(&b, &other, &j.1), (&a, &mac, &current)] {
+            advance(61_000);
+            drain(s.0, s.1, s.2);
+        }
+    }
+    assert_eq!(b.replica_pending().unwrap().edits, 0, "an approved folder was held as oversized");
+    assert_eq!(a.store.replica_local().unwrap().archive().len(), 0);
+}
+
+#[test]
+#[ignore]
+fn kept_folder_of_335_with_three_macs() {
+    folder_near_the_limit(3, 335);
+}
+#[test]
+#[ignore]
+fn kept_folder_of_335_with_four_macs() {
+    folder_near_the_limit(4, 335);
+}
+#[test]
+#[ignore]
+fn kept_folder_of_280_with_five_macs() {
+    folder_near_the_limit(5, 280);
+}
+#[test]
+#[ignore]
+fn kept_folder_of_300_with_five_macs() {
+    folder_near_the_limit(5, 300);
+}

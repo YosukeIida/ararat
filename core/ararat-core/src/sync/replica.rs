@@ -57,7 +57,7 @@ mod retention;
 pub(crate) mod rotation;
 pub use rotation::{RecoveryPlan, RecoveryStep, Recovered, RotationBase, RotationPayload, RotationStatus, RotationStep};
 mod send;
-pub(super) use send::import_conflict;
+pub(super) use send::{import_conflict, initial_size};
 pub use pace::{Limit, SendStatus};
 use reset::{Contacts, Recovery};
 pub use reset::{Contact, Notice, RestoreLoss, Review, StopReason};

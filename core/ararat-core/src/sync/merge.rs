@@ -91,7 +91,7 @@ pub struct State {
     pub(super) entries: Frontiers,
     epoch: u64,
     pub(super) high_water: Clock,
-    positions: Dependencies,
+    pub(super) positions: Dependencies,
 }
 
 impl PartialEq for State {
