@@ -1888,6 +1888,7 @@ fn install_rejoin(
     dir: &std::path::Path,
     map: Map,
     state: State,
+    mut choices: crate::sync::initial::Choices,
 ) -> Result<crate::sync::initial::Preview> {
     let backup = dir.join("backup.sqlite");
     store.sync_backup(backup.clone())?;
@@ -1898,7 +1899,11 @@ fn install_rejoin(
         &encode(&m.sign(&A)?), vec![(public_key(&A), [1; 16]), (other, [2; 16])], &directory, digest(&other),
     )?;
     let creator = Creator { pairing: None, pin, directory, map, state, group: [42; 16], client: &client };
-    let choices = Default::default();
+    let answers = std::mem::take(&mut choices.values);
+    if !answers.is_empty() {
+        choices = creator.preview(&backup, &choices)?.choices;
+        choices.values = answers;
+    }
     let preview = creator.preview(&backup, &choices)?;
     assert!(preview.ready(), "{:?}", preview.review()?);
     creator.install_as(store, &backup, &choices, preview.approved_content, Some(&[]))?;
@@ -1949,7 +1954,7 @@ fn rejoin_selection(split: bool) -> Result<()> {
         shared.delete_space("extra").unwrap();
     }
     publish_rejoin(&mut state, &base, &shared, 2, None)?;
-    install_rejoin(&store, dir.path(), Map::default(), state)?;
+    install_rejoin(&store, dir.path(), Map::default(), state, Default::default())?;
     let view = store.replica_local()?;
     assert_eq!(view.selected("w"), Some(active.as_str()));
     assert_eq!(view.last_selected.get(&active), Some(&at));
@@ -2046,7 +2051,7 @@ fn rejoin_tab(delete: bool, restore: bool) -> Result<()> {
     drop(store);
     let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
     assert!(store.replica_retired()?);
-    let preview = install_rejoin(&store, dir.path(), map, state)?;
+    let preview = install_rejoin(&store, dir.path(), map, state, Default::default())?;
     let view = store.replica_local()?;
     view.check_tree().unwrap();
     if restore {

@@ -432,6 +432,20 @@ func archiveKeyViewQueriesDoNotScrollButFocusDoes() throws {
 }
 
 @Test @MainActor
+func reusedArchiveRowHelpFollowsTheDisplayedTab() {
+    _ = NSApplication.shared
+    let first = archiveEntry("a", "Fold2", "https://example.test/Fold2", "2026-11-02T00:01:00+09:00")
+    let next = archiveEntry("b", "Page Fay1", "https://example.test/Fay1", "2026-11-02T00:02:00+09:00")
+    let row = ArchiveRowView(entry: first, restore: { _ in }, delete: { _ in })
+    let tooltip = SidebarTooltip()
+    tooltip.capture(in: row)
+    #expect(row.accessibilityHelp() == first.url)
+    row.update(entry: next)
+    _ = tooltip.target(at: row)
+    #expect(row.accessibilityHelp() == next.url)
+}
+
+@Test @MainActor
 func archiveRowAnnouncesProfileSelectionAndDispatchesTheSameRestoreID() throws {
     _ = NSApplication.shared
     let library = LibraryView(frame: NSRect(x: 0, y: 0, width: 417, height: 720))

@@ -1410,7 +1410,11 @@ impl Workspace {
         };
         let owner = if stranded { profile.as_ref().and_then(|p| self.logical_profile_id(p.directory())) } else { item.profile_id };
         let space = self.restore_space(&item, owner, profile.as_ref(), stranded)
-            .ok_or_else(|| EditError("No eligible space to restore into.".into()))?;
+            .ok_or_else(|| EditError(if !stranded && profile.as_ref().is_some_and(|p| !self.spaces.iter().any(|s| &s.profile == p)) {
+                "Choose New Space… in this profile before restoring tabs."
+            } else {
+                "No eligible space to restore into."
+            }.into()))?;
         let space_id = space.id.clone();
         let new_profile = space.profile.clone();
         self.place_restored_item(&mut item, space, stranded);
