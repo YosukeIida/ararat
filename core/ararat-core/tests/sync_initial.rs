@@ -38,6 +38,35 @@ const NOW: u64 = 1_796_000_000_000;
 const PAIRING_FAILED: &str = "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.";
 const CAPSULE_UNREADABLE: &str = "This Mac could not open the group's recovery data. Update Ararat on all your Macs, then try again.";
 
+fn shared_state(epoch: &ararat_core::sync::crypto::Epoch, workspace: &Workspace) -> LogState {
+    use ararat_core::sync::{
+        records,
+        wire::{Operation, Verb},
+    };
+    use sync_support::{A, apply, seal};
+    let mut state = LogState::default();
+    let operations = records::project(workspace)
+        .unwrap()
+        .into_iter()
+        .map(|(key, mut body)| {
+            if key.kind == "item" {
+                let mut value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                value["membership"]["hlc"] = serde_json::json!({
+                    "millis": NOW,
+                    "counter": 0,
+                    "node": hex(&sync_support::device(&A)),
+                });
+                body = serde_json::to_vec(&value).unwrap();
+            }
+            let verb = if key.kind == "last_selected" { Verb::Put } else { Verb::Create };
+            Operation { key, verb, body: Some(body) }
+        })
+        .collect();
+    let sealed = seal(&state, epoch, &A, operations, NOW);
+    apply(&mut state, epoch, &sealed, NOW);
+    state
+}
+
 
 
 fn occupied(path: &std::path::Path, label: &str, url: &str) -> (Store, Workspace) {
@@ -409,33 +438,33 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
         key_bindings::KeyCombination,
         model::{ArchiveInfo, ItemKind, Lifecycle, Theme},
     };
-    use sync_support::{A, apply, fixture, seal, store};
-    let (epoch, genesis, _, _) = fixture();
-    let (db, mut remote) = store(
-        &temporary("preview-remote"),
-        &A,
-        &epoch,
-        &genesis,
-        "Default",
-    );
-    db.write_confirmed(
-        remote
-            .create_space("owner", "Same Space", "arc-space")
-            .unwrap(),
-    )
-    .unwrap();
-    db.write_confirmed(
-        remote
-            .create_tab("owner", "https://example.test/one")
-            .unwrap(),
-    )
-    .unwrap();
+    use sync_support::{A, apply, fixture, seal};
+    let (epoch, _, _, _) = fixture();
+    let mut remote = Workspace::default();
+    for op in [
+        Op::Put(Record::ProfileName {
+            directory: "Default".into(),
+            value: ProfileName {
+                name: "Personal".into(),
+                user_renamed: true,
+            },
+        }),
+        Op::Put(Record::ProfileBinding {
+            directory: "Default".into(),
+            profile_id: PROFILE,
+        }),
+    ] {
+        remote.apply(&op);
+    }
+    remote.create_space("owner", "Same Space", "arc-space").unwrap();
+    remote
+        .create_tab("owner", "https://example.test/one")
+        .unwrap();
     let selected = remote.selected("owner").unwrap().to_owned();
-    db.write_confirmed(remote.set_theme(Theme::Dark)).unwrap();
-    db.write_confirmed(remote.set_little_window_open_in(
+    remote.set_theme(Theme::Dark);
+    remote.set_little_window_open_in(
         ararat_core::model::LittleWindowOpenIn::Space("arc-space".into()),
-    ))
-    .unwrap();
+    );
     let binding = Record::KeyBinding {
         command: "force_reload".into(),
         key: Some(KeyCombination {
@@ -446,16 +475,8 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
             shift: true,
         }),
     };
-    remote.apply(&Op::Put(binding.clone()));
-    db.write_confirmed(vec![Op::Put(binding)]).unwrap();
-    while let Some(blob) = db
-        .seal_sync(epoch.clone(), zeroize::Zeroizing::new(A), NOW)
-        .unwrap()
-    {
-        db.receive_sync(epoch.clone(), blob.header.name, blob.raw, NOW)
-            .unwrap();
-    }
-    let state = db.sync_state().unwrap();
+    remote.apply(&Op::Put(binding));
+    let state = shared_state(&epoch, &remote);
     let mut local = remote.clone();
     local.set_theme(Theme::Light);
     local.apply(&Op::Put(Record::KeyBinding {
@@ -665,9 +686,24 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
 #[test]
 fn matching_arc_order_needs_no_question_or_edit() {
     use ararat_core::import::{arc_sidebar, bind_imported_items};
-    use sync_support::{A, fixture, store};
-    let (epoch, genesis, _, _) = fixture();
-    let (db, mut local) = store(&temporary("order-preview"), &A, &epoch, &genesis, "Default");
+    use sync_support::fixture;
+    let (epoch, _, _, _) = fixture();
+    let mut local = Workspace::default();
+    for op in [
+        Op::Put(Record::ProfileName {
+            directory: "Default".into(),
+            value: ProfileName {
+                name: "Personal".into(),
+                user_renamed: true,
+            },
+        }),
+        Op::Put(Record::ProfileBinding {
+            directory: "Default".into(),
+            profile_id: PROFILE,
+        }),
+    ] {
+        local.apply(&op);
+    }
     let mut source: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/arc-sidebar-synthetic.json")).unwrap();
     let c = &mut source["sidebar"]["containers"][1];
@@ -688,11 +724,7 @@ fn matching_arc_order_needs_no_question_or_edit() {
     for (id, key) in [("folder-docs", "V"), ("split-1", "l"), ("tab-a", "V"), ("tab-b", "l")] {
         frozen.items.get_mut(id).unwrap().membership.order = key.into();
     }
-    db.write_confirmed(frozen.to_ops()).unwrap();
-    while let Some(blob) = db.seal_sync(epoch.clone(), zeroize::Zeroizing::new(A), NOW).unwrap() {
-        db.receive_sync(epoch.clone(), blob.header.name, blob.raw, NOW).unwrap();
-    }
-    let state = db.sync_state().unwrap();
+    let state = shared_state(&epoch, &frozen);
     for ws in [&frozen, &local] {
         let p = initial::preview(epoch.group(), ws, &state, &Choices::default()).unwrap();
         eprintln!(

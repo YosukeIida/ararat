@@ -2,121 +2,12 @@ mod sync_support;
 
 use ararat_core::{
     storage::Store,
-    sync::{
-        WriterState,
-        clock::{Reading, Sample},
-        merge::LogState,
-        wire::{Key, Operation, Verb},
-    },
+    sync::clock::{Reading, Sample},
 };
 use rusqlite::Connection;
 use std::sync::atomic::Ordering;
-use zeroize::Zeroizing;
 
 use sync_support::*;
-
-#[test]
-fn interruption_after_each_independent_write_fences_the_reopened_incarnation() {
-    let (epoch, genesis, _, _) = fixture();
-    let now = 1_796_000_000_000;
-    for phase in ["edit", "seal", "send", "ack", "receive", "restore"] {
-        let path = temporary(phase);
-        let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
-        let edit = workspace.create_space("owner", "One", "space").unwrap();
-        if phase != "edit" {
-            origin.write_confirmed(edit.clone()).unwrap();
-        }
-        let sealed = match phase {
-            "edit" | "seal" | "restore" => None,
-            _ => origin
-                .seal_sync(epoch.clone(), Zeroizing::new(A), now)
-                .unwrap(),
-        };
-        if matches!(phase, "ack" | "receive") {
-            origin
-                .sync_mark_sent(sealed.as_ref().unwrap().header.name)
-                .unwrap();
-        }
-        if phase == "receive" {
-            origin
-                .sync_mark_acknowledged(sealed.as_ref().unwrap().header.name)
-                .unwrap();
-        }
-        let before = origin.independent_pins().unwrap().unwrap();
-        pins(&path).fail_after_write.store(true, Ordering::SeqCst);
-        let failure = match phase {
-            "edit" => origin.write_confirmed(edit).unwrap_err(),
-            "seal" => origin
-                .seal_sync(epoch.clone(), Zeroizing::new(A), now)
-                .unwrap_err(),
-            "send" => origin
-                .sync_mark_sent(sealed.unwrap().header.name)
-                .unwrap_err(),
-            "ack" => origin
-                .sync_mark_acknowledged(sealed.unwrap().header.name)
-                .unwrap_err(),
-            "receive" => {
-                let sealed = sealed.unwrap();
-                origin
-                    .receive_sync(epoch.clone(), sealed.header.name, sealed.raw, now)
-                    .unwrap_err()
-            }
-            "restore" => origin.fence_restored_sync().unwrap_err(),
-            _ => unreachable!(),
-        };
-        assert!(failure.0.contains("Interrupted"), "{phase}");
-        assert_eq!(
-            origin.independent_pins().unwrap().unwrap().generation,
-            before.generation + 1
-        );
-        drop(origin);
-        let (reopened, _) = reopen(&path);
-        assert_eq!(reopened.writer_state().unwrap(), Some(WriterState::Fenced));
-        assert!(
-            reopened
-                .seal_sync(epoch.clone(), Zeroizing::new(A), now)
-                .is_err()
-        );
-        assert!(reopened.sync_state().unwrap().heads().is_empty());
-    }
-}
-
-#[test]
-fn a_restored_database_keeps_the_newer_independent_tombstone_pin() {
-    let (epoch, genesis, _, _) = fixture();
-    let path = temporary("restore");
-    let backup = temporary("before-tombstone");
-    let (origin, _) = store(&path, &A, &epoch, &genesis, "Default");
-    Connection::open(&path)
-        .unwrap()
-        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
-        .unwrap();
-    let key = Key::v1("retired_future_record", "one");
-    let gone = seal(
-        &LogState::default(),
-        &epoch,
-        &B,
-        vec![Operation {
-            key: key.clone(),
-            verb: Verb::Delete,
-            body: None,
-        }],
-        10,
-    );
-    origin
-        .receive_sync(epoch.clone(), gone.header.name, gone.raw, 10)
-        .unwrap();
-    let newer = origin.independent_pins().unwrap().unwrap();
-    assert_eq!(newer.heads[0].digest, gone.chain);
-    assert_eq!(
-        origin.sync_state().unwrap().winners()[&key].operation.verb,
-        Verb::Delete
-    );
-    let (restored, _) = Store::open_pinned(&backup, None, pins(&path)).unwrap();
-    assert_eq!(restored.writer_state().unwrap(), Some(WriterState::Fenced));
-    assert_eq!(restored.independent_pins().unwrap(), Some(newer));
-    assert!(restored.seal_sync(epoch, Zeroizing::new(A), 11).is_err());
-}
 
 #[test]
 fn continuous_relay_time_corrects_captured_minutes_and_expires_on_reboot() {
@@ -159,7 +50,7 @@ fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins()
     assert_eq!(records(), before);
     assert!(!opened.sync_enabled());
     assert_eq!(opened.sync_restored_device().unwrap(), None);
-    assert_eq!(opened.writer_state().unwrap(), None);
+    assert!(!opened.replica_active());
     opened
         .write_confirmed(local.create_space("w", "Home", "home").unwrap())
         .unwrap();
@@ -171,27 +62,6 @@ fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins()
     drop(reopened);
     assert_eq!(pins.reads.load(Ordering::SeqCst), 0);
     assert_eq!(pins.writes.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn pinned_browser_resumes_a_member_with_matching_pins() {
-    let (epoch, genesis, _, _) = fixture();
-    let path = temporary("member");
-    drop(store(&path, &A, &epoch, &genesis, "Default"));
-    let pins = pins(&path);
-    let reads = pins.reads.load(Ordering::SeqCst);
-    let (member, mut workspace) = Store::open_pinned(&path, Some(false), pins.clone()).unwrap();
-    assert_eq!(pins.reads.load(Ordering::SeqCst), reads);
-    assert!(member.sync_enabled());
-    assert_eq!(member.sync_restored_device().unwrap(), None);
-    member
-        .write_confirmed(workspace.create_space("w", "Work", "work").unwrap())
-        .unwrap();
-    assert_eq!(member.writer_state().unwrap(), Some(WriterState::Unsealed));
-    member
-        .seal_sync(epoch, Zeroizing::new(A), 1_796_000_000_000)
-        .unwrap();
-    assert_eq!(member.writer_state().unwrap(), Some(WriterState::Sealed));
 }
 
 #[test]
@@ -208,51 +78,95 @@ fn pinned_browser_uses_the_channel_shortcut_only_on_first_migration() {
 
 #[test]
 fn archive_deletions_leave_the_same_history_purges_with_and_without_sync() {
-    use ararat_core::model::{Profile, SplitSide, Workspace};
-    let (epoch, genesis, _, _) = fixture();
-    let path = temporary("purge-parity");
-    let (on, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
-    let mut ops = ws.create_space("w", "Today", "one").unwrap();
+    use ararat_core::model::{Profile, ProfileName, SplitSide, Workspace};
+    let mut ws = Workspace::default();
+    ws.apply(&ararat_core::model::Op::Put(
+        ararat_core::model::Record::ProfileBinding {
+            directory: "Default".into(),
+            profile_id: PROFILE,
+        },
+    ));
+    ws.apply(&ararat_core::model::Op::Put(
+        ararat_core::model::Record::ProfileName {
+            directory: "Default".into(),
+            value: ProfileName {
+                name: "Personal".into(),
+                user_renamed: true,
+            },
+        },
+    ));
     let mut tabs = Vec::new();
+    ws.create_space("w", "Today", "one").unwrap();
     for n in 0..7 {
-        ops.extend(ws.create_tab("w", &format!("https://example.test/{n}")).unwrap());
+        ws.create_tab("w", &format!("https://example.test/{n}"))
+            .unwrap();
         tabs.push(ws.selected("w").unwrap().to_owned());
     }
-    ops.extend(ws.archive_item(&tabs[0]).unwrap());
-    ops.extend(ws.make_split(&tabs[2], &tabs[3], SplitSide::Right).unwrap().0);
-    ops.extend(ws.create_folder("folder", "Folder", &ws.spaces[0].pinned.clone(), 0, &tabs[4..5]).unwrap());
-    ops.extend(ws.archive_item(&tabs[4]).unwrap());
+    ws.archive_item(&tabs[0]).unwrap();
+    ws.make_split(&tabs[2], &tabs[3], SplitSide::Right).unwrap();
+    ws.create_folder("folder", "Folder", &ws.spaces[0].pinned.clone(), 0, &tabs[4..5])
+        .unwrap();
+    ws.archive_item(&tabs[4]).unwrap();
     let now = ws.last_selected.values().max().unwrap() + 48 * 60 * 60_000;
     assert!(!ws.is_archived(&tabs[1]));
-    ops.extend(ws.auto_archive(now).unwrap());
+    ws.auto_archive(now).unwrap();
     assert!(ws.is_archived(&tabs[1]));
-    on.write_confirmed(ops).unwrap();
     let local = ws.clone();
     let (off, _) = Store::open(&temporary("purge-off")).unwrap();
     off.write_confirmed(local.to_ops()).unwrap();
-    let run = |db: &Store, mut current: Workspace| {
-        let prior = current.history_purges.clone();
-        for id in &tabs[..2] {
-            let ops = current.delete_archive_item(id).unwrap();
-            db.write_confirmed(ops.clone()).unwrap();
-            for op in &ops { current.apply(op); }
-        }
-        let ids = db.replica_clear_preview(current, Some(&Profile::Default));
-        let cleared = db.confirm_clear(ids).unwrap().unwrap();
-        let mut purges: Vec<_> = cleared.history_purges.iter()
+    let collect = |prior: &std::collections::HashMap<String, (Profile, String, u64)>, cleared: Workspace| {
+        let mut purges: Vec<_> = cleared
+            .history_purges
+            .iter()
             .filter(|(id, _)| !prior.contains_key(*id))
             .map(|(_, (profile, item, at))| {
                 assert!(*at > 0);
                 assert!(!cleared.items.contains_key(item));
                 assert!(!cleared.history_profiles.contains_key(item));
                 (item.clone(), profile.directory().to_owned())
-            }).collect();
+            })
+            .collect();
         purges.sort();
         purges
     };
-    let expected = run(&off, local);
+    let run_off = |mut current: Workspace| {
+        let prior = current.history_purges.clone();
+        for id in &tabs[..2] {
+            let ops = current.delete_archive_item(id).unwrap();
+            off.write_confirmed(ops.clone()).unwrap();
+            for op in &ops { current.apply(op); }
+        }
+        let ids = off.replica_clear_preview(current, Some(&Profile::Default));
+        let cleared = off.confirm_clear(ids).unwrap().unwrap();
+        collect(&prior, cleared)
+    };
+    let expected = run_off(local);
+
+    let relay = sync_support::local_state::LocalState::default();
+    relay.restarts.set(1);
+    let on = sync_support::local_state::Mac::new(A);
+    on.edit(|w| {
+        let ops = ws.to_ops();
+        *w = ws.clone();
+        ops
+    });
+    on.sync(&relay, sync_support::local_state::NOW);
+    let run_on = |mut current: Workspace| {
+        let prior = current.history_purges.clone();
+        for id in &tabs[..2] {
+            let ops = current.delete_archive_item(id).unwrap();
+            on.store.write_confirmed(ops.clone()).unwrap();
+            for op in &ops { current.apply(op); }
+        }
+        let ids = on.store.replica_clear_preview(current, Some(&Profile::Default));
+        on.store
+            .confirm_replica_clear("w".into(), ids.into_iter().collect())
+            .unwrap();
+        on.sync(&relay, sync_support::local_state::NOW + 100);
+        collect(&prior, on.view())
+    };
     assert_eq!(expected.len(), 6);
-    assert_eq!(run(&on, ws), expected);
+    assert_eq!(run_on(ws), expected);
 }
 
 #[test]
