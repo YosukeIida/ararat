@@ -1,5 +1,5 @@
 use super::*;
-use crate::sync::initial::{self, Preview};
+use crate::sync::initial::Preview;
 
 #[derive(Serialize, Deserialize)]
 struct Publish {
@@ -105,55 +105,6 @@ impl Store {
         }
         Ok(self.pins_without_installation()?.map(|pins| pins.device))
     }
-}
-
-pub(super) fn write_local(
-    tx: &Transaction<'_>,
-    ops: &[Op],
-    platform: Option<&dyn PinStorage>,
-) -> Result<()> {
-    let publishing: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sync_initial_publish)",
-        [],
-        |row| row.get(0),
-    )?;
-    if !publishing {
-        return storage::write_ops(tx, ops, true);
-    }
-    let before = initial::project_archive(&storage::load(tx)?, None, &BTreeSet::new())?;
-    storage::write_ops(tx, ops, true)?;
-    let after = initial::project_archive(&storage::load(tx)?, Some(&before), &BTreeSet::new())?;
-    let changed: BTreeSet<_> = before
-        .keys()
-        .chain(after.keys())
-        .filter(|key| before.get(*key) != after.get(*key))
-        .filter(|key| key.kind != "key_binding" || crate::key_bindings::known_command(&key.id))
-        .cloned()
-        .collect();
-    let edits = changed
-        .into_iter()
-        .map(|key| {
-            let mut edit = Edit::between(
-                key.clone(),
-                before.get(&key).cloned(),
-                after.get(&key).cloned(),
-            )?;
-            if key.kind == "last_selected"
-                && let Some(raw) = &edit.after
-            {
-                edit.stamp = Some(Stamp::capture(platform.and_then(PinStorage::clock), raw)?);
-            }
-            note_owner_edit(&mut edit);
-            Ok(edit)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if !edits.is_empty() {
-        tx.execute(
-            "INSERT INTO sync_initial_edit (body) VALUES (?1)",
-            [serde_json::to_vec(&edits)?],
-        )?;
-    }
-    Ok(())
 }
 
 pub(in crate::sync) fn local_keys(tx: &Connection) -> Result<BTreeSet<Key>> {

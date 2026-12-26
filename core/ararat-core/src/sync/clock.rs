@@ -54,12 +54,3 @@ pub(super) enum Stamp {
     Captured(Reading),
     Recovered(u64),
 }
-
-impl Stamp {
-    pub(super) fn capture(reading: Option<Reading>, raw: &[u8]) -> serde_json::Result<Self> {
-        Ok(match reading {
-            Some(reading) => Self::Captured(reading),
-            None => Self::Recovered(serde_json::from_slice(raw)?),
-        })
-    }
-}
