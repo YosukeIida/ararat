@@ -915,6 +915,7 @@ private let syncFailures: [(error: CoreError, automatic: Bool, temporaryInvitati
     (.Store(message: "Signed roster no longer admits this device"), false, false),
     (.Store(message: "Local sync clock is ahead of relay time"), false, false),
     (.Store(message: "Invalid invitation"), false, false),
+    (.Store(message: "Invitation has already consumed its one pairing attempt"), false, false),
     (.Store(message: "The pairing invitation expired."), false, false),
     (.Store(message: "Relay returned HTTP 401"), false, false),
     (.Store(message: "Relay returned HTTP 403"), false, false),
@@ -1146,6 +1147,14 @@ func sponsorRecoversAfterPairingFailure() async throws {
         let expected: String
         switch reason {
         case _ where temporary: expected = interrupted
+        case "The pairing invitation expired.":
+            expected = "Pairing failed. The invitation expired. Create a new invitation and try again."
+        case "Invitation has already consumed its one pairing attempt":
+            expected = "Pairing failed. This invitation was already used. Create a new invitation and try again."
+        case "Invalid invitation":
+            expected = "Pairing failed. The invitation is invalid. Create a new invitation and try again."
+        case "Sync must finish before adding another Mac":
+            expected = "Pairing failed. Wait for sync to finish, then create a new invitation."
         case "Pairing authentication failed", "Invalid invitation or eight-digit code":
             expected = "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
         case "Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 426",
@@ -1153,7 +1162,7 @@ func sponsorRecoversAfterPairingFailure() async throws {
             expected = "Pairing failed. " + SyncSettingsPane.statusMessage(reason)
             var duplicate = model.status
             duplicate.error = reason
-            #expect(SyncSettingsPane.invitationMessage(duplicate) == "Pairing failed.")
+            #expect(SyncSettingsPane.invitationMessage(duplicate) == "Pairing failed. Try again once this Mac can sync.")
         default: expected = "Pairing failed. Create a new invitation and try again."
         }
         #expect(SyncSettingsPane.invitationMessage(model.status) == expected)
@@ -4451,7 +4460,8 @@ func cancelRecoveryWithChangedPhrase() async throws {
     #expect(SyncSettingsPane.statusMessage("Sync group is full") == "This group already has 8 Macs. Remove one under Devices, then create a new invitation.")
     #expect(SyncSettingsPane.statusMessage("Recovery needs a free slot or an explicit removal") == "This group already has 8 Macs. Select a Mac you no longer use, then continue.")
     let expired = "The pairing invitation expired."
-    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == expired)
+    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == "The invitation expired. Create a new invitation and try again.")
+    #expect(SyncSettingsPane.statusMessage("Pairing invitation expired") == "The invitation expired. Create a new invitation and try again.")
 }
 
 @Test func approvedPairingWaitsOnlyWhileTheInvitationCanStillWork() {

@@ -404,6 +404,14 @@ public struct WorkspaceSyncStatus: Sendable {
             "Ararat could not read a sync record. Update Ararat on both Macs and try again."
         case "Relay request failed":
             "Can’t reach the sync server. Check your internet connection and try syncing again."
+        case "Pairing invitation expired", "The pairing invitation expired.":
+            "The invitation expired. Create a new invitation and try again."
+        case "Invitation has already consumed its one pairing attempt":
+            "This invitation was already used. Create a new invitation and try again."
+        case "Invalid invitation":
+            "The invitation is invalid. Create a new invitation and try again."
+        case "Sync must finish before adding another Mac":
+            "Wait for sync to finish, then create a new invitation."
         case "Invalid invitation or eight-digit code":
             "Enter the eight-digit code shown on the other Mac."
         case "Pairing authentication failed",
