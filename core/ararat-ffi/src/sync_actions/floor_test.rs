@@ -564,7 +564,7 @@ fn resume_after_a_cut(n: i64) {
     advance(61_000);
     let first = seats[1].w.run_replica_sync(seats[1].k.clone(), seats[1].m.clone(), true, true);
     seats[1].m.before.lock().unwrap().take();
-    assert!(!matches!(first, Ok(ref s) if matches!(s.progress, SyncReplicaProgress::Rotated { .. })));
+    assert!(matches!(first, Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })));
     assert_eq!(seats[1].w.replica_pending().unwrap().edits, 1);
     seats[1].w.store.flush().unwrap();
     seats[1].w = open(&dir.join("b.sqlite"), seats[1].m.clone());

@@ -450,6 +450,9 @@ impl WorkspaceStore {
                 Ok(())
             })?;
             if replica.forked() && !replica.retired() && replica.replaced_by().is_none() {
+                if replica.rotation_conflict() && matches!(result, Err(StoreError(_, StoreFailure::TemporaryNetwork | StoreFailure::Http(429, _)))) {
+                    result?;
+                }
                 return Err(StoreError("Sync stopped because the history conflicts with this Mac. Edits are saved here.".into(), StoreFailure::SyncReview));
             }
             replica.refresh_pending()?;
