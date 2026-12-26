@@ -961,6 +961,20 @@ impl Replica<'_> {
         }
         if !ancestors.is_empty() || !closing.is_empty() {
             let mut workspace = self.image.shared_tree(&closing)?;
+            if !closing.is_empty() {
+                for intent in &self.image.queue {
+                    if !matches!(intent.action, Action::Edit) || intent.plan == Plan::Archive { continue; }
+                    for (op, before) in intent.ops.iter().zip(&intent.before) {
+                        if op.key.kind != "item" || cycle_items.contains(&op.key.id) { continue; }
+                        if let Some(next) = item_body(&op.key, op.body.as_deref())?
+                            && item_body(&op.key, before.as_deref())?.and_then(|old| old.membership.parent) != next.membership.parent
+                            && let Some(item) = workspace.items.get_mut(&op.key.id)
+                        {
+                            item.membership = next.membership;
+                        }
+                    }
+                }
+            }
             let moves = closing.iter().enumerate().map(|(i, op)| (op.key.id.clone(), i)).collect();
             for action in workspace.repair_tree_with_pending(&moves) {
                 if let crate::model::Op::Put(crate::model::Record::Item(item)) = action

@@ -644,3 +644,37 @@ fn cycle_repair_survives_restart_and_retry_with_the_split_intact() {
         }
     }
 }
+
+#[test]
+fn two_unsent_moves_keep_the_places_shown_before_sending() {
+    for [first, middle, last] in [["c", "d", "e"], ["e", "d", "c"]] {
+        for (count, delivery, paced) in [
+            (2, Delivery::Acknowledged, false),
+            (3, Delivery::LostRequest, false),
+            (3, Delivery::LostReceipt, true),
+        ] {
+            let mut world = World::new(count);
+            for id in [first, middle, last] {
+                world.macs[0].edit(|w| w.create_folder(id, id, "home:pinned", 0, &[]).unwrap());
+            }
+            world.settle().unwrap();
+            world.macs[0].edit(|w| w.move_item(first, last, 0, false).unwrap());
+            world.macs[0].edit(|w| w.move_item(middle, first, 0, false).unwrap());
+            world.macs[1].edit(|w| w.move_item(last, middle, 0, false).unwrap());
+            world.macs[1].edit(|w| w.move_item(last, first, 0, false).unwrap());
+            world.send(1);
+            if paced {
+                world.macs[0].store().with_replica(|r| r.schedule(world.clock / 1000, false)).unwrap();
+            }
+            world.sync_with(0, delivery).unwrap();
+            world.reopen(0);
+            let before = places(&world.macs[0].workspace);
+            world.converge().unwrap();
+            assert_eq!(places(&world.macs[0].workspace), before);
+            for mac in &world.macs {
+                assert_eq!(parent(mac, first).as_deref(), Some(last));
+                assert_eq!(parent(mac, middle).as_deref(), Some(first));
+            }
+        }
+    }
+}
