@@ -1,10 +1,10 @@
 ---
 id: TASK-234
 title: 時計がずれた Mac が，ほかの Mac のタブを早く，または遅く Archive に入れる
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-25T22:48:30Z'
-updated_date: '2026-12-26T02:44:48Z'
+updated_date: '2026-12-26T03:20:11Z'
 labels:
   - unit:activity-clock
 dependencies: []
@@ -20,7 +20,7 @@ TASK-214 の試験の移し替えで見つかった（reports/world-failures-2-f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 時計が 2 日進んだ，または遅れた Mac があっても，どの Mac のタブも，正しい時計の時と同じ時に Archive に入る
+- [x] #1 時計が 2 日進んだ，または遅れた Mac があっても，どの Mac のタブも，正しい時計の時と同じ時に Archive に入る
 - [ ] #2 時計が進んだ時に選んだタブの時刻が，時計を直した後に残り続けない
 <!-- AC:END -->
 
@@ -42,4 +42,6 @@ TASK-214 の試験の移し替えで見つかった（reports/world-failures-2-f
 2026-12-26: 4 回目の直し（activity-clock-4，e3524f8f まで）で，レビューの 2 件と中継の 5 件，乱数の種 1098803 が直った．develop と合わせた候補 gate030（f0774e74）で全試験を実行中（乱数 1098900）．Codex が最後のレビュー中（activity-clock-review-3）
 
 2026-12-26: 最後のレビュー（reports/activity-clock-review-3.txt）で，前の 2 件は直っていた．新しく見つかった 2 件（A3，A4）は，未来の時刻が共有されていた時だけで，今の develop より悪くならず，戻せるので，統合を止めない（TASK-239 に積んだ）．全試験の合格を待って統合する
+
+2026-12-26: develop に統合した（931c3fb9）．候補の全試験は Rust 1569，中継 1084 と直した試験 1，乱数 1098900 から 40 種が合格．条件 2 の，時計を直した後に未来の時刻が残る場合は TASK-239
 <!-- SECTION:NOTES:END -->
