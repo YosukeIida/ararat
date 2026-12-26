@@ -572,11 +572,11 @@ impl WorkspaceStore {
     }
 
     pub fn dismiss_replica_restores(&self, first: u64, count: u64) -> Result<Option<SyncRestoreNotice>, CoreError> {
-        let workspace = self.workspace.lock().unwrap();
-        Ok(self.store.with_replica(|replica| {
+        let (first, notices) = self.store.with_replica(|replica| {
             replica.dismiss_restores(first, count)?;
-            Ok(restore_notice(replica.restore_offset(), replica.notices(), &workspace))
-        })?)
+            Ok((replica.restore_offset(), replica.notices().to_vec()))
+        })?;
+        Ok(restore_notice(first, &notices, &self.workspace.lock().unwrap()))
     }
 
     pub fn dismiss_replica_match(&self) -> Result<(), CoreError> {
