@@ -971,3 +971,99 @@ impl SyncPairingSponsor {
         self.start(ke1.clone(), key.clone(), now)
     }
 }
+
+fn previous_writer(
+    credentials: Option<Vec<u8>>, deployment: &SyncDeployment,
+) -> Result<Option<(Device, u64)>, CoreError> {
+    let Some(bytes) = credentials else { return Ok(None) };
+    let old = Credentials::read(bytes)?;
+    if old.origin != deployment.origin || old.operator.as_slice() != deployment.operator.as_slice() {
+        return Err(invalid("Check the sync server origin and operator public key against the previous deployment."));
+    }
+    Ok(Some((old.device_keys().candidate()?.id, old.epoch)))
+}
+
+#[uniffi::export]
+impl WorkspaceStore {
+    pub fn is_phrase_copy(&self, credentials: Vec<u8>) -> Result<bool, CoreError> {
+        let keys = Credentials::read(credentials)?;
+        Ok(self.store.is_phrase_copy(keys.device_keys().candidate()?.id, keys.epoch)?)
+    }
+
+    pub fn prepare_new_group(
+        &self, deployment: SyncDeployment, credentials: Option<Vec<u8>>, backup: String,
+        staged: Option<Vec<u8>>, creation: Option<Vec<u8>>,
+    ) -> Result<Arc<SyncGenesisAction>, CoreError> {
+        self.admit(true)?;
+        let generation = sync_fixed(deployment.generation.clone())?;
+        let operator = sync_fixed(deployment.operator.clone())?;
+        self.store.check_new_group(generation, previous_writer(credentials, &deployment)?)?;
+        if let Some(bytes) = staged {
+            let keys = Credentials::read(bytes)?;
+            if keys.generation == generation {
+                if keys.operator != operator || keys.origin != deployment.origin {
+                    return Err(invalid("Use the same deployment as the approved request."));
+                }
+                let genesis = Genesis::resume_creation(
+                    &creation.ok_or_else(|| invalid("Missing approved creation request."))?,
+                    &operator, keys.device_keys(), EpochSecrets {
+                        content: Zeroizing::new(keys.content), recovery: Zeroizing::new(keys.recovery),
+                    },
+                )?;
+                if genesis.request.group != keys.group || genesis.request.generation != generation
+                    || genesis.request.origin != deployment.origin {
+                    return Err(invalid("The approved request does not match this Mac."));
+                }
+                self.initial_sync_backup(backup.clone())?;
+                return Ok(Arc::new(SyncGenesisAction { genesis, backup: backup.into() }));
+            }
+        }
+        self.prepare_replica_genesis(deployment.origin, deployment.generation, backup, "{}".into())
+    }
+
+    pub fn finish_new_group(&self, credentials: Vec<u8>) -> Result<bool, CoreError> {
+        Ok(self.store.finish_new_group(sync_fixed(sync_credential_device(credentials)?)?)?)
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncApprovedCreation {
+    pub credentials: Vec<u8>,
+    pub creation: Vec<u8>,
+}
+
+#[uniffi::export]
+impl SyncGenesisAction {
+    pub fn approve_new_group(
+        &self, deployment: SyncDeployment, proof: Vec<u8>,
+    ) -> Result<SyncApprovedCreation, CoreError> {
+        let request = &self.genesis.request;
+        if request.origin != deployment.origin || request.generation.as_slice() != deployment.generation.as_slice() {
+            return Err(invalid("The deployment changed. Export a new request."));
+        }
+        let operator = sync_fixed(deployment.operator)?;
+        let signature = request.import_signature(&operator, &proof)?;
+        Ok(SyncApprovedCreation {
+            credentials: self.provisioned(operator)?.credential_bytes()?,
+            creation: self.genesis.create_body(&operator, &signature)?,
+        })
+    }
+
+    pub fn start_new_group(
+        &self, workspace: Arc<WorkspaceStore>, credentials: Option<Vec<u8>>, deployment: SyncDeployment,
+        proof: Vec<u8>, platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        workspace.admit(true)?;
+        if platform.recovery_read()?.is_some() { return Err(invalid("Finish the pending recovery first")); }
+        let previous = previous_writer(credentials, &deployment)?;
+        workspace.store.check_new_group(self.genesis.request.generation, previous)?;
+        if !workspace.store.replica_backup_matches(&self.backup)? {
+            return Err(invalid("Your workspace changed. Export the request again to include your edits."));
+        }
+        let group = self.confirm_replica_provision(deployment.operator, proof, platform.clone())?;
+        group.with_join(&workspace, &Platform(platform), true, |creator| {
+            creator.start_new_group(&workspace.store, &self.backup, previous)?;
+            Ok(())
+        })
+    }
+}

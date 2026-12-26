@@ -21,6 +21,7 @@ pub fn advance(ms: u64) {
 
 const GENERATION: [u8; 16] = [43; 16];
 const OPERATOR: [u8; 32] = [66; 32];
+static NEW_GENERATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SECOND_GROUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn send(
     method: &str,
@@ -38,6 +39,9 @@ fn send(
         "{method} {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\nX-Test-Clock: {}\r\n",
         NOW.load(SeqCst)
     );
+    if NEW_GENERATION.load(SeqCst) {
+        m.push_str("X-Test-New-Generation: 1\r\n");
+    }
     if SECOND_GROUP.load(SeqCst) {
         m.push_str("X-Test-Second-Group: 1\r\n");
     }
@@ -1512,7 +1516,7 @@ fn admit(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction>, 
     let sponsor = restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
     let (channel, proof, device, id) = pair_offer(a, mac, &sponsor, b, other);
     channel.admit_replica(a.clone(), proof, sponsor, mac.clone()).unwrap();
-    let paired = device.finish_pairing(b.clone(), loopback().into(), GENERATION.to_vec(), public_key(&OPERATOR).to_vec(), id, other.clone()).unwrap();
+    let paired = device.finish_pairing(b.clone(), loopback().into(), group.deployment().generation, public_key(&OPERATOR).to_vec(), id, other.clone()).unwrap();
     (b.clone(), paired, backup)
 }
 
@@ -11107,4 +11111,193 @@ fn archive_open_cost() {
             eprintln!("sample {} {} {}", ids.len(), open.as_micros(), delete.as_micros());
         }
     }
+}
+
+#[test]
+#[ignore]
+fn new_group_without_keys() { restart_group("missing"); }
+
+#[test]
+#[ignore]
+fn new_group_before_phrase_change() { restart_group("before"); }
+
+#[test]
+#[ignore]
+fn new_group_during_phrase_change() { restart_group("during"); }
+
+#[test]
+#[ignore]
+fn new_group_after_removal() { restart_group("removed"); }
+
+#[test]
+#[ignore]
+fn new_group_after_replacement() { restart_group("replaced"); }
+
+fn restart_group(case: &str) {
+    let (owner, first, dir, old) = creator();
+    let mut keys = old.credential_bytes().unwrap();
+    let mut deployment = old.deployment();
+    deployment.generation = vec![44; 16];
+    let backup = |name: &str| dir.join(name).display().to_string();
+    assert!(owner.prepare_new_group(deployment.clone(), Some(keys.clone()), backup("active"), None, None).is_err());
+    let path = dir.join("copy.sqlite");
+    let (a, mac, previous, path) = if case == "replaced" {
+        owner.initial_sync_backup(path.display().to_string()).unwrap();
+        let copy = Arc::new(Mac::default());
+        let restored = open(&path, copy.clone());
+        let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+        restored.replace_replica_writer(keys.clone(), review, copy).unwrap();
+        advance(61_000);
+        assert!(owner.run_replica_sync(keys.clone(), first.clone(), true, true).is_err());
+        assert!(owner.replica_retired().unwrap());
+        (owner, first, Some(keys), dir.join("a.sqlite"))
+    } else if case == "removed" {
+        let (b, other) = second(&dir, "b");
+        let peer = admit(&owner, &first, &old, &b, &other, backup("before-b"));
+        install(&peer, &other).unwrap();
+        split_test::drain(&b, &other, &peer.1);
+        split_test::drain(&owner, &first, &old);
+        remove_and_switch(&owner, &first, &old, &[peer.1.device.keys.candidate().unwrap().id]);
+        let credentials = peer.1.credential_bytes().unwrap();
+        assert!(peer.0.run_replica_sync(credentials.clone(), other.clone(), true, true).is_err());
+        assert!(peer.0.replica_retired().unwrap());
+        (peer.0, other, Some(credentials), dir.join("b.sqlite"))
+    } else {
+        if case != "during" { owner.initial_sync_backup(path.display().to_string()).unwrap(); }
+        let mac = Arc::new(Mac::default());
+        if case != "missing" {
+            remove_and_switch(&owner, &first, &old, &[]);
+            advance(61_000);
+            let step = owner.run_replica_sync(keys.clone(), first.clone(), true, true).unwrap();
+            let SyncReplicaProgress::Rotated { credentials } = step.progress else { panic!() };
+            keys = credentials;
+            if case == "during" { owner.initial_sync_backup(path.display().to_string()).unwrap(); }
+            owner.create_tab("w".into(), "https://later.test".into()).unwrap();
+            settle_copy(&owner, &first, &mut keys);
+            *mac.pins.lock().unwrap() = first.pins.lock().unwrap().clone();
+        }
+        (open(&path, mac.clone()), mac, (case != "missing").then_some(keys), path)
+    };
+    a.create_folder("w".into(), "docs".into(), "Docs".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    a.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
+    if matches!(case, "before" | "during") {
+        assert!(a.is_phrase_copy(previous.clone().unwrap()).unwrap());
+    }
+    let archived_id = archived(&a, "https://archived.test/");
+    a.set_new_tab_row_shown("w".into(), false).unwrap();
+    let shortcut = a.key_bindings().into_iter().find(|k| k.key.is_some()).unwrap();
+    a.set_key_binding(shortcut.command, None).unwrap();
+    a.add_rule("w".into(), crate::Rule {
+        id: "probe".into(),
+        conditions: vec![crate::UrlCondition { style: crate::MatchStyle::Contains, text: "probe.test".into() }],
+        destination: crate::Destination::Space(crate::SpaceTarget::Space("home".into())),
+        profile: crate::Profile::Default,
+    }).unwrap();
+    let before = a.store.replica_local().unwrap();
+    let pending = a.replica_pending().unwrap().edits;
+    assert!(pending > 0);
+    assert!(a.prepare_new_group(old.deployment(), previous.clone(), backup("stale"), None, None).is_err());
+    let g = a.prepare_new_group(deployment.clone(), previous.clone(), backup("new"), None, None).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    assert!(g.approve_new_group(deployment.clone(), vec![]).is_err());
+    let staged = g.approve_new_group(deployment.clone(), proof.clone()).unwrap();
+    assert!(g.start_new_group(a.clone(), previous.clone(), deployment.clone(), proof.clone(), mac.clone()).is_err());
+    assert_eq!(a.replica_pending().unwrap().edits, pending);
+    NEW_GENERATION.store(true, SeqCst);
+    advance(61_000);
+    mac.lose_reply.lock().unwrap().replace("/v2/groups".into());
+    mac.deny_bootstrap.store(403, SeqCst);
+    assert!(g.start_new_group(a.clone(), previous.clone(), deployment.clone(), proof.clone(), mac.clone()).is_err());
+    assert!(mac.lose_reply.lock().unwrap().is_none());
+    assert!(!a.finish_new_group(staged.credentials.clone()).unwrap());
+    assert_eq!(a.replica_pending().unwrap().edits, pending);
+    mac.deny_bootstrap.store(0, SeqCst);
+    drop((a, g));
+    let a = open(&path, mac.clone());
+    a.create_tab("w".into(), "https://retry.test/".into()).unwrap();
+    let current = a.store.replica_local().unwrap();
+    let retry = a.prepare_new_group(deployment.clone(), previous.clone(), backup("retry"),
+        Some(staged.credentials.clone()), Some(staged.creation)).unwrap();
+    assert_ne!(retry.genesis.request.group, old.epoch.group());
+    assert!(retry.genesis.secrets.recovery.as_ref() != old.secrets.recovery.as_ref());
+    assert!(retry.genesis.secrets.content.as_ref() != old.secrets.content.as_ref());
+    assert_ne!(retry.genesis.keys.candidate().unwrap().id, old.device.keys.candidate().unwrap().id);
+    mac.refuse_pin.store(case == "missing", SeqCst);
+    mac.interrupt_pin.store(case == "removed", SeqCst);
+    let result = retry.start_new_group(a.clone(), previous, deployment, proof, mac.clone());
+    if matches!(case, "missing" | "removed") { assert!(result.is_err()); } else { result.unwrap(); }
+    mac.refuse_pin.store(false, SeqCst);
+    drop(a);
+    let a = open(&path, mac.clone());
+    let mut credentials = staged.credentials;
+    assert!(a.finish_new_group(credentials.clone()).unwrap());
+    let project = ararat_core::sync::records::project;
+    assert!(project(&current).unwrap() == project(&a.store.replica_local().unwrap()).unwrap());
+    assert!(before.is_archived(&archived_id));
+    settle_copy(&a, &mac, &mut credentials);
+    let group = restore_replica_group(credentials.clone(), mac.clone()).unwrap();
+    let (b, second_mac) = second(&dir, "fresh");
+    let admitted = admit(&a, &mac, &group, &b, &second_mac, backup("pair-new"));
+    install(&admitted, &second_mac).unwrap();
+    let mut paired = admitted.1.credential_bytes().unwrap();
+    settle_copy(&b, &second_mac, &mut paired);
+    settle_copy(&a, &mac, &mut credentials);
+    assert!(b.store.replica_local().unwrap().is_archived(&archived_id));
+    assert!(current.items.keys().all(|id| b.store.replica_local().unwrap().items.contains_key(id)));
+    split_test::same_contents(&a, &b);
+    NEW_GENERATION.store(false, SeqCst);
+}
+
+#[test]
+fn approved_new_group_survives_an_interrupted_install() {
+    use ararat_core::sync::crypto::digest;
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    store.register_regular_profiles(vec!["Default".into()]).unwrap();
+    store.create_space("main".into(), "Home".into(), "home".into()).unwrap();
+    store.create_tab("main".into(), "https://offline.test/".into()).unwrap();
+    let generation = [44; 16];
+    let deployment = SyncDeployment {
+        origin: "https://relay.test".into(), generation: generation.to_vec(), operator: public_key(&OPERATOR).to_vec(),
+    };
+    assert!(store.prepare_new_group(deployment.clone(), None, path("repair"), None, None).is_err());
+    mac.pins.lock().unwrap().take();
+    let g = store.prepare_new_group(deployment.clone(), None, path("before"), None, None).unwrap();
+    let proof = encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    assert!(g.approve_new_group(deployment.clone(), vec![]).is_err());
+    let staged = g.approve_new_group(deployment.clone(), proof.clone()).unwrap();
+    let pending = store.replica_pending().unwrap().edits;
+    assert!(pending > 0);
+    *mac.reply.lock().unwrap() = Some(Box::new(|_| (503, Value::Null)));
+    assert!(g.start_new_group(store.clone(), None, deployment.clone(), proof.clone(), mac.clone()).is_err());
+    assert_eq!(store.replica_pending().unwrap().edits, pending);
+    assert!(!store.finish_new_group(staged.credentials.clone()).unwrap());
+    let retry = store.prepare_new_group(deployment.clone(), None, path("after"),
+        Some(staged.credentials.clone()), Some(staged.creation)).unwrap();
+    assert!(retry.provision_request() == g.provision_request());
+    let base = g.genesis.epoch().unwrap().base();
+    let ack = array([bytes(g.genesis.request.group), bytes(digest(&g.genesis.roster))]);
+    let head = Arc::new(Mutex::new(Value::Null));
+    *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+        if q.url.ends_with("/v1/time") { return (200, array([uint(1_796_000_000), bytes(generation)])) }
+        if q.url.ends_with("/v2/groups") {
+            *head.lock().unwrap() = decode(&q.body, LOG_LIMIT).unwrap().as_array().unwrap()[1].clone();
+            return (200, ack.clone());
+        }
+        assert!(q.url.ends_with("/page"));
+        let cursor = array([bytes(base), uint(1), uint(1), bytes([255; 32])]);
+        (200, array([head.lock().unwrap().clone(), array([]), array([]), cursor, Value::Bool(true), Value::Null]))
+    }));
+    mac.refuse_pin.store(true, SeqCst);
+    assert!(retry.start_new_group(store.clone(), None, deployment, proof, mac.clone()).is_err());
+    let before = tabs(&store);
+    drop(store);
+    mac.refuse_pin.store(false, SeqCst);
+    let store = open(&dir.join("local"), mac);
+    assert!(store.finish_new_group(staged.credentials).unwrap());
+    assert_eq!(tabs(&store), before);
+    assert!(store.replica_pending().unwrap().edits > 0);
 }

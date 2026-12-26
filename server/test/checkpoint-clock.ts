@@ -27,6 +27,7 @@ function rateLimit(max: number): RateLimit {
   };
 }
 
+const nextGeneration = "LCwsLCwsLCwsLCwsLCwsLA";
 const source = rateLimit(120);
 const group = rateLimit(240);
 
@@ -34,6 +35,7 @@ export class Relay extends BaseRelay {
   override async fetch(request: Request) {
     setClock(request);
     this.env.GROUP_LIMIT = group;
+    if (request.headers.has("X-Test-New-Generation")) this.env.DEPLOYMENT_GENERATION = nextGeneration;
     const path = new URL(request.url).pathname;
     if (path === "/rotation-status") {
       const db = new RelayStorage(this.ctx.storage);
@@ -121,6 +123,7 @@ export default {
     if (["/rotation-status", "/seed-state", "/rotate-roster", "/admit-state", "/rotate-state", "/replace-state"].includes(new URL(request.url).pathname)) {
       return env.RELAY.getByName("v2/" + env.DEPLOYMENT_GENERATION).fetch(request);
     }
+    if (request.headers.has("X-Test-New-Generation")) env = { ...env, DEPLOYMENT_GENERATION: nextGeneration };
     const relay = request.headers.has("X-Test-Second-Group")
       ? { getByName: (key: string) => env.RELAY.getByName(key + "-second") } as Env["RELAY"]
       : env.RELAY;
