@@ -405,7 +405,7 @@ public struct WorkspaceSyncStatus: Sendable {
         case "Relay request failed":
             "Can’t reach the sync server. Check your internet connection and try syncing again."
         case "Pairing invitation expired", "The pairing invitation expired.":
-            "The invitation expired. Create a new invitation and try again."
+            "The invitation expired. Create a new one on a Mac that already syncs, then try again."
         case "Invitation has already consumed its one pairing attempt":
             "This invitation was already used. Create a new invitation and try again."
         case "Invalid invitation":

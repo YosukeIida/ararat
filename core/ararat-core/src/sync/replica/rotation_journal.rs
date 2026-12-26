@@ -474,7 +474,7 @@ impl Replica<'_> {
         {
             return Err(invalid("Rotation differs from verified roster"));
         }
-        Ok(Some((digest(raw), (own && next.epoch == roster.tip().epoch).then_some(next.hash))))
+        Ok(Some((digest(raw), ((own || next.author == local) && next.epoch == roster.tip().epoch).then_some(next.hash))))
     }
 
     pub(in crate::sync::replica) fn release_orphan_recovery(

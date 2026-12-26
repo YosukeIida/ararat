@@ -4460,8 +4460,8 @@ func cancelRecoveryWithChangedPhrase() async throws {
     #expect(SyncSettingsPane.statusMessage("Sync group is full") == "This group already has 8 Macs. Remove one under Devices, then create a new invitation.")
     #expect(SyncSettingsPane.statusMessage("Recovery needs a free slot or an explicit removal") == "This group already has 8 Macs. Select a Mac you no longer use, then continue.")
     let expired = "The pairing invitation expired."
-    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == "The invitation expired. Create a new invitation and try again.")
-    #expect(SyncSettingsPane.statusMessage("Pairing invitation expired") == "The invitation expired. Create a new invitation and try again.")
+    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == "The invitation expired. Create a new one on a Mac that already syncs, then try again.")
+    #expect(SyncSettingsPane.statusMessage("Pairing invitation expired") == "The invitation expired. Create a new one on a Mac that already syncs, then try again.")
 }
 
 @Test func approvedPairingWaitsOnlyWhileTheInvitationCanStillWork() {
