@@ -186,4 +186,11 @@ fn an_edit_is_sent_beside_a_newer_version_of_the_same_row() {
         assert!(!shared.contains_key(&current));
         assert_eq!(shared.get(&newer), Some(&body));
     }
+    world.macs[1].edit(|w| w.set_key_binding("new_tab", None).unwrap());
+    world.settle().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.shared()[&current], b"null");
+        assert_eq!(mac.shared()[&newer], body);
+        assert_eq!(mac.workspace.key_binding_overrides["new_tab"], None);
+    }
 }

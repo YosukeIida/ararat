@@ -977,3 +977,58 @@ fn deleting_the_data_removes_a_shared_rule_the_deletion_hid() {
         assert!(!mac.workspace.routing_rules.contains_key("mine"));
     }
 }
+
+#[test]
+fn a_pending_rename_names_the_profile_kept_as_new() {
+    for lost in [false, true] {
+        let mut world = World::new(2);
+        world.macs[1].edit(|w| vec![w.rename_profile(SECOND.into(), "Private").unwrap()]);
+        if lost {
+            world.sync_with(1, Delivery::LostRequest).unwrap();
+            world.reopen(1);
+        }
+        world.delete_second_profile(0).unwrap();
+        world.send(0);
+        world.receive(1).unwrap();
+        let old = Key::v1("profile_name", &hex(&SECOND_ID.0));
+        world.converge().unwrap();
+        assert_eq!(world.macs[1].store().replica_pending().unwrap().edits, 0);
+        let shared = String::from_utf8(world.macs[0].shared().remove(&old).unwrap_or_default()).unwrap();
+        assert!(!shared.contains("Private"), "lost {lost}: {shared}");
+        keep_second_profile(&mut world, 1);
+        world.converge().unwrap();
+        let new = world.macs[1].workspace.logical_profile_id(SECOND).unwrap();
+        for mac in &world.macs {
+            assert_eq!(mac.workspace.profile_display_name(mac.workspace.bound_directory(new).unwrap()), "Private");
+        }
+        world.assert_both_still_send();
+    }
+}
+
+#[test]
+fn a_hidden_rule_is_reported_once_and_only_where_the_deletion_arrived() {
+    let mut world = World::new(2);
+    world.delete_second_profile(0).unwrap();
+    world.macs[1].edit(|workspace| {
+        let little = Destination::LittleWindow(Profile::from_directory(SECOND));
+        let added = rule(workspace, "mine".into(), &little);
+        workspace.add_rule(added).unwrap()
+    });
+    world.sync(1).unwrap();
+    world.converge().unwrap();
+    for turn in 0..3 {
+        for index in 0..2 {
+            let store = world.macs[index].store();
+            let notices = store.profile_removals().unwrap();
+            let expected = usize::from(turn == 0 && index == 1);
+            assert_eq!(notices.iter().filter(|(_, text)| text.starts_with("Route removed")).count(), expected,
+                "turn {turn}, Mac {index}: {notices:?}");
+            if let Some((through, _)) = notices.last() {
+                store.dismiss_profile_removals(*through).unwrap();
+            }
+        }
+        world.assert_both_still_send();
+        world.reopen(0);
+        world.reopen(1);
+    }
+}
