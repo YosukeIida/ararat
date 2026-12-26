@@ -461,6 +461,31 @@ fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Works
     Ok(())
 }
 
+pub(crate) fn resume_installation(db: &Connection, pins: &dyn PinStorage) -> Result<()> {
+    if !db.table_exists(None, "sync_replica")? { return Ok(()); }
+    let tx = db.unchecked_transaction()?;
+    let Some((raw, anchor, prior, previous)) = tx.query_row(
+        "SELECT image, anchor, prior, (SELECT anchor FROM sync_replica WHERE slot=0)
+         FROM sync_replica WHERE slot=1", [],
+        |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?, r.get::<_, Option<Vec<u8>>>(3)?)),
+    ).optional()? else { return Ok(()) };
+    let Ok((image, _, refresh, _)) = Image::load(&tx, &raw, &anchor, None) else { return Ok(()) };
+    let device = image.pin.stored.local;
+    if let Some(previous) = previous {
+        let (_, old, _): (Digest, super::pins::StoredPin, Option<Value>) = unpack(&previous)?;
+        if old.local == device { return Ok(()); }
+    }
+    let saved = pins.read()?;
+    if saved.as_ref() != Some(&anchor) {
+        if saved != prior { return Ok(()); }
+        if saved.is_none() && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_pair_anchor WHERE device=?1)", [device], |r| r.get::<_, bool>(0),
+        )? { return Ok(()); }
+    }
+    tx.commit()?;
+    activate(db, pins, &image, &anchor, prior, refresh)
+}
+
 fn activate(
     db: &Connection,
     pins: &dyn PinStorage,
