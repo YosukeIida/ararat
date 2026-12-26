@@ -345,14 +345,21 @@ impl SyncPlatform for Mac {
             eprintln!("page HTTP 429 Retry-After={retry_after:?}");
             assert_eq!(body, encode(&array([uint(429), uint(retry_after.unwrap())])));
         }
+        if status == 200 && q.url.ends_with("/page")
+            && let Some((floor, signed)) = self.reported_floor.lock().unwrap().as_ref()
+            && let Ok(mut reply) = decode(&body, 2 * LOG_LIMIT)
+            && let Some(fields) = reply.as_array_mut() && fields.len() == 4 {
+            fields[1] = array([uint(*floor), signed.clone()]);
+            return Ok(SyncHttpResponse { status, retry_after, body: encode(&reply) });
+        }
         if status == 200 && (q.url.ends_with("/ack") || q.url.ends_with("/slot"))
             && let Some((floor, signed)) = self.reported_floor.lock().unwrap().as_ref() {
             let mut reply = decode(&body, 2 * LOG_LIMIT).unwrap();
             let fields = reply.as_array_mut().unwrap();
-            if q.url.ends_with("/ack") {
-                fields[1] = array([uint(*floor), signed.clone()]);
-            } else {
-                fields[2] = uint(*floor);
+            let ack = q.url.ends_with("/ack");
+            let actual = if ack { &fields[1].as_array().unwrap()[0] } else { &fields[2] };
+            if u64::try_from(actual.as_integer().unwrap()).unwrap() < *floor {
+                if ack { fields[1] = array([uint(*floor), signed.clone()]); } else { fields[2] = uint(*floor); }
             }
             return Ok(SyncHttpResponse { status, retry_after, body: encode(&reply) });
         }
@@ -1023,11 +1030,12 @@ fn pair_replicas(collection: Collection) {
         .unwrap();
     let first = preview("{}".into());
     if matches!(collection, Collection::BeforeOffer) {
-        for (floor, reason) in [(0, "Expected positive integer"), (1, "Collection floor below pairing anchor")] {
-            restored.download.lock().unwrap().replace(Default::default());
-            reject(floor, reason);
-        }
+        restored.download.lock().unwrap().replace(Default::default());
+        reject(0, "Expected positive integer");
+        restored.download.lock().unwrap().replace(Default::default());
+        other.boundary.lock().unwrap().replace(array([uint(1), Value::Null]));
         preview("{}".into());
+        assert!(other.boundary.lock().unwrap().is_none());
     }
     let choices = map_profile(&first);
     let sent = other.log.lock().unwrap().len();
@@ -9246,10 +9254,12 @@ fn stopped(r: usize, fresh: bool, phrase: bool) {
         let url = format!("https://stopped-{i}.test/");
         make(w, &url);
         urls.push(url);
-        advance(61_000);
-        let error = w.run_replica_sync(k.clone(),m.clone(),true,true).err().unwrap();
-        let reason = if i == r { "Invalid collection floor" } else { "history conflicts" };
-        assert!(error.to_string().contains(reason), "{error}");
+        if i != r {
+            advance(61_000);
+            let error = w.run_replica_sync(k.clone(),m.clone(),true,true).err().unwrap();
+            assert!(error.to_string().contains("history conflicts"), "{error}");
+            assert!(w.store.with_replica(|r| Ok(r.forked())).unwrap());
+        }
         assert_eq!(w.replica_pending().unwrap().edits, 1);
     }
     let mut lost = vec![];
@@ -9353,25 +9363,11 @@ fn old_boundary(follower: bool) {
     switch_epoch(&a,&mac,&restore_replica_group(ka.clone(),mac.clone()).unwrap());
     settle_copy(&a,&mac,&mut ka);
     b.create_tab("w".into(), "https://edit-b.test".into()).unwrap();
-    if follower {
-        other.stale_boundary.lock().unwrap().replace(old);
-        for _ in 0..8 {
-            advance(61_000);
-            let result = b.run_replica_sync(kb.clone(),other.clone(),true,true);
-            match result {
-                Ok(step) => if let SyncReplicaProgress::Rotated { credentials } = step.progress { kb = credentials; },
-                Err(err) if err.to_string().contains("history conflicts") => break,
-                Err(err) => panic!("{err}"),
-            }
-        }
-        other.stale_boundary.lock().unwrap().take();
-        assert!(b.store.with_replica(|r| Ok(r.forked())).unwrap());
-        assert_eq!(b.replica_pending().unwrap().edits, 1);
-    } else {
-        settle_copy(&b,&other,&mut kb);
-        settle_copy(&a,&mac,&mut ka);
-        split_test::same_contents(&a,&b);
-    }
+    if follower { other.stale_boundary.lock().unwrap().replace(old); }
+    settle_copy(&b,&other,&mut kb);
+    other.stale_boundary.lock().unwrap().take();
+    settle_copy(&a,&mac,&mut ka);
+    split_test::same_contents(&a,&b);
 }
 
 #[test]
@@ -10809,6 +10805,9 @@ fn damage_only_mac_returns_with_its_saved_phrase() {
 
 #[path = "replacement_test.rs"]
 mod replacement_test;
+
+#[path = "floor_test.rs"]
+mod floor_test;
 
 #[test]
 #[ignore]

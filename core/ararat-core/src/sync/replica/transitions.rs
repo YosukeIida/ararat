@@ -20,6 +20,7 @@ impl VerifiedRotation {
         successor: Option<Device>,
         get: impl FnMut(Value) -> Result<Value>,
     ) -> Result<()> {
+        let floor = floor.max(self.candidate.pin.floor);
         let start = self.candidate.pin.manifest()?.revision;
         let mut pages = receive::Pages::default();
         let head = join::download_pages(&mut pages, epoch.base(), start, get)?;
@@ -230,9 +231,7 @@ impl Replica<'_> {
         let pinned = anchor.manifest()?;
         let scope = tuple::<6>(&pinned.scope)?;
         let initial = natural(&scope[3])?;
-        if floor < anchor.floor {
-            return Err(VerifyError::Rollback);
-        }
+        let floor = floor.max(anchor.floor);
         if floor > pinned.revision {
             return Err(VerifyError::BelowFloor);
         }

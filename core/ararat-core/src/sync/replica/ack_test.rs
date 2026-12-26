@@ -377,13 +377,10 @@ fn successor() -> Result<(StatePin, Value)> {
     ))
 }
 #[test]
-fn boundary_cannot_regress() -> Result<()> {
+fn lower_boundary_is_ignored() -> Result<()> {
     let (mut pin, head) = successor()?;
     pin.collect(&array([uint(2), head]))?;
-    assert!(
-        pin.collect(&array([uint(1), initial().0.sign(&A)?]))
-            .is_err()
-    );
+    pin.collect(&array([uint(1), initial().0.sign(&A)?]))?;
     assert_eq!(pin.floor, 2);
     Ok(())
 }
@@ -459,10 +456,8 @@ fn boundary_before_the_chain_names_its_floor_and_group() -> Result<()> {
         })?,
     ]))?;
     assert_eq!(pin.floor, 2);
-    assert!(
-        pin.collect(&array([uint(1), before_the_chain(1, |_| {})?]))
-            .is_err()
-    );
+    pin.collect(&array([uint(1), before_the_chain(1, |_| {})?]))?;
+    assert_eq!(pin.floor, 2);
     let start = array([uint(3), before_the_chain(3, |_| {})?]);
     assert_eq!(
         pin.collect(&start).unwrap_err().0,

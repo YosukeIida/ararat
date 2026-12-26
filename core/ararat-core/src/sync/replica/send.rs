@@ -1286,7 +1286,7 @@ impl Replica<'_> {
                     continue;
                 }
             }
-            let floor = number(floor)?;
+            let floor = number(floor)?.max(self.image.pin.floor);
             if floor > self.image.pin.floor && list(&p.reads)?.iter().any(|read| {
                 let Ok([id, old, _]) = tuple(read) else { return false };
                 !old.is_null() && fixed(id).ok().and_then(|id| self.image.deletion_revision(&id))
