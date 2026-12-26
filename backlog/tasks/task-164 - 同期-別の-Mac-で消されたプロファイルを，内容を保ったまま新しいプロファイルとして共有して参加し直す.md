@@ -4,7 +4,7 @@ title: '同期: 別の Mac で消されたプロファイルを，内容を保�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T21:00:19Z'
-updated_date: '2026-12-26T04:54:00Z'
+updated_date: '2026-12-26T05:21:01Z'
 labels:
   - unit:kept-profile-2
 dependencies: []
@@ -39,4 +39,6 @@ ordinal: 170000
 2026-12-26: レビュー（reports/kept-profile-review-final.txt）で，統合を止める不具合が 3 件: 実際のグループで保つ回答が必ず失敗する（依存を持つ Entry の JSON 化），場所の質問で共有側を選ぶと失敗することがある，480 個以上のタブが入ったフォルダで送信が止まったままになる．ディレクトリが消される道，消失，二重化，復活は見つからない．直しは kept-profile-2（Codex）．残る 1 件は TASK-241
 
 2026-12-26: 直しが届いた（kept-profile-2，reports/kept-profile-2-final.txt．6 件，製品 +81/-40 行）．大きなフォルダは承認の前に止め，出す，手元に残す，後にする，を案内する．親が中継の新しい試験 13 件を流し，全部合格（300 件の試験は，見えない入れ物を数えていたので直した．大きい 2 件は release で流した）．Claude が再レビュー中（kept-profile-review-2）
+
+2026-12-26: 再レビュー（reports/kept-profile-review-2-final.txt）で，統合を止める製品の不具合は無い．中継 230 件，core 286 件が合格．親が，Swift の古い偽の応答と，共有側を選ぶと失敗する残りの配置を直した．develop と合わせた全試験の後に統合し，VM で見る（手順は reports/kept-profile-screen-final.txt）．残りは次の task
 <!-- SECTION:NOTES:END -->
