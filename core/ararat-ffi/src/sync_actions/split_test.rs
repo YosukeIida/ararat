@@ -1836,6 +1836,47 @@ fn losses_catch_a_restore_cleared_from_the_archive_of_another_mac() { restore_ag
 #[ignore]
 fn losses_catch_a_restore_cleared_after_its_folder_was_deleted() { restore_against_clear(true); }
 
+fn rotate_with_early_floor(rng: &mut Dice, trail: &mut Vec<String>, macs: [(&Arc<WorkspaceStore>, &Arc<Mac>, &Arc<SyncGroupAction>); 3]) {
+    let mut keys = macs.map(|(_, _, group)| group.credential_bytes().unwrap());
+    let before = tabs(macs[0].0);
+    for i in 0..6 { macs[0].0.create_tab("w".into(), format!("https://rotation-{i}.test")).unwrap(); }
+    let mut made: Vec<_> = tabs(macs[0].0).into_iter().filter(|id| !before.contains(id)).collect();
+    made.sort();
+    for _ in 0..2 { for (i, (w, m, _)) in macs.iter().enumerate() { settle_copy(w, m, &mut keys[i]); } }
+    for (w, _, _) in &macs {
+        let id = made[rng.gen_range(0..6) as usize].clone();
+        trail.push(format!("rotation: select {id}"));
+        w.select_item("w".into(), id).unwrap();
+    }
+    for _ in 0..4 {
+        let who = rng.gen_range(0..2) as usize;
+        let (w, m, _) = macs[who];
+        let id = made.remove(rng.gen_range(0..made.len() as u64) as usize);
+        settle_copy(w, m, &mut keys[who]);
+        trail.push(format!("rotation: {who} deletes {id}"));
+        w.archive_item("w".into(), id.clone()).unwrap();
+        let deleted = w.delete_archive_row("w".into(), id).map(|_| ());
+        trail.push(format!("result {deleted:?}"));
+        settle_copy(w, m, &mut keys[who]);
+    }
+    let author = rng.gen_range(0..2) as usize;
+    let (w, m, _) = macs[author];
+    settle_copy(w, m, &mut keys[author]);
+    let group = restore_replica_group(keys[author].clone(), m.clone()).unwrap();
+    let (floor, signed) = (relay_head(m, &group).0, signed_head(m, &group));
+    trail.push(format!("{author} rotates after hearing floor {floor}"));
+    *m.reported_floor.lock().unwrap() = Some((floor, signed));
+    settle_copy(w, m, &mut keys[author]);
+    switch_epoch(w, m, &group);
+    settle_copy(w, m, &mut keys[author]);
+    m.reported_floor.lock().unwrap().take();
+    for (i, (w, _, _)) in macs.iter().enumerate() {
+        w.create_tab("w".into(), format!("https://after-rotation-{i}.test")).unwrap();
+    }
+    for _ in 0..3 { for (i, (w, m, _)) in macs.iter().enumerate() { settle_copy(w, m, &mut keys[i]); } }
+    for (w, _, _) in &macs[1..] { same_contents(macs[0].0, w); }
+}
+
 #[test]
 #[ignore]
 fn random_edits() {
@@ -1892,6 +1933,8 @@ fn random_edits() {
         losses.observe_pair(&dir, &group, &mac, &other);
         let join_step = rng.gen_range(3..27);
         let mut middle: Option<(AdmittedPeer, Arc<Mac>)> = None;
+        let mut early = [None, None];
+        let mut heard = [0; 2];
         for step in 0..30 {
             for _ in 0..rng.gen_range(1..6) {
                 let (who, w): (&'static str, _) = if rng.gen_bool(0.3) {
@@ -2017,6 +2060,7 @@ fn random_edits() {
                             .map(|_| ())
                     }
                     14 => {
+                        if heard[usize::from(who == "B")] > collection_floor(&mac, &group) { continue; }
                         let report = w
                             .import_arc_sidebar(
                                 "w".into(),
@@ -2238,13 +2282,18 @@ fn random_edits() {
                 assert_eq!(drain(&joined.0, &third, &joined.1), 0);
                 middle = Some((joined, third));
             }
-            if rng.gen_bool(0.4) {
-                trail.push(format!("{step} A sync"));
-                losses.drain("A", &a, &mac, &group);
-            }
-            if rng.gen_bool(0.3) {
-                trail.push(format!("{step} B sync"));
-                losses.drain("B", &peer.0, &other, &peer.1);
+            for (i, (who, w, m, g, chance)) in [("A", &a, &mac, &group, 0.4), ("B", &peer.0, &other, &peer.1, 0.3)].into_iter().enumerate() {
+                if !rng.gen_bool(chance) { continue; }
+                trail.push(format!("{step} {who} sync"));
+                if seed >= 2_000_000 && early[i].is_some() && rng.gen_bool(0.3) {
+                    trail.push(format!("{step} {who} hears an early floor"));
+                    let position: (u64, Value) = early[i].take().unwrap();
+                    heard[i] = position.0;
+                    *m.reported_floor.lock().unwrap() = Some(position);
+                }
+                let pending = losses.drain(who, w, m, g);
+                m.reported_floor.lock().unwrap().take();
+                if seed >= 2_000_000 && pending == 0 { early[i] = Some((relay_head(m, g).0, signed_head(m, g))); }
             }
             if rng.gen_bool(0.2) {
                 trail.push(format!("{step} restart A"));
@@ -2325,6 +2374,9 @@ fn random_edits() {
         for store in [&a, &peer.0, &c.0] { empty_split::assert_populated(store); }
         same_contents(&a, &c.0);
         assert_eq!(targets(&a), targets(&c.0));
+        if seed >= 2_000_000 {
+            rotate_with_early_floor(&mut rng, &mut trail, [(&a, &mac, &group), (&peer.0, &other, &peer.1), (&c.0, &third, &c.1)]);
+        }
         let kinds = ["archive", "favorites", "split", "folder", "profile"];
         SECOND_GROUP.store(true, SeqCst);
         deletion_round(kinds[(seed % 5) as usize]);
@@ -3255,7 +3307,7 @@ fn join_after_profile_deletion() {
     same_contents(&a, &c.0);
 }
 
-pub(super) fn relay_head(mac: &Arc<Mac>, group: &SyncGroupAction) -> (u64, Value) {
+fn signed_head(mac: &Arc<Mac>, group: &SyncGroupAction) -> Value {
     let platform = Platform(mac.clone());
     let client = group.client(&platform).unwrap();
     let read = epoch_key(&group.secrets.content, group.epoch.group(), group.epoch_number(), "relay");
@@ -3270,7 +3322,12 @@ pub(super) fn relay_head(mac: &Arc<Mac>, group: &SyncGroupAction) -> (u64, Value
         .unwrap();
     assert_eq!(response.status, 200);
     let value = decode(&response.body, 2 * LOG_LIMIT).unwrap();
-    let manifest = value.as_array().unwrap()[0].as_array().unwrap()[0]
+    value.as_array().unwrap()[0].clone()
+}
+
+pub(super) fn relay_head(mac: &Arc<Mac>, group: &SyncGroupAction) -> (u64, Value) {
+    let signed = signed_head(mac, group);
+    let manifest = signed.as_array().unwrap()[0]
         .as_array()
         .unwrap();
     (

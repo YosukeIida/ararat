@@ -78,9 +78,6 @@ pub struct Response {
 }
 
 impl Response {
-    pub fn range_limit(&self) -> bool {
-        self.status == 429 && self.body == encode(&array([uint(429), text("range")]))
-    }
     pub fn busy_delay(&self) -> Option<u64> {
         self.delay(429)
     }
@@ -127,22 +124,6 @@ pub trait Transport {
     fn execute(&self, request: Request) -> Result<Response>;
 }
 
-pub(super) const RANGE_HEAD: &str = "Relay rejected the fixed history end";
-
-#[derive(Debug, Clone)]
-pub struct Target {
-    pub heads: Vec<Head>,
-    pub roster: Digest,
-    pub base: Digest,
-    pub checkpoint: Digest,
-    acknowledgments: Value,
-}
-
-pub struct HistoryPage {
-    pub entries: Vec<Vec<u8>>,
-    pub exclusion: Option<(u64, u64, Vec<u8>)>,
-}
-
 pub struct Bootstrap {
     pub epoch: u64,
     pub tip: Digest,
@@ -170,9 +151,7 @@ fn rotation_expiry(value: &Value, signed_at: u64) -> Result<u64> {
 
 pub struct Client<'a> {
     transport: &'a dyn Transport,
-    pub(super) leased: bool,
     pair_version: &'static str,
-    download: Option<(&'a crate::storage::Store, Digest)>,
     origin: String,
     group: Group,
     generation: Group,
@@ -226,33 +205,13 @@ impl<'a> Client<'a> {
             generation,
             signing,
             relay_clock: None,
-            leased: false,
             pair_version: "v1",
-            download: None,
         })
     }
 
     pub fn with_relay_clock(mut self, clock: &'a dyn Fn() -> Result<u64>) -> Self {
         self.relay_clock = Some(clock);
         self
-    }
-
-    pub(super) fn downloading<'b>(
-        &'b self,
-        store: &'b crate::storage::Store,
-        scope: Digest,
-    ) -> Client<'b> {
-        Client {
-            transport: self.transport,
-            leased: self.leased,
-            pair_version: self.pair_version,
-            download: Some((store, scope)),
-            origin: self.origin.clone(),
-            group: self.group,
-            generation: self.generation,
-            signing: self.signing.clone(),
-            relay_clock: self.relay_clock,
-        }
     }
 
     fn group_route(&self) -> String {
@@ -741,54 +700,6 @@ impl<'a> Client<'a> {
         }
     }
 
-    pub fn heads(&self, epoch: u64, seconds: u64, read_key: &[u8; 32]) -> Result<Target> {
-        let path = format!("{}/blobs", self.epoch_route(epoch));
-        let raw = self.read(&path, epoch, seconds, read_key, 16 * 1024)?;
-        let value = decode(&raw, 16 * 1024)?;
-        let [streams, roster, base, checkpoint, acknowledgments] = tuple(&value)?;
-        let heads = heads(streams)?;
-        if heads.iter().any(|head| head.dot.epoch != epoch) {
-            return Err(invalid("Relay head is outside the requested epoch"));
-        }
-        Ok(Target {
-            heads,
-            roster: fixed(roster)?,
-            base: fixed(base)?,
-            checkpoint: fixed(checkpoint)?,
-            acknowledgments: acknowledgments.clone(),
-        })
-    }
-
-    pub(super) fn check_acks(&self, epoch: &crypto::Epoch, target: &Target) -> Result<()> {
-        let acks = &target.acknowledgments;
-        if target.roster != epoch.roster_tip() {
-            return Err(invalid("Acknowledgments are outside the verified roster"));
-        }
-        let (_, rotation) = epoch.epoch_base_revision();
-        let entries = list(acks)?;
-        if entries.len() > 8 || (epoch.epoch() == 1 && !entries.is_empty()) {
-            return Err(invalid("Invalid acknowledgment list"));
-        }
-        let mut verified = std::collections::BTreeSet::new();
-        for entry in entries {
-            let [id, hash, signature] = tuple(entry)?;
-            let id = fixed(id)?;
-            let key = rotation
-                .members
-                .get(&id)
-                .ok_or_else(|| invalid("Acknowledgment signer did not survive the rotation"))?;
-            if fixed::<32>(hash)? != rotation.hash || !verified.insert(id) {
-                return Err(invalid("Invalid acknowledgment scope"));
-            }
-            crypto::verify(
-                &key.sign,
-                &self.ack_statement(epoch.epoch(), rotation.hash, id),
-                &fixed(signature)?,
-            )?;
-        }
-        Ok(())
-    }
-
     pub fn acknowledge(&self, epoch: &crypto::Epoch, seconds: u64) -> Result<()> {
         let (_, rotation) = epoch.epoch_base_revision();
         let id = crypto::digest(&crypto::public_key(&self.signing));
@@ -805,247 +716,6 @@ impl<'a> Client<'a> {
 
     fn ack_statement(&self, epoch: u64, rotation: Digest, id: Device) -> Value {
         array([text("ararat-sync/v1/epoch-ack"), bytes(self.group), uint(epoch), bytes(rotation), bytes(id)])
-    }
-
-    pub(super) fn read(
-        &self,
-        target: &str,
-        epoch: u64,
-        seconds: u64,
-        read_key: &[u8; 32],
-        cap: usize,
-    ) -> Result<Vec<u8>> {
-        if let Some((db, scope)) = self.download
-            && let Some(body) = db.cached_read(scope, target.to_owned())?
-        {
-            if body.len() > cap {
-                return Err(invalid("Saved response exceeds route limit"));
-            }
-            return Ok(body);
-        }
-        let body = self.execute(
-            Method::Get,
-            target,
-            Vec::new(),
-            cap,
-            Some(Auth {
-                seconds,
-                epoch: Some(epoch),
-                read_key: Some(read_key),
-                recovery: None,
-            }),
-        )?;
-        if let Some((db, scope)) = self.download {
-            db.save_read(scope, target.to_owned(), body.clone())?;
-        }
-        Ok(body)
-    }
-
-    pub(super) fn bodies(
-        &self,
-        epoch: u64,
-        names: &[Digest],
-        seconds: u64,
-        key: &[u8; 32],
-    ) -> Result<Vec<Vec<u8>>> {
-        if let [name] = names {
-            return self.blob(epoch, *name, seconds, key).map(|body| vec![body]);
-        }
-        let query = names
-            .iter()
-            .map(|name| base64url(name))
-            .collect::<Vec<_>>()
-            .join(",");
-        let path = format!("{}/blobs?names={query}", self.epoch_route(epoch));
-        let limit = 2 * LOG_LIMIT;
-        let raw = match self.read(&path, epoch, seconds, key, limit) {
-            Err(e) if e.0 == "Relay returned HTTP 413" => {
-                let (a, b) = names.split_at(names.len() / 2);
-                let mut result = self.bodies(epoch, a, seconds, key)?;
-                result.extend(self.bodies(epoch, b, seconds, key)?);
-                return Ok(result);
-            }
-            result => result?,
-        };
-        let value = decode(&raw, limit)?;
-        let pairs = list(&value)?;
-        if pairs.len() != names.len() {
-            return Err(invalid("Incomplete batch of sync data"));
-        }
-        pairs
-            .iter()
-            .zip(names)
-            .map(|(pair, expected)| {
-                let [name, body] = tuple(pair)?;
-                if fixed::<32>(name)? != *expected {
-                    return Err(invalid("Sync batch names are out of order"));
-                }
-                Ok(binary(body)?.to_vec())
-            })
-            .collect()
-    }
-
-    pub fn blob(
-        &self,
-        epoch: u64,
-        name: Digest,
-        seconds: u64,
-        read_key: &[u8; 32],
-    ) -> Result<Vec<u8>> {
-        let path = format!("{}/blobs/{}", self.epoch_route(epoch), base64url(&name));
-        self.read(&path, epoch, seconds, read_key, LOG_LIMIT + 512)
-    }
-
-    pub fn manifest(
-        &self,
-        epoch: u64,
-        hash: Digest,
-        seconds: u64,
-        read_key: &[u8; 32],
-    ) -> Result<Vec<u8>> {
-        let path = format!("{}/snapshots/{}", self.epoch_route(epoch), base64url(&hash));
-        self.read(&path, epoch, seconds, read_key, CHUNK_LIMIT)
-    }
-
-    pub fn stream(
-        &self,
-        epoch: u64,
-        device: Device,
-        after: u64,
-        seconds: u64,
-        read_key: &[u8; 32],
-    ) -> Result<Vec<(Head, Digest)>> {
-        let path = format!(
-            "{}/blobs?device={}&after={after}&limit=32",
-            self.epoch_route(epoch),
-            base64url(&device)
-        );
-        let raw = self.read(&path, epoch, seconds, read_key, 16 * 1024)?;
-        let value = decode(&raw, 16 * 1024)?;
-        let [terminal, entries] = tuple(&value)?;
-        let [last, name, chain] = tuple(terminal)?;
-        let last = number(last)?;
-        if last == 0 {
-            if !name.is_null() || !chain.is_null() {
-                return Err(invalid("Invalid empty stream head"));
-            }
-        } else {
-            fixed::<32>(name)?;
-            fixed::<32>(chain)?;
-        }
-        let entries = list(entries)?;
-        if entries.len() > 32 {
-            return Err(invalid("Stream page exceeds its limit"));
-        }
-        entries
-            .iter()
-            .enumerate()
-            .map(|(offset, value)| {
-                let [seq, name, digest] = tuple(value)?;
-                let seq = natural(seq)?;
-                if after.checked_add(offset as u64 + 1) != Some(seq) || seq > last {
-                    return Err(invalid("Stream page has a missing or reordered log"));
-                }
-                Ok((
-                    Head {
-                        dot: Dot { epoch, device, seq },
-                        digest: fixed(digest)?,
-                    },
-                    fixed(name)?,
-                ))
-            })
-            .collect()
-    }
-
-    pub fn log_range(
-        &self,
-        head: Head,
-        after: u64,
-        seconds: u64,
-        read_key: &[u8; 32],
-    ) -> Result<HistoryPage> {
-        self.history_range(head, after, seconds, read_key, false)
-    }
-
-    pub fn proof_range(
-        &self,
-        head: Head,
-        after: u64,
-        seconds: u64,
-        read_key: &[u8; 32],
-    ) -> Result<HistoryPage> {
-        self.history_range(head, after, seconds, read_key, true)
-    }
-
-    fn history_range(
-        &self,
-        head: Head,
-        after: u64,
-        seconds: u64,
-        read_key: &[u8; 32],
-        proofs: bool,
-    ) -> Result<HistoryPage> {
-        let Dot { epoch, device, seq: through } = head.dot;
-        if through == 0 || after > through {
-            return Err(invalid("Invalid history range"));
-        }
-        let (route, limit) = if proofs { ("proof-range", 512) } else { ("log-range", 256) };
-        let path = format!(
-            "{}/{route}?device={}&after={after}&through={through}&chain={}",
-            self.epoch_route(epoch), base64url(&device), base64url(&head.digest)
-        );
-        let raw = self.read(&path, epoch, seconds, read_key, 2 * LOG_LIMIT)?;
-        let value = decode(&raw, 2 * LOG_LIMIT)?;
-        let [page, excluded] = tuple(&value)?;
-        let rows = list(page)?;
-        if rows.len() > limit || rows.is_empty() != (after == through) {
-            return Err(invalid("Invalid history page length"));
-        }
-        let mut entries = Vec::with_capacity(rows.len());
-        for row in rows {
-            let [seq, body] = tuple(row)?;
-            let seq = natural(seq)?;
-            let body = binary(body)?;
-            if after.checked_add(entries.len() as u64 + 1) != Some(seq) || seq > through
-                || body.is_empty() || body.len() > LOG_LIMIT + 512 {
-                return Err(invalid("Invalid history page entry"));
-            }
-            entries.push(body.to_vec());
-        }
-        let exclusion = if excluded.is_null() {
-            None
-        } else {
-            let [first, last, signed] = tuple(excluded)?;
-            let (first, last, signed) = (natural(first)?, natural(last)?, binary(signed)?);
-            if !proofs || first > last || signed.is_empty() {
-                return Err(invalid("Invalid history exclusion"));
-            }
-            Some((first, last, signed.to_vec()))
-        };
-        Ok(HistoryPage { entries, exclusion })
-    }
-
-    pub fn detached(
-        &self,
-        head: Head,
-        after: u64,
-        seconds: u64,
-        read_key: &[u8; 32],
-    ) -> Result<Vec<Vec<u8>>> {
-        let epoch = head.dot.epoch;
-        let path = format!(
-            "{}/proofs?device={}&after={after}&limit=32",
-            self.epoch_route(epoch),
-            base64url(&head.dot.device)
-        );
-        let raw = self.read(&path, epoch, seconds, read_key, 32 * 1024)?;
-        let value = decode(&raw, 32 * 1024)?;
-        let [links, _exclusion] = tuple(&value)?;
-        let links = list(links)?;
-        if links.len() > 32 {
-            return Err(invalid("Proof page exceeds its limit"));
-        }
-        Ok(links.iter().map(encode).collect())
     }
 
     fn execute(
@@ -1082,36 +752,10 @@ impl<'a> Client<'a> {
         auth: Option<Auth<'_>>,
         pairing: Option<Group>,
     ) -> Result<Vec<u8>> {
-        let range = method == Method::Get && (target.contains("/log-range?") || target.contains("/proof-range?"));
-        let (response, signed_at) = self.exchange(method, target, body, cap, auth, pairing)?;
+        let (response, _) = self.exchange(method, target, body, cap, auth, pairing)?;
         if response.status != 200 {
-            let missing = match response.status {
-                404 => target.contains("/blobs/") || target.contains("/blobs?names=") || target.contains("/snapshots/"),
-                429 if range && response.range_limit() => {
-                    let reset = signed_at.and_then(|seconds| (seconds / 86400 + 1).checked_mul(86400))
-                        .ok_or_else(|| invalid("Invalid relay time"))?;
-                    return Err(crate::storage::StoreError::history_limit(reset));
-                }
-                409 if range => {
-                    if response.body == encode(&array([uint(409), text("head")])) {
-                        return Err(invalid(RANGE_HEAD));
-                    }
-                    response.body == encode(&array([uint(409), text("missing")]))
-                }
-                _ => false,
-            };
-            if method == Method::Get && missing {
-                return Err(invalid(
-                    "Some sync data is missing, so this Mac can’t finish yet. Try again later.",
-                ));
-            }
             if response.status == 409 && target.starts_with("/v2/recovery/") {
                 return Err(super::Error::http_retry(409, response.lease_wait().filter(|t| *t > 0)));
-            }
-            if let Some(seconds) = response.lease_wait() {
-                return Err(invalid(&format!(
-                    "Waiting for the exclusive sync lease. It expires in {seconds} seconds unless renewed."
-                )));
             }
             if response.status == 507 && target.starts_with("/v2/") {
                 return Err(super::Error::http_retry(507, response.delay(507)));

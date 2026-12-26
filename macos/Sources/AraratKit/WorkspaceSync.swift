@@ -807,9 +807,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    package static let spacesWaitChanged = Notification.Name("Ararat.spacesWaitChanged")
-    @MainActor package private(set) var awaitingSpaces = false
-
     @MainActor private var archiveObservers: [UUID: @MainActor (Bool) -> Void] = [:]
     @MainActor private var removalRevision: UInt64 = 0
     @MainActor private var archiveRevision: UInt64 = 0
@@ -1012,12 +1009,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             let archiveChanged = next.showsArchiveExpiry != displayed.showsArchiveExpiry || revision != archiveRevision
             displayed = next
             archiveRevision = revision
-            let waiting = installs == 0 && store.replicaActive() &&
-                (next.recovery == .pending || next.recovery == .installed && next.lastVerified == nil)
-            if waiting != awaitingSpaces {
-                awaitingSpaces = waiting
-                NotificationCenter.default.post(name: Self.spacesWaitChanged, object: self)
-            }
             if archiveChanged {
                 for receive in archiveObservers.values { receive(next.showsArchiveExpiry) }
             }

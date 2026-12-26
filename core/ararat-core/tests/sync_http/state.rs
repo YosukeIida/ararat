@@ -1405,7 +1405,7 @@ fn interrupted_activation_checks_prior_before_writing() {
     assert_eq!(crash.pins.writes.load(Ordering::SeqCst), writes);
 }
 #[test]
-fn expired_ticket_retries_but_lower_floor_stops() {
+fn expired_ticket_and_lower_floor_still_send() {
     for floor in [0, 1] {
         let db = Connection::open_in_memory().unwrap();
         let pins = MemoryPins::default();
@@ -1415,14 +1415,12 @@ fn expired_ticket_retries_but_lower_floor_stops() {
         relay.expire.set(floor == 0);
         let mut mac = Replica::open(&db, &pins).unwrap();
         mac.queue(vec![edit("pending")], vec![]).unwrap();
-        let result = run(&mut mac, &relay, A);
-        if floor == 0 {
-            assert_eq!(result.unwrap(), Progress::Current);
-            assert_eq!(relay.commits.borrow().len(), 1);
-        } else {
-            assert_eq!(result.unwrap_err().0, "Invalid collection floor");
-            assert!(relay.commits.borrow().is_empty());
-        }
+        assert_eq!(run(&mut mac, &relay, A).unwrap(), Progress::Current);
+        let commits = relay.commits.borrow();
+        assert_eq!(commits.len(), 1);
+        let [proof, ..] = tuple::<2>(&commits[0]);
+        let [signed, _] = tuple::<2>(proof);
+        assert_eq!(tuple::<6>(&tuple::<2>(signed)[0])[2], uint(floor));
     }
 }
 #[test]

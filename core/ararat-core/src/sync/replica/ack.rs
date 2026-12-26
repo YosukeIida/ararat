@@ -15,6 +15,9 @@ impl StatePin {
     pub(super) fn collect(&mut self, boundary: &Value) -> Result<()> {
         let [floor, signed] = tuple(boundary)?;
         let floor = natural(floor)?;
+        if floor < self.floor {
+            return Ok(());
+        }
         let head = self.manifest()?;
         let first = self
             .ancestors
@@ -22,7 +25,7 @@ impl StatePin {
             .next()
             .copied()
             .unwrap_or(head.revision);
-        if floor < self.floor || floor > head.revision {
+        if floor > head.revision {
             return Err(invalid("Collection boundary outside verified range"));
         }
         if floor < first {

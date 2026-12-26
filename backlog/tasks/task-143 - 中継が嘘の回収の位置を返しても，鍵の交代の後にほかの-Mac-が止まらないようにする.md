@@ -1,10 +1,10 @@
 ---
 id: TASK-143
 title: 中継が嘘の回収の位置を返しても，鍵の交代の後にほかの Mac が止まらないようにする
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-23T04:40:00Z'
-updated_date: '2026-12-26T05:43:18Z'
+updated_date: '2026-12-26T06:42:12Z'
 labels:
   - unit:floor-rotation
 dependencies:
@@ -31,9 +31,9 @@ Stable の条件（決定 280，283）．TASK-118 の条件 10（境界の署名
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 中継が嘘の回収の位置を返した後に鍵を交代しても，ほかの Mac と交代した Mac が止まらず，内容が一致する．偽の署名と，本物の manifest を早すぎる境界として返す場合の両方
-- [ ] #2 正しい中継での除名と，続けて行う交代，参加，再設定が，今までどおり通る
-- [ ] #3 始点より前の境界の署名の検査が要るかを決め，設計書 §4 を日英とも今の動作に合わせている
+- [x] #1 中継が嘘の回収の位置を返した後に鍵を交代しても，ほかの Mac と交代した Mac が止まらず，内容が一致する．偽の署名と，本物の manifest を早すぎる境界として返す場合の両方
+- [x] #2 正しい中継での除名と，続けて行う交代，参加，再設定が，今までどおり通る
+- [x] #3 始点より前の境界の署名の検査が要るかを決め，設計書 §4 を日英とも今の動作に合わせている
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -50,4 +50,6 @@ Stable の条件（決定 280，283）．TASK-118 の条件 10（境界の署名
 2026-12-26: 実装を子（Claude，floor-rotation）が始めた
 
 2026-12-26: 実装が届いた（floor-rotation，4 commit．reports/floor-rotation-final.txt）．中継 1,060 件が合格．乱数の種 2000007 は未送信 1 件（last_selected）で失敗し，変更前でもまれに起きる．別の Claude がレビュー中（floor-rotation-review）
+
+2026-12-26: develop に統合した（13d8ec9b）．合わせた状態で，中継 254 件，core 1,256 件，FFI 88 件が合格．3: 始点より前の境界の署名の検査は要らないと決め，§4 を日英とも直した．残りは TASK-246，247
 <!-- SECTION:NOTES:END -->

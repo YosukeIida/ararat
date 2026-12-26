@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-26T05:56:08Z'
+updated_date: '2026-12-26T06:40:57Z'
 labels:
   - unit:old-log-4-5
 dependencies:
@@ -103,4 +103,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 4-3 と 4-4 を develop に統合した（20108012．製品 -825 行，試験は 21 件戻して約 -15,000 行．core 1,252 件が合格）．4-5 と 4-6 を子（DeepSeek，old-log-4-5）が始めた．試験を消す時は本文を読んで理由を書く決まりにした
 
 2026-12-26: 仕様書の 89 行と 95 行（日本語版）に，古い保留（blocked），journal の番号の説明が残る．最後の単位で，コードと一緒に消す
+
+2026-12-26: 4-5 と 4-6 を develop に統合した（製品 -650 行．試験は変えていない．core 1,254 件が合格）．FFI の sync_check_progress は，書き手がもう無いので常に None．Swift の表示と一緒に最後の単位で消す．次は 4-7（store.rs の古い送受信）と 4-8（古い導入）
 <!-- SECTION:NOTES:END -->

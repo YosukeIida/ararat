@@ -2675,7 +2675,7 @@ func reviewedOldCopyShowsOneEditCount(edits: UInt64, expected: String?) async th
 }
 
 @Test(arguments: [false, true]) @MainActor
-func interruptedRecoveryWaitsForSpacesInsteadOfOfferingOne(recovering: Bool) async throws {
+func emptyWorkspaceOffersNewSpaceAfterOfflineRecovery(recovering: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
     platform.recoverySlot = slot
     if recovering {
@@ -2704,10 +2704,9 @@ func interruptedRecoveryWaitsForSpacesInsteadOfOfferingOne(recovering: Bool) asy
     sync.tick()
     sync.tick(force: true)
     try await waitUntil { model.status.active && model.status.error != nil }
-    let waiting = ["Waiting for sync", "Your spaces will appear when this Mac finishes syncing."]
-    #expect(words() == (recovering ? waiting : empty))
+    #expect(words() == empty)
     #expect(views(hints).compactMap { ($0 as? NSTextField)?.accessibilityLabel() } == words())
-    #expect(buttons() == (recovering ? [] : ["New Space…"]))
+    #expect(buttons() == ["New Space…"])
     store.pollError = nil
     sync.retry()
     try await waitUntil { model.status.lastVerified != nil }

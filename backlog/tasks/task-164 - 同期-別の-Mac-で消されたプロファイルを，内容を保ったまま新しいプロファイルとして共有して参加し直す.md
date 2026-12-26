@@ -4,7 +4,7 @@ title: '同期: 別の Mac で消されたプロファイルを，内容を保�
 status: Review
 assignee: []
 created_date: '2026-12-23T21:00:19Z'
-updated_date: '2026-12-26T05:31:44Z'
+updated_date: '2026-12-26T06:29:08Z'
 labels:
   - unit:kept-profile-2
 dependencies: []
@@ -43,4 +43,6 @@ ordinal: 170000
 2026-12-26: 再レビュー（reports/kept-profile-review-2-final.txt）で，統合を止める製品の不具合は無い．中継 230 件，core 286 件が合格．親が，Swift の古い偽の応答と，共有側を選ぶと失敗する残りの配置を直した．develop と合わせた全試験の後に統合し，VM で見る（手順は reports/kept-profile-screen-final.txt）．残りは次の task
 
 2026-12-26: develop に統合した（e031e544）．合わせた状態で core 1,391 件，FFI 88 件，Swift 1,584 件，中継 63 件が合格．VM の確認を準備中（指示書 verify-vm-kept-profile.md）．残りは TASK-242
+
+2026-12-26: VM の確認（reports/verify-vm-kept-profile-final.txt）．招待とフレーズでの参加，This Mac の回答，件数，文，Cookie，履歴，二重に残らないことは合格．Other Macs の後の窓が空になる不具合は，この task の変更で起きるので，直してから閉じる．長い編集がオフラインのまま消されて通知が出ない件は，削除が編集に勝つ決まりのとおりで，直さない
 <!-- SECTION:NOTES:END -->
