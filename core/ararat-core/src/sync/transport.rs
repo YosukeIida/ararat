@@ -117,6 +117,11 @@ impl RelayClock {
     }
 }
 
+pub(super) fn read_clock(transport: &dyn Transport, origin: &str) -> Result<()> {
+    Client::new(transport, origin, [0; 16], [0; 16], Zeroizing::new([0; 32]))?.relay_time()?;
+    Ok(())
+}
+
 pub trait Transport {
     fn relay_clock(&self) -> Option<(Arc<RelayClock>, Option<Reading>)> { None }
     fn execute(&self, request: Request) -> Result<Response>;
@@ -290,20 +295,26 @@ impl<'a> Client<'a> {
         if let Some((clock, _)) = self.transport.relay_clock() {
             clock.0.lock().unwrap().remove(&key);
         }
-        let response = self.execute(Method::Get, "/v1/time", Vec::new(), 64, None)?;
-        let value = decode(&response, 64)?;
-        let [seconds, generation] = tuple(&value)?;
-        if fixed::<16>(generation)? != self.generation {
+        let (seconds, generation, time) = self.relay_time()?;
+        if generation != self.generation {
             return Err(invalid("Relay generation changed"));
         }
-        let seconds = number(seconds)?;
-        if let Some((clock, Some(reading))) = self.transport.relay_clock() {
-            let relay_millis = seconds.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow"))?;
-            let time = Sample { reading, relay_millis };
-            *clock.1.lock().unwrap() = Some(time.clone());
+        if let Some(time) = time && let Some((clock, _)) = self.transport.relay_clock() {
             clock.0.lock().unwrap().insert(key, RelaySample { time, after_401 });
         }
         Ok(seconds)
+    }
+
+    fn relay_time(&self) -> Result<(u64, Group, Option<Sample>)> {
+        let response = self.execute(Method::Get, "/v1/time", Vec::new(), 64, None)?;
+        let value = decode(&response, 64)?;
+        let [seconds, generation] = tuple(&value)?;
+        let (seconds, generation) = (number(seconds)?, fixed(generation)?);
+        let relay_millis = seconds.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow"))?;
+        let Some((clock, Some(reading))) = self.transport.relay_clock() else { return Ok((seconds, generation, None)) };
+        let time = Sample { reading, relay_millis };
+        *clock.1.lock().unwrap() = Some(time.clone());
+        Ok((seconds, generation, Some(time)))
     }
 
     pub fn create_replica(

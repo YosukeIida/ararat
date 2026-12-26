@@ -1397,7 +1397,12 @@ pub(super) fn capture(
                 old.title != new.title || old.kind != new.kind || old.profile != new.profile
                     || matches!((old.archived_at, new.archived_at), (Some(a), Some(b)) if a != b)
             };
-            let ids: BTreeSet<_> = waiting_clear(db)?.into_iter().filter(changed).collect();
+            let waiting = match waiting_clear(db) {
+                Err(error) if error == invalid("Invalid saved sync state") =>
+                    intent.ops.iter().filter(|op| op.key.kind == "item").map(|op| op.key.id.clone()).collect(),
+                waiting => waiting?,
+            };
+            let ids: BTreeSet<_> = waiting.into_iter().filter(changed).collect();
             if !ids.is_empty() {
                 if let Action::Capture { restored, .. } = &mut intent.action {
                     *restored = ids;

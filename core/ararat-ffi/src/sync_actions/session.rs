@@ -196,6 +196,9 @@ impl Transport for ReplicaTransport {
     }
 }
 
+#[uniffi::export]
+pub fn default_sync_origin() -> String { "https://ararat-sync.iodine2.net".into() }
+
 impl Credentials {
     fn rotated(&self, replica: &Replica<'_>, epoch: u64, keys: &EpochSecrets) -> SyncResult<(Vec<Device>, SyncReplicaProgress)> {
         let next = Self {
@@ -453,6 +456,12 @@ impl WorkspaceStore {
                 _ => SyncFailureKind::Other,
             },
         })
+    }
+
+    pub fn read_archive_clock(&self, credentials: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
+        let origin = credentials.and_then(|bytes| Credentials::read(bytes).ok())
+            .map_or_else(default_sync_origin, |saved| saved.origin.clone());
+        Ok(self.store.read_archive_clock(&ReplicaTransport(Platform(platform)), &origin)?)
     }
 
     pub fn confirm_replica_reset(&self, review: SyncResetReview) -> Result<(), CoreError> {

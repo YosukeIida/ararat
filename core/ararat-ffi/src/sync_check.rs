@@ -1095,6 +1095,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_archive_timer_gets_the_relay_time_while_sync_is_stopped() {
+        use ararat_core::sync::wire::{array, bytes, encode, uint};
+        for stop in ["keys", "pin", "anchor", "outbox", "image"] {
+            let path = crate::temp_db::fresh_db(&format!("stopped-{stop}"));
+            let slot = Arc::new(Slot::default());
+            let store = fixture(path.display().to_string(), slot.clone()).unwrap();
+            store.create_space("w".into(), "One".into(), "one".into()).unwrap();
+            let (idle, _) = review_tab(&store);
+            review_tab(&store);
+            drop(store);
+            let sql = match stop {
+                "keys" => { slot.0.lock().unwrap().take(); None }
+                "pin" => { slot.0.lock().unwrap().as_mut().unwrap()[0] ^= 1; None }
+                "anchor" => Some("UPDATE sync_replica SET anchor=X'00'"),
+                "outbox" => Some("UPDATE sync_outbox SET intent=X'00' WHERE status='state'"),
+                _ => Some("UPDATE sync_replica SET image=X'00'"),
+            };
+            if let Some(sql) = sql { rusqlite::Connection::open(&path).unwrap().execute(sql, []).unwrap(); }
+            let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
+            let read = || store.read_archive_clock(None, slot.clone());
+            slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
+            assert!(matches!(read(), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. })), "{stop}");
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            slot.2.lock().unwrap().push(SyncHttpResponse { status: 200, retry_after: None, body: encode(&array([uint(now), bytes([7; 16])])) });
+            read().unwrap();
+            read().unwrap();
+            assert!(slot.2.lock().unwrap().is_empty(), "{stop}");
+            store.live_auto_archive("w".into(), now * 1000).unwrap_or_else(|error| panic!("{stop}: {error}"));
+            assert!(!store.workspace.lock().unwrap().is_archived(&idle), "{stop}");
+            pass(&slot, 13 * 3_600_000);
+            if matches!(stop, "outbox" | "image") {
+                store.live_auto_archive("w".into(), now * 1000).unwrap();
+                assert!(!store.workspace.lock().unwrap().is_archived(&idle), "{stop}");
+            }
+            store.live_auto_archive("w".into(), now * 1000 + 13 * 3_600_000).unwrap_or_else(|error| panic!("{stop}: {error}"));
+            assert!(store.workspace.lock().unwrap().is_archived(&idle), "{stop}");
+            drop(store);
+            let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
+            assert!(store.workspace.lock().unwrap().is_archived(&idle), "{stop}");
+        }
+    }
+
+    #[test]
     fn a_removed_mac_archives_by_its_own_clock() {
         use ararat_core::sync::wire::{array, encode, uint};
         let path = crate::temp_db::fresh_db("removed");

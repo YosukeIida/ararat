@@ -245,22 +245,30 @@ fn pending_activity(db: &Connection, now: &Sample) -> Result<BTreeMap<String, (u
 }
 
 impl crate::storage::Store {
+    fn uses_mac_clock(&self, pins: std::sync::Arc<dyn PinStorage>) -> Result<bool> {
+        self.sync_transaction(move |tx| Ok(creator::retired(tx, pins.as_ref()).is_ok_and(|image| image.is_some())))
+    }
+
+    pub fn read_archive_clock(&self, transport: &dyn crate::sync::transport::Transport, origin: &str) -> Result<()> {
+        let Some(pins) = self.pins.clone().filter(|_| self.replica_active()) else { return Ok(()) };
+        if pins.relay_sample().is_some() || self.uses_mac_clock(pins)? { return Ok(()); }
+        crate::sync::transport::read_clock(transport, origin)
+    }
+
     pub fn archive_time(&self, local: &mut Workspace, now: u64) -> Result<Option<u64>> {
         let Some(pins) = self.pins.clone().filter(|_| self.replica_active()) else { return Ok(Some(now)) };
-        let Some(sample) = pins.relay_sample() else {
-            return self.sync_transaction(move |tx| Ok(creator::retired(tx, pins.as_ref())
-                .is_ok_and(|image| image.is_some()).then_some(now)));
-        };
+        let Some(sample) = pins.relay_sample() else { return Ok(self.uses_mac_clock(pins)?.then_some(now)) };
         let relay_now = sample.relay_millis;
         let (stored, pending) = self.sync_transaction(move |tx| {
             let stored = tx.prepare("SELECT id, CAST(body AS INTEGER) FROM records WHERE kind='last_selected'")?
                 .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
                 .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
-            Ok((stored, pending_activity(tx, &sample)?))
+            Ok((stored, pending_activity(tx, &sample).ok()))
         })?;
         for (id, at) in stored {
             if let Some(shown) = local.last_selected.get_mut(&id) { *shown = at; }
         }
+        let Some(pending) = pending else { return Ok(Some(relay_now.min(now))) };
         for (id, (recorded, settled)) in pending {
             if let Some(at) = local.last_selected.get_mut(&id).filter(|at| **at / 60_000 == recorded) {
                 *at = settled * 60_000;

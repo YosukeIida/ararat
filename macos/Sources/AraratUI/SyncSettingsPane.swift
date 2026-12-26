@@ -627,7 +627,7 @@ struct SyncSettingsPane: View {
     }
 
     @StateObject private var model: SyncSettingsModel
-    @State private var origin = "https://ararat-sync.iodine2.net"
+    @State private var origin = defaultSyncOrigin()
     @State private var generation = ""
     @State private var operatorKey = ""
     @State private var pairingLink = ""
