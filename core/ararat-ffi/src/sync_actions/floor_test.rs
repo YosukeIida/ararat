@@ -146,6 +146,22 @@ fn honest_twice() { early("honest", 0, 2); }
 
 #[test]
 #[ignore]
+fn forged_join() { early("forged", 2, 1); }
+
+#[test]
+#[ignore]
+fn genuine_join() { early("genuine", 2, 1); }
+
+#[test]
+#[ignore]
+fn genuine_member() { early("genuine", 0, 1); }
+
+#[test]
+#[ignore]
+fn genuine_twice() { early("genuine", 2, 2); }
+
+#[test]
+#[ignore]
 fn follower_heard_early() {
     let (_dir, mut seats, gone, signed) = scene("genuine");
     let floor = revision(&signed);
@@ -206,6 +222,10 @@ fn early_removal() {
 
 #[test]
 #[ignore]
+fn pending_restore() { restoring("genuine"); }
+
+#[test]
+#[ignore]
 fn honest_pending_restore() { restoring("honest"); }
 
 fn restoring(kind: &str) {
@@ -235,6 +255,10 @@ fn early_sponsor() {
     seats.push(d);
     agree(&mut seats, &gone, &signed);
 }
+
+#[test]
+#[ignore]
+fn away_thirty_days() { away("genuine"); }
 
 #[test]
 #[ignore]
@@ -300,6 +324,14 @@ fn honest_open_page() { open_page("honest"); }
 
 #[test]
 #[ignore]
+fn early_open_page() { open_page("genuine"); }
+
+#[test]
+#[ignore]
+fn early_phrase_recovery() { phrase_recovery("genuine"); }
+
+#[test]
+#[ignore]
 fn honest_phrase_recovery() { phrase_recovery("honest"); }
 
 fn phrase_recovery(kind: &str) {
@@ -317,5 +349,74 @@ fn phrase_recovery(kind: &str) {
     seats[2].tab("https://unsent-c.test");
     for i in [2, 1] { assert!(seats[i].sync(), "{:?}", seats[i].errors); }
     seats[0].honest();
+    agree(&mut seats, &gone, &signed);
+}
+
+#[test]
+#[ignore]
+fn released_author() {
+    let (_dir, mut seats, gone, signed) = scene("genuine");
+    released(|| {
+        seats[2].lie(revision(&signed), &signed);
+        assert!(seats[2].sync());
+        seats[2].rotate();
+        seats[2].sync();
+        seats[2].honest();
+    });
+    for i in [0, 1] { seats[i].tab("https://more.test"); assert!(seats[i].sync(), "{:?}", seats[i].errors); }
+    agree(&mut seats, &gone, &signed);
+}
+
+#[test]
+#[ignore]
+fn open_page_deleted_between_two_rotations() {
+    let (a, mac, dir, group) = creator();
+    let a = Seat::new("a", a, mac, group.credential_bytes().unwrap());
+    let b = join(&a, &dir, "b");
+    let c = join(&a, &dir, "c");
+    let mut seats = [a, b, c];
+    let gone = seats[1].tab("https://gone.test");
+    seats[1].w.select_item("w".into(), gone.clone()).unwrap();
+    for i in [1, 0, 2, 1, 0, 2] { assert!(seats[i].sync()); }
+    seats[0].rotate();
+    for i in [0, 2] { assert!(seats[i].sync()); }
+    let log = heads(&seats[0]);
+    seats[0].delete(&gone);
+    assert!(seats[0].sync());
+    let signed = log.lock().unwrap().last().unwrap().clone();
+    assert!(seats[2].sync());
+    seats[2].lie(revision(&signed), &signed);
+    assert!(seats[2].sync());
+    seats[2].rotate();
+    assert!(seats[2].sync());
+    seats[2].honest();
+    agree(&mut seats, &gone, &signed);
+    reopened_once(&seats, &gone);
+}
+
+#[test]
+#[ignore]
+fn replaced_after_hearing_early() {
+    let (dir, mut seats, gone, signed) = scene("genuine");
+    seats[2].lie(revision(&signed), &signed);
+    assert!(seats[2].sync());
+    seats[2].honest();
+    assert!(seats[0].sync());
+    seats[2].w.store.flush().unwrap();
+    let path = dir.join("copy.sqlite");
+    rusqlite::Connection::open(dir.join("c.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    seats[0].rotate();
+    assert!(seats[0].sync());
+    let mac = Arc::new(Mac::default());
+    let copy = open(&path, mac.clone());
+    let keys = seats.pop().unwrap().k;
+    let review = copy.review_replica_replacement(keys.clone(), mac.clone()).unwrap();
+    let keys = copy.replace_replica_writer(keys, review, mac.clone()).unwrap();
+    seats.push(Seat::new("copy", copy, mac, keys));
+    assert!(seats[2].sync());
+    assert!(collection_floor(&seats[2].m, &seats[2].group()) < revision(&signed));
+    seats[2].rotate();
+    assert!(seats[2].sync());
     agree(&mut seats, &gone, &signed);
 }

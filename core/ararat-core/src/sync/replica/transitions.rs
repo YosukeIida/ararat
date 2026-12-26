@@ -74,6 +74,11 @@ pub(super) fn continuity_error(error: VerifyError) -> crate::sync::Error {
     }
 }
 
+#[cfg(any(test, feature = "test-counts"))]
+thread_local! {
+    pub static RELEASED_ROTATION_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 type Version = (Group, Group, Option<u64>);
 
 fn versions(
@@ -102,6 +107,39 @@ fn versions(
         }
     }
     Ok(result)
+}
+
+fn kept_after_cut(mut before: Vec<Version>, after: &[Version]) -> bool {
+    before.sort_unstable();
+    #[cfg(any(test, feature = "test-counts"))]
+    if RELEASED_ROTATION_CHECK.get() {
+        return before == after;
+    }
+    let cut = before.iter().filter(|v| after.binary_search(v).is_err()).filter_map(|v| v.2).max();
+    before.retain(|v| v.2.is_none() || v.2 > cut);
+    before == after
+}
+
+#[cfg(test)]
+#[test]
+fn rotation_drops_only_a_prefix_of_deletions() {
+    let v = |n: u8, rev| ([n; 16], [n; 16], rev);
+    let before = vec![v(1, None), v(2, None), v(3, Some(6)), v(4, Some(7)), v(5, Some(9))];
+    let check = |after: &[Version]| {
+        let mut after = after.to_vec();
+        after.sort_unstable();
+        kept_after_cut(before.clone(), &after)
+    };
+    assert!(check(&before));
+    assert!(check(&[v(1, None), v(2, None), v(4, Some(7)), v(5, Some(9))]));
+    assert!(check(&[v(1, None), v(2, None), v(5, Some(9))]));
+    assert!(check(&[v(1, None), v(2, None)]));
+    assert!(!check(&[v(1, None), v(2, None), v(3, Some(6)), v(5, Some(9))]));
+    assert!(!check(&[v(1, None), v(3, Some(6)), v(4, Some(7)), v(5, Some(9))]));
+    assert!(!check(&[v(1, None), v(5, Some(9))]));
+    assert!(!check(&[v(1, None), v(2, None), v(3, None), v(4, Some(7)), v(5, Some(9))]));
+    assert!(!check(&[v(1, None), v(2, None), v(5, Some(9)), v(6, Some(8))]));
+    assert!(!check(&[v(1, None), v(2, None), v(5, Some(8))]));
 }
 
 fn unknown(e: &merge::Entry) -> Result<bool> {
@@ -342,14 +380,11 @@ impl Replica<'_> {
             {
                 return Err(invalid("Invalid rotation evidence").into());
             }
-            let mut before: Vec<_> = versions(&end.pin, directory, end.map(), floor)?
-                .into_values()
-                .collect();
+            let before = versions(&end.pin, directory, end.map(), floor)?;
             let after = versions(&candidate.pin, &next, candidate.map(), floor)?;
             let mut values: Vec<_> = after.values().copied().collect();
-            before.sort_unstable();
             values.sort_unstable();
-            if before != values {
+            if !kept_after_cut(before.into_values().collect(), &values) {
                 return Err(VerifyError::Fork);
             }
             if let Some(state) = state {
@@ -724,6 +759,7 @@ impl Replica<'_> {
             }
             foreign
         };
+        self.image.carry_deletions(&proofs, old, &mut checked.state)?;
         let installation = if successor.is_some() { None } else { self.resolve_rotation(roster)? };
         self.image.rotation_install = installation;
         let state = std::mem::replace(&mut self.image.state, checked.state);
@@ -766,6 +802,61 @@ impl Replica<'_> {
             Ok(())
         })?;
         Ok(true)
+    }
+}
+
+impl Image {
+    fn carry_deletions(&self, proofs: &[Vec<u8>], old: &Digest, next: &mut State) -> Result<()> {
+        let present: BTreeSet<_> = next.entries.keys().map(|k| (family(k), k.id.as_str())).collect();
+        let restored: BTreeSet<_> = self.queue.iter().flat_map(Intent::restored).collect();
+        let missing: Vec<_> = self.state.winning().iter().filter(|(key, entry)| {
+            key.kind == family(key) && !present.contains(&(family(key), key.id.as_str()))
+                && (entry.operation.verb != Verb::Delete || restored.contains(key))
+        }).collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let manifest = self.pin.manifest()?;
+        let [_, _, group, epoch, _, _] = tuple(&manifest.scope)?;
+        let names = ItemKeys::new(old, fixed(group)?, natural(epoch)?);
+        let mut authors = BTreeMap::new();
+        let mut later = None;
+        let mut rotated = false;
+        for raw in proofs {
+            let proof = decode(raw, LOG_LIMIT)?;
+            let [event, _] = tuple(&proof)?;
+            match list(event)?.first().and_then(Value::as_text) {
+                Some("rotation") => { rotated = true; continue; }
+                Some("membership") => continue,
+                _ => {}
+            }
+            let batch = tuple::<6>(&tuple::<2>(event)?[0])?;
+            let slot = &tuple::<6>(&batch[0])?[0];
+            let [scope, author, incarnation, seq, _, _] = tuple(&tuple::<2>(slot)?[0])?;
+            let dot = merge::Dot {
+                epoch: natural(&tuple::<6>(scope)?[3])?, device: fixed(author)?,
+                incarnation: fixed(incarnation)?, seq: natural(seq)?,
+            };
+            for write in list(&batch[5])? {
+                let [id, desc] = tuple(write)?;
+                if !fields(desc)?.3 { continue; }
+                if rotated { later = Some(dot); } else { authors.insert(fixed::<32>(id)?, dot); }
+            }
+        }
+        for (key, entry) in missing {
+            let deleted = entry.operation.verb == Verb::Delete;
+            let author = authors.get(&names.name(&key.kind, &key.id)).copied();
+            let deletion = match author.or(later.filter(|_| !deleted)) {
+                Some(dot) => merge::Entry {
+                    dot, clock: Clock { device: dot.device, ..Default::default() }, dependencies: BTreeMap::new(), generation: None,
+                    operation: Operation { key: key.clone(), verb: Verb::Delete, body: None },
+                },
+                None if deleted => entry.clone(),
+                None => continue,
+            };
+            next.replace_verified(vec![deletion], &key.kind, &key.id)?;
+        }
+        Ok(())
     }
 }
 

@@ -9203,6 +9203,14 @@ fn stopped_c_fresh_pair() { stopped(2, true, false); }
 #[ignore]
 fn stopped_c_fresh_phrase() { stopped(2, true, true); }
 
+fn released<T>(run: impl FnOnce() -> T) -> T {
+    use ararat_core::sync::replica::RELEASED_ROTATION_CHECK;
+    RELEASED_ROTATION_CHECK.set(true);
+    let result = run();
+    RELEASED_ROTATION_CHECK.set(false);
+    result
+}
+
 fn stopped(r: usize, fresh: bool, phrase: bool) {
     let (a, mac, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
@@ -9256,7 +9264,7 @@ fn stopped(r: usize, fresh: bool, phrase: bool) {
         urls.push(url);
         if i != r {
             advance(61_000);
-            let error = w.run_replica_sync(k.clone(),m.clone(),true,true).err().unwrap();
+            let error = released(|| w.run_replica_sync(k.clone(),m.clone(),true,true)).err().unwrap();
             assert!(error.to_string().contains("history conflicts"), "{error}");
             assert!(w.store.with_replica(|r| Ok(r.forked())).unwrap());
         }

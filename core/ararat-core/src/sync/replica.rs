@@ -25,6 +25,8 @@ mod base;
 mod open_page;
 mod transitions;
 pub use transitions::VerifiedRotation;
+#[cfg(any(test, feature = "test-counts"))]
+pub use transitions::RELEASED_ROTATION_CHECK;
 use transitions::RotationDownload;
 pub(crate) use poll::PollCache;
 mod creator;
@@ -157,6 +159,12 @@ impl Intent {
     fn check_splits(&self) -> bool {
         self.action.clear() || matches!(self.action, Action::EmptySplits)
             || matches!(self.action, Action::Edit) && self.ops.iter().any(|op| op.verb == Verb::Delete && op.key.kind == "item")
+    }
+
+    fn restored(&self) -> impl Iterator<Item = &Key> {
+        self.ops.iter().zip(&self.before)
+            .filter(|(op, before)| op.verb == Verb::Restore || op.verb == Verb::Create && before.is_some())
+            .map(|(op, _)| &op.key)
     }
 
     fn copy_local(&mut self, source: &Intent, key: &Key) {
