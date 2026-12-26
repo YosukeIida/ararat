@@ -1576,6 +1576,169 @@ fn second(dir: &std::path::Path, name: &str) -> (Arc<WorkspaceStore>, Arc<Mac>) 
 }
 
 #[test]
+fn interrupted_install_is_visible_offline_before_the_first_edit() {
+    offline_install(true, false);
+    offline_install(false, false);
+}
+
+#[test]
+fn a_keychain_failure_during_an_interrupted_install_still_opens_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _) = second(dir.path(), "source");
+    let path = dir.path().join("target.sqlite");
+    let mac = Arc::new(Mac::default());
+    let target = open(&path, mac.clone());
+    target.register_regular_profiles(vec!["Default".into()]).unwrap();
+    mac.refuse_pin.store(true, SeqCst);
+    ararat_core::sync::replica::install_archive_fixture(&target.store, &source.workspace.lock().unwrap()).unwrap_err();
+    drop(target);
+    let path = path.display().to_string();
+    let target = WorkspaceStore::open_pinned_browser(path.clone(), false, mac.clone()).unwrap();
+    assert!(target.snapshot("w".into()).spaces.is_empty());
+    drop(target);
+    mac.refuse_pin.store(false, SeqCst);
+    let target = WorkspaceStore::open_pinned_browser(path, false, mac).unwrap();
+    assert_eq!(target.snapshot("w".into()).spaces.len(), 1);
+}
+
+#[test]
+fn interrupted_pairing_without_a_pin_stays_cancellable() {
+    offline_install(false, true);
+}
+
+fn offline_install(pinned: bool, pairing: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _) = second(dir.path(), "source");
+    let path = dir.path().join("target.sqlite");
+    let mac = Arc::new(Mac::default());
+    let target = open(&path, mac.clone());
+    target.register_regular_profiles(vec!["Default".into()]).unwrap();
+    mac.refuse_pin.store(!pinned, SeqCst);
+    mac.interrupt_pin.store(pinned, SeqCst);
+    ararat_core::sync::replica::install_archive_fixture(&target.store, &source.workspace.lock().unwrap()).unwrap_err();
+    assert!(!mac.interrupt_pin.load(SeqCst));
+    assert_eq!(mac.pins.lock().unwrap().is_some(), pinned);
+    mac.refuse_pin.store(false, SeqCst);
+    let device = target.pending_replica_installation().unwrap().unwrap();
+    drop(target);
+
+    if pairing {
+        rusqlite::Connection::open(&path).unwrap().execute(
+            "INSERT INTO sync_pair_anchor VALUES (zeroblob(16), ?1, zeroblob(1))", [&device],
+        ).unwrap();
+    }
+    let target = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, mac.clone()).unwrap();
+    let view = target.snapshot("w".into());
+    if pairing {
+        assert!(view.spaces.is_empty());
+        assert!(mac.pins.lock().unwrap().is_none());
+        target.store.cancel_replica_pairing(device.try_into().unwrap()).unwrap();
+        assert!(!target.replica_active());
+        return;
+    }
+    assert_eq!(view.spaces.len(), 1);
+    assert_eq!(view.spaces[0].id, "space-source");
+    assert_eq!(view.spaces[0].today.len(), 1);
+    target.create_tab("w".into(), "https://offline.test".into()).unwrap();
+    drop(target);
+    assert_eq!(open(&path, mac.clone()).snapshot("w".into()).spaces[0].today.len(), 2);
+    assert!(mac.log.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore]
+fn offline_creator_and_pairing_restart() {
+    let (a, owner, dir, group, backup) = prepare_creator();
+    let approval = group.replica_preview(backup.clone(), "{}".into(), owner.clone()).unwrap().approval;
+    owner.interrupt_pin.store(true, SeqCst);
+    group.install_replica(a.clone(), backup, approval, "{}".into(), owner.clone()).unwrap_err();
+    drop(a);
+    let (a, edit) = edit_after_restart(&dir.join("a.sqlite"), &owner, "https://example.test/0");
+    let mut ka = group.credential_bytes().unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    let (b, other) = second(&dir, "b");
+    let joined = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    other.interrupt_pin.store(true, SeqCst);
+    install(&joined, &other).unwrap_err();
+    let mut kb = joined.1.credential_bytes().unwrap();
+    drop(joined);
+    drop(b);
+    let (b, next) = edit_after_restart(&dir.join("b.sqlite"), &other, "https://offline.test");
+    assert!(tabs(&b).contains(&edit));
+    settle_copy(&b, &other, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    assert!(tabs(&a).contains(&next));
+    split_test::same_contents(&a, &b);
+}
+
+fn edit_after_restart(path: &std::path::Path, mac: &Arc<Mac>, expected: &str) -> (Arc<WorkspaceStore>, String) {
+    assert!(!mac.interrupt_pin.load(SeqCst));
+    let requests = mac.log.lock().unwrap().len();
+    let store = open(path, mac.clone());
+    let view = store.snapshot("w".into());
+    let home = view.spaces.iter().find(|s| s.title == "Home").unwrap();
+    assert!(home.today.iter().any(|row| row.url.as_deref() == Some(expected)));
+    store.show_space("w".into(), home.id.clone()).unwrap();
+    let edit = store.create_tab("w".into(), "https://offline.test".into()).unwrap().selected_id.unwrap();
+    assert_eq!(mac.log.lock().unwrap().len(), requests);
+    (store, edit)
+}
+
+#[test]
+#[ignore]
+fn offline_phrase_restart() {
+    let (a, owner, dir, group) = creator();
+    let (b, mac) = second(&dir, "b");
+    stage_recovery(&b, &mac, &group, dir.join("backup-b").display().to_string(), vec![]).unwrap();
+    mac.interrupt_pin.store(true, SeqCst);
+    for _ in 0..20 {
+        match b.advance_replica_recovery(None, mac.clone()) {
+            Ok(SyncReplicaRecoveryStep::Pending) => (),
+            Err(_) => break,
+            _ => panic!("expected interrupted recovery"),
+        }
+    }
+    drop(b);
+    let (b, edit) = edit_after_restart(&dir.join("b.sqlite"), &mac, "https://example.test/0");
+    let requests = mac.log.lock().unwrap().len();
+    let mut kb = finish_phrase_install(&b, &mac);
+    assert_eq!(mac.log.lock().unwrap().len(), requests);
+    settle_copy(&b, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut group.credential_bytes().unwrap());
+    assert!(tabs(&a).contains(&edit));
+    split_test::same_contents(&a, &b);
+}
+
+#[test]
+#[ignore]
+fn offline_replacement_restart() {
+    let (a, owner, dir, group) = creator();
+    let (b, other) = second(&dir, "b");
+    let joined = admit(&a, &owner, &group, &b, &other, dir.join("backup-b").display().to_string());
+    install(&joined, &other).unwrap();
+    let mut kb = joined.1.credential_bytes().unwrap();
+    settle_copy(&b, &other, &mut kb);
+    drop(joined);
+    drop(b);
+    a.create_tab("w".into(), "https://new.test".into()).unwrap();
+    let mut ka = group.credential_bytes().unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    let path = dir.join("b.sqlite");
+    let mac = Arc::new(Mac::default());
+    let copy = open(&path, mac.clone());
+    let review = copy.review_replica_replacement(kb.clone(), mac.clone()).unwrap();
+    mac.interrupt_pin.store(true, SeqCst);
+    copy.replace_replica_writer(kb.clone(), review.clone(), mac.clone()).unwrap_err();
+    drop(copy);
+    let (copy, edit) = edit_after_restart(&path, &mac, "https://new.test");
+    let mut new = copy.replace_replica_writer(kb, review, mac.clone()).unwrap();
+    settle_copy(&copy, &mac, &mut new);
+    settle_copy(&a, &owner, &mut ka);
+    assert!(tabs(&a).contains(&edit));
+    split_test::same_contents(&a, &copy);
+}
+
+#[test]
 #[ignore]
 fn cancel_interrupted_install_then_pair_again() {
     let (a, mac, dir, group) = creator();
@@ -6501,6 +6664,7 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
     install(&peer, &other).unwrap();
     let old = peer.1.device.keys.candidate().unwrap().id;
     let keys = peer.1.credential_bytes().unwrap();
+    drop(peer);
     advance(61_000);
     let run = || b.run_replica_sync(keys.clone(), other.clone(), true, true);
     run().unwrap();
@@ -6561,6 +6725,11 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
     a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
     a.archive_item("w".into(), returning.clone()).unwrap();
     a.delete_archive_item("w".into(), returning.clone()).unwrap();
+    let check_restart = !another && !phrase && copy.is_none();
+    if check_restart {
+        a.show_space("w".into(), "home".into()).unwrap();
+        a.create_tab("w".into(), "https://rejoin.test".into()).unwrap();
+    }
     a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
     assert!(!tabs(&a).contains(&returning));
     let (a, mac, current) = if another {
@@ -6622,7 +6791,11 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         assert!(!other.interrupt_pin.load(SeqCst), "{error:?}");
         rejoin.1
     };
-    let b = open(&path, other.clone());
+    drop(b);
+    let (b, edit) = if check_restart {
+        let (b, id) = edit_after_restart(&path, &other, "https://rejoin.test");
+        (b, Some(id))
+    } else { (open(&path, other.clone()), None) };
     assert!(!b.replica_retired().unwrap());
     let new = joined.device.keys.candidate().unwrap().id;
     assert_ne!(old, new);
@@ -6633,6 +6806,10 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
     assert_eq!(run().unwrap().pending, 0);
     a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
     assert!(tabs(&a).contains(&local));
+    if let Some(id) = edit {
+        assert!(tabs(&a).contains(&id));
+        split_test::same_contents(&a, &b);
+    }
     split_test::no_live_item_under_a_removed_space(&a);
     split_test::no_live_item_under_a_removed_space(&b);
     if let Some(id) = unsent { assert!(tabs(&b).contains(&id) && tabs(&a).contains(&id)); }

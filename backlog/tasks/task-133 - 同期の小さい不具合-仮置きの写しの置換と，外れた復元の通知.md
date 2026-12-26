@@ -1,12 +1,12 @@
 ---
 id: TASK-133
 title: '同期の小さい不具合: 仮置きの写しの置換と，外れた復元の通知'
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-22T17:39:45Z'
-updated_date: '2026-12-26T06:30:03Z'
+updated_date: '2026-12-26T06:53:03Z'
 labels:
-  - unit:copy-replace-small
+  - unit:copy-replace-2
 dependencies: []
 priority: low
 ordinal: 139000
@@ -39,4 +39,6 @@ ordinal: 139000
 2026-12-26: 直しが届いた（copy-replace-small，reports/copy-replace-small-final.txt）．1 と 2 は今の develop でも起きた．1 は，確認が済むまで仮置きのままにし，確定と同時に反映する．3 は，押すボタンの名前を文に入れた．Claude がレビュー中（copy-replace-review）．Swift の全試験は親が実行中
 
 2026-12-26: レビュー（reports/copy-replace-review-final.txt）で，統合を止める点が 4 件: 回収の後の写しの確定が終わらない，外された Mac の写しが再参加へ進めない，鍵の無い写しに道が出ない，Space の取り込み直しに消された通知が出る．2 と 3 は develop では起きない．直しの指示書は copy-replace-2.md．Swift の全試験は合格済み
+
+2026-12-26: 4 件の直しを子（Codex，copy-replace-2）が始めた
 <!-- SECTION:NOTES:END -->

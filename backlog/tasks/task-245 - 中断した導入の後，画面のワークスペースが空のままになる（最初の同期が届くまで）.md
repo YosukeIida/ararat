@@ -1,10 +1,10 @@
 ---
 id: TASK-245
 title: 中断した導入の後，画面のワークスペースが空のままになる（最初の同期が届くまで）
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-26T06:27:08Z'
-updated_date: '2026-12-26T06:42:13Z'
+updated_date: '2026-12-26T06:52:47Z'
 labels:
   - unit:reload-after-install
 dependencies: []
@@ -20,8 +20,8 @@ TASK-232 の調査（reports/small-screens-final.txt の 2）で見つかった�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 導入の途中で終了した後，オフラインで開いても，Space とタブがすぐに出る（復旧，ペアリング，作成，写しの置換）
-- [ ] #2 空のワークスペースへの編集が，導入した内容を上書きしない
+- [x] #1 導入の途中で終了した後，オフラインで開いても，Space とタブがすぐに出る（復旧，ペアリング，作成，写しの置換）
+- [x] #2 空のワークスペースへの編集が，導入した内容を上書きしない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -30,4 +30,6 @@ TASK-232 の調査（reports/small-screens-final.txt の 2）で見つかった�
 2026-12-26: 子（Codex）が始めた
 
 2026-12-26: 直しが届いた（reload-after-install，6a5c18c5）．ワークスペースを画面に渡す前に，保存済みの導入を完了させる．「Waiting for sync」の表示は要らなくなり消した．親が中継と Swift を流す
+
+2026-12-26: develop に統合した．中継 295 件と Swift の全試験が合格．Keychain が使えない時も，今までどおり開くように親が直した．VM では，次の全検査で復旧の途中の強制終了を見る
 <!-- SECTION:NOTES:END -->
