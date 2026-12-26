@@ -1,6 +1,5 @@
 use super::*;
 use crate::sync::store::{coordinate, stored_dot};
-use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 type Context = (u64, Value, Value, Value, Value, Value);
@@ -237,53 +236,4 @@ impl<'de> Deserialize<'de> for LogState {
         state.validation_versions = versions;
         Ok(state)
     }
-}
-
-fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    ciborium::from_reader(bytes).map_err(|_| invalid("Invalid stored sync frontier"))
-}
-
-pub(in crate::sync) fn load_state(db: &Connection) -> Result<LogState> {
-    let raw: Option<Vec<u8>> = db
-        .query_row("SELECT state FROM sync_log_context", [], |r| r.get(0))
-        .optional()?;
-    let Some(raw) = raw else {
-        return Ok(LogState::default());
-    };
-    let context: Context = decode(&raw)?;
-    let mut scan = db.prepare_cached("SELECT proof FROM sync_log")?;
-    let mut cursor = scan.query([])?;
-    let mut proofs = Vec::new();
-    while let Some(row) = cursor.next()? {
-        proofs.push(decode(
-            row.get_ref(0)?
-                .as_blob()
-                .map_err(|_| invalid("Invalid log proof"))?,
-        )?);
-    }
-    let mut state = LogState::open(context, proofs)?;
-    let rows = |table: &str| -> Result<Frontiers> {
-        let mut scan = db.prepare_cached(&format!("SELECT kind,schema,id,state FROM {table}"))?;
-        let mut cursor = scan.query([])?;
-        let mut map = Frontiers::new();
-        while let Some(row) = cursor.next()? {
-            let key = Key {
-                kind: row.get(0)?,
-                schema: row.get(1)?,
-                id: row.get(2)?,
-            };
-            let bytes = row
-                .get_ref(3)?
-                .as_blob()
-                .map_err(|_| invalid("Invalid frontier row"))?;
-            let values = unpack(&key, decode(bytes)?, &state.proofs)?;
-            map.insert(key, values);
-        }
-        Ok(map)
-    };
-    let entries = rows("sync_frontier")?;
-    let versions = rows("sync_log_validation")?;
-    state.state.entries = entries;
-    state.validation_versions = versions;
-    Ok(state)
 }

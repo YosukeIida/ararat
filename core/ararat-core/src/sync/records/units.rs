@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 pub(in crate::sync) fn units(edits: &[Edit], view: &Workspace) -> Result<Vec<Vec<usize>>> {
     Ok(ordered_units(edits, view, false)?.units)
 }

@@ -9,21 +9,17 @@ use crate::storage::{self, Store};
 
 use super::{
     Result,
-    crypto::{self, Epoch},
+    crypto::Epoch,
     invalid,
-    merge::{LogState, persistence::load_state},
     membership::AdmissionTarget,
     pairing::PairingPin,
     pins::{PinStorage, Pins},
-    records::{self, Body, Edit, ItemState},
+    records,
     wire::{self, Clock, Device, Digest, Dot, Group, Key, Verb},
 };
 
 mod initial_publish;
 pub(super) use initial_publish::{apply_mapping, local_keys, read_backup};
-mod rebase;
-mod review;
-pub(crate) use rebase::stored_repair;
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_configuration (
@@ -618,6 +614,9 @@ pub(super) fn cleanup_removed_items(
     }
     Ok(())
 }
+
+#[cfg(test)]
+use super::merge::LogState;
 
 #[cfg(test)]
 mod purge_tests {
