@@ -139,6 +139,59 @@ fn unsent_use_on_a_skewed_mac_expires_after_the_real_interval() {
 }
 
 #[test]
+fn a_visit_waits_until_five_minutes_after_the_last_send() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://a.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    pass(&mut world, 10 * MINUTE);
+    open(&mut world, 0, "https://b.test", 0);
+    world.macs[0].store().with_replica(|r| r.schedule(world.clock / 1000, false)).unwrap();
+    world.settle().unwrap();
+    stamp(&mut world, 0, &id, 0);
+    let used = world.clock / 60_000;
+    world.settle().unwrap();
+    let mac = &world.macs[0];
+    assert_eq!(mac.store().replica_pending().unwrap().edits, 1);
+    let now = world.clock / 1000;
+    let due = mac.store().with_replica(|r| r.schedule(now, false)).unwrap().unwrap();
+    assert!(due > now && due <= now + 300);
+    world.clock = (due - 2) * 1000;
+    world.sync(0).unwrap();
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    world.sync(0).unwrap();
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 0);
+    world.sync(1).unwrap();
+    assert_eq!(shared(&world, 1, &id), used);
+}
+
+#[test]
+fn repeated_unsampled_selections_share_one_pending_visit_per_tab() {
+    let mut world = World::new(2);
+    let a = open(&mut world, 0, "https://a.test", 0);
+    let b = open(&mut world, 0, "https://b.test", 0);
+    let c = open(&mut world, 0, "https://c.test", 0);
+    world.settle().unwrap();
+    let until = MINUTE - (world.clock % 60_000) as i64;
+    pass(&mut world, 10 * MINUTE + until - 1000);
+    *world.macs[0].pins.0.relay.lock().unwrap() = None;
+    for i in 0..99 {
+        if i == 96 {
+            pass(&mut world, 2000);
+            *world.macs[0].pins.0.relay.lock().unwrap() = None;
+        }
+        select(&mut world, 0, [&a, &b, &c][i % 3], 2000 + i as i64);
+    }
+    let db = rusqlite::Connection::open(&world.macs[0].path).unwrap();
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 2);
+    let used = world.clock / 60_000;
+    pass(&mut world, 6 * MINUTE);
+    world.settle().unwrap();
+    for id in [&a, &b, &c] { assert_eq!(shared(&world, 1, id), used); }
+}
+
+#[test]
 fn selecting_again_after_the_clock_is_fixed_records_the_right_time() {
     for sent_between in [false, true] {
         let mut world = World::new(2);

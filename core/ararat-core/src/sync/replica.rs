@@ -1506,6 +1506,38 @@ fn enqueue_captured(db: &Connection, intent: &Intent) -> Result<()> {
     Ok(())
 }
 
+fn combine_visits(db: &Connection, intent: &mut Intent) -> Result<()> {
+    let Action::Capture { reading: Some(now), imported_at: None, .. } = &intent.action else { return Ok(()) };
+    let minute = &intent.ops[0].body;
+    let same_minute = |op: &Operation| op.key.kind == "last_selected" && op.verb == Verb::Put && &op.body == minute;
+    if !intent.ops.iter().all(same_minute) { return Ok(()); }
+    let mut stmt = db.prepare_cached("SELECT ordinal,intent FROM sync_outbox WHERE status='state' ORDER BY ordinal DESC")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let ordinal: i64 = row.get(0)?;
+        let Ok(mut prior) = unpack::<Intent>(&row.get::<_, Vec<u8>>(1)?) else { break };
+        let Action::Capture { reading: Some(last), imported_at: None, .. } = &prior.action else { break };
+        if last.boot != now.boot || last.monotonic_millis > now.monotonic_millis
+            || prior.ops.len() != prior.before.len() || !prior.ops.iter().all(same_minute)
+        {
+            break;
+        }
+        let count = prior.ops.len();
+        for i in (0..count).rev() {
+            if let Some(j) = intent.ops.iter().position(|op| op == &prior.ops[i]) {
+                intent.before[j] = prior.before[i].clone();
+                prior.remove_op(i);
+            }
+        }
+        if prior.ops.is_empty() {
+            db.execute("DELETE FROM sync_outbox WHERE ordinal=?1", [ordinal])?;
+        } else if prior.ops.len() < count {
+            db.execute("UPDATE sync_outbox SET intent=?1 WHERE ordinal=?2", params![pack(&prior)?, ordinal])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn capture(
     db: &Connection,
     before: &Workspace,
@@ -1513,6 +1545,7 @@ pub(super) fn capture(
     activity: Option<(super::clock::Reading, &[crate::model::Op])>,
     imported: Option<u64>,
 ) -> Result<()> {
+    let unsampled = activity.as_ref().is_some_and(|(_, ops)| !ops.is_empty());
     if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, activity.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
             && (before.is_archived(&op.key.id) || after.is_archived(&op.key.id)))
@@ -1539,6 +1572,7 @@ pub(super) fn capture(
             }
         }
         if let Action::Capture { imported_at, .. } = &mut intent.action { *imported_at = imported; }
+        if unsampled { combine_visits(db, &mut intent)?; }
         enqueue_captured(db, &intent)?;
     }
     Ok(())
@@ -1580,6 +1614,26 @@ pub(crate) fn capture_clear(
         enqueue_captured(db, intent)?;
     }
     Ok(true)
+}
+
+pub(super) fn retired_clock(db: &Connection, pins: &dyn PinStorage) -> bool {
+    thread_local! {
+        static ACTIVE: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+    }
+    let current = db.query_row(
+        "SELECT anchor FROM sync_replica WHERE NOT EXISTS(SELECT 1 FROM sync_retirement) ORDER BY slot DESC LIMIT 1",
+        [], |r| r.get::<_, Vec<u8>>(0),
+    );
+    if let Ok(anchor) = current {
+        if ACTIVE.with_borrow(|cached| cached.as_ref() == Some(&anchor)) { return false; }
+        if let Ok((image, _)) = saved_image(db)
+            && !image.removed && image.replaced_by.is_none()
+        {
+            ACTIVE.set(Some(anchor));
+            return false;
+        }
+    }
+    creator::retired(db, pins).is_ok_and(|image| image.is_some())
 }
 
 fn saved_image(db: &Connection) -> Result<(Image, Vec<Group>)> {

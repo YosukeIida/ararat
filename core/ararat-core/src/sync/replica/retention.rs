@@ -302,7 +302,8 @@ impl crate::storage::Store {
         let Some(pins) = self.pins.clone().filter(|_| self.replica_active()) else { return Ok(Some(now)) };
         let Some(sample) = pins.relay_sample() else { return Ok(self.uses_mac_clock(pins)?.then_some(now)) };
         let relay_now = sample.relay_millis;
-        let (stored, pending) = self.sync_transaction(move |tx| {
+        let Some((stored, pending)) = self.sync_transaction(move |tx| {
+            if retired_clock(tx, pins.as_ref()) { return Ok(None); }
             let mut stored = tx.prepare("SELECT id, CAST(body AS INTEGER) FROM records WHERE kind='last_selected'")?
                 .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
                 .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
@@ -319,8 +320,8 @@ impl crate::storage::Store {
                     }
                 }
             }
-            Ok((stored, pending))
-        })?;
+            Ok(Some((stored, pending)))
+        })? else { return Ok(Some(now)) };
         for (id, at) in stored {
             if let Some(shown) = local.last_selected.get_mut(&id) { *shown = at; }
         }
