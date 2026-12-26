@@ -5303,3 +5303,6 @@ fn only_the_winning_local_expiry_is_attributed_to_this_mac() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "reset_test/reimport.rs"]
+mod reimport;
