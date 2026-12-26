@@ -188,6 +188,7 @@ func profileDeletionOfAnArcImportWithoutASpaceUsesTheIdTheImportGave() throws {
     let localState = #"{"profile":{"info_cache":{"Profile 5":{"name":"Imported","is_using_default_name":false}}}}"#
     _ = try profile.store.importArcSidebar(windowId: "w", json: sidebar, windowsJson: nil, keyBindingsJson: nil,
                                           linkRoutingJson: nil, ownerProfile: nil, localStateJson: localState)
+    try FileManager.default.createDirectory(at: profile.root.appendingPathComponent(name), withIntermediateDirectories: false)
     let preview = try profile.deletion.preview(directory: name)
     #expect(preview.logicalProfileId?.count == 16)
     try profile.deletion.confirm(preview)
