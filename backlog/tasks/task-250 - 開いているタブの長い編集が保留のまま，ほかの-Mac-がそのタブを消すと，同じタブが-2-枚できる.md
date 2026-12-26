@@ -4,7 +4,7 @@ title: 開いているタブの長い編集が保留のまま，ほかの Mac �
 status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:02Z'
-updated_date: '2026-12-26T09:23:30Z'
+updated_date: '2026-12-26T09:30:36Z'
 labels:
   - unit:window-after-sync
 dependencies: []
@@ -38,4 +38,6 @@ TASK-164 の VM の確認（追加で見つかった物．画像 4-10，4-11）�
 2026-12-26: 候補の VM で，まだ不合格（data/gate030-hand/result.md の 2 と 3．どちらも 2 回中 2 回）．コアと FFI の試験では再現していなかった．Claude が Swift の側の順から調べ直している（window-after-sync）
 
 2026-12-26: 本当の原因が分かり，直しが届いた（window-after-sync，reports/window-after-sync-final.txt）．249: サイドバーが，窓の Space でなく直前に描いていた Space を優先していた．250: 受信が行を消した後も，メモリの古いワークスペースが残り，ページの読み込みの完了が消えた行を書き戻していた．245: 中継につながらないと，Retry で終わった導入が窓に伝わらなかった．Codex がロックの順をレビュー中
+
+2026-12-26: ロックの保持時間を中継の試験（465〜718 件）で実測した．通常 10〜20 ミリ秒，最長 195 ミリ秒（大きい削除の受信）．本物の Keychain は含まない
 <!-- SECTION:NOTES:END -->
