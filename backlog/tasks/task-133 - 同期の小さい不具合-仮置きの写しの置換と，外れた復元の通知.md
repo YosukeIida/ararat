@@ -1,10 +1,10 @@
 ---
 id: TASK-133
 title: '同期の小さい不具合: 仮置きの写しの置換と，外れた復元の通知'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-22T17:39:45Z'
-updated_date: '2026-12-26T05:43:18Z'
+updated_date: '2026-12-26T06:10:22Z'
 labels:
   - unit:copy-replace-small
 dependencies: []
@@ -35,4 +35,6 @@ ordinal: 139000
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 3 点とも残る．2 は，replica/reset.rs の discard_restores が Verb::Restore だけを見て，同じファイルの restores() を使っていないため
 
 2026-12-26: 子（Codex，copy-replace-small）が始めた．まず今も起きるかを確かめる
+
+2026-12-26: 直しが届いた（copy-replace-small，reports/copy-replace-small-final.txt）．1 と 2 は今の develop でも起きた．1 は，確認が済むまで仮置きのままにし，確定と同時に反映する．3 は，押すボタンの名前を文に入れた．Claude がレビュー中（copy-replace-review）．Swift の全試験は親が実行中
 <!-- SECTION:NOTES:END -->
