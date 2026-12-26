@@ -33,6 +33,8 @@ pub struct Resolution {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Choices {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kept: BTreeMap<String, String>,
     pub profiles: BTreeMap<String, String>,
     pub directories: BTreeMap<String, String>,
     pub spaces: BTreeMap<String, String>,
@@ -483,6 +485,27 @@ fn preview_state(
         &shown.iter().map(|(k, v)| (k, v.as_slice())).collect(),
     )?;
     let remote_items = &remote_refs.items;
+    let mut choices = choices.clone();
+    for (old, new) in &mut choices.kept {
+        let from = ProfileId(wire::unhex(old)?);
+        if heads.is_some() || !remote_refs.retired.contains(old)
+            || !local.bound_directory(from).is_some_and(|dir| local.is_regular_profile(dir))
+            || choices.profiles.contains_key(old) || wire::hex(&from.0) != *old
+        {
+            return Err(invalid("Only a locally active, remotely deleted profile can be shared again"));
+        }
+        if new.is_empty() {
+            *new = wire::hex(&local.fresh_profile_id().map_err(|e| invalid(&e.0))?.0);
+        }
+        let to = ProfileId(wire::unhex(new)?);
+        if wire::hex(&to.0) != *new || local.bound_directory(to).is_some()
+            || local.retired_profiles.contains(&to) || remote.frontiers().keys().any(|k| k.id == *new)
+            || previous_state.is_some_and(|s| s.frontiers().keys().any(|k| k.id == *new))
+            || choices.directories.contains_key(new)
+        {
+            return Err(invalid("A replacement profile needs an unused ID"));
+        }
+    }
     let remote_spaces = spaces(&shown)?;
     let remote_owners = owners(&remote_spaces, remote_items);
     let prior = previous.map(|p| &p.mapping);
@@ -582,7 +605,6 @@ fn preview_state(
         }
     }
     let local_items = items(&source)?;
-    let mut choices = choices.clone();
     let live = |id: &String| {
         shown.contains_key(&Key::v1("profile_name", id))
             && !shown.contains_key(&Key::v1("profile_deletion", id))
@@ -626,7 +648,7 @@ fn preview_state(
     choices.values = values;
     let mut mapping = map_profiles(local, &shown, &choices)?;
     let ownership_known = local.unresolved_profile_items().is_empty();
-    if choices.profiles.is_empty()
+    if choices.kept.is_empty() && choices.profiles.is_empty()
         && choices.directories.is_empty()
         && ownership_known
         && local.profile_bindings.len() == 1
@@ -1262,6 +1284,7 @@ fn map_profiles(local: &Workspace, remote: &Projection, choices: &Choices) -> Re
         }
         map.profiles.insert(local_id.clone(), remote_id.clone());
     }
+    map.profiles.extend(choices.kept.clone());
     let resulting: Vec<_> = local_ids.iter().map(|id| map.profile(id)).collect();
     if resulting.iter().collect::<BTreeSet<_>>().len() != resulting.len() {
         return Err(invalid("Two logical profiles map to the same binding"));
@@ -3140,3 +3163,6 @@ fn rejoining_drops_unchanged_records_before_and_after_collection() {
     assert_eq!(saved.title.as_deref(), Some("New name"));
     assert_eq!(saved.state, records::ItemState::Archived);
 }
+
+#[cfg(test)]
+mod kept_profile_test;
