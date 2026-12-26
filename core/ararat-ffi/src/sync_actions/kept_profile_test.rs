@@ -667,7 +667,7 @@ fn kept_again_after_a_second_deletion() {
     {
         a.live_delete_space("w".into(), space.id.clone()).unwrap();
     }
-    let plan = a.preview_profile_deletion(directory.clone()).unwrap();
+    let plan = a.preview_profile_deletion(directory.clone(), vec![]).unwrap();
     a.begin_profile_deletion(plan).unwrap();
     a.finish_profile_deletion(directory).unwrap();
     advance(61_000);

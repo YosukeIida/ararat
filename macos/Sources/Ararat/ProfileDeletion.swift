@@ -85,7 +85,7 @@ final class ProfileDeletion: ObservableObject {
 
     func preview(directory: String) throws -> ProfileDeletionPreview {
         try withStore { store in
-            let preview = try store.previewProfileDeletion(directory: directory)
+            let preview = try store.previewProfileDeletion(directory: directory, registered: engine.regularDirectories())
             try Self.verifyNames([preview.directory, preview.fallback], store: store)
             return preview
         }
@@ -96,14 +96,13 @@ final class ProfileDeletion: ObservableObject {
         guard try withStore({ $0.logicalProfileId(directory: preview.directory) }) == preview.logicalProfileId else {
             throw CoreError.Store(message: "The logical profile changed. Confirm deletion again.")
         }
-        try run(PendingProfileDeletion(directory: preview.directory, fallback: preview.fallback), preview: preview)
+        try run(preview)
     }
 
     func retry() throws {
         if case .cancelling = state { throw CoreError.Store(message: "Cancellation is in progress.") }
         if case .blocked(_, let message) = state { throw CoreError.Store(message: message) }
-        guard let pending else { throw CoreError.Store(message: "There is no pending profile deletion.") }
-        try run(pending, preview: nil)
+        try run(nil)
     }
 
     func reconcileAtStartup(reportRegistryError: (Error) -> Void) {
@@ -132,7 +131,7 @@ final class ProfileDeletion: ObservableObject {
         }
         guard let pending else { return }
         do {
-            try run(pending, preview: nil)
+            try run(nil)
         } catch {
             state = .failed(pending.directory, String(describing: error))
         }
@@ -172,39 +171,55 @@ final class ProfileDeletion: ObservableObject {
         }
     }
 
-    private func run(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview?) throws {
+    private func run(_ preview: ProfileDeletionPreview?) throws {
         if case .running = state { throw CoreError.Store(message: "A profile deletion is already running.") }
+        let registered = engine.regularDirectories()
+        let intent = try preview.map { PendingProfileDeletion(directory: $0.directory, fallback: $0.fallback) }
+            ?? withStore { try $0.resumableProfileDeletion(registered: registered) }
         let directory = intent.directory
         try withStore { store in
             try Self.verifyNames([directory, intent.fallback], store: store)
             guard store.isRegularProfileRegistered(directory: intent.fallback),
-                  preview == nil ? store.pendingProfileDeletion() == intent : store.isRegularProfileRegistered(directory: directory)
+                  preview == nil || store.isRegularProfileRegistered(directory: directory)
             else { throw CoreError.Store(message: "The profile is unavailable.") }
+            if preview == nil, store.pendingProfileDeletion() != intent { try store.resumeProfileDeletion(intent: intent) }
         }
-        if let preview, directory.hasPrefix("Sync-"),
-           try SyncProfileDirectory.needsRegistration(directory, in: userData, registered: engine.regularDirectories()) {
-            register(intent, preview: preview)
-        } else {
-            delete(intent, preview: preview)
+        let needsRegistration = { [self] (profile: String) in
+            try profile.hasPrefix("Sync-")
+                && SyncProfileDirectory.needsRegistration(profile, in: userData, registered: engine.regularDirectories())
         }
-    }
-
-    private func register(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview) {
-        let directory = intent.directory
-        let id = UUID()
-        registration = (id, directory)
-        state = .running(directory, .preparing)
-        openProfile(directory) { [self] handle in
-            guard registration?.id == id else { return }
-            registration = nil
+        let deleteTarget = { [self] in
             do {
-                guard handle != nil,
-                      try !SyncProfileDirectory.needsRegistration(directory, in: userData, registered: engine.regularDirectories())
-                else { throw CoreError.Store(message: "Chromium could not open this profile. Try deleting it again.") }
-                delete(intent, preview: preview)
+                guard try preview != nil && needsRegistration(directory) else { return delete(intent, preview: preview) }
+                register(directory, for: directory, failure: "Chromium could not open this profile. Try deleting it again.") { [self] in
+                    delete(intent, preview: preview)
+                }
             } catch {
                 state = .failed(directory, String(describing: error))
             }
+        }
+        if preview != nil { _ = try needsRegistration(directory) }
+        if registered.contains(intent.fallback) {
+            deleteTarget()
+        } else {
+            _ = try needsRegistration(intent.fallback)
+            register(intent.fallback, for: directory,
+                     failure: "No other profile could be opened. Open a space in another profile, then try again.", then: deleteTarget)
+        }
+    }
+
+    private func register(_ profile: String, for directory: String, failure: String, then next: @escaping () -> Void) {
+        let id = UUID()
+        registration = (id, directory)
+        state = .running(directory, .preparing)
+        openProfile(profile) { [self] handle in
+            guard registration?.id == id else { return }
+            registration = nil
+            guard handle != nil, engine.regularDirectories().contains(profile) else {
+                state = .failed(directory, failure)
+                return
+            }
+            next()
         }
     }
 
