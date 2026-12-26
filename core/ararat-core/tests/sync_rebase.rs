@@ -769,3 +769,21 @@ fn retry_just_before_reservation_expiry_uses_a_short_ticket() {
     world.converge().unwrap();
     assert_shown_at_the_shared_place(&world, &["a", "b"]);
 }
+
+#[test]
+fn wrapping_a_folder_retries_after_a_conflicting_move_and_a_lost_request() {
+    let mut world = World::new(2);
+    for id in ["a", "d"] {
+        world.macs[0].edit(|w| w.create_folder(id, id, "home:pinned", 0, &[]).unwrap());
+    }
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.create_folder("n", "n", "d", 0, &["a".into()]).unwrap());
+    world.sync_with(1, Delivery::LostRequest).unwrap();
+    world.macs[0].edit(|w| w.move_item("d", "a", 0, false).unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.macs[1].store().replica_pending().unwrap().edits, 1);
+    world.converge().unwrap();
+    assert_shown_at_the_shared_place(&world, &["a", "d", "n"]);
+    assert_eq!(parent(&world.macs[0], "a").as_deref(), Some("n"));
+    assert_eq!(parent(&world.macs[0], "n").as_deref(), Some("d"));
+}
