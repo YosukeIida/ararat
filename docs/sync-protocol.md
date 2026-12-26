@@ -268,7 +268,11 @@ Explicit archive requires `archived_at`, unsigned 64-bit Unix milliseconds from 
 
 In v2 the timer archives expired items locally. A snapshot still shows the tab in Today until that move is recorded. Only the local Archive source identifies an automatic archive. If another Mac changed the item or a pane, cancel the unsigned automatic archive on receipt. Preserve other edits and exclude the changed item from a pending Clear.
 
-The v2 timer compares activity with the relay time, carried forward by the continuous clock from the last sample of this launch. It corrects unsent activity by the same rule before comparing. A syncing Mac archives nothing by timer until this launch has a sample, because its own clock cannot be checked. A Mac that does not sync, or that was removed from the group, uses its own clock.
+The v2 timer compares activity with the relay time, carried forward by the continuous clock from the last sample of this launch. It corrects unsent activity by the same rule before comparing. A syncing Mac archives nothing by timer until this launch has a sample, because its own clock cannot be checked. If sync is stopped before it reads the time, for example by a review, missing keys, damaged data or a pending recovery, the Mac requests only `GET /v1/time`, with the usual retry delays, until it has a sample. It asks the origin in the saved credentials, or the default origin if they cannot be read. A Mac that does not sync, or that was removed from the group, uses its own clock.
+
+If the unsent activity cannot be read, the timer uses the earlier of the relay time and the Mac's own time, so a slow Mac does not archive a tab early.
+
+An import from Arc records past activity. Save the Mac time of the import with the edit, and send the corrected time of the import minus the age of each value. When a Mac creates or first joins a group and its clock differs from relay time by a minute or more, move its local activity and the activity it sends by that difference during installation. The approval does not cover activity, so it stays valid. A Mac that rejoins does not move its activity, because it already holds corrected values.
 
 An older version may already have shared a minute later than the relay time. The maximum rule keeps it, and no Mac rewrites it. Each Mac shows the latest shared minute that is not in the future instead, if there is one, so the next use of the tab on any Mac restores normal expiry. Until then the future minute delays expiry. Replacing it with the current time would archive a tab that another Mac still uses.
 
