@@ -1,4 +1,6 @@
 mod sync_support;
+#[path = "sync_support/activity.rs"]
+mod activity;
 #[path = "sync_world/replica.rs"]
 mod sync_world;
 
@@ -494,4 +496,69 @@ fn a_hidden_future_time_sends_nothing() {
         assert_eq!(shared(&world, mac, &id), future);
         assert_eq!(world.macs[mac].workspace.last_selected[&id] / 60_000, used);
     }
+}
+
+#[test]
+fn an_old_import_before_sampling_preserves_the_use_below_a_future_minute() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://used.test", 0);
+    let shown = open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let future = local(&world, 2 * DAY) / 60_000;
+    send_uncorrected(&mut world, 0, &id, future);
+    pass(&mut world, DAY);
+    select(&mut world, 0, &id, 2 * DAY);
+    select(&mut world, 0, &shown, 2 * DAY);
+    world.settle().unwrap();
+    let used = world.clock / 60_000;
+    let key = Key::v1("last_selected", &id);
+    let before = world.macs[0].store().with_replica(|r| Ok(r.state().frontiers())).unwrap();
+    assert_eq!(world.macs[0].workspace.last_selected[&id] / 60_000, used);
+    world.reopen(0);
+    *world.macs[0].pins.0.relay.lock().unwrap() = None;
+    import_again(&mut world, 0, 2 * DAY, &id, DAY);
+    pass(&mut world, HOUR);
+    tick(&mut world, 0, 2 * DAY).unwrap();
+    assert_eq!(archived(&world, &id), [false, false]);
+    world.settle().unwrap();
+    assert_eq!(shared(&world, 1, &id), future);
+    for mac in &world.macs {
+        let shown = mac.workspace.last_selected[&id] / 60_000;
+        let after = mac.store().with_replica(|r| Ok(r.state().frontiers())).unwrap();
+        for entries in [&before[&key], &after[&key]] {
+            activity::assert_activity(&key, shown, future, entries, world.clock / 60_000);
+        }
+        assert_eq!(shown, used);
+    }
+    tick(&mut world, 1, 0).unwrap();
+    world.settle().unwrap();
+    assert_eq!(archived(&world, &id), [false, false]);
+}
+
+#[test]
+fn the_timer_rechecks_a_shared_minute_once_the_relay_reaches_it() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://used.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let future = local(&world, 10 * HOUR) / 60_000;
+    send_uncorrected(&mut world, 0, &id, future);
+    pass(&mut world, HOUR);
+    stamp(&mut world, 1, &id, 0);
+    world.settle().unwrap();
+    let sent = world.relay.commits.borrow().len();
+    pass(&mut world, 13 * HOUR);
+    world.settle().unwrap();
+    for mac in 0..2 {
+        let mut view = world.macs[mac].workspace.clone();
+        world.macs[mac].store().archive_time(&mut view, world.clock).unwrap();
+        assert_eq!(view.last_selected[&id] / 60_000, future);
+        view.auto_archive(world.clock).unwrap();
+        assert!(!view.is_archived(&id));
+    }
+    assert_eq!(world.relay.commits.borrow().len(), sent);
+    pass(&mut world, 9 * HOUR);
+    tick(&mut world, 0, 0).unwrap();
+    world.settle().unwrap();
+    assert_eq!(archived(&world, &id), [true, true]);
 }

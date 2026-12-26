@@ -1,0 +1,924 @@
+use super::*;
+use crate::model::{ProfileId, SplitSide};
+use crate::sync::{
+    initial::{
+        Choice, Choices, Resolution, publication_operations, remote_records, replica_preview,
+    },
+    wire,
+};
+
+fn answer(n: u8) -> Choices {
+    let mut choices = Choices::default();
+    choices
+        .kept
+        .insert(wire::hex(&[4; 16]), wire::hex(&[n; 16]));
+    choices
+}
+
+fn workspace() -> Workspace {
+    let mut base = rejoin_workspace();
+    base.profile_bindings
+        .insert("Profile 1".into(), ProfileId([5; 16]));
+    base.profile_names
+        .insert("Profile 1".into(), base.profile_names["Default"].clone());
+    for op in base
+        .create_space_in_profile_ops("Live", "live", "Profile 1")
+        .unwrap()
+    {
+        base.apply(&op);
+    }
+    base
+}
+
+fn retire(base: &Workspace) -> Workspace {
+    let mut shared = base.clone();
+    shared.delete_space("extra").unwrap();
+    shared.delete_space("home").unwrap();
+    shared.profile_names.remove("Default");
+    shared.profile_bindings.remove("Default");
+    shared.retired_profiles.insert(ProfileId([4; 16]));
+    shared
+}
+
+fn states(base: &Workspace, shared: &Workspace) -> Result<(State, State)> {
+    let mut first = base.clone();
+    first.rename_profile("Default".into(), "Before").unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &first, 1, None)?;
+    publish_after(&mut prior, &first, base, (2, 1, 2), (1, 1))?;
+    let mut remote = prior.clone();
+    publish_after(&mut remote, base, shared, (1, 2, 3), (2, 1))?;
+    Ok((prior, remote))
+}
+
+#[test]
+fn archive_reuses_the_entire_split_and_keeps_distinct_space_roots() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    let widths = vec![(tab.clone(), 0.3), (split.pane.clone(), 0.7)];
+    base.set_split_factors(&split.split, widths.clone())
+        .unwrap();
+    base.create_folder(
+        "folder",
+        "Folder",
+        "extra:pinned",
+        0,
+        std::slice::from_ref(&split.split),
+    )
+    .unwrap();
+    let (prior, remote) = states(&base, &retire(&base))?;
+    let preview = |n| replica_preview([1; 16], &base, &answer(n), &remote, Some(&prior));
+    let review = preview(7)?;
+    let before = replica_preview([1; 16], &base, &Choices::default(), &remote, Some(&prior))?;
+    for p in [&before, &review] {
+        let json = p.review()?;
+        let info = &json["kept_profiles"][wire::hex(&[4; 16])];
+        assert_eq!(info["tabs"], 2);
+        assert_eq!(info["folders"], 1);
+        assert_eq!(info["splits"], 1);
+        assert_eq!(info["spaces"], 2);
+        assert_eq!(info["from_archive"], 4);
+    }
+    assert!(review.ready(), "{:?}", review.conflicts);
+    assert_ne!(review.mapping.id("extra"), "extra");
+    assert_ne!(review.mapping.id("extra"), preview(8)?.mapping.id("extra"));
+    for id in ["folder", &split.split, &tab, &split.pane] {
+        assert_eq!(review.mapping.id(id), id);
+        let op = review
+            .batches
+            .iter()
+            .flatten()
+            .find(|op| op.key == Key::v1("item", id))
+            .unwrap();
+        let item: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+        assert_eq!(item.profile, wire::hex(&[7; 16]));
+        if let records::ItemBodyKind::Split { width_factors, .. } = item.kind {
+            assert_eq!(width_factors, widths);
+        }
+    }
+    let unrelated = replica_preview([2; 16], &base, &answer(7), &remote, None)?;
+    assert_ne!(unrelated.mapping.id(&tab), tab);
+    Ok(())
+}
+
+#[test]
+fn restored_on_another_mac_requires_a_location_answer() -> Result<()> {
+    let base = workspace();
+    let tab = base.selected("w").unwrap();
+    let mut shared = retire(&base);
+    shared
+        .restore_item_in_profile("w", tab, Some("Profile 1"))
+        .unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let mut c = answer(7);
+    let question = preview(&c)?;
+    c = question.choices.clone();
+    assert!(!question.ready());
+    let key = Key::v1("item", tab);
+    assert!(
+        question
+            .conflicts
+            .iter()
+            .any(|q| q.key == key && q.field == "membership")
+    );
+    for choice in [Choice::Local, Choice::Remote] {
+        c.values = vec![Resolution {
+            key: key.clone(),
+            field: "membership".into(),
+            choice,
+        }];
+        let review = preview(&c)?;
+        assert_eq!(
+            review.rejoin.open_spaces.get(tab).map(String::as_str),
+            (choice == Choice::Remote).then_some("live")
+        );
+        let mut changed = review.choices.clone();
+        changed.kept = answer(8).kept;
+        let again = preview(&changed)?;
+        assert!(!again.ready());
+        assert!(again.choices.values.is_empty());
+        assert_ne!(again.approved_content, review.approved_content);
+        assert!(review.ready(), "{:?}", review.conflicts);
+        assert_eq!(review.mapping.id(tab), tab);
+        assert_eq!(
+            review.batches.iter().flatten().any(|o| o.key == key),
+            choice == Choice::Local
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_shares_converge_with_one_copy_of_every_common_item() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    base.create_folder(
+        "folder",
+        "Folder",
+        "extra:pinned",
+        0,
+        std::slice::from_ref(&split.split),
+    )
+    .unwrap();
+    let (prior, remote) = states(&base, &retire(&base))?;
+    let current = remote_records(&remote);
+    let send = |n| -> Result<_> {
+        let preview = replica_preview([1; 16], &base, &answer(n), &remote, Some(&prior))?;
+        assert!(preview.ready());
+        assert_eq!(preview.batches.len(), 1);
+        let clock = Clock {
+            millis: 4,
+            counter: 0,
+            device: [n; 32],
+        };
+        let mut fields = Vec::new();
+        for op in publication_operations(preview.batches[0].clone(), &current, clock)? {
+            fields.extend(records::expand(
+                &op,
+                current.get(&op.key).map(Vec::as_slice),
+            )?);
+        }
+        Ok((clock, fields))
+    };
+    let a = send(7)?;
+    let b = send(8)?;
+    let receive = |order: [&(Clock, Vec<wire::Operation>); 2]| -> Result<_> {
+        let mut peer = remote.clone();
+        for (clock, fields) in order {
+            peer.merge_verified(
+                Dot {
+                    epoch: 1,
+                    device: clock.device,
+                    seq: 1,
+                }
+                .into(),
+                &[Dot {
+                    epoch: 1,
+                    device: [1; 32],
+                    seq: 2,
+                }
+                .into()],
+                *clock,
+                fields.clone(),
+            )?;
+        }
+        Ok(remote_records(&peer))
+    };
+    let rows = receive([&a, &b])?;
+    assert_eq!(rows, receive([&b, &a])?);
+    assert_eq!(rows.keys().filter(|k| k.kind == "item").count(), 4);
+    for id in ["folder", &tab, &split.split, &split.pane] {
+        let row: records::ItemBody = serde_json::from_slice(&rows[&Key::v1("item", id)])?;
+        assert_eq!(row.profile, wire::hex(&[8; 16]));
+    }
+    Ok(())
+}
+
+#[test]
+fn individually_deleted_tab_is_recreated_with_its_selection() -> Result<()> {
+    let base = workspace();
+    let id = base.selected("w").unwrap();
+    let mut shared = retire(&base);
+    shared.delete_archive_item(id).unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(review.ready());
+    assert_eq!(
+        review.review()?["kept_profiles"][wire::hex(&[4; 16])]["recreated"],
+        1
+    );
+    let new = review.mapping.id(id);
+    let mut window = base.windows["w"].clone();
+    window.history = vec![id.into()];
+    window.space_history = vec!["extra".into()];
+    window
+        .departure_selections
+        .insert("extra".into(), Some(id.into()));
+    let crate::model::Record::Window(remapped) = review
+        .mapping
+        .local_record(crate::model::Record::Window(window))
+    else {
+        unreachable!()
+    };
+    assert_eq!(remapped.selected.as_ref(), Some(&new));
+    assert_eq!(remapped.history, std::slice::from_ref(&new));
+    let space = review.mapping.id("extra");
+    assert_eq!(remapped.space_history, std::slice::from_ref(&space));
+    assert_eq!(remapped.departure_selections[&space].as_ref(), Some(&new));
+    assert_ne!(new, id);
+    assert!(
+        review
+            .batches
+            .iter()
+            .flatten()
+            .any(|o| o.key == Key::v1("item", &new))
+    );
+    Ok(())
+}
+
+#[test]
+fn rules_settings_and_chords_follow_the_review() -> Result<()> {
+    use crate::model::{ArchiveAfter, LittleWindowOpenIn, Op, Profile, Record, Theme};
+    use crate::routing::{Destination, MatchStyle, Rule, UrlCondition};
+    use crate::storage::INITIAL_MEET_RULE_ID;
+    let mut base = workspace();
+    let other = Profile::Named("Profile 1".into());
+    for (id, profile, target) in [
+        ("to-other", Profile::Default, other.clone()),
+        ("to-kept", other, Profile::Default),
+        (INITIAL_MEET_RULE_ID, Profile::Default, Profile::Default),
+    ] {
+        base.apply(&Op::Put(Record::RoutingRule {
+            order: crate::order::key_between(None, None),
+            rule: Rule {
+                id: id.into(),
+                profile,
+                destination: Destination::LittleWindow(target),
+                conditions: vec![UrlCondition {
+                    style: MatchStyle::Contains,
+                    text: id.into(),
+                }],
+            },
+        }));
+    }
+    let mut shared = retire(&base);
+    shared.routing_rules.clear();
+    let chord = Some(crate::key_bindings::KeyCombination {
+        key: "e".into(),
+        shift: true,
+        command: true,
+        option: false,
+        control: false,
+    });
+    shared.set_theme(Theme::Dark);
+    shared.set_key_binding("copy_link", chord.clone()).unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    base.set_key_binding("force_reload", chord).unwrap();
+    base.set_theme(Theme::Light);
+    base.settings.little_window_open_in = LittleWindowOpenIn::Space("extra".into());
+    base.set_archive_after(Profile::Default, ArchiveAfter::Days7);
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let question = preview(&answer(7))?;
+    assert!(question.conflicts.iter().any(|c| c.field == "theme"));
+    assert!(
+        question
+            .conflicts
+            .iter()
+            .any(|c| c.field.starts_with("shortcut."))
+    );
+    for choice in [Choice::Local, Choice::Remote] {
+        let mut c = question.choices.clone();
+        c.values = question
+            .conflicts
+            .iter()
+            .map(|q| Resolution {
+                key: q.key.clone(),
+                field: q.field.clone(),
+                choice,
+            })
+            .collect();
+        let review = preview(&c)?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        let ops: Vec<_> = review.batches.iter().flatten().collect();
+        assert!(
+            ops.iter()
+                .any(|op| op.key == Key::v1("archive_after", &wire::hex(&[7; 16])))
+        );
+        let rules: Vec<_> = ops
+            .iter()
+            .filter(|o| o.key.kind == "routing_rule")
+            .collect();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            review.review()?["kept_profiles"][wire::hex(&[4; 16])]["rules"],
+            2
+        );
+        for (id, owner, target) in [("to-other", 7, 5), ("to-kept", 5, 7)] {
+            let op = rules
+                .iter()
+                .find(|o| o.key.id == review.mapping.id(id))
+                .unwrap();
+            assert_ne!(op.key.id, id);
+            let row: records::RuleBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            assert_eq!(row.profile, wire::hex(&[owner; 16]));
+            assert_eq!(
+                row.destination,
+                records::Target::LittleWindow {
+                    profile: wire::hex(&[target; 16])
+                }
+            );
+        }
+        let settings = ops.iter().find(|o| o.key.kind == "settings").unwrap();
+        let row: crate::model::Settings = serde_json::from_slice(settings.body.as_ref().unwrap())?;
+        assert_eq!(
+            row.little_window_open_in,
+            LittleWindowOpenIn::Space(review.mapping.id("extra"))
+        );
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct InterruptPins {
+    saved: Pins,
+    fail: Mutex<bool>,
+}
+impl PinStorage for InterruptPins {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        self.saved.read()
+    }
+    fn compare_and_set(&self, old: Option<&[u8]>, new: &[u8]) -> Result<()> {
+        if std::mem::take(&mut *self.fail.lock().unwrap()) {
+            return Err(invalid("stop before pin"));
+        }
+        self.saved.compare_and_set(old, new)
+    }
+}
+
+#[test]
+fn invitation_and_recovery_are_atomic_across_activation() -> Result<()> {
+    let genesis =
+        crate::sync::membership::Genesis::generate("https://example.com".into(), [43; 16])?;
+    let epoch = genesis.epoch()?;
+    for (stage, invite) in [
+        ("INSERT", false),
+        ("pin", true),
+        ("UPDATE", false),
+        ("done", true),
+    ] {
+        let mut base = workspace();
+        let tab = base.selected("w").unwrap().to_owned();
+        let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+        base.create_folder(
+            "folder",
+            "Folder",
+            "extra:pinned",
+            0,
+            std::slice::from_ref(&split.split),
+        )
+        .unwrap();
+        let (prior, state) = states(&base, &retire(&base))?;
+        if stage == "done" {
+            base.create_tab("w", "https://many.test").unwrap();
+            let many = base.selected("w").unwrap().to_owned();
+            add_tabs(&mut base, &many, 299);
+        }
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite");
+        let pins = std::sync::Arc::new(InterruptPins::default());
+        crate::storage::Store::open(&path)
+            .unwrap()
+            .0
+            .write_confirmed(base.to_ops())?;
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, Map::default(), prior)?;
+        let open = || {
+            crate::storage::Store::open_pinned(&path, None, pins.clone())
+                .unwrap()
+                .0
+        };
+        let store = open();
+        store.with_replica(|mac| {
+            mac.image.removed = true;
+            mac.save()
+        })?;
+        let backup = dir.path().join("backup.sqlite");
+        store.sync_backup(backup.clone())?;
+        let client = Client::new(
+            &Clocked,
+            "https://relay.example",
+            [42; 16],
+            [43; 16],
+            Zeroizing::new(A),
+        )?;
+        let (m, directory, _) = initial();
+        let other = public_key(&[46; 32]);
+        let pin = StatePin::from_trusted(
+            &encode(&m.sign(&A)?),
+            vec![(public_key(&A), [1; 16]), (other, [2; 16])],
+            &directory,
+            digest(&other),
+        )?;
+        let pairing = invite.then_some(([3; 32], Some(epoch.roster())));
+        let creator = Creator {
+            pairing,
+            pin,
+            directory,
+            map: Map::default(),
+            state,
+            group: [42; 16],
+            client: &client,
+        };
+        let review = creator.preview(&backup, &answer(7))?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        drop(store);
+        let store = open();
+        assert_eq!(
+            store.replica_local()?.profile_bindings["Default"],
+            ProfileId([4; 16])
+        );
+        assert_eq!(
+            review.approved_content,
+            creator.preview(&backup, &review.choices)?.approved_content
+        );
+        assert_ne!(
+            review.approved_content,
+            creator.preview(&backup, &answer(8))?.approved_content
+        );
+        if stage == "pin" {
+            *pins.fail.lock().unwrap() = true;
+        }
+        if matches!(stage, "INSERT" | "UPDATE") {
+            db.execute_batch(&format!("CREATE TRIGGER stop BEFORE {stage} ON sync_replica BEGIN SELECT RAISE(ABORT,'stop'); END"))?;
+        }
+        let result = creator.install_as(
+            &store,
+            &backup,
+            &review.choices,
+            review.approved_content,
+            if invite { None } else { Some(&[]) },
+        );
+        if stage == "done" {
+            result?;
+        } else {
+            assert!(format!("{result:?}").contains("stop"), "{result:?}");
+        }
+        drop(store);
+        db.execute_batch("DROP TRIGGER IF EXISTS stop")?;
+        let target = ProfileId([if stage == "INSERT" { 4 } else { 7 }; 16]);
+        let mut queue = None;
+        for pass in 0..3 {
+            if pass > 0 {
+                let mac = Replica::open(&db, &*pins)?;
+                if stage != "INSERT" {
+                    assert_eq!(mac.image.queue.len(), review.batches.len());
+                    let ids: Vec<_> = mac.image.queue.iter().map(|i| i.id).collect();
+                    assert_eq!(queue.get_or_insert(ids.clone()), &ids);
+                }
+            }
+            let view = open().replica_local()?;
+            assert_eq!(view.profile_bindings["Default"], target);
+            assert_eq!(
+                view.retired_profiles.contains(&ProfileId([4; 16])),
+                stage != "INSERT",
+                "{stage} {pass}"
+            );
+            assert_eq!(view.items[&tab].profile_id, Some(target));
+            assert_eq!(view.selected("w"), base.selected("w"));
+            assert_eq!(
+                view.items[&split.split].membership.parent.as_deref(),
+                Some("folder")
+            );
+            assert_eq!(
+                view.items[&split.pane].membership.parent.as_ref(),
+                Some(&split.split)
+            );
+            assert!(!view.is_archived(&tab));
+        }
+        if stage == "done" {
+            resume_batches(&db, &pins, &queue.unwrap())?;
+        }
+    }
+    Ok(())
+}
+
+fn add_tabs(base: &mut Workspace, tab: &str, count: usize) {
+    for i in 0..count {
+        let mut item = base.items[tab].clone();
+        item.id = format!("pane-{i}");
+        item.membership.order = format!("V{i:08}z");
+        item.title = Some("a".repeat(3500));
+        base.items.insert(item.id.clone(), item);
+    }
+}
+
+#[test]
+fn oversized_split_cannot_be_partially_approved() -> Result<()> {
+    let mut base = workspace();
+    let (prior, remote) = states(&base, &retire(&base))?;
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    add_tabs(&mut base, &tab, 300);
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(!review.ready());
+    let key = Key::v1("item", &split.split);
+    assert!(review.too_large.contains(&key));
+    let mut choices = review.choices;
+    choices.keep_local.insert(key);
+    let partial = replica_preview([1; 16], &base, &choices, &remote, Some(&prior))?;
+    assert!(!partial.ready());
+    Ok(())
+}
+
+fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Result<()> {
+    assert!(ids.len() > 1);
+    for (i, id) in ids.iter().enumerate() {
+        let mut mac = Replica::open(db, pins)?;
+        let intent = mac.image.queue.pop_front().unwrap();
+        assert_eq!(intent.id, *id);
+        let old = mac.image.state.clone();
+        let current = remote_records(&old);
+        let clock = Clock {
+            millis: 4 + i as u64,
+            counter: 0,
+            device: [1; 32],
+        };
+        let mut fields = vec![];
+        for op in publication_operations(intent.ops, &current, clock)? {
+            assert_eq!(op.key.schema, 1);
+            fields.extend(records::expand(
+                &op,
+                current.get(&op.key).map(Vec::as_slice),
+            )?);
+        }
+        mac.image.state.merge_verified(
+            Dot {
+                epoch: 1,
+                device: clock.device,
+                seq: clock.millis - 1,
+            }
+            .into(),
+            &[],
+            clock,
+            fields,
+        )?;
+        mac.image.state.check_sent(&old, clock)?;
+        mac.image
+            .state
+            .check_received(&old, &BTreeSet::from([clock]))?;
+        mac.persist(Change::Install)?;
+        let view = crate::storage::load(db)?;
+        assert_eq!(view.profile_bindings["Default"], ProfileId([7; 16]));
+        assert!(view.retired_profiles.contains(&ProfileId([4; 16])));
+        assert_eq!(
+            view.items
+                .values()
+                .filter(|item| matches!(item.kind, crate::model::ItemKind::Tab { .. }))
+                .count(),
+            302
+        );
+    }
+    let mac = Replica::open(db, pins)?;
+    assert!(mac.image.queue.is_empty());
+    assert_eq!(
+        remote_records(&mac.image.state)
+            .keys()
+            .filter(|k| k.kind == "item")
+            .count(),
+        304
+    );
+    Ok(())
+}
+
+#[test]
+fn restored_split_has_one_location_choice_for_all_panes() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    let mut shared = retire(&base);
+    shared
+        .restore_item_in_profile("w", &split.split, Some("Profile 1"))
+        .unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    let added = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let question = preview(&answer(7))?;
+    assert_eq!(question.conflicts.len(), 1, "{:?}", question.conflicts);
+    assert_eq!(question.conflicts[0].key.id, split.split);
+    for choice in [Choice::Local, Choice::Remote] {
+        let mut c = question.choices.clone();
+        c.values.push(Resolution {
+            key: Key::v1("item", &split.split),
+            field: "membership".into(),
+            choice,
+        });
+        let review = preview(&c)?;
+        assert!(review.ready());
+        for id in [&tab, &split.split, &split.pane, &added.pane] {
+            assert_eq!(review.mapping.id(id), *id);
+            let row = review
+                .batches
+                .iter()
+                .flatten()
+                .find(|op| op.key == Key::v1("item", id));
+            if choice == Choice::Local || id == &added.pane {
+                assert!(row.is_some());
+            }
+            if let Some(op) = row {
+                let item: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+                assert_eq!(
+                    item.profile,
+                    wire::hex(&[if choice == Choice::Local { 7 } else { 5 }; 16])
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn publish_after(
+    state: &mut State,
+    before: &Workspace,
+    after: &Workspace,
+    (device, seq, millis): (u8, u64, u64),
+    seen: (u8, u64),
+) -> Result<()> {
+    let device = [device; 32];
+    let clock = Clock {
+        millis,
+        counter: 0,
+        device,
+    };
+    let current = remote_records(state);
+    let mut fields = vec![];
+    for op in publication_operations(
+        changes(before, after, &BTreeSet::new(), None)?.unwrap().ops,
+        &current,
+        clock,
+    )? {
+        fields.extend(records::expand(
+            &op,
+            current.get(&op.key).map(Vec::as_slice),
+        )?);
+    }
+    state.merge_verified(
+        Dot {
+            epoch: 1,
+            device,
+            seq,
+        }
+        .into(),
+        &[Dot {
+            epoch: 1,
+            device: [seen.0; 32],
+            seq: seen.1,
+        }
+        .into()],
+        clock,
+        fields,
+    )
+}
+
+#[test]
+fn a_kept_answer_works_after_a_commit_that_depends_on_another() -> Result<()> {
+    let first = workspace();
+    let mut base = first.clone();
+    base.create_tab("w", "https://second-commit.test/").unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &first, 1, None)?;
+    publish_after(&mut prior, &first, &base, (2, 1, 2), (1, 1))?;
+    let mut remote = prior.clone();
+    publish_after(&mut remote, &base, &retire(&base), (1, 2, 3), (2, 1))?;
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(review.ready(), "{:?}", review.conflicts);
+    Ok(())
+}
+
+#[test]
+fn shared_folder_location_includes_local_and_recreated_descendants() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    base.create_folder(
+        "folder",
+        "Folder",
+        "extra:pinned",
+        0,
+        std::slice::from_ref(&tab),
+    )
+    .unwrap();
+    base.create_folder("nested", "Nested", "folder", 0, std::slice::from_ref(&tab))
+        .unwrap();
+    let mut shared = retire(&base);
+    shared.items.remove(&tab);
+    shared.last_selected.remove(&tab);
+    for (id, parent) in [("folder", "live:pinned"), ("nested", "folder")] {
+        let mut row = base.items[id].clone();
+        row.profile_id = Some(ProfileId([5; 16]));
+        row.membership.parent = Some(parent.into());
+        shared.items.insert(id.into(), row);
+    }
+    shared.check_tree().unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    base.create_tab("w", "https://offline.test").unwrap();
+    let added = base.selected("w").unwrap().to_owned();
+    base.create_folder(
+        "offline",
+        "Offline",
+        "nested",
+        0,
+        std::slice::from_ref(&added),
+    )
+    .unwrap();
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let mut c = preview(&answer(7))?.choices;
+    for choice in [Choice::Local, Choice::Remote] {
+        c.values = vec![Resolution {
+            key: Key::v1("item", "folder"),
+            field: "membership".into(),
+            choice,
+        }];
+        let review = preview(&c)?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        assert_ne!(review.mapping.id(&tab), tab);
+        for id in [&*tab, "offline", &added] {
+            let key = Key::v1("item", &review.mapping.id(id));
+            let op = review
+                .batches
+                .iter()
+                .flatten()
+                .find(|op| op.key == key)
+                .unwrap();
+            let item: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            assert_eq!(
+                item.profile,
+                wire::hex(&[if choice == Choice::Local { 7 } else { 5 }; 16])
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_folder_that_cannot_move_in_one_send_is_not_approvable() -> Result<()> {
+    for count in [300, 480, 700, 900] {
+        let mut base = workspace();
+        let tab = base.selected("w").unwrap().to_owned();
+        base.create_folder(
+            "folder",
+            "Folder",
+            "extra:pinned",
+            0,
+            std::slice::from_ref(&tab),
+        )
+        .unwrap();
+        for i in 0..count {
+            let mut item = base.items[&tab].clone();
+            item.id = format!("kid-{i}");
+            item.membership.order = format!("V{i:08}z");
+            base.items.insert(item.id.clone(), item);
+        }
+        let (prior, remote) = states(&base, &retire(&base))?;
+        let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+        if count == 300 {
+            assert!(review.ready());
+            assert!(
+                review.batches.iter().any(|batch| batch
+                    .iter()
+                    .filter(|op| op.key.kind == "item")
+                    .count()
+                    == count + 2)
+            );
+            continue;
+        }
+        assert!(
+            !review.ready(),
+            "approved {} sends that the sender holds as oversized",
+            review.batches.len()
+        );
+        let key = Key::v1("item", "folder");
+        assert_eq!(review.too_large, BTreeSet::from([key.clone()]));
+        let json = review.review()?;
+        assert_eq!(json["oversized"][0]["allowed"], true);
+        assert!(
+            json["oversized"][0]["advice"]
+                .as_str()
+                .unwrap()
+                .contains("Review Later")
+        );
+        let mut choices = review.choices;
+        choices.keep_local.insert(key);
+        let excluded = replica_preview([1; 16], &base, &choices, &remote, Some(&prior))?;
+        assert!(excluded.ready());
+        assert_eq!(
+            excluded
+                .local_only
+                .iter()
+                .filter(|k| k.kind == "item")
+                .count(),
+            count + 2
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn remote_activity_preserves_location_and_exclusion_answers() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let mut shared = retire(&base);
+    shared
+        .restore_item_in_profile("w", &tab, Some("Profile 1"))
+        .unwrap();
+    let (prior, mut remote) = states(&base, &shared)?;
+    base.create_tab("w", "https://private.test").unwrap();
+    let excluded = Key::v1("item", base.selected("w").unwrap());
+    let mut c = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?.choices;
+    c.keep_local.insert(excluded.clone());
+    c.values.push(Resolution {
+        key: Key::v1("item", &tab),
+        field: "membership".into(),
+        choice: Choice::Remote,
+    });
+    let before = replica_preview([1; 16], &base, &c, &remote, Some(&prior))?;
+    assert!(before.ready());
+    let mut active = shared.clone();
+    *active.last_selected.entry(tab.clone()).or_default() += 120_000;
+    publish_after(&mut remote, &shared, &active, (2, 2, 4), (1, 2))?;
+    let after = replica_preview([1; 16], &base, &before.choices, &remote, Some(&prior))?;
+    assert_eq!(after.choices.values.len(), 1);
+    assert!(after.choices.keep_local.contains(&excluded));
+    assert!(after.ready());
+    let mut moved = active.clone();
+    moved.move_item(&tab, "live:pinned", 0, false).unwrap();
+    publish_after(&mut remote, &active, &moved, (1, 3, 5), (2, 2))?;
+    let changed = replica_preview([1; 16], &base, &after.choices, &remote, Some(&prior))?;
+    assert!(!changed.ready());
+    assert!(changed.choices.keep_local.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_pane_pulled_out_of_a_shared_split_accepts_every_location_answer() -> Result<()> {
+    for pulled_before_deletion in [true, false] {
+        let mut base = workspace();
+        let one = base.selected("w").unwrap().to_owned();
+        let split = base.add_split_pane(&one, SplitSide::Right).unwrap().1;
+        let third = base.add_split_pane(&one, SplitSide::Right).unwrap().1.pane;
+        let mut before = base.clone();
+        if pulled_before_deletion {
+            before.separate_pane(&third).unwrap();
+        }
+        let mut shared = retire(&before);
+        shared.restore_item_in_profile("w", &split.split, Some("Profile 1")).unwrap();
+        if !pulled_before_deletion {
+            shared.separate_pane(&third).unwrap();
+        }
+        let (prior, remote) = states(&base, &shared)?;
+        let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+        let question = preview(&answer(7))?;
+        assert_eq!(question.conflicts.len(), if pulled_before_deletion { 1 } else { 2 });
+        for bits in 0..1u32 << question.conflicts.len() {
+            let mut c = question.choices.clone();
+            for (i, q) in question.conflicts.iter().enumerate() {
+                let choice = if bits >> i & 1 == 1 { Choice::Remote } else { Choice::Local };
+                c.values.push(Resolution { key: q.key.clone(), field: q.field.clone(), choice });
+            }
+            let review = preview(&c)?;
+            assert!(review.ready(), "{bits:b}");
+            let mut rows = remote_records(&remote);
+            for op in review.batches.iter().flatten() {
+                rows.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            for id in [&one, &split.pane, &third] {
+                let item: records::ItemBody =
+                    serde_json::from_slice(&rows[&Key::v1("item", &review.mapping.id(id))])?;
+                assert_eq!(item.state, records::ItemState::Live, "{bits:b} {id}");
+            }
+        }
+    }
+    Ok(())
+}

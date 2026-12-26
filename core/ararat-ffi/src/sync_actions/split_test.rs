@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../../ararat-core/tests/sync_support/activity.rs"]
+mod activity;
+
 #[path = "open_page_test.rs"]
 mod open_page;
 
@@ -132,7 +135,7 @@ fn random_pace(seed: u64) {
     eprintln!("seed={seed} pace={paced}");
 }
 
-fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
+pub(super) fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
     if RANDOM_PACE.get() == Some(true) {
         w.schedule_replica(g.credential_bytes().unwrap(), m.clone(), false).unwrap();
     }
@@ -776,14 +779,13 @@ pub(super) fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
         projected_without_windows_selection_collapsed_state_and_move_clocks(b),
     );
     let minute = |raw: &[u8]| serde_json::from_slice::<u64>(raw).unwrap();
+    let now = NOW.load(SeqCst) / 60_000;
     for (w, (local, shared)) in [(a, &mut left), (b, &mut right)] {
-        let sent = w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
-        for (key, future) in shared.iter().filter(|(key, raw)| key.kind == "last_selected"
-            && sent.get(key).is_some_and(|row| minute(raw) > row.clock.millis / 60_000))
-        {
+        let frontiers = w.store.with_replica(|r| Ok(r.state().frontiers())).unwrap();
+        for (key, value) in shared.iter().filter(|(key, _)| key.kind == "last_selected") {
             let shown = local.get_mut(key).unwrap();
-            assert!(minute(shown) <= minute(future), "{key:?}");
-            shown.clone_from(future);
+            activity::assert_activity(key, minute(shown), minute(value), &frontiers[key], now);
+            shown.clone_from(value);
         }
     }
     for (pair, a, b) in [
@@ -1061,7 +1063,7 @@ impl Dice {
     }
 }
 
-fn converge(
+pub(super) fn converge(
     a: &WorkspaceStore,
     mac: &Arc<Mac>,
     group: &SyncGroupAction,
@@ -4157,7 +4159,7 @@ fn unseen_1500() { large_unseen(1500, false); }
 #[ignore]
 fn unseen_restart() { large_unseen(450, true); }
 
-fn gone_tab(w: &WorkspaceStore, name: &str) -> String {
+pub(super) fn gone_tab(w: &WorkspaceStore, name: &str) -> String {
     w.create_tab("w".into(), format!("https://{name}.test/")).unwrap();
     w.store.replica_local().unwrap().selected("w").unwrap().to_owned()
 }
@@ -6517,7 +6519,7 @@ fn foreign_space_join_with_this_macs_profile() {
     delete_imported_space(a, mac, dir, group, peer, other, id);
 }
 
-fn delete_named_profile(a: &WorkspaceStore) {
+pub(super) fn delete_named_profile(a: &WorkspaceStore) {
     let v = a.store.replica_local().unwrap();
     let directory = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
     a.show_space("w".into(), "home".into()).unwrap();

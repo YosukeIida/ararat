@@ -137,14 +137,30 @@ impl Image {
         Ok(changed)
     }
 
-    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_deletions: &BTreeMap<Key, RestoreLoss>) -> Result<()> {
+    pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_deletions: &BTreeMap<Key, RestoreLoss>) -> Result<BTreeSet<Key>> {
+        let mut obsolete = BTreeSet::new();
+        for intent in &self.queue {
+            for op in &intent.ops {
+                if op.key.kind != "item" { continue; }
+                if matches!(op.verb, Verb::Create | Verb::Restore) {
+                    obsolete.remove(&op.key);
+                } else if intent.plan == Plan::Oversized && op.verb == Verb::Put
+                    && let Some(previous) = old.winning().get(&op.key)
+                    && previous.operation.body.is_some()
+                    && self.state.winning().get(&op.key).is_none_or(|e| e.operation.body.is_none()
+                        || e.generation != previous.generation && e.operation.verb == Verb::Restore)
+                {
+                    obsolete.insert(op.key.clone());
+                }
+            }
+        }
         let mut deleted = old.winning().iter().filter(|(key, entry)| {
             key.kind == "item"
                 && entry.operation.body.is_some()
-                && self.state.winning().get(*key).is_some_and(|e| e.operation.verb == Verb::Delete)
+                && (obsolete.contains(*key) || self.state.winning().get(*key).is_some_and(|e| e.operation.verb == Verb::Delete))
         }).peekable();
         if self.queue.is_empty() || deleted.peek().is_none() {
-            return Ok(());
+            return Ok(obsolete);
         }
         let mut edits = BTreeMap::new();
         let moved = self.pending_tab_changes(false)?;
@@ -164,6 +180,14 @@ impl Image {
         };
         'deleted: for (key, _) in deleted {
             let reason = local_deletions.get(key).copied().unwrap_or(RestoreLoss::RemoteDeletion);
+            if obsolete.contains(key)
+                && let Some((op, _)) = edits[&key.id.as_str()].last()
+                && let Some(item) = item_body(key, op.body.as_deref())?
+                && !matches!(item.kind, records::ItemBodyKind::Split { .. })
+            {
+                self.notices.push(Notice::restore(key.clone(), Some(item), reason));
+                continue;
+            }
             if reason == RestoreLoss::LocalClear
                 && self.queue.iter().any(|intent| matches!(&intent.action,
                     Action::Capture { restored, .. } if restored.contains(&key.id)))
@@ -233,7 +257,7 @@ impl Image {
                 self.notices.push(Notice::restore(key.clone(), Some(body), reason));
             }
         }
-        Ok(())
+        Ok(obsolete)
     }
 
     pub(super) fn discard_ops(&mut self, due: &BTreeSet<Key>) -> Result<BTreeSet<Key>> {

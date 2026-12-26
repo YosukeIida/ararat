@@ -852,8 +852,8 @@ impl<'a> Replica<'a> {
                 self.image.cancel_stale_archives(&crate::storage::load(&tx)?, foreign, released, retention::relay_millis(self.pins))?;
             }
             retention::keep_folder_exemptions(&mut self.image.queue, state)?;
-            self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
-            released.extend(self.image.discard_ops(&BTreeSet::new())?);
+            let obsolete = self.image.notify_deleted_tabs(state, &tx, local_deletions)?;
+            released.extend(self.image.discard_ops(&obsolete)?);
         }
         let mut reset_changes = BTreeSet::new();
         if matches!(change, Change::Reset) {

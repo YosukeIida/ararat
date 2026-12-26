@@ -23,6 +23,7 @@ struct SyncSettingsChoices: Codable, Sendable {
         let text: String
     }
 
+    var kept: [String: String]?
     var profiles: [String: String] = [:]
     var directories: [String: String] = [:]
     var inputs: [String: String] = [:]
@@ -31,7 +32,7 @@ struct SyncSettingsChoices: Codable, Sendable {
     var keepLocal: Set<SyncRecordKey> = []
 
     enum CodingKeys: String, CodingKey {
-        case profiles, directories, values, inputs
+        case kept, profiles, directories, values, inputs
         case keepLocal = "keep_local"
     }
 
@@ -73,11 +74,21 @@ struct SyncSettingsChoices: Codable, Sendable {
         values.removeAll { $0.field == answer.field && (answer.field == "kind.url" || $0.key == answer.key) }
     }
 
+    mutating func share(deleted: String, shared: Bool) {
+        var next = kept ?? [:]
+        next[deleted] = shared ? "" : nil
+        kept = next.isEmpty ? nil : next
+    }
+
     mutating func pair(shared: String, local: String?) {
         profiles = profiles.filter { $0.value != shared }
         directories[shared] = nil
-        if let local { profiles[local] = shared }
-        else { directories[shared] = SyncProfileDirectory.newName() }
+        if let local {
+            profiles[local] = shared
+            share(deleted: local, shared: false)
+        } else {
+            directories[shared] = SyncProfileDirectory.newName()
+        }
         inputs.removeAll()
         answers.removeAll()
         values.removeAll()
@@ -215,7 +226,7 @@ final class SyncSettingsModel: ObservableObject {
                     self.choices = try SyncSettingsChoices.restored(preview, answers: answers)
                     if changed, self.reviewNotice == nil {
                         let choices = self.choices
-                        let kept = !choices.profiles.isEmpty || !choices.directories.isEmpty ||
+                        let kept = choices.kept != nil || !choices.profiles.isEmpty || !choices.directories.isEmpty ||
                             !choices.values.isEmpty || !choices.keepLocal.isEmpty
                         let notice = WorkspaceSyncStatus.changedReview + (kept ? " Answers that still apply were kept." : "")
                         self.reviewNotice = notice
@@ -475,7 +486,7 @@ extension SyncRestoreNotice {
         case .localExpiry: "Tab expired in Archive"
         case .automaticReset: "Tab lost during sync"
         case .localClear: "Tab permanently deleted"
-        case .remoteDeletion: "Tab deleted on another Mac"
+        case .remoteDeletion: url == nil ? "Folder deleted on another Mac" : "Tab deleted on another Mac"
         case .retryDeadline: "Restore not completed"
         }
     }
@@ -707,7 +718,7 @@ struct SyncSettingsPane: View {
             } else if let notice = model.status.restoreNotice {
                 card(notice.heading) {
                     if notice.count > 1 { Text("1 of \(notice.count)") }
-                    Text(verbatim: notice.message).textSelection(.enabled)
+                    Text(verbatim: notice.message).lineLimit(3).truncationMode(.middle).textSelection(.enabled)
                     if let url = notice.selectableURL {
                         Text(verbatim: url)
                             .lineLimit(1)

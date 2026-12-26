@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-26T03:28:52Z'
+updated_date: '2026-12-26T05:40:40Z'
 labels:
   - unit:old-sync-removal
 dependencies:
@@ -95,4 +95,8 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 今も起こる場面の試験 28 件を legacy から戻して develop に統合した（world-port-3）．sync_batches は 400 行で 1 本 5 分以上かかったので 100 行にした（主な送信は 2 回以上に分かれる）．保留が残る不具合は TASK-236．legacy に残るのは古い仕組みだけの物で，次は 4-3（TASK-230，233，234 の統合の後）
 
 2026-12-26: 4-3 と 4-4 を子（DeepSeek，old-log-4-3）に渡した
+
+2026-12-26: 4-3 と 4-4 が届いた（製品 -825 行，試験 約 -15,200 行）．sync_merge の 17 件は，元の調査が本文を読まずに古いと書いた物で，今も使う records::parse の試験が混ざっていた．Claude が 1 件ずつ監査し，今も起こる場面を今の土台へ戻す（old-log-audit）．その後に統合する
+
+2026-12-26: 監査（reports/old-log-audit-final.txt）で，今も起こる場面を見ていた試験を 21 件戻した．どれも，対応する条件を外すと落ちる．仕様と食い違う 2 点は別の task．develop と合わせた試験の後に統合する
 <!-- SECTION:NOTES:END -->
