@@ -1969,14 +1969,6 @@ fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Ke
     Ok(excluded)
 }
 
-pub(super) fn project_archive(local: &Workspace, prior: Option<&Projection>, shared_roots: &BTreeSet<String>) -> Result<Projection> {
-    let mut source = records::project(local)?;
-    if let Some(prior) = prior {
-        adjust_archive(local, &mut source, prior, shared_roots)?;
-    }
-    Ok(source)
-}
-
 fn adjust_archive(
     local: &Workspace,
     source: &mut Projection,
