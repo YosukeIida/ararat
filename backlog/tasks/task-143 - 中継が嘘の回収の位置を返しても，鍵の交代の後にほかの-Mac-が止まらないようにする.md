@@ -4,7 +4,7 @@ title: 中継が嘘の回収の位置を返しても，鍵の交代の後にほ�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T04:40:00Z'
-updated_date: '2026-12-26T03:39:09Z'
+updated_date: '2026-12-26T03:52:20Z'
 labels:
   - unit:floor-rotation
 dependencies:
@@ -46,4 +46,6 @@ Stable の条件（決定 280，283）．TASK-118 の条件 10（境界の署名
 2026-12-26: owner の返事: Claude に引き継いでよい．設計を子（Claude，floor-rotation-design-2）に渡した
 
 2026-12-26: 設計が届いた（data/task143/design.md，reports/floor-rotation-design-final.md）．受け取る Mac が，中継から聞いた位置でなく，署名された新しい基底から，交代で使われた位置を求めて比べる．保存，送る形，中継の変更は無い．止まった Mac も更新の後に再開する．試作は指定の 5 場面と，新しい試験 25 件を通った．親の決定: 単位 1〜4 で実装する（指示書 envelopes/pstack/floor-rotation.md．書く子の枠が空いたら Claude に出す）．条件 3 は，始点より前の境界の署名の検査は要らないと決めた
+
+2026-12-26: 実装を子（Claude，floor-rotation）が始めた
 <!-- SECTION:NOTES:END -->
