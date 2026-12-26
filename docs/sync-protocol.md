@@ -272,7 +272,7 @@ The v2 timer compares activity with the relay time, carried forward by the conti
 
 If the unsent activity cannot be read, the timer uses the earlier of the relay time and the Mac's own time, so a slow Mac does not archive a tab early.
 
-An import from Arc records past activity. Save the Mac time of the import with the edit, and send the corrected time of the import minus the age of each value. When a Mac creates or first joins a group and its clock differs from relay time by a minute or more, move its local activity and the activity it sends by that difference during installation. The approval does not cover activity, so it stays valid. A Mac that rejoins does not move its activity, because it already holds corrected values.
+An import from Arc records past activity. Save the Mac time of the import with the edit, and send the corrected time of the import minus the age of each value. Starting or first joining sync does not correct the activity a Mac already holds, so on a Mac 12 hours or more slow, tabs used just before sync started can go to the Archive.
 
 An older version may already have shared a minute later than the relay time. The maximum rule keeps it, and no Mac rewrites it. Each Mac shows the latest shared minute that is not in the future instead, if there is one, so the next use of the tab on any Mac restores normal expiry. Until then the future minute delays expiry. Replacing it with the current time would archive a tab that another Mac still uses.
 

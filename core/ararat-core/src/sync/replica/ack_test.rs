@@ -1731,47 +1731,49 @@ impl Transport for Clocked {
     }
 }
 
-#[test]
-fn starting_or_joining_a_group_moves_local_activity_to_relay_time() -> Result<()> {
-    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let minute = |raw: &[u8]| serde_json::from_slice::<u64>(raw).unwrap();
-    let mut shared = rejoin_workspace();
-    let tab = shared.selected("w").unwrap().to_owned();
-    let hour = 3_600_000;
-    for joining in [false, true] {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("a.sqlite");
-        let (store, _) = crate::storage::Store::open_pinned(&path, None, std::sync::Arc::new(Pins::default())).unwrap();
-        shared.last_selected.insert(tab.clone(), wall - hour);
-        store.write_confirmed(shared.to_ops())?;
-        let mut state = State::default();
-        if joining {
-            let mut remote = shared.clone();
-            remote.last_selected.insert(tab.clone(), NOW * 1000 - 24 * hour);
-            publish_rejoin(&mut state, &Workspace::default(), &remote, 1, None)?;
-        }
-        let backup = dir.path().join("backup.sqlite");
-        store.sync_backup(backup.clone())?;
-        let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
-        let (_, directory, pin) = initial();
-        let map = Map { items: BTreeMap::new(), bitmap: vec![] };
-        let creator = Creator { pairing: None, pin, directory, map, state, group: [42; 16], client: &client };
-        let choices = Default::default();
-        let preview = creator.preview(&backup, &choices)?;
-        assert!(preview.ready());
-        creator.install(&store, &backup, &choices, preview.approved_content)?;
-        let used = NOW * 1000 - hour;
-        assert!(store.replica_local()?.last_selected[&tab].abs_diff(used) <= 60_000, "{joining}");
-        let sent = store.with_replica(|mac| Ok(mac.image.queue.iter().flat_map(|intent| &intent.ops)
-            .find(|op| op.key == Key::v1("last_selected", &tab)).and_then(|op| op.body.clone())))?;
-        assert!(sent.is_some_and(|raw| minute(&raw).abs_diff(used / 60_000) <= 1), "{joining}");
+struct RelayAhead(u64);
+impl Transport for RelayAhead {
+    fn execute(&self, _: Request) -> Result<Response> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        Ok(Response { status: 200, body: encode(&array([uint(now + self.0), bytes([43; 16])])) })
     }
-    Ok(())
 }
 
 #[test]
-fn rejoining_keeps_activity_that_was_already_corrected() -> Result<()> {
-    rejoin_after_backup(|_| Ok(()))
+fn first_join_on_a_slow_mac_installs_the_approved_profile_of_a_large_space() -> Result<()> {
+    use crate::sync::initial::{Choice, Choices, Resolution};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let hour = 3_600_000;
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    shared.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    shared.create_space("w", "Home", "home").unwrap();
+    for n in 0..260 { shared.create_tab("w", &format!("https://{n}.test/")).unwrap(); }
+    let mut local = on_another_mac(&shared);
+    for at in shared.last_selected.values_mut() { *at = now - hour; }
+    for at in local.last_selected.values_mut() { *at = now - 2 * hour; }
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &shared, 1, None)?;
+    let dir = tempfile::tempdir()?;
+    let (store, _) = crate::storage::Store::open_pinned(&dir.path().join("a.sqlite"), None, std::sync::Arc::new(Pins::default())).unwrap();
+    store.write_confirmed(local.to_ops())?;
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let relay = RelayAhead(2 * 3600);
+    let client = Client::new(&relay, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let creator = Creator { pairing: None, pin, directory, map: Map::default(), state, group: [42; 16], client: &client };
+    let choices = Choices {
+        directories: BTreeMap::from([(crate::sync::wire::hex(&[4; 16]), "Recovered Profile".into())]),
+        values: vec![Resolution { key: Key::v1("space", "home"), field: "profile".into(), choice: Choice::Local }],
+        ..Default::default()
+    };
+    let preview = creator.preview(&backup, &choices)?;
+    assert!(preview.ready(), "{:?}", preview.review()?);
+    creator.install(&store, &backup, &choices, preview.approved_content)?;
+    let home = store.replica_local()?.spaces.into_iter().find(|space| space.id == "home").unwrap();
+    assert_eq!(home.profile.directory(), "Default");
+    Ok(())
 }
 
 fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Result<()> {
@@ -1794,7 +1796,6 @@ fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Resul
     }
     let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
     assert!(store.replica_retired()?);
-    store.write_confirmed(vec![crate::model::Op::Put(crate::model::Record::LastSelected { item: id.clone(), at: NOW * 1000 })])?;
     let backup = dir.path().join("backup.sqlite");
     store.sync_backup(backup.clone())?;
     let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
@@ -1810,12 +1811,8 @@ fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Resul
     let approval = creator.preview(&backup, &choices)?.approved_content;
     store.with_replica(change)?;
     assert!(store.replica_backup_matches(&backup)?);
-    let before = store.replica_local()?.last_selected;
-    assert!(before.contains_key(&id));
     let result = creator.install_as(&store, &backup, &choices, approval, Some(&[]));
-    let after = store.replica_local()?;
-    assert!(after.is_archived(&id));
-    assert_eq!(after.last_selected, before);
+    assert!(store.replica_local()?.is_archived(&id));
     result
 }
 

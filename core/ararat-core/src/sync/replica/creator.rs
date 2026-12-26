@@ -48,20 +48,6 @@ fn version(local: &Workspace) -> Result<Digest> {
     Ok(digest(&pack(&(records::project(local)?, bindings))?))
 }
 
-fn clock_skew(relay_seconds: u64) -> i64 {
-    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let skew = relay_seconds as i64 * 1000 - wall.as_millis() as i64;
-    if skew.abs() < 60_000 { 0 } else { skew }
-}
-
-fn shift_activity(local: &mut Workspace, skew: i64) -> Vec<crate::model::Op> {
-    if skew == 0 { return vec![]; }
-    local.last_selected.iter_mut().map(|(item, at)| {
-        *at = at.saturating_add_signed(skew);
-        crate::model::Op::Put(crate::model::Record::LastSelected { item: item.clone(), at: *at })
-    }).collect()
-}
-
 impl<'a> Creator<'a> {
     pub fn verify(client: &'a Client<'a>, epoch: &Epoch, content: &Digest) -> Result<Self> {
         if !client.matches_state(epoch.group(), epoch.generation()) {
@@ -126,12 +112,8 @@ impl<'a> Creator<'a> {
     }
 
     pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<State>)> {
-        self.review_shifted(backup, choices, head, 0)
-    }
-
-    fn review_shifted(&self, backup: &Path, choices: &Choices, head: Digest, skew: i64) -> Result<(Preview, Digest, Option<State>)> {
         let db = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let mut local = storage::load(&db)?;
+        let local = storage::load(&db)?;
         let previous = if installed(&db)? {
             let image = installed_image(&db)?.0;
             if matches!(image.recovery, Recovery::Fork(_))
@@ -145,7 +127,6 @@ impl<'a> Creator<'a> {
             None
         };
         let baseline = version(&local)?;
-        shift_activity(&mut local, skew);
         let mut preview = initial::replica_preview(self.group, &local, choices, &self.state, previous.as_ref())?;
         preview.approved_content = digest(&pack(&(
             head,
@@ -189,11 +170,6 @@ impl<'a> Creator<'a> {
             return Err(changed());
         }
         let seconds = self.client.fresh_time()?;
-        let skew = if store.replica_active() { 0 } else { clock_skew(seconds) };
-        if skew != 0 {
-            preview = self.review_shifted(backup, choices, self.pin.hash(), skew)?.0;
-            if preview.approved_content != approval { return Err(changed()); }
-        }
         let connection = store
             .replica_db
             .try_lock()
@@ -259,7 +235,7 @@ impl<'a> Creator<'a> {
         }
         let state = replica.state().clone();
         let result = replica.persist_anchored(change, independent.clone(), |tx| {
-            let mut local = storage::load(tx)?;
+            let local = storage::load(tx)?;
             if installed(tx)? != prior || store.sync_enabled() || version(&local)? != baseline {
                 return Err(changed());
             }
@@ -277,7 +253,6 @@ impl<'a> Creator<'a> {
                     tx.execute_batch("DELETE FROM sync_rotation WHERE slot>=-1; UPDATE sync_rotation SET slot=-3-slot;")?;
                 }
             }
-            storage::write_ops(tx, &shift_activity(&mut local, skew), false)?;
             super::super::store::apply_mapping(tx, &local, &preview, reviewed, &pending, &state, seconds.saturating_mul(1000))
         });
         store
