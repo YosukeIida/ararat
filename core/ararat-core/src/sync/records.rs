@@ -15,7 +15,9 @@ use super::{
 };
 
 mod units;
-pub(super) use units::{Grouping, ordered_units, units};
+#[cfg(test)]
+pub(super) use units::units;
+pub(super) use units::{Grouping, ordered_units};
 pub(crate) mod fields;
 pub(crate) mod json;
 pub use fields::expand;
@@ -483,7 +485,7 @@ pub(super) struct Review {
 
 #[derive(Debug)]
 pub(super) enum ApplyError {
-    Conflict(Key, super::Error),
+    Conflict(super::Error),
     Invalid(super::Error),
 }
 
@@ -502,7 +504,7 @@ impl From<serde_json::Error> for ApplyError {
 impl ApplyError {
     pub(super) fn error(self) -> super::Error {
         match self {
-            Self::Invalid(error) | Self::Conflict(_, error) => error,
+            Self::Invalid(error) | Self::Conflict(error) => error,
         }
     }
 }
@@ -573,18 +575,6 @@ impl Edit {
         })
     }
 
-    pub(super) fn starts_generation(&self) -> bool {
-        entity(&self.key.kind) && self.before.is_none() && self.after.is_some()
-    }
-
-    pub(super) fn entity_key(&self) -> Key {
-        if self.key.kind == "last_selected" {
-            Key::v1("item", &self.key.id)
-        } else {
-            self.key.clone()
-        }
-    }
-
     pub(super) fn operation(
         &self,
         verb: Verb,
@@ -641,7 +631,7 @@ impl Edit {
             Ok(())
         };
         match validate() {
-            Ok(()) => ApplyError::Conflict(self.key.clone(), error),
+            Ok(()) => ApplyError::Conflict(error),
             Err(error) => ApplyError::Invalid(error),
         }
     }
