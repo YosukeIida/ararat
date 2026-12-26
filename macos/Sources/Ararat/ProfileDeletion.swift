@@ -7,15 +7,21 @@ import Foundation
 @MainActor
 final class ProfileDeletion: ObservableObject {
     enum State: Equatable {
-        case idle, running(String, ARProfileDeletionPhase), cancelled(String), cancelling(String), cancellationCompleted(String, registered: Bool), deleted(String), failed(String, String), blocked(String, String)
+        case idle, running(String, ARProfileDeletionPhase), cancelled(String), cancelling(String), cancellationCompleted(String, registered: Bool), deleted(String, String), failed(String, String), blocked(String, String)
     }
 
     @Published private(set) var state = State.idle
     let engine: any ARProfileDeletionAPI
+    private let userData: URL
     let path: String
     let usesDefaultPath: Bool
     private let checkScenario: ProfileDeleteFixture.Scenario?
     let session: WorkspaceSession
+    private var registration: (id: UUID, directory: String)?
+    var openProfile: (String, @escaping ((any ARPasswordsAPI)?) -> Void) -> Void = { directory, completion in
+        guard let symbol = dlsym(Launcher.handle, "AraratPasswords") else { completion(nil); return }
+        if let handle = Runtime.openPasswords(symbol, profile: directory, loaded: completion) { completion(handle) }
+    }
     var pending: PendingProfileDeletion? { session.queue.sync { session.store?.pendingProfileDeletion() } }
 
     nonisolated static func requestedPath(_ arguments: [String]) -> String? {
@@ -28,7 +34,8 @@ final class ProfileDeletion: ObservableObject {
     init(engine: any ARProfileDeletionAPI, userData: String, arguments: [String],
          checkScenario: ProfileDeleteFixture.Scenario?) throws {
         self.engine = engine
-        session = WorkspaceSession(userData: URL(fileURLWithPath: userData, isDirectory: true))
+        self.userData = URL(fileURLWithPath: userData, isDirectory: true)
+        session = WorkspaceSession(userData: self.userData)
         self.checkScenario = checkScenario
         let requested = Self.requestedPath(arguments)
         usesDefaultPath = requested == nil
@@ -131,7 +138,16 @@ final class ProfileDeletion: ObservableObject {
         }
     }
 
+    @discardableResult
+    func cancelRegistration() -> Bool {
+        guard let directory = registration?.directory else { return false }
+        registration = nil
+        state = .cancelled(directory)
+        return true
+    }
+
     func cancel() {
+        if cancelRegistration() { return }
         guard case .blocked(let directory, _) = state else { engine.cancel(); return }
         guard pending?.directory == directory else { return }
         state = .cancelling(directory)
@@ -165,6 +181,35 @@ final class ProfileDeletion: ObservableObject {
                   preview == nil ? store.pendingProfileDeletion() == intent : store.isRegularProfileRegistered(directory: directory)
             else { throw CoreError.Store(message: "The profile is unavailable.") }
         }
+        if let preview, directory.hasPrefix("Sync-"),
+           try SyncProfileDirectory.needsRegistration(directory, in: userData, registered: engine.regularDirectories()) {
+            register(intent, preview: preview)
+        } else {
+            delete(intent, preview: preview)
+        }
+    }
+
+    private func register(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview) {
+        let directory = intent.directory
+        let id = UUID()
+        registration = (id, directory)
+        state = .running(directory, .preparing)
+        openProfile(directory) { [self] handle in
+            guard registration?.id == id else { return }
+            registration = nil
+            do {
+                guard handle != nil,
+                      try !SyncProfileDirectory.needsRegistration(directory, in: userData, registered: engine.regularDirectories())
+                else { throw CoreError.Store(message: "Chromium could not open this profile. Try deleting it again.") }
+                delete(intent, preview: preview)
+            } catch {
+                state = .failed(directory, String(describing: error))
+            }
+        }
+    }
+
+    private func delete(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview?) {
+        let directory = intent.directory
         var beginError: Error?
         state = .running(directory, .preparing)
         engine.deleteDirectory(directory, fallback: intent.fallback, resume: preview == nil) { [self] in
@@ -200,15 +245,15 @@ final class ProfileDeletion: ObservableObject {
                 if result == .cancelled { state = .cancelled(directory); return }
                 guard result == .completed else { throw CoreError.Store(message: "Profile deletion failed.") }
                 ProfileDeleteFixture.crashIfSelected(.unregistered, scenario: checkScenario, directory: directory)
-                try withStore { store in
+                let name = try withStore { store in
                     guard store.pendingProfileDeletion() == intent else {
                         throw CoreError.Store(message: "The pending profile deletion has changed.")
                     }
-                    try store.finishProfileDeletion(directory: directory)
+                    return try store.finishProfileDeletion(directory: directory)
                 }
                 ProfileDeleteFixture.crashIfSelected(.finished, scenario: checkScenario, directory: directory)
                 for runtime in Launcher.runtime?.windowTree ?? [] where !runtime.isPrivateWindow { runtime.adapter?.refresh() }
-                state = .deleted(directory)
+                state = .deleted(directory, name)
             } catch {
                 state = .failed(directory, String(describing: error))
             }

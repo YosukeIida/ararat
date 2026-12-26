@@ -1,10 +1,10 @@
 ---
 id: TASK-250
 title: 開いているタブの長い編集が保留のまま，ほかの Mac がそのタブを消すと，同じタブが 2 枚できる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-26T06:29:02Z'
-updated_date: '2026-12-26T06:35:30Z'
+updated_date: '2026-12-26T07:03:10Z'
 labels:
   - unit:open-window-sync
 dependencies: []
@@ -28,4 +28,8 @@ TASK-164 の VM の確認（追加で見つかった物．画像 4-10，4-11）�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 子（Codex，open-window-sync）が始めた
+
+2026-12-26: 直しが届いた（open-window-sync，reports/open-window-sync-final.txt）．親が中継，Swift，core を流している
+
+2026-12-26: 2 枚になる現象は，コアでは再現しなかった（1 枚だけ作られ，長い名前がまた保留になる）．長い名前を引き継がず，通知に残すようにした．2 枚になるかは VM で見る
 <!-- SECTION:NOTES:END -->

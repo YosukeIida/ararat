@@ -4,7 +4,7 @@ import AraratEngineAPI
 @testable import Ararat
 
 @MainActor
-private final class TestPasswords: NSObject, ARPasswordsAPI {
+final class TestPasswords: NSObject, ARPasswordsAPI {
     var enabled: Bool { true }
     var offersToSave = true
     var showsFillAuthentication = false

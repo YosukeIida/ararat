@@ -1,10 +1,10 @@
 ---
 id: TASK-246
 title: 乱数の操作の試験が，利用時刻の食い違いでときどき落ちる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-26T06:27:10Z'
-updated_date: '2026-12-26T06:27:46Z'
+updated_date: '2026-12-26T07:19:04Z'
 labels:
   - unit:activity-real-time
 dependencies: []
@@ -29,4 +29,6 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 子（Codex）が始めた
+
+2026-12-26: 原因が分かり，直しが届いた（reports/activity-real-time-final.txt）．Mac の時刻をそのまま保存し，補正の前に差分を判定していたので，2 日遅れた Mac で使い直した記録が共有されないことがあった．中継の時刻が分かる時は，保存の前に補正する．Claude がレビュー中，乱数 60 種は親が実行中（1099040〜1099079，2000100〜2000119）
 <!-- SECTION:NOTES:END -->
