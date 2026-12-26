@@ -482,8 +482,6 @@ pub(crate) fn write_at(
         }
         let mut ops = std::borrow::Cow::Borrowed(ops);
         let mut imported = imported;
-        let storage = storage.filter(|pins| !ops.iter().any(|op| matches!(op, Op::Put(Record::LastSelected { .. })))
-            || !super::replica::retired_clock(tx, *pins));
         let sample = storage.and_then(PinStorage::relay_sample);
         let reading = sample.as_ref().map(|s| s.reading.clone()).or_else(|| storage.and_then(PinStorage::clock));
         if let Some(sample) = &sample {

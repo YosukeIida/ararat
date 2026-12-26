@@ -1616,26 +1616,6 @@ pub(crate) fn capture_clear(
     Ok(true)
 }
 
-pub(super) fn retired_clock(db: &Connection, pins: &dyn PinStorage) -> bool {
-    thread_local! {
-        static ACTIVE: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
-    }
-    let current = db.query_row(
-        "SELECT anchor FROM sync_replica WHERE NOT EXISTS(SELECT 1 FROM sync_retirement) ORDER BY slot DESC LIMIT 1",
-        [], |r| r.get::<_, Vec<u8>>(0),
-    );
-    if let Ok(anchor) = current {
-        if ACTIVE.with_borrow(|cached| cached.as_ref() == Some(&anchor)) { return false; }
-        if let Ok((image, _)) = saved_image(db)
-            && !image.removed && image.replaced_by.is_none()
-        {
-            ACTIVE.set(Some(anchor));
-            return false;
-        }
-    }
-    creator::retired(db, pins).is_ok_and(|image| image.is_some())
-}
-
 fn saved_image(db: &Connection) -> Result<(Image, Vec<Group>)> {
     let raw: Vec<u8> = db.query_row("SELECT image FROM sync_replica ORDER BY slot DESC LIMIT 1", [], |row| row.get(0))?;
     let (image, ids, _, _, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;

@@ -1234,22 +1234,11 @@ pub(crate) mod tests {
         store.create_space("w".into(), "One".into(), "one".into()).unwrap();
         let (idle, _) = review_tab(&store);
         review_tab(&store);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        read_relay_time(&slot, now - 2 * 86_400_000).unwrap();
         store.save_replica_pending().unwrap();
         slot.0.lock().unwrap().take();
         let proof = encode(&array([array([0; 32].map(uint)), array([])]));
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute("INSERT INTO sync_retirement VALUES(1,?1,?2)", rusqlite::params![digest(&public_key(&DEVICE_SEED)), proof]).unwrap();
-        let (used, _) = review_tab(&store);
-        review_tab(&store);
-        store.live_auto_archive("w".into(), now).unwrap();
-        assert!(!store.workspace.lock().unwrap().is_archived(&used));
-        store.store.flush().unwrap();
-        drop(store);
-        let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, Arc::new(Slot::default())).unwrap();
-        store.live_auto_archive("w".into(), now + 60_000).unwrap();
-        assert!(!store.workspace.lock().unwrap().is_archived(&used));
         assert!(store.live_auto_archive("w".into(), u64::MAX).unwrap().is_some());
         assert!(store.workspace.lock().unwrap().is_archived(&idle));
     }
