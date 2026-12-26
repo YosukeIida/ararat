@@ -43,23 +43,29 @@
    NSNotificationCenter* notificationCenter = NSNotificationCenter.defaultCenter;
    [notificationCenter
        addObserver:self
-@@ -1123,9 +1138,12 @@
+@@ -1123,9 +1138,18 @@
  }
  
++- (BrowserWindowInterface*)shownBrowserForWindow:(NSWindow*)window {
++  if (g_ararat_shown_browser) {
++    bool recognized = false;
++    auto* browser = g_ararat_shown_browser(window, &recognized);
++    if (recognized)
++      return browser;
++  }
++  return GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
++      gfx::NativeWindow(window));
++}
++
  - (void)windowDidBecomeMain:(NSNotification*)notify {
 -  BrowserWindowInterface* browser =
 -      GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
 -          gfx::NativeWindow([notify object]));
-+  bool ararat_window = false;
-+  BrowserWindowInterface* browser = g_ararat_shown_browser
-+      ? g_ararat_shown_browser([notify object], &ararat_window) : nullptr;
-+  if (!ararat_window)
-+    browser = GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
-+        gfx::NativeWindow([notify object]));
++  BrowserWindowInterface* browser = [self shownBrowserForWindow:[notify object]];
    if (!browser)
      return;
  
-@@ -1495,6 +1513,10 @@
+@@ -1495,6 +1519,10 @@
          ProfileBrowserCollection::GetForProfile(profile.get())
              ->GetLastActiveBrowser();
      if (!browser) {
@@ -70,7 +76,7 @@
        browser = CreateBrowserWindow(
            BrowserWindowCreateParams(profile.get(), /*user_gesture=*/true));
        browser->GetWindow()->Show();
-@@ -1856,6 +1878,8 @@
+@@ -1856,6 +1884,8 @@
    // to prevent AppKit from doing anything.
    if (browser_shutdown::IsTryingToQuit())
      return NO;
@@ -79,7 +85,7 @@
  
    // Bring all browser windows to the front. Specifically, this brings them in
    // front of any app windows. FocusWindowSet will also unminimize the most
-@@ -2079,6 +2103,19 @@
+@@ -2079,6 +2109,19 @@
    }
  
    if (!startupTabs.empty()) {
@@ -99,7 +105,7 @@
      [self openStartupTabsReplacingNTP:std::move(startupTabs)];
    }
  }
-@@ -2142,6 +2179,8 @@
+@@ -2142,6 +2185,8 @@
  }
  
  - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
@@ -108,7 +114,20 @@
    NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
  
    BOOL profilesAdded = [_profileMenuController insertItemsIntoMenu:dockMenu
-@@ -2447,6 +2486,11 @@
+@@ -2385,11 +2430,9 @@
+ - (BOOL)windowHasBrowserTabs:(NSWindow*)window {
+   if (!window) {
+     return NO;
+   }
+-  BrowserWindowInterface* browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
+-          gfx::NativeWindow(window));
++  BrowserWindowInterface* browser = [self shownBrowserForWindow:window];
+ 
+   return browser &&
+          browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
+          !browser->GetTabStripModel()->empty();
+@@ -2447,6 +2490,11 @@
      // Close Tab       ⌘W
      [self configureMenuItemForCloseWindow:shiftCmdWMenuItem];
      [self configureMenuItemForCloseTab:cmdWMenuItem];
@@ -120,7 +139,7 @@
    } else {
      // (no ⇧⌘W menu item)
      // Close All     ⌥⇧⌘W (alternate, appears when ⌥ pressed)
-@@ -2492,6 +2536,15 @@
+@@ -2492,6 +2540,15 @@
      return NO;
  
    GURL gurl(base::SysNSStringToUTF8([url absoluteString]));
