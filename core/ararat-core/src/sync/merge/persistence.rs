@@ -1,6 +1,6 @@
 use super::*;
 use crate::sync::store::{coordinate, stored_dot};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 type Context = (u64, Value, Value, Value, Value, Value);
@@ -239,12 +239,6 @@ impl<'de> Deserialize<'de> for LogState {
     }
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    ciborium::into_writer(value, &mut bytes).map_err(|_| invalid("Cannot encode sync frontier"))?;
-    Ok(bytes)
-}
-
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     ciborium::from_reader(bytes).map_err(|_| invalid("Invalid stored sync frontier"))
 }
@@ -292,79 +286,4 @@ pub(in crate::sync) fn load_state(db: &Connection) -> Result<LogState> {
     state.state.entries = entries;
     state.validation_versions = versions;
     Ok(state)
-}
-
-impl LogState {
-    fn save_rows(&self, tx: &Transaction<'_>, changed: Option<&BTreeSet<Key>>) -> Result<()> {
-        tx.execute(
-            "INSERT OR REPLACE INTO sync_log_context VALUES (1,?1)",
-            [encode(&self.context())?],
-        )?;
-        for (table, map) in [
-            ("sync_frontier", &self.entries),
-            ("sync_log_validation", &self.validation_versions),
-        ] {
-            let mut save = tx.prepare_cached(&format!(
-                "INSERT INTO {table} VALUES (?1,?2,?3,?4) ON CONFLICT(kind,schema,id) DO UPDATE SET state=excluded.state WHERE state != excluded.state"
-            ))?;
-            let mut remove = tx.prepare_cached(&format!(
-                "DELETE FROM {table} WHERE kind=?1 AND schema=?2 AND id=?3"
-            ))?;
-            let mut write = |key: &Key| -> Result<()> {
-                if let Some(values) = map.get(key) {
-                    save.execute(params![
-                        key.kind,
-                        key.schema,
-                        key.id,
-                        encode(&pack(values))?
-                    ])?;
-                } else {
-                    remove.execute(params![key.kind, key.schema, key.id])?;
-                }
-                Ok(())
-            };
-            if let Some(keys) = changed {
-                for key in keys {
-                    write(key)?;
-                }
-            } else {
-                let mut query =
-                    tx.prepare_cached(&format!("SELECT kind,schema,id FROM {table}"))?;
-                let stale = query
-                    .query_map([], |r| {
-                        Ok(Key {
-                            kind: r.get(0)?,
-                            schema: r.get(1)?,
-                            id: r.get(2)?,
-                        })
-                    })?
-                    .filter(|key| !key.as_ref().is_ok_and(|k| map.contains_key(k)))
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                for key in stale {
-                    write(&key)?;
-                }
-                for key in map.keys() {
-                    write(key)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(in crate::sync) fn save_cut(
-        &self,
-        tx: &Transaction<'_>,
-        raw: &BTreeMap<wire::Dot, Vec<u8>>,
-    ) -> Result<()> {
-        tx.execute_batch("DELETE FROM sync_log;")?;
-        let mut insert = tx.prepare_cached("INSERT INTO sync_log VALUES (?1,?2,?3)")?;
-        for (dot, proof) in &self.proofs {
-            insert.execute(params![
-                coordinate(*dot),
-                encode(proof)?,
-                raw.get(dot).map_or(&[][..], Vec::as_slice)
-            ])?;
-        }
-        self.save_rows(tx, None)
-    }
 }

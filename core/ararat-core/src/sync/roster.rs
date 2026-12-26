@@ -256,33 +256,6 @@ impl Roster {
             && self.revision(at).is_ok_and(|entry| !entry.members.contains_key(&old)))
     }
 
-    pub(super) fn permits_reenrollment(&self, old: Device, new: Device, approval: Digest) -> bool {
-        if old == new
-            || self.tip().members.contains_key(&old)
-            || !self.tip().members.contains_key(&new)
-        {
-            return false;
-        }
-        let Some((revision, sponsor)) = self.admissions.get(&new) else {
-            return false;
-        };
-        let Ok(enrollment) = self.revision(*revision) else {
-            return false;
-        };
-        enrollment.hash == approval
-            && (enrollment
-                .replacement
-                .is_some_and(|(device, _)| device == old)
-                && *sponsor == Some(old)
-                || sponsor.is_none()
-                    && enrollment.author == new
-                    && self.revision(revision - 1).is_ok_and(|prior| {
-                        prior.epoch < enrollment.epoch
-                            && prior.members.contains_key(&old)
-                            && !enrollment.members.contains_key(&old)
-                    }))
-    }
-
     pub fn verify(
         entries: &[Vec<u8>],
         group: Group,

@@ -367,23 +367,6 @@ pub struct Sealed {
     pub raw: Vec<u8>,
 }
 
-impl Sealed {
-    pub(super) fn stored(raw: Vec<u8>) -> Result<Self> {
-        let value = decode(&raw, LOG_LIMIT + 512)?;
-        let [header, nonce, sealed, signature] = tuple(&value)?;
-        Ok(Self {
-            header: Header::parse(header)?,
-            chain: chain_digest(
-                header,
-                fixed(nonce)?,
-                digest(binary(sealed)?),
-                fixed(signature)?,
-            ),
-            raw,
-        })
-    }
-}
-
 #[derive(Debug)]
 pub struct Opened {
     pub(crate) header: Header,

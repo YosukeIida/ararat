@@ -9,17 +9,15 @@ use crate::storage::{self, Store};
 
 use super::{
     Result,
-    catchup::Staged,
     clock::{Sample, Stamp},
-    crypto::{self, Epoch, Sealed},
+    crypto::{self, Epoch},
     invalid,
     merge::{LogState, persistence::load_state},
     membership::AdmissionTarget,
     pairing::PairingPin,
     pins::{PinStorage, Pins},
     records::{self, Body, Edit, ItemState},
-    roster::Roster,
-    wire::{self, Clock, Coordinate, Device, Digest, Dot, Group, Key, Log, Verb},
+    wire::{self, Clock, Device, Digest, Dot, Group, Key, Log, Verb},
 };
 
 mod batches;
@@ -230,14 +228,6 @@ fn load_clock(db: &Connection) -> Result<Clock> {
     Ok(serde_json::from_str(&raw)?)
 }
 
-fn save_clock(db: &Connection, clock: Clock) -> Result<()> {
-    db.execute(
-        "UPDATE sync_configuration SET clock = ?1",
-        [serde_json::to_string(&clock)?],
-    )?;
-    Ok(())
-}
-
 fn pending_keys(db: &Connection) -> Result<BTreeSet<Key>> {
     scan_pending(db, |_| Ok(()))
 }
@@ -257,27 +247,6 @@ fn scan_pending(
         }
     }
     Ok(keys)
-}
-
-const LOCAL_EDIT: &str = "Local edits changed during sync. Try again.";
-
-fn check_read_pins(tx: &Transaction<'_>, current: &Pins, expected: &Pins, history: Option<Digest>, reason: &str) -> Result<()> {
-    if current == expected {
-        return Ok(());
-    }
-    if current.generation > expected.generation &&
-        current == &(Pins { generation: current.generation, ..expected.clone() }) {
-        if let Some(token) = history {
-            tx.execute_batch(HISTORY)?;
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.sync_history
-                WHERE token = ?1 AND version = (SELECT data_version FROM pragma_data_version)
-                AND latest = (SELECT pins FROM sync_anchor WHERE only_row = 1))", [token], |r| r.get(0))? {
-                return Ok(());
-            }
-        }
-        return Err(invalid(LOCAL_EDIT));
-    }
-    Err(invalid(reason))
 }
 
 pub(super) fn sample(db: &Connection) -> Result<Option<Sample>> {
@@ -1013,15 +982,6 @@ pub(crate) fn separate_visits(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn separate_visits_after_move(tx: &Transaction<'_>, before: &Workspace, after: &Workspace) -> Result<()> {
-    if before.items.iter().any(|(id, old)| after.items.get(id).is_some_and(|new| {
-        old.membership.parent != new.membership.parent || old.membership.order != new.membership.order
-    })) {
-        separate_visits(tx)?;
-    }
-    Ok(())
-}
-
 fn join_visits(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
     if let Some((ordinal, raw)) = tx.query_row(
             "SELECT ordinal, intent FROM sync_outbox WHERE status = 'queued' AND blob IS NULL
@@ -1049,36 +1009,6 @@ fn join_visits(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
         }
     }
     Ok(false)
-}
-
-fn confirm_intent(tx: &Transaction<'_>, ordinal: i64, dot: Dot) -> Result<()> {
-    let raw: Vec<u8> = tx.query_row("DELETE FROM sync_outbox WHERE ordinal = ?1 RETURNING intent",
-        [ordinal], |row| row.get(0))?;
-    let mut created: BTreeSet<_> = serde_json::from_slice::<Vec<Edit>>(&raw)?
-        .into_iter().filter(Edit::starts_generation).map(|edit| edit.key).collect();
-    if created.is_empty() { return Ok(()); }
-    let mut query = tx.prepare_cached("SELECT ordinal, intent FROM sync_outbox WHERE ordinal > ?1 ORDER BY ordinal")?;
-    let mut rows = query.query([ordinal])?;
-    while let Some(row) = rows.next()? {
-        let raw: Vec<u8> = row.get(1)?;
-        let mut edits: Vec<Edit> = serde_json::from_slice(&raw)?;
-        for edit in edits.iter().filter(|edit| edit.starts_generation()) {
-            created.remove(&edit.key);
-        }
-        if created.is_empty() { break; }
-        let mut changed = false;
-        for edit in &mut edits {
-            if !edit.newer && created.contains(&edit.entity_key()) {
-                edit.generation = Some(dot.into());
-                changed = true;
-            }
-        }
-        if changed {
-            tx.execute("UPDATE sync_outbox SET intent = ?1 WHERE ordinal = ?2",
-                params![serde_json::to_vec(&edits)?, row.get::<_, i64>(0)?])?;
-        }
-    }
-    Ok(())
 }
 
 fn enqueue(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
@@ -1249,293 +1179,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn fence_restored_sync(&self) -> Result<()> {
-        let platform = self.pins.clone();
-        self.sync_transaction(move |tx| {
-            if Scope::read(tx)?.is_none() || is_fenced(tx)? {
-                return Ok(());
-            }
-            let reason = "Restored local workspace";
-            if let Some(platform) = platform.as_deref() {
-                let mirror = Pins::mirror(tx)?;
-                let independent = platform.read()?;
-                if let Some(raw) = mirror.filter(|raw| independent.as_ref() == Some(raw)) {
-                    return fence(tx, Pins::decode(&raw)?, platform, reason);
-                }
-            }
-            tx.execute("INSERT INTO sync_fence VALUES (1, ?1)", [reason])?;
-            Ok(())
-        })
-    }
-
-    pub fn fence_removed_sync(&self, roster: &Roster, tip: Digest, epoch: u64) -> Result<bool> {
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
-        let roster = roster.clone();
-        self.sync_transaction(move |tx| {
-            let scope = Scope::read(tx)?.ok_or_else(|| invalid("Sync is disabled"))?;
-            let independent = platform.read()?;
-            let mirror = Pins::mirror(tx)?;
-            let restored = independent != mirror;
-            let raw = independent.as_deref().or(mirror.as_deref())
-                .ok_or_else(|| invalid("Workspace has no matching independent writer anchor"))?;
-            let pins = Pins::decode(raw)?;
-            let latest = roster.tip();
-            if pins.group != scope.group || roster.group != scope.group
-                || roster.generation != scope.generation
-                || roster.revisions[0].hash != scope.genesis
-                || roster.revision(pins.roster_revision)?.hash != pins.roster_hash
-                || latest.hash != tip
-                || latest.epoch != epoch
-            {
-                return Err(invalid("Bootstrap does not extend the pinned roster"));
-            }
-            if latest.members.contains_key(&pins.device) {
-                if restored {
-                    return Err(invalid("Independent sync pins fence this incarnation"));
-                }
-                return Ok(false);
-            }
-            tx.execute("INSERT OR IGNORE INTO sync_removed VALUES (1)", [])?;
-            if restored {
-                tx.execute("INSERT OR IGNORE INTO sync_fence VALUES (1, 'Restored local workspace')", [])?;
-            } else if !is_fenced(tx)? {
-                fence(
-                    tx,
-                    pins,
-                    platform.as_ref(),
-                    "Signed roster no longer admits this device",
-                )?;
-            }
-            Ok(true)
-        })
-    }
-
-    pub fn prepare_sync_profiles(
-        &self,
-        staged: Staged,
-        reenrollment: bool,
-        allocate: impl FnOnce(u64, Vec<String>, Vec<String>) -> Result<Vec<String>>,
-    ) -> Result<Staged> {
-        let (mut staged, missing, registered, existing) = self.sync_transaction(move |tx| {
-            let local = storage::load(tx)?;
-            let excluded = if reenrollment || staged.confirmed_recovery {
-                initial_publish::local_keys(tx)?
-            } else {
-                pending_keys(tx)?
-            };
-            let (missing, existing) = sync_profiles(&staged.state, &local, &excluded)?;
-            Ok((staged, missing, registered_directories(&local), existing))
-        })?;
-        if !missing.is_empty() || !existing.is_empty() {
-            let names = allocate(missing.len() as u64, registered, existing)?;
-            if names.len() != missing.len() {
-                return Err(invalid("Could not prepare every new profile"));
-            }
-            staged.directories = missing.into_iter().zip(names).collect();
-        }
-        Ok(staged)
-    }
-
-    pub fn install_reenrollment(
-        &self,
-        epoch: std::sync::Arc<Epoch>,
-        staged: Staged,
-        device: Device,
-        approval: Digest,
-    ) -> Result<Workspace> {
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
-        self.sync_transaction(move |tx| {
-            let previous = Scope::read(tx)?.ok_or_else(|| invalid("Sync is disabled"))?;
-            let raw = platform
-                .read()?
-                .ok_or_else(|| invalid("Fresh recovery requires explicit unpinned activation"))?;
-            let mut pins = Pins::decode(&raw)?;
-            if !is_fenced(tx)? && Pins::check(tx, Some(platform.as_ref())).is_ok() {
-                return Err(invalid("Re-enrollment requires a fenced incarnation"));
-            }
-            if staged.pins != pins
-                || previous.device != pins.device
-                || previous.genesis != epoch.genesis_hash()
-                || previous.generation != epoch.generation()
-                || staged.roster != epoch.roster_tip()
-                || !epoch
-                    .roster()
-                    .permits_reenrollment(pins.device, device, approval)
-            {
-                return Err(invalid(
-                    "The signed transition does not replace the confirmed writer",
-                ));
-            }
-            let local = replace_local_cut(tx, &staged, approval)?;
-            repair_local(tx, &staged.state)?;
-            tx.execute_batch("DELETE FROM sync_fence; DELETE FROM sync_time;")?;
-            install_cut(tx, &staged, &epoch, device)?;
-            save_clock(tx, staged.state.high_water())?;
-            let workspace = installed_workspace(tx, &local, &staged.state, storage::load(tx)?)?;
-            prune_clear(tx, Some(platform.as_ref()), Some(&workspace))?;
-            pins.device = device;
-            pins.epoch = epoch.epoch();
-            pins.base = epoch.base();
-            pins.roster_hash = epoch.roster_tip();
-            pins.roster_revision = epoch.revision();
-            pins.heads = staged.state.heads();
-            pins.replace(tx, platform.as_ref(), Some(&raw))?;
-            Ok(workspace)
-        })
-    }
-
-    pub fn install_sync(
-        &self,
-        epoch: std::sync::Arc<Epoch>,
-        staged: Staged,
-        relay_millis: u64,
-    ) -> Result<Workspace> {
-        self.install(epoch, staged, relay_millis, false)?
-            .ok_or_else(|| invalid("Missing installed workspace"))
-    }
-
-    pub fn install_sync_if_changed(
-        &self,
-        epoch: std::sync::Arc<Epoch>,
-        staged: Staged,
-        relay_millis: u64,
-    ) -> Result<Option<Workspace>> {
-        self.install(epoch, staged, relay_millis, true)
-    }
-
-    fn install(
-        &self,
-        epoch: std::sync::Arc<Epoch>,
-        staged: Staged,
-        relay_millis: u64,
-        skip_idle: bool,
-    ) -> Result<Option<Workspace>> {
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
-        self.sync_transaction(move |tx| {
-            let previous = Scope::read(tx)?.ok_or_else(|| invalid("Sync is disabled"))?;
-            let mut pins = Pins::check(tx, Some(platform.as_ref()))?;
-            if is_fenced(tx)? || staged.roster != epoch.roster_tip() ||
-                previous.device != pins.device || previous.group != epoch.group() ||
-                previous.genesis != epoch.genesis_hash() || previous.generation != epoch.generation() {
-                return Err(invalid("Frozen target no longer matches the durable writer"));
-            }
-            check_read_pins(tx, &pins, &staged.pins, staged.history, "Frozen target no longer matches the durable writer")?;
-            if epoch.latest_key(&previous.device).is_err() {
-                fence(tx, pins, platform.as_ref(), "Signed roster no longer admits this device")?;
-                return Ok(Err(invalid("Signed roster no longer admits this device")));
-            }
-            tx.execute_batch(CHECKED)?;
-            if skip_idle && !staged.confirmed_recovery && !staged.retired && staged.directories.is_empty()
-                && previous.epoch == epoch.epoch() && pins.roster_hash == staged.roster
-                && pins.heads == staged.checkpoint_cutoff && pins.heads == staged.state.heads()
-                && tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.sync_checked
-                    WHERE version = (SELECT data_version FROM pragma_data_version)
-                    AND installed = total_changes() AND checkpoint = ?1 AND frontier = ?2)",
-                    params![staged.checkpoint, staged.checkpoint_frontier], |r| r.get::<_, bool>(0))?
-            {
-                let clock = load_clock(tx)?.advance(Some(staged.state.high_water()), relay_millis, previous.device)?;
-                clock.advance(None, relay_millis, previous.device)?;
-                save_clock(tx, clock)?;
-                pins.write(tx, platform.as_ref())?;
-                tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1", [])?;
-                return Ok(Ok(None));
-            }
-            if pins.heads == staged.checkpoint_cutoff &&
-                load_state(tx)?.frontier_digest() != staged.checkpoint_frontier {
-                return Err(invalid("Signed checkpoint disagrees with the locally verified cut"));
-            }
-            let pending: Option<(i64, Vec<u8>)> = tx.query_row(
-                "SELECT ordinal, blob FROM sync_outbox WHERE blob IS NOT NULL ORDER BY ordinal LIMIT 1",
-                [], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional()?;
-            let end = staged.old_cutoff.iter().find(|head| head.dot.device == previous.device);
-            let mut known_own = pins.heads.iter().find(|head| head.dot.device == previous.device)
-                .map_or(0, |head| head.dot.seq);
-            let mut confirmed = None;
-            if !staged.confirmed_recovery && let Some((ordinal, raw)) = pending {
-                let attempt = Sealed::stored(raw)?;
-                let Coordinate::Log(seq) = attempt.header.coordinate else { return Err(invalid("Invalid durable outbox coordinate")); };
-                let dot = Dot { epoch: attempt.header.epoch, device: previous.device, seq };
-                let accepted = (dot.epoch == previous.epoch && end.is_some_and(|h| h.dot.seq >= seq))
-                    .then(|| staged.links.get(&dot).copied()).flatten();
-                if let Some(accepted) = accepted {
-                    if accepted != attempt.chain {
-                        fence(tx, pins, platform.as_ref(), "Verified stream contradicts sealed bytes")?;
-                        return Ok(Err(invalid("Verified stream contradicts sealed bytes")));
-                    }
-                    confirmed = Some((ordinal, dot));
-                    known_own = seq;
-                } else if end.is_some_and(|h| h.dot.seq >= seq) {
-                    return Err(invalid("Missing signed evidence for the uncertain append"));
-                } else if dot.epoch != epoch.epoch() || attempt.header.checkpoint != Some(staged.checkpoint) {
-                    if end.map_or(0, |h| h.dot.seq) != seq - 1 || end.map(|h| h.digest) != attempt.header.previous {
-                        return Err(invalid("New checkpoint does not prove absence of the uncertain append"));
-                    }
-                    tx.execute("UPDATE sync_outbox SET status = 'queued', name = NULL, blob = NULL WHERE ordinal = ?1", [ordinal])?;
-                }
-            }
-            if !staged.confirmed_recovery && end.is_some_and(|head| head.dot.seq > known_own) {
-                fence(tx, pins, platform.as_ref(), "Verified stream contains an unexpected own append")?;
-                return Ok(Err(invalid("Verified stream contains an unexpected own append")));
-            }
-            if !staged.confirmed_recovery {
-                recover_edits(tx, Some(relay_millis))?;
-            }
-            if let Some((ordinal, dot)) = confirmed {
-                confirm_intent(tx, ordinal, dot)?;
-            }
-            let state = &staged.state;
-            let clock = if previous.epoch == epoch.epoch() { load_clock(tx)? } else { state.high_water() };
-            let clock = clock.advance(Some(state.high_water()), relay_millis, previous.device)?;
-            let mut stable = false;
-            let local = if staged.confirmed_recovery {
-                replace_local_cut(tx, &staged, staged.roster)?
-            } else {
-                let mut local = storage::load(tx)?;
-                let pending = pending_keys(tx)?;
-                stable = pending.is_empty() && staged.directories.is_empty() && !staged.retired;
-                bind_profiles(tx, &staged, &mut local, &pending)?;
-                storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
-                rebase_intents(tx, &local, state, relay_millis, clock.advance(None, relay_millis, previous.device)?)?;
-                local
-            };
-            repair_local(tx, state)?;
-            install_cut(tx, &staged, &epoch, previous.device)?;
-            save_clock(tx, clock)?;
-            let workspace = if staged.confirmed_recovery {
-                storage::load(tx)?
-            } else {
-                restore_selected(tx, &local, state, platform.as_ref(), relay_millis)?
-            };
-            let workspace = installed_workspace(tx, &local, state, workspace)?;
-            prune_clear(tx, Some(platform.as_ref()), Some(&workspace))?;
-            separate_visits_after_move(tx, &local, &workspace)?;
-            pins.epoch = epoch.epoch();
-            pins.base = epoch.base();
-            pins.roster_hash = epoch.roster_tip();
-            pins.roster_revision = epoch.revision();
-            pins.heads = state.heads();
-            pins.write(tx, platform.as_ref())?;
-            if stable && local == workspace && tx.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM sync_outbox)
-                    AND NOT EXISTS(SELECT 1 FROM sync_clear_cursor)
-                    AND NOT EXISTS(SELECT 1 FROM sync_selected)", [], |r| r.get::<_, bool>(0))?
-            {
-                tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1,
-                            checkpoint = ?1, frontier = ?2", params![staged.checkpoint, state.frontier_digest()])?;
-            }
-            Ok(Ok(Some(workspace)))
-        })?
-    }
 }
 
 pub(super) fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
@@ -1553,11 +1196,6 @@ pub(super) fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
         }
     }
     Ok(pending)
-}
-
-fn fence(tx: &Transaction<'_>, pins: Pins, platform: &dyn PinStorage, reason: &str) -> Result<()> {
-    tx.execute("INSERT OR REPLACE INTO sync_fence VALUES (1, ?1)", [reason])?;
-    pins.write(tx, platform)
 }
 
 pub(super) fn registered_directories(local: &Workspace) -> Vec<String> {
@@ -1607,23 +1245,6 @@ pub(super) fn sync_profiles(
     Ok((missing, existing))
 }
 
-fn bind_profiles(
-    tx: &Transaction<'_>,
-    staged: &Staged,
-    local: &mut Workspace,
-    excluded: &BTreeSet<Key>,
-) -> Result<()> {
-    if !staged
-        .directories
-        .keys()
-        .copied()
-        .eq(sync_profiles(&staged.state, local, excluded)?.0)
-    {
-        return Err(invalid("The profiles changed during sync. Try again."));
-    }
-    bind_directories(tx, &staged.directories, local)
-}
-
 pub(super) fn bind_directories(
     tx: &Transaction<'_>,
     directories: &BTreeMap<ProfileId, String>,
@@ -1664,11 +1285,6 @@ fn deleted_items(state: &super::merge::State) -> BTreeSet<String> {
     }).collect()
 }
 
-fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &LogState, mut after: Workspace) -> Result<Workspace> {
-    cleanup_removed_items(tx, before, state, &pending_keys(tx)?, &mut after)?;
-    Ok(after)
-}
-
 pub(super) fn cleanup_removed_items(
     tx: &Transaction<'_>,
     before: &Workspace,
@@ -1693,144 +1309,6 @@ pub(super) fn cleanup_removed_items(
         storage::write_ops(tx, &ops, false)?;
         for op in &ops { after.apply(op); }
     }
-    Ok(())
-}
-
-fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) -> Result<Workspace> {
-    let state = &staged.state;
-    let mut records = tx.prepare_cached("SELECT kind, id, body FROM records ORDER BY kind, id")?;
-    let rows: Vec<(String, String, String)> = records
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<std::result::Result<_, _>>()?;
-    let mut intents = tx.prepare_cached("SELECT intent FROM sync_outbox ORDER BY ordinal")?;
-    let intents: Vec<Vec<u8>> = intents
-        .query_map([], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    tx.execute(
-        "INSERT INTO sync_previous_local VALUES (?1, ?2, ?3)",
-        params![
-            revision,
-            serde_json::to_vec(&rows)?,
-            serde_json::to_vec(&intents)?
-        ],
-    )?;
-    let mut local = storage::load(tx)?;
-    tx.execute("DELETE FROM sync_outbox WHERE status NOT IN ('blocked','review')", [])?;
-    let mut excluded = pending_keys(tx)?;
-    review::detach_missing(tx, state, &mut excluded)?;
-    let winners = state.winning();
-    let mut ops = Vec::new();
-    for key in records::project(&local)?.keys() {
-        if !winners.contains_key(key) && !excluded.contains(key) {
-            ops.extend(records::deletion(&local, key));
-        }
-    }
-    bind_profiles(tx, staged, &mut local, &excluded)?;
-    ops.extend(state.materialization(&local, &local, &excluded)?);
-    storage::write_ops(tx, &ops, false)?;
-    tx.execute_batch(
-        "DELETE FROM sync_selected;
-         DELETE FROM sync_clear; DELETE FROM sync_clear_cursor;",
-    )?;
-    Ok(local)
-}
-
-#[derive(Serialize, Deserialize)]
-struct SelectedPage {
-    item: Item,
-    windows: Vec<String>,
-}
-
-fn restore_selected(
-    tx: &Transaction<'_>,
-    before: &Workspace,
-    state: &LogState,
-    platform: &dyn PinStorage,
-    relay_millis: u64,
-) -> Result<Workspace> {
-    let deleted = deleted_items(state);
-    let mut selected = BTreeMap::<String, SelectedPage>::new();
-    for (window, record) in &before.windows {
-        let Some(item) = record.selected.as_ref().and_then(|id| before.items.get(id)) else {
-            continue;
-        };
-        if item.lifecycle != Lifecycle::Open || before.is_archived(&item.id) {
-            continue;
-        }
-        let item = match item.kind {
-            ItemKind::Tab { .. } => item,
-            ItemKind::Split { .. } => {
-                let Some(id) = before.focused_member(window, &item.id, |pane| pane.lifecycle == Lifecycle::Open) else {
-                    continue;
-                };
-                &before.items[&id]
-            }
-            _ => continue,
-        };
-        if deleted.contains(&item.id) {
-            selected
-                .entry(item.id.clone())
-                .or_insert_with(|| SelectedPage {
-                    item: item.clone(),
-                    windows: Vec::new(),
-                })
-                .windows.push(window.clone());
-        }
-    }
-    for (id, page) in selected {
-        tx.execute(
-            "INSERT OR IGNORE INTO sync_selected VALUES (?1, ?2)",
-            params![id, serde_json::to_vec(&page)?],
-        )?;
-    }
-    let mut query = tx.prepare_cached("SELECT former, page FROM sync_selected ORDER BY former")?;
-    let pending: Vec<(String, Vec<u8>)> = query
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<std::result::Result<_, _>>()?;
-    let mut after = storage::load(tx)?;
-    let mut ops = Vec::new();
-    let held = if pending.is_empty() { BTreeSet::new() } else { review::keys(tx)? };
-    for (id, raw) in pending {
-        if !after.items.contains_key(&id) && !held.contains(&Key::v1("item", &id)) {
-            let page: SelectedPage = serde_json::from_slice(&raw)?;
-            if page.item.lifecycle == Lifecycle::Open && !page.windows.is_empty() {
-                let Some(recreated) = after
-                    .recreate_sync_page(page.item, &page.windows, relay_millis)
-                    .map_err(|e| invalid(&e.0))?
-                else {
-                    continue;
-                };
-                ops.extend(recreated);
-            }
-        }
-        tx.execute("DELETE FROM sync_selected WHERE former = ?1", [&id])?;
-    }
-    for window in after.windows.values() {
-        if window.selected.as_ref().is_some_and(|id| !after.items.contains_key(id) || after.is_archived(id)) {
-            let mut cleared = window.clone();
-            cleared.select(None);
-            cleared.changed_at = relay_millis;
-            ops.push(Op::Put(Record::Window(cleared)));
-        }
-    }
-    if !ops.is_empty() {
-        capture(tx, &ops, platform)?;
-    }
-    storage::load(tx)
-}
-
-fn install_cut(tx: &Transaction<'_>, staged: &Staged, epoch: &Epoch, device: Device) -> Result<()> {
-    tx.execute_batch("DELETE FROM sync_download; DELETE FROM sync_resume;")?;
-    record_journal_position(tx)?;
-    tx.execute("DELETE FROM sync_retired_checkpoint", [])?;
-    if staged.needs_active_author() {
-        tx.execute("INSERT INTO sync_retired_checkpoint VALUES (1, ?1)", [staged.advertised.as_slice()])?;
-    }
-    staged.state.save_cut(tx, &staged.raw)?;
-    tx.execute(
-        "UPDATE sync_configuration SET scope = ?1, paused = NULL",
-        [serde_json::to_string(&Scope::new(epoch, device))?],
-    )?;
     Ok(())
 }
 
@@ -1896,7 +1374,8 @@ mod purge_tests {
                 tx.execute("DELETE FROM sync_local_key", []).unwrap();
                 assert!(!deleted_items(&state).contains(id));
             }
-            let result = installed_workspace(&tx, &before, &state, after.clone()).unwrap();
+            let mut result = after.clone();
+            cleanup_removed_items(&tx, &before, &state, &pending_keys(&tx).unwrap(), &mut result).unwrap();
             assert!(result.history_purges.is_empty());
         }
     }
