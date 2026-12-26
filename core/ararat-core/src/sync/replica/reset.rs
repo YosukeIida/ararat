@@ -554,7 +554,7 @@ impl Replica<'_> {
         for op in self.image.queue.iter().flat_map(|intent| &intent.ops) {
             if due.contains(&op.key)
                 && op.body.is_some()
-                && (op.verb == Verb::Restore || removed.contains_key(&op.key))
+                && (self.restores(op) || removed.contains_key(&op.key))
             {
                 removed.insert(op.key.clone(), item_body(&op.key, op.body.as_deref())?);
             }
