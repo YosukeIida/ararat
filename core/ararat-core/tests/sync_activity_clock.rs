@@ -1,4 +1,6 @@
 mod sync_support;
+#[path = "sync_support/activity.rs"]
+mod activity;
 #[path = "sync_world/replica.rs"]
 mod sync_world;
 
@@ -509,6 +511,9 @@ fn an_old_import_before_sampling_preserves_the_use_below_a_future_minute() {
     select(&mut world, 0, &shown, 2 * DAY);
     world.settle().unwrap();
     let used = world.clock / 60_000;
+    let key = Key::v1("last_selected", &id);
+    let before = world.macs[0].store().with_replica(|r| Ok(r.state().frontiers())).unwrap();
+    assert_eq!(world.macs[0].workspace.last_selected[&id] / 60_000, used);
     world.reopen(0);
     *world.macs[0].pins.0.relay.lock().unwrap() = None;
     import_again(&mut world, 0, 2 * DAY, &id, DAY);
@@ -518,7 +523,12 @@ fn an_old_import_before_sampling_preserves_the_use_below_a_future_minute() {
     world.settle().unwrap();
     assert_eq!(shared(&world, 1, &id), future);
     for mac in &world.macs {
-        assert_eq!(mac.workspace.last_selected[&id] / 60_000, used);
+        let shown = mac.workspace.last_selected[&id] / 60_000;
+        let after = mac.store().with_replica(|r| Ok(r.state().frontiers())).unwrap();
+        for entries in [&before[&key], &after[&key]] {
+            activity::assert_activity(&key, shown, future, entries, world.clock / 60_000);
+        }
+        assert_eq!(shown, used);
     }
     tick(&mut world, 1, 0).unwrap();
     world.settle().unwrap();

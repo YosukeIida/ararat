@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../../ararat-core/tests/sync_support/activity.rs"]
+mod activity;
+
 #[path = "open_page_test.rs"]
 mod open_page;
 
@@ -776,14 +779,13 @@ pub(super) fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
         projected_without_windows_selection_collapsed_state_and_move_clocks(b),
     );
     let minute = |raw: &[u8]| serde_json::from_slice::<u64>(raw).unwrap();
+    let now = NOW.load(SeqCst) / 60_000;
     for (w, (local, shared)) in [(a, &mut left), (b, &mut right)] {
-        let sent = w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
-        for (key, future) in shared.iter().filter(|(key, raw)| key.kind == "last_selected"
-            && sent.get(key).is_some_and(|row| minute(raw) > row.clock.millis / 60_000))
-        {
+        let frontiers = w.store.with_replica(|r| Ok(r.state().frontiers())).unwrap();
+        for (key, value) in shared.iter().filter(|(key, _)| key.kind == "last_selected") {
             let shown = local.get_mut(key).unwrap();
-            assert!(minute(shown) <= minute(future), "{key:?}");
-            shown.clone_from(future);
+            activity::assert_activity(key, minute(shown), minute(value), &frontiers[key], now);
+            shown.clone_from(value);
         }
     }
     for (pair, a, b) in [
