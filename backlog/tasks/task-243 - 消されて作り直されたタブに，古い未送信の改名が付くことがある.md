@@ -4,7 +4,7 @@ title: 消されて作り直されたタブに，古い未送信の改名が付�
 status: Done
 assignee: []
 created_date: '2026-12-26T05:40:37Z'
-updated_date: '2026-12-26T21:05:20Z'
+updated_date: '2026-12-26T21:06:24Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ TASK-214 の監査（reports/old-log-audit-final.txt の「仕様と食い違う
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 2 つを分けて受信した時と，まとめて受信した時の結果が同じ
-- [ ] #2 生きた項目の取り込み直しで，未送信の編集が捨てられない
+- [x] #1 2 つを分けて受信した時と，まとめて受信した時の結果が同じ
+- [x] #2 生きた項目の取り込み直しで，未送信の編集が捨てられない
 <!-- AC:END -->
 
 ## Implementation Notes

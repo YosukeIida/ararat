@@ -4,7 +4,7 @@ title: 参加し直しの確認が，分割を作り直した時に止まる
 status: Done
 assignee: []
 created_date: '2026-12-25T13:07:33Z'
-updated_date: '2026-12-26T21:05:19Z'
+updated_date: '2026-12-26T21:06:23Z'
 labels:
   - unit:rejoin-tree-checks
 dependencies: []
@@ -20,8 +20,8 @@ ordinal: 227000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 この形でも，画面の操作で参加を終えられる
-- [ ] #2 手元の編集が失われない
+- [x] #1 この形でも，画面の操作で参加を終えられる
+- [x] #2 手元の編集が失われない
 <!-- AC:END -->
 
 ## Implementation Notes
