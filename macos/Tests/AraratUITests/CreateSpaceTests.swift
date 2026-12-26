@@ -19,7 +19,7 @@ func archiveOffersNewSpaceForTheProfileUntilASpaceArrives() throws {
     var snapshot = creationSnapshot()
     let work = WorkspaceProfile(directory: "Profile 1", name: "Work")
     snapshot.profiles = [WorkspaceProfile(directory: "Research", name: "Research"), work]
-    snapshot.spacelessArchives = [SpacelessArchive(profile: work, tabCount: 3)]
+    snapshot.spacelessArchives = [SpacelessArchive(profile: work, tabCount: 3, searchTerms: ["Notes", "https://docs.test"])]
     let privateSidebar = SidebarView(snapshot: snapshot)
     privateSidebar.privateWindow = true
     privateSidebar.setLibraryOpen(true)
@@ -30,11 +30,17 @@ func archiveOffersNewSpaceForTheProfileUntilASpaceArrives() throws {
     #expect(!library.clearArchiveButton.isEnabled)
     #expect(library.filteredEntries.isEmpty)
     #expect(library.table.numberOfRows == 1)
-    library.setSearchQuery("Work")
+    library.setSearchQuery("unrelated")
     #expect(library.table.enclosingScrollView?.isHidden == true)
-    library.setSearchQuery("")
+    for query in ["notes", "DOCS.test", " woRK "] {
+        library.setSearchQuery(query)
+        #expect(library.table.enclosingScrollView?.isHidden == false)
+        #expect(library.filteredEntries.isEmpty)
+    }
     let row = try #require(library.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
-    #expect(row.accessibilityLabel() == "Work has 3 archived tabs.")
+    let hint = "To restore tabs, choose New Space… first."
+    #expect(creationDescendants(row).compactMap { $0 as? NSTextField }.contains { $0.stringValue == hint && !$0.isHidden })
+    #expect(row.accessibilityLabel() == "Work has 3 archived tabs. \(hint)")
     let button = try #require(creationDescendants(row).compactMap { $0 as? NSButton }.first)
     #expect(button.title == "New Space…")
     button.performClick(nil)
@@ -46,13 +52,13 @@ func archiveOffersNewSpaceForTheProfileUntilASpaceArrives() throws {
     sidebar.update(snapshot: snapshot)
     #expect(library.table.enclosingScrollView?.isHidden == true)
     snapshot.archive = [ArchiveEntry(id: "a", title: "Work", url: "https://example.test", lifecycleChangedAt: 1, tabCount: 1)]
-    snapshot.spacelessArchives = [SpacelessArchive(profile: work, tabCount: 1)]
+    snapshot.spacelessArchives = [SpacelessArchive(profile: work, tabCount: 1, searchTerms: [])]
     sidebar.update(snapshot: snapshot)
     #expect(library.table.numberOfRows == 3)
     let last = try #require(library.table.view(atColumn: 0, row: 2, makeIfNecessary: true))
-    #expect(last.accessibilityLabel() == "Work has 1 archived tab.")
+    #expect(last.accessibilityLabel() == "Work has 1 archived tab. \(hint)")
     library.setSearchQuery("Work")
-    #expect(library.table.numberOfRows == 2)
+    #expect(library.table.numberOfRows == 3)
     #expect(library.filteredEntries == snapshot.archive)
 }
 

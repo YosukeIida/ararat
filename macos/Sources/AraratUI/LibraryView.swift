@@ -297,6 +297,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     @objc private func rebuild() {
         let previousIndex = focusedID.flatMap { id in filteredEntries.firstIndex { $0.id == id } }
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ text: String) -> Bool { text.range(of: query, options: .caseInsensitive) != nil }
         let today = calendar.startOfDay(for: now())
         if needsGrouping || renderedDay != today {
             let yesterday = calendar.date(byAdding: .day, value: -1, to: today)
@@ -330,9 +331,10 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         for row in archiveRows {
             switch row {
             case .heading: heading = row
-            case .summary: if query.isEmpty { listRows.append(row) }
+            case .summary(let summary):
+                if query.isEmpty || matches(summary.profile.name) || summary.searchTerms.contains(where: matches) { listRows.append(row) }
             case .entry(let entry):
-                guard query.isEmpty || entry.title.range(of: query, options: .caseInsensitive) != nil || entry.url.range(of: query, options: .caseInsensitive) != nil else { continue }
+                guard query.isEmpty || matches(entry.title) || matches(entry.url) else { continue }
                 if let pending = heading { listRows.append(pending); heading = nil }
                 entryRows.append(listRows.count)
                 listRows.append(row)
@@ -850,6 +852,7 @@ private final class ArchiveProfileRow: NSView {
     let button = ArchiveProfileButton(title: "New Space…", target: nil, action: nil)
     private let name = NSTextField(labelWithString: "")
     private let count = NSTextField(labelWithString: "")
+    private let hint = NSTextField(labelWithString: "To restore tabs, choose New Space… first.")
     override init(frame: NSRect) {
         super.init(frame: frame)
         name.font = .systemFont(ofSize: SidebarMetrics.libraryFontSize)
@@ -857,26 +860,30 @@ private final class ArchiveProfileRow: NSView {
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         count.font = .systemFont(ofSize: SidebarMetrics.archiveURLSize)
         count.textColor = .secondaryLabelColor
+        hint.font = count.font
+        hint.setAccessibilityHidden(true)
         name.setAccessibilityHidden(true)
         count.setAccessibilityHidden(true)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        for view in [name, count, button] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        for view in [name, count, hint, button] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         NSLayoutConstraint.activate([
             name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.archiveRowInset),
-            name.bottomAnchor.constraint(equalTo: centerYAnchor),
+            name.bottomAnchor.constraint(equalTo: count.topAnchor),
             name.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -SidebarMetrics.archiveRowInset),
             count.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-            count.topAnchor.constraint(equalTo: centerYAnchor),
+            count.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hint.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            hint.topAnchor.constraint(equalTo: count.bottomAnchor),
             button.trailingAnchor.constraint(equalTo: trailingAnchor),
-            button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            button.bottomAnchor.constraint(equalTo: hint.topAnchor),
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
     func update(_ summary: SpacelessArchive) {
         name.stringValue = summary.profile.name
         count.stringValue = summary.tabCount == 1 ? "1 archived tab" : "\(summary.tabCount) archived tabs"
-        setAccessibilityLabel("\(name.stringValue) has \(count.stringValue).")
+        setAccessibilityLabel("\(name.stringValue) has \(count.stringValue). \(hint.stringValue)")
     }
 }
 

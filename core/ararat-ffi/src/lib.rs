@@ -2355,6 +2355,7 @@ pub struct WorkspaceSnapshot {
 pub struct SpacelessArchive {
     pub profile: WorkspaceProfile,
     pub tab_count: u32,
+    pub search_terms: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -2889,7 +2890,7 @@ fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::coll
     deleted_elsewhere.sort_by(|a, b| a.directory.cmp(&b.directory));
     let mut spaceless_archives: Vec<_> = profiles.iter()
         .filter(|p| !view.is_private() && !view.spaces.iter().any(|space| space.profile.directory() == p.directory))
-        .map(|p| SpacelessArchive { profile: p.clone(), tab_count: 0 }).collect();
+        .map(|p| SpacelessArchive { profile: p.clone(), tab_count: 0, search_terms: Vec::new() }).collect();
     let archive = archived.into_iter().filter_map(|item| {
         let visible = view.archive_visible_in(&item.id, profile);
         let summary = if visible { None } else {
@@ -2905,6 +2906,12 @@ fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::coll
         let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + members.len() as u32;
         if let Some(row) = summary {
             row.tab_count += tab_count;
+            if let ItemKind::Tab { url, .. } = &item.kind {
+                row.search_terms.extend([item.display_title().to_owned(), url.clone()]);
+            }
+            for (title, url) in members {
+                row.search_terms.extend([title.to_owned(), url.to_owned()]);
+            }
             return None;
         }
         let (title, url) = match &item.kind {
