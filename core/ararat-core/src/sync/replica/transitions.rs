@@ -68,7 +68,7 @@ pub(super) fn replacement_error(error: VerifyError) -> crate::sync::Error {
 pub(super) fn continuity_error(error: VerifyError) -> crate::sync::Error {
     match error {
         VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e)
-            if e.0 == "Unknown roster revision" || e.1 == StoreFailure::LocalStorage => e,
+            if e.0 == "Unknown roster revision" => e,
         _ => invalid("Replacement continuity check failed"),
     }
 }
