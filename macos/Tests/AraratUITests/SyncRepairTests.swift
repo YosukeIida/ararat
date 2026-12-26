@@ -732,6 +732,20 @@ private func aLockedKeychainHoldsTheArchiveTimerUntilItOpens(_ state: Stopped) t
     #expect(try stopped.archived(after: 13))
 }
 
+@Test @MainActor
+private func aRelayTimeWithoutAContinuousClockIsRequestedAgain() throws {
+    let stopped = try StoppedMac(.review)
+    defer { stopped.mac.model.detach() }
+    stopped.respond = { [unowned stopped] in
+        stopped.mac.platform.onRequest = stopped.requests == 1 ? nil : {}
+        return StoppedMac.time()
+    }
+    stopped.pass(seconds: 900)
+    #expect(stopped.requests == 2)
+    #expect(try !stopped.archived(after: 0))
+    #expect(try stopped.archived(after: 13))
+}
+
 @Test(arguments: Stopped.allCases.filter(\.knowsRelay), ["offline", "unavailable", "busy", "refused"]) @MainActor
 private func failedRelayTimeRequestsKeepTheRetryPace(_ state: Stopped, failure: String) throws {
     let stopped = try StoppedMac(state)

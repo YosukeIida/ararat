@@ -118,8 +118,8 @@ impl RelayClock {
 }
 
 pub(super) fn read_clock(transport: &dyn Transport, origin: &str) -> Result<()> {
-    Client::new(transport, origin, [0; 16], [0; 16], Zeroizing::new([0; 32]))?.relay_time()?;
-    Ok(())
+    let (_, _, time) = Client::new(transport, origin, [0; 16], [0; 16], Zeroizing::new([0; 32]))?.relay_time()?;
+    time.map(|_| ()).ok_or_else(|| invalid("Continuous clock unavailable"))
 }
 
 pub trait Transport {
