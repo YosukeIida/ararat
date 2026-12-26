@@ -159,6 +159,7 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     #expect(sheet.informativeText.contains("Saved files stay. This cannot be undone."))
     #expect(sheet.window.defaultButtonCell?.title == "Cancel")
     #expect(sheet.buttons.last?.hasDestructiveAction == true)
+    #expect(sheet.buttons.last?.title == "Delete Profile")
     func key(_ code: UInt16, characters: String, in window: NSWindow) throws -> NSEvent {
         try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                      timestamp: ProcessInfo.processInfo.systemUptime,
@@ -192,6 +193,8 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     model.update(snapshot: snapshot)
     model.requestProfileDeletion?(named)
     #expect(alert?.informativeText.contains("Archived tabs stay in Archive.") == true)
+    #expect(alert?.messageText == "Delete data for ‘Work’ from this Mac?")
+    #expect(alert?.buttons.last?.title == "Delete Data")
     #expect(alert?.window.defaultButtonCell?.title == "Cancel")
     answer?(.alertFirstButtonReturn)
     #expect(confirmed == [preview])
