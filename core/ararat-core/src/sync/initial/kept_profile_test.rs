@@ -60,6 +60,20 @@ fn only_explicit_new_profile_answers_release_both_namesakes() {
     assert_eq!(review.mapping.profiles.len(), 2);
     assert_eq!(review.mapping, preview(&review.choices).unwrap().mapping);
     assert_ne!(review.mapping, preview(&choices).unwrap().mapping);
+    let info = review.review().unwrap();
+    assert_ne!(
+        info["kept_profiles"][&a]["label"],
+        info["kept_profiles"][&b]["label"]
+    );
+    let mut partial = review.choices.clone();
+    partial.kept.remove(&b);
+    assert!(!preview(&partial).unwrap().ready());
+    local.profile_deletions.insert(
+        "Default".into(),
+        crate::model::ProfileDeletionState::Pending("Profile 1".into()),
+    );
+    assert!(replica_preview([1; 16], &local, &choices, &remote, None).is_err());
+    local.profile_deletions.clear();
     local.retired_profiles.insert(ProfileId([4; 16]));
     assert!(replica_preview([1; 16], &local, &choices, &remote, None).is_err());
     local.profile_bindings.remove("Default");

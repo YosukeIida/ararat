@@ -373,8 +373,7 @@ fn reconcile_rejoin(
     local: &mut Workspace,
     source: &Projection,
     previous: &State,
-    remote: &BTreeMap<String, ItemBody>,
-    remote_owners: &BTreeMap<String, String>,
+    (remote, remote_owners): (&BTreeMap<String, ItemBody>, &BTreeMap<String, String>),
     shown: &Projection,
     deleted: &BTreeSet<Key>,
 ) -> Result<Rejoin> {
@@ -511,9 +510,10 @@ fn preview_state(
         }
         let to = ProfileId(wire::unhex(new)?);
         if wire::hex(&to.0) != *new || local.bound_directory(to).is_some()
-            || local.retired_profiles.contains(&to) || remote.frontiers().keys().any(|k| k.id == *new)
-            || previous_state.is_some_and(|s| s.frontiers().keys().any(|k| k.id == *new))
-            || choices.directories.contains_key(new)
+            || local.retired_profiles.contains(&to) || remote.entries.keys().any(|k| k.id == *new)
+            || previous_state.is_some_and(|s| s.entries.keys().any(|k| k.id == *new))
+            || choices.directories.contains_key(new) || local.items.contains_key(new)
+            || local.spaces.iter().any(|s| s.id == *new) || local.routing_rules.contains_key(new)
         {
             return Err(invalid("A replacement profile needs an unused ID"));
         }
@@ -545,7 +545,10 @@ fn preview_state(
             }
         }
         rejoined = local.clone();
-        rejoin = reconcile_rejoin(&choices.kept, &mut rejoined, &source, previous, remote_items, &remote_owners, &shown, &deleted)?;
+        rejoin = reconcile_rejoin(
+            &choices.kept, &mut rejoined, &source, previous,
+            (remote_items, &remote_owners), &shown, &deleted,
+        )?;
         if !rejoin.removed.is_empty() || !rejoin.stranded.is_empty() {
             let mut projected = records::project(&rejoined)?;
             for id in rejoin.open_spaces.keys() {
@@ -642,8 +645,7 @@ fn preview_state(
         ))?);
         inputs.insert("kept".into(), wire::hex(&context));
     }
-    if choices.inputs.get("kept") != inputs.get("kept")
-    {
+    if choices.inputs.get("kept") != inputs.get("kept") {
         choices.values.clear();
         choices.keep_local.clear();
     }
@@ -996,6 +998,11 @@ fn preview_state(
                 .insert(key.id.clone(), fresh(&key.id, group, &mut occupied));
         }
     }
+    let rule_target = |rule: &records::RuleBody| match &rule.destination {
+        Target::LittleWindow { profile } => Some(profile.clone()),
+        Target::Space { id } => local_spaces.get(id).map(|s| s.profile.clone()),
+        Target::MostRecent => None,
+    };
     if !choices.kept.is_empty() {
         occupied.extend(local.routing_rules.keys().cloned());
         for (key, raw) in &source {
@@ -1005,13 +1012,8 @@ fn preview_state(
                 continue;
             }
             let rule: records::RuleBody = serde_json::from_slice(raw)?;
-            let destination = match rule.destination {
-                Target::LittleWindow { profile } => Some(profile),
-                Target::Space { id } => local_spaces.get(&id).map(|s| s.profile.clone()),
-                Target::MostRecent => None,
-            };
             if choices.kept.contains_key(&rule.profile)
-                || destination.is_some_and(|p| choices.kept.contains_key(&p))
+                || rule_target(&rule).is_some_and(|p| choices.kept.contains_key(&p))
             {
                 mapping.ids.insert(key.id.clone(), fresh(&key.id, group, &mut occupied));
             }
@@ -1103,14 +1105,26 @@ fn preview_state(
             if key.kind == "item" {
                 if rejoin.verified.contains(&key.id) {
                     let mut use_remote = false;
-                    if remote_items[&key.id].profile != local_items[&key.id].profile
-                    {
-                        match resolutions.get(&(key.clone(), "membership")) {
-                            Some(Choice::Remote) => { use_remote = true; }
+                    if remote_items[&key.id].profile != local_items[&key.id].profile {
+                        let mut root = key.clone();
+                        for child in local.ancestors(&key.id) {
+                            let Some(parent) = &child.membership.parent else { break };
+                            if !rejoin.verified.contains(parent)
+                                || remote_items[&child.id].membership.parent.as_ref() != Some(parent)
+                                || remote_items[parent].profile != remote_items[&key.id].profile
+                            {
+                                break;
+                            }
+                            root = Key::v1("item", parent);
+                        }
+                        match resolutions.get(&(root.clone(), "membership")) {
+                            Some(Choice::Remote) => use_remote = true,
                             Some(Choice::Local) => {}
+                            _ if root != key => {}
                             _ => conflicts.push(Conflict {
                                 key: key.clone(), field: "membership".into(),
-                                local: left["membership"].clone(), remote: right["membership"].clone(),
+                                local: serde_json::to_value(&local_items[&key.id].membership)?,
+                                remote: right["membership"].clone(),
                                 keep_both: false,
                             }),
                         }
@@ -1198,6 +1212,16 @@ fn preview_state(
         replica_batches(&additions, &shown, &groups)?
     };
     too_large.extend(implicit.difference(&original_exclusions).cloned());
+    if !choices.kept.is_empty() {
+        for key in &implicit {
+            if key.kind == "item" && local_items.get(&key.id).is_some_and(|item| {
+                choices.kept.contains_key(&item.profile)
+                    && inherits(item, &local_items, |row| matches!(row.kind, ItemBodyKind::Split { .. }))
+            }) {
+                too_large.insert(key.clone());
+            }
+        }
+    }
     if conflicts.is_empty() && too_large.is_empty() {
         super::merge::validate_initial(&shown, &batches)?;
     }
@@ -1228,6 +1252,11 @@ fn preview_state(
                 Some(Body::RoutingRule(rule)) => {
                     if key.id == crate::storage::INITIAL_MEET_RULE_ID && deleted.contains(&key) { continue; }
                     if let Some(info) = kept_profiles.get_mut(&rule.profile) { info.rules += 1; }
+                    if let Some(target) = rule_target(&rule)
+                        && target != rule.profile && let Some(info) = kept_profiles.get_mut(&target)
+                    {
+                        info.rules += 1;
+                    }
                 }
                 Some(Body::Item(item)) => {
                     let Some(info) = kept_profiles.get_mut(&item.profile) else { continue };

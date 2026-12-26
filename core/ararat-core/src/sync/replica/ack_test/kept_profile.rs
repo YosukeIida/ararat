@@ -224,6 +224,23 @@ fn individually_deleted_tab_is_recreated_with_its_selection() -> Result<()> {
         1
     );
     let new = review.mapping.id(id);
+    let mut window = base.windows["w"].clone();
+    window.history = vec![id.into()];
+    window.space_history = vec!["extra".into()];
+    window
+        .departure_selections
+        .insert("extra".into(), Some(id.into()));
+    let crate::model::Record::Window(remapped) = review
+        .mapping
+        .local_record(crate::model::Record::Window(window))
+    else {
+        unreachable!()
+    };
+    assert_eq!(remapped.selected.as_ref(), Some(&new));
+    assert_eq!(remapped.history, std::slice::from_ref(&new));
+    let space = review.mapping.id("extra");
+    assert_eq!(remapped.space_history, std::slice::from_ref(&space));
+    assert_eq!(remapped.departure_selections[&space].as_ref(), Some(&new));
     assert_ne!(new, id);
     assert!(
         review
@@ -308,6 +325,10 @@ fn rules_settings_and_chords_follow_the_review() -> Result<()> {
             .filter(|o| o.key.kind == "routing_rule")
             .collect();
         assert_eq!(rules.len(), 2);
+        assert_eq!(
+            review.review()?["kept_profiles"][wire::hex(&[4; 16])]["rules"],
+            2
+        );
         for (id, owner, target) in [("to-other", 7, 5), ("to-kept", 5, 7)] {
             let op = rules
                 .iter()
@@ -373,6 +394,11 @@ fn invitation_and_recovery_are_atomic_across_activation() -> Result<()> {
         )
         .unwrap();
         let (prior, state) = states(&base, &retire(&base))?;
+        if stage == "done" {
+            base.create_tab("w", "https://many.test").unwrap();
+            let many = base.selected("w").unwrap().to_owned();
+            add_tabs(&mut base, &many, 299);
+        }
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("test.sqlite");
         let pins = std::sync::Arc::new(InterruptPins::default());
@@ -485,6 +511,142 @@ fn invitation_and_recovery_are_atomic_across_activation() -> Result<()> {
                 Some(&split.split)
             );
             assert!(!view.is_archived(&tab));
+        }
+        if stage == "done" {
+            resume_batches(&db, &pins, &queue.unwrap())?;
+        }
+    }
+    Ok(())
+}
+
+fn add_tabs(base: &mut Workspace, tab: &str, count: usize) {
+    for i in 0..count {
+        let mut item = base.items[tab].clone();
+        item.id = format!("pane-{i}");
+        item.membership.order = format!("V{i:08}z");
+        item.title = Some("a".repeat(3500));
+        base.items.insert(item.id.clone(), item);
+    }
+}
+
+#[test]
+fn oversized_split_cannot_be_partially_approved() -> Result<()> {
+    let mut base = workspace();
+    let (prior, remote) = states(&base, &retire(&base))?;
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    add_tabs(&mut base, &tab, 300);
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(!review.ready());
+    let key = Key::v1("item", &split.split);
+    assert!(review.too_large.contains(&key));
+    let mut choices = review.choices;
+    choices.keep_local.insert(key);
+    let partial = replica_preview([1; 16], &base, &choices, &remote, Some(&prior))?;
+    assert!(!partial.ready());
+    Ok(())
+}
+
+fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Result<()> {
+    assert!(ids.len() > 1);
+    for (i, id) in ids.iter().enumerate() {
+        let mut mac = Replica::open(db, pins)?;
+        let intent = mac.image.queue.pop_front().unwrap();
+        assert_eq!(intent.id, *id);
+        let old = mac.image.state.clone();
+        let current = remote_records(&old);
+        let clock = Clock {
+            millis: 3 + i as u64,
+            counter: 0,
+            device: [1; 32],
+        };
+        let mut fields = vec![];
+        for op in publication_operations(intent.ops, &current, clock)? {
+            assert_eq!(op.key.schema, 1);
+            fields.extend(records::expand(
+                &op,
+                current.get(&op.key).map(Vec::as_slice),
+            )?);
+        }
+        mac.image.state.merge_verified(
+            Dot {
+                epoch: 1,
+                device: clock.device,
+                seq: clock.millis,
+            }
+            .into(),
+            &[],
+            clock,
+            fields,
+        )?;
+        mac.image.state.check_sent(&old, clock)?;
+        mac.image
+            .state
+            .check_received(&old, &BTreeSet::from([clock]))?;
+        mac.persist(Change::Install)?;
+        let view = crate::storage::load(db)?;
+        assert_eq!(view.profile_bindings["Default"], ProfileId([7; 16]));
+        assert!(view.retired_profiles.contains(&ProfileId([4; 16])));
+        assert_eq!(
+            view.items
+                .values()
+                .filter(|item| matches!(item.kind, crate::model::ItemKind::Tab { .. }))
+                .count(),
+            302
+        );
+    }
+    let mac = Replica::open(db, pins)?;
+    assert!(mac.image.queue.is_empty());
+    assert_eq!(
+        remote_records(&mac.image.state)
+            .keys()
+            .filter(|k| k.kind == "item")
+            .count(),
+        304
+    );
+    Ok(())
+}
+
+#[test]
+fn restored_split_has_one_location_choice_for_all_panes() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+    let mut shared = retire(&base);
+    shared
+        .restore_item_in_profile("w", &split.split, Some("Profile 1"))
+        .unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let question = preview(&answer(7))?;
+    assert_eq!(question.conflicts.len(), 1, "{:?}", question.conflicts);
+    assert_eq!(question.conflicts[0].key.id, split.split);
+    for choice in [Choice::Local, Choice::Remote] {
+        let mut c = question.choices.clone();
+        c.values.push(Resolution {
+            key: Key::v1("item", &split.split),
+            field: "membership".into(),
+            choice,
+        });
+        let review = preview(&c)?;
+        assert!(review.ready());
+        for id in [&tab, &split.split, &split.pane] {
+            assert_eq!(review.mapping.id(id), *id);
+            let row = review
+                .batches
+                .iter()
+                .flatten()
+                .find(|op| op.key == Key::v1("item", id));
+            if choice == Choice::Local {
+                assert!(row.is_some());
+            }
+            if let Some(op) = row {
+                let item: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+                assert_eq!(
+                    item.profile,
+                    wire::hex(&[if choice == Choice::Local { 7 } else { 5 }; 16])
+                );
+            }
         }
     }
     Ok(())
