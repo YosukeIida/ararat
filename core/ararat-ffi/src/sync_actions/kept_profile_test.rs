@@ -637,6 +637,12 @@ fn kept_selection_follows_a_shared_answer() {
     };
     let joined = enter(&owner, &b, &other, dir.join("kept-b"), old, false, "Remote");
     check();
+    let changes = b.take_sync_page_changes();
+    assert_eq!(changes.selections["w"], "tab-00000");
+    let candidate = b.restoration_candidate("w".into()).unwrap();
+    assert_eq!(candidate.space, b.shown_space("w".into()).unwrap());
+    b.live_open("w".into(), candidate.id, candidate.url).unwrap();
+    assert_eq!(b.snapshot("w".into()).selected_id.as_deref(), Some("tab-00000"));
     settle(&[&owner, &joined]);
     check();
 }

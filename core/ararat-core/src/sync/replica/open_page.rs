@@ -36,6 +36,14 @@ impl Image {
             .find(|n| matches!(n, Notice::RestoreDiscarded { key: k, .. } if k == key))
     }
 
+    fn oversized_title(&self, local: &Workspace, id: &str) -> Result<bool> {
+        let item = &local.items[id];
+        if item.title.is_none() || !self.oversized_row(local, [item])? { return Ok(false); }
+        let mut without = item.clone();
+        without.title = None;
+        Ok(!self.oversized_row(local, [&without])?)
+    }
+
     pub(super) fn prepare_open_pages(&mut self, tx: &Connection, refresh: &journal::Refresh, reset_changes: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>> {
         if let journal::Refresh::Keys(keys) = refresh
             && !keys.iter().any(|k| k.kind == "item" && self.deleted_elsewhere(k))
@@ -74,17 +82,16 @@ impl Image {
                 }
             }
         }
-        let mut added = self.notices.split_off(self.page_notice_start.unwrap_or_default());
-        added.retain_mut(|notice| {
-            if let Notice::RestoreDiscarded { key, reason, .. } = notice
+        let added = self.notices.split_off(self.page_notice_start.unwrap_or_default());
+        for mut notice in added {
+            if let Notice::RestoreDiscarded { key, reason, .. } = &notice
                 && key.kind == "item" && pages.contains_key(&key.id)
             {
-                if *reason == RestoreLoss::RemoteDeletion { return false; }
-                *notice = Notice::restore(key.clone(), records::project_item(local.items[&key.id].clone(), &local), *reason);
+                if *reason == RestoreLoss::RemoteDeletion && !self.oversized_title(&local, &key.id)? { continue; }
+                notice = Notice::restore(key.clone(), records::project_item(local.items[&key.id].clone(), &local), *reason);
             }
-            true
-        });
-        self.notices.extend(added);
+            self.notices.push(notice);
+        }
         for (id, windows) in &pages {
             let key = Key::v1("item", id);
             let item = &local.items[id];
@@ -97,7 +104,7 @@ impl Image {
         Ok(pages)
     }
 
-    pub(super) fn keep_open_pages(&self, staged: &BTreeMap<String, Vec<String>>, local: &Workspace, after: &mut Workspace, now: u64) -> Vec<Op> {
+    pub(super) fn keep_open_pages(&self, staged: &BTreeMap<String, Vec<String>>, local: &Workspace, after: &mut Workspace, now: u64) -> Result<Vec<Op>> {
         let mut ops = vec![];
         let mut current = selected(local);
         for id in staged.keys() {
@@ -110,14 +117,18 @@ impl Image {
                 let notice = self.page_notice(&key);
                 let saved = matches!(notice, Some(n @ Notice::RestoreDiscarded { reason, .. })
                     if *n == Notice::restore(key.clone(), records::project_item(item.clone(), local), *reason));
-                if !saved && (staged.contains_key(&id) || matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)) {
-                    if notice.is_none() && !local.is_archived(&id)
-                        && let Ok(Some(created)) = after.recreate_sync_page(item.clone(), &windows, now)
-                    {
-                        ops.extend(created);
-                        continue;
+                let discard_title = saved && matches!(notice, Some(Notice::RestoreDiscarded { reason: RestoreLoss::RemoteDeletion, .. }))
+                    && self.oversized_title(local, &id)?;
+                if staged.contains_key(&id) || matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
+                    if (discard_title || notice.is_none()) && !local.is_archived(&id) {
+                        let mut page = item.clone();
+                        if discard_title { page.title = None; }
+                        if let Ok(Some(created)) = after.recreate_sync_page(page, &windows, now) {
+                            ops.extend(created);
+                            continue;
+                        }
                     }
-                    if has_url(&item.kind) {
+                    if !saved && has_url(&item.kind) {
                         let profile = local.archive_display_profile(&id).unwrap_or_default();
                         ops.push(after.archive_sync_page(item.clone(), profile, now));
                     }
@@ -132,6 +143,6 @@ impl Image {
                 ops.push(Op::Put(Record::Window(state)));
             }
         }
-        ops
+        Ok(ops)
     }
 }

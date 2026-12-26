@@ -471,11 +471,11 @@ impl Image {
         }
         Ok(array(reads.into_values()))
     }
-    pub(super) fn oversized_row(&self, local: &Workspace, ids: &HashSet<String>) -> Result<bool> {
+    pub(super) fn oversized_row<'a>(&self, local: &Workspace, items: impl IntoIterator<Item = &'a crate::model::Item>) -> Result<bool> {
         let (dot, deps) = self.next_position(&self.pin.manifest()?)?;
         let dependencies: BTreeMap<_, _> = deps.iter().map(|d| ((d.device, d.incarnation), d.seq)).collect();
-        for id in ids {
-            let Some(item) = local.items.get(id) else { continue };
+        for item in items {
+            let id = &item.id;
             let clock = self.state.high_water().advance(None, item.lifecycle_changed_at, dot.device)?;
             let Some(body) = records::project_item(item.clone(), local) else { continue };
             let edit = records::Edit::between(Key::v1("item", id), None, Some(serde_json::to_vec(&body)?))?;

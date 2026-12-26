@@ -408,14 +408,22 @@ impl WorkspaceStore {
         }).collect();
         let mut live = self.live.lock().unwrap();
         let mut pages = self.sync_page_changes.lock().unwrap();
-        let open = |id: &str| current.items.get(id).is_some_and(|item| item.lifecycle == Lifecycle::Open)
-            && !current.is_archived(id);
-        pages.selections.retain(|window, id| current.selected(window) == Some(id.as_str()) && open(id));
+        pages.selections.retain(|window, id| current.selected(window) == Some(id.as_str())
+            && current.items.get(id).is_some_and(|item| item.lifecycle == Lifecycle::Open
+                || item.lifecycle == Lifecycle::Unloaded && local.items.get(id).is_some_and(|old| old.lifecycle == Lifecycle::Unloaded))
+            && !current.is_archived(id));
         for (window, state) in &current.windows {
             let Some(id) = state.selected.as_ref() else { continue };
+            let Some(item) = current.items.get(id) else { continue };
             let replaced = local.selected(window) != Some(id);
             let discarded = changed.contains(id) && live.live_tab(id).is_some();
-            if (replaced || discarded) && open(id) {
+            let moved = local.shown_space(window) != current.shown_space(window);
+            let load = match item.lifecycle {
+                Lifecycle::Open => replaced || discarded || moved,
+                Lifecycle::Unloaded => moved,
+                _ => false,
+            };
+            if load && !current.is_archived(id) {
                 pages.selections.insert(window.clone(), id.clone());
             }
         }

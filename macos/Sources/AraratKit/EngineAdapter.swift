@@ -1277,6 +1277,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
               let url = queue.sync(execute: { () -> String? in
                   guard let store, store.liveTab(item: id) == nil else { return nil }
                   let current = store.snapshot(windowId: windowID)
+                  if afterSync, current.selectedId == nil,
+                     let candidate = store.restorationCandidate(windowId: windowID), candidate.id == id {
+                      return candidate.url
+                  }
                   guard current.selectedId == id,
                         let space = current.spaces.first(where: { $0.id == current.shownSpaceId }) else { return nil }
                   return (space.today + space.pinned + space.favorites).first(where: { $0.id == id })?.url
