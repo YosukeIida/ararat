@@ -2961,10 +2961,12 @@ func failedReplacementChecksExplainHowToSyncAgain() async throws {
         #expect(throws: CoreError.self) { try sync.confirmReplacement(review) }
         try await waitUntil { model.status.replacing && model.status.error != nil }
         #expect(model.status.error == expected && model.status.replacing)
+        #expect(model.status.canStartNewGroup == (expected == phrase || expected == changing))
         store.retired = true
         #expect(throws: CoreError.self) { try sync.resumeReplacement() }
         try await waitUntil { model.status.canRejoin }
         #expect(!model.status.replacing && model.status.restoredWriter == nil)
+        #expect(model.status.canStartNewGroup)
     }
 }
 
@@ -3068,6 +3070,7 @@ func recoveryPrecedesRejoinAndReplacement() async throws {
     try slot.remove(.replicaRecovery)
     sync.tick(force: true)
     try await waitUntil { model.status.resumingPairing }
+    #expect(!model.status.canStartNewGroup)
     #expect(store.polls.isEmpty)
     try slot.remove(.rejoin)
     sync.tick(force: true)
@@ -3155,6 +3158,7 @@ func confirmedRecoveryBlocksCancellation() async throws {
     sync.tick()
     try await waitUntil { model.status.recovery == .review }
     #expect(!model.status.canCancelRecovery)
+    #expect(!model.status.canStartNewGroup)
     await #expect(throws: CoreError.self) { try await sync.cancelRecovery() }
     try sync.resumeRecovery()
     try await waitUntil { model.status.recovery == .installed }
@@ -4413,6 +4417,7 @@ func cancelRecoveryWithChangedPhrase() async throws {
     #expect(model.status.damage == (state == "pins" ? .membership : nil))
     let offered = state == "absent" || state.hasSuffix("After")
     #expect(model.status.canRejoin == offered)
+    #expect(model.status.canStartNewGroup == offered)
     #expect((model.status.error == WorkspaceSyncStatus.keysMissing) == offered)
     #expect(model.status.movedNotice == nil)
     switch state {
@@ -4427,6 +4432,7 @@ func cancelRecoveryWithChangedPhrase() async throws {
         #expect(shown("sync-error", in: host) == WorkspaceSyncStatus.keysMissing)
         #expect(shown("sync-join", in: host) != nil && shown("sync-phrase", in: host) != nil)
         #expect(shown("sync-create", in: host) == nil)
+        #expect(shown("sync-new-group", in: host) == SyncSettingsPane.newGroupConfirmation)
     case "lockAfter": slot.readFailure = locked
     case "pinAfter": try platform.pinAdvance(expected: nil, next: pin)
     case "groupAfter": try slot.save(original)
@@ -5133,4 +5139,62 @@ func syncLoadsTheTabThatReplacedTheSelectedOne(_ scene: SelectedPage) async thro
     #expect(store.snapshot(windowId: "w").selectedId == new)
     #expect(host.active == new && host.pages.count == 1 && host.pending.isEmpty)
     #expect(!engine.hasPendingSelectionForCheck)
+}
+
+@Test @MainActor func newGroupNeedsConfirmationAndKeepsTheOldWorkspaceOnFailure() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    try store.registerRegularProfiles(directories: ["Default"])
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Home", spaceId: "home", directory: "Default")
+    try platform.removePins()
+    try slot.remove(.group)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.canStartNewGroup }
+    let message = SyncSettingsPane.newGroupConfirmation
+    #expect(message.hasPrefix("If you have another Mac in the group or your recovery phrase"))
+    #expect(message.contains("can’t go back") && message.contains("unsent edits") && message.contains("Pair each other Mac again"))
+    let before = store.snapshot(windowId: "w").spaces.map(\.id)
+    let deployment = SyncDeployment(origin: "https://relay.example", generation: Data(repeating: 12, count: 16), operator: Data(count: 32))
+    model.rootMode = .restart
+    model.run({ try $0.prepareNewGroup(deployment: deployment) }) { model.provision = $0 }
+    try await waitUntil { !model.busy }
+    try #require(model.provision != nil)
+    model.run { try $0.startNewGroup(proof: Data(), deployment: deployment) }
+    try await waitUntil { !model.busy }
+    #expect(model.error != nil && model.status.canStartNewGroup && model.rootMode == .restart)
+    #expect(model.operationMessage("Relay returned HTTP 409").contains("operator must set up a new generation"))
+    #expect(try platform.pinRead() == nil)
+    #expect(!slot.contains(.group) && !slot.contains(.recoveryCandidate))
+    #expect(store.snapshot(windowId: "w").spaces.map(\.id) == before)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "After failure", spaceId: "after", directory: "Default")
+    #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "after" })
+}
+
+@Test(arguments: [false, true]) @MainActor
+func newGroupResumesAfterCredentialWriteFailure(_ afterSave: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let previous = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: fixtureGroup())
+    let creator = WorkspaceSync.SavedGroup(credentials: previous.credentials, backup: path, creator: true, replica: true)
+    try slot.remove(.group)
+    try slot.save(JSONEncoder().encode(creator), as: .recoveryCandidate)
+    try slot.save(Data([1]), as: .replacement)
+    slot.interruptSave = !afterSave
+    slot.interruptRemoval = afterSave
+    let interrupted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    interrupted.tick()
+    #expect(slot.contains(.group) == afterSave)
+    #expect(slot.contains(.recoveryCandidate))
+    slot.interruptSave = false
+    slot.interruptRemoval = false
+    let restarted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: restarted)
+    model.attach()
+    defer { model.detach() }
+    restarted.tick()
+    try await waitUntil { model.status.active }
+    #expect(!model.status.canStartNewGroup && model.status.damage == nil)
+    #expect(slot.contains(.group) && !slot.contains(.recoveryCandidate) && !slot.contains(.replacement))
 }
