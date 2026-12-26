@@ -15,7 +15,7 @@ use super::{
     pairing::PairingPin,
     pins::{PinStorage, Pins},
     records,
-    wire::{self, Clock, Device, Digest, Dot, Group, Key, Verb},
+    wire::{self, Clock, Device, Digest, Group, Key, Verb},
 };
 
 mod initial_publish;
@@ -178,23 +178,6 @@ impl Scope {
 
 pub(super) fn is_fenced(db: &Connection) -> Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sync_fence)", [], |r| r.get(0))?)
-}
-
-pub(super) fn coordinate(dot: Dot) -> Vec<u8> {
-    [
-        dot.epoch.to_be_bytes().as_slice(),
-        dot.device.as_slice(),
-        dot.seq.to_be_bytes().as_slice(),
-    ]
-    .concat()
-}
-
-pub(super) fn stored_dot(key: [u8; 48]) -> Dot {
-    Dot {
-        epoch: u64::from_be_bytes(key[..8].try_into().unwrap()),
-        device: key[8..40].try_into().unwrap(),
-        seq: u64::from_be_bytes(key[40..].try_into().unwrap()),
-    }
 }
 
 pub(crate) fn import_conflict(
@@ -620,7 +603,7 @@ use super::merge::LogState;
 
 #[cfg(test)]
 mod purge_tests {
-    use crate::sync::{merge::Batch, wire::{Head, Log}};
+    use crate::sync::{merge::Batch, wire::{Dot, Head, Log}};
     use super::*;
 
     #[test]
