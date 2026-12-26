@@ -394,6 +394,9 @@ pub fn project(workspace: &Workspace) -> Result<Projection> {
         let id = record.id();
         let (key, body) = match record {
             Record::ProfileName { directory, value } => {
+                if workspace.logical_profile_id(&directory).is_some_and(|id| workspace.retired_profiles.contains(&id)) {
+                    continue;
+                }
                 let Some(key) = profile_key("profile_name", &Profile::from_directory(&directory))
                 else {
                     continue;
@@ -926,6 +929,9 @@ pub(super) fn reflect(
     retired: &BTreeSet<String>,
     changed: u64,
 ) -> Result<Vec<Op>> {
+    if key.kind == "profile_name" && retired.contains(&key.id) {
+        return Ok(Vec::new());
+    }
     let Some(raw) = raw else {
         return Ok(deletion(workspace, key).into_iter().collect());
     };
@@ -934,7 +940,6 @@ pub(super) fn reflect(
     };
     let hidden = match &body {
         Body::Space(space) => retired.contains(&space.profile),
-        Body::ProfileName(_) => retired.contains(&key.id),
         _ => false,
     };
     if hidden {

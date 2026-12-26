@@ -226,6 +226,7 @@ enum Msg {
 
 pub enum ProfileDeletionStep {
     Begin { fallback: String, rule_count: u64 },
+    KeepAsNew,
     ChangeFallback { fallback: String },
     Cancel { registered: bool },
     Finish,
@@ -689,6 +690,16 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     check_deletion_revision(&tx, deletion_revision)?;
                     let ws = load(&tx)?;
                     let ops = match step {
+                        ProfileDeletionStep::KeepAsNew => {
+                            if !ws.deleted_elsewhere(&target) {
+                                return Err(StoreError::new("The profile is no longer available to keep.".into()));
+                            }
+                            let profile_id = ws.fresh_profile_id().map_err(|e| StoreError::new(e.0))?;
+                            let mut ops = ws.register_profiles([target.clone()]);
+                            ops.push(Op::Delete(Kind::ProfileBinding, target.clone()));
+                            ops.push(Op::Put(Record::ProfileBinding { directory: target, profile_id }));
+                            ops
+                        }
                         ProfileDeletionStep::Begin { fallback, rule_count } => {
                             ws.check_deletion_target(&target).map_err(|e| StoreError::new(e.0))?;
                             if !ws.is_deletion_fallback(&fallback) || ws.profile_deletion_rule_count(&target) != rule_count {

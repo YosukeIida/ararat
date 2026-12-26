@@ -71,14 +71,14 @@ extension SettingsModel {
     }
 
     func profileDisplayName(_ directory: String) -> String {
-        snapshot.profileDisplayName(directory)
+        snapshot.deletedElsewhere.first { $0.directory == directory }?.name ?? snapshot.profileDisplayName(directory)
     }
 
     func profileLabel(_ directory: String) -> String {
         disambiguatedProfileLabel(
             directory: directory,
             name: profileDisplayName(directory),
-            otherNames: snapshot.profiles.compactMap { $0.directory == directory ? nil : $0.name }
+            otherNames: (snapshot.profiles + snapshot.deletedElsewhere).compactMap { $0.directory == directory ? nil : $0.name }
         )
     }
 
@@ -88,7 +88,8 @@ extension SettingsModel {
 
     func canDeleteProfile(_ directory: String) -> Bool {
         requestProfileDeletion != nil && !profileDeletionState.blocksDeletion
-            && !snapshot.spaces.isEmpty && snapshot.profiles.count > 1 && snapshot.profiles.contains { $0.directory == directory }
+            && !snapshot.spaces.isEmpty && snapshot.profiles.contains { $0.directory != directory }
+            && (snapshot.profiles + snapshot.deletedElsewhere).contains { $0.directory == directory }
             && spacesInProfile(directory).isEmpty
     }
 
@@ -116,9 +117,17 @@ extension SettingsModel {
     func renameProfile(_ directory: String, name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
+        adapter.renameProfile(directory, name: name, completion: profileCompletion())
+    }
+
+    func keepAsNewProfile(_ directory: String) {
+        adapter.keepAsNewProfile(directory, completion: profileCompletion())
+    }
+
+    private func profileCompletion() -> WorkspaceAdapter.Completion<WorkspaceSnapshot> {
         error = nil
         let generation = contextGeneration
-        adapter.renameProfile(directory, name: name) { [weak self] result in
+        return { [weak self] result in
             guard let self, generation == self.contextGeneration else { return }
             switch result {
             case .success(let snapshot):
@@ -169,6 +178,28 @@ struct SettingsProfilesSection: View {
         VStack(spacing: SettingsMetrics.cardGap) {
             ForEach(model.snapshot.profiles, id: \.directory) { profile in
                 SettingsProfileCard(model: model, profile: profile, name: profile.name)
+            }
+            ForEach(model.snapshot.deletedElsewhere, id: \.directory) { profile in
+                SettingsGroupCard(heading: model.profileLabel(profile.directory), marker: "profile-card-" + profile.directory) {
+                    SettingsCardRow(first: true) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Deleted on another Mac")
+                            Text("Cookies, history, and passwords remain on this Mac.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    SettingsCardRow {
+                        Spacer()
+                        Button("Delete Data…", role: .destructive) { model.requestProfileDeletion?(profile) }
+                            .background(SettingsMarker(id: "profile-delete-" + profile.directory))
+                            .disabled(!model.canDeleteProfile(profile.directory))
+                            .accessibilityLabel("Delete Data… \(model.profileLabel(profile.directory))")
+                        Button("Keep as New Profile") { model.keepAsNewProfile(profile.directory) }
+                            .background(SettingsMarker(id: "profile-keep-" + profile.directory))
+                            .disabled(model.profileDeletionState.blocksDeletion)
+                            .accessibilityLabel("Keep as New Profile \(model.profileLabel(profile.directory))")
+                    }
+                }
             }
         }
     }

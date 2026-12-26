@@ -84,8 +84,14 @@ impl Workspace {
             })).collect()
     }
 
+    pub fn deleted_elsewhere(&self, directory: &str) -> bool {
+        !self.is_private() && Profile::regular_directory(directory)
+            && !self.profile_deletions.contains_key(directory)
+            && self.logical_profile_id(directory).is_some_and(|id| self.retired_profiles.contains(&id))
+    }
+
     pub(crate) fn check_deletion_target(&self, target: &str) -> Result<(), EditError> {
-        if self.is_private() || !self.is_regular_profile(target) { return Err(EditError("Unknown regular profile.".into())); }
+        if self.is_private() || !(self.is_regular_profile(target) || self.deleted_elsewhere(target)) { return Err(EditError("Unknown regular profile.".into())); }
         if self.profile_deletions.values().any(|state| state.fallback().is_some()) { return Err(EditError("Another profile deletion is pending.".into())); }
         if !self.profile_names.keys().any(|id| id != target && self.is_regular_profile(id)) {
             return Err(EditError("The last regular profile must be kept.".into()));

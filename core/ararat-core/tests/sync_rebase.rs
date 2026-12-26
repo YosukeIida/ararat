@@ -802,3 +802,55 @@ fn an_edit_both_macs_made_alike_is_sent_once() {
     assert_eq!(world.macs[1].store().replica_pending().unwrap().edits, 0);
     world.assert_both_still_send();
 }
+
+#[test]
+fn deleted_elsewhere_keeps_the_local_name() {
+    for keep in [false, true] {
+        resolve_deleted_elsewhere(keep);
+    }
+}
+
+fn resolve_deleted_elsewhere(keep: bool) {
+    use ararat_core::storage::ProfileDeletionStep;
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| vec![w.rename_profile(SECOND.into(), "Research").unwrap()]);
+    world.macs[1].edit(|w| w.archive_little_window("w", &Profile::from_directory(SECOND), "https://keep.test/", "Kept").unwrap());
+    let tab = world.macs[1].workspace.items.values().find(|i| i.profile_id == Some(SECOND_ID) && i.archive.is_some()).unwrap().id.clone();
+    world.converge().unwrap();
+    world.delete_second_profile(0).unwrap();
+    world.converge().unwrap();
+    let b = &world.macs[1].workspace;
+    assert_eq!(b.logical_profile_id(SECOND), Some(SECOND_ID));
+    assert!(b.retired_profiles.contains(&SECOND_ID));
+    assert_eq!(b.profile_display_name(SECOND), "Research");
+    assert!(b.deleted_elsewhere(SECOND));
+    let fallback = b.deletion_fallback(SECOND, &[]).unwrap();
+    let store = world.macs[1].store();
+    let new = if keep {
+        store.delete_profile(SECOND.into(), ProfileDeletionStep::KeepAsNew).unwrap();
+        let new = store.replica_local().unwrap().logical_profile_id(SECOND).unwrap();
+        assert_ne!(new, SECOND_ID);
+        Some(new)
+    } else {
+        store.delete_profile(SECOND.into(), ProfileDeletionStep::Begin { fallback, rule_count: 0 }).unwrap();
+        store.delete_profile(SECOND.into(), ProfileDeletionStep::Finish).unwrap();
+        assert_eq!(store.replica_pending().unwrap().edits, 0);
+        None
+    };
+    world.reopen(1);
+    world.converge().unwrap();
+    assert_eq!(world.macs[1].workspace.logical_profile_id(SECOND), new);
+    for mac in &world.macs {
+        assert!(mac.workspace.retired_profiles.contains(&SECOND_ID));
+        assert!(!mac.workspace.deleted_elsewhere(SECOND));
+        assert!(mac.workspace.item_profile_is_retired(&tab));
+        assert!(mac.workspace.is_archived(&tab));
+        assert!(mac.workspace.archive_display_profile(&tab).is_some());
+        if let Some(id) = new {
+            let directory = mac.workspace.bound_directory(id).unwrap();
+            assert!(mac.workspace.is_regular_profile(directory));
+            assert_eq!(mac.workspace.profile_display_name(directory), "Research");
+            assert!(mac.workspace.spaces.iter().all(|s| s.profile.directory() != directory));
+        }
+    }
+}

@@ -83,6 +83,40 @@ func profileDeleteMarkersReportRenderedEnabledState() async throws {
     #expect(probe.renderedProfileLabel(normal.directory) == "Personal (Default)")
     #expect(probe.renderedProfileLabel(other.directory) == "Personal (Profile 1)")
     #expect(probe.renderedProfileLabel("missing") == nil)
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path)
+    var received = try store.createSpace(windowId: "w", name: "Home", spaceId: "home")
+    received.profiles = [normal]
+    received.deletedElsewhere = [other]
+    model.update(snapshot: received)
+    try await waitUntil {
+        probe.layout()
+        return probe.profileDeleteEnabled(other.directory) == true
+            && probe.profileMarker("profile-keep-Profile 1")?.enabled == true
+            && probe.profileMarker("profile-new-space-Profile 1") == nil
+    }
+    #expect(probe.renderedProfileLabel(other.directory) == "Personal (Profile 1)")
+    #expect(probe.profileDeleteEnabled(normal.directory) == false)
+    model.profileDeletionState = .running(other.directory, .preparing, canCancel: true)
+    try await waitUntil {
+        probe.layout()
+        return probe.profileDeleteEnabled(other.directory) == false
+            && probe.profileMarker("profile-keep-Profile 1")?.enabled == false
+    }
+    model.profileDeletionState = .cancelled(other.directory)
+    received.spaces = []
+    model.update(snapshot: received)
+    try await waitUntil {
+        probe.layout()
+        return probe.profileDeleteEnabled(other.directory) == false
+            && probe.profileMarker("profile-keep-Profile 1")?.enabled == true
+    }
+    model.update(snapshot: snapshot)
+    try await waitUntil {
+        probe.layout()
+        return probe.profileMarker("profile-keep-Profile 1") == nil && probe.profileDeleteEnabled(other.directory) == nil
+    }
     #expect(!window.isVisible)
 }
 
@@ -152,6 +186,19 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     answer?(.alertSecondButtonReturn)
     #expect(confirmed == [preview])
     #expect(requested == Array(repeating: named.directory, count: 4))
+
+    snapshot.profiles = [normal]
+    snapshot.deletedElsewhere = [named]
+    model.update(snapshot: snapshot)
+    model.requestProfileDeletion?(named)
+    #expect(alert?.informativeText.contains("Archived tabs stay in Archive.") == true)
+    #expect(alert?.window.defaultButtonCell?.title == "Cancel")
+    answer?(.alertFirstButtonReturn)
+    #expect(confirmed == [preview])
+    #expect(model.canDeleteProfile(named.directory))
+    snapshot.profiles = [normal, named]
+    snapshot.deletedElsewhere = []
+    model.update(snapshot: snapshot)
 
     states.send(.running(named.directory, .downloads, canCancel: true))
     #expect(!model.canDeleteProfile(named.directory))

@@ -2395,3 +2395,52 @@ fn only_a_newer_workspace_returns_newer_data() {
     assert_eq!(warning(), None);
     assert!(matches!(open(), Err(CoreError::Store { message }) if message == "file is not a database"));
 }
+
+#[test]
+fn deleted_elsewhere_can_be_canceled_resumed_or_kept_without_reusing_the_id() {
+    use ararat_core::model::{Kind, Op, Record};
+    let path = fresh_db("deleted-elsewhere");
+    let open = || WorkspaceStore::open(path.display().to_string()).unwrap();
+    let db = open();
+    db.create_space("w".into(), "Home".into(), "home".into()).unwrap();
+    db.register_regular_profiles(vec!["Work".into(), "Sync-unopened".into()]).unwrap();
+    db.rename_profile("w".into(), "Work".into(), "Research".into()).unwrap();
+    let old = db.logical_profile_id("Work".into()).unwrap();
+    drop(db);
+    {
+        let (store, view) = Store::open(&path).unwrap();
+        store.write_confirmed(vec![
+            Op::Put(Record::RetiredProfile(view.logical_profile_id("Work").unwrap())),
+            Op::Put(Record::RetiredProfile(view.logical_profile_id("Sync-unopened").unwrap())),
+            Op::Delete(Kind::ProfileName, "Sync-unopened".into()),
+        ]).unwrap();
+    }
+    let db = open();
+    let snapshot = db.snapshot("w".into());
+    assert_eq!(snapshot.profiles.len(), 1);
+    assert_eq!(snapshot.deleted_elsewhere.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Sync-unopened", "Research"]);
+    assert!(db.keep_as_new_profile("w".into(), "Default".into()).is_err());
+    let plan = db.preview_profile_deletion("Work".into(), vec![]).unwrap();
+    db.begin_profile_deletion(plan.clone()).unwrap();
+    assert!(db.keep_as_new_profile("w".into(), "Work".into()).is_err());
+    assert_eq!(db.snapshot("w".into()).deleted_elsewhere.len(), 1);
+    db.cancel_profile_deletion("Work".into(), true).unwrap();
+    assert_eq!(db.snapshot("w".into()).deleted_elsewhere, snapshot.deleted_elsewhere);
+    let kept = db.keep_as_new_profile("w".into(), "Work".into()).unwrap();
+    assert!(kept.profiles.iter().any(|p| p.directory == "Work" && p.name == "Research"));
+    assert_eq!(kept.spaces, snapshot.spaces);
+    assert!(db.begin_profile_deletion(plan).is_err());
+    assert!(db.pending_profile_deletion().is_none());
+    let new = db.logical_profile_id("Work".into()).unwrap();
+    assert_ne!(old, new);
+    db.begin_profile_deletion(db.preview_profile_deletion("Sync-unopened".into(), vec![]).unwrap()).unwrap();
+    drop(db);
+    let db = open();
+    let pending = db.resumable_profile_deletion(vec![]).unwrap();
+    assert_eq!(pending.directory, "Sync-unopened");
+    db.resume_profile_deletion(pending).unwrap();
+    db.finish_profile_deletion("Sync-unopened".into()).unwrap();
+    assert_eq!(db.confirmed_profile_directories(), ["Sync-unopened"]);
+    assert!(db.snapshot("w".into()).deleted_elsewhere.is_empty());
+    assert_eq!(db.logical_profile_id("Work".into()), Some(new));
+}
