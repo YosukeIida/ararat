@@ -4,6 +4,7 @@ title: ほかの Mac で消されたプロファイルのデータ（Cookie，�
 status: To Do
 assignee: []
 created_date: '2026-12-26T08:42:50Z'
+updated_date: '2026-12-26T11:30:17Z'
 labels: []
 dependencies: []
 priority: high
@@ -21,3 +22,9 @@ preview.5 の候補の VM（data/gate030-hand/result.md の最後，画像 1-07�
 - [ ] #1 利用者が，この Mac に残っているデータに気付き，消せる
 - [ ] #2 確認なしにサインインやパスワードを消さない（案 A の時）
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: preview.5 のノートの Known issues に書く．owner の返事待ち（案 A を勧めた）
+<!-- SECTION:NOTES:END -->

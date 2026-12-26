@@ -1,10 +1,10 @@
 ---
 id: TASK-250
 title: 開いているタブの長い編集が保留のまま，ほかの Mac がそのタブを消すと，同じタブが 2 枚できる
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-26T06:29:02Z'
-updated_date: '2026-12-26T09:37:59Z'
+updated_date: '2026-12-26T11:30:18Z'
 labels:
   - unit:window-after-sync
 dependencies: []
@@ -44,4 +44,6 @@ TASK-164 の VM の確認（追加で見つかった物．画像 4-10，4-11）�
 2026-12-26: Codex のレビュー（reports/window-review-final.txt）: ロックの行き詰まりは無い．通常の受信と鍵の交代の隙間はふさがった．ほかの 3 つの道の同じ隙間は前からある物なので TASK-258 に分けた．Swift の全試験を，develop を取り込んだ形で流し直している
 
 2026-12-26: develop に統合した．Swift 1,607 件が合格．次の VM で data/gate030-hand/result.md の 2，3，4 の順を見る
+
+2026-12-26: 候補 d5802648 の VM（macOS 27）で合格（reports/verify-vm-gate031-final.txt）
 <!-- SECTION:NOTES:END -->

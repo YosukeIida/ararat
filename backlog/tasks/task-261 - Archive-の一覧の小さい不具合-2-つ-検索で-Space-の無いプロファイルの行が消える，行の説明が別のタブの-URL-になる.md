@@ -1,0 +1,23 @@
+---
+id: TASK-261
+title: 'Archive の一覧の小さい不具合 2 つ: 検索で Space の無いプロファイルの行が消える，行の説明が別のタブの URL になる'
+status: To Do
+assignee: []
+created_date: '2026-12-26T11:30:15Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 267000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+preview.5 の候補の VM（data/gate031-hand/result.md の不具合 2 と 3，画像 5-07，5-08）で見つかった．「Fay / 2 archived tabs / New Space…」の行は，検索欄に Fay と入れると消える．Page Fay1 の行の help が Fold2 の URL だった（アクセシビリティの値で見ただけ．行の使い回しで古い値が残る疑い）
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 プロファイルの名前で検索すると，その行が残る
+- [ ] #2 行の説明が，その行のタブの URL になる
+<!-- AC:END -->

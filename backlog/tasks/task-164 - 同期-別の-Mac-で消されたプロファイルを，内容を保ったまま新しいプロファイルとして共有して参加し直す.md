@@ -1,10 +1,10 @@
 ---
 id: TASK-164
 title: '同期: 別の Mac で消されたプロファイルを，内容を保ったまま新しいプロファイルとして共有して参加し直す'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-23T21:00:19Z'
-updated_date: '2026-12-26T06:29:08Z'
+updated_date: '2026-12-26T11:30:17Z'
 labels:
   - unit:kept-profile-2
 dependencies: []
@@ -45,4 +45,6 @@ ordinal: 170000
 2026-12-26: develop に統合した（e031e544）．合わせた状態で core 1,391 件，FFI 88 件，Swift 1,584 件，中継 63 件が合格．VM の確認を準備中（指示書 verify-vm-kept-profile.md）．残りは TASK-242
 
 2026-12-26: VM の確認（reports/verify-vm-kept-profile-final.txt）．招待とフレーズでの参加，This Mac の回答，件数，文，Cookie，履歴，二重に残らないことは合格．Other Macs の後の窓が空になる不具合は，この task の変更で起きるので，直してから閉じる．長い編集がオフラインのまま消されて通知が出ない件は，削除が編集に勝つ決まりのとおりで，直さない
+
+2026-12-26: 候補 d5802648 の VM（macOS 27）で合格（reports/verify-vm-gate031-final.txt）
 <!-- SECTION:NOTES:END -->
