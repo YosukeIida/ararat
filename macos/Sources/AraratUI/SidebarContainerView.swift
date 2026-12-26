@@ -337,7 +337,6 @@ public final class SidebarContainerView: NSView {
         ])
         toastUndo.translatesAutoresizingMaskIntoConstraints = false
         toastUndo.bezelStyle = .inline
-        toastUndo.contentTintColor = .white
         toastUndo.target = self
         toastUndo.action = #selector(undoToast)
         toast.addSubview(toastUndo)
@@ -347,6 +346,7 @@ public final class SidebarContainerView: NSView {
             toastUndo.trailingAnchor.constraint(equalTo: toast.trailingAnchor, constant: -12),
             toastUndo.centerYAnchor.constraint(equalTo: toast.centerYAnchor),
         ]
+        toast.appearance = NSAppearance(named: .darkAqua)
         toast.wantsLayer = true
         toast.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
         toast.layer?.cornerRadius = 8
