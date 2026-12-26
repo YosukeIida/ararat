@@ -934,10 +934,15 @@ fn keeping_a_profile_does_not_share_a_rule_its_deletion_hid() {
     world.sync(1).unwrap();
     world.converge().unwrap();
     assert!(world.macs[1].workspace.routing().rules.is_empty());
+    assert!(world.macs[1].shared().contains_key(&Key::v1("routing_rule", "mine")));
+    let notices = world.macs[1].store().profile_removals().unwrap();
+    assert_eq!(notices.iter().filter(|(_, text)| text == "Route removed: Contains “x.test”.").count(), 1);
     keep_second_profile(&mut world, 1);
     world.converge().unwrap();
+    assert_eq!(world.macs[1].store().profile_removals().unwrap(), notices);
     for mac in &world.macs {
         assert!(mac.workspace.routing().rules.is_empty());
+        assert!(!mac.shared().contains_key(&Key::v1("routing_rule", "mine")));
     }
 }
 

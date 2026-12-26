@@ -476,9 +476,11 @@ fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Works
     }
     for (id, stored) in &before.routing_rules {
         let rule = &stored.rule;
-        if after.routing_rules.contains_key(id)
-            || !(retired(&rule.profile) || rule.destination.little_window_profile().is_some_and(retired))
-        {
+        let lost = match after.routing_rules.get(id) {
+            Some(next) => next.rule.profile == rule.profile && retired(&rule.profile),
+            None => retired(&rule.profile) || rule.destination.little_window_profile().is_some_and(retired),
+        };
+        if !lost || before.deleted_elsewhere(rule.profile.directory()) {
             continue;
         }
         let conditions = rule.conditions.iter().map(|condition| {
