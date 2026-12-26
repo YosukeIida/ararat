@@ -22,15 +22,6 @@ pub struct Snapshot {
     pub chunks: Vec<Vec<u8>>,
 }
 
-pub(super) fn chunk_names(manifest: &[u8]) -> Result<Vec<Digest>> {
-    let manifest = decode(manifest, 128 * 1024)?;
-    let [statement, _] = tuple(&manifest)?;
-    let fields = tuple::<11>(statement)?;
-    let list = list(&fields[10])?;
-    if list.len() > MAX_CHUNKS { return Err(invalid("Too many snapshot chunks")); }
-    list.iter().map(|entry| { let [_, name, _] = tuple(entry)?; fixed(name) }).collect()
-}
-
 pub struct Verified {
     state: LogState,
     group: Group,
@@ -72,39 +63,6 @@ pub(super) fn seal_genesis(group: Group, secret: &[u8; 32], id: Group, seed: &[u
         keys: &BlobKeys::new(secret, group, 1),
         floor: Clock::default(),
     }.seal(&LogState::default(), id, seed)
-}
-
-pub fn seal(
-    epoch: &Epoch,
-    state: &LogState,
-    purpose: Purpose,
-    snapshot: Group,
-    seed: &[u8; 32],
-) -> Result<Snapshot> {
-    let author = crypto::digest(&crypto::public_key(seed));
-    epoch.latest_key(&author)?;
-    if purpose == Purpose::Rotation {
-        return Err(invalid("A rotation needs the new epoch secret"));
-    }
-    let genesis = purpose == Purpose::Genesis;
-    if genesis
-        && (!state.heads().is_empty()
-            || state.high_water() != Clock::default()
-            || epoch.revision() != 1)
-    {
-        return Err(invalid("Genesis snapshot must be empty"));
-    }
-    let build = Build {
-        group: epoch.group(),
-        epoch: epoch.epoch(),
-        revision: epoch.revision(),
-        purpose,
-        roster: (!genesis).then(|| epoch.roster_tip()),
-        base: (!genesis).then(|| epoch.base()),
-        keys: &epoch.keys,
-        floor: state.high_water(),
-    };
-    build.seal(state, snapshot, seed)
 }
 
 pub fn seal_rotation(
@@ -205,31 +163,6 @@ impl Build<'_> {
             chunks,
         })
     }
-}
-
-pub(super) fn historical_cut(epoch: &Epoch, raw: &[u8], hash: Digest) -> Result<Vec<Head>> {
-    let value = decode(raw, CHUNK_LIMIT)?;
-    let [statement, signature] = tuple(&value)?;
-    let [v, group, number, author, id, purpose, roster, source, cut, length, index] = tuple(statement)?;
-    version(v)?;
-    fixed::<16>(id)?;
-    let count = natural(length)?.div_ceil(CHUNK_PAYLOAD as u64);
-    if crypto::digest(raw) != hash || fixed::<16>(group)? != epoch.group()
-        || natural(number)? != epoch.epoch() || string(purpose)? != "periodic"
-        || fixed::<32>(source)? != epoch.base() || count > MAX_CHUNKS as u64
-        || list(index)?.len() as u64 != count
-    {
-        return Err(invalid("Invalid historical checkpoint scope"));
-    }
-    let revision = epoch.roster_revision(&fixed(roster)?)
-        .filter(|n| *n >= epoch.epoch_base_revision().0)
-        .ok_or_else(|| invalid("Historical checkpoint roster is outside the epoch"))?;
-    crypto::verify(
-        &epoch.key(revision, &fixed(author)?)?,
-        &array([text("ararat-sync/v1/snapshot"), statement.clone()]),
-        &fixed(signature)?,
-    )?;
-    heads(cut)
 }
 
 pub fn verify(epoch: &Epoch, snapshot: &Snapshot, relay_millis: u64) -> Result<Verified> {

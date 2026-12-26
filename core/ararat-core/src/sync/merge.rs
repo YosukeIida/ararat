@@ -383,14 +383,6 @@ impl State {
         Ok(ops)
     }
 
-    pub(super) fn materialization(
-        &self,
-        before: &Workspace,
-        local: &Workspace,
-        pending: &BTreeSet<Key>,
-    ) -> Result<Vec<Op>> {
-        self.materialization_of(before, local, pending, None, false)
-    }
     pub(super) fn materialization_of(
         &self,
         before: &Workspace,

@@ -153,6 +153,7 @@ fn a_visit_waits_until_five_minutes_after_the_last_send() {
     world.settle().unwrap();
     let mac = &world.macs[0];
     assert_eq!(mac.store().replica_pending().unwrap().edits, 1);
+    assert_eq!(mac.store().replica_pending().unwrap().replacement_edits, 0);
     let now = world.clock / 1000;
     let due = mac.store().with_replica(|r| r.schedule(now, false)).unwrap().unwrap();
     assert!(due > now && due <= now + 300);

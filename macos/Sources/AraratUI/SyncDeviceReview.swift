@@ -170,10 +170,11 @@ extension WorkspaceSyncStatus {
         }
         switch rotation {
         case .idle: return nil
-        case .review: return Self.devicesChanged
+        case .review: return rotationLost == nil ? "Ararat couldn’t read the previous change. Check Devices before trying again." : Self.devicesChanged
         case .installing: return "Finishing sync on this Mac…"
         case .unseen: return "Save your new recovery phrase. Your previous phrase no longer works."
         case .pending(let lost):
+            guard let lost = lost ?? rotationLost else { return "Ararat can’t read which devices were selected. Resume to check the change." }
             let name = lost.first.map(deviceList.name)
             if let rotationLimit { return rotationLimit.message(for: name.map(SyncRotationLimit.Operation.remove) ?? .changePhrase) }
             if error != nil && !canCancelRotation {

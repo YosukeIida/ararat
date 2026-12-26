@@ -203,7 +203,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var canCancelRecovery = false
     public fileprivate(set) var advancingRotation = false
     public fileprivate(set) var canCancelRotation = false
-    public fileprivate(set) var rotationLost: [Data] = []
+    public fileprivate(set) var rotationLost: [Data]?
     public fileprivate(set) var rotationLimit: SyncRotationLimit?
     public fileprivate(set) var reset: SyncReset?
     public fileprivate(set) var candidateReset: SyncReset?
@@ -232,7 +232,13 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var rotation: SyncReplicaRotation = .idle {
         didSet {
             switch rotation {
-            case .pending, .installing: rotating = true
+            case .pending(let lost):
+                rotating = true
+                if let lost { rotationLost = lost }
+            case .installing: rotating = true
+            case .idle, .unseen:
+                rotating = false
+                rotationLost = nil
             default: rotating = false
             }
         }
@@ -398,6 +404,14 @@ public struct WorkspaceSyncStatus: Sendable {
             "Ararat could not read a sync record. Update Ararat on both Macs and try again."
         case "Relay request failed":
             "Can’t reach the sync server. Check your internet connection and try syncing again."
+        case "Pairing invitation expired", "The pairing invitation expired.":
+            "The invitation expired. Create a new one on a Mac that already syncs, then try again."
+        case "Invitation has already consumed its one pairing attempt":
+            "This invitation was already used. Create a new invitation and try again."
+        case "Invalid invitation":
+            "The invitation is invalid. Create a new invitation and try again."
+        case "Sync must finish before adding another Mac":
+            "Wait for sync to finish, then create a new invitation."
         case "Invalid invitation or eight-digit code":
             "Enter the eight-digit code shown on the other Mac."
         case "Pairing authentication failed",
@@ -540,6 +554,8 @@ public struct WorkspaceSyncStatus: Sendable {
     public var connectionStatus: String {
         if checkingDamage { return "Checking sync data on this Mac…" }
         if damage != nil { return "Sync can’t continue on this Mac" }
+        if recoverySelection != nil { return "Review first sync" }
+        if case .needsApproval = recovery { return "Review first sync" }
         if resetReview != nil { return "Sync stopped on this Mac" }
         if reset != nil || failureKind == .reviewRequired || rosterDeparture { return "Sync can’t continue on this Mac" }
         if restoredWriter?.removed == true && error == nil { return progress }
@@ -992,7 +1008,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     @MainActor private func display(_ event: WorkspaceSyncEvent) {
         if case .status(var next) = event {
-            if !next.showsPending {
+            if !next.showsPending || (next.restoredWriter == nil) != (displayed.restoredWriter == nil) {
                 next.pending = nil
             } else if displayed.showsPending {
                 next.pending = displayed.pending
@@ -1125,8 +1141,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         pendingRead = Task {
             repeat {
                 pendingChanged = false
+                let restored = displayed.restoredWriter != nil
                 let pending = await Task.detached { [store] () -> SyncPending? in
                     guard let counts = try? store.replicaPending() else { return nil }
+                    if restored { return Self.replicaPending(counts.replacementEdits, items: 0, sealed: 0) }
                     return Self.replicaPending(counts.edits, items: counts.items, sealed: counts.sealed)
                 }.value
                 guard !Task.isCancelled else { return }
@@ -1775,8 +1793,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         if resumed {
             status.rotation = try store.replicaRotationStatus(bytes: saved.credentials)
             status.rotationLimit = status.rotating ? saved.rotationLimit : nil
-            if case .pending(let lost) = status.rotation {
-                status.rotationLost = lost
+            if case .pending = status.rotation {
                 status.canCancelRotation = try store.canCancelReplicaRotation(bytes: saved.credentials)
             }
             _ = try store.scheduleReplica(bytes: saved.credentials, platform: platform, resumed: true)
@@ -2457,7 +2474,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             throw error
         }
         status.rotation = .pending(lost: review.lost)
-        status.rotationLost = review.lost
         status.canCancelRotation = true
     }
 

@@ -288,6 +288,10 @@ fn unreadable_rotation_record_reports_local_damage() -> Result<()> {
     db.execute("UPDATE sync_rotation SET data=?1 WHERE slot=-1", [&raw])?;
     let error = Record::load(&db)?.job(&signer).err().unwrap();
     assert_eq!(error.0, "Unreadable sync record");
+    let keys = crate::sync::membership::DeviceKeys::generate()?;
+    let mut reopened = Replica::open(&db, &pins)?;
+    reopened.image.pin.stored.local = keys.candidate()?.id;
+    assert_eq!(reopened.rotation_status(&keys)?, Some(RotationStatus::Pending(None)));
     let data = pack(&job)?;
     let mut damaged = crypto::sign(&OLD, &crypto::item::statement("local-rotation", &bytes(&data))).to_vec();
     damaged.extend(b"not cbor");

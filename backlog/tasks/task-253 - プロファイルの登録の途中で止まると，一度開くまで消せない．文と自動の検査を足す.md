@@ -4,7 +4,7 @@ title: プロファイルの登録の途中で止まると，一度開くまで�
 status: To Do
 assignee: []
 created_date: '2026-12-26T07:22:16Z'
-updated_date: '2026-12-26T09:07:52Z'
+updated_date: '2026-12-26T18:35:00Z'
 labels: []
 dependencies: []
 priority: low
@@ -27,4 +27,6 @@ TASK-248 のレビュー（reports/delete-unopened-review-2-final.txt の (b)）
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 似た残り（reports/fallback-review-2-final.txt の B1）: 代わりの名前の検証に失敗した後は，Retry しか選べず，Cancel Deletion が使えない．起動はできる．検証に失敗した候補を除いて次を選ぶ処理と，取り消せる条件を足す
+
+2026-12-27: README だけが残った時に登録し直す案（Codex，data/task253-readme-only.patch）は入れない．Chromium は README の直後に設定や Cookie のファイルも作るので，強制終了の多くでは効かない見込み．先に，次の候補の VM で，登録の途中に強制終了した時に残るファイルと，New Space… で開いてから消せるかを見る．それから，確かめ方（DB の結び付きと Sync-UUID の名前で足りるか）を決める
 <!-- SECTION:NOTES:END -->

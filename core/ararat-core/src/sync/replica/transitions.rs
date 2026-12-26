@@ -795,15 +795,16 @@ impl Replica<'_> {
         }
         self.image.recovery = Recovery::Normal;
         self.image.rotation_review = None;
-        self.reset_roster = None;
         self.admission = None;
-        self.persist_anchored(Change::Receive {
+        let result = self.persist_anchored(Change::Receive {
             state: &state, map: &map, released: BTreeSet::new(), local_deletions, foreign, removed: 0, rotated: true,
         }, replacement, |tx| {
             if successor.is_none() { Self::check_rotation(tx, installation.map(|v| v.0))?; }
             tx.execute("UPDATE sync_pace SET reservation=NULL, schedule=CASE WHEN schedule IS NOT NULL THEN ?1 END", [pack(&pace::Pace::default())?])?;
             Ok(())
-        })?;
+        });
+        self.reset_roster = None;
+        result?;
         Ok(true)
     }
 }

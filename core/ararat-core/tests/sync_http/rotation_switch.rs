@@ -807,7 +807,7 @@ fn run(remove: bool, race: bool, followup: Option<Followup>, origin: &'static st
     );
     assert_eq!(
         mac.rotation_status(&g.keys).unwrap(),
-        Some(RotationStatus::Pending(ids.clone()))
+        Some(RotationStatus::Pending(Some(ids.clone())))
     );
     assert!(prepare(&mut mac, &ids, &ids).is_err());
     drop(mac);

@@ -452,7 +452,7 @@ func syncPaneShowsTheErrorAndTheInvitationNoticeTogether() async throws {
     status.invitationNotice = "The pairing invitation expired."
     model.status = status
     try await waitUntil { shown("sync-invitation-notice") == "The pairing invitation expired." }
-    #expect(shown("sync-error") == "Pairing failed.")
+    #expect(shown("sync-error") == "Pairing failed. Create a new invitation and try again.")
     status.error = nil
     model.status = status
     try await waitUntil { shown("sync-error") == nil }
