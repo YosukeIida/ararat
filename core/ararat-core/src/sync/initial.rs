@@ -2150,10 +2150,7 @@ fn replica_batches(
     for (folder, group) in operation_groups(additions, previous, rebinds, shared)? {
         let mut cost = 0;
         let mut fields = Vec::new();
-        for mut op in publication_operations(group.clone(), previous, clock)? {
-            if folder.is_some() && op.key.kind == "item" {
-                op.verb = Verb::Create;
-            }
+        for op in publication_operations(group.clone(), previous, clock)? {
             let expanded = records::expand(&op, previous.get(&op.key).map(Vec::as_slice))?;
             if folder.is_some() {
                 fields.extend(expanded);

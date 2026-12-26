@@ -155,6 +155,7 @@ impl<'a> Creator<'a> {
     pub(super) fn install_as(
         self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, recovery: Option<&[Device]>,
     ) -> Result<()> {
+        let seconds = self.client.fresh_time()?;
         let current = store.replica_local()?;
         let (mut preview, baseline, previous) = self.review(backup, choices, self.pin.hash(), Some(&current))?;
         let recovering = recovery.is_some();
@@ -170,7 +171,6 @@ impl<'a> Creator<'a> {
         if version(&current)? != baseline || !preview.ready() || preview.approved_content != approval {
             return Err(changed());
         }
-        let seconds = self.client.fresh_time()?;
         let connection = store
             .replica_db
             .try_lock()

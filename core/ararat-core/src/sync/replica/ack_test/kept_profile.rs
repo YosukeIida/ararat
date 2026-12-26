@@ -819,7 +819,7 @@ fn shared_folder_location_includes_local_and_recreated_descendants() -> Result<(
 
 #[test]
 fn kept_folder_accounts_for_the_writers_on_each_tab() -> Result<()> {
-    for (members, count, fits) in [(3, 335, true), (4, 335, false), (5, 280, true), (5, 300, false)] {
+    for (members, count, fits) in [(3, 335, true), (4, 335, true), (5, 300, true), (4, 450, false), (5, 450, false)] {
         let mut base = workspace();
         let tab = base.selected("w").unwrap().to_owned();
         base.create_folder("folder", "Docs", "extra:pinned", 0, std::slice::from_ref(&tab)).unwrap();
