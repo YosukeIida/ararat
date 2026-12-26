@@ -988,3 +988,24 @@ func otherDockCellRenamesItsOwnSpaceAfterTheSwitchCompletes() throws {
     #expect(saved?.0 == "other" && saved?.1 == "Saved on switch")
     #expect(!descendants(f.sidebar).contains { $0 === nextField })
 }
+
+@Test @MainActor
+func renameKeepsMarkedTextAndLimitsTheCommittedName() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    let row = try f.view("tab-spec")
+    row.beginRename()
+    let field = try #require(row.renameField)
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    let prefix = String(repeating: "a", count: 4090)
+    editor.selectAll(nil)
+    editor.insertText(prefix)
+    editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0),
+                         replacementRange: NSRange(location: NSNotFound, length: 0))
+    editor.setMarkedText("にほんご", selectedRange: NSRange(location: 4, length: 0),
+                         replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(editor.hasMarkedText())
+    #expect(editor.string == prefix + "にほんご")
+    editor.unmarkText()
+    field.finish(commit: true)
+    #expect(try f.row("tab-spec").title == prefix + "にほ")
+}

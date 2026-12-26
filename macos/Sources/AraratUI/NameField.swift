@@ -4,6 +4,11 @@ import SwiftUI
 class NameField: NSTextField {
     private static let limit = 4096
 
+    var nameForSaving: String {
+        let text = stringValue
+        return text.utf8.count <= Self.limit ? text : prefix(text, fitting: Self.limit)
+    }
+
     private func prefix(_ text: String, fitting bytes: Int) -> String {
         var remaining = bytes
         return String(text.prefix { character in
@@ -61,9 +66,9 @@ struct SettingsNameField: NSViewRepresentable {
         var submit: ((String) -> Void)?
 
         func controlTextDidChange(_ notification: Notification) {
-            if let field = notification.object as? NSTextField { binding?.wrappedValue = field.stringValue }
+            if let field = notification.object as? NameField { binding?.wrappedValue = field.nameForSaving }
         }
 
-        @objc func save(_ field: NSTextField) { submit?(field.stringValue) }
+        @objc func save(_ field: NameField) { submit?(field.nameForSaving) }
     }
 }
