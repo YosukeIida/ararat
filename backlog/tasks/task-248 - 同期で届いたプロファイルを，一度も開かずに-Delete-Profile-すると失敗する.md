@@ -1,10 +1,10 @@
 ---
 id: TASK-248
 title: 同期で届いたプロファイルを，一度も開かずに Delete Profile すると失敗する
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-26T06:28:59Z'
-updated_date: '2026-12-26T06:42:12Z'
+updated_date: '2026-12-26T06:50:45Z'
 labels:
   - unit:delete-unopened-profile
 dependencies: []
@@ -29,4 +29,6 @@ TASK-164 の VM の確認（reports/verify-vm-kept-profile-final.txt の不合�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 子（Codex）が始めた
+
+2026-12-26: 直しが届いた（9d47945c）．エンジンは変えず，同期が作った空のディレクトリだけを，確認の時に取り除く．完了の表示は名前になる．Claude がレビュー中
 <!-- SECTION:NOTES:END -->
