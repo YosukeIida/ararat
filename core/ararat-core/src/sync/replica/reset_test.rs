@@ -780,7 +780,7 @@ fn reset_replaces_shared_records_and_keeps_device_preferences() -> Result<()> {
     local.download_device.directory = "/local".into();
     let tx = db.unchecked_transaction()?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
-    capture(&tx, &Workspace::default(), &local, None)?;
+    capture(&tx, &Workspace::default(), &local, None, None)?;
     tx.execute("INSERT INTO sync_removals VALUES(1,3)", [])?;
     tx.commit()?;
     let mut mac = Replica::open(&db, &pins)?;
@@ -4660,7 +4660,7 @@ fn clear_capture_cost() -> Result<()> {
     after.items.get_mut(&tab).unwrap().title = Some("Changed".into());
     for _ in 0..5 {
         let t = std::time::Instant::now();
-        capture(&db, &ws, &after, None)?;
+        capture(&db, &ws, &after, None, None)?;
         eprintln!("capture us {}", t.elapsed().as_micros());
     }
     Ok(())
@@ -4711,7 +4711,7 @@ fn clear_prunes_inherited_tabs_but_keeps_explicit_archives() -> Result<()> {
     let mut mac = Replica::open(&db, &pins)?;
     mac.clear_archive(&["folder".into(), live, archived.clone()])?;
     let old = mac.image.queue[0].id;
-    capture(&db, &before, &ws, None)?;
+    capture(&db, &before, &ws, None, None)?;
     assert_eq!(waiting_clear(&db)?, HashSet::from([archived.clone()]));
     mac.save_pending()?;
     let new = mac.image.queue[0].id;
@@ -4975,7 +4975,7 @@ fn edited_tab_remains_recoverable_after_reset_and_sync() -> Result<()> {
     local.create_tab("w", "https://selected.test/").unwrap();
     let save = |from: &Workspace, to: &Workspace| -> Result<()> {
         let tx = db.unchecked_transaction()?;
-        capture(&tx, from, to, None)?;
+        capture(&tx, from, to, None, None)?;
         crate::storage::write_ops(&tx, &to.to_ops(), false)?;
         tx.commit()?;
         Ok(())
@@ -5044,11 +5044,11 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
     let lost = ids.first().unwrap().clone();
     local.rename_tab(&lost, "Latest").unwrap();
     let tx = db.unchecked_transaction()?;
-    capture(&tx, &before, &local, None)?;
+    capture(&tx, &before, &local, None, None)?;
     let moved = local.clone();
     local.archive_item(&own).unwrap();
     local.delete_archive_item(&own).unwrap();
-    capture(&tx, &moved, &local, None)?;
+    capture(&tx, &moved, &local, None, None)?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
     let mut mac = Replica::open(&db, pins.as_ref())?;
@@ -5068,7 +5068,7 @@ fn reset_moved_tabs(confirmed: bool, count: usize, interrupt: bool) -> Result<()
         let mut edited = local.clone();
         edited.rename_tab(survivor, "Edited later").unwrap();
         let tx = db.unchecked_transaction()?;
-        capture(&tx, &local, &edited, None)?;
+        capture(&tx, &local, &edited, None, None)?;
         crate::storage::write_ops(&tx, &edited.to_ops(), false)?;
         tx.commit()?;
         assert!(Replica::open(&db, pins.as_ref()).is_err());
@@ -5157,7 +5157,7 @@ fn reset_unsent_tabs(count: usize) -> Result<()> {
     local.archive_item(&archived).unwrap();
     for url in ["", "about:blank", "chrome://newtab/"] { tab(&mut local, url); }
     let tx = db.unchecked_transaction()?;
-    capture(&tx, &before, &local, None)?;
+    capture(&tx, &before, &local, None, None)?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
     let mut mac = Replica::open(&db, pins.as_ref())?;
@@ -5222,7 +5222,7 @@ fn thirty_days_away_reports_a_move_even_after_collection() -> Result<()> {
     let before = local.clone();
     local.move_item(&id, "home:pinned", 0, false).unwrap();
     let tx = db.unchecked_transaction()?;
-    capture(&tx, &before, &local, None)?;
+    capture(&tx, &before, &local, None, None)?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
     let relay = pages(2, successor()?.1);

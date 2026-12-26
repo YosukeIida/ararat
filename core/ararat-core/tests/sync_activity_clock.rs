@@ -3,12 +3,13 @@ mod sync_support;
 mod sync_world;
 
 use ararat_core::{
-    model::{Op, Record},
+    model::{Op, Record, Workspace},
     storage::Store,
     sync::{clock::Reading, wire::{Key, Operation, Verb}},
 };
 use sync_world::*;
 
+const MINUTE: i64 = 60_000;
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 
@@ -69,6 +70,21 @@ fn send_uncorrected(world: &mut World, mac: usize, id: &str, minute: u64) {
     };
     world.macs[mac].store().with_replica(|r| r.queue(vec![op], vec![])).unwrap();
     world.settle().unwrap();
+}
+
+fn stamp(world: &mut World, mac: usize, id: &str, skew: i64) {
+    let op = Op::Put(Record::LastSelected { item: id.into(), at: local(world, skew) });
+    world.macs[mac].edit(|w| {
+        w.apply(&op);
+        vec![op]
+    });
+}
+
+fn import(world: &mut World, mac: usize, skew: i64, change: impl FnOnce(&mut Workspace) -> Vec<Op>) {
+    let now = local(world, skew);
+    let mac = &mut world.macs[mac];
+    let ops = change(&mut mac.workspace);
+    assert!(mac.store().write_import(ops, false, false, now).unwrap().is_none());
 }
 
 #[test]
@@ -273,6 +289,59 @@ fn an_uncorrected_writer_and_a_corrected_one_stop_sending() {
 }
 
 #[test]
+fn imported_tabs_keep_the_time_since_their_last_use() {
+    let ages = [10 * DAY, 2 * HOUR, 0];
+    for skew in [-2 * DAY, 0, 2 * DAY] {
+        for restart in [false, true] {
+            let mut world = World::new(2);
+            let imported = world.clock;
+            let mut ids = Vec::new();
+            import(&mut world, 0, skew, |w| {
+                let mut ops = Vec::new();
+                for age in ages {
+                    ops.extend(w.create_tab("w", &format!("https://{age}.test")).unwrap());
+                    ids.push(w.selected("w").unwrap().to_owned());
+                }
+                for (id, age) in ids.iter().zip(ages) {
+                    let at = imported.checked_add_signed(skew - age).unwrap();
+                    ops.push(Op::Put(Record::LastSelected { item: id.clone(), at }));
+                    w.apply(ops.last().unwrap());
+                }
+                ops
+            });
+            if restart { world.reopen(0); }
+            pass(&mut world, 3 * HOUR);
+            world.settle().unwrap();
+            for (id, age) in ids.iter().zip(ages) {
+                let used = imported.checked_add_signed(-age).unwrap() / 60_000;
+                for mac in 0..2 {
+                    assert_eq!(shared(&world, mac, id), used, "{skew} {age} {restart}");
+                    assert_eq!(world.macs[mac].workspace.last_selected[id] / 60_000, used, "{skew} {age} {restart}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn importing_again_does_not_renew_a_shared_tab() {
+    let mut world = World::new(2);
+    let old = open(&mut world, 0, "https://old.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let used = shared(&world, 1, &old);
+    let at = local(&world, -DAY);
+    pass(&mut world, 10 * DAY);
+    import(&mut world, 0, 0, |w| {
+        let op = Op::Put(Record::LastSelected { item: old.clone(), at });
+        w.apply(&op);
+        vec![op]
+    });
+    world.settle().unwrap();
+    assert_eq!(shared(&world, 1, &old), used);
+}
+
+#[test]
 fn the_timer_reads_activity_that_was_sent_before_the_workspace_reloads() {
     let mut world = World::new(2);
     let id = open(&mut world, 0, "https://used.test", -2 * DAY);
@@ -282,4 +351,66 @@ fn the_timer_reads_activity_that_was_sent_before_the_workspace_reloads() {
     world.macs[0].workspace = stale;
     tick(&mut world, 0, -2 * DAY).unwrap();
     assert!(!world.macs[0].workspace.is_archived(&id));
+}
+
+#[test]
+fn selections_keep_their_order_through_loss_and_restart() {
+    for delivery in [Delivery::Acknowledged, Delivery::LostReceipt, Delivery::LostRequest] {
+        for skew in [-2 * DAY, 0, 2 * DAY] {
+            let mut world = World::new(2);
+            let first = open(&mut world, 0, "https://first.test", skew);
+            let second = open(&mut world, 0, "https://second.test", skew);
+            open(&mut world, 0, "https://shown.test", skew);
+            world.settle().unwrap();
+            pass(&mut world, 3 * HOUR);
+            stamp(&mut world, 0, &first, skew);
+            world.upload(0, delivery).unwrap();
+            pass(&mut world, 2 * HOUR);
+            stamp(&mut world, 0, &second, skew);
+            let second_used = world.clock / 60_000;
+            pass(&mut world, 2 * HOUR);
+            stamp(&mut world, 0, &first, skew);
+            let first_used = world.clock / 60_000;
+            world.reopen(0);
+            pass(&mut world, 90 * MINUTE);
+            world.relay.restarts.set(0);
+            world.settle().unwrap();
+            for mac in 0..2 {
+                assert_eq!((shared(&world, mac, &first), shared(&world, mac, &second)), (first_used, second_used), "{delivery:?} {skew}");
+                assert_eq!(world.macs[mac].workspace.last_selected[&second] / 60_000, second_used);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hidden_future_time_sends_nothing() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://future.test", 0);
+    open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let future = local(&world, 30 * DAY) / 60_000;
+    send_uncorrected(&mut world, 0, &id, future);
+    pass(&mut world, HOUR);
+    stamp(&mut world, 1, &id, 0);
+    let used = world.clock / 60_000;
+    world.settle().unwrap();
+    let sent = world.relay.commits.borrow().len();
+    for round in 0..6 {
+        world.reopen(round % 2);
+        pass(&mut world, 6 * MINUTE);
+        world.settle().unwrap();
+        for mac in &world.macs {
+            assert_eq!(mac.store().with_replica(|r| Ok(r.pending())).unwrap(), 0);
+            assert_eq!(mac.workspace.last_selected[&id] / 60_000, used);
+        }
+    }
+    assert_eq!(world.relay.commits.borrow().len(), sent);
+    world.macs[0].edit(|w| w.rename_tab(&id, "renamed").unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.relay.commits.borrow().len(), sent + 1);
+    for mac in 0..2 {
+        assert_eq!(shared(&world, mac, &id), future);
+        assert_eq!(world.macs[mac].workspace.last_selected[&id] / 60_000, used);
+    }
 }

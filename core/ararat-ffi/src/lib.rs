@@ -688,7 +688,7 @@ impl WorkspaceStore {
         let first = changed.next();
         let moves_item = imported.items.values().any(|item| workspace.items.get(&item.id)
             .is_some_and(|old| old.profile_id != item.profile_id));
-        if first.is_some() || moves_item {
+        if first.is_some() || moves_item || self.store.replica_active() {
             use ararat_core::storage::ImportConflict;
             if let Some(conflict) = self.store.write_import(ops, first.is_some(), changes_loaded_tab, now)? {
                 let (reason, action) = match conflict {

@@ -121,6 +121,8 @@ enum Action {
         archived: BTreeSet<String>,
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         restored: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        imported_at: Option<u64>,
     },
     Edit,
     Clear,
@@ -1361,6 +1363,7 @@ fn changes(
                 reading,
                 archived,
                 restored: BTreeSet::new(),
+                imported_at: None,
             }
         },
         local: BTreeMap::new(),
@@ -1381,6 +1384,7 @@ pub(super) fn capture(
     before: &Workspace,
     after: &Workspace,
     reading: Option<super::clock::Reading>,
+    imported: Option<u64>,
 ) -> Result<()> {
     if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, reading.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
@@ -1398,10 +1402,11 @@ pub(super) fn capture(
                 if let Action::Capture { restored, .. } = &mut intent.action {
                     *restored = ids;
                 } else {
-                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids };
+                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids, imported_at: None };
                 }
             }
         }
+        if let Action::Capture { imported_at, .. } = &mut intent.action { *imported_at = imported; }
         enqueue_captured(db, &intent)?;
     }
     Ok(())

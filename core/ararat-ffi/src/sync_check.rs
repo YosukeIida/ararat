@@ -1071,6 +1071,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tabs_imported_from_arc_expire_by_their_last_use() {
+        let (store, slot) = review_store("import");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let used = now - 10 * 86_400_000;
+        let sidebar = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json")
+            .replace("\"unpinned\"", "\"swap\"").replace("\"pinned\"", "\"unpinned\"").replace("\"swap\"", "\"pinned\"");
+        let parsed = ararat_core::import::arc_sidebar(&sidebar, None, None, None, None, None).unwrap().0;
+        let tabs: Vec<_> = parsed.items.values()
+            .filter(|item| matches!(item.kind, ararat_core::model::ItemKind::Tab { .. })).map(|item| item.id.clone()).collect();
+        let dates: Vec<_> = tabs.iter()
+            .flat_map(|id| [serde_json::json!(id), serde_json::json!(used as f64 / 1000.0 - 978_307_200.0)]).collect();
+        let windows = serde_json::json!({"windows": [{"expandedItems": [], "itemLastActiveDates": dates}]}).to_string();
+        read_relay_time(&slot, now).unwrap();
+        store.import_arc_sidebar("w".into(), sidebar, Some(windows), None, None, None, None).unwrap();
+        let today = || store.snapshot("w".into()).spaces.iter()
+            .flat_map(|space| space.today.iter().map(|row| row.id.clone())).filter(|id| tabs.contains(id)).count();
+        assert!(today() > 0);
+        store.live_auto_archive("w".into(), 0).unwrap();
+        assert_eq!(today(), 0);
+        let workspace = store.workspace.lock().unwrap();
+        for id in &tabs { assert!(workspace.last_selected[id].abs_diff(used) < 120_000); }
+    }
+
+    #[test]
     fn a_removed_mac_archives_by_its_own_clock() {
         use ararat_core::sync::wire::{array, encode, uint};
         let path = crate::temp_db::fresh_db("removed");

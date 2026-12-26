@@ -357,7 +357,7 @@ fn filter_exempt_folders(
 
 impl Intent {
     fn settle(&mut self, now: u64, current: Option<crate::sync::clock::Reading>) -> Result<()> {
-        let Action::Capture { reading, archived, .. } = &mut self.action else {
+        let Action::Capture { reading, archived, imported_at, .. } = &mut self.action else {
             return Ok(());
         };
         let untimed = reading.is_none();
@@ -380,7 +380,8 @@ impl Intent {
             }
             if op.key.kind == "last_selected" && let Some(raw) = &mut op.body {
                 let local: u64 = serde_json::from_slice(raw)?;
-                let minute = if untimed { local.min(at / 60_000) } else { at / 60_000 };
+                let age = imported_at.map_or(0, |wall| (wall / 60_000).saturating_sub(local));
+                let minute = if untimed { local.min(at / 60_000) } else { (at / 60_000).saturating_sub(age) };
                 *raw = serde_json::to_vec(&minute)?;
             }
         }

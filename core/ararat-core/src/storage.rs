@@ -666,7 +666,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     check_deletion_revision(&tx, deletion_revision)?;
                     let conflict = crate::sync::store::import_conflict(&tx, &ops, pins, changes_space, now)?;
                     if conflict.is_none() && !loaded {
-                        crate::sync::store::write(&tx, &ops, pins)?;
+                        crate::sync::store::write_at(&tx, &ops, pins, Some(now))?;
                         tx.commit()?;
                     }
                     Ok(conflict)
