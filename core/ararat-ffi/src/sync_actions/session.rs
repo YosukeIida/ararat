@@ -379,10 +379,12 @@ impl WorkspaceStore {
     ) -> Result<Option<u64>, CoreError> {
         let credentials = Credentials::read(bytes)?;
         let transport = ReplicaTransport(Platform(platform));
-        Ok(self.store.schedule_replica(resumed, || {
+        let next = self.store.schedule_replica(resumed, || {
             Client::new(&transport, &credentials.origin, credentials.group,
                 credentials.generation, Zeroizing::new(credentials.signing))?.time()
-        })?)
+        });
+        if resumed { self.reload_after(&mut || Ok(()))?; }
+        Ok(next?)
     }
 
     pub fn run_replica_sync(

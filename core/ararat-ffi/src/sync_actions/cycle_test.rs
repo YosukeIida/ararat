@@ -1606,7 +1606,27 @@ fn interrupted_pairing_without_a_pin_stays_cancellable() {
     offline_install(false, true);
 }
 
-fn offline_install(pinned: bool, pairing: bool) {
+#[test]
+fn retry_without_the_relay_loads_the_interrupted_pairing() {
+    let (_dir, path, mac, _) = interrupted_install(false, true);
+    let target = open(&path, mac.clone());
+    assert!(target.snapshot("w".into()).spaces.is_empty());
+    *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
+    let key = ararat_core::sync::crypto::public_key(&[45; 32]);
+    let credentials = serde_json::to_vec(&serde_json::json!({
+        "origin": "https://relay.test", "generation": ([43; 16]), "group": ([42; 16]),
+        "genesis": key, "operator": key, "signing": ([45; 32]), "sealing": ([45; 32]),
+        "content": ([44; 32]), "recovery": ([44; 32]), "epoch": 1
+    })).unwrap();
+    target.schedule_replica(credentials, mac, true).unwrap_err();
+    assert!(target.pending_replica_installation().unwrap().is_none());
+    assert_eq!(target.sync_install_count(), 1);
+    let view = target.snapshot("w".into());
+    assert_eq!(view.spaces.len(), 1);
+    assert_eq!(view.spaces[0].today.len(), 1);
+}
+
+fn interrupted_install(pinned: bool, pairing: bool) -> (tempfile::TempDir, PathBuf, Arc<Mac>, Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
     let (source, _) = second(dir.path(), "source");
     let path = dir.path().join("target.sqlite");
@@ -1627,6 +1647,11 @@ fn offline_install(pinned: bool, pairing: bool) {
             "INSERT INTO sync_pair_anchor VALUES (zeroblob(16), ?1, zeroblob(1))", [&device],
         ).unwrap();
     }
+    (dir, path, mac, device)
+}
+
+fn offline_install(pinned: bool, pairing: bool) {
+    let (_dir, path, mac, device) = interrupted_install(pinned, pairing);
     let target = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, mac.clone()).unwrap();
     let view = target.snapshot("w".into());
     if pairing {
