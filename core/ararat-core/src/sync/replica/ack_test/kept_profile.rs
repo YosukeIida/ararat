@@ -922,3 +922,152 @@ fn a_pane_pulled_out_of_a_shared_split_accepts_every_location_answer() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn kept_archive_without_spaces() -> Result<()> {
+    check_kept_archive(false)
+}
+
+#[test]
+fn kept_archive_with_a_split_in_a_folder() -> Result<()> {
+    check_kept_archive(true)
+}
+
+fn check_kept_archive(nested: bool) -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let mut ids = vec![tab.clone()];
+    if nested {
+        let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+        base.create_folder(
+            "folder",
+            "Folder",
+            "extra:pinned",
+            0,
+            std::slice::from_ref(&split.split),
+        )
+        .unwrap();
+        ids.extend([split.pane, split.split, "folder".into()]);
+    }
+    let (prior, remote) = states(&base, &retire(&base))?;
+    base.delete_space("extra").unwrap();
+    base.delete_space("home").unwrap();
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(review.ready(), "{:?}", review.conflicts);
+    let mut rows = remote_records(&remote);
+    for op in review.batches.iter().flatten() {
+        assert_ne!(op.key.kind, "space");
+        rows.insert(op.key.clone(), op.body.clone().unwrap());
+    }
+    for id in &ids {
+        assert_eq!(review.mapping.id(id), *id);
+        let item: records::ItemBody = serde_json::from_slice(&rows[&Key::v1("item", id)])?;
+        assert_eq!(item.profile, wire::hex(&[7; 16]));
+        if id == ids.last().unwrap() {
+            assert_eq!(item.state, records::ItemState::Archived);
+            assert_eq!(item.membership.parent, None);
+        } else {
+            assert_eq!(item.membership.parent, base.items[id].membership.parent);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn kept_archive_and_space_follow_the_work_tab_location() -> Result<()> {
+    let mut base = workspace();
+    let fay = base.selected("w").unwrap().to_owned();
+    base.show_space("w", "live").unwrap();
+    base.create_tab("w", "https://work.test/").unwrap();
+    let work = base.selected("w").unwrap().to_owned();
+    base.profile_bindings
+        .insert("Profile 2".into(), ProfileId([6; 16]));
+    base.profile_names
+        .insert("Profile 2".into(), base.profile_names["Default"].clone());
+    for op in base
+        .create_space_in_profile_ops("Other", "other", "Profile 2")
+        .unwrap()
+    {
+        base.apply(&op);
+    }
+    let mut shared = retire(&base);
+    shared.delete_space("live").unwrap();
+    shared.profile_names.remove("Profile 1");
+    shared.profile_bindings.remove("Profile 1");
+    shared.retired_profiles.insert(ProfileId([5; 16]));
+    shared
+        .restore_item_in_profile("w", &work, Some("Profile 2"))
+        .unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    base.delete_space("extra").unwrap();
+    base.delete_space("home").unwrap();
+    let mut choices = answer(7);
+    choices
+        .kept
+        .insert(wire::hex(&[5; 16]), wire::hex(&[8; 16]));
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let question = preview(&choices)?;
+    assert_eq!(question.conflicts.len(), 1);
+    assert_eq!(question.conflicts[0].key.id, work);
+    for choice in [Choice::Local, Choice::Remote] {
+        let mut c = question.choices.clone();
+        c.values.push(Resolution {
+            key: Key::v1("item", &work),
+            field: "membership".into(),
+            choice,
+        });
+        let review = preview(&c)?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        let mut ops = review.batches.iter().flatten();
+        let fay_op = ops
+            .clone()
+            .find(|op| op.key == Key::v1("item", &fay))
+            .unwrap();
+        let item: records::ItemBody = serde_json::from_slice(fay_op.body.as_ref().unwrap())?;
+        assert_eq!(item.profile, wire::hex(&[7; 16]));
+        assert_eq!(item.state, records::ItemState::Archived);
+        assert_eq!(ops.clone().filter(|op| op.key.kind == "space").count(), 1);
+        assert_eq!(
+            ops.any(|op| op.key == Key::v1("item", &work)),
+            choice == Choice::Local
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn kept_archive_moved_to_another_archive_follows_the_answer() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let mut shared = retire(&base);
+    shared
+        .restore_item_in_profile("w", &tab, Some("Profile 1"))
+        .unwrap();
+    shared.archive_item(&tab).unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    base.delete_space("extra").unwrap();
+    base.delete_space("home").unwrap();
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let question = preview(&answer(7))?;
+    assert_eq!(question.conflicts.len(), 1);
+    let key = Key::v1("item", &tab);
+    for choice in [Choice::Local, Choice::Remote] {
+        let mut c = question.choices.clone();
+        c.values.push(Resolution {
+            key: key.clone(),
+            field: "membership".into(),
+            choice,
+        });
+        let review = preview(&c)?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        assert_eq!(review.mapping.id(&tab), tab);
+        let edit = review.batches.iter().flatten().find(|op| op.key == key);
+        assert_eq!(edit.is_some(), choice == Choice::Local);
+        if let Some(op) = edit {
+            let item: records::ItemBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            assert_eq!(item.profile, wire::hex(&[7; 16]));
+            assert_eq!(item.state, records::ItemState::Archived);
+        }
+    }
+    Ok(())
+}

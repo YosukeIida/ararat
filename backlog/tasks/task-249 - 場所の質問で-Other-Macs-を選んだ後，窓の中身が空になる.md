@@ -1,12 +1,12 @@
 ---
 id: TASK-249
 title: 場所の質問で Other Macs を選んだ後，窓の中身が空になる
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:00Z'
-updated_date: '2026-12-26T07:27:15Z'
+updated_date: '2026-12-26T09:23:30Z'
 labels:
-  - unit:open-window-sync
+  - unit:window-after-sync
 dependencies: []
 priority: high
 ordinal: 255000
@@ -31,4 +31,8 @@ TASK-164 の VM の確認（不合格 2．画像 2-09，2-10，2-13）で見つ�
 2026-12-26: 直しが届いた（open-window-sync，reports/open-window-sync-final.txt）．親が中継，Swift，core を流している
 
 2026-12-26: レビュー（reports/open-window-review-final.txt）で，統合を止める指摘は無く，develop に統合した．VM で，同じ手順を見てから閉じる
+
+2026-12-26: 候補の VM で，まだ不合格（data/gate030-hand/result.md の 2 と 3．どちらも 2 回中 2 回）．コアと FFI の試験では再現していなかった．Claude が Swift の側の順から調べ直している（window-after-sync）
+
+2026-12-26: 本当の原因が分かり，直しが届いた（window-after-sync，reports/window-after-sync-final.txt）．249: サイドバーが，窓の Space でなく直前に描いていた Space を優先していた．250: 受信が行を消した後も，メモリの古いワークスペースが残り，ページの読み込みの完了が消えた行を書き戻していた．245: 中継につながらないと，Retry で終わった導入が窓に伝わらなかった．Codex がロックの順をレビュー中
 <!-- SECTION:NOTES:END -->
