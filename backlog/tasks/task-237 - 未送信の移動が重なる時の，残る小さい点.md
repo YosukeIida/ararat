@@ -4,7 +4,7 @@ title: 未送信の移動が重なる時の，残る小さい点
 status: In Progress
 assignee: []
 created_date: '2026-12-26T01:11:05Z'
-updated_date: '2026-12-26T01:11:10Z'
+updated_date: '2026-12-26T01:13:42Z'
 labels:
   - unit:pending-moves
 dependencies: []
@@ -25,3 +25,9 @@ TASK-230 と TASK-233 のレビュー（reports/reorder-cycle-review-final.txt �
 - [ ] #3 4 の 1,000 件と 3,000 件が，直す前（0.4 秒，7.3 秒）と同じ程度に戻る
 - [ ] #4 3 の扱いが決まり，直すか，理由が記録されている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子が 150 行の上限で一度止まった．親の決定: 上限は製品のコードだけ．対象は輪，動かして戻した編集，保留中のフォルダの削除．対象外で前からある物: 未送信の改名だけがある項目では，相手の移動が，自分が送るまで画面に出ない（merge.rs の materialization_of が，未送信の行をまるごと反映の対象から外すため）
+<!-- SECTION:NOTES:END -->
