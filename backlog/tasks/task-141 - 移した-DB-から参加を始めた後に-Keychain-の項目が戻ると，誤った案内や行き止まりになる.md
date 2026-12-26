@@ -4,7 +4,7 @@ title: 移した DB から参加を始めた後に Keychain の項目が戻る�
 status: To Do
 assignee: []
 created_date: '2026-12-23T03:40:34Z'
-updated_date: '2026-12-23T03:40:45Z'
+updated_date: '2026-12-26T21:12:47Z'
 labels: []
 dependencies:
   - TASK-118
@@ -31,3 +31,9 @@ DB だけを移した Mac で参加を始めた後に，Keychain の項目が一
 - [ ] #2 参加の途中で項目が全部戻っても，内部の英語を出さず，取り消しかやり直しで同期に戻れる
 - [ ] #3 どちらの場合も未送信の編集が残る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: 直し（data/task141-first.patch と task141-rest.patch）は入れない．レビュー 2 回（reports/returned-keys-review-final.txt，returned-keys-review-2-final.txt）で，group だけが戻る，pin が保存した名簿より新しい，別のグループへの参加中，と場面を足すたびに別の行き止まりが見つかった．鍵の項目は ThisDeviceOnly で，後から戻ること自体が未確認．先に VM で確かめる: (1) DB だけを移した Mac，(2) Time Machine から Mac 全体を戻した時，(3) 移行アシスタント，で group と pin がいつ，そろって見えるか．戻らないと分かれば 2 は閉じ，1（外されていないのに This Mac was removed と出る）だけを小さく直す．戻ると分かれば，場面を状態の表にしてから作り直す
+<!-- SECTION:NOTES:END -->

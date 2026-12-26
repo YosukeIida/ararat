@@ -1,10 +1,10 @@
 ---
 id: TASK-256
 title: ほかの Mac で消されたプロファイルのデータ（Cookie，履歴，パスワード）を，この Mac で消す画面が無い
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T08:42:50Z'
-updated_date: '2026-12-26T18:13:45Z'
+updated_date: '2026-12-26T21:07:34Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,8 +19,8 @@ preview.5 の候補の VM（data/gate030-hand/result.md の最後，画像 1-07�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 利用者が，この Mac に残っているデータに気付き，消せる
-- [ ] #2 確認なしにサインインやパスワードを消さない（案 A の時）
+- [x] #1 利用者が，この Mac に残っているデータに気付き，消せる
+- [x] #2 確認なしにサインインやパスワードを消さない（案 A の時）
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,4 +33,6 @@ preview.5 の候補の VM（data/gate030-hand/result.md の最後，画像 1-07�
 2026-12-27: Codex の実装を Claude がレビューした．止める 1 件（Keep の後に Archive のタブを消すと，履歴ファイルが残る）と，隠れた規則の復活，画面の文を親が直した．develop と合わせた形で全試験を流している
 
 2026-12-27: develop に統合した（52d91e74）．コア 1,278，中継 1,097，Swift 1,609 件が合格．次の候補の VM で，消す，残す，取り消しを見てから Done にする
+
+2026-12-27: VM（161ffc86，data/gate032-hand/result.md）で合格
 <!-- SECTION:NOTES:END -->

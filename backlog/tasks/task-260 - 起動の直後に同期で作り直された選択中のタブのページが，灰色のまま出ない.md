@@ -1,10 +1,10 @@
 ---
 id: TASK-260
 title: 起動の直後に同期で作り直された選択中のタブのページが，灰色のまま出ない
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T11:30:14Z'
-updated_date: '2026-12-26T16:37:11Z'
+updated_date: '2026-12-26T21:07:34Z'
 labels:
   - unit:blank-after-launch
 dependencies: []
@@ -20,7 +20,7 @@ preview.5 の候補の VM（data/gate031-hand/result.md の不具合 1，画像 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 起動の直後に選択中のタブが作り直されても，クリックせずにページが出る
+- [x] #1 起動の直後に選択中のタブが作り直されても，クリックせずにページが出る
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,4 +33,6 @@ preview.5 の候補の VM（data/gate031-hand/result.md の不具合 1，画像 
 2026-12-26: 246 と合わせた形（73d7632b）で Swift 1,609 件が合格．preview.5 の公開の後に統合する
 
 2026-12-27: develop に統合した（8b416eb8）．次の Preview の候補の VM で見てから Done にする
+
+2026-12-27: VM（161ffc86，data/gate032-hand/result.md）で合格
 <!-- SECTION:NOTES:END -->
