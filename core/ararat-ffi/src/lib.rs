@@ -799,11 +799,11 @@ impl WorkspaceStore {
         !self.private && self.workspace.lock().unwrap().is_regular_profile(&directory)
     }
 
-    pub fn preview_profile_deletion(&self, directory: String) -> Result<ProfileDeletionPreview, CoreError> {
+    pub fn preview_profile_deletion(&self, directory: String, registered: Vec<String>) -> Result<ProfileDeletionPreview, CoreError> {
         self.admit(true)?;
         let workspace = self.workspace.lock().unwrap();
         Ok(ProfileDeletionPreview {
-            fallback: workspace.deletion_fallback(&directory)?,
+            fallback: workspace.deletion_fallback(&directory, &registered)?,
             rule_count: workspace.profile_deletion_rule_count(&directory),
             logical_profile_id: workspace.logical_profile_id(&directory).map(|id| id.0.to_vec()),
             directory,
@@ -825,6 +825,19 @@ impl WorkspaceStore {
         self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, state)| {
             state.fallback().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback: fallback.clone() })
         })
+    }
+
+    pub fn resume_profile_deletion(&self, registered: Vec<String>) -> Result<PendingProfileDeletion, CoreError> {
+        self.admit(true)?;
+        let pending = self.pending_profile_deletion()
+            .ok_or_else(|| CoreError::Store { message: "There is no pending profile deletion.".into() })?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let fallback = workspace.resumed_deletion_fallback(&pending.fallback, &registered)?;
+        if fallback != pending.fallback {
+            let step = ProfileDeletionStep::ChangeFallback { fallback: fallback.clone() };
+            for op in self.store.delete_profile(pending.directory.clone(), step)? { workspace.apply(&op); }
+        }
+        Ok(PendingProfileDeletion { fallback, ..pending })
     }
 
     pub fn blocked_profile_directories(&self) -> Vec<String> {

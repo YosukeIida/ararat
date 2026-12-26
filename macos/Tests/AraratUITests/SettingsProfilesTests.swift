@@ -220,7 +220,7 @@ func profileDeletionDeadEndCreatesASpaceInARegisteredOtherProfile() async throws
     for space in model.spacesInProfile("Default") {
         _ = try store.liveDeleteSpace(windowId: windowID, spaceId: space.id)
     }
-    let preview = try store.previewProfileDeletion(directory: "Default")
+    let preview = try store.previewProfileDeletion(directory: "Default", registered: [])
     try store.beginProfileDeletion(preview: preview)
     #expect(throws: CoreError.self) {
         try store.createSpaceInProfile(windowId: windowID, name: "Blocked", spaceId: "blocked", directory: "Default")

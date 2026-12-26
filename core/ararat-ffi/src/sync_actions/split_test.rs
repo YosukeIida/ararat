@@ -3297,7 +3297,7 @@ fn join_after_profile_deletion() {
     a.create_tab("w".into(), "https://temporary.test".into()).unwrap();
     drain(&a, &mac, &group);
     a.live_delete_space("w".into(), "temporary".into()).unwrap();
-    let preview = a.preview_profile_deletion("Profile 2".into()).unwrap();
+    let preview = a.preview_profile_deletion("Profile 2".into(), vec![]).unwrap();
     a.begin_profile_deletion(preview).unwrap();
     a.finish_profile_deletion("Profile 2".into()).unwrap();
     advance(61_000);
@@ -3450,7 +3450,7 @@ fn deletion_round(kind: &str) {
     }
     a.live_delete_space("w".into(), "tmp".into()).unwrap();
     if kind == "profile" {
-        a.begin_profile_deletion(a.preview_profile_deletion("Profile 2".into()).unwrap())
+        a.begin_profile_deletion(a.preview_profile_deletion("Profile 2".into(), vec![]).unwrap())
             .unwrap();
         a.finish_profile_deletion("Profile 2".into()).unwrap();
         let local = h.store.replica_local().unwrap();
@@ -4940,7 +4940,7 @@ fn delete_around_archived_folder(outward: bool, action: &str) {
         "space" | "profile" => {
             a.live_delete_space("w".into(), "keep".into()).unwrap();
             if action == "profile" {
-                let preview = a.preview_profile_deletion("Profile 2".into()).unwrap();
+                let preview = a.preview_profile_deletion("Profile 2".into(), vec![]).unwrap();
                 a.begin_profile_deletion(preview).unwrap();
                 a.finish_profile_deletion("Profile 2".into()).unwrap();
             }
@@ -6524,7 +6524,7 @@ pub(super) fn delete_named_profile(a: &WorkspaceStore) {
     let directory = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
     a.show_space("w".into(), "home".into()).unwrap();
     a.live_delete_space("w".into(), "named".into()).unwrap();
-    let plan = a.preview_profile_deletion(directory.clone()).unwrap();
+    let plan = a.preview_profile_deletion(directory.clone(), vec![]).unwrap();
     a.begin_profile_deletion(plan).unwrap();
     a.finish_profile_deletion(directory).unwrap();
 }
@@ -6680,7 +6680,7 @@ fn remove_default(w: &WorkspaceStore) {
     for space in v.spaces.iter().filter(|s| s.profile.directory() == "Default") {
         w.live_delete_space("w".into(), space.id.clone()).unwrap();
     }
-    let plan = w.preview_profile_deletion("Default".into()).unwrap();
+    let plan = w.preview_profile_deletion("Default".into(), vec![]).unwrap();
     w.begin_profile_deletion(plan).unwrap();
     w.finish_profile_deletion("Default".into()).unwrap();
 }

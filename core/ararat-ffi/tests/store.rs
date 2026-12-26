@@ -113,7 +113,7 @@ fn logical_profile_ids_survive_registration_and_reopen_but_change_on_directory_r
     let first = WorkspaceStore::open(path.display().to_string()).unwrap();
     assert_eq!(first.logical_profile_id("Default".into()), Some(original.clone()));
     first.live_delete_space("w".into(), "space-work".into()).unwrap();
-    let old_preview = first.preview_profile_deletion("Default".into()).unwrap();
+    let old_preview = first.preview_profile_deletion("Default".into(), vec![]).unwrap();
     first.begin_profile_deletion(old_preview.clone()).unwrap();
     first.finish_profile_deletion("Default".into()).unwrap();
     first.register_regular_profiles(vec!["Default".into()]).unwrap();
@@ -190,7 +190,7 @@ fn web_store_extension_observations_cannot_recreate_a_deleted_or_forbidden_profi
         db.replace_web_store_extensions(profile.into(), vec![first.clone()]).unwrap();
     }
     let stale = open();
-    db.begin_profile_deletion(db.preview_profile_deletion("Unused".into()).unwrap()).unwrap();
+    db.begin_profile_deletion(db.preview_profile_deletion("Unused".into(), vec![]).unwrap()).unwrap();
     db.replace_web_store_extensions("Unused".into(), vec![late.clone()]).unwrap();
     db.drop_web_store_extensions("Unused".into()).unwrap();
     assert_eq!(db.web_store_extensions("Unused".into()), [first.metadata.clone()]);
@@ -225,7 +225,7 @@ fn profile_deletion_cancellation_keeps_data_and_releases_the_pending_slot() {
     db.live_delete_space("w".into(), "first-space".into()).unwrap();
     let stale = open();
     for registered in [true, false] {
-        db.begin_profile_deletion(db.preview_profile_deletion("First".into()).unwrap()).unwrap();
+        db.begin_profile_deletion(db.preview_profile_deletion("First".into(), vec![]).unwrap()).unwrap();
         assert!(db.cancel_profile_deletion("Second".into(), registered).is_err());
         db.cancel_profile_deletion("First".into(), registered).unwrap();
         let reopened = open();
@@ -234,12 +234,12 @@ fn profile_deletion_cancellation_keeps_data_and_releases_the_pending_slot() {
         assert!(reopened.finish_profile_deletion("First".into()).is_err());
         assert!(Store::open(&path).unwrap().1.items.contains_key(&archived));
         assert!(!reopened.snapshot("w".into()).archive.iter().any(|row| row.id == archived));
-        assert!(stale.begin_profile_deletion(stale.preview_profile_deletion("First".into()).unwrap()).is_err());
+        assert!(stale.begin_profile_deletion(stale.preview_profile_deletion("First".into(), vec![]).unwrap()).is_err());
         let conn = Connection::open(&path).unwrap();
         let body: String = conn.query_row("SELECT body FROM records WHERE kind = 'profile_name' AND id = 'First'", [], |row| row.get(0)).unwrap();
         assert!(body.contains("Personal"));
     }
-    db.begin_profile_deletion(db.preview_profile_deletion("Second".into()).unwrap()).unwrap();
+    db.begin_profile_deletion(db.preview_profile_deletion("Second".into(), vec![]).unwrap()).unwrap();
     db.finish_profile_deletion("Second".into()).unwrap();
 }
 
@@ -250,14 +250,47 @@ fn profile_deletion_accepts_the_preview_fallback_after_another_profile_becomes_m
     db.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     db.register_regular_profiles(vec!["Unused".into()]).unwrap();
     db.create_tab("w".into(), "https://work.example/".into()).unwrap();
-    let preview = db.preview_profile_deletion("Unused".into()).unwrap();
+    let preview = db.preview_profile_deletion("Unused".into(), vec![]).unwrap();
     assert_eq!(preview.fallback, "Default");
 
     db.show_space("other".into(), "space-home".into()).unwrap();
     db.create_tab("other".into(), "https://home.example/".into()).unwrap();
-    assert_eq!(db.preview_profile_deletion("Unused".into()).unwrap().fallback, "Profile 1");
+    assert_eq!(db.preview_profile_deletion("Unused".into(), vec![]).unwrap().fallback, "Profile 1");
     db.begin_profile_deletion(preview).unwrap();
     assert_eq!(db.pending_profile_deletion().unwrap().fallback, "Default");
+}
+
+#[test]
+fn profile_deletion_prefers_a_registered_fallback_and_replaces_one_that_is_lost() {
+    let path = fresh_db("profile-deletion-registered-fallback");
+    let open = || WorkspaceStore::open(path.display().to_string()).unwrap();
+    let db = open();
+    db.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
+    db.register_regular_profiles(vec!["Unused".into(), "No space".into()]).unwrap();
+    db.create_tab("w".into(), "https://work.example/".into()).unwrap();
+    let fallback = |registered: &[&str]| db.preview_profile_deletion("Unused".into(),
+        registered.iter().map(|id| id.to_string()).collect()).unwrap().fallback;
+    assert_eq!(fallback(&["Default", "Profile 1"]), "Default");
+    assert_eq!(fallback(&["Profile 1"]), "Profile 1");
+    assert_eq!(fallback(&["No space", "Unused"]), "Default");
+    assert!(db.resume_profile_deletion(vec![]).is_err());
+
+    db.begin_profile_deletion(db.preview_profile_deletion("Unused".into(), vec!["Profile 1".into()]).unwrap()).unwrap();
+    let resumed = |registered: &[&str]| {
+        let intent = db.resume_profile_deletion(registered.iter().map(|id| id.to_string()).collect()).unwrap();
+        assert_eq!(db.pending_profile_deletion(), Some(intent.clone()));
+        intent.fallback
+    };
+    assert_eq!(resumed(&["Default", "Profile 1"]), "Profile 1");
+    assert_eq!(resumed(&[]), "Profile 1");
+    assert_eq!(resumed(&["No space", "Unused"]), "Profile 1");
+    assert_eq!(resumed(&["Default"]), "Default");
+    drop(db);
+
+    let db = open();
+    assert_eq!(db.pending_profile_deletion().unwrap().fallback, "Default");
+    db.finish_profile_deletion("Unused".into()).unwrap();
+    assert!(db.pending_profile_deletion().is_none());
 }
 
 #[test]
@@ -266,7 +299,7 @@ fn profile_deletion_rejects_the_preview_fallback_after_it_loses_its_last_space()
     let db = WorkspaceStore::open(path.display().to_string()).unwrap();
     db.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     db.register_regular_profiles(vec!["Unused".into()]).unwrap();
-    let preview = db.preview_profile_deletion("Unused".into()).unwrap();
+    let preview = db.preview_profile_deletion("Unused".into(), vec![]).unwrap();
     assert_eq!(preview.fallback, "Default");
     db.live_delete_space("w".into(), "space-work".into()).unwrap();
     assert!(db.is_regular_profile_registered("Default".into()));
@@ -283,15 +316,15 @@ fn profile_deletion_resumes_after_reopen_and_keeps_the_workspace_items_and_journ
     let named = Profile::Named("Profile 1".into());
     let private = WorkspaceStore::open_private(Profile::Default);
     assert!(!private.is_regular_profile_registered("Default".into()));
-    assert!(private.preview_profile_deletion("Default".into()).is_err());
+    assert!(private.preview_profile_deletion("Default".into(), vec![]).is_err());
     let survivor = Destination::LittleWindow(named.clone());
     db.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     db.rename_profile("w".into(), "Default".into(), "Same name".into()).unwrap();
     db.rename_profile("w".into(), "Profile 1".into(), "Same name".into()).unwrap();
-    assert!(db.preview_profile_deletion("Default".into()).is_err());
+    assert!(db.preview_profile_deletion("Default".into(), vec![]).is_err());
     db.register_regular_profiles(vec!["Unused".into(), "../test".into(), "System Profile".into(), "Guest Profile".into()]).unwrap();
     assert_eq!(db.snapshot("w".into()).profiles.len(), 3);
-    let unused = db.preview_profile_deletion("Unused".into()).unwrap();
+    let unused = db.preview_profile_deletion("Unused".into(), vec![]).unwrap();
     db.begin_profile_deletion(unused).unwrap();
     db.finish_profile_deletion("Unused".into()).unwrap();
     db.set_archive_after("w".into(), "space-work".into(), ArchiveAfter::Days30).unwrap();
@@ -306,11 +339,11 @@ fn profile_deletion_resumes_after_reopen_and_keeps_the_workspace_items_and_journ
     db.select_item("w".into(), "tab-spec".into()).unwrap();
     db.set_folder_collapsed("w".into(), "folder-docs".into(), true).unwrap();
     db.live_delete_space("w".into(), "space-work".into()).unwrap();
-    let first_preview = db.preview_profile_deletion("Default".into()).unwrap();
+    let first_preview = db.preview_profile_deletion("Default".into(), vec![]).unwrap();
     assert_eq!(first_preview.rule_count, 1);
     db.add_rule("w".into(), Rule { id: "incoming".into(), conditions: vec![], destination: Destination::LittleWindow(Profile::Default), profile: named }).unwrap();
     assert!(db.begin_profile_deletion(first_preview).is_err());
-    let preview = db.preview_profile_deletion("Default".into()).unwrap();
+    let preview = db.preview_profile_deletion("Default".into(), vec![]).unwrap();
     assert_eq!(preview.fallback, "Profile 1");
     assert_eq!(preview.rule_count, 2);
     let stale = open();
@@ -361,7 +394,7 @@ fn profile_deletion_resumes_after_reopen_and_keeps_the_workspace_items_and_journ
     assert!(!late.applied && late.adopted.is_empty());
     db.register_regular_profiles(vec!["Default".into(), "Unused".into()]).unwrap();
     assert!(db.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).is_err());
-    assert!(db.preview_profile_deletion("Profile 1".into()).is_err());
+    assert!(db.preview_profile_deletion("Profile 1".into(), vec![]).is_err());
     let snapshot = db.snapshot("w".into());
     assert_eq!(snapshot.profiles.len(), 1);
     assert_eq!((snapshot.profiles[0].directory.as_str(), snapshot.profiles[0].name.as_str()), ("Profile 1", "Same name"));
@@ -400,7 +433,7 @@ fn profile_deletion_keeps_the_surviving_history_of_a_restored_tab() {
         .query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
     let before_restore = saved_items();
     assert!(db.restore_item("w".into(), "tab-spec".into(), None).is_err());
-    db.begin_profile_deletion(db.preview_profile_deletion("Default".into()).unwrap()).unwrap();
+    db.begin_profile_deletion(db.preview_profile_deletion("Default".into(), vec![]).unwrap()).unwrap();
     db.finish_profile_deletion("Default".into()).unwrap();
     db.restore_item("w".into(), "tab-spec".into(), Some("Profile 1".into())).unwrap();
     db.set_tab_url("w".into(), "tab-spec".into(), "https://survivor.example/".into()).unwrap();
@@ -437,7 +470,7 @@ fn profile_deletion_preserves_other_profiles_archived_under_a_reassigned_space()
     drop(disk);
     let db = WorkspaceStore::open(path.display().to_string()).unwrap();
     db.live_delete_space("w".into(), "space-work".into()).unwrap();
-    db.begin_profile_deletion(db.preview_profile_deletion("Default".into()).unwrap()).unwrap();
+    db.begin_profile_deletion(db.preview_profile_deletion("Default".into(), vec![]).unwrap()).unwrap();
     db.finish_profile_deletion("Default".into()).unwrap();
     let (_, ws) = Store::open(&path).unwrap();
     ws.check_tree().unwrap();
@@ -446,7 +479,7 @@ fn profile_deletion_preserves_other_profiles_archived_under_a_reassigned_space()
     assert_eq!(ws.items["space-free-archive"].membership.parent.as_deref(), Some("folder-docs"));
     assert_eq!(ws.archive_profile("space-free-archive").unwrap().directory(), "Empty");
     assert!(!db.snapshot("w".into()).archive.iter().any(|row| row.id == "space-free-archive"));
-    db.begin_profile_deletion(db.preview_profile_deletion("Empty".into()).unwrap()).unwrap();
+    db.begin_profile_deletion(db.preview_profile_deletion("Empty".into(), vec![]).unwrap()).unwrap();
     db.finish_profile_deletion("Empty".into()).unwrap();
     let (_, ws) = Store::open(&path).unwrap();
     ws.check_tree().unwrap();
