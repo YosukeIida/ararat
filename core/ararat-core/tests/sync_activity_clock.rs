@@ -495,3 +495,32 @@ fn a_hidden_future_time_sends_nothing() {
         assert_eq!(world.macs[mac].workspace.last_selected[&id] / 60_000, used);
     }
 }
+
+#[test]
+fn an_old_import_before_sampling_preserves_the_use_below_a_future_minute() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://used.test", 0);
+    let shown = open(&mut world, 0, "https://shown.test", 0);
+    world.settle().unwrap();
+    let future = local(&world, 2 * DAY) / 60_000;
+    send_uncorrected(&mut world, 0, &id, future);
+    pass(&mut world, DAY);
+    select(&mut world, 0, &id, 2 * DAY);
+    select(&mut world, 0, &shown, 2 * DAY);
+    world.settle().unwrap();
+    let used = world.clock / 60_000;
+    world.reopen(0);
+    *world.macs[0].pins.0.relay.lock().unwrap() = None;
+    import_again(&mut world, 0, 2 * DAY, &id, DAY);
+    pass(&mut world, HOUR);
+    tick(&mut world, 0, 2 * DAY).unwrap();
+    assert_eq!(archived(&world, &id), [false, false]);
+    world.settle().unwrap();
+    assert_eq!(shared(&world, 1, &id), future);
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.last_selected[&id] / 60_000, used);
+    }
+    tick(&mut world, 1, 0).unwrap();
+    world.settle().unwrap();
+    assert_eq!(archived(&world, &id), [false, false]);
+}
