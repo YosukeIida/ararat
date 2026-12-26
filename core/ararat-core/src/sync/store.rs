@@ -480,13 +480,32 @@ pub(crate) fn write_at(
         if ops.iter().all(local_only) {
             return storage::write_ops(tx, ops, true);
         }
-        if let Some(before) = selection_view(tx, ops)? {
-            let mut after = before.clone();
-            for op in ops { after.apply(op); }
-            storage::write_ops(tx, ops, true)?;
-            return super::replica::capture(tx, &before, &after, storage.and_then(|p| p.clock()), imported);
+        let mut ops = std::borrow::Cow::Borrowed(ops);
+        let mut imported = imported;
+        let sample = storage.and_then(PinStorage::relay_sample);
+        let reading = sample.as_ref().map(|s| s.reading.clone()).or_else(|| storage.and_then(PinStorage::clock));
+        if let Some(sample) = &sample {
+            let minute = sample.relay_millis / 60_000;
+            for i in 0..ops.len() {
+                if let Op::Put(Record::LastSelected { item, at }) = &ops[i] {
+                    let age = imported.map_or(0, |wall| (wall / 60_000).saturating_sub(at / 60_000));
+                    let corrected = minute.saturating_sub(age);
+                    if corrected != at / 60_000 {
+                        let op = Op::Put(Record::LastSelected { item: item.clone(), at: corrected * 60_000 });
+                        ops.to_mut()[i] = op;
+                    }
+                }
+            }
+            imported = imported.map(|_| sample.relay_millis);
         }
-        return write_captured(tx, ops, storage, imported);
+        let activity = reading.map(|reading| (reading, if sample.is_none() { &*ops } else { &[] }));
+        if let Some(before) = selection_view(tx, &ops)? {
+            let mut after = before.clone();
+            for op in ops.iter() { after.apply(op); }
+            storage::write_ops(tx, &ops, true)?;
+            return super::replica::capture(tx, &before, &after, activity, imported);
+        }
+        return write_captured(tx, &ops, activity, imported);
     }
     write_edits(tx, ops, storage)?;
     if ops.iter().all(local_only) { return Ok(()); }
@@ -496,12 +515,12 @@ pub(crate) fn write_at(
 pub(in crate::sync) fn write_captured(
     tx: &Transaction<'_>,
     ops: &[Op],
-    storage: Option<&dyn PinStorage>,
+    activity: Option<(super::clock::Reading, &[Op])>,
     imported: Option<u64>,
 ) -> Result<()> {
     let before = storage::load(tx)?;
     storage::write_ops(tx, ops, true)?;
-    super::replica::capture(tx, &before, &storage::load(tx)?, storage.and_then(|p| p.clock()), imported)
+    super::replica::capture(tx, &before, &storage::load(tx)?, activity, imported)
 }
 
 fn queued_clear(db: &Connection) -> Result<Vec<String>> {

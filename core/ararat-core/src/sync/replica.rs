@@ -1084,7 +1084,7 @@ impl<'a> Replica<'a> {
         self.state().workspace(local)
     }
     pub fn queue_workspace(&mut self, before: &Workspace, after: &Workspace) -> Result<()> {
-        if let Some(intent) = changes(before, after, &BTreeSet::new(), self.pins.clock())? {
+        if let Some(intent) = changes(before, after, &BTreeSet::new(), self.pins.clock().map(|r| (r, &[][..])))? {
             self.image.queue.push_back(intent);
             self.save()?;
         }
@@ -1424,8 +1424,14 @@ fn changes(
     before: &Workspace,
     after: &Workspace,
     excluded: &BTreeSet<Key>,
-    reading: Option<super::clock::Reading>,
+    activity: Option<(super::clock::Reading, &[crate::model::Op])>,
 ) -> Result<Option<Intent>> {
+    let (reading, unsampled) = activity.unzip();
+    let unsampled = unsampled.unwrap_or_default();
+    let visits: BTreeSet<_> = unsampled.iter().filter_map(|op| match op {
+        crate::model::Op::Put(crate::model::Record::LastSelected { item, .. }) => Some(item),
+        _ => None,
+    }).collect();
     let old = records::project(before)?;
     let new = records::project(after)?;
     let mut archived = BTreeSet::new();
@@ -1433,12 +1439,13 @@ fn changes(
     let mut ops = vec![];
     let mut prior = vec![];
     for key in keys {
+        let unsampled_visit = key.kind == "last_selected" && visits.contains(&key.id);
         let restored = key.kind == "last_selected" && new.contains_key(key)
             && before.is_archived(&key.id) && !after.is_archived(&key.id) && {
                 let item = Key::v1("item", &key.id);
                 item_body(&item, old.get(&item).map(Vec::as_slice))?.is_some_and(|i| i.state == records::ItemState::Archived)
             };
-        if excluded.contains(key) || !restored && old.get(key) == new.get(key) {
+        if excluded.contains(key) || !restored && !unsampled_visit && old.get(key) == new.get(key) {
             continue;
         }
         records::Edit::between(key.clone(), old.get(key).cloned(), new.get(key).cloned())?;
@@ -1499,14 +1506,47 @@ fn enqueue_captured(db: &Connection, intent: &Intent) -> Result<()> {
     Ok(())
 }
 
+fn combine_visits(db: &Connection, intent: &mut Intent) -> Result<()> {
+    let Action::Capture { reading: Some(now), imported_at: None, .. } = &intent.action else { return Ok(()) };
+    let minute = &intent.ops[0].body;
+    let same_minute = |op: &Operation| op.key.kind == "last_selected" && op.verb == Verb::Put && &op.body == minute;
+    if !intent.ops.iter().all(same_minute) { return Ok(()); }
+    let mut stmt = db.prepare_cached("SELECT ordinal,intent FROM sync_outbox WHERE status='state' ORDER BY ordinal DESC")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let ordinal: i64 = row.get(0)?;
+        let Ok(mut prior) = unpack::<Intent>(&row.get::<_, Vec<u8>>(1)?) else { break };
+        let Action::Capture { reading: Some(last), imported_at: None, .. } = &prior.action else { break };
+        if last.boot != now.boot || last.monotonic_millis > now.monotonic_millis
+            || prior.ops.len() != prior.before.len() || !prior.ops.iter().all(same_minute)
+        {
+            break;
+        }
+        let count = prior.ops.len();
+        for i in (0..count).rev() {
+            if let Some(j) = intent.ops.iter().position(|op| op == &prior.ops[i]) {
+                intent.before[j] = prior.before[i].clone();
+                prior.remove_op(i);
+            }
+        }
+        if prior.ops.is_empty() {
+            db.execute("DELETE FROM sync_outbox WHERE ordinal=?1", [ordinal])?;
+        } else if prior.ops.len() < count {
+            db.execute("UPDATE sync_outbox SET intent=?1 WHERE ordinal=?2", params![pack(&prior)?, ordinal])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn capture(
     db: &Connection,
     before: &Workspace,
     after: &Workspace,
-    reading: Option<super::clock::Reading>,
+    activity: Option<(super::clock::Reading, &[crate::model::Op])>,
     imported: Option<u64>,
 ) -> Result<()> {
-    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, reading.clone())? {
+    let unsampled = activity.as_ref().is_some_and(|(_, ops)| !ops.is_empty());
+    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, activity.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
             && (before.is_archived(&op.key.id) || after.is_archived(&op.key.id)))
         {
@@ -1527,11 +1567,12 @@ pub(super) fn capture(
                 if let Action::Capture { restored, .. } = &mut intent.action {
                     *restored = ids;
                 } else {
-                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids, imported_at: None };
+                    intent.action = Action::Capture { reading: activity.map(|a| a.0), archived: BTreeSet::new(), restored: ids, imported_at: None };
                 }
             }
         }
         if let Action::Capture { imported_at, .. } = &mut intent.action { *imported_at = imported; }
+        if unsampled { combine_visits(db, &mut intent)?; }
         enqueue_captured(db, &intent)?;
     }
     Ok(())

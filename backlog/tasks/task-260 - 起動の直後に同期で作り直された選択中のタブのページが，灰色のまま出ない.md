@@ -1,10 +1,12 @@
 ---
 id: TASK-260
 title: 起動の直後に同期で作り直された選択中のタブのページが，灰色のまま出ない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T11:30:14Z'
-labels: []
+updated_date: '2026-12-26T11:41:44Z'
+labels:
+  - unit:blank-after-launch
 dependencies: []
 priority: medium
 ordinal: 266000
@@ -20,3 +22,11 @@ preview.5 の候補の VM（data/gate031-hand/result.md の不具合 1，画像 
 <!-- AC:BEGIN -->
 - [ ] #1 起動の直後に選択中のタブが作り直されても，クリックせずにページが出る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: blank-after-launch（Claude）が始めた．preview.5 の後に統合する
+
+2026-12-26: 原因と直しが届いた（blank-after-launch，e409caf0，reports/blank-after-launch-final.txt）．ページを開いている途中に，選択中のタブが作り直されると，新しいページを開く合図が捨てられる．長い名前や保留の編集は要らない．製品 +11/-2 行．公開の後に，全試験を流して統合し，VM で見る
+<!-- SECTION:NOTES:END -->

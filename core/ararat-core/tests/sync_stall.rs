@@ -1161,6 +1161,7 @@ fn shortening_an_address_releases_the_tab_and_its_activity() {
 fn retrying_a_held_address_does_not_advance_the_writer() {
     let mut world = World::new(2);
     let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "a".repeat(1_049_000)));
+    world.macs[0].reload();
     assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
     let before = world.macs[0].local();
     let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
