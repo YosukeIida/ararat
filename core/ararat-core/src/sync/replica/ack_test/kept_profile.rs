@@ -1187,3 +1187,141 @@ fn kept_archive_moved_to_another_archive_follows_the_answer() -> Result<()> {
     }
     Ok(())
 }
+
+enum Join { Creator, Pairing, Rejoin, Kept }
+
+fn install_after(join: &Join, edit: impl FnOnce(&mut Workspace) -> Vec<crate::model::Op>) -> Result<(Workspace, Workspace, Result<()>)> {
+    let genesis = crate::sync::membership::Genesis::generate("https://example.com".into(), [43; 16])?;
+    let epoch = genesis.epoch()?;
+    let mut base = workspace();
+    base.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+    base.create_tab("w", "https://pinned.test/").unwrap();
+    let pinned = base.selected("w").unwrap().to_owned();
+    base.move_item(&pinned, "folder", 0, false).unwrap();
+    base.create_tab("w", "https://archived.test/").unwrap();
+    let archived = base.selected("w").unwrap().to_owned();
+    base.archive_item(&archived).unwrap();
+    base.create_tab("w", "https://today.test/").unwrap();
+    let mut shared = if matches!(join, Join::Kept) { retire(&base) } else { base.clone() };
+    if !matches!(join, Join::Kept) { shared.create_tab("w", "https://peer.test/").unwrap(); }
+    let (prior, mut state) = states(&base, &shared)?;
+    if matches!(join, Join::Creator) { state = State::default(); }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(base.to_ops())?;
+    let rejoin = matches!(join, Join::Rejoin | Join::Kept);
+    if rejoin {
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, Map::default(), prior)?;
+    }
+    let store = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap().0;
+    if rejoin {
+        store.with_replica(|mac| { mac.image.removed = true; mac.save() })?;
+    }
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (m, directory, _) = initial();
+    let other = public_key(&[46; 32]);
+    let pin = StatePin::from_trusted(&encode(&m.sign(&A)?), vec![(public_key(&A), [1; 16]), (other, [2; 16])], &directory, digest(&other))?;
+    let pairing = matches!(join, Join::Pairing).then_some(([3; 32], Some(epoch.roster())));
+    let creator = Creator { pairing, pin, directory, map: Map::default(), state, group: [42; 16], client: &client };
+    let choices = if matches!(join, Join::Kept) { answer(7) } else { Choices::default() };
+    let review = creator.preview(&backup, &choices)?;
+    assert!(review.ready(), "{:?} {:?}", review.conflicts, review.too_large);
+    let mut edited = store.replica_local()?;
+    let before = edited.clone();
+    let ops = edit(&mut edited);
+    assert!(!ops.is_empty() && edited != before, "the edit did nothing");
+    store.write_confirmed(ops)?;
+    let edited = store.replica_local()?;
+    let result = creator.install_as(&store, &backup, &review.choices, review.approved_content, if rejoin { Some(&[]) } else { None });
+    assert_eq!(store.replica_active(), result.is_ok() || rejoin);
+    Ok((edited, store.replica_local()?, result))
+}
+
+fn find(w: &Workspace, want: &str) -> String {
+    use crate::model::ItemKind;
+    w.items.values().find(|i| matches!(&i.kind, ItemKind::Tab { url, .. } if url == want)).unwrap().id.clone()
+}
+
+fn retitle(w: &mut Workspace, url: &str) -> Vec<crate::model::Op> {
+    use crate::model::{ItemKind, Op, Record};
+    let id = find(w, url);
+    let mut item = w.items[&id].clone();
+    let ItemKind::Tab { saved_title, .. } = &mut item.kind else { unreachable!() };
+    *saved_title = Some("New page title".into());
+    let op = Op::Put(Record::Item(item));
+    w.apply(&op);
+    vec![op]
+}
+
+type Edit = fn(&mut Workspace) -> Vec<crate::model::Op>;
+
+#[test]
+fn browsing_after_approval_installs_the_latest_pages() -> Result<()> {
+    use crate::model::{Op, Record};
+    let edits: &[(&str, Edit)] = &[
+        ("activity", |w| { let id = find(w, "https://today.test/"); let op = Op::Put(Record::LastSelected { item: id, at: 1_900_000_000_000 }); w.apply(&op); vec![op] }),
+        ("select", |w| { let id = find(w, "https://pinned.test/"); w.select_item_at("w", &id, 1_900_000_000_000).unwrap() }),
+        ("page title today", |w| retitle(w, "https://today.test/")),
+        ("page title pinned", |w| retitle(w, "https://pinned.test/")),
+        ("page title archived", |w| retitle(w, "https://archived.test/")),
+        ("window", |w| w.set_window_presentation("w", Some(crate::model::LittleWindowFrame { x: 1.0, y: 2.0, width: 700.0, height: 500.0 }), 300.0, true).unwrap()),
+        ("collapse folder", |w| w.set_folder_collapsed("folder", true).unwrap()),
+        ("collapse section", |w| w.set_section_collapsed("home", true).unwrap()),
+    ];
+    for join in [Join::Creator, Join::Pairing, Join::Rejoin, Join::Kept] {
+        for (name, edit) in edits {
+            let (before, after, result) = install_after(&join, edit)?;
+            assert_eq!(result, Ok(()), "{name}");
+            let pages = |w: &Workspace| w.items.values().filter_map(|i| match &i.kind {
+                crate::model::ItemKind::Tab { url, saved_title } => Some((url.clone(), saved_title.clone())),
+                _ => None,
+            }).collect::<BTreeSet<_>>();
+            assert!(pages(&before).is_subset(&pages(&after)), "{name}");
+            for (id, at) in &before.last_selected {
+                assert!(after.last_selected.get(id).is_some_and(|new| new / 60_000 >= at / 60_000), "{name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_the_workspace_after_approval_requires_another_review() -> Result<()> {
+    use crate::model::{Op, Record};
+    let edits: &[(&str, Edit)] = &[
+        ("navigate pinned", |w| { let id = find(w, "https://pinned.test/"); w.set_tab_url(&id, "https://moved.test/").unwrap() }),
+        ("open", |w| w.create_tab("w", "https://new.test/").unwrap()),
+        ("archive", |w| { let id = find(w, "https://today.test/"); w.archive_item(&id).unwrap() }),
+        ("restore", |w| { let id = find(w, "https://archived.test/"); w.restore_item("w", &id).unwrap() }),
+        ("delete archived", |w| { let id = find(w, "https://archived.test/"); w.delete_archive_item(&id).unwrap() }),
+        ("move", |w| { let id = find(w, "https://today.test/"); w.move_item(&id, "home:pinned", 0, false).unwrap() }),
+        ("rename tab", |w| { let id = find(w, "https://today.test/"); w.rename_tab(&id, "Mine").unwrap() }),
+        ("rename folder", |w| w.rename_folder("folder", "Mine").unwrap()),
+        ("create folder", |w| w.create_folder("second", "Second", "home:pinned", 0, &[]).unwrap()),
+        ("delete folder", |w| w.delete_folder("folder").unwrap()),
+        ("split", |w| { let id = find(w, "https://today.test/"); w.add_split_pane(&id, SplitSide::Right).unwrap().0 }),
+        ("rename space", |w| w.rename_space("home", "Mine").unwrap()),
+        ("space icon", |w| w.set_space_icon("home", Some("star".into())).unwrap()),
+        ("move space", |w| w.move_space("home", 2).unwrap()),
+        ("create space", |w| w.create_space("w", "Second", "second").unwrap()),
+        ("delete space", |w| w.delete_space("extra").unwrap()),
+        ("rename profile", |w| vec![w.rename_profile("Default".into(), "Mine").unwrap()]),
+        ("archive after", |w| w.set_archive_after(crate::model::Profile::Default, crate::model::ArchiveAfter::Days30)),
+        ("theme", |w| w.set_theme(crate::model::Theme::Dark)),
+        ("shortcut", |w| { let op = Op::Put(Record::KeyBinding { command: "new_tab".into(), key: None }); w.apply(&op); vec![op] }),
+        ("link rule", |w| w.add_rule(crate::routing::Rule { id: "rule".into(), conditions: vec![crate::routing::UrlCondition { style: crate::routing::MatchStyle::Contains, text: "x.test".into() }], destination: crate::routing::Destination::Space(crate::routing::SpaceTarget::MostRecent), profile: crate::model::Profile::Default }).unwrap()),
+    ];
+    for join in [Join::Pairing, Join::Kept] {
+        for (name, edit) in edits {
+            let (before, after, result) = install_after(&join, edit)?;
+            assert!(result.is_err(), "{name}");
+            assert!(before == after, "{name}");
+        }
+    }
+    Ok(())
+}

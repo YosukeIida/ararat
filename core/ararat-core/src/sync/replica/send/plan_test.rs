@@ -295,3 +295,112 @@ fn deletion_waits_for_held_items_below_shared_folders() -> Result<()> {
     assert!(!mac.waits_for(folder_deletion, &BTreeSet::from(["below".into()]), &local)?);
     Ok(())
 }
+
+fn folder_send(members: u8, count: usize) -> Result<Option<bool>> {
+    use crate::model::{ItemKind, ProfileId, ProfileName};
+    use crate::sync::initial::{Choices, publication_operations, remote_records, replica_preview};
+    let mut base = Workspace::default();
+    base.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    base.profile_names.insert("Default".into(), ProfileName { name: "Home".into(), user_renamed: true });
+    base.create_space("w", "Home", "home").unwrap();
+    base.create_space("w", "Extra", "extra").unwrap();
+    base.create_tab("w", "https://example.com/").unwrap();
+    let tab = base.selected("w").unwrap().to_owned();
+    base.profile_bindings.insert("Profile 1".into(), ProfileId([5; 16]));
+    base.profile_names.insert("Profile 1".into(), base.profile_names["Default"].clone());
+    for op in base.create_space_in_profile_ops("Live", "live", "Profile 1").unwrap() {
+        base.apply(&op);
+    }
+    base.create_folder("folder", "Docs", "extra:pinned", 0, std::slice::from_ref(&tab)).unwrap();
+    for i in 1..count {
+        let mut item = base.items[&tab].clone();
+        item.id = format!("tab-{i:05}");
+        item.title = Some(format!("Pinned article {i}"));
+        item.membership.order = format!("V{i:08}z");
+        item.kind = ItemKind::Tab {
+            url: format!("https://example.com/articles/{}", item.id),
+            saved_title: Some(format!("Article number {}", item.id)),
+        };
+        base.last_selected.insert(item.id.clone(), 1_800_000_000_000);
+        base.items.insert(item.id.clone(), item);
+    }
+    let mut shared = base.clone();
+    shared.delete_space("extra").unwrap();
+    shared.delete_space("home").unwrap();
+    shared.profile_names.remove("Default");
+    shared.profile_bindings.remove("Default");
+    shared.retired_profiles.insert(ProfileId([4; 16]));
+    let mut state = State::default();
+    let mut seen: Vec<merge::Dot> = vec![];
+    let dot = |n: u8, seq| merge::Dot { epoch: 1, device: [n; 32], incarnation: [n + 100; 16], seq };
+    let publish = |state: &mut State, before: &Workspace, after: &Workspace, dot: merge::Dot, seen: &[merge::Dot], millis| -> Result<()> {
+        let clock = Clock { millis, counter: 0, device: dot.device };
+        let current = remote_records(state);
+        let mut fields = vec![];
+        for op in publication_operations(changes(before, after, &BTreeSet::new(), None)?.unwrap().ops, &current, clock)? {
+            fields.extend(records::expand(&op, current.get(&op.key).map(Vec::as_slice))?);
+        }
+        state.merge_verified(dot, seen, clock, fields)
+    };
+    for n in 3..members {
+        state.advance_verified(dot(n, 1), &[], Clock { millis: 1, counter: 0, device: [n; 32] })?;
+        seen.push(dot(n, 1));
+    }
+    publish(&mut state, &Workspace::default(), &base, dot(1, 1), &seen, 1_800_000_000_000)?;
+    seen.push(dot(1, 1));
+    let prior = state.clone();
+    publish(&mut state, &base, &shared, dot(2, 1), &seen, 1_800_000_000_001)?;
+    seen.push(dot(2, 1));
+    let mut choices = Choices::default();
+    choices.kept.insert(crate::sync::wire::hex(&[4; 16]), crate::sync::wire::hex(&[7; 16]));
+    let review = replica_preview([42; 16], &base, &choices, &state, Some(&prior))?;
+    assert!(review.conflicts.is_empty());
+
+    let db = Connection::open_in_memory()?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let me = mac.image.pin.stored.local;
+    for n in 1..members { mac.image.pin.stored.members.push(([n; 32], [n + 100; 16])); }
+    mac.image.pin.stored.members.sort();
+    let mut parent = mac.image.pin.manifest()?;
+    parent.positions = array(seen.iter().map(|d| array([bytes(d.device), bytes(d.incarnation), uint(d.seq), bytes([0; 32])])));
+    mac.image.state = state;
+    let moved = |key: &Key| matches!(key.kind.as_str(), "item" | "last_selected") && (key.id == "folder" || key.id == tab || key.id.starts_with("tab-"));
+    let expand = |rows: Vec<Operation>, state: &State, clock| -> Result<Vec<Operation>> {
+        let current = remote_records(state);
+        let mut fields = vec![];
+        for op in publication_operations(rows, &current, clock)? {
+            fields.extend(records::expand(&op, current.get(&op.key).map(Vec::as_slice))?);
+        }
+        Ok(fields)
+    };
+    if !review.ready() { return Ok(None); }
+    let (rows, rest): (Vec<_>, Vec<_>) = review.batches.iter().flatten().cloned().partition(|op| moved(&op.key));
+    assert_eq!(rows.iter().filter(|op| op.key.kind == "item").count(), count + 1);
+    let (dot, deps) = mac.image.next_position(&parent)?;
+    let clock = mac.image.state.high_water().advance(None, 1_800_000_100_000, me)?;
+    let fields = expand(rest, &mac.image.state, clock)?;
+    mac.image.state.merge_verified(dot, &deps, clock, fields)?;
+    seen.push(dot);
+    seen.sort_by_key(|d| d.device);
+    parent.positions = array(seen.iter().map(|d| array([bytes(d.device), bytes(d.incarnation), uint(d.seq), bytes([0; 32])])));
+    let clock = mac.image.state.high_water().advance(None, 1_800_000_200_000, me)?;
+    let fields = expand(rows, &mac.image.state, clock)?;
+    let intent = Intent {
+        history: BTreeMap::new(), edits: BTreeMap::new(), plan: Plan::Open, id: [1; 16], ops: vec![], before: vec![],
+        references: vec![], action: Action::Edit, local: BTreeMap::new(), expires: 0,
+    };
+    let keys = ItemKeys::new(&[2; 32], [42; 16], 1);
+    let packet = mac.image.prepare(&keys, None, &parent, &intent, fields, clock)?;
+    Ok(Some(packet.fits(&mac.image.pin, 0)?))
+}
+
+#[test]
+fn an_approved_folder_move_fits_in_one_send() -> Result<()> {
+    for (members, count) in [(3, 401), (5, 288), (8, 224)] {
+        assert_eq!(folder_send(members, count)?, Some(true), "{members} Macs, {count} tabs");
+    }
+    assert_ne!(folder_send(8, 339)?, Some(false), "approved a folder that the sender holds");
+    Ok(())
+}
