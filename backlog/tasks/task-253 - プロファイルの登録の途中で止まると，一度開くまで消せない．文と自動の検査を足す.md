@@ -1,0 +1,23 @@
+---
+id: TASK-253
+title: プロファイルの登録の途中で止まると，一度開くまで消せない．文と自動の検査を足す
+status: To Do
+assignee: []
+created_date: '2026-12-26T07:22:16Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 259000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-248 のレビュー（reports/delete-unopened-review-2-final.txt の (b)）で見つかった．データは消えず，同期も止まらない．1. 登録の途中（最大 10 秒）で強制終了すると，ファイルはあるが登録が無い状態になり，Delete Profile が断られる．「New Space…」でそのプロファイルに Space を作って開けば消せる見込み．2. 履歴の印を書いている瞬間は一度だけ断られることがある．3. 自動の VM の検査（ProfileDeleteCheck）に，ディレクトリはあるが登録が無い Sync-… の場合が無い
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 断る時の文が，一度開いてから消すことを案内する
+- [ ] #2 ProfileDeleteCheck が，登録の無い Sync-… のプロファイルを消す
+<!-- AC:END -->
