@@ -13,11 +13,15 @@ pub enum Receive<'a, 'db> {
     Full(&'a mut Replica<'db>),
 }
 
-fn eligible(db: &Connection, pins: &dyn PinStorage, previous: &[u8], clock: impl FnOnce() -> Result<u64>) -> Result<Option<(Image, u64)>> {
-    let (slot, raw, anchor): (i64, Vec<u8>, Vec<u8>) = db.query_row(
+fn latest(db: &Connection) -> Result<(i64, Vec<u8>, Vec<u8>)> {
+    Ok(db.query_row(
         "SELECT slot,image,anchor FROM sync_replica ORDER BY slot DESC LIMIT 1",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    )?)
+}
+
+fn eligible(db: &Connection, pins: &dyn PinStorage, previous: &[u8], clock: impl FnOnce() -> Result<u64>) -> Result<Option<(Image, u64)>> {
+    let (slot, raw, anchor) = latest(db)?;
     if slot != 0 || previous != anchor || pins.read()?.as_ref() != Some(&anchor) {
         return Ok(None);
     }
@@ -45,7 +49,61 @@ fn unchanged(image: &Image, reply: &Value) -> Result<bool> {
         && hash_value("manifest", head) == image.pin.hash())
 }
 
+fn schedule_image(db: &Connection, pins: &dyn PinStorage, previous: &[u8]) -> Result<Option<Image>> {
+    let tx = db.unchecked_transaction()?;
+    let (slot, raw, anchor) = latest(&tx)?;
+    if slot != 0 || previous != anchor {
+        return Ok(None);
+    }
+    let (mut image, ids, _, root, _): (Image, Vec<Group>, u64, Digest, journal::Refresh) = unpack(&raw)?;
+    if !ids.is_empty() || image.attempt.is_some() || image.receipt.is_some()
+        || image.removed || image.replaced_by.is_some() || !matches!(image.recovery, Recovery::Normal)
+        || image.anchor(&raw)? != anchor || Rows::verify_root(&tx, root).is_err()
+    {
+        return Ok(None);
+    }
+    tx.commit()?;
+    if pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)? {
+        return Err(invalid("Restored sync writer"));
+    }
+    image.import_pending(db)?;
+    Ok(Some(image))
+}
+
+pub(super) fn schedule(
+    db: &Connection, pins: &dyn PinStorage, verified: &VerifiedMap, previous: Option<&[u8]>,
+    resumed: bool, clock: impl FnOnce() -> Result<u64>,
+) -> Result<Option<u64>> {
+    let clock = std::cell::LazyCell::new(clock);
+    if !resumed && let Some(anchor) = previous {
+        let version = || db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0));
+        let before = version()?;
+        if let Some(mut image) = schedule_image(db, pins, anchor)? {
+            if !image.queue.iter().any(Intent::sendable_edit) { return Ok(None); }
+            let now = clock.clone()?;
+            if version()? == before && pins.read()?.as_deref() == Some(anchor) {
+                return Ok(image.schedule(db, now, false)?.map(|at| at.saturating_sub(now)));
+            }
+        }
+    }
+    let mut replica = Replica::load_writer(db, pins, false, Some(verified))?;
+    if replica.retired() || replica.review().is_some() || replica.forked()
+        || !resumed && !replica.has_sendable_edits()
+    {
+        return Ok(None);
+    }
+    let now = clock.clone()?;
+    Ok(replica.schedule(now, resumed)?.map(|at| at.saturating_sub(now)))
+}
+
 impl Store {
+    pub fn schedule_replica(&self, resumed: bool, clock: impl FnOnce() -> Result<u64>) -> Result<Option<u64>> {
+        self.with_replica_connection(|db, pins| {
+            let previous = self.last_receive.lock().unwrap().anchor.clone();
+            schedule(db, pins, &self.verified_map, previous.as_deref(), resumed, clock)
+        })
+    }
+
     pub fn poll_replica<T>(
         &self, client: &Client<'_>, content: &Digest, read: &Digest, epoch: u64, periodic: bool,
         run: impl FnOnce(Receive<'_, '_>) -> Result<T>,

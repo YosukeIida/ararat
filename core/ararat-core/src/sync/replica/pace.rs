@@ -116,15 +116,7 @@ impl Replica<'_> {
     }
 
     pub fn schedule(&mut self, now: u64, resumed: bool) -> Result<Option<u64>> {
-        self.import_pending()?;
-        let mut pace = Pace::load(self.db)?.unwrap_or_default();
-        if resumed {
-            pace.budget = None;
-            pace.jitter_until = resume_at(now)?;
-        }
-        let due = pace.observe(&self.image, now);
-        pace.save(self.db)?;
-        Ok(due)
+        self.image.schedule(self.db, now, resumed)
     }
 
     pub fn send_status(&self) -> Result<SendStatus> {
@@ -133,6 +125,18 @@ impl Replica<'_> {
 }
 
 impl Image {
+    pub(super) fn schedule(&mut self, db: &Connection, now: u64, resumed: bool) -> Result<Option<u64>> {
+        self.import_pending(db)?;
+        let mut pace = Pace::load(db)?.unwrap_or_default();
+        if resumed {
+            pace.budget = None;
+            pace.jitter_until = resume_at(now)?;
+        }
+        let due = pace.observe(self, now);
+        pace.save(db)?;
+        Ok(due)
+    }
+
     pub(super) fn send_status(&self, db: &Connection) -> Result<SendStatus> {
         let daily = db
             .query_row(
