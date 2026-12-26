@@ -1166,7 +1166,13 @@ fn preview_state(
                         }
                     }
                 }
-                let stranded = rejoin.stranded.contains(&key.id) && right["state"] == "archived";
+                let stranded = rejoin.stranded.contains(&key.id) && left["state"] == "archived" && right["state"] == "archived";
+                if stranded && rejoin.restored.contains_key(&key.id)
+                    && matches!(local_items[&key.id].kind, ItemBodyKind::Split { .. })
+                    && !remote_refs.accepts(&key.id, &Body::Item(remote_items[&key.id].clone()), None)
+                {
+                    right["membership"] = left["membership"].clone();
+                }
                 if shared_archive.contains(&key.id) || stranded {
                     for field in ["membership", "source_today"] {
                         left[field] = right[field].clone();

@@ -3008,3 +3008,64 @@ fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
 }
 
 mod kept_profile;
+
+#[test]
+fn rejoin_restored_split_after_one_pane_moved_and_space_disappeared() -> Result<()> {
+    let mut base = rejoin_workspace();
+    let a = base.selected("w").unwrap().to_owned();
+    let split = base.add_split_pane(&a, crate::model::SplitSide::Right).unwrap().1;
+    base.set_tab_url(&split.pane, "https://second.test/").unwrap();
+    base.archive_item(&split.split).unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &base, 1, None)?;
+    let mut local = base.clone();
+    local.restore_item("w", &split.split).unwrap();
+    use crate::sync::initial::{Choice, Resolution, publication_operations, remote_records, replica_preview};
+    for rebuild in [false, true] {
+        let mut shared = local.clone();
+        if rebuild {
+            shared.separate_pane(&a).unwrap();
+            shared.make_split(&a, &split.pane, crate::model::SplitSide::Right).unwrap();
+        } else {
+            shared.add_split_pane(&a, crate::model::SplitSide::Right).unwrap();
+        }
+        let mut remote = prior.clone();
+        publish_rejoin(&mut remote, &base, &shared, 2, None)?;
+        let before = shared.clone();
+        shared.move_item(&a, "home:pinned", 0, false).unwrap();
+        publish_rejoin(&mut remote, &before, &shared, 3, None)?;
+        let before = shared.clone();
+        shared.delete_space("extra").unwrap();
+        publish_rejoin(&mut remote, &before, &shared, 4, None)?;
+        let preview = |answers: &crate::sync::initial::Choices| replica_preview([1; 16], &local, answers, &remote, Some(&prior));
+        let review = preview(&Default::default())?;
+        for choice in [Choice::Local, Choice::Remote] {
+            let mut answers = review.choices.clone();
+            for q in &review.conflicts {
+                answers.values.push(Resolution { key: q.key.clone(), field: q.field.clone(), choice });
+            }
+            let ready = preview(&answers)?;
+            assert!(ready.ready());
+            let mut after = remote.clone();
+            for (seq, batch) in (5..).zip(ready.batches) {
+                let device = [1; 32];
+                let clock = Clock { millis: seq, counter: 0, device };
+                let current = remote_records(&after);
+                let mut fields = vec![];
+                for op in publication_operations(batch, &current, clock)? {
+                    fields.extend(records::expand(&op, current.get(&op.key).map(Vec::as_slice))?);
+                }
+                after.merge_verified(Dot { epoch: 1, device, seq }.into(), &[], clock, fields)?;
+            }
+            let joined = after.workspace(&shared)?;
+            joined.check_tree().unwrap();
+            for tab in shared.items.values().filter(|i| matches!(i.kind, crate::model::ItemKind::Tab { .. })) {
+                assert_eq!(joined.items[&tab.id].kind, tab.kind);
+            }
+            for id in [&a, &split.pane] {
+                assert_eq!(joined.items[&ready.mapping.id(id)].kind, local.items[id].kind);
+            }
+        }
+    }
+    Ok(())
+}
