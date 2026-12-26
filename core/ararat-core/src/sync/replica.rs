@@ -167,13 +167,6 @@ impl Intent {
             .map(|(op, _)| &op.key)
     }
 
-    fn reopens(&self, key: &Key) -> Result<bool> {
-        for (raw, _) in self.history.get(key).into_iter().flatten() {
-            if archived(key, Some(raw))? { return Ok(true); }
-        }
-        Ok(false)
-    }
-
     fn copy_local(&mut self, source: &Intent, key: &Key) {
         if let Some(body) = source.local.get(key) {
             self.local.insert(key.clone(), body.clone());
@@ -209,12 +202,10 @@ impl Intent {
     }
 }
 
-fn archived(key: &Key, raw: Option<&[u8]>) -> Result<bool> {
-    Ok(key.kind == "item" && item_body(key, raw)?.is_some_and(|item| item.state == records::ItemState::Archived))
-}
+const RESTORED: &[u8] = b"0";
 
-fn reopened(key: &Key, before: Option<&[u8]>, after: Option<&[u8]>) -> Result<bool> {
-    Ok(after.is_some() && archived(key, before)? && !archived(key, after)?)
+fn restores_tab(op: &Operation, before: &Option<Vec<u8>>) -> bool {
+    op.key.kind == "last_selected" && op.body.is_some() && before.as_deref() == Some(RESTORED)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1391,7 +1382,12 @@ fn changes(
     let mut ops = vec![];
     let mut prior = vec![];
     for key in keys {
-        if excluded.contains(key) || old.get(key) == new.get(key) {
+        let restored = key.kind == "last_selected" && new.contains_key(key)
+            && before.is_archived(&key.id) && !after.is_archived(&key.id) && {
+                let item = Key::v1("item", &key.id);
+                item_body(&item, old.get(&item).map(Vec::as_slice))?.is_some_and(|i| i.state == records::ItemState::Archived)
+            };
+        if excluded.contains(key) || !restored && old.get(key) == new.get(key) {
             continue;
         }
         records::Edit::between(key.clone(), old.get(key).cloned(), new.get(key).cloned())?;
@@ -1415,7 +1411,7 @@ fn changes(
             verb,
             body: new.get(key).cloned(),
         });
-        prior.push(old.get(key).cloned());
+        prior.push(if restored { Some(RESTORED.to_vec()) } else { old.get(key).cloned() });
     }
     if ops.is_empty() {
         return Ok(None);

@@ -215,12 +215,10 @@ impl Image {
             let Some(previous) = item_body(&key, current.as_deref())? else { continue };
             let cycle = matches!(self.destination_repair(local, &key.id, &previous, false)?, Some(DestinationRepair::Cycle(_)));
             let mut end = None;
-            let mut hidden = None;
             for &(i, j) in &rows[1..] {
                 let next = &self.queue[i];
                 let op = &next.ops[j];
                 if op.verb != Verb::Put || current != &next.before[j] { break; }
-                if reopened(&key, current.as_deref(), op.body.as_deref())? { hidden.clone_from(current); }
                 current = &op.body;
                 let Some(new) = item_body(&key, current.as_deref())? else { break };
                 if new.membership.parent == base || cycle && previous.membership.parent != new.membership.parent {
@@ -229,8 +227,7 @@ impl Image {
             }
             let Some((last, target)) = end else { continue };
             let final_op = &self.queue[last].ops[target];
-            if hidden.is_none()
-                && let Some(shared) = self.state.winning().get(&key).and_then(|e| e.operation.body.as_deref())
+            if let Some(shared) = self.state.winning().get(&key).and_then(|e| e.operation.body.as_deref())
                 && item_body(&key, final_op.body.as_deref())?.is_some_and(|new| new.membership.parent == base)
                 && self.rebased_edit(final_op, first.before[index].clone(), Some(shared))?
                     .reapply(Some(shared)).map_err(records::ApplyError::error)?.as_deref() == Some(shared)
@@ -251,7 +248,6 @@ impl Image {
             let next = &mut self.queue[last];
             merged.inherit_edits(next, target, 0);
             next.inherit_edits(&merged, 0, target);
-            if let Some(raw) = hidden { next.history.entry(key).or_default().push((raw, vec![])); }
             next.before[target] = merged.before.pop().unwrap();
             next.references.extend(merged.references);
             next.id = crypto::random()?;
@@ -341,15 +337,7 @@ impl Image {
             {
                 updated.body = Some(serde_json::to_vec(&item).map_err(Error::from)?);
             }
-            let restored = intent.reopens(&op.key)?
-                && records::expand(&updated, raw).map_err(BuildError::Validation)?.is_empty();
             ops.push(updated);
-            let visit = Key::v1("last_selected", &op.key.id);
-            if restored && !intent.ops.iter().any(|op| op.key == visit) {
-                let body = self.state.winning().get(&visit).and_then(|e| e.operation.body.clone())
-                    .map_or_else(|| serde_json::to_vec(&(now / 60)), Ok).map_err(Error::from)?;
-                ops.push(Operation { key: visit, verb: Verb::Put, body: Some(body) });
-            }
         }
         if let Some((local, _)) = view && intent.plan != Plan::Archive && !matches!(intent.action, Action::EmptySplits) && !ops.is_empty() {
             let deleted: HashSet<_> = ops.iter().filter(|op| op.key.kind == "item" && op.verb == Verb::Delete)
@@ -1417,16 +1405,15 @@ impl Intent {
         }
         for (op, before) in next.ops.iter().zip(&next.before) {
             if let Some(prev) = self.ops.iter().find(|p| p.key == op.key)
-                && (op.verb != Verb::Put || prev.verb == Verb::Delete || prev.body != *before)
+                && (op.verb != Verb::Put || prev.verb == Verb::Delete || prev.body != *before && !restores_tab(op, before))
             {
                 return false;
             }
         }
         for (old, (op, before)) in next.ops.iter().zip(&next.before).enumerate() {
-            let mut hidden = None;
             let new = if let Some(i) = self.ops.iter().position(|p| p.key == op.key) {
-                let prior = std::mem::replace(&mut self.ops[i].body, op.body.clone());
-                hidden = prior.filter(|raw| reopened(&op.key, Some(raw), op.body.as_deref()).unwrap_or(false));
+                self.ops[i].body = op.body.clone();
+                if restores_tab(op, before) { self.before[i].clone_from(before); }
                 i
             } else {
                 self.ops.push(op.clone());
@@ -1434,7 +1421,6 @@ impl Intent {
                 self.ops.len() - 1
             };
             self.inherit_edits(next, old, new);
-            if let Some(raw) = hidden { self.history.entry(op.key.clone()).or_default().push((raw, vec![])); }
         }
         self.references.extend_from_slice(&next.references);
         true
@@ -1621,6 +1607,7 @@ fn restore_rebased_onto_removed_space_preserves_the_shared_archive() -> Result<(
     let mut restore = changes(&before, &local, &BTreeSet::new(), None)?.unwrap();
     for i in (0..restore.ops.len()).rev() { if restore.ops[i].key != key { restore.remove_op(i); } }
     assert_eq!(restore.ops.len(), 1);
+    restore.action = Action::Edit;
     let packet = mac.build(&session, &restore, &local, now + 1)?.unwrap();
     let [id, descriptor] = tuple(&list(&packet.writes)?[0])?;
     let (generation, version, _, deleted) = fields(descriptor)?;

@@ -448,8 +448,9 @@ impl Image {
             {
                 view.apply(&action);
             }
+            let restored = changes[key].iter().find(|(_, _, _, op, before)| restores_tab(op, before));
             all.ops.push(op);
-            all.before.push(current);
+            all.before.push(restored.map_or(current, |(.., before)| (*before).clone()));
         }
         let unresolved = view
             .items
@@ -477,9 +478,8 @@ impl Image {
                 item.retention = current.retention;
                 op.body = Some(serde_json::to_vec(&item)?);
             }
-            let key = op.key.clone();
-            if removed.contains(&key) || op.body == all.before[i] && !all.reopens(&key)? {
-                removed.insert(key);
+            if removed.contains(&op.key) || op.body == all.before[i] {
+                removed.insert(op.key.clone());
                 all.remove_op(i);
                 sources.remove(i);
             }
@@ -696,7 +696,6 @@ impl Intent {
                             }
                         }
                     }
-                    if reopened(&op.key, Some(raw), body)? { history.push((raw.clone(), vec![])); }
                     self.copy_local(source, &source.ops[old].key);
                     return Ok(());
                 }
