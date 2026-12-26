@@ -669,6 +669,8 @@ fn returning_after_an_interrupted_move_depends_on_acceptance() {
             world.macs[0].edit(|w| w.move_item(&moved, "start:today", 1, false).unwrap());
             world.macs[1].edit(|w| w.move_item(&moved, "trip:pinned", 0, false).unwrap());
             world.send(1);
+            world.settle().unwrap();
+            world.clock += 5 * 60_000;
             world.converge().unwrap();
             for mac in &world.macs {
                 let expected = match delivery {
