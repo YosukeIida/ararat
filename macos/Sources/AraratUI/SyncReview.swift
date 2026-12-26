@@ -33,6 +33,35 @@ struct SyncReview: Decodable {
         let shared: String
     }
 
+    struct KeptProfile: Decodable {
+        let label: String
+        let spaces: Int
+        let tabs: Int
+        let folders: Int
+        let splits: Int
+        let rules: Int
+        let from_archive: Int
+        let recreated: Int
+
+        func details(shared: Bool) -> [String] {
+            let contents = [(spaces, "space"), (tabs, "tab"), (folders, "folder"), (splits, "split view"), (rules, "link rule")]
+                .filter { $0.0 > 0 }.map { Self.counted($0.0, $0.1) }.joined(separator: " · ")
+            var lines = contents.isEmpty ? [] : [contents]
+            if from_archive > 0 { lines.append("\(Self.counted(from_archive, "item")) will move from Archive into the new profile.") }
+            if recreated > 0 { lines.append("\(Self.counted(recreated, "item")) deleted on other Macs will be shared again.") }
+            if shared { lines.append("Will appear as a new profile on every Mac. This Mac keeps its profile and sign-ins.") }
+            return lines
+        }
+
+        private static func counted(_ count: Int, _ noun: String) -> String {
+            "\(count) \(noun)\(count == 1 ? "" : "s")"
+        }
+
+        func explains(_ blocker: String) -> Bool {
+            blocker.hasPrefix("\(label) was deleted from sync.") || blocker.hasPrefix("“\(label)” was deleted from sync.")
+        }
+    }
+
     let mapping_options: Options
     let profiles: [String: String]
     let missing: [String]
@@ -40,12 +69,23 @@ struct SyncReview: Decodable {
     let questions: [Question]
     let oversized: [OversizedRecord]
     let blockers: [String]
+    var kept_profiles: [String: KeptProfile]?
+
+    var deletedProfiles: [(id: String, profile: KeptProfile)] {
+        (kept_profiles ?? [:]).map { (id: $0.key, profile: $0.value) }
+            .sorted { ($0.profile.label, $0.id) < ($1.profile.label, $1.id) }
+    }
+    var otherBlockers: [String] {
+        blockers.filter { blocker in !deletedProfiles.contains { $0.profile.explains(blocker) } }
+    }
+    var undecided: Int { blockers.count - otherBlockers.count }
 
     var pages: [Question] { questions.filter { $0.field == "kind.url" } }
 
     var remaining: String? {
-        guard blockers.isEmpty else { return nil }
-        let count = missing.isEmpty ? questions.count - max(0, pages.count - 1) : missing.count
+        guard otherBlockers.isEmpty else { return nil }
+        let first = undecided + missing.count
+        let count = first == 0 ? questions.count - max(0, pages.count - 1) : first
         guard count > 0 else { return nil }
         return count == 1 ? "Answer 1 question to continue" : "Answer \(count) questions to continue"
     }
@@ -85,7 +125,8 @@ struct SyncReviewCard: View {
             VStack(alignment: .leading, spacing: 14) {
                 if let notice { Text(notice) }
                 if let data {
-                    ForEach(data.blockers, id: \.self) { message in
+                    if !data.deletedProfiles.isEmpty { deletedProfiles(data) }
+                    ForEach(data.otherBlockers, id: \.self) { message in
                         let paragraphs = message.components(separatedBy: "\n\n")
                         Text(paragraphs[0]).foregroundStyle(.red)
                         ForEach(paragraphs.dropFirst(), id: \.self) { Text($0) }
@@ -124,12 +165,14 @@ struct SyncReviewCard: View {
                 Divider()
                 HStack {
                     Button("Review Later", action: later)
+                        .keyboardShortcut((data?.undecided ?? 0) > 0 ? .defaultAction : nil)
                     Spacer()
                     if let remaining = data?.remaining {
                         Text(remaining).foregroundStyle(.secondary)
                     }
                     Button("Enable Sync", action: approve)
                         .buttonStyle(.borderedProminent)
+                        .background { SettingsMarker(id: "sync-approve-preview") }
                         .disabled(!preview.readiness || data?.ready != true)
                         .accessibilityIdentifier("sync-approve-preview")
                 }
@@ -144,6 +187,37 @@ struct SyncReviewCard: View {
         var next = choices
         edit(&next)
         update(next)
+    }
+
+    private func deletedProfiles(_ data: SyncReview) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Profiles deleted on other Macs").font(.headline)
+            Text("These profiles are still on this Mac. If you share one, it appears as a new profile on every Mac in this sync group. Its passwords, browsing history, cookies and extensions stay on this Mac and are not sent to other Macs. To leave everything as it is, choose Review Later.")
+                .foregroundStyle(.secondary)
+            ForEach(data.deletedProfiles, id: \.id) { id, profile in
+                let shared = choices.kept?[id] != nil
+                let details = profile.details(shared: shared)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(profile.label) on this Mac").fontWeight(.medium)
+                        ForEach(details, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    Button(shared ? "Change" : "Share as a New Profile") {
+                        change { $0.share(deleted: id, shared: !shared) }
+                    }
+                    .fixedSize()
+                    .accessibilityLabel(shared ? "Change \(profile.label), shared as a new profile" : "Share \(profile.label) as a New Profile")
+                    .accessibilityIdentifier("sync-share-deleted-\(id)")
+                }
+                .background { SettingsMarker(id: "sync-deleted-\(id)", text: ([profile.label] + details).joined(separator: "\n")) }
+                if let blocker = data.blockers.first(where: profile.explains) {
+                    ForEach(blocker.components(separatedBy: "\n\n").dropFirst(), id: \.self) {
+                        Text($0).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 
     private func profiles(_ data: SyncReview) -> some View {
