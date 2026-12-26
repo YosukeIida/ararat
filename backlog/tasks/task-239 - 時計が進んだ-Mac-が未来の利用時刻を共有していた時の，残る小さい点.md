@@ -1,10 +1,12 @@
 ---
 id: TASK-239
 title: 時計が進んだ Mac が未来の利用時刻を共有していた時の，残る小さい点
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T02:44:46Z'
-labels: []
+updated_date: '2026-12-26T04:59:34Z'
+labels:
+  - unit:future-activity
 dependencies: []
 priority: medium
 ordinal: 245000
@@ -22,3 +24,9 @@ TASK-234 の最後のレビュー（reports/activity-clock-review-3.txt の A3�
 - [ ] #2 2 の仕様書の文と動作が合う
 - [ ] #3 3 の照合が狭まり，1 の食い違いを検出できる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（Codex，future-activity）が始めた．2 は，20 行以内で見直せなければ仕様書の文を直す
+<!-- SECTION:NOTES:END -->

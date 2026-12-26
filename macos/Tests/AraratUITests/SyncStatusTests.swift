@@ -1572,6 +1572,23 @@ func syncProfileRemovalsKeepLaterArrivals() async throws {
     try await waitUntil { model.status.profileRemovals == nil && !model.busy }
 }
 
+@Test @MainActor
+func aDiscardedFolderNameKeepsTheNoticeShort() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let notice = SyncRestoreNotice(first: 0, count: 1, title: String(repeating: "Long name ", count: 20_000), url: nil, reason: .remoteDeletion)
+    store.loss = notice
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.restoreNotice == notice }
+    #expect(notice.heading == "Folder deleted on another Mac")
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    host.frame = NSRect(x: 0, y: 0, width: 580, height: 900)
+    host.layoutSubtreeIfNeeded()
+    #expect(host.fittingSize.height > 0 && host.fittingSize.height < 2000)
+}
+
 @Test(arguments: [false, true]) @MainActor
 func lostRestoresStayLocalUntilOpeningSucceeds(local: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
