@@ -81,7 +81,7 @@ fn compare_writes(db: &Connection, batches: &[Vec<Op>]) -> Result<()> {
     let (old_rows, old_outbox) = {
         let tx = db.unchecked_transaction()?;
         for ops in batches {
-            crate::sync::store::write_captured(&tx, ops, None)?;
+            crate::sync::store::write_captured(&tx, ops, None, None)?;
         }
         let result = (records(&tx)?, outbox(&tx)?);
         drop(tx);
@@ -259,7 +259,7 @@ fn selection_write_does_not_read_other_records() -> Result<()> {
     db.execute("INSERT INTO records(kind, id, body) VALUES('space', 'broken', '{')", [])?;
     let ops = workspace.select_item_at("w", &a, 1_900_000_120_000).map_err(|e| invalid(&e.0))?;
     let tx = db.unchecked_transaction()?;
-    assert!(crate::sync::store::write_captured(&tx, &ops, None).is_err());
+    assert!(crate::sync::store::write_captured(&tx, &ops, None, None).is_err());
     drop(tx);
     write_new(&db, &ops)?;
     assert!(crate::storage::load(&db).is_err());
@@ -318,7 +318,7 @@ fn selection_write_rolls_back_a_midway_failure_like_the_full_path() -> Result<()
     assert!(records(&db)? == before.0 && outbox(&db)? == before.1);
     let old_error = {
         let tx = db.unchecked_transaction()?;
-        let error = crate::sync::store::write_captured(&tx, &ops, None).unwrap_err();
+        let error = crate::sync::store::write_captured(&tx, &ops, None, None).unwrap_err();
         drop(tx);
         error
     };

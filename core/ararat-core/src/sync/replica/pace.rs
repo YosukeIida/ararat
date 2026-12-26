@@ -80,7 +80,12 @@ pub(super) fn plan(
 
 impl Intent {
     fn visits_only(&self) -> bool {
-        matches!(self.action, Action::Edit) && self.ops.iter().zip(&self.before).all(|(op, before)| {
+        let visits = match &self.action {
+            Action::Edit => true,
+            Action::Capture { archived, restored, .. } => archived.is_empty() && restored.is_empty(),
+            _ => false,
+        };
+        visits && self.ops.iter().zip(&self.before).all(|(op, before)| {
             if op.verb != Verb::Put || op.key.schema != 1 { return false; }
             if op.key.kind == "last_selected" {
                 let minute = |raw: &[u8]| match records::parse(&op.key, raw) {

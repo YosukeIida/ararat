@@ -451,6 +451,12 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn read_archive_clock(&self, credentials: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
+        let credentials = credentials.and_then(|bytes| Credentials::read(bytes).ok());
+        let origin = credentials.as_ref().map(|saved| saved.origin.as_str());
+        Ok(self.store.read_archive_clock(&ReplicaTransport(Platform(platform)), origin)?)
+    }
+
     pub fn confirm_replica_reset(&self, review: SyncResetReview) -> Result<(), CoreError> {
         Ok(self.store.with_replica(|replica| {
             replica.refresh_pending()?;

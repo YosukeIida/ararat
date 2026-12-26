@@ -272,6 +272,9 @@ impl ararat_core::sync::pins::PinStorage for Platform {
     fn clock(&self) -> Option<ararat_core::sync::clock::Reading> {
         self.0.clock().map(|clock| ararat_core::sync::clock::Reading { boot: clock.boot, monotonic_millis: clock.monotonic_millis })
     }
+    fn relay_sample(&self) -> Option<ararat_core::sync::clock::Sample> {
+        self.0.relay_clock().samples.sample(ararat_core::sync::pins::PinStorage::clock(self)?)
+    }
 }
 
 impl Platform {
@@ -662,6 +665,7 @@ impl WorkspaceStore {
             }
         }
         drop(live);
+        self.store.keep_later_activity(&mut next, &mut imported.last_selected, now)?;
         ops.extend(rebound.into_iter().filter(|op|
             !matches!(op, Op::Put(Record::Item(item)) if imported.items.contains_key(&item.id))));
         ops.extend(imported.to_ops());
@@ -685,7 +689,7 @@ impl WorkspaceStore {
         let first = changed.next();
         let moves_item = imported.items.values().any(|item| workspace.items.get(&item.id)
             .is_some_and(|old| old.profile_id != item.profile_id));
-        if first.is_some() || moves_item {
+        if first.is_some() || moves_item || self.store.replica_active() {
             use ararat_core::storage::ImportConflict;
             if let Some(conflict) = self.store.write_import(ops, first.is_some(), changes_loaded_tab, now)? {
                 let (reason, action) = match conflict {
@@ -1671,6 +1675,7 @@ impl WorkspaceStore {
     pub fn live_auto_archive(&self, window_id: String, now: u64) -> Result<Option<LiveBatch>, CoreError> {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
+        let Some(now) = self.store.archive_time(&mut workspace, now)? else { return Ok(None) };
         let (mut ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
         if self.store.replica_active() {
             ops.extend(workspace.refresh_selected_today(now));

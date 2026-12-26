@@ -756,3 +756,34 @@ fn a_second_move_shortening_a_cycle_keeps_the_bypassed_folder_in_place() {
         assert_eq!(parent(mac, "a").as_deref(), Some("d"));
     }
 }
+
+#[test]
+fn retry_just_before_reservation_expiry_uses_a_short_ticket() {
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| w.create_folder("a", "a", "home:pinned", 0, &[]).unwrap());
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    world.macs[1].edit(|w| w.create_folder("b", "b", "home:pinned", 0, &[]).unwrap());
+    world.sync(1).unwrap();
+    world.clock += 27_000;
+    world.sync(0).unwrap();
+    world.converge().unwrap();
+    assert_shown_at_the_shared_place(&world, &["a", "b"]);
+}
+
+#[test]
+fn wrapping_a_folder_retries_after_a_conflicting_move_and_a_lost_request() {
+    let mut world = World::new(2);
+    for id in ["a", "d"] {
+        world.macs[0].edit(|w| w.create_folder(id, id, "home:pinned", 0, &[]).unwrap());
+    }
+    world.settle().unwrap();
+    world.macs[1].edit(|w| w.create_folder("n", "n", "d", 0, &["a".into()]).unwrap());
+    world.sync_with(1, Delivery::LostRequest).unwrap();
+    world.macs[0].edit(|w| w.move_item("d", "a", 0, false).unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.macs[1].store().replica_pending().unwrap().edits, 1);
+    world.converge().unwrap();
+    assert_shown_at_the_shared_place(&world, &["a", "d", "n"]);
+    assert_eq!(parent(&world.macs[0], "a").as_deref(), Some("n"));
+    assert_eq!(parent(&world.macs[0], "n").as_deref(), Some("d"));
+}
