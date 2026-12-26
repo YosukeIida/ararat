@@ -256,3 +256,68 @@ fn check_deleted_tab(case: Deletion) {
         assert_eq!(world.macs[1].workspace.items[target].title.as_deref(), Some("Fits"));
     }
 }
+
+mod generations {
+    use super::sync_world::*;
+    use ararat_core::model::{ItemKind, Op, Record, Workspace};
+
+    fn long() -> String {
+        "x".repeat(1_049_000)
+    }
+
+    fn put(item: &ararat_core::model::Item) -> impl FnOnce(&mut Workspace) -> Vec<Op> + use<> {
+        let op = Op::Put(Record::Item(item.clone()));
+        move |w| {
+            w.apply(&op);
+            vec![op]
+        }
+    }
+
+    #[test]
+    fn importing_the_same_live_item_elsewhere_keeps_the_held_title() {
+        for folder in [false, true] {
+            let mut world = World::with_members(3, 2);
+            world.edit_as(C, &[A, B, C], |w| w.show_space("w", "home").unwrap());
+            let seed = world.macs[0].open_tab("https://seed.test");
+            let mut item = world.macs[0].workspace.items[&seed].clone();
+            item.id = "imported".into();
+            if folder {
+                item.kind = ItemKind::Folder;
+                item.membership.parent = Some("home:pinned".into());
+            }
+            world.macs[0].edit(put(&item));
+            world.converge().unwrap();
+            world.macs[0].edit(|w| if folder { w.rename_folder("imported", &long()) } else { w.rename_tab("imported", &long()) }.unwrap());
+            world.settle().unwrap();
+            world.edit_as(C, &[A, B, C], put(&item));
+            world.settle().unwrap();
+            assert!(world.macs[0].workspace.items["imported"].title.as_ref() == Some(&long()), "folder={folder}: live item lost its held title");
+            assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+            assert!(world.macs[0].store().with_replica(|r| Ok(r.notices().is_empty())).unwrap());
+            world.macs[0].edit(|w| if folder { w.rename_folder("imported", "Fits") } else { w.rename_tab("imported", "Fits") }.unwrap());
+            world.converge().unwrap();
+            assert_eq!(world.macs[1].workspace.items["imported"].title.as_deref(), Some("Fits"));
+        }
+    }
+
+    #[test]
+    fn a_discarded_folder_name_is_reported() {
+        for recreate in [false, true] {
+            let mut world = World::with_members(3, 2);
+            world.macs[0].edit(|w| w.create_folder("little", "Little", "home:pinned", 0, &[]).unwrap());
+            world.macs[0].open_tab("https://other.test");
+            world.converge().unwrap();
+            world.macs[0].edit(|w| w.rename_folder("little", &long()).unwrap());
+            world.settle().unwrap();
+            let item = world.macs[1].workspace.items["little"].clone();
+            world.edit_as(C, &[A, B, C], |w| w.show_space("w", "home").unwrap());
+            world.edit_as(C, &[A, B, C], |w| w.delete_folder("little").unwrap());
+            if recreate {
+                world.edit_as(C, &[A, B, C], put(&item));
+            }
+            world.converge().unwrap();
+            assert_eq!(world.macs[0].workspace.items.contains_key("little"), recreate);
+            assert_eq!(world.macs[0].store().with_replica(|r| Ok(r.notices().len())).unwrap(), 1, "recreate={recreate}");
+        }
+    }
+}

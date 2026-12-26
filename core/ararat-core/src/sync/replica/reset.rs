@@ -147,7 +147,8 @@ impl Image {
                 } else if intent.plan == Plan::Oversized && op.verb == Verb::Put
                     && let Some(previous) = old.winning().get(&op.key)
                     && previous.operation.body.is_some()
-                    && self.state.winning().get(&op.key).is_none_or(|e| e.generation != previous.generation)
+                    && self.state.winning().get(&op.key).is_none_or(|e| e.operation.body.is_none()
+                        || e.generation != previous.generation && e.operation.verb == Verb::Restore)
                 {
                     obsolete.insert(op.key.clone());
                 }
@@ -182,7 +183,7 @@ impl Image {
             if obsolete.contains(key)
                 && let Some((op, _)) = edits[&key.id.as_str()].last()
                 && let Some(item) = item_body(key, op.body.as_deref())?
-                && matches!(item.kind, records::ItemBodyKind::Tab { .. })
+                && !matches!(item.kind, records::ItemBodyKind::Split { .. })
             {
                 self.notices.push(Notice::restore(key.clone(), Some(item), reason));
                 continue;
