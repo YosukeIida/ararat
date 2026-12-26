@@ -203,7 +203,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var canCancelRecovery = false
     public fileprivate(set) var advancingRotation = false
     public fileprivate(set) var canCancelRotation = false
-    public fileprivate(set) var rotationLost: [Data] = []
+    public fileprivate(set) var rotationLost: [Data]?
     public fileprivate(set) var rotationLimit: SyncRotationLimit?
     public fileprivate(set) var reset: SyncReset?
     public fileprivate(set) var candidateReset: SyncReset?
@@ -232,7 +232,13 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var rotation: SyncReplicaRotation = .idle {
         didSet {
             switch rotation {
-            case .pending, .installing: rotating = true
+            case .pending(let lost):
+                rotating = true
+                if let lost { rotationLost = lost }
+            case .installing: rotating = true
+            case .idle, .unseen:
+                rotating = false
+                rotationLost = nil
             default: rotating = false
             }
         }
@@ -1777,8 +1783,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         if resumed {
             status.rotation = try store.replicaRotationStatus(bytes: saved.credentials)
             status.rotationLimit = status.rotating ? saved.rotationLimit : nil
-            if case .pending(let lost) = status.rotation {
-                status.rotationLost = lost
+            if case .pending = status.rotation {
                 status.canCancelRotation = try store.canCancelReplicaRotation(bytes: saved.credentials)
             }
             _ = try store.scheduleReplica(bytes: saved.credentials, platform: platform, resumed: true)
@@ -2459,7 +2464,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             throw error
         }
         status.rotation = .pending(lost: review.lost)
-        status.rotationLost = review.lost
         status.canCancelRotation = true
     }
 

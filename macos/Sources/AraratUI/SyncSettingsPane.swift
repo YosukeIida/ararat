@@ -1134,8 +1134,12 @@ struct SyncSettingsPane: View {
             if let notice = model.status.movedNotice { Text(verbatim: notice) }
                 if let message = status.operationMessage { Text(verbatim: message) }
                 if status.rotation == .review {
-                    Button("Review Devices") { reviewRotation(status.rotationLost) }
-                    Button("Cancel") { model.run { $0.dismissRotationReview() } }
+                    if let lost = status.rotationLost {
+                        Button("Review Devices") { reviewRotation(lost) }
+                        Button("Cancel") { model.run { $0.dismissRotationReview() } }
+                    } else {
+                        Button("Back to Devices") { model.run { $0.dismissRotationReview() } }
+                    }
                 } else {
                     if !status.advancingRotation {
                         Button(status.rotationLimit == nil ? "Resume" : "Try Again…") { model.run { try $0.runRotation() } }

@@ -4462,10 +4462,10 @@ fn sponsor_installs_after_lost_switch() {
     *mac.lose_reply.lock().unwrap() = Some("/switch".into());
     switch_epoch(&a, &mac, &group);
     let status = || a.store.with_replica(|r| r.rotation_status(&group.device.keys)).unwrap();
-    assert_eq!(status(), Some(RotationStatus::Pending(vec![])));
+    assert_eq!(status(), Some(RotationStatus::Pending(Some(vec![]))));
     let sync = |keys| a.run_replica_sync(keys, mac.clone(), true, true).unwrap();
     let SyncReplicaProgress::Rotated { credentials } = sync(group.credential_bytes().unwrap()).progress else { panic!() };
-    assert_eq!(status(), Some(RotationStatus::Pending(vec![])));
+    assert_eq!(status(), Some(RotationStatus::Pending(Some(vec![]))));
     assert_eq!(sync(credentials).pending, 0);
     assert!(matches!(status(), Some(RotationStatus::Unseen(_))));
 }
@@ -6397,7 +6397,7 @@ fn replica_rotation_actions() {
     let removal = a.review_replica_rotation(old.clone(), lost.clone(), mac.clone()).unwrap();
     assert_eq!(removal.candidates, lost);
     a.prepare_replica_rotation(old.clone(), removal, vec![], mac.clone()).unwrap();
-    assert!(matches!(pending(), SyncReplicaRotation::Pending { lost: ids } if ids == lost));
+    assert!(matches!(pending(), SyncReplicaRotation::Pending { lost: Some(ids) } if ids == lost));
     for _ in 0..10 {
         let start = mac.log.lock().unwrap().len();
         let result = step(false);
@@ -9838,7 +9838,7 @@ fn corrupt_rotation_prepared(cancel: bool) {
     let path = dir.join("a.sqlite");
     corrupt_sync_rotation(&path);
     let reopened = open(&path, owner.clone());
-    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { .. }));
+    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { lost: None }));
     assert!(reopened.can_cancel_replica_rotation(keys.clone()).unwrap());
     let step = reopened.advance_replica_rotation(keys.clone(), cancel, owner.clone()).unwrap();
     assert!(matches!(step, SyncReplicaRotation::Review));

@@ -14,7 +14,7 @@ pub struct SyncReplicaRotationReview {
 #[derive(uniffi::Enum)]
 pub enum SyncReplicaRotation {
     Idle,
-    Pending { lost: Vec<Vec<u8>> },
+    Pending { lost: Option<Vec<Vec<u8>>> },
     Installing,
     Unseen { hash: Vec<u8> },
     Review,
@@ -24,7 +24,7 @@ fn status(replica: &Replica<'_>, keys: &DeviceKeys) -> SyncResult<SyncReplicaRot
     Ok(match replica.rotation_status(keys)? {
         None => SyncReplicaRotation::Idle,
         Some(RotationStatus::Pending(ids)) => SyncReplicaRotation::Pending {
-            lost: ids.into_iter().map(|id| id.to_vec()).collect(),
+            lost: ids.map(|ids| ids.into_iter().map(|id| id.to_vec()).collect()),
         },
         Some(RotationStatus::Committed(_) | RotationStatus::Superseded(_)) => SyncReplicaRotation::Installing,
         Some(RotationStatus::Unseen(hash)) => SyncReplicaRotation::Unseen { hash: hash.to_vec() },

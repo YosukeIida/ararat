@@ -3614,6 +3614,21 @@ func replacementAfterRestart(outcome: String) async throws {
     #expect(!model.status.canRejoin && model.status.restoredWriter == nil)
 }
 
+@Test @MainActor
+func unreadableRotationDoesNotAssumeAPhraseChange() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.rotation = .pending(lost: nil)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.membershipAvailable }
+    #expect(model.status.rotationLost == nil)
+    #expect(model.status.operationMessage == "Ararat can’t read which devices were selected. Resume to check the change.")
+}
+
 @Test(arguments: [true, false]) @MainActor
 func pendingRotationAfterRestart(completed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -4016,7 +4031,8 @@ func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
     #expect(model.error == nil && syncErrorText(model.status) == nil)
     #expect(model.status.rotation == .review && model.status.rotationLost == lost)
     store.prepareError = nil
-    let next = try sync.reviewRotation(lost: model.status.rotationLost)
+    let selected = try #require(model.status.rotationLost)
+    let next = try sync.reviewRotation(lost: selected)
     #expect(next.lost == lost)
     model.run { try $0.confirmRotation(next, keep: []); try $0.runRotation() }
     try await waitUntil { !model.busy }
