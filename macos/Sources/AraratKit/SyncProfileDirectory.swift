@@ -3,8 +3,6 @@ import Foundation
 package enum SyncProfileDirectory {
     package static func newName() -> String { "Sync-" + UUID().uuidString }
 
-    private static let historyMarks = ["Ararat Tab History": S_IFDIR, "Ararat Tab History Generation": S_IFREG]
-
     private static func fileType(_ url: URL) -> mode_t? {
         var info = stat()
         return lstat(url.path, &info) == 0 ? info.st_mode & S_IFMT : nil
@@ -12,22 +10,27 @@ package enum SyncProfileDirectory {
 
     package static func needsRegistration(_ name: String, in root: URL, registered: [String]) throws -> Bool {
         let failure = CoreError.Store(message: "The profile directory could not be verified.")
-        guard let id = UUID(uuidString: String(name.dropFirst(5))) else { return false }
-        guard name == "Sync-" + id.uuidString else { throw failure }
+        if name.hasPrefix("Sync-") {
+            guard let id = UUID(uuidString: String(name.dropFirst(5))) else { return false }
+            guard name == "Sync-" + id.uuidString else { throw failure }
+        } else if name.wholeMatch(of: #/Profile [0-9]+/#) == nil {
+            return false
+        }
         let matches = registered.filter { $0.caseInsensitiveCompare(name) == .orderedSame }
         if matches == [name] { return false }
-        guard matches.isEmpty, fileType(root) == S_IFDIR else { throw failure }
+        guard matches.isEmpty else { throw failure }
+        try verifyForDeletion(name, in: root, allowMissing: true)
+        return true
+    }
+
+    package static func verifyForDeletion(_ name: String, in root: URL, allowMissing: Bool) throws {
+        let failure = CoreError.Store(message: "The profile directory could not be verified.")
+        guard fileType(root) == S_IFDIR else { throw failure }
         let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
             .filter { $0.caseInsensitiveCompare(name) == .orderedSame }
-        if entries.isEmpty { return true }
+        if allowMissing && entries.isEmpty { return }
         let directory = root.appendingPathComponent(name, isDirectory: true)
         guard entries == [name], fileType(directory) == S_IFDIR else { throw failure }
-        for entry in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
-            guard let expected = historyMarks[entry], fileType(directory.appendingPathComponent(entry)) == expected else {
-                throw CoreError.Store(message: "Files remain in a directory Chromium does not recognize.")
-            }
-        }
-        return true
     }
 
     private static func unused(_ name: String, in root: URL, registered: [String]) throws -> URL {

@@ -93,7 +93,7 @@ final class ProfileDeletion: ObservableObject {
 
     func confirm(_ preview: ProfileDeletionPreview) throws {
         guard pending == nil else { throw CoreError.Store(message: "Another profile deletion is pending.") }
-        guard try withStore({ $0.logicalProfileId(directory: preview.directory) }) == preview.logicalProfileId else {
+        guard let id = preview.logicalProfileId, try withStore({ $0.logicalProfileId(directory: preview.directory) }) == id else {
             throw CoreError.Store(message: "The logical profile changed. Confirm deletion again.")
         }
         try run(preview)
@@ -186,14 +186,13 @@ final class ProfileDeletion: ObservableObject {
             if preview == nil, store.pendingProfileDeletion() != intent { try store.resumeProfileDeletion(intent: intent) }
         }
         let needsRegistration = { [self] (profile: String) in
-            try profile.hasPrefix("Sync-")
-                && SyncProfileDirectory.needsRegistration(profile, in: userData, registered: engine.regularDirectories())
+            try SyncProfileDirectory.needsRegistration(profile, in: userData, registered: engine.regularDirectories())
         }
         let deleteTarget = { [self] in
             do {
                 guard try preview != nil && needsRegistration(directory) else { return delete(intent, preview: preview) }
                 register(directory, for: directory, failure: "Chromium could not open this profile. Try deleting it again.") { [self] in
-                    delete(intent, preview: preview)
+                    delete(intent, preview: preview, newlyRegistered: true)
                 }
             } catch {
                 state = .failed(directory, String(describing: error))
@@ -224,12 +223,15 @@ final class ProfileDeletion: ObservableObject {
         }
     }
 
-    private func delete(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview?) {
+    private func delete(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview?, newlyRegistered: Bool = false) {
         let directory = intent.directory
         var beginError: Error?
         state = .running(directory, .preparing)
         engine.deleteDirectory(directory, fallback: intent.fallback, resume: preview == nil) { [self] in
             do {
+                if newlyRegistered {
+                    try SyncProfileDirectory.verifyForDeletion(directory, in: userData, allowMissing: false)
+                }
                 try withStore { store in
                     try Self.verifyNames([directory, intent.fallback], store: store)
                     if let preview { try store.beginProfileDeletion(preview: preview) }
