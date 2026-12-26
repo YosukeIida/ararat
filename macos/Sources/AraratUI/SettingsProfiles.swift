@@ -184,7 +184,7 @@ struct SettingsProfilesSection: View {
                     SettingsCardRow(first: true) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text("Deleted on another Mac")
-                            Text("Cookies, history, and passwords remain on this Mac.")
+                            Text("Any cookies, history, and passwords it has remain on this Mac.")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
