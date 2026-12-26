@@ -3962,6 +3962,7 @@ func recoveryApprovalChecksDeviceListAndLocalChanges(change: String) async throw
     _ = try sync.beginRecovery { action }
     try sync.reviewRecoveryMerge(keep: [])
     try await waitUntil { model.preview != nil }
+    #expect(model.status.connectionStatus == "Review first sync")
     if change == "roster" {
         action.devices = [SyncDeviceStatus(id: Data([1]), revision: 1, own: false, joinedWithPhrase: false)]
         model.refreshPreview(SyncSettingsChoices())
@@ -3974,6 +3975,7 @@ func recoveryApprovalChecksDeviceListAndLocalChanges(change: String) async throw
     #expect((action.lost == nil) == (change != "head"))
     if change == "roster" {
         #expect(model.preview == nil && model.status.recoverySelection == nil)
+        #expect(model.status.connectionStatus == "Sync can’t continue on this Mac")
         #expect(model.error == "Devices changed. Review the list again before continuing.")
     } else {
         #expect(model.preview != nil)

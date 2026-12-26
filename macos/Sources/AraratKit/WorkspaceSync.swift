@@ -546,6 +546,8 @@ public struct WorkspaceSyncStatus: Sendable {
     public var connectionStatus: String {
         if checkingDamage { return "Checking sync data on this Mac…" }
         if damage != nil { return "Sync can’t continue on this Mac" }
+        if recoverySelection != nil { return "Review first sync" }
+        if case .needsApproval = recovery { return "Review first sync" }
         if resetReview != nil { return "Sync stopped on this Mac" }
         if reset != nil || failureKind == .reviewRequired || rosterDeparture { return "Sync can’t continue on this Mac" }
         if restoredWriter?.removed == true && error == nil { return progress }
