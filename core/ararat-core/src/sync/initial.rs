@@ -2148,14 +2148,23 @@ fn replica_batches(
         device: [255; 32],
     };
     for (folder, group) in operation_groups(additions, previous, rebinds, shared)? {
+        let mut cost = 0;
         let mut fields = Vec::new();
         for mut op in publication_operations(group.clone(), previous, clock)? {
             if folder.is_some() && op.key.kind == "item" {
                 op.verb = Verb::Create;
             }
-            fields.extend(records::expand(&op, previous.get(&op.key).map(Vec::as_slice))?);
+            let expanded = records::expand(&op, previous.get(&op.key).map(Vec::as_slice))?;
+            if folder.is_some() {
+                fields.extend(expanded);
+            } else {
+                let payload: usize = expanded.iter().map(|field| wire::encode(&field.value()).len() + 256).sum();
+                cost += (payload + 5).next_multiple_of(1024) + 1024;
+            }
         }
-        let cost = super::replica::initial_size(state, clock, fields, folder.is_some());
+        if folder.is_some() {
+            cost = super::replica::initial_folder_size(state, clock, fields);
+        }
         if cost > super::crypto::item::ITEM_LIMIT {
             if let Some(key) = folder {
                 too_large.insert(key);
