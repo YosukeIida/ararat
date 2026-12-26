@@ -234,6 +234,7 @@ fn a_use_without_a_continuous_clock_keeps_its_time_up_to_the_relay_time() {
     for (skew, minutes) in [(-HOUR, -60), (30 * DAY, 0)] {
         let mut world = World::new(2);
         *world.macs[0].pins.0.reading.lock().unwrap() = None;
+        *world.macs[0].pins.0.relay.lock().unwrap() = None;
         let id = open(&mut world, 0, "https://untimed.test", skew);
         let start = local(&world, minutes * 60_000) / 60_000;
         let client = sync_support::local_state::archive_client(&world.relay, world.macs[0].seed);
@@ -561,4 +562,55 @@ fn the_timer_rechecks_a_shared_minute_once_the_relay_reaches_it() {
     tick(&mut world, 0, 0).unwrap();
     world.settle().unwrap();
     assert_eq!(archived(&world, &id), [true, true]);
+}
+
+#[test]
+fn pending_tabs_use_the_relay_minute_before_the_first_upload() {
+    for skew in [-2 * DAY, 2 * DAY] {
+        let mut world = World::new(2);
+        let id = open(&mut world, 0, "https://used.test", skew);
+        let used = world.clock / 60_000;
+        let saved = world.macs[0].store().replica_local().unwrap();
+        assert_eq!(saved.last_selected[&id] / 60_000, used);
+        pass(&mut world, 11 * HOUR);
+        world.settle().unwrap();
+        assert_eq!(shared(&world, 1, &id), used);
+        tick(&mut world, 1, 0).unwrap();
+        assert!(!world.macs[1].workspace.is_archived(&id));
+        pass(&mut world, 2 * HOUR);
+        tick(&mut world, 1, 0).unwrap();
+        assert!(world.macs[1].workspace.is_archived(&id));
+    }
+}
+
+#[test]
+fn two_uses_in_one_mac_minute_can_cross_a_relay_minute() {
+    for skew in [-2 * DAY, 2 * DAY] {
+        for sampled in [true, false] {
+            let mut world = World::new(2);
+            let until = MINUTE - (world.clock % 60_000) as i64;
+            pass(&mut world, until - 1_000);
+            if !sampled { *world.macs[0].pins.0.relay.lock().unwrap() = None; }
+            let id = open(&mut world, 0, "https://used.test", skew + 2_000);
+            pass(&mut world, 2_000);
+            if !sampled { *world.macs[0].pins.0.relay.lock().unwrap() = None; }
+            stamp(&mut world, 0, &id, skew + 2_000);
+            let used = world.clock / 60_000;
+            pass(&mut world, HOUR);
+            world.settle().unwrap();
+            assert_eq!(shared(&world, 1, &id), used, "{skew} {sampled}");
+        }
+    }
+}
+
+#[test]
+fn a_slow_mac_reuses_the_previous_shared_minute() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://used.test", 0);
+    world.settle().unwrap();
+    pass(&mut world, 2 * DAY);
+    stamp(&mut world, 0, &id, -2 * DAY);
+    let used = world.clock / 60_000;
+    world.settle().unwrap();
+    assert_eq!(shared(&world, 1, &id), used);
 }

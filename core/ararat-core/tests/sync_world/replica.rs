@@ -89,7 +89,7 @@ impl Mac {
             .unwrap()
     }
 
-    fn reload(&mut self) {
+    pub fn reload(&mut self) {
         self.workspace = self.store().with_replica(|r| r.local_workspace()).unwrap();
     }
 

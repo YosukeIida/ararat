@@ -2257,7 +2257,7 @@ fn random_edits() {
             }
             for w in [&a, &peer.0] { w.store.replica_local().unwrap().check_tree().unwrap(); }
         }
-        advance(61_000);
+        advance(300_000);
         for _ in 0..2 {
             losses.drain("A", &a, &mac, &group);
             losses.drain("B", &peer.0, &other, &peer.1);

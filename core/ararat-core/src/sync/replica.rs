@@ -994,7 +994,7 @@ impl<'a> Replica<'a> {
         self.state().workspace(local)
     }
     pub fn queue_workspace(&mut self, before: &Workspace, after: &Workspace) -> Result<()> {
-        if let Some(intent) = changes(before, after, &BTreeSet::new(), self.pins.clock())? {
+        if let Some(intent) = changes(before, after, &BTreeSet::new(), self.pins.clock().map(|r| (r, &[][..])))? {
             self.image.queue.push_back(intent);
             self.save()?;
         }
@@ -1334,8 +1334,14 @@ fn changes(
     before: &Workspace,
     after: &Workspace,
     excluded: &BTreeSet<Key>,
-    reading: Option<super::clock::Reading>,
+    activity: Option<(super::clock::Reading, &[crate::model::Op])>,
 ) -> Result<Option<Intent>> {
+    let (reading, unsampled) = activity.unzip();
+    let unsampled = unsampled.unwrap_or_default();
+    let visits: BTreeSet<_> = unsampled.iter().filter_map(|op| match op {
+        crate::model::Op::Put(crate::model::Record::LastSelected { item, .. }) => Some(item),
+        _ => None,
+    }).collect();
     let old = records::project(before)?;
     let new = records::project(after)?;
     let mut archived = BTreeSet::new();
@@ -1343,7 +1349,8 @@ fn changes(
     let mut ops = vec![];
     let mut prior = vec![];
     for key in keys {
-        if excluded.contains(key) || old.get(key) == new.get(key) {
+        let unsampled_visit = key.kind == "last_selected" && visits.contains(&key.id);
+        if excluded.contains(key) || !unsampled_visit && old.get(key) == new.get(key) {
             continue;
         }
         records::Edit::between(key.clone(), old.get(key).cloned(), new.get(key).cloned())?;
@@ -1408,10 +1415,10 @@ pub(super) fn capture(
     db: &Connection,
     before: &Workspace,
     after: &Workspace,
-    reading: Option<super::clock::Reading>,
+    activity: Option<(super::clock::Reading, &[crate::model::Op])>,
     imported: Option<u64>,
 ) -> Result<()> {
-    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, reading.clone())? {
+    if let Some(mut intent) = changes(before, after, &super::store::local_keys(db)?, activity.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
             && (before.is_archived(&op.key.id) || after.is_archived(&op.key.id)))
         {
@@ -1432,7 +1439,7 @@ pub(super) fn capture(
                 if let Action::Capture { restored, .. } = &mut intent.action {
                     *restored = ids;
                 } else {
-                    intent.action = Action::Capture { reading, archived: BTreeSet::new(), restored: ids, imported_at: None };
+                    intent.action = Action::Capture { reading: activity.map(|a| a.0), archived: BTreeSet::new(), restored: ids, imported_at: None };
                 }
             }
         }

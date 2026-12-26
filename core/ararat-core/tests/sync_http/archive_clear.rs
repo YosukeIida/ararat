@@ -214,8 +214,9 @@ fn activity_before_unseen_timer_and_clear() {
             b.sync(&relay, NOW + 60);
             b.edit(|w| w.restore_item("w", &id).unwrap());
         }
+        b.set_clock(late);
         b.edit(|w| w.select_item_at("w", &id, late).unwrap());
-        b.sync(&relay, NOW + 120);
+        b.sync(&relay, late / 1000);
         a.edit(|w| {
             let mut ops = if restore { w.rename_tab(&id, "keep").unwrap() } else { Vec::new() };
             ops.extend(w.auto_archive(late).unwrap());
@@ -223,8 +224,8 @@ fn activity_before_unseen_timer_and_clear() {
         });
         assert!(a.view().is_archived(&id));
         a.clear();
-        a.sync(&relay, NOW + 180);
-        b.sync(&relay, NOW + 181);
+        a.sync(&relay, late / 1000 + 60);
+        b.sync(&relay, late / 1000 + 61);
         assert!(b.view().items.contains_key(&id), "deleted, restore={restore}");
         assert!(!b.view().is_archived(&id), "restore={restore}");
         if restore { assert_eq!(b.view().items[&id].title.as_deref(), Some("keep")); }
@@ -239,6 +240,7 @@ fn activity_reopened_tab_reaches_the_other_mac_before_auto_archive() {
     b.edit(|w| w.create_tab("w", "https://z.test").unwrap());
     let now = late / 1000;
     b.sync(&relay, due(now - 10));
+    b.set_clock(late);
     b.edit(|w| w.select_item_at("w", &id, late).unwrap());
     assert_eq!(due(now), now + 3);
     b.sync(&relay, now + 3);
@@ -254,6 +256,7 @@ fn retry_after(relay: &LocalState, a: &Mac, b: &Mac, millis: u64, edit: impl FnO
     let now = millis / 1000;
     relay.interrupt_commit.set(true);
     assert_eq!(a.try_sync(relay, now + 100).unwrap_err().0, "offline");
+    b.set_clock(millis);
     edit();
     b.sync(relay, now + 200);
     relay.restarts.set(0);
