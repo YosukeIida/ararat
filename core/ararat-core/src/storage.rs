@@ -239,21 +239,20 @@ struct ClearQueue {
 }
 
 impl ClearQueue {
-    fn refresh(&self, conn: &Connection, pins: Option<&dyn PinStorage>) {
+    fn refresh(&self, conn: &Connection) {
         let now = Some(conn.total_changes());
         let mut seen = self.changes.lock().unwrap();
         if *seen == now { return; }
-        if crate::sync::replica::installed(conn).unwrap_or(false) {
-            if !self.ids.lock().unwrap().is_empty()
-                && let Ok(ids) = crate::sync::replica::waiting_clear(conn) {
-                *self.ids.lock().unwrap() = Arc::new(ids);
-                *seen = now;
-            }
+        if !crate::sync::replica::installed(conn).unwrap_or(false) {
+            *seen = now;
+            *self.ids.lock().unwrap() = Arc::new(HashSet::new());
             return;
         }
-        let ids = crate::sync::store::waiting_clear(conn, pins);
-        *seen = now.filter(|_| ids.is_ok());
-        *self.ids.lock().unwrap() = Arc::new(ids.unwrap_or_default());
+        if !self.ids.lock().unwrap().is_empty()
+            && let Ok(ids) = crate::sync::replica::waiting_clear(conn) {
+            *self.ids.lock().unwrap() = Arc::new(ids);
+            *seen = now;
+        }
     }
 }
 
@@ -475,7 +474,7 @@ impl Store {
             None
         };
         if !replica_active {
-            clear_queue.refresh(&conn, pins.as_deref());
+            clear_queue.refresh(&conn);
         }
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
@@ -537,13 +536,12 @@ impl Store {
         if self.is_private() { return Err(StoreError::new("Sync is unavailable in private workspaces".into())); }
         let (reply, result) = mpsc::channel();
         let clear_queue = self.clear_queue.clone();
-        let pins = self.pins.clone();
         self.send(Msg::Sync(Box::new(move |conn| {
             let result = conn.and_then(|conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let output = apply(&tx)?;
                 tx.commit()?;
-                clear_queue.refresh(conn, pins.as_deref());
+                clear_queue.refresh(conn);
                 Ok(output)
             });
             let _ = reply.send(result);
@@ -644,7 +642,6 @@ fn launch_repair(tx: &rusqlite::Transaction<'_>, workspace: &Workspace, sync_act
 
 fn write_repair(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     let repair = launch_repair(tx, &load(tx)?, sync_configured(tx)?)?;
-    if !repair.is_empty() { crate::sync::store::separate_visits(tx)?; }
     write_ops(tx, &repair, false)
 }
 
@@ -672,7 +669,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).and_then(|_| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     check_deletion_revision(&tx, deletion_revision)?;
-                    let conflict = crate::sync::store::import_conflict(&tx, &ops, pins, changes_space, now)?;
+                    let conflict = crate::sync::store::import_conflict(&tx, &ops, changes_space, now)?;
                     if conflict.is_none() && !loaded {
                         crate::sync::store::write_at(&tx, &ops, pins, Some(now))?;
                         tx.commit()?;
@@ -680,7 +677,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     Ok(conflict)
                 });
                 *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
-                clear_queue.refresh(&conn, pins);
+                clear_queue.refresh(&conn);
                 let _ = ack.send(result);
                 pending.is_empty()
             }
@@ -726,7 +723,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     Ok(ops)
                 });
                 *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
-                clear_queue.refresh(&conn, pins);
+                clear_queue.refresh(&conn);
                 let _ = reply.send(result);
                 pending.is_empty()
             }
@@ -742,7 +739,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 // Why not retry everything: a failed confirmed write must stay unapplied.
                 if result.is_err() { pending.truncate(queued); }
                 let drained = pending.is_empty();
-                clear_queue.refresh(&conn, pins);
+                clear_queue.refresh(&conn);
                 let _ = ack.send(result);
                 drained
             }
@@ -752,7 +749,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 return;
             }
         };
-        clear_queue.refresh(&conn, pins);
+        clear_queue.refresh(&conn);
         if result && !unrepaired {
             due = None;
             backoff = BATCH_WINDOW;

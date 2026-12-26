@@ -261,15 +261,6 @@ impl State {
         });
     }
 
-    pub(super) fn affected_rows(&self, keys: &BTreeSet<Key>) -> Result<BTreeMap<Key, Entry>> {
-        let ids: BTreeSet<_> = keys.iter().map(|k| k.id.as_str()).collect();
-        Self::selected(
-            self.entries
-                .iter()
-                .filter(|(key, _)| key.kind == "profile_name" || ids.contains(key.id.as_str())),
-        )
-    }
-
     pub(super) fn opaque_keys(&self) -> BTreeSet<Key> {
         self.entries
             .keys()
