@@ -836,6 +836,47 @@ func pinFromTodayShowsTimedHintWithSeparatedTextAndRestarts() throws {
 }
 
 @Test @MainActor
+func tabRenameLimitsLargePastesBeforeSaving() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    let row = try f.view("tab-spec")
+    row.beginRename()
+    let field = try #require(row.renameField)
+    try #require(f.window.makeFirstResponder(field))
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    editor.selectAll(nil)
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    pasteboard.setString(String(repeating: "a", count: 1_049_000), forType: .string)
+    _ = editor.readSelection(from: pasteboard, type: .string)
+    try #require(editor.string.utf8.count == 4096)
+    let ending = "日👩‍💻e\u{301}"
+    let prefix = String(repeating: "b", count: 4096 - ending.utf8.count)
+    editor.selectAll(nil)
+    editor.insertText(prefix + ending + "余分")
+    #expect(editor.string == prefix + ending)
+    field.finish(commit: true)
+    #expect(try f.row("tab-spec").title == prefix + ending)
+}
+
+@Test @MainActor
+func folderRenameKeepsTextAroundTheSelectionAndOnlyWholeCharacters() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    let row = try f.view("folder-docs")
+    row.beginRename()
+    let field = try #require(row.renameField)
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    for ending in ["日", "👩‍💻", "e\u{301}"] {
+        editor.selectAll(nil)
+        editor.insertText("A-B")
+        editor.setSelectedRange(NSRange(location: 1, length: 1))
+        let prefix = String(repeating: "x", count: 4095 - ending.utf8.count)
+        editor.insertText(prefix + ending)
+        #expect(editor.string == "A" + prefix + "B")
+    }
+    field.finish(commit: false)
+}
+
+@Test @MainActor
 func renameFieldHasNoFocusRingBezelOrBackground() {
     let field = SidebarRenameField(title: "A", save: { _, done in done(true) }, ended: {})
     #expect(field.focusRingType == .none)
