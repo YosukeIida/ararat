@@ -341,6 +341,7 @@ fn retired_items_use_the_smallest_logical_profile_and_a_local_rescue_view() {
     deleted.history_purges.clear();
     let mut reused = deleted.clone();
     reused.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    reused.history_profiles.retain(|_, profile| *profile != Profile::Default);
     reused.delete_archive_item("split-1").unwrap();
     assert!(reused.history_purges.is_empty());
     deleted.delete_archive_item("split-1").unwrap();
