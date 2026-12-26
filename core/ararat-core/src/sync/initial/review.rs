@@ -418,6 +418,10 @@ impl Preview {
             let mut detail = String::new();
             let mut left = local.value(field, &c.local);
             let mut right = shared.value(field, &c.remote);
+            if field == "membership" && left == right {
+                left = format!("This Mac · {left}");
+                right = format!("Other Macs · {right}");
+            }
             if field == "profile" {
                 if let Some(id) = c.local.as_str()
                     && shared.get("profile_name", id).is_object()

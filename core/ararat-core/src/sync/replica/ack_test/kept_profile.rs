@@ -103,6 +103,25 @@ fn archive_reuses_the_entire_split_and_keeps_distinct_space_roots() -> Result<()
 }
 
 #[test]
+fn matching_space_names_identify_each_mac_in_the_location_question() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    base.rename_space("extra", "Profile 1").unwrap();
+    base.move_item(&tab, "extra:pinned", 0, false).unwrap();
+    let mut shared = retire(&base);
+    shared.rename_space("live", "Profile 1").unwrap();
+    shared.restore_item_in_profile("w", &tab, Some("Profile 1")).unwrap();
+    shared.move_item(&tab, "live:pinned", 0, false).unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?.review()?;
+    let location = review["questions"].as_array().unwrap().iter()
+        .find(|q| q["field"] == "membership").unwrap();
+    assert_eq!(location["local"], "This Mac · Profile 1 · Pinned · position 1");
+    assert_eq!(location["shared"], "Other Macs · Profile 1 · Pinned · position 1");
+    Ok(())
+}
+
+#[test]
 fn restored_on_another_mac_requires_a_location_answer() -> Result<()> {
     let base = workspace();
     let tab = base.selected("w").unwrap();
