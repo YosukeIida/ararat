@@ -96,7 +96,19 @@ pub(super) fn schedule(
     Ok(replica.schedule(now, resumed)?.map(|at| at.saturating_sub(now)))
 }
 
+impl<'a> Replica<'a> {
+    fn load_reloading(db: &'a Connection, pins: &'a dyn PinStorage, verified: &'a VerifiedMap, reload: &'a Reload<'a>) -> Result<Self> {
+        let load = || Self::load_writer(db, pins, false, Some(verified));
+        if latest(db)?.0 == 1 { reload(&mut || load().map(|_| ()))?; }
+        Ok(Self { reload: Some(reload), ..load()? })
+    }
+}
+
 impl Store {
+    pub fn with_reloading_replica<T>(&self, reload: &Reload<'_>, run: impl FnOnce(&mut Replica<'_>) -> Result<T>) -> Result<T> {
+        self.with_replica_connection(|db, pins| run(&mut Replica::load_reloading(db, pins, &self.verified_map, reload)?))
+    }
+
     pub fn schedule_replica(&self, resumed: bool, clock: impl FnOnce() -> Result<u64>) -> Result<Option<u64>> {
         self.with_replica_connection(|db, pins| {
             let previous = self.last_receive.lock().unwrap().anchor.clone();
@@ -106,7 +118,7 @@ impl Store {
 
     pub fn poll_replica<T>(
         &self, client: &Client<'_>, content: &Digest, read: &Digest, epoch: u64, periodic: bool,
-        run: impl FnOnce(Receive<'_, '_>) -> Result<T>,
+        reload: &Reload<'_>, run: impl FnOnce(Receive<'_, '_>) -> Result<T>,
     ) -> Result<T> {
         self.with_replica_connection(|db, pins| {
             let mut last = self.last_receive.lock().unwrap();
@@ -145,7 +157,7 @@ impl Store {
             let prior = last.anchor.take();
             #[cfg(feature = "test-counts")]
             FULL_RECEIVES.set(FULL_RECEIVES.get() + 1);
-            let mut replica = Replica::load_writer(db, pins, false, Some(&self.verified_map))?;
+            let mut replica = Replica::load_reloading(db, pins, &self.verified_map, reload)?;
             replica.checked_copy = last.checked_copy && replica.anchor == prior;
             replica.first_page = first_page.filter(|_| replica.anchor == prior);
             replica.rotation_download = std::mem::take(&mut last.rotation);

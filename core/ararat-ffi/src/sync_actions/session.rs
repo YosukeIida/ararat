@@ -350,15 +350,15 @@ impl Credentials {
 }
 
 impl WorkspaceStore {
-    fn refresh_replica_workspace(&self, replica: &Replica<'_>) -> SyncResult<bool> {
+    fn reload_after(&self, install: &mut dyn FnMut() -> SyncResult<()>) -> SyncResult<()> {
         let mut workspace = self.workspace.lock().unwrap();
         self.store.flush()?;
-        let current = replica.local_workspace()?;
-        let installed = **workspace != current;
-        if installed {
+        install()?;
+        let current = self.store.replica_local()?;
+        if **workspace != current {
             self.install_received(&mut workspace, current);
         }
-        Ok(installed)
+        Ok(())
     }
 }
 
@@ -413,7 +413,9 @@ impl WorkspaceStore {
             Notice::Matched { discarded } => Some(*discarded as u64),
             Notice::RestoreDiscarded { .. } | Notice::NotRemoved { .. } => None,
         });
-        self.store.poll_replica(&client, &credentials.content, &read, credentials.epoch, periodic, |receive| {
+        let before = self.sync_install_count();
+        let reload = |install: &mut dyn FnMut() -> SyncResult<()>| self.reload_after(install);
+        self.store.poll_replica(&client, &credentials.content, &read, credentials.epoch, periodic, &reload, |receive| {
             let replica = match receive {
                 Receive::Quiet(devices, notices, wait) => return Ok(SyncReplicaCycle {
                     group: credentials.group.to_vec(),
@@ -432,7 +434,7 @@ impl WorkspaceStore {
                 Receive::Full(replica) => replica,
             };
             let result = credentials.sync_replica(replica, &client, read.clone(), periodic, flush);
-            let installed = self.refresh_replica_workspace(replica)?;
+            self.reload_after(&mut || Ok(()))?;
             if replica.forked() && !replica.retired() && replica.replaced_by().is_none() {
                 return Err(StoreError("Sync stopped because the history conflicts with this Mac. Edits are saved here.".into(), StoreFailure::SyncReview));
             }
@@ -449,7 +451,7 @@ impl WorkspaceStore {
                 pending_items: send.pending.items,
                 sealed: send.pending.sealed,
                 limit: send.limit.map(send_limit),
-                installed,
+                installed: self.sync_install_count() != before,
                 matched: matched(replica.notices()),
                 next_send_seconds: replica.next_send(),
                 progress,

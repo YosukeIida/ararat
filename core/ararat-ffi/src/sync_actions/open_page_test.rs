@@ -145,6 +145,64 @@ fn deleted_page_with_a_held_title_reopens_once_after_restart() {
 
 #[test]
 #[ignore]
+fn page_loading_during_the_receive_does_not_bring_back_its_deleted_tab() {
+    let (a, mac, dir, group, (b, joined, _), other) = pair();
+    let id = gone_tab(&a, "held");
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    b.select_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    let title = "あ".repeat(350_000);
+    b.rename_tab(w(), id.clone(), title.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 1);
+    drop(b);
+    a.archive_item(w(), id.clone()).unwrap();
+    a.delete_archive_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let url = "https://held.test/";
+    let old = b.live_open(w(), id.clone(), url.into()).unwrap();
+    let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (store, page, item, seen, path) = (Arc::downgrade(&b), old.id.clone(), id.clone(), loaded.clone(), dir.join("b.sqlite"));
+    *other.before.lock().unwrap() = Some(Box::new(move |_, _| {
+        let present: bool = rusqlite::Connection::open(&path).unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM records WHERE kind='item' AND id=?1)", [&item], |r| r.get(0)).unwrap();
+        if !present && !seen.swap(true, SeqCst) {
+            let tab = crate::LiveTab {
+                off_the_record: false, profile: crate::Profile::Default, live_id: page.clone(), item: Some(item.clone()),
+                opener: None, navigated: false, url: Some(url.into()), title: Some("Loaded".into()),
+            };
+            store.upgrade().unwrap().live_apply(crate::LiveTransaction {
+                off_the_record: false, epoch: 1, rev: 0, cause: crate::LiveCause::Engine,
+                strips: vec![crate::LiveStrip { window: w(), tabs: vec![tab], active: Some(page.clone()) }],
+            }).unwrap();
+        }
+        false
+    }));
+    let pending = drain(&b, &other, &joined);
+    *other.before.lock().unwrap() = None;
+    assert!(loaded.load(SeqCst), "no request followed the received deletion");
+    let made = copies(&b, url);
+    assert_eq!((made.len(), pending), (1, 0), "tabs for the page and edits still waiting");
+    assert_ne!(made[0], id);
+    assert_eq!(b.selected_item(w()).as_ref(), Some(&made[0]));
+    let changes = b.take_sync_page_changes();
+    assert_eq!(changes.closed, [old.id]);
+    assert_eq!(changes.selections["w"], made[0]);
+    assert!(b.replica_notices().unwrap().restore.unwrap().title == title);
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    for store in [&a, &b] { assert_eq!(copies(store, url), made); }
+}
+
+#[test]
+#[ignore]
 fn an_archive_received_first_clears_the_selection() {
     let (a, mac, _, group, peer, other) = pair();
     let b = &peer.0;
