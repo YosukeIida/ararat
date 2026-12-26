@@ -2651,6 +2651,29 @@ func setUpCardSaysWhatPairingWaitsFor() async throws {
     #expect(markerText("sync-setup-waiting", model) == "Click Approve Pairing to continue.")
 }
 
+@Test(arguments: [(UInt64(0), nil), (1, "1 edit waiting"), (6, "6 edits waiting")] as [(UInt64, String?)]) @MainActor
+func reviewedOldCopyShowsOneEditCount(edits: UInt64, expected: String?) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    store.recordPolls = true
+    store.unsent = 6
+    store.sealed = 1
+    store.pollError = .Store(message: "Restored sync writer")
+    sync.tick()
+    try await waitUntil { model.status.restoredWriter != nil && model.status.pending?.queued == 6 }
+    #expect(markerText("sync-waiting-edits", model) == "6 edits waiting")
+    let old = try #require(model.status.restoredWriter?.device)
+    model.replacement = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
+        candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: SyncCopyReset(revision: 4, edits: edits, pinPresent: true)))
+    #expect(markerText("sync-waiting-edits", model) == expected)
+    #expect(markerText("sync-sealed-edits", model) == nil)
+    model.replacement = nil
+    #expect(markerText("sync-sealed-edits", model) == "1 edit waiting for confirmation")
+}
+
 @Test(arguments: [false, true]) @MainActor
 func interruptedRecoveryWaitsForSpacesInsteadOfOfferingOne(recovering: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()

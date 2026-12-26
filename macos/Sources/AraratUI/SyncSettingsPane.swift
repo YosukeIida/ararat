@@ -170,6 +170,7 @@ final class SyncSettingsModel: ObservableObject {
     @Published var pairApproval: String?
     @Published var pairing = false
     @Published var phrase: (words: String, notice: Data?)?
+    @Published var replacement: WorkspaceSync.Replacement?
     @Published var rootMode: RootMode?
     fileprivate weak var windowAnchor: NSView?
 
@@ -426,6 +427,7 @@ extension WorkspaceSyncStatus {
 
 struct SyncConnectionStatus: View {
     let status: WorkspaceSyncStatus
+    var reviewedEdits: UInt64?
 
     var body: some View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
@@ -436,11 +438,14 @@ struct SyncConnectionStatus: View {
         }
         if let pending = status.pending {
             let held = pending.blocked + pending.oversized + pending.dependent
-            if pending.queued > 0 {
-                Text(status.waitingEdits(pending.queued))
+            let queued = reviewedEdits ?? pending.queued
+            if queued > 0 {
+                let waiting = status.waitingEdits(queued)
+                Text(waiting).background { SettingsMarker(id: "sync-waiting-edits", text: waiting) }
             }
-            if pending.sealed > 0 {
-                Text(pending.sealed == 1 ? "1 edit waiting for confirmation" : "\(pending.sealed) edits waiting for confirmation")
+            if pending.sealed > 0 && reviewedEdits == nil {
+                let sealed = pending.sealed == 1 ? "1 edit waiting for confirmation" : "\(pending.sealed) edits waiting for confirmation"
+                Text(sealed).background { SettingsMarker(id: "sync-sealed-edits", text: sealed) }
             }
             if status.stalled && status.canRetry && pending.first != nil {
                 Text("Ararat tried several times. Your edits stay on this Mac. Choose Retry, and update Ararat on all your Macs if it happens again.")
@@ -652,7 +657,6 @@ struct SyncSettingsPane: View {
     @State private var relatedReview: SyncRemoval?
     @State private var keep: Set<Data> = []
     @State private var finalList = false
-    @State private var replacement: WorkspaceSync.Replacement?
 
     private let openTab: ((String, @escaping (Bool) -> Void) -> Void)?
 
@@ -812,7 +816,8 @@ struct SyncSettingsPane: View {
 
     private var statusCard: some View {
         card("Connection", disableWhenBusy: false) {
-            SyncConnectionStatus(status: model.status)
+            SyncConnectionStatus(status: model.status,
+                                 reviewedEdits: model.status.restoredWriter == nil ? nil : model.replacement?.reset?.edits)
             if let reason = model.status.dailyLimitMessage {
                 Text(verbatim: reason).textSelection(.enabled)
             }
@@ -1108,14 +1113,14 @@ struct SyncSettingsPane: View {
                 if let message = status.operationMessage { Text(verbatim: message) }
                 if status.replacing {
                     Button("Resume Replacement") { model.run { try $0.resumeReplacement() } }
-                } else if let replacement, replacement.reset != nil {
+                } else if let replacement = model.replacement, replacement.reset != nil {
                     Text(verbatim: replacement.detail)
                     Button("Match Sync Group…") { modal = .replacement(replacement, writer.pinsSurvived) }
                 } else {
                     Button("Review Replacement…") {
                         model.run({ try $0.reviewReplacement() }) { review in
                             if review.reset == nil { modal = .replacement(review, writer.pinsSurvived) }
-                            else { replacement = review }
+                            else { model.replacement = review }
                         }
                     }
                     .background { SettingsMarker(id: "sync-review-replacement") }
@@ -1208,9 +1213,9 @@ struct SyncSettingsPane: View {
             SyncDeviceConfirmation(title: review.title, action: review.discards ? "Discard and Match" : review.reset == nil ? "Replace" : "Match",
                                    destructive: review.discards, confirm: {
                 modal = nil
-                replacement = nil
+                model.replacement = nil
                 model.run { try $0.confirmReplacement(review) }
-            }, cancel: { modal = nil; replacement = nil }) {
+            }, cancel: { modal = nil; model.replacement = nil }) {
                 if review.reset != nil {
                     Text("This Mac will show the group’s current spaces and tabs, and will replace its earlier entry in Devices.")
                     if let warning = review.discardWarning { Text(verbatim: warning) }
