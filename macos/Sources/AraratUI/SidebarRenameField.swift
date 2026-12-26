@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class SidebarRenameField: NSTextField, NSTextFieldDelegate {
+final class SidebarRenameField: NameField, NSTextFieldDelegate {
     private let originalTitle: String
     private let save: (String, @escaping (Bool) -> Void) -> Void
     private let ended: () -> Void

@@ -780,7 +780,11 @@ struct SettingsDetail: View {
                 Spacer()
                 Button { offset = pageWidth; model.slide(1) } label: { Image(systemName: "chevron.right") }.disabled(model.snapshot.spaces.last?.id == space.id).help("Next space")
             }.buttonStyle(.plain)
-            card("name", title: "Name", subtitle: "This space") { SettingsField(value: space.title, label: "Space name") { model.rename(space.id, name: $0) }.frame(width: 220) }
+            card("name", title: "Name", subtitle: "This space") {
+                SettingsNameField(label: "Space name", text: .constant(space.title), submitOnEnd: true) {
+                    if $0 != space.title { model.rename(space.id, name: $0) }
+                }.id(space.id).frame(width: 220)
+            }
             card("icon", title: "Icon", subtitle: "Choose one character · This space") {
                 SettingsField(value: space.icon ?? "", label: "Space icon", characterPalette: true) { model.icon(space.id, value: $0) }.frame(width: 190)
                 Button("Clear") { model.icon(space.id, value: "") }.disabled(space.icon == nil)
