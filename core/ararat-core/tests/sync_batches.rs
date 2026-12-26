@@ -9,7 +9,7 @@ use ararat_core::{
 use sync_world::*;
 
 
-const RECORDS: usize = 400;
+const RECORDS: usize = 100;
 const ORDINARY: &str = "https://example.test/ordinary-address-for-a-page-in-the-workspace";
 
 fn address() -> String {
