@@ -2166,6 +2166,8 @@ fn replica_batches(
         if cost > super::crypto::item::ITEM_LIMIT {
             if let Some(key) = folder {
                 too_large.insert(key);
+            } else if let Some(space) = group.iter().find_map(|op| rebinds.get(&op.key)) {
+                too_large.insert(Key::v1("space", space));
             } else {
                 too_large.extend(group.into_iter().map(|op| op.key));
             }
@@ -3126,10 +3128,8 @@ fn oversized_profile_change_can_be_replaced_before_approval() {
     assert!(blocked.too_large.contains(&Key::v1("space", "home")));
     let review = blocked.review().unwrap();
     let oversized = review["oversized"].as_array().unwrap();
-    assert!(!oversized.is_empty());
-    assert!(oversized.iter().any(|row| {
-        row["advice"] == "This profile change is too large to send. Choose the shared profile to continue."
-    }));
+    assert_eq!(oversized.len(), 1);
+    assert_eq!(oversized[0]["advice"], "This profile change is too large to send. Choose the shared profile to continue.");
     choices.values[0].choice = Choice::Remote;
     let shared = preview(&choices);
     assert!(shared.too_large.is_empty(), "{:?}", shared.too_large);
