@@ -1,10 +1,10 @@
 ---
 id: TASK-237
 title: 未送信の移動が重なる時の，残る小さい点
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-26T01:11:05Z'
-updated_date: '2026-12-26T01:13:42Z'
+updated_date: '2026-12-26T01:53:37Z'
 labels:
   - unit:pending-moves
 dependencies: []
@@ -30,4 +30,6 @@ TASK-230 と TASK-233 のレビュー（reports/reorder-cycle-review-final.txt �
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 子が 150 行の上限で一度止まった．親の決定: 上限は製品のコードだけ．対象は輪，動かして戻した編集，保留中のフォルダの削除．対象外で前からある物: 未送信の改名だけがある項目では，相手の移動が，自分が送るまで画面に出ない（merge.rs の materialization_of が，未送信の行をまるごと反映の対象から外すため）
+
+2026-12-26: 直しが届いた（pending-moves，cea37426 まで 6 commit）．最初の送信は 1,000 件で 7.3 秒から 0.4 秒，3,000 件で 9.6 秒から 1.1 秒．乱数 1,537 通りで消失，食い違い，停止は 0．Claude がレビュー中
 <!-- SECTION:NOTES:END -->
