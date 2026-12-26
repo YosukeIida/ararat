@@ -429,13 +429,6 @@ impl Store {
         {
             conn.execute("DELETE FROM legacy_sync_cleanup", [])?;
         }
-        let legacy: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'oversized')",
-            [], |row| row.get(0),
-        )?;
-        if legacy {
-            conn.execute("UPDATE sync_outbox SET status = 'queued' WHERE status = 'oversized'", [])?;
-        }
         if let Some(pins) = pins.as_deref() {
             let _ = crate::sync::replica::resume_installation(&conn, pins);
         }
@@ -448,7 +441,7 @@ impl Store {
         if replica_active {
             *clear_queue.ids.lock().unwrap() = Arc::new(crate::sync::replica::waiting_clear(&read).unwrap_or_default());
         }
-        let repair = if replica_active { Vec::new() } else { launch_repair(&read, &workspace, sync_active)? };
+        let repair = if replica_active { Vec::new() } else { launch_repair(&read, &workspace)? };
         read.commit()?;
         let mut unrepaired = false;
         if !repair.is_empty() {
@@ -623,10 +616,7 @@ fn sync_configured(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<bool> {
     tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_configuration)", [], |row| row.get(0))
 }
 
-fn launch_repair(tx: &rusqlite::Transaction<'_>, workspace: &Workspace, sync_active: bool) -> Result<Vec<Op>, StoreError> {
-    if sync_active {
-        return Ok(crate::sync::store::stored_repair(tx, workspace)?);
-    }
+fn launch_repair(tx: &rusqlite::Transaction<'_>, workspace: &Workspace) -> Result<Vec<Op>, StoreError> {
     if crate::sync::replica::installed(tx)? { return Ok(Vec::new()); }
     let mut repaired = workspace.clone();
     let mut ops = repaired.delete_archive_ids(Vec::new(), true);
@@ -637,7 +627,7 @@ fn launch_repair(tx: &rusqlite::Transaction<'_>, workspace: &Workspace, sync_act
 }
 
 fn write_repair(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
-    let repair = launch_repair(tx, &load(tx)?, sync_configured(tx)?)?;
+    let repair = launch_repair(tx, &load(tx)?)?;
     write_ops(tx, &repair, false)
 }
 
