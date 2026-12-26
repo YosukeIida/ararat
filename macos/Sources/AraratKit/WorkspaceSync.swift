@@ -992,7 +992,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     @MainActor private func display(_ event: WorkspaceSyncEvent) {
         if case .status(var next) = event {
-            if !next.showsPending {
+            if !next.showsPending || (next.restoredWriter == nil) != (displayed.restoredWriter == nil) {
                 next.pending = nil
             } else if displayed.showsPending {
                 next.pending = displayed.pending
@@ -1125,8 +1125,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         pendingRead = Task {
             repeat {
                 pendingChanged = false
+                let restored = displayed.restoredWriter != nil
                 let pending = await Task.detached { [store] () -> SyncPending? in
                     guard let counts = try? store.replicaPending() else { return nil }
+                    if restored { return Self.replicaPending(counts.replacementEdits, items: 0, sealed: 0) }
                     return Self.replicaPending(counts.edits, items: counts.items, sealed: counts.sealed)
                 }.value
                 guard !Task.isCancelled else { return }

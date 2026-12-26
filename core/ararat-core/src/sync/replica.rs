@@ -688,6 +688,7 @@ impl Image {
             edits.extend(intent.edits.keys());
         }
         PendingCounts {
+            replacement_edits: self.pending_except_visits() as u64,
             edits: edits.len() as u64,
             sealed: (edits.len() - unsent) as u64,
             items: items.len() as u64,
@@ -1634,6 +1635,7 @@ pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
 
 #[derive(Debug)]
 pub struct PendingCounts {
+    pub replacement_edits: u64,
     pub sealed: u64,
     pub edits: u64,
     pub items: u64,

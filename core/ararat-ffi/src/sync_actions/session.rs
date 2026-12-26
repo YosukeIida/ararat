@@ -176,6 +176,7 @@ pub enum SyncSendLimit {
 
 #[derive(uniffi::Record)]
 pub struct SyncReplicaPending {
+    pub replacement_edits: u64,
     pub sealed: u64,
     pub edits: u64,
     pub items: u64,
@@ -609,7 +610,7 @@ impl WorkspaceStore {
 
     pub fn replica_pending(&self) -> Result<SyncReplicaPending, CoreError> {
         let counts = self.store.replica_pending()?;
-        Ok(SyncReplicaPending { sealed: counts.sealed, edits: counts.edits, items: counts.items })
+        Ok(SyncReplicaPending { replacement_edits: counts.replacement_edits, sealed: counts.sealed, edits: counts.edits, items: counts.items })
     }
 
     pub fn saved_epoch(&self) -> Result<u64, CoreError> {

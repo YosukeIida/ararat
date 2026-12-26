@@ -287,7 +287,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
             reading.signal()
             _ = finish.wait(timeout: .now() + 4)
         }
-        return SyncReplicaPending(sealed: pending.sealed + sealed, edits: pending.edits + unsent + sealed, items: pending.items + unsentItems)
+        return SyncReplicaPending(replacementEdits: pending.replacementEdits + unsent, sealed: pending.sealed + sealed, edits: pending.edits + unsent + sealed, items: pending.items + unsentItems)
     }
 }
 
@@ -2693,19 +2693,21 @@ func reviewedOldCopyShowsOneEditCount(edits: UInt64, expected: String?) async th
     model.attach()
     defer { model.detach() }
     store.recordPolls = true
-    store.unsent = 6
+    store.unsent = edits
     store.sealed = 1
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick()
-    try await waitUntil { model.status.restoredWriter != nil && model.status.pending?.queued == 6 }
-    #expect(markerText("sync-waiting-edits", model) == "6 edits waiting")
+    try await waitUntil { model.status.restoredWriter != nil && model.status.pending?.queued == edits }
+    #expect(markerText("sync-waiting-edits", model) == expected)
+    #expect(markerText("sync-sealed-edits", model) == nil)
     let old = try #require(model.status.restoredWriter?.device)
     model.replacement = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
         candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: SyncCopyReset(revision: 4, edits: edits, pinPresent: true)))
     #expect(markerText("sync-waiting-edits", model) == expected)
     #expect(markerText("sync-sealed-edits", model) == nil)
     model.replacement = nil
-    #expect(markerText("sync-sealed-edits", model) == "1 edit waiting for confirmation")
+    #expect(markerText("sync-waiting-edits", model) == expected)
+    #expect(markerText("sync-sealed-edits", model) == nil)
 }
 
 @Test(arguments: [false, true]) @MainActor
