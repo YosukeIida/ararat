@@ -1,10 +1,10 @@
 ---
 id: TASK-133
 title: '同期の小さい不具合: 仮置きの写しの置換と，外れた復元の通知'
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-22T17:39:45Z'
-updated_date: '2026-12-26T07:40:54Z'
+updated_date: '2026-12-26T07:47:27Z'
 labels:
   - unit:copy-replace-2
 dependencies: []
@@ -23,8 +23,8 @@ ordinal: 139000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 pin の保存に失敗した瞬間の写しで開いた Mac も，確認の後に置換できる
-- [ ] #2 import で作った復元が期限で外れたときも，今ある通知が出る
-- [ ] #3 写しの置換の途中で先頭が変わったときの文が，置換の画面にある操作を案内する
+- [x] #2 import で作った復元が期限で外れたときも，今ある通知が出る
+- [x] #3 写しの置換の途中で先頭が変わったときの文が，置換の画面にある操作を案内する
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -45,4 +45,6 @@ ordinal: 139000
 2026-12-26: 4 件の直しが届いた（copy-replace-2，reports/copy-replace-2-final.txt）．Claude が中継の試験を含めて再レビュー中（copy-replace-review-2）
 
 2026-12-26 親の決定: 1（pin の保存に失敗した瞬間の写しの置換）はやめる．2 回の直しで，そのたびに新しい行き止まりが見つかった（reports/copy-replace-review-final.txt，copy-replace-review-2-final.txt）．develop はこの写しを破損と判定し，Repair Sync… から戻れる（試験 damage_copy_of_interrupted_save_is_state）．まれな場面で，戻る道があるので，複雑な処理を足す価値が無い．branch pstack/copy-replace-2/work に作業を残す．2（通知）と 3（文）だけを取り込む（small-notices．試験中）．閲覧履歴の消し残しは TASK-212 に足す
+
+2026-12-26: 2 と 3 を develop に統合した．中継 257 件，core 291 件，Swift 1,597 件が合格．1 は Repair Sync… で戻れるので，やらないと決めた
 <!-- SECTION:NOTES:END -->
