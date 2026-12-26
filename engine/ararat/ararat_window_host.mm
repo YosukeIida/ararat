@@ -2508,6 +2508,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 - (BOOL)dispatchWorkspaceCommand:(NSInteger)command keyEvent:(NSEvent*)event {
   if (core_->popup()) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
+  if (command == IDC_CLOSE_WINDOW && !core_->private_window()) {
+    if (!closing_all_) [self.window performClose:nil];
+    return YES;
+  }
   if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return NO;
   NSString* name = WorkspaceKeyCommandName(command);
   if (name && event.type == NSEventTypeKeyDown && !MatchesWorkspaceKeyCommand(name, event)) return YES;
