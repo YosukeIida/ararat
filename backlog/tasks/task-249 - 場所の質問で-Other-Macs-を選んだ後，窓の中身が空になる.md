@@ -4,7 +4,7 @@ title: 場所の質問で Other Macs を選んだ後，窓の中身が空にな�
 status: Review
 assignee: []
 created_date: '2026-12-26T06:29:00Z'
-updated_date: '2026-12-26T07:03:09Z'
+updated_date: '2026-12-26T07:27:15Z'
 labels:
   - unit:open-window-sync
 dependencies: []
@@ -29,4 +29,6 @@ TASK-164 の VM の確認（不合格 2．画像 2-09，2-10，2-13）で見つ�
 2026-12-26: 子（Codex，open-window-sync）が始めた
 
 2026-12-26: 直しが届いた（open-window-sync，reports/open-window-sync-final.txt）．親が中継，Swift，core を流している
+
+2026-12-26: レビュー（reports/open-window-review-final.txt）で，統合を止める指摘は無く，develop に統合した．VM で，同じ手順を見てから閉じる
 <!-- SECTION:NOTES:END -->
