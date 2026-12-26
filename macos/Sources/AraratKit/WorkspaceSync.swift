@@ -689,6 +689,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Ararat.sync")
     private let editQueued = Mutex(false)
     private let installed: () -> Void
+    private var announcedInstalls: UInt64
     private let invitationLifetime: Duration
     @MainActor private var observers: [UUID: @MainActor @Sendable (WorkspaceSyncEvent) -> Void] = [:]
     @MainActor private var displayed = WorkspaceSyncStatus()
@@ -739,6 +740,14 @@ public final class WorkspaceSync: @unchecked Sendable {
         self.invitationLifetime = invitationLifetime
         self.restoreGroup = restoreGroup
         self.installed = installed
+        announcedInstalls = store.syncInstallCount()
+    }
+
+    private func announceInstalls() {
+        let installs = store.syncInstallCount()
+        guard installs != announcedInstalls else { return }
+        announcedInstalls = installs
+        installed()
     }
 
     var isStarted: Bool { timer != nil }
@@ -1244,8 +1253,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.rotationLimit = try slot.recoveryRecord()?.limit
             recoveryChecked = true
         }
-        let before = store.syncInstallCount()
-        defer { if store.syncInstallCount() != before { installed() } }
+        defer { announceInstalls() }
         status.error = nil
         status.recovery = .pending
         do {
@@ -1477,6 +1485,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
+        defer { announceInstalls() }
         defer { readArchiveClock(at: max(now, .now)) }
         guard !recoveryTick(), status.damage == nil else { return }
         expirePairing()
@@ -1751,9 +1760,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         status.canSetUp = false
         status.receiveStarted = now
         emit(.status(status))
-        let before = store.syncInstallCount()
         defer {
-            if store.syncInstallCount() != before { installed() }
+            announceInstalls()
             status.receiveStarted = nil
         }
         let previous = sendRetry
@@ -2140,9 +2148,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             try slot.save(JSONEncoder().encode(saved), as: admissionSlot)
         }
         try checkProfiles(names, existing: existing)
-        let before = store.syncInstallCount()
         defer {
-            if store.syncInstallCount() != before { installed() }
+            announceInstalls()
             if store.replicaActive(), !slot.hasSaved(.rejoin), (try? platform.pinRead()) != nil {
                 if status.resumingPairing { stopPairing() }
                 pendingPreview = nil
@@ -2366,10 +2373,9 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         status.checkPurpose = .replacement
         emit(.status(status))
-        let before = store.syncInstallCount()
         defer {
             status.checkPurpose = .receive
-            if store.syncInstallCount() != before { installed() }
+            announceInstalls()
             emit(.status(status))
         }
         do {
@@ -2494,8 +2500,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.rotationLimit = nil
             }
             do {
-                let before = store.syncInstallCount()
-                defer { if store.syncInstallCount() != before { installed() } }
+                defer { announceInstalls() }
                 status.rotation = try store.advanceReplicaRotation(bytes: saved.credentials, cancel: cancel, platform: platform)
             } catch let error as CoreError {
                 if !cancel, case .Sync(_, .relayLimit(let seconds)) = error {
@@ -2785,8 +2790,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         case .sponsorCommit(let group, let invite, let channel, _):
             try requirePairingWriter()
             if let proof = try group.pairingInbox(rendezvous: invite.rendezvous, ordinal: 4, platform: platform) {
-                let before = store.syncInstallCount()
-                defer { if store.syncInstallCount() != before { installed() } }
+                defer { announceInstalls() }
                 try channel.admitReplica(workspace: store, payload: proof, group: group, platform: platform)
                 self.group = nil
                 pace.retry(at: .now)
