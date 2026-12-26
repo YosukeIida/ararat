@@ -314,6 +314,11 @@ impl Image {
             if op.verb == Verb::Delete && raw.is_none() {
                 continue;
             }
+            if op.key.kind == "profile_name" && op.verb == Verb::Put
+                && self.state.winning().contains_key(&Key::v1("profile_deletion", &op.key.id))
+            {
+                continue;
+            }
             if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {
                 continue;
             }

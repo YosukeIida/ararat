@@ -804,6 +804,19 @@ fn an_edit_both_macs_made_alike_is_sent_once() {
 }
 
 #[test]
+fn a_pending_rename_stays_local_when_the_profile_is_deleted_elsewhere() {
+    let mut world = World::new(2);
+    world.macs[1].edit(|w| vec![w.rename_profile(SECOND.into(), "Private").unwrap()]);
+    world.delete_second_profile(0).unwrap();
+    world.send(0);
+    let key = Key::v1("profile_name", &hex(&SECOND_ID.0));
+    let shared = world.macs[0].shared();
+    world.converge().unwrap();
+    assert_eq!(world.macs[1].workspace.profile_display_name(SECOND), "Private");
+    assert_eq!(world.macs[0].shared().get(&key), shared.get(&key));
+}
+
+#[test]
 fn deleted_elsewhere_keeps_the_local_name() {
     for keep in [false, true] {
         resolve_deleted_elsewhere(keep);
