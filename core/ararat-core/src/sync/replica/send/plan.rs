@@ -477,8 +477,9 @@ impl Image {
                 item.retention = current.retention;
                 op.body = Some(serde_json::to_vec(&item)?);
             }
-            if removed.contains(&op.key) || op.body == all.before[i] {
-                removed.insert(op.key.clone());
+            let key = op.key.clone();
+            if removed.contains(&key) || op.body == all.before[i] && !all.reopens(&key)? {
+                removed.insert(key);
                 all.remove_op(i);
                 sources.remove(i);
             }
@@ -695,6 +696,7 @@ impl Intent {
                             }
                         }
                     }
+                    if reopened(&op.key, Some(raw), body)? { history.push((raw.clone(), vec![])); }
                     self.copy_local(source, &source.ops[old].key);
                     return Ok(());
                 }

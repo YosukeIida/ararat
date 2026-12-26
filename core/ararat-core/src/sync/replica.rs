@@ -167,6 +167,13 @@ impl Intent {
             .map(|(op, _)| &op.key)
     }
 
+    fn reopens(&self, key: &Key) -> Result<bool> {
+        for (raw, _) in self.history.get(key).into_iter().flatten() {
+            if archived(key, Some(raw))? { return Ok(true); }
+        }
+        Ok(false)
+    }
+
     fn copy_local(&mut self, source: &Intent, key: &Key) {
         if let Some(body) = source.local.get(key) {
             self.local.insert(key.clone(), body.clone());
@@ -200,6 +207,14 @@ impl Intent {
             !indices.is_empty()
         });
     }
+}
+
+fn archived(key: &Key, raw: Option<&[u8]>) -> Result<bool> {
+    Ok(key.kind == "item" && item_body(key, raw)?.is_some_and(|item| item.state == records::ItemState::Archived))
+}
+
+fn reopened(key: &Key, before: Option<&[u8]>, after: Option<&[u8]>) -> Result<bool> {
+    Ok(after.is_some() && archived(key, before)? && !archived(key, after)?)
 }
 
 #[derive(Serialize, Deserialize)]

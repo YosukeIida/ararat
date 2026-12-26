@@ -127,7 +127,8 @@ impl Image {
                         let Some(prior) = item_body(&op.key, before.as_deref())? else { continue };
                         let Some(next) = item_body(&op.key, op.body.as_deref())? else { continue };
                         prior.membership.parent != next.membership.parent
-                            || reset && prior.state == records::ItemState::Archived && next.state == records::ItemState::Live
+                            || reset && next.state == records::ItemState::Live
+                                && (prior.state == records::ItemState::Archived || intent.reopens(&op.key)?)
                     }
                     _ => false,
                 };
@@ -167,7 +168,7 @@ impl Image {
         for intent in &self.queue {
             for (op, before) in intent.ops.iter().zip(&intent.before) {
                 if op.key.kind == "item" {
-                    edits.entry(op.key.id.as_str()).or_insert_with(Vec::new).push((op, before));
+                    edits.entry(op.key.id.as_str()).or_insert_with(Vec::new).push((op, before, intent));
                 }
             }
         }
@@ -181,7 +182,7 @@ impl Image {
         'deleted: for (key, _) in deleted {
             let reason = local_deletions.get(key).copied().unwrap_or(RestoreLoss::RemoteDeletion);
             if obsolete.contains(key)
-                && let Some((op, _)) = edits[&key.id.as_str()].last()
+                && let Some((op, ..)) = edits[&key.id.as_str()].last()
                 && let Some(item) = item_body(key, op.body.as_deref())?
                 && !matches!(item.kind, records::ItemBodyKind::Split { .. })
             {
@@ -206,12 +207,11 @@ impl Image {
                 let item = match edits.get(current.id.as_str()) {
                     Some(ops) => {
                         let mut latest = None;
-                        for (op, before) in ops {
+                        for (op, before, intent) in ops {
                             latest = item_body(&op.key, op.body.as_deref())?;
                             restored = op.verb == Verb::Put
                                 && latest.as_ref().is_some_and(|i| i.state == records::ItemState::Live)
-                                && (restored || item_body(&op.key, before.as_deref())?
-                                    .is_some_and(|i| i.state == records::ItemState::Archived));
+                                && (restored || archived(&op.key, before.as_deref())? || intent.reopens(&op.key)?);
                         }
                         latest
                     }

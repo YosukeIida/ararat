@@ -95,6 +95,7 @@ impl Intent {
                 return matches!((before.as_deref().and_then(minute), op.body.as_deref().and_then(minute)),
                     (Some(old), Some(new)) if new.saturating_sub(old) < 60);
             }
+            if self.reopens(&op.key).unwrap_or(true) { return false; }
             let (Ok(Some(mut old)), Ok(Some(new))) = (
                 item_body(&op.key, before.as_deref()), item_body(&op.key, op.body.as_deref())
             ) else { return false };

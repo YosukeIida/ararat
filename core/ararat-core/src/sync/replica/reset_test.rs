@@ -5238,8 +5238,7 @@ fn unsent_tab_notice_cost() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn thirty_days_away_reports_a_move_even_after_collection() -> Result<()> {
+fn thirty_days_away(packed_restore: bool) -> Result<()> {
     let file = tempfile::NamedTempFile::new().unwrap();
     let pins = std::sync::Arc::new(Pins::default());
     let store = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap().0;
@@ -5252,24 +5251,46 @@ fn thirty_days_away_reports_a_move_even_after_collection() -> Result<()> {
     local.create_space("w", "Home", "home").unwrap();
     local.create_tab("w", "https://moved.test/").unwrap();
     let id = local.selected("w").unwrap().to_owned();
-    let before = local.clone();
-    local.move_item(&id, "home:pinned", 0, false).unwrap();
+    let mut before = local.clone();
     let tx = db.unchecked_transaction()?;
+    if packed_restore {
+        local.archive_item(&id).unwrap();
+        capture(&tx, &before, &local, None, None)?;
+        before = local.clone();
+        local.restore_item("w", &id).unwrap();
+    } else {
+        local.move_item(&id, "home:pinned", 0, false).unwrap();
+    }
     capture(&tx, &before, &local, None, None)?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
+    if packed_restore {
+        let mut mac = Replica::open(&db, pins.as_ref())?;
+        mac.save_pending()?;
+        for intent in &mut mac.image.queue { intent.action = Action::Edit; }
+        let undo = mac.image.queue.pop_back().unwrap();
+        assert!(mac.image.queue[0].combine(&undo));
+        mac.image.queue[0].id = crypto::random()?;
+        mac.save()?;
+    }
     let relay = pages(2, successor()?.1);
     for day in [30, 31] {
         let mut mac = Replica::open(&db, pins.as_ref())?;
         assert_eq!(poll(&mut mac, &relay, day)?, Progress::Current);
         assert!(!mac.local_workspace()?.items.contains_key(&id));
         assert!(matches!(store.replica_notices()?.1.as_slice(), [
-            Notice::Matched { discarded: 1 },
+            Notice::Matched { discarded },
             Notice::RestoreDiscarded { key, url: Some(url), reason: RestoreLoss::AutomaticReset, .. }
-        ] if key.id == id && url == "https://moved.test/"));
+        ] if *discarded == 1 + usize::from(packed_restore) && key.id == id && url == "https://moved.test/"));
     }
     Ok(())
 }
+
+#[test]
+fn thirty_days_away_reports_a_move_even_after_collection() -> Result<()> { thirty_days_away(false) }
+
+#[test]
+fn thirty_days_away_reports_a_restore_packed_with_its_archive() -> Result<()> { thirty_days_away(true) }
 
 #[test]
 fn only_the_winning_local_expiry_is_attributed_to_this_mac() -> Result<()> {
