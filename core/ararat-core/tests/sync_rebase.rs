@@ -802,3 +802,160 @@ fn an_edit_both_macs_made_alike_is_sent_once() {
     assert_eq!(world.macs[1].store().replica_pending().unwrap().edits, 0);
     world.assert_both_still_send();
 }
+
+#[test]
+fn deleted_elsewhere_keeps_the_local_name() {
+    for keep in [false, true] {
+        resolve_deleted_elsewhere(keep);
+    }
+}
+
+fn resolve_deleted_elsewhere(keep: bool) {
+    use ararat_core::storage::ProfileDeletionStep;
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| vec![w.rename_profile(SECOND.into(), "Research").unwrap()]);
+    world.macs[1].edit(|w| w.archive_little_window("w", &Profile::from_directory(SECOND), "https://keep.test/", "Kept").unwrap());
+    let tab = world.macs[1].workspace.items.values().find(|i| i.profile_id == Some(SECOND_ID) && i.archive.is_some()).unwrap().id.clone();
+    world.converge().unwrap();
+    world.delete_second_profile(0).unwrap();
+    world.converge().unwrap();
+    let b = &world.macs[1].workspace;
+    assert_eq!(b.logical_profile_id(SECOND), Some(SECOND_ID));
+    assert!(b.retired_profiles.contains(&SECOND_ID));
+    assert_eq!(b.profile_display_name(SECOND), "Research");
+    assert!(b.deleted_elsewhere(SECOND));
+    let fallback = b.deletion_fallback(SECOND, &[]).unwrap();
+    let store = world.macs[1].store();
+    let new = if keep {
+        store.delete_profile(SECOND.into(), ProfileDeletionStep::KeepAsNew).unwrap();
+        let new = store.replica_local().unwrap().logical_profile_id(SECOND).unwrap();
+        assert_ne!(new, SECOND_ID);
+        Some(new)
+    } else {
+        store.delete_profile(SECOND.into(), ProfileDeletionStep::Begin { fallback, rule_count: 0 }).unwrap();
+        store.delete_profile(SECOND.into(), ProfileDeletionStep::Finish).unwrap();
+        assert_eq!(store.replica_pending().unwrap().edits, 0);
+        None
+    };
+    world.reopen(1);
+    world.converge().unwrap();
+    assert_eq!(world.macs[1].workspace.logical_profile_id(SECOND), new);
+    for mac in &world.macs {
+        assert!(mac.workspace.retired_profiles.contains(&SECOND_ID));
+        assert!(!mac.workspace.deleted_elsewhere(SECOND));
+        assert!(mac.workspace.item_profile_is_retired(&tab));
+        assert!(mac.workspace.is_archived(&tab));
+        assert!(mac.workspace.archive_display_profile(&tab).is_some());
+        if let Some(id) = new {
+            let directory = mac.workspace.bound_directory(id).unwrap();
+            assert!(mac.workspace.is_regular_profile(directory));
+            assert_eq!(mac.workspace.profile_display_name(directory), "Research");
+            assert!(mac.workspace.spaces.iter().all(|s| s.profile.directory() != directory));
+        }
+    }
+}
+
+fn tab_archived_by_a_profile_deletion() -> (World, Id) {
+    let mut world = World::new(2);
+    world.macs[1].edit(|workspace| {
+        let ops = workspace
+            .create_space_in_profile_ops("Work", "work", SECOND)
+            .unwrap();
+        for op in &ops {
+            workspace.apply(op);
+        }
+        ops
+    });
+    world.macs[1].edit(|workspace| workspace.show_space("w", "work").unwrap());
+    let tab = world.macs[1].open_tab("https://private.test/");
+    world.converge().unwrap();
+    world.delete_second_profile(0).unwrap();
+    world.converge().unwrap();
+    let received = &world.macs[1].workspace;
+    assert!(received.deleted_elsewhere(SECOND));
+    assert!(received.is_archived(&tab) && received.item_profile_is_retired(&tab));
+    (world, tab)
+}
+
+fn keep_second_profile(world: &mut World, index: usize) {
+    use ararat_core::storage::ProfileDeletionStep;
+    world.macs[index]
+        .store()
+        .delete_profile(SECOND.into(), ProfileDeletionStep::KeepAsNew)
+        .unwrap();
+    world.reopen(index);
+}
+
+#[test]
+fn deleting_an_archived_tab_of_a_profile_deleted_elsewhere_erases_its_history_file() {
+    for kept in [false, true] {
+        for deleted_on in [1, 0] {
+            let (mut world, tab) = tab_archived_by_a_profile_deletion();
+            if kept {
+                keep_second_profile(&mut world, 1);
+                world.converge().unwrap();
+            }
+            world.macs[deleted_on].edit(|workspace| workspace.delete_archive_item(&tab).unwrap());
+            world.converge().unwrap();
+            let workspace = &world.macs[1].workspace;
+            assert!(!workspace.items.contains_key(&tab));
+            assert!(
+                workspace.history_purges.values().any(|(profile, item, _)| {
+                    profile.directory() == SECOND && *item == tab
+                }),
+                "kept {kept}, deleted on Mac {deleted_on}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keeping_a_profile_does_not_share_a_rule_its_deletion_hid() {
+    let mut world = World::new(2);
+    world.delete_second_profile(0).unwrap();
+    world.macs[1].edit(|workspace| {
+        let little = Destination::LittleWindow(Profile::from_directory(SECOND));
+        let added = rule(workspace, "mine".into(), &little);
+        workspace.add_rule(added).unwrap()
+    });
+    world.sync(1).unwrap();
+    world.converge().unwrap();
+    assert!(world.macs[1].workspace.routing().rules.is_empty());
+    keep_second_profile(&mut world, 1);
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert!(mac.workspace.routing().rules.is_empty());
+    }
+}
+
+#[test]
+fn deleting_the_data_removes_a_shared_rule_the_deletion_hid() {
+    use ararat_core::storage::ProfileDeletionStep;
+    let mut world = World::new(2);
+    world.delete_second_profile(0).unwrap();
+    world.macs[1].edit(|workspace| {
+        let little = Destination::LittleWindow(Profile::from_directory(SECOND));
+        let added = rule(workspace, "mine".into(), &little);
+        workspace.add_rule(added).unwrap()
+    });
+    world.sync(1).unwrap();
+    world.converge().unwrap();
+    let workspace = &world.macs[1].workspace;
+    assert!(workspace.deleted_elsewhere(SECOND));
+    let fallback = workspace.deletion_fallback(SECOND, &[]).unwrap();
+    let rule_count = workspace.profile_deletion_rule_count(SECOND);
+    assert_eq!(rule_count, 1);
+    let store = world.macs[1].store();
+    store
+        .delete_profile(SECOND.into(), ProfileDeletionStep::Begin { fallback, rule_count })
+        .unwrap();
+    store
+        .delete_profile(SECOND.into(), ProfileDeletionStep::Finish)
+        .unwrap();
+    world.reopen(1);
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert!(!mac.shared().contains_key(&Key::v1("routing_rule", "mine")));
+        assert!(!mac.workspace.routing_rules.contains_key("mine"));
+    }
+}

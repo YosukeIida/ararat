@@ -1839,9 +1839,12 @@ impl Workspace {
             };
             if !matches!(item.kind, ItemKind::Tab { .. }) { return None; }
             let profile = if matches!(op, Op::Delete(..)) && self.item_profile_is_retired(&item.id) {
-                let directory = self.bound_directory(item.profile_id?)?;
-                if self.profile_deletions.contains_key(directory) { return None; }
-                Profile::from_directory(directory)
+                let profile = match item.profile_id.and_then(|id| self.bound_directory(id)) {
+                    Some(directory) => Profile::from_directory(directory),
+                    None => self.history_profiles.get(&item.id)?.clone(),
+                };
+                if self.profile_deletions.contains_key(profile.directory()) { return None; }
+                profile
             } else {
                 if self.item_profile_is_blocked(&item.id) { return None; }
                 self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id)).cloned()

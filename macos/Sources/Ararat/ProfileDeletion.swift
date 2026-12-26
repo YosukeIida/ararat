@@ -66,7 +66,7 @@ final class ProfileDeletion: ObservableObject {
     }
 
     private static func verifyNames(_ names: [String], store: WorkspaceStore) throws {
-        let directories = store.snapshot(windowId: "").profiles.map(\.directory) + store.blockedProfileDirectories()
+        let directories = store.snapshot(windowId: "").profileDirectories + store.blockedProfileDirectories()
         for name in names {
             let alias = directories.contains {
                 !$0.utf8.elementsEqual(name.utf8)
@@ -181,6 +181,7 @@ final class ProfileDeletion: ObservableObject {
             try Self.verifyNames([directory, intent.fallback], store: store)
             guard store.isRegularProfileRegistered(directory: intent.fallback),
                   preview == nil || store.isRegularProfileRegistered(directory: directory)
+                    || store.snapshot(windowId: "").deletedElsewhere.contains(where: { $0.directory == directory })
             else { throw CoreError.Store(message: "The profile is unavailable.") }
             if preview == nil, store.pendingProfileDeletion() != intent { try store.resumeProfileDeletion(intent: intent) }
         }

@@ -2106,7 +2106,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func checkProfiles(_ names: [String], existing: [String]) throws {
         guard !names.isEmpty else { return }
         guard let userData else { throw invalid("The browser profile folder is unavailable.") }
-        let registered = store.snapshot(windowId: "").profiles.map(\.directory) + store.blockedProfileDirectories()
+        let registered = store.snapshot(windowId: "").profileDirectories + store.blockedProfileDirectories()
         for name in names {
             if existing.contains(name) {
                 try SyncProfileDirectory.resume(name, in: userData, registered: registered)
@@ -2676,7 +2676,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             let saved = try JSONDecoder().decode(SavedGroup.self, from: data)
             try SyncReviewDraft.discard(backup: saved.backup)
             if let userData {
-                let registered = store.snapshot(windowId: "").profiles.map(\.directory) + store.blockedProfileDirectories()
+                let registered = store.snapshot(windowId: "").profileDirectories + store.blockedProfileDirectories()
                 for name in saved.newProfiles ?? [] {
                     if (try? SyncProfileDirectory.verify(name, in: userData, registered: registered)) != nil {
                         rmdir(userData.appendingPathComponent(name).path)

@@ -819,6 +819,15 @@ impl WorkspaceStore {
         !self.private && self.workspace.lock().unwrap().is_regular_profile(&directory)
     }
 
+    pub fn keep_as_new_profile(&self, window_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        for op in self.store.delete_profile(directory, ProfileDeletionStep::KeepAsNew)? {
+            workspace.apply(&op);
+        }
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
+    }
+
     pub fn preview_profile_deletion(&self, directory: String, registered: Vec<String>) -> Result<ProfileDeletionPreview, CoreError> {
         self.admit(true)?;
         let workspace = self.workspace.lock().unwrap();
@@ -2332,6 +2341,8 @@ pub struct WorkspaceSnapshot {
     pub spaces: Vec<SpaceSnapshot>,
     #[uniffi(default = [])]
     pub profiles: Vec<WorkspaceProfile>,
+    #[uniffi(default = [])]
+    pub deleted_elsewhere: Vec<WorkspaceProfile>,
     #[uniffi(default = false)]
     pub has_archived_items: bool,
     #[uniffi(default = None)]
@@ -2869,9 +2880,13 @@ fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::coll
                 .then(|| profile.directory().to_owned())
         })
     } else { None };
-    let profiles: Vec<_> = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
+    let profile_row = |directory: &str| WorkspaceProfile {
         directory: directory.into(), name: view.profile_display_name(directory).into(),
-    }).collect();
+    };
+    let profiles: Vec<_> = view.profile_directories().into_iter().map(profile_row).collect();
+    let mut deleted_elsewhere: Vec<_> = view.profile_bindings.keys()
+        .filter(|directory| view.deleted_elsewhere(directory)).map(|directory| profile_row(directory)).collect();
+    deleted_elsewhere.sort_by(|a, b| a.directory.cmp(&b.directory));
     let mut spaceless_archives: Vec<_> = profiles.iter()
         .filter(|p| !view.is_private() && !view.spaces.iter().any(|space| space.profile.directory() == p.directory))
         .map(|p| SpacelessArchive { profile: p.clone(), tab_count: 0 }).collect();
@@ -2906,7 +2921,7 @@ fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::coll
     // The window's current row, so a collapsed holder (folder or pinned section) keeps it
     // visible in this window's rows.
     let current = view.selected(window_id);
-    WorkspaceSnapshot { archive, spaceless_archives, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, deleted_elsewhere, spaceless_archives, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {

@@ -107,10 +107,13 @@ public final class SettingsWindowController: NSWindowController {
                 alert.messageText = "Delete profile ‘\(profile.name)’ from this Mac?"
                 let count = pending.ruleCount
                 let rules = count == 1 ? "rule" : "rules"
+                let archive = model.snapshot.deletedElsewhere.contains(profile)
+                    ? "Archived tabs stay in Archive."
+                    : "Archived tabs move to a remaining profile’s Archive."
                 alert.informativeText = """
                     This deletes the profile’s history, passwords, cookies and site data, extensions and settings, and download history.
                     Air Traffic Control: \(count) \(rules) owned by or targeting this profile will be deleted.
-                    Archived tabs move to a remaining profile’s Archive.
+                    \(archive)
 
                     Its tabs, Little Window and private windows will close. Saved files stay. This cannot be undone.
                     """

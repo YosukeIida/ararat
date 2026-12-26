@@ -108,6 +108,11 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }, completion: completion)
     }
 
+    func keepAsNewProfile(_ directory: String, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueueEdit({ try self.opened().keepAsNewProfile(windowId: self.windowID, directory: directory) },
+                completion: completion)
+    }
+
     func renameProfile(_ directory: String, name: String, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({ try self.opened().renameProfile(windowId: self.windowID, directory: directory, name: name) },
                 completion: completion)
