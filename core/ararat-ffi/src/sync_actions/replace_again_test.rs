@@ -448,6 +448,41 @@ fn collected_with_edits() {
     t.refuses(store, &made);
 }
 
+fn visit(store: &WorkspaceStore) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let before = store.replica_pending().unwrap().edits;
+    store.select_item("w".into(), tabs(store)[0].clone()).unwrap();
+    store.live_auto_archive("w".into(), now + 2 * 3_600_000).unwrap();
+    assert!(store.replica_pending().unwrap().edits > before);
+}
+
+#[test]
+#[ignore]
+fn collected_with_only_a_visit() {
+    let (mut t, store) = below_boundary("clean");
+    visit(&store);
+    let review = store.review_replica_replacement(t.s.kb.clone(), t.s.mac.clone()).unwrap();
+    assert_eq!(review.reset.as_ref().unwrap().edits, 0);
+    t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    advance(61_000);
+    let step = store.run_replica_sync(t.s.kb.clone(), t.s.mac.clone(), true, true).unwrap();
+    assert_eq!(step.matched, Some(0));
+    t.settle(&store);
+    t.delivered(&store, &[]);
+}
+
+#[test]
+#[ignore]
+fn collected_with_a_renamed_tab() {
+    let (mut t, store) = below_boundary("clean");
+    visit(&store);
+    let renamed = tabs(&store)[0].clone();
+    store.rename_tab("w".into(), renamed.clone(), "Renamed".into()).unwrap();
+    t.refuses(store, &[renamed.clone()]);
+    let title = t.s.a.store.replica_local().unwrap().items.get(&renamed).unwrap().display_title().to_string();
+    assert_eq!(title, "Renamed");
+}
+
 #[test]
 #[ignore]
 fn collected_edit_after_the_review() {

@@ -33,7 +33,7 @@ impl Replica<'_> {
     fn copy_inputs(&self, pin_present: bool) -> Result<CopyReset> {
         Ok(CopyReset {
             revision: self.image.revision()?,
-            edits: self.pending() as u64,
+            edits: self.image.pending_except_visits() as u64,
             pin_present: pin_present && !self.image.restored_copy(self.db, self.pins)?,
         })
     }
