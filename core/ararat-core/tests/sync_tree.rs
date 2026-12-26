@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ararat_core::{
     edit::EditError,
-    model::{Id, ItemKind, Op, SplitSide, Theme, Workspace},
+    model::{Id, ItemKind, Lifecycle, Op, SplitSide, Theme, Workspace},
     sync::wire::Key,
 };
 
@@ -1315,5 +1315,131 @@ fn a_favorite_and_today_or_pinned_split_lands_last_in_pinned_on_both_macs_and_su
         }
         world.converge().unwrap();
         assert_same_and_shared(&world, &ids);
+    }
+}
+
+#[test]
+fn panes_taken_out_of_a_split_on_both_macs_leave_the_last_one_in_its_place() {
+    for first in [0, 1] {
+        let mut world = World::with_shared_spaces(&[]);
+        let [left, right, last] = ["left", "right", "last"]
+            .map(|name| world.macs[0].open_tab(&format!("https://{name}.test")));
+        world.macs[0].edit(|workspace| {
+            workspace.make_split(&left, &last, SplitSide::Right).unwrap().0
+        });
+        world.macs[0].edit(|workspace| {
+            workspace.make_split(&right, &last, SplitSide::Right).unwrap().0
+        });
+        let split = world.macs[0].workspace.outermost_split(&last).unwrap();
+        world.macs[0].edit(|workspace| workspace.move_item(&split, "home:pinned", 0, false).unwrap());
+        world.settle().unwrap();
+        assert_eq!(world.macs[1].workspace.children(&split).len(), 3);
+        world.macs[0].edit(|workspace| workspace.separate_pane(&left).unwrap());
+        world.macs[1].edit(|workspace| workspace.separate_pane(&right).unwrap());
+        world.sign_without_seeing_each_other([first, 1 - first]);
+        world.converge().unwrap();
+        for index in [0, 1] {
+            world.reopen(index);
+            let workspace = &world.macs[index].workspace;
+            assert_eq!(workspace.items[&last].membership.parent.as_ref(), Some(&split));
+            let (rows, _) = shown(workspace);
+            assert!(rows.contains(&format!("home:pinned 0 {last}")), "{rows:?}");
+            for tab in [&left, &right] {
+                assert!(in_sidebar(workspace, tab), "Mac {first} first");
+            }
+            assert!(!in_sidebar(workspace, &split), "Mac {first} first");
+        }
+        world.assert_both_still_send();
+    }
+}
+
+#[test]
+fn a_split_archived_on_both_macs_and_restored_keeps_the_pane_archived_on_its_own() {
+    for first in [0, 1] {
+        let mut world = World::with_shared_spaces(&[]);
+        let [alone, left, right] = ["alone", "left", "right"]
+            .map(|name| world.macs[0].open_tab(&format!("https://{name}.test")));
+        for pane in [&alone, &left] {
+            world.macs[0].edit(|workspace| {
+                workspace.make_split(pane, &right, SplitSide::Right).unwrap().0
+            });
+        }
+        let split = world.macs[0].workspace.outermost_split(&right).unwrap();
+        world.macs[0].edit(|workspace| workspace.archive_item(&alone).unwrap());
+        world.settle().unwrap();
+        for mac in &mut world.macs {
+            mac.edit(|workspace| workspace.archive_item(&split).unwrap());
+        }
+        world.send(first);
+        world.settle().unwrap();
+        for mac in &world.macs {
+            assert!(in_archive(&mac.workspace, &split));
+            assert!(!in_archive(&mac.workspace, &alone));
+        }
+        world.macs[1 - first].edit(|workspace| workspace.restore_item("w", &split).unwrap());
+        world.converge().unwrap();
+        for mac in &world.macs {
+            assert!(mac.workspace.is_archived(&alone));
+            assert!(in_archive(&mac.workspace, &alone));
+            for pane in [&left, &right] {
+                assert!(in_sidebar(&mac.workspace, pane));
+            }
+        }
+        world.assert_both_still_send();
+    }
+}
+
+#[test]
+fn a_tab_can_be_moved_between_two_that_both_macs_put_at_the_same_place() {
+    for first in [0, 1] {
+        let mut world = shared_start(&[], &[]);
+        let moved = tab(&world.macs[0].workspace, SHARED);
+        let [one, two] = [0, 1].map(|index| {
+            let id = world.macs[index].open_tab(&format!("https://from-{index}.test"));
+            world.macs[index]
+                .edit(|workspace| workspace.move_item(&id, "home:pinned", 0, false).unwrap());
+            id
+        });
+        world.sign_without_seeing_each_other([first, 1 - first]);
+        world.converge().unwrap();
+        let order = |id: &str| world.macs[0].workspace.items[id].membership.order.clone();
+        assert_eq!(order(&one), order(&two));
+        world.macs[1]
+            .edit(|workspace| workspace.move_item(&moved, "home:pinned", 1, false).unwrap());
+        world.converge().unwrap();
+        let mut wanted = [one, two];
+        wanted.sort();
+        let [low, high] = wanted;
+        for mac in &world.macs {
+            let ids: Vec<_> = mac
+                .workspace
+                .children("home:pinned")
+                .into_iter()
+                .map(|item| item.id.clone())
+                .collect();
+            assert_eq!(ids, [low.clone(), moved.clone(), high.clone()]);
+        }
+        world.assert_both_still_send();
+    }
+}
+
+#[test]
+fn an_open_page_stays_open_when_its_folder_is_deleted_on_the_other_mac() {
+    for first in [0, 1] {
+        for viewer in [0, 1] {
+            let mut world = shared_start(&[], &[&empty_folder]);
+            let shared = tab(&world.macs[0].workspace, SHARED);
+            world.macs[viewer].edit(|workspace| workspace.select_item("w", &shared).unwrap());
+            world.settle().unwrap();
+            let before = world.macs[viewer].workspace.items[&shared].clone();
+            assert_eq!(before.lifecycle, Lifecycle::Open);
+            sign_concurrently(&mut world, first, [&delete_folder, &enter_folder]);
+            let workspace = &world.macs[viewer].workspace;
+            let after = &workspace.items[&shared];
+            assert_eq!(after.membership.parent.as_deref(), Some("home:today"));
+            assert_eq!(after.lifecycle, Lifecycle::Open, "Mac {first} first");
+            assert_eq!(after.profile_id, before.profile_id);
+            assert_eq!(workspace.selected("w"), Some(shared.as_str()));
+        }
     }
 }

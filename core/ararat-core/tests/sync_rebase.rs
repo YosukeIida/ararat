@@ -787,3 +787,18 @@ fn wrapping_a_folder_retries_after_a_conflicting_move_and_a_lost_request() {
     assert_eq!(parent(&world.macs[0], "a").as_deref(), Some("n"));
     assert_eq!(parent(&world.macs[0], "n").as_deref(), Some("d"));
 }
+
+#[test]
+fn an_edit_both_macs_made_alike_is_sent_once() {
+    let (mut world, tab) = World::with_shared_tab();
+    for mac in &mut world.macs {
+        mac.edit(|workspace| workspace.rename_tab(&tab, "Same").unwrap());
+        mac.edit(|workspace| workspace.move_item(&tab, "home:pinned", 0, false).unwrap());
+    }
+    world.send(0);
+    let sent = world.relay.commits.borrow().len();
+    world.send(1);
+    assert_eq!(world.relay.commits.borrow().len(), sent);
+    assert_eq!(world.macs[1].store().replica_pending().unwrap().edits, 0);
+    world.assert_both_still_send();
+}

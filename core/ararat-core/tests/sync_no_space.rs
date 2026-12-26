@@ -55,3 +55,38 @@ fn concurrent_last_deletions_keep_every_archive_row_through_restart_and_concurre
         }
     }
 }
+
+#[test]
+fn a_tab_opened_while_the_other_mac_deletes_its_space_waits_in_the_archive() {
+    for last in [false, true] {
+        for deletion_first in [false, true] {
+            let mut world = World::with_shared_spaces(&["other"]);
+            world.macs[0].edit(|w| w.delete_space("home").unwrap());
+            if last {
+                world.macs[1].edit(|w| w.delete_space("other").unwrap());
+            }
+            let tab = world.macs[1].open_tab("https://new.test");
+            let order = if deletion_first { [0, 1] } else { [1, 0] };
+            world.sign_without_seeing_each_other(order);
+            world.converge().unwrap();
+            for index in [0, 1] {
+                world.reopen(index);
+                let w = &world.macs[index].workspace;
+                assert_eq!(w.spaces.len(), usize::from(!last));
+                assert!(w.is_archived(&tab), "last {last}, deletion first {deletion_first}");
+                assert_eq!(w.archive().len(), 1);
+            }
+            let wanted = if last { "next" } else { "other" };
+            if last {
+                world.macs[0].edit(|w| w.create_space("w", "Next", wanted).unwrap());
+                world.converge().unwrap();
+            }
+            world.macs[1].edit(|w| w.restore_item("w", &tab).unwrap());
+            world.converge().unwrap();
+            for mac in &world.macs {
+                assert!(!mac.workspace.is_archived(&tab));
+                assert_eq!(mac.workspace.space_of(&tab).unwrap().id, wanted);
+            }
+        }
+    }
+}
