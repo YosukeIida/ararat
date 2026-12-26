@@ -2268,7 +2268,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         case "Invalid reset root", "Stale sync writer", "Stale reset confirmation",
              "The local or remote inputs need a new preview approval",
              "Missing replacement rotation proofs", "Unknown roster revision":
-            message = "The sync group changed. Try again."
+            message = "The sync group changed. Click \(button) to try again."
         case "Sync stopped pending reset", "Conflicting sync history",
              "Invalid replacement rotation", "Invalid replacement history",
              "Replacement continuity check failed", "Invalid item order",

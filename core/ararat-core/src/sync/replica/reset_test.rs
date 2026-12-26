@@ -299,6 +299,39 @@ fn lost_response_http() -> Result<()> {
 }
 
 #[test]
+fn reimport_deadline_only_reports_deleted_items() -> Result<()> {
+    use crate::sync::{merge::Dot, wire::Clock};
+    let (db, pins) = setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut ws = Workspace::default();
+    ws.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    let before = ws.clone();
+    ws.create_tab("w", "https://gone.test/").unwrap();
+    let gone = Key::v1("item", ws.selected("w").unwrap());
+    ws.create_tab("w", "https://live.test/").unwrap();
+    let live = Key::v1("item", ws.selected("w").unwrap());
+    let create = Operation { key: live.clone(), verb: Verb::Create, body: Some(records::project(&ws)?[&live].clone()) };
+    let mut ops = records::expand(&create, None)?;
+    ops.push(Operation { key: gone.clone(), verb: Verb::Delete, body: None });
+    let device = [3; 32];
+    mac.image.state.merge_verified(
+        Dot { epoch: 1, device, incarnation: [4; 16], seq: 1 }, &[],
+        Clock { millis: 11, counter: 0, device }, ops,
+    )?;
+    mac.queue_workspace(&before, &ws)?;
+    let due = mac.blocked_restores();
+    assert_eq!(due, std::slice::from_ref(&gone));
+    mac.discard_due(due.into_iter().collect())?;
+    let mac = Replica::open(&db, &pins)?;
+    assert!(mac.image.queue.iter().flat_map(|i| &i.ops).any(|op| op.key == live));
+    assert!(matches!(mac.notices(), [Notice::RestoreDiscarded {
+        key, url: Some(url), reason: RestoreLoss::RetryDeadline, ..
+    }] if *key == gone && url == "https://gone.test/"), "{:?}", mac.notices());
+    Ok(())
+}
+
+#[test]
 fn deadline_notice_keeps_the_local_tab_after_discard() -> Result<()> {
     let (db, pins) = setup()?;
     let mut mac = Replica::open(&db, &pins)?;
@@ -5270,3 +5303,6 @@ fn only_the_winning_local_expiry_is_attributed_to_this_mac() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "reset_test/reimport.rs"]
+mod reimport;
