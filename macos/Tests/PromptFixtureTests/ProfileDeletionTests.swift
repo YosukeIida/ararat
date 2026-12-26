@@ -181,6 +181,32 @@ func profileDeletionRefusesAReplacementDuringConfirmationOrRegistration(duringRe
 }
 
 @Test @MainActor
+func profileDeletionOfAnArcImportWithoutASpaceUsesTheIdTheImportGave() throws {
+    let profile = try UnopenedProfile()
+    let name = "Profile 5"
+    let sidebar = #"{"sidebar":{"containers":[{"spaces":[],"items":[]}]}}"#
+    let localState = #"{"profile":{"info_cache":{"Profile 5":{"name":"Imported","is_using_default_name":false}}}}"#
+    _ = try profile.store.importArcSidebar(windowId: "w", json: sidebar, windowsJson: nil, keyBindingsJson: nil,
+                                          linkRoutingJson: nil, ownerProfile: nil, localStateJson: localState)
+    let preview = try profile.deletion.preview(directory: name)
+    #expect(preview.logicalProfileId?.count == 16)
+    try profile.deletion.confirm(preview)
+    #expect(profile.opened == [name] && profile.deletion.state == .running(name, .preparing))
+}
+
+@Test @MainActor
+func profileDeletionRefusesASpaceCreatedDuringRegistration() throws {
+    let profile = try UnopenedProfile(imported: true)
+    try profile.confirm()
+    _ = try profile.store.createSpaceInProfile(windowId: "w", name: "Work", spaceId: "work", directory: profile.name)
+    try profile.register()
+    #expect(profile.engine.begin?() == false)
+    profile.engine.finish?(.failed, nil)
+    #expect(profile.deletion.pending == nil && profile.store.isRegularProfileRegistered(directory: profile.name))
+    #expect(FileManager.default.fileExists(atPath: profile.folder.path))
+}
+
+@Test @MainActor
 func profileDeletionRefusesASymlinkAfterRegistration() throws {
     let profile = try UnopenedProfile(imported: true)
     try profile.confirm()
