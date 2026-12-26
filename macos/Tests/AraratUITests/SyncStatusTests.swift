@@ -1148,7 +1148,7 @@ func sponsorRecoversAfterPairingFailure() async throws {
         switch reason {
         case _ where temporary: expected = interrupted
         case "The pairing invitation expired.":
-            expected = "Pairing failed. The invitation expired. Create a new invitation and try again."
+            expected = "Pairing failed. The invitation expired. Create a new one on a Mac that already syncs, then try again."
         case "Invitation has already consumed its one pairing attempt":
             expected = "Pairing failed. This invitation was already used. Create a new invitation and try again."
         case "Invalid invitation":
