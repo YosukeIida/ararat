@@ -232,6 +232,7 @@ fn version_two_registers_existing_profiles_once_and_preserves_display_names() {
         PRAGMA user_version = 2").unwrap();
     let (db, ws) = Store::open(&path).unwrap();
     assert_eq!(ws.profile_directories(), ["Default", "Profile 1", "Space-free"]);
+    assert!(ws.profile_directories().iter().all(|directory| ws.logical_profile_id(directory).is_some()));
     assert_eq!(ws.profile_display_name("Profile 1"), "Work");
     drop(db);
     let before: i64 = conn.query_row("SELECT count(*) FROM journal", [], |r| r.get(0)).unwrap();
