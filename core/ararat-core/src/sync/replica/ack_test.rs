@@ -3010,7 +3010,6 @@ fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
 mod kept_profile;
 
 #[test]
-<<<<<<< HEAD
 fn rejoin_restored_split_after_one_pane_moved_and_space_disappeared() -> Result<()> {
     let mut base = rejoin_workspace();
     let a = base.selected("w").unwrap().to_owned();
@@ -3068,7 +3067,10 @@ fn rejoin_restored_split_after_one_pane_moved_and_space_disappeared() -> Result<
             }
         }
     }
-=======
+    Ok(())
+}
+
+#[test]
 fn applying_a_tab_edit_reads_the_workspace_once() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     drop(crate::storage::Store::open(file.path()).unwrap());
@@ -3092,6 +3094,5 @@ fn applying_a_tab_edit_reads_the_workspace_once() -> Result<()> {
     mac.persist(Change::Rebase(BTreeSet::from([Key::v1("item", &id)])))?;
     assert_eq!(crate::storage::WORKSPACE_LOADS.get(), 1);
     assert_eq!(mac.local_workspace()?.items[&id].kind, edited.items[&id].kind);
->>>>>>> pstack/sync-speed/work
     Ok(())
 }
