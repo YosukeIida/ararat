@@ -1,10 +1,12 @@
 ---
 id: TASK-248
 title: 同期で届いたプロファイルを，一度も開かずに Delete Profile すると失敗する
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:28:59Z'
-labels: []
+updated_date: '2026-12-26T07:00:13Z'
+labels:
+  - unit:delete-unopened-2
 dependencies: []
 priority: high
 ordinal: 254000
@@ -22,3 +24,13 @@ TASK-164 の VM の確認（reports/verify-vm-kept-profile-final.txt の不合�
 - [ ] #2 Chromium が知らない，利用者のファイルがあるディレクトリは，今までどおり消さない
 - [ ] #3 消した後の表示が，プロファイルの名前になる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（Codex）が始めた
+
+2026-12-26: 直しが届いた（9d47945c）．エンジンは変えず，同期が作った空のディレクトリだけを，確認の時に取り除く．完了の表示は名前になる．Claude がレビュー中
+
+2026-12-26: レビュー（reports/delete-unopened-review-final.txt）で 2 件: タブのある Space を消すと，履歴の後片付けがディレクトリにファイルを作り，今も失敗する．ディレクトリを消した後に止まると，同期が止まる．親が形を変えた: ディレクトリを消さず，エンジンの今ある入口でプロファイルを登録させてから，いつもの削除に進む（指示書 delete-unopened-2.md）．利用者のデータを消す道は見つからなかった
+<!-- SECTION:NOTES:END -->

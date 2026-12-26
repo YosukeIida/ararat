@@ -31,7 +31,6 @@ final class EmptyPageHints: NSView {
 
     var onCreate: (() -> Void)?
     private var archiveHint: Bool?
-    private var waiting = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         super.hitTest(point) as? NSButton
@@ -39,23 +38,22 @@ final class EmptyPageHints: NSView {
 
     @objc private func createSpace() { onCreate?() }
 
-    func showNoSpaces(archive: Bool?, waiting: Bool, bindings: [KeyBinding]) {
-        guard archive != archiveHint || waiting != self.waiting else { return }
+    func showNoSpaces(archive: Bool?, bindings: [KeyBinding]) {
+        guard archive != archiveHint else { return }
         archiveHint = archive
-        self.waiting = waiting
         update(bindings: bindings)
     }
 
     func update(bindings: [KeyBinding]) {
         for row in hints.arrangedSubviews { row.removeFromSuperview() }
         if let archiveHint {
-            let title = NSTextField(labelWithString: waiting ? "Waiting for sync" : "No spaces")
+            let title = NSTextField(labelWithString: "No spaces")
             title.font = .systemFont(ofSize: 20, weight: .semibold)
             title.setAccessibilityElement(true)
             title.setAccessibilityLabel(title.stringValue)
             hints.addArrangedSubview(title)
-            var lines = [waiting ? "Your spaces will appear when this Mac finishes syncing." : "Create a space to open tabs."]
-            if archiveHint && !waiting {
+            var lines = ["Create a space to open tabs."]
+            if archiveHint {
                 lines.append("Your tabs are kept. After you create a space, restore them from Library › Archive.")
             }
             for line in lines {
@@ -68,7 +66,6 @@ final class EmptyPageHints: NSView {
                 hints.addArrangedSubview(label)
                 label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32).isActive = true
             }
-            if waiting { return }
             let button = NewSpaceButton(title: "New Space…", target: self, action: #selector(createSpace))
             button.isBordered = false
             button.font = .systemFont(ofSize: 14, weight: .semibold)

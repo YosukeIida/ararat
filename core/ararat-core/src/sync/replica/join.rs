@@ -88,7 +88,7 @@ impl Replica<'_> {
             return Err(invalid("Collection passed pending operations"));
         }
         self.image.pin.clone().collect(boundary)?;
-        Ok(floor)
+        Ok(floor.max(self.image.pin.floor))
     }
 
     pub fn pairing_pin(
@@ -171,9 +171,7 @@ impl Replica<'_> {
             let signed = membership_head(parent, hash, epoch, tip, &client.signing)?;
             let ack = fetch(client, epoch.epoch(), &read, "ack", Value::Null)?;
             let boundary = &tuple::<2>(&ack)?[1];
-            if !floors.contains(&natural(&tuple::<2>(boundary)?[0])?)
-                || self.pairing_floor(boundary).is_err()
-            {
+            if !self.pairing_floor(boundary).is_ok_and(|floor| floors.contains(&floor)) {
                 return Err(invalid(
                     "Sync changed while pairing. Create a new invitation and try again.",
                 ));
@@ -451,15 +449,14 @@ impl<'a> Creator<'a> {
             download.signed = Some(start.clone());
             (natural(&tuple::<7>(&tuple::<2>(start)?[0])?[1])?, floor)
         };
-        if floor < pinned_floor {
-            return Err(invalid("Collection floor below pairing anchor"));
-        }
+        let reported = floor;
+        let floor = reported.max(pinned_floor);
         if start < floor {
             return Err(invalid("Pairing anchor below collection floor"));
         }
         let signed = if let Some(value) = &download.signed {
             value.clone()
-        } else if start == floor {
+        } else if start == reported {
             boundary.clone()
         } else {
             let reply = get(

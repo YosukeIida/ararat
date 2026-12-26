@@ -207,6 +207,13 @@ impl Credentials {
         Ok((replica.devices(epoch)?, SyncReplicaProgress::Rotated { credentials }))
     }
 
+    fn handoff(&self, roster: &Roster, epoch: u64, handoff: Option<Vec<u8>>) -> SyncResult<(Vec<u8>, EpochSecrets)> {
+        let device = ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(&self.signing));
+        let handoff = handoff.ok_or_else(|| StoreError::new("Missing epoch handoff".into()))?;
+        let keys = roster.open_handoff(epoch, &device, &self.sealing, &handoff)?;
+        Ok((handoff, EpochSecrets { content: Zeroizing::new(keys[1]), recovery: Zeroizing::new(keys[0]) }))
+    }
+
     fn sync_replica(
         &self,
         replica: &mut Replica<'_>,
@@ -225,6 +232,18 @@ impl Credentials {
             }
             if replica.confirm_removal(&roster)? {
                 return Err(StoreError("Signed roster no longer admits this device".into(), StoreFailure::SyncReview));
+            }
+            if replica.rotation_conflict() && bootstrap.epoch > self.epoch {
+                let (handoff, keys) = self.handoff(&roster, bootstrap.epoch, bootstrap.handoff)?;
+                let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &keys.content)?;
+                if epoch.roster_tip() != bootstrap.tip {
+                    return Err(StoreError::new("Bootstrap does not match the signed roster.".into()));
+                }
+                return if replica.follow_rotation(client, &epoch, &self.content, &keys, handoff)? {
+                    self.rotated(replica, epoch.epoch(), &keys)
+                } else {
+                    Err(StoreError::http(409))
+                };
             }
         }
         if replica.review().is_some() || replica.forked() {
@@ -291,14 +310,10 @@ impl Credentials {
                 if refused && bootstrap.epoch == self.epoch { return Err(sync.unwrap_err()) }
                 let mut content = Zeroizing::new(self.content);
                 if bootstrap.epoch != self.epoch {
-                    let device = ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(&self.signing));
-                    let handoff = bootstrap.handoff.ok_or_else(|| StoreError::new("Missing epoch handoff".into()))?;
-                    let keys = roster.open_handoff(bootstrap.epoch, &device, &self.sealing, &handoff)?;
-                    *content = keys[1];
+                    let (handoff, keys) = self.handoff(&roster, bootstrap.epoch, bootstrap.handoff)?;
+                    *content = *keys.content;
                     read = epoch_key(&content, self.group, bootstrap.epoch, "relay");
-                    rotation = Some((handoff, EpochSecrets {
-                        content: Zeroizing::new(keys[1]), recovery: Zeroizing::new(keys[0]),
-                    }));
+                    rotation = Some((handoff, keys));
                 }
                 let epoch = Epoch::from_roster(Arc::new(roster), bootstrap.epoch, &content)?;
                 if bootstrap.epoch < self.epoch || epoch.roster_tip() != bootstrap.tip {

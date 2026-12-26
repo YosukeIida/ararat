@@ -1,10 +1,12 @@
 ---
 id: TASK-249
 title: 場所の質問で Other Macs を選んだ後，窓の中身が空になる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:00Z'
-labels: []
+updated_date: '2026-12-26T06:35:30Z'
+labels:
+  - unit:open-window-sync
 dependencies: []
 priority: high
 ordinal: 255000
@@ -20,3 +22,9 @@ TASK-164 の VM の確認（不合格 2．画像 2-09，2-10，2-13）で見つ�
 <!-- AC:BEGIN -->
 - [ ] #1 導入の後，開き直さなくても，窓が DB の指す Space とタブを表示する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（Codex，open-window-sync）が始めた
+<!-- SECTION:NOTES:END -->
