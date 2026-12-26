@@ -3257,6 +3257,48 @@ func reviewReplacedSelectedRowLoadsItsPage(_ closing: Bool) async throws {
     #expect(!host.hidden)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func sidebarFollowsTheSelectedTabThatSyncMovedToAnotherSpace(_ choosingSpace: Bool) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    let store = try #require(session.store)
+    _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home-moved")
+    _ = try store.createSpace(windowId: "w", name: "Other", spaceId: "other-moved")
+    let home = try #require(store.snapshot(windowId: "w").spaces.first { $0.id == "home-moved" })
+    _ = try store.createSpace(windowId: "w", name: "Work", spaceId: "work-moved")
+    let tab = try #require(store.createTab(windowId: "w", url: "https://moved.example/").selectedId)
+    let runtime = Runtime(windowID: "w")
+    runtime.adapter = engine
+    runtime.host = api
+    runtime.snapshot = store.snapshot(windowId: "w")
+    let sidebar = SidebarView(snapshot: runtime.snapshot)
+    sidebar.frame = NSRect(x: 0, y: 0, width: 240, height: 600)
+    runtime.sidebar = sidebar
+    engine.onSnapshot = { runtime.receiveWorkspaceSnapshot($0); runtime.updateSidebar($0) }
+    engine.refresh()
+    try await matrixWait { sidebar.urlHostForCheck == "moved.example" && sidebar.rowFrameForCheck(tab) != nil }
+    if choosingSpace { sidebar.showSpaceWithoutNotification(id: "other-moved") }
+
+    _ = try store.moveItem(windowId: "sync", id: tab, container: home.todayId, index: 0, openFolder: false)
+    _ = try store.showSpaceSelectingTab(windowId: "w", spaceId: home.id, itemId: tab)
+    session.refreshAfterSync(closing: ["gone"], selections: ["w": tab])
+    try await matrixWait { host.active == tab && runtime.snapshot.shownSpaceId == home.id }
+    host.entries.first?.url = "https://moved.example/"
+    engine.refresh()
+    await withCheckedContinuation { reply in
+        session.queue.async { DispatchQueue.main.async { reply.resume() } }
+    }
+    #expect(host.opened.count == 1)
+    #expect((sidebar.rowFrameForCheck(tab) != nil) == !choosingSpace)
+    #expect(sidebar.urlFieldShowsPlaceholder == choosingSpace)
+}
+
 @Test @MainActor
 func failedSyncOpenDoesNotRetryAndClosingWindowDoesNotOpen() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

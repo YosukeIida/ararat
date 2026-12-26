@@ -321,3 +321,46 @@ mod generations {
         }
     }
 }
+
+#[test]
+fn held_open_title_after_restart() {
+    check_open_title(true);
+}
+
+#[test]
+fn held_open_title_while_running() {
+    check_open_title(false);
+}
+
+fn check_open_title(restart: bool) {
+    use ararat_core::sync::replica::{Notice, RestoreLoss};
+
+    let (mut world, tab) = World::with_shared_tab();
+    let title = "あ".repeat(350_000);
+    world.macs[0].edit(|w| w.rename_tab(&tab, &title).unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    if restart { world.macs[0].store = None; }
+    world.macs[1].edit(|w| w.archive_item(&tab).unwrap());
+    world.send(1);
+    assert!(world.macs[1].store().queue_replica_clear("w".into(), [tab.clone()].into(), true).unwrap());
+    world.send(1);
+    if restart {
+        world.reopen(0);
+        world.macs[0].edit(|w| w.select_item("w", &tab).unwrap());
+    }
+    world.receive(0).unwrap();
+    world.settle().unwrap();
+    let mac = &world.macs[0];
+    let copies: Vec<_> = mac.workspace.items.values().filter(|item|
+        matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://shared.test")).collect();
+    assert_eq!(copies.len(), 1);
+    assert_ne!(copies[0].id, tab);
+    assert_eq!(mac.workspace.selected("w"), Some(copies[0].id.as_str()));
+    assert!(copies[0].title.is_none());
+    assert!(mac.store().with_replica(|r| Ok(matches!(r.notices(),
+        [Notice::RestoreDiscarded { key, title: lost, reason: RestoreLoss::RemoteDeletion, .. }]
+            if key.id == tab && lost == &title
+    ))).unwrap());
+    assert_final(&world);
+}

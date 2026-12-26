@@ -125,7 +125,18 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     }
     var activeSuccessor: Data?
     override func activeReplicaReplacement() throws -> Data? { activeSuccessor }
-    override func replicaRetired() throws -> Bool { retired }
+    var installsWhenAsked = false
+    private var installsFromQuestions: UInt64 = 0
+    override func syncInstallCount() -> UInt64 {
+        super.syncInstallCount() + lock.withLock { installsFromQuestions }
+    }
+    override func replicaRetired() throws -> Bool {
+        lock.withLock {
+            if installsWhenAsked { installsFromQuestions += 1 }
+            installsWhenAsked = false
+        }
+        return retired
+    }
     var rejoined = false
     override func replicaInstalled(bytes: Data) throws -> Bool { try rejoined || super.replicaInstalled(bytes: bytes) }
     var rotationReads = 0
@@ -559,6 +570,20 @@ func unchangedForegroundReceiveDoesNotReloadTheWorkspace() async throws {
     #expect(store.restoreReads == 3)
     #expect(installs == 0)
     #expect(store.snapshots == 0)
+}
+
+@Test @MainActor
+func anInstallThatAQuestionFinishesReachesTheWindows() throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.installsWhenAsked = true
+    var installs = 0
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: { installs += 1 })
+    sync.tick(now: .now)
+    #expect(store.syncInstallCount() == 1 && !store.installsWhenAsked)
+    #expect(installs == 1)
+    sync.tick(now: .now + .seconds(16))
+    #expect(installs == 1)
 }
 
 @Test @MainActor
@@ -2585,7 +2610,7 @@ func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
     store.replacementError = .Sync(message: "Stale reset confirmation", kind: .reviewRequired)
     #expect(throws: CoreError.self) { try sync.confirmReplacement(keep) }
     try await waitUntil { model.status.operationMessage == "This copy or the sync group changed. Review the replacement again." }
-    #expect(model.status.error == "The sync group changed. Try again.")
+    #expect(model.status.error == "The sync group changed. Click Review Replacement… to try again.")
     #expect(model.status.failureKind == .reviewRequired)
     #expect(!model.status.replacing)
     store.newReset = SyncCopyReset(revision: 4, edits: 2, pinPresent: false)
@@ -2808,7 +2833,7 @@ func manualReplacementRetry() async throws {
     try await waitUntil { model.status.failureKind == .joinChanged }
     #expect(spoken.contains("Checking sync history…"))
     #expect(model.status.operationMessage != "Checking sync history…")
-    #expect(model.status.error == "The sync group changed. Try again.")
+    #expect(model.status.error == "The sync group changed. Click Review Replacement… to try again.")
     #expect(SyncSettingsPane.statusMessage(preview, pairing: true).contains("Review Workspace Merge"))
     store.reviewError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: 60))
     #expect(throws: CoreError.self) { try sync.reviewReplacement() }
@@ -2880,13 +2905,14 @@ func stoppedHistoryResume() async throws {
 func failedReplacementChecksExplainHowToSyncAgain() async throws {
     let text = "Ararat couldn’t verify this Mac’s sync data. Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, then click Resume Replacement here and pair it."
     let phrase = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, then click Resume Replacement here and pair it."
-    let changed = "The sync group changed. Try again."
+    let changed = "The sync group changed. Click Resume Replacement to try again."
     let changing = phrase.replacingOccurrences(of: "before the recovery phrase changed", with: "while the recovery phrase was changing")
     let fallback = "Ararat couldn’t finish replacing this Mac. Your spaces, tabs and unsent edits stay on this Mac."
     for (reason, expected) in [("Invalid prior content key", phrase), ("The copy has a pending rotation handoff", changing), ("Invalid item order", text), ("Finish pending sync recovery first", fallback), ("Invalid replacement rotation", text), ("Invalid replacement history", text),
                                ("Invalid sync signature", text), ("Collection boundary conflicts with pin", text), ("Invalid base chunk", text),
                                ("Bootstrap did not reach the advertised roster", text), ("Unauthorized state writer", fallback), ("Roster does not extend pinned authority", fallback),
                                ("Invalid reset root", changed), ("Stale sync writer", changed),
+                               ("The local or remote inputs need a new preview approval", changed),
                                ("Sync stopped pending reset", text), ("Conflicting sync history", text),
                                ("database or disk is full", "database or disk is full"), ("Relay request failed", "Relay request failed"),
                                ("Missing replacement rotation proofs", changed), ("Unknown roster revision", changed),
@@ -4864,4 +4890,55 @@ func archiveExpirySwitchesProfileWithoutWaiting() async throws {
     let reset = SyncRestoreNotice(first: 1, count: 1, title: "Trip", url: nil, reason: .automaticReset)
     #expect(reset.heading == "Tab lost during sync")
     #expect(reset.message == "“Trip” was lost during sync before this Mac could send your changes.")
+}
+
+@Test @MainActor
+func retryWithoutTheRelayFillsTheOpenWindow() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source.sqlite").path
+    do {
+        let other = try WorkspaceStore.openPinnedBrowser(path: source, enableInitialShortcut: false, platform: MemorySlot(source))
+        _ = try other.createSpaceInProfile(windowId: "other", name: "Received", spaceId: "received", directory: "Default")
+    }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    defer { try? platform.removePins() }
+    platform.failAfterAdvance = true
+    #expect(throws: (any Error).self) { try WorkspaceStore.openReplicaFixture(path: path, platform: platform) }
+    platform.failAfterAdvance = false
+    try platform.removePins()
+    try SyncPinsCheck.execute(path, """
+        INSERT INTO sync_pair_anchor VALUES (zeroblob(16), X'\(fixtureDevice())', zeroblob(1));
+        ATTACH '\(source)' AS source;
+        CREATE TABLE received AS SELECT * FROM source.records;
+        CREATE TRIGGER install AFTER UPDATE OF slot ON sync_replica
+        BEGIN INSERT OR REPLACE INTO records SELECT * FROM received; END;
+        """)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let session = WorkspaceSession()
+    session.connectSync(store, path: path, platform: platform, slot: StatusSlot([.group: try fixtureGroup()]))
+    let engine = try EngineAdapter(path: path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let sidebar = SidebarView(snapshot: store.snapshot(windowId: "w"))
+    session.register(engine, window: "w")
+    var shown: WorkspaceSnapshot?
+    engine.onSnapshot = { shown = $0; sidebar.update(snapshot: $0) }
+    engine.refresh()
+    try await waitUntil { shown != nil }
+    #expect(shown?.spaces.isEmpty == true)
+    let model = SyncSettingsModel(sync: try #require(session.workspaceSync))
+    model.attach()
+    defer { model.detach() }
+    session.workspaceSync?.perform({ $0.tick() }) { _ in }
+    try await waitUntil { model.status.error == "The installation was interrupted. Click Retry to finish it." }
+    session.workspaceSync?.perform({ $0.retry() }) { _ in }
+    try await waitUntil { (try? store.pendingReplicaInstallation()) == .some(nil) }
+    #expect(try SyncPinsCheck.query(path, "SELECT id FROM records WHERE kind='space'") == Data("received".utf8))
+    try await waitUntil { shown?.spaces.map(\.id) == ["received"] }
+}
+
+private func fixtureDevice() throws -> String {
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 45, count: 32)).publicKey.rawRepresentation
+    return SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
 }

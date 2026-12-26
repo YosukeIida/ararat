@@ -651,6 +651,26 @@ func scrollingKeepsOverlappingSidebarViewsAndExposesOffscreenRowsToAccessibility
     #expect(sidebar.selectedRowID == "row-319")
 }
 
+@Test(arguments: [false, true]) @MainActor
+func resizingOnlyTheHeightBuildsTheRowsThatComeIntoView(scrolledToTheEnd: Bool) throws {
+    let items = (0..<320).map { u25Row("row-\($0)") }
+    let (window, sidebar) = u25Sidebar(u25Space(today: items))
+    defer { window.contentView = nil }
+    let scroll = try #require(u25Descendants(sidebar).compactMap { $0 as? SidebarScrollView }.first)
+    let list = try #require(u25Descendants(sidebar).compactMap { $0 as? SidebarRowList }.first)
+    for height: CGFloat in [600, 1000, 1400, 600] {
+        window.setContentSize(NSSize(width: 240, height: height))
+        if scrolledToTheEnd { scroll.move(to: .greatestFiniteMagnitude) }
+        sidebar.layoutSubtreeIfNeeded()
+        let viewport = scroll.contentView.bounds
+        let expected = items.map(\.id).filter { sidebar.listRowFrame($0)?.intersects(viewport) == true }
+        let mounted = Set(list.arrangedSubviews.compactMap { ($0 as? SidebarRowView)?.row.id })
+        #expect(expected.count >= Int(viewport.height / SidebarMetrics.rowHeight) - 1)
+        #expect(expected.filter { !mounted.contains($0) } == [], "height \(height)")
+        #expect(mounted.count <= expected.count + 4)
+    }
+}
+
 @Test @MainActor
 func scrollingAnEditedRowOutOfViewKeepsTheRenameUntilItEnds() throws {
     let items = (0..<320).map { u25Row("pin-\($0)") }

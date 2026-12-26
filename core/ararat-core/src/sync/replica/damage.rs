@@ -85,7 +85,7 @@ fn inspect(db: &Connection, saved: Option<&[u8]>, credential: Option<Device>, ve
 impl Store {
     pub fn replica_damage(&self, credential: Option<Device>) -> Result<Option<LocalDamage>> {
         self.with_replica_connection(|db, pins| {
-            Ok(inspect(db, pins.read()?.as_deref(), credential, &self.verified_map)?.map(|found| found.damage))
+            Ok(inspect(db, pins.read()?.as_deref(), credential, &self.replica.verified)?.map(|found| found.damage))
         })
     }
 
@@ -94,7 +94,7 @@ impl Store {
             return Err(invalid("Remove the sync keys first"));
         }
         let pins = self.pins.clone().ok_or_else(|| invalid("Independent sync pins are required"))?;
-        let verified = self.verified_map.clone();
+        let verified = self.replica.verified.clone();
         let _connection = self.replica_db.lock().unwrap();
         let (drop_pin, active) = self.sync_transaction(move |tx| {
             let saved = pins.read()?;

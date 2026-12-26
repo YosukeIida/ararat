@@ -179,7 +179,7 @@ impl<'a> Creator<'a> {
         };
         store.flush()?;
         let mut replica =
-            Replica::new_install(db, pins, self.pin, self.directory, self.map, self.state)?;
+            Replica::new_install(db, pins, self.pin, self.directory, self.map, self.state, Some(&store.replica))?;
         if let Some(devices) = recovery.filter(|ids| !ids.is_empty()) {
             replica.image.notices.push(Notice::NotRemoved { devices: devices.to_vec() });
         }
@@ -425,7 +425,7 @@ impl Store {
             return Ok(false);
         }
         self.with_replica_connection(|db, pins| {
-            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
+            let writer = Replica::load_writer(db, pins, true, Some(&self.replica))?;
             let local = writer.image.pin.stored.local;
             let restored = candidate.is_none() && roster.succeeds(old, local);
             if !restored && roster.tip().members.contains_key(&removed) { return Ok(false); }
@@ -441,7 +441,7 @@ impl Store {
 
     pub fn remember_replacement(&self, epoch: &Epoch, entries: &[Vec<u8>], old: Device, new: Device) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
+            let writer = Replica::load_writer(db, pins, true, Some(&self.replica))?;
             if writer.image.pin.stored.local == new { return Ok(()); }
             let local = writer.image.pin.stored.local;
             if epoch.roster().lineage(local, old).is_none() || epoch.roster().replacement_for(old) != Some(new) {
@@ -470,7 +470,7 @@ impl Store {
     pub fn replica_retired(&self) -> Result<bool> {
         if !self.replica_active() { return Ok(false); }
         self.with_replica_connection(|db, pins| {
-            if let Ok(r) = Replica::open(db, pins) {
+            if let Ok(r) = Replica::load_writer(db, pins, false, Some(&self.replica)) {
                 if r.retired() { return Ok(true); }
                 if !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_retirement WHERE device=?1)", [r.image.pin.stored.local], |r| r.get::<_,bool>(0))? { return Ok(false); }
             }

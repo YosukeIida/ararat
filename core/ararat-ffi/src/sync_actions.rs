@@ -360,16 +360,9 @@ impl SyncGroupAction {
             return Err(invalid("Finish the pending recovery first"));
         }
         self.with_join(&workspace, &Platform(platform), true, |creator| {
-            let mut local = workspace.workspace.lock().unwrap();
-            let result = creator.install(&workspace.store, std::path::Path::new(&backup),
-                &parse_json(&choices)?, sync_fixed(approval)?);
-            if workspace.store.replica_active() {
-                let current = workspace.store.replica_local()?;
-                if **local != current {
-                    workspace.install_received(&mut local, current);
-                }
-            }
-            Ok(result?)
+            creator.install(&workspace.store, std::path::Path::new(&backup),
+                &parse_json(&choices)?, sync_fixed(approval)?)?;
+            Ok(())
         })
     }
 
@@ -539,14 +532,7 @@ impl SyncSponsorChannel {
         let floors = self.floors.lock().unwrap().take().ok_or_else(|| invalid("Missing pairing offer"))?;
         let mut may_have_joined = false;
         workspace.store.with_replica(|replica| {
-            let result = replica.admit_device(&client, &group.epoch, &group.secrets.content, &group.operator, &proposal, floors, &mut may_have_joined);
-            let mut local = workspace.workspace.lock().unwrap();
-            workspace.store.flush()?;
-            let current = replica.local_workspace()?;
-            if **local != current {
-                workspace.install_received(&mut local, current);
-            }
-            result
+            replica.admit_device(&client, &group.epoch, &group.secrets.content, &group.operator, &proposal, floors, &mut may_have_joined)
         }).map_err(|error| admission_error(error, may_have_joined))
     }
 

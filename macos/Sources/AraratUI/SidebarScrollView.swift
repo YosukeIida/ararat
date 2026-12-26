@@ -4,6 +4,7 @@ import AppKit
 class SidebarScrollView: NSScrollView {
     var onScroll: ((NSEvent) -> Bool)?
     var onBoundsChanged: (() -> Void)?
+    var onViewportResized: (() -> Void)?
     var onRevealEnd: (() -> Void)?
     private let topHairline = CALayer()
     private let bottomHairline = CALayer()
@@ -29,6 +30,9 @@ class SidebarScrollView: NSScrollView {
         contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(boundsChanged),
                                               name: NSView.boundsDidChangeNotification, object: contentView)
+        contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(viewportResized),
+                                              name: NSView.frameDidChangeNotification, object: contentView)
         // P4 (2026-11-15): the row list always uses the overlay knob, whatever the system's
         // "Automatically based on mouse or trackpad" says, so a mouse never brings back the
         // legacy track-and-arrows scroller.
@@ -49,6 +53,8 @@ class SidebarScrollView: NSScrollView {
         super.viewDidChangeEffectiveAppearance()
         updateHairlines()
     }
+
+    @objc private func viewportResized() { onViewportResized?() }
 
     @objc private func boundsChanged() { updateHairlines(); onBoundsChanged?() }
 

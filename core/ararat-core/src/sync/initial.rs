@@ -619,7 +619,9 @@ fn preview_state(
             continue;
         }
         let item: ItemBody = serde_json::from_slice(raw)?;
-        let profile = choices.profiles.get(&item.profile).unwrap_or(&item.profile);
+        let profile = choices.kept.get(&item.profile)
+            .or_else(|| choices.profiles.get(&item.profile))
+            .unwrap_or(&item.profile);
         if !remote_items.get(&key.id).is_some_and(|old| {
             old.profile == *profile && old.same_placement(&item)
         }) {

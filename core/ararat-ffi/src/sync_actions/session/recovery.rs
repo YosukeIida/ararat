@@ -490,7 +490,6 @@ impl WorkspaceStore {
             bytes = next;
             let mut download = JoinDownload::default();
             let path = Path::new(&p.backup);
-            let mut local = self.workspace.lock().unwrap();
             let result = done.install(
                 &self.store,
                 &client,
@@ -499,13 +498,6 @@ impl WorkspaceStore {
                 &choices,
                 p.approval,
             );
-            if self.store.replica_active() {
-                let current = self.store.replica_local()?;
-                if **local != current {
-                    self.install_received(&mut local, current);
-                }
-            }
-            drop(local);
             if matches!(result, Err(StoreError(_, StoreFailure::JoinChanged))) {
                 return Ok(SyncReplicaRecoveryStep::NeedsApproval {
                     not_removed,

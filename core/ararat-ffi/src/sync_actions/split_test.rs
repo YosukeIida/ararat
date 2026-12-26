@@ -752,6 +752,7 @@ pub(super) fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
     assert_eq!(a.routing(), b.routing());
     let projected_without_windows_selection_collapsed_state_and_move_clocks = |w: &WorkspaceStore| {
         let mut view = w.store.replica_local().unwrap();
+        w.store.archive_time(&mut view, NOW.load(SeqCst)).unwrap();
         view.check_tree().unwrap();
         for space in &view.spaces {
             for root in [&space.today, &space.pinned, space.favorites.as_ref().unwrap()] {
@@ -1835,6 +1836,83 @@ fn losses_catch_a_restore_cleared_from_the_archive_of_another_mac() { restore_ag
 #[test]
 #[ignore]
 fn losses_catch_a_restore_cleared_after_its_folder_was_deleted() { restore_against_clear(true); }
+
+fn restore_packed_with_its_archive(undo: bool, selected: bool, rejected: bool) {
+    use ararat_core::sync::replica::Notice;
+    let (a, mac, _dir, group, peer, other) = pair();
+    let b = &peer.0;
+    let view = a.store.replica_local().unwrap();
+    let x = Losses::tracked(&view).find(|id| matches!(&view.items[*id].kind,
+        ararat_core::model::ItemKind::Tab { url, .. } if url == "https://b.test")).unwrap().clone();
+    let space = view.space_of(&x).unwrap().id.clone();
+    for w in [&a, b] { w.show_space("w".into(), space.clone()).unwrap(); }
+    if selected { a.select_item("w".into(), x.clone()).unwrap(); } else { gone_tab(&a, "y"); }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    b.archive_item("w".into(), x.clone()).unwrap();
+    if undo {
+        let batch = a.live_archive_today("w".into(), space, None).unwrap().batch.unwrap();
+        a.undo_clear_today("w".into(), batch).unwrap();
+    } else {
+        a.archive_item("w".into(), x.clone()).unwrap();
+        a.restore_item("w".into(), x.clone(), None).unwrap();
+    }
+    if !selected { gone_tab(&a, "z"); }
+    a.schedule_replica(group.credential_bytes().unwrap(), mac.clone(), false).unwrap();
+    advance(61_000);
+    if rejected {
+        *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.ends_with("/commit")));
+        assert!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), true, false).is_err());
+        mac.before.lock().unwrap().take();
+        advance(61_000);
+    } else {
+        assert_eq!(drain(&a, &mac, &group), 0);
+    }
+    let listed = b.replica_clear_archive_preview("w".into()).unwrap();
+    assert!(listed.iter().any(|item| item.id == x));
+    b.confirm_replica_clear_archive("w".into(), listed).unwrap();
+    advance(61_000);
+    assert_eq!(drain(b, &other, &peer.1), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let view = a.store.replica_local().unwrap();
+    if !rejected {
+        for w in [&a, b] { assert!(w.snapshot("w".into()).archive.iter().any(|row| row.id == x)); }
+    } else if selected {
+        let shown = view.selected("w").unwrap();
+        assert!(shown != x && Losses::page(&view, shown).1 == "https://b.test");
+    } else {
+        assert!(!item_exists(&a, &x) && !item_exists(b, &x));
+        let told = a.store.with_replica(|r| Ok(r.notices().iter()
+            .filter(|n| matches!(n, Notice::RestoreDiscarded { key, .. } if key.id == x)).count())).unwrap();
+        assert_eq!(told, 1);
+    }
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+}
+
+#[test]
+#[ignore]
+fn undone_clear_today_survives_a_clear_that_has_not_seen_it() { restore_packed_with_its_archive(true, false, false); }
+
+#[test]
+#[ignore]
+fn undone_clear_today_of_the_shown_tab_survives_a_clear() { restore_packed_with_its_archive(true, true, false); }
+
+#[test]
+#[ignore]
+fn quick_restore_survives_a_clear_that_has_not_seen_it() { restore_packed_with_its_archive(false, false, false); }
+
+#[test]
+#[ignore]
+fn undone_clear_today_leaves_a_notice_when_a_clear_is_first() { restore_packed_with_its_archive(true, false, true); }
+
+#[test]
+#[ignore]
+fn undone_clear_today_of_the_shown_tab_reopens_when_a_clear_is_first() { restore_packed_with_its_archive(true, true, true); }
+
+#[test]
+#[ignore]
+fn quick_restore_leaves_a_notice_when_a_clear_is_first() { restore_packed_with_its_archive(false, false, true); }
 
 fn rotate_with_early_floor(rng: &mut Dice, trail: &mut Vec<String>, macs: [(&Arc<WorkspaceStore>, &Arc<Mac>, &Arc<SyncGroupAction>); 3]) {
     let mut keys = macs.map(|(_, _, group)| group.credential_bytes().unwrap());
@@ -3297,7 +3375,7 @@ fn join_after_profile_deletion() {
     a.create_tab("w".into(), "https://temporary.test".into()).unwrap();
     drain(&a, &mac, &group);
     a.live_delete_space("w".into(), "temporary".into()).unwrap();
-    let preview = a.preview_profile_deletion("Profile 2".into()).unwrap();
+    let preview = a.preview_profile_deletion("Profile 2".into(), vec![]).unwrap();
     a.begin_profile_deletion(preview).unwrap();
     a.finish_profile_deletion("Profile 2".into()).unwrap();
     advance(61_000);
@@ -3450,7 +3528,7 @@ fn deletion_round(kind: &str) {
     }
     a.live_delete_space("w".into(), "tmp".into()).unwrap();
     if kind == "profile" {
-        a.begin_profile_deletion(a.preview_profile_deletion("Profile 2".into()).unwrap())
+        a.begin_profile_deletion(a.preview_profile_deletion("Profile 2".into(), vec![]).unwrap())
             .unwrap();
         a.finish_profile_deletion("Profile 2".into()).unwrap();
         let local = h.store.replica_local().unwrap();
@@ -4940,7 +5018,7 @@ fn delete_around_archived_folder(outward: bool, action: &str) {
         "space" | "profile" => {
             a.live_delete_space("w".into(), "keep".into()).unwrap();
             if action == "profile" {
-                let preview = a.preview_profile_deletion("Profile 2".into()).unwrap();
+                let preview = a.preview_profile_deletion("Profile 2".into(), vec![]).unwrap();
                 a.begin_profile_deletion(preview).unwrap();
                 a.finish_profile_deletion("Profile 2".into()).unwrap();
             }
@@ -6524,7 +6602,7 @@ pub(super) fn delete_named_profile(a: &WorkspaceStore) {
     let directory = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
     a.show_space("w".into(), "home".into()).unwrap();
     a.live_delete_space("w".into(), "named".into()).unwrap();
-    let plan = a.preview_profile_deletion(directory.clone()).unwrap();
+    let plan = a.preview_profile_deletion(directory.clone(), vec![]).unwrap();
     a.begin_profile_deletion(plan).unwrap();
     a.finish_profile_deletion(directory).unwrap();
 }
@@ -6680,7 +6758,7 @@ fn remove_default(w: &WorkspaceStore) {
     for space in v.spaces.iter().filter(|s| s.profile.directory() == "Default") {
         w.live_delete_space("w".into(), space.id.clone()).unwrap();
     }
-    let plan = w.preview_profile_deletion("Default".into()).unwrap();
+    let plan = w.preview_profile_deletion("Default".into(), vec![]).unwrap();
     w.begin_profile_deletion(plan).unwrap();
     w.finish_profile_deletion("Default".into()).unwrap();
 }

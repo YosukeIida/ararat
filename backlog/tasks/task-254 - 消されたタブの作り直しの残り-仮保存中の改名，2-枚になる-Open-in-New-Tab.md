@@ -1,0 +1,23 @@
+---
+id: TASK-254
+title: '消されたタブの作り直しの残り: 仮保存中の改名，2 枚になる Open in New Tab'
+status: To Do
+assignee: []
+created_date: '2026-12-26T07:27:13Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 260000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-250 のレビュー（reports/open-window-review-final.txt の (b)1，2，4）で見つかった．失われる物は無い．1. 受信の仮保存から適用までの短い間に，利用者が名前か URL を変えると，ページが Archive に移り，窓の選択が空になる（長い名前が保留だった時だけ）．直しの案は open_page.rs で，行き先の Space がある時は通知と一致しなくても作り直す．2. まだ大きすぎると判定されていない長い名前は，新しいタブに引き継がれて保留になる．3. 作り直したタブが開いているのに，通知に Open in New Tab が付き，押すと同じページが 2 枚になる．試験は data/task250/
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 1 で，ページが開いたまま 1 枚残る
+- [ ] #2 3 で，既に作り直した時は，2 枚目を作らずそのタブへ移る
+<!-- AC:END -->

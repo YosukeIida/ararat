@@ -111,7 +111,6 @@ impl WorkspaceStore {
                 return status(r, &keys);
             }
             let step = r.advance_rotation(&client, &keys, &epoch, &saved.content, &saved.operator, client.time()?, cancel);
-            self.refresh_replica_workspace(r)?;
             Ok(match step? {
                 RotationStep::Review => SyncReplicaRotation::Review,
                 _ => status(r, &keys)?,

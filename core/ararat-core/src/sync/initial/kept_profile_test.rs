@@ -61,6 +61,11 @@ fn only_explicit_new_profile_answers_release_both_namesakes() {
     assert_eq!(review.mapping, preview(&review.choices).unwrap().mapping);
     assert_ne!(review.mapping, preview(&choices).unwrap().mapping);
     let info = review.review().unwrap();
+    for id in [&a, &b] {
+        assert_eq!(info["kept_profiles"][id]["tabs"], 0);
+        assert_eq!(info["kept_profiles"][id]["spaces"], 0);
+    }
+    assert!(review.batches.iter().flatten().all(|op| op.key.kind != "space"));
     assert_ne!(
         info["kept_profiles"][&a]["label"],
         info["kept_profiles"][&b]["label"]

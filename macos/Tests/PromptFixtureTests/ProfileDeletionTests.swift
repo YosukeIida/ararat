@@ -8,7 +8,7 @@ import Testing
 final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var blocked: [String] = []
     var fallback: String?
-    var directories: [String] = []
+    var directories = ["Default"]
     var reused: [String] = []
     var requested: PendingProfileDeletion?
     var resuming = false
@@ -47,6 +47,352 @@ final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     func cancel() { MainActor.assumeIsolated { finish?(.cancelled, nil) } }
 }
 
+@MainActor
+private final class UnopenedProfile {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let name: String
+    let folder: URL
+    let store: WorkspaceStore
+    let engine = StartupProfiles()
+    let deletion: ProfileDeletion
+    var opened: [String] = []
+    var reply: (((any ARPasswordsAPI)?) -> Void)?
+    var arguments: [String] { ["--ararat-db=" + root.appendingPathComponent("workspace.sqlite").path] }
+
+    init() throws {
+        _ = NSApplication.shared
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        name = try SyncProfileDirectory.allocate(1, in: root, registered: ["Default"])[0]
+        folder = root.appendingPathComponent(name)
+        let path = root.appendingPathComponent("workspace.sqlite").path
+        let seed = try WorkspaceStore.open(path: path)
+        _ = try seed.createSpace(windowId: "w", name: "Home", spaceId: "home")
+        try seed.registerRegularProfiles(directories: [name])
+        _ = try seed.renameProfile(windowId: "w", directory: name, name: "Work")
+        deletion = try ProfileDeletion(engine: engine, userData: root.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
+        store = try #require(deletion.session.store)
+        deletion.openProfile = { [unowned self] in
+            opened.append($0)
+            reply = $1
+        }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    func confirm() throws { try deletion.confirm(deletion.preview(directory: name)) }
+
+    func receive(_ title: String) throws -> String {
+        let directory = try SyncProfileDirectory.allocate(1, in: root, registered: engine.directories)[0]
+        try store.registerRegularProfiles(directories: [directory])
+        _ = try store.createSpaceInProfile(windowId: "w", name: title, spaceId: title, directory: directory)
+        try store.showSpace(windowId: "w", spaceId: title)
+        _ = try store.createTab(windowId: "w", url: "https://\(title).test")
+        return directory
+    }
+
+    func restart() throws -> ProfileDeletion {
+        let reopened = try ProfileDeletion(engine: engine, userData: root.path, arguments: arguments, checkScenario: nil)
+        reopened.openProfile = { [unowned self] in
+            opened.append($0)
+            reply = $1
+        }
+        reopened.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+        return reopened
+    }
+
+    func addHistoryMarks() throws {
+        try Data(String(repeating: "a", count: 32).utf8).write(to: folder.appendingPathComponent("Ararat Tab History Generation"))
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Ararat Tab History"), withIntermediateDirectories: false)
+    }
+
+    func register() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent("Preferences"))
+        engine.directories.append(name)
+        reply?(TestPasswords())
+    }
+
+    func syncAllocates() throws -> Bool {
+        try SyncProfileDirectory.allocate(0, in: root, registered: engine.directories, existing: [name]).isEmpty
+    }
+}
+
+@Test(arguments: ["empty", "absent", "marks", "space"]) @MainActor
+func profileDeletionRegistersAnUnopenedSyncProfileFirst(scenario: String) throws {
+    let profile = try UnopenedProfile()
+    if scenario == "absent" { try FileManager.default.removeItem(at: profile.folder) }
+    if scenario == "marks" { try profile.addHistoryMarks() }
+    if scenario == "space" {
+        _ = try profile.store.createSpaceInProfile(windowId: "w", name: "Work", spaceId: "work", directory: profile.name)
+        try profile.store.showSpace(windowId: "w", spaceId: "work")
+        _ = try profile.store.createTab(windowId: "w", url: "https://work.test")
+        _ = try profile.store.liveDeleteSpace(windowId: "w", spaceId: "work")
+        let purged = try profile.store.pendingHistoryPurges().map(\.profile)
+        #expect(purged == [.named(profile.name)])
+        try profile.addHistoryMarks()
+    }
+    try profile.confirm()
+    #expect(profile.opened == [profile.name] && profile.engine.requested == nil)
+    #expect(profile.deletion.state == .running(profile.name, .preparing) && profile.deletion.pending == nil)
+    #expect(throws: CoreError.self) { try profile.confirm() }
+    try profile.register()
+    #expect(profile.opened.count == 1 && profile.engine.requested?.directory == profile.name && !profile.engine.resuming)
+    #expect(try profile.syncAllocates())
+    #expect(profile.engine.begin?() == true)
+    profile.engine.finish?(.completed, nil)
+    #expect(profile.deletion.pending == nil && profile.deletion.state == .deleted(profile.name, "Work"))
+    #expect(profile.store.blockedProfileDirectories() == [profile.name])
+}
+
+@Test @MainActor
+func profileDeletionOfARegisteredSyncProfileSkipsRegistration() throws {
+    let profile = try UnopenedProfile()
+    try profile.register()
+    try profile.confirm()
+    #expect(profile.opened.isEmpty && profile.engine.requested?.directory == profile.name)
+}
+
+@Test(arguments: ["unknown", "beside marks", "mark type", "mark link", "link", "file", "case", "alias", "root link"]) @MainActor
+func profileDeletionRefusesAnUnverifiedSyncDirectory(scenario: String) throws {
+    let files = FileManager.default
+    let profile = try UnopenedProfile()
+    let moved = profile.root.appendingPathExtension("moved")
+    defer { try? files.removeItem(at: moved) }
+    switch scenario {
+    case "unknown": try Data([1]).write(to: profile.folder.appendingPathComponent(".unknown"))
+    case "beside marks":
+        try profile.addHistoryMarks()
+        try Data([1]).write(to: profile.folder.appendingPathComponent("Preferences"))
+    case "mark type":
+        try files.createDirectory(at: profile.folder.appendingPathComponent("Ararat Tab History Generation"), withIntermediateDirectories: false)
+    case "mark link":
+        try files.createSymbolicLink(at: profile.folder.appendingPathComponent("Ararat Tab History"), withDestinationURL: profile.root)
+    case "link":
+        try files.removeItem(at: profile.folder)
+        try files.createSymbolicLink(at: profile.folder, withDestinationURL: profile.root)
+    case "file":
+        try files.removeItem(at: profile.folder)
+        try Data().write(to: profile.folder)
+    case "case":
+        try files.removeItem(at: profile.folder)
+        try files.createDirectory(at: profile.root.appendingPathComponent(profile.name.lowercased()), withIntermediateDirectories: false)
+    case "alias": profile.engine.directories = ["Default", profile.name.lowercased()]
+    default:
+        try files.moveItem(at: profile.root, to: moved)
+        try files.createSymbolicLink(at: profile.root, withDestinationURL: moved)
+    }
+    let before = try files.subpathsOfDirectory(atPath: profile.root.resolvingSymlinksInPath().path).sorted()
+    #expect(throws: CoreError.self) { try profile.confirm() }
+    #expect(profile.opened.isEmpty && profile.engine.requested == nil)
+    #expect(profile.deletion.pending == nil && profile.deletion.state == .idle)
+    #expect(try files.subpathsOfDirectory(atPath: profile.root.resolvingSymlinksInPath().path).sorted() == before)
+}
+
+@Test(arguments: ["no handle", "registered without handle", "not registered", "alias"]) @MainActor
+func profileDeletionCanBeRepeatedAfterRegistrationFails(scenario: String) throws {
+    let profile = try UnopenedProfile()
+    try profile.confirm()
+    if scenario == "alias" { profile.engine.directories = ["Default", profile.name.lowercased()] }
+    if scenario == "registered without handle" { profile.engine.directories = ["Default", profile.name] }
+    profile.reply?(scenario.hasSuffix("handle") ? nil : TestPasswords())
+    guard case .failed(profile.name, _) = profile.deletion.state else {
+        Issue.record("Expected the registration failure to be shown")
+        return
+    }
+    #expect(profile.deletion.pending == nil && profile.engine.requested == nil)
+    profile.engine.directories = ["Default"]
+    #expect(try profile.syncAllocates())
+    try profile.confirm()
+    try profile.register()
+    #expect(profile.opened.count == 2 && profile.engine.requested?.directory == profile.name)
+}
+
+@Test @MainActor
+func profileDeletionCanceledDuringRegistrationKeepsTheProfile() throws {
+    let profile = try UnopenedProfile()
+    try profile.confirm()
+    let late = profile.reply
+    profile.deletion.cancel()
+    #expect(profile.deletion.state == .cancelled(profile.name) && profile.deletion.pending == nil)
+    #expect(try profile.syncAllocates())
+    try profile.confirm()
+    late?(nil)
+    #expect(profile.deletion.state == .running(profile.name, .preparing))
+    profile.deletion.cancel()
+    try profile.register()
+    #expect(profile.deletion.state == .cancelled(profile.name) && profile.engine.requested == nil)
+    #expect(try profile.syncAllocates())
+    try profile.confirm()
+    #expect(profile.opened.count == 2 && profile.engine.requested?.directory == profile.name)
+}
+
+@Test @MainActor
+func profileDeletionStoppedByQuittingDuringRegistrationDoesNotResume() throws {
+    let profile = try UnopenedProfile()
+    try profile.confirm()
+    #expect(profile.deletion.cancelRegistration())
+    try profile.register()
+    #expect(profile.engine.requested == nil)
+    let reopened = try ProfileDeletion(engine: profile.engine, userData: profile.root.path, arguments: profile.arguments, checkScenario: nil)
+    reopened.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(reopened.pending == nil && reopened.state == .idle && profile.engine.requested == nil)
+    #expect(try profile.syncAllocates())
+    #expect(try reopened.preview(directory: profile.name).directory == profile.name)
+}
+
+@Test @MainActor
+func profileDeletionResumedAfterRestartDoesNotRegisterAgain() throws {
+    let profile = try UnopenedProfile()
+    try profile.confirm()
+    try profile.register()
+    #expect(profile.engine.begin?() == true)
+    try FileManager.default.removeItem(at: profile.folder)
+    profile.engine.directories = ["Default"]
+    let reopened = try ProfileDeletion(engine: profile.engine, userData: profile.root.path, arguments: profile.arguments, checkScenario: nil)
+    reopened.openProfile = { _, _ in Issue.record("A resumed deletion must not register the profile") }
+    reopened.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(profile.engine.resuming && profile.engine.begin?() == true)
+    profile.engine.finish?(.completed, nil)
+    #expect(reopened.pending == nil && reopened.state == .deleted(profile.name, "Work"))
+}
+
+@Test @MainActor
+func profileDeletionFallsBackToAProfileChromiumKnows() throws {
+    let profile = try UnopenedProfile()
+    for title in ["dan", "eve"] { _ = try profile.receive(title) }
+    try profile.confirm()
+    #expect(profile.opened == [profile.name])
+    try profile.register()
+    #expect(profile.engine.requested == PendingProfileDeletion(directory: profile.name, fallback: "Default"))
+    #expect(profile.engine.begin?() == true)
+    profile.engine.finish?(.completed, nil)
+    #expect(profile.deletion.state == .deleted(profile.name, "Work"))
+}
+
+@Test(arguments: ["fails", "canceled"]) @MainActor
+func profileDeletionRegistersItsFallbackWhenChromiumKnowsNone(first: String) throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    profile.engine.directories = []
+    try profile.confirm()
+    #expect(profile.opened == [dan] && profile.engine.requested == nil)
+    if first == "canceled" {
+        profile.deletion.cancel()
+        #expect(profile.deletion.state == .cancelled(profile.name))
+    } else {
+        profile.reply?(nil)
+        guard case .failed(profile.name, let message) = profile.deletion.state else {
+            Issue.record("Expected the fallback registration to fail")
+            return
+        }
+        #expect(message.contains("Open a space in another profile, then try again."))
+    }
+    #expect(profile.deletion.pending == nil && profile.engine.requested == nil)
+
+    profile.opened = []
+    try profile.confirm()
+    profile.engine.directories = [dan]
+    profile.reply?(TestPasswords())
+    #expect(profile.opened == [dan, profile.name] && profile.engine.requested == nil)
+    try profile.register()
+    #expect(profile.engine.requested == PendingProfileDeletion(directory: profile.name, fallback: dan))
+}
+
+@Test @MainActor
+func profileDeletionResumesWithAnotherFallbackWhenTheSavedOneIsUnusable() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    profile.engine.directories = [dan]
+    try profile.confirm()
+    try profile.register()
+    #expect(profile.engine.begin?() == true && profile.deletion.pending?.fallback == dan)
+
+    profile.opened = []
+    profile.engine.directories = ["Default"]
+    let resumed = try profile.restart()
+    let intent = PendingProfileDeletion(directory: profile.name, fallback: "Default")
+    #expect(profile.opened.isEmpty && profile.engine.resuming && profile.engine.requested == intent)
+    #expect(resumed.pending == intent && profile.engine.begin?() == true)
+    profile.engine.finish?(.completed, nil)
+    #expect(resumed.pending == nil && resumed.state == .deleted(profile.name, "Work"))
+}
+
+@Test @MainActor
+func profileDeletionKeepsTheSavedFallbackWhenTheNextOneHasTwoSpellings() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    profile.engine.directories = [dan]
+    try profile.confirm()
+    try profile.register()
+    #expect(profile.engine.begin?() == true)
+    try profile.store.registerRegularProfiles(directories: ["default"])
+
+    profile.engine.requested = nil
+    profile.engine.directories = ["Default", "default"]
+    for _ in 0..<2 {
+        let resumed = try profile.restart()
+        guard case .failed(profile.name, _) = resumed.state else {
+            Issue.record("Expected the ambiguous fallback to be refused")
+            return
+        }
+        #expect(resumed.pending?.fallback == dan && profile.engine.requested == nil)
+    }
+}
+
+@Test @MainActor
+func profileDeletionDoesNotOpenAFallbackWithUnknownFiles() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    try Data([1]).write(to: profile.root.appendingPathComponent(dan).appendingPathComponent(".unknown"))
+    profile.engine.directories = []
+    #expect(throws: CoreError.self) { try profile.confirm() }
+    #expect(profile.opened.isEmpty && profile.engine.requested == nil && profile.deletion.pending == nil)
+}
+
+@Test @MainActor
+func profileDeletionChecksTheTargetAgainAfterOpeningTheFallback() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    profile.engine.directories = []
+    try profile.confirm()
+    #expect(profile.opened == [dan])
+    try Data([1]).write(to: profile.folder.appendingPathComponent(".unknown"))
+    profile.engine.directories = [dan]
+    profile.reply?(TestPasswords())
+    guard case .failed(profile.name, _) = profile.deletion.state else {
+        Issue.record("Expected the changed folder to be refused")
+        return
+    }
+    #expect(profile.opened == [dan] && profile.engine.requested == nil && profile.deletion.pending == nil)
+}
+
+@Test @MainActor
+func profileDeletionResumesByRegisteringTheSavedFallbackWhenChromiumKnowsNone() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    profile.engine.directories = [dan]
+    try profile.confirm()
+    try profile.register()
+    #expect(profile.engine.begin?() == true)
+
+    profile.opened = []
+    profile.engine.requested = nil
+    profile.engine.directories = []
+    let resumed = try profile.restart()
+    #expect(profile.opened == [dan] && profile.engine.requested == nil)
+    profile.reply?(nil)
+    guard case .failed(profile.name, _) = resumed.state else {
+        Issue.record("Expected the fallback registration to fail")
+        return
+    }
+    #expect(resumed.pending?.fallback == dan)
+    try resumed.retry()
+    profile.engine.directories = [dan]
+    profile.reply?(TestPasswords())
+    #expect(profile.opened == [dan, dan] && profile.engine.resuming)
+    #expect(profile.engine.requested == PendingProfileDeletion(directory: profile.name, fallback: dan))
+}
+
 @Test @MainActor
 func profileDeletionResumesThePersistedIntentAtStartup() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -57,7 +403,7 @@ func profileDeletionResumesThePersistedIntentAtStartup() throws {
     _ = try store.createSpace(windowId: "window", name: "Work", spaceId: "work")
     try store.registerRegularProfiles(directories: ["Unused"])
     let original = try #require(store.logicalProfileId(directory: "Unused"))
-    let preview = try store.previewProfileDeletion(directory: "Unused")
+    let preview = try store.previewProfileDeletion(directory: "Unused", registered: [])
     try store.beginProfileDeletion(preview: preview)
 
     let engine = StartupProfiles()
@@ -66,13 +412,13 @@ func profileDeletionResumesThePersistedIntentAtStartup() throws {
     #expect(engine.fallback == "Default")
     #expect(startup.pending?.directory == "Unused")
 
-    engine.directories = ["Chromium only"]
+    engine.directories = ["Default", "Chromium only"]
     startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
     #expect(startup.session.queue.sync { startup.session.store?.isRegularProfileRegistered(directory: "Chromium only") } == true)
     #expect(engine.resuming && engine.requested == startup.pending)
     #expect(engine.begin?() == true)
     engine.finish?(.completed, nil)
-    #expect(startup.state == .deleted("Unused"))
+    #expect(startup.state == .deleted("Unused", "Unused"))
     let reopened = try ProfileDeletion(engine: engine, userData: directory.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
     #expect(reopened.pending == nil)
     #expect(engine.blocked == ["Unused"])
@@ -93,13 +439,13 @@ func profileDeletionStartupFailureKeepsThePendingIntentForSettings() throws {
     let store = try WorkspaceStore.open(path: path)
     _ = try store.createSpace(windowId: "window", name: "Work", spaceId: "work")
     try store.registerRegularProfiles(directories: ["Unused"])
-    let preview = try store.previewProfileDeletion(directory: "Unused")
+    let preview = try store.previewProfileDeletion(directory: "Unused", registered: [])
     try store.beginProfileDeletion(preview: preview)
 
     let engine = StartupProfiles()
     let startup = try ProfileDeletion(engine: engine, userData: directory.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
     let intent = try #require(startup.pending)
-    engine.directories = ["unused"]
+    engine.directories = ["Default", "unused"]
     startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
     #expect(startup.session.workspaceSync?.isStarted == true)
     guard case .failed("Unused", let message) = startup.state else {
@@ -180,7 +526,7 @@ func profileDeletionCancelsBeforeBeginAndRetriesAfterFinishFailure() throws {
     try deletion.retry()
     #expect(engine.begin?() == true)
     engine.finish?(.completed, nil)
-    #expect(deletion.state == .deleted("Unused") && deletion.pending == nil)
+    #expect(deletion.state == .deleted("Unused", "Unused") && deletion.pending == nil)
     #expect(store?.blockedProfileDirectories() == ["Unused"])
 }
 
@@ -193,7 +539,7 @@ func profileDeletionWithUnverifiedDirectoryCanBeCanceled(registered: Bool) throw
     let store = try WorkspaceStore.open(path: path)
     _ = try store.createSpace(windowId: "window", name: "Work", spaceId: "work")
     try store.registerRegularProfiles(directories: ["Unused", "Another"])
-    try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: "Unused"))
+    try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: "Unused", registered: []))
     let engine = StartupProfiles()
     engine.registered = registered
     let deletion = try ProfileDeletion(engine: engine, userData: directory.path,
@@ -217,7 +563,7 @@ func profileDeletionWithUnverifiedDirectoryCanBeCanceled(registered: Bool) throw
     try deletion.confirm(next)
     #expect(engine.begin?() == true)
     engine.finish?(.completed, nil)
-    #expect(deletion.state == .deleted(target))
+    #expect(deletion.state == .deleted(target, target))
 }
 
 @Test @MainActor
@@ -275,7 +621,7 @@ func profileDeletionStartupWithoutSpaces(deleted: String) throws {
         _ = try store.createSpaceInProfile(windowId: "w", name: "Last", spaceId: "last", directory: survivor)
         let tab = try store.createTab(windowId: "w", url: "https://kept.test")
         _ = try store.closeItem(windowId: "w", id: #require(tab.selectedId))
-        try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: deleted))
+        try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: deleted, registered: []))
         try store.finishProfileDeletion(directory: deleted)
     }
     var db: OpaquePointer?

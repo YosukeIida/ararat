@@ -196,7 +196,7 @@ final class ProfileDeleteCheck {
         }
         try record("return_cancels", true)
         try await confirm(uncreated)
-        try await outcome(.deleted(uncreated))
+        try await outcome(.deleted(uncreated, label))
         try await wait("uncreated profile directory removed", timeout: 38) { !profileExists(uncreated) }
         try record("uncreated_deleted", !snapshot.profiles.contains { $0.directory == uncreated })
         window?.close()
@@ -234,7 +234,7 @@ final class ProfileDeleteCheck {
             try await wait("beforeunload after download") { deletion.state == .running(target, .beforeUnload) }
             try await answerBeforeUnload(stay: false)
         }
-        try await outcome(.deleted(target))
+        try await outcome(.deleted(target, targetName))
         try record("crash_checkpoint_not_requested", fixture.scenario == .live)
         try await verifyDeletion()
         try await wait("mixed window kept its original survivor") {
@@ -766,7 +766,7 @@ final class ProfileDeleteCheck {
             }
             guard deletion.state == expected else { return false }
             switch expected {
-            case .cancelled(let directory), .deleted(let directory):
+            case .cancelled(let directory), .deleted(let directory, _):
                 let marker = probe?.profileMarker("profile-deletion-status-" + directory)
                 return marker?.frame.isEmpty == false && marker?.text == (expected == .cancelled(directory)
                     ? "Profile deletion was canceled. No profile data was deleted." : "Profile deleted.")

@@ -471,11 +471,11 @@ impl Image {
         }
         Ok(array(reads.into_values()))
     }
-    pub(super) fn oversized_row(&self, local: &Workspace, ids: &HashSet<String>) -> Result<bool> {
+    pub(super) fn oversized_row<'a>(&self, local: &Workspace, items: impl IntoIterator<Item = &'a crate::model::Item>) -> Result<bool> {
         let (dot, deps) = self.next_position(&self.pin.manifest()?)?;
         let dependencies: BTreeMap<_, _> = deps.iter().map(|d| ((d.device, d.incarnation), d.seq)).collect();
-        for id in ids {
-            let Some(item) = local.items.get(id) else { continue };
+        for item in items {
+            let id = &item.id;
             let clock = self.state.high_water().advance(None, item.lifecycle_changed_at, dot.device)?;
             let Some(body) = records::project_item(item.clone(), local) else { continue };
             let edit = records::Edit::between(Key::v1("item", id), None, Some(serde_json::to_vec(&body)?))?;
@@ -1358,7 +1358,7 @@ impl Replica<'_> {
                 schedule.sent(self.db, now, cost, expiry)?;
             }
             if let Some((tx, old)) = guard {
-                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()))?;
+                self.persist_transaction(tx, old, Change::Control, None, |_| Ok(()), None)?;
             } else {
                 self.save()?;
             }
@@ -1395,7 +1395,7 @@ impl Intent {
             && (self.plan == Plan::Open || index == 0 && self.plan == Plan::Packed)
     }
 
-    fn combine(&mut self, next: &Intent) -> bool {
+    pub(super) fn combine(&mut self, next: &Intent) -> bool {
         if !matches!(next.plan, Plan::Open)
             || !matches!(next.action, Action::Edit)
             || next.expires != 0
@@ -1405,7 +1405,7 @@ impl Intent {
         }
         for (op, before) in next.ops.iter().zip(&next.before) {
             if let Some(prev) = self.ops.iter().find(|p| p.key == op.key)
-                && (op.verb != Verb::Put || prev.verb == Verb::Delete || prev.body != *before)
+                && (op.verb != Verb::Put || prev.verb == Verb::Delete || prev.body != *before && !restores_tab(op, before))
             {
                 return false;
             }
@@ -1413,6 +1413,7 @@ impl Intent {
         for (old, (op, before)) in next.ops.iter().zip(&next.before).enumerate() {
             let new = if let Some(i) = self.ops.iter().position(|p| p.key == op.key) {
                 self.ops[i].body = op.body.clone();
+                if restores_tab(op, before) { self.before[i].clone_from(before); }
                 i
             } else {
                 self.ops.push(op.clone());
@@ -1606,6 +1607,7 @@ fn restore_rebased_onto_removed_space_preserves_the_shared_archive() -> Result<(
     let mut restore = changes(&before, &local, &BTreeSet::new(), None)?.unwrap();
     for i in (0..restore.ops.len()).rev() { if restore.ops[i].key != key { restore.remove_op(i); } }
     assert_eq!(restore.ops.len(), 1);
+    restore.action = Action::Edit;
     let packet = mac.build(&session, &restore, &local, now + 1)?.unwrap();
     let [id, descriptor] = tuple(&list(&packet.writes)?[0])?;
     let (generation, version, _, deleted) = fields(descriptor)?;

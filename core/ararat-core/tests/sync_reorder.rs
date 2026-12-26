@@ -539,7 +539,7 @@ fn moving_a_tab_away_and_back_while_held_keeps_the_other_macs_move_with_or_witho
 }
 
 #[test]
-fn a_recreated_page_keeps_its_oversized_title_until_the_user_shortens_it() {
+fn a_recreated_restore_reports_the_oversized_title_and_syncs_the_page() {
     let (mut world, moved) = two_tabs("space");
     world.macs[0].edit(|workspace| workspace.archive_item(&moved).unwrap());
     world.settle().unwrap();
@@ -560,12 +560,13 @@ fn a_recreated_page_keeps_its_oversized_title_until_the_user_shortens_it() {
         .collect();
     assert_eq!(again.len(), 1);
     let recreated = again[0].clone();
-    assert_eq!(
-        world.macs[0].workspace.items[&recreated].title.as_deref(),
-        Some(huge.as_str())
-    );
+    assert!(world.macs[0].workspace.items[&recreated].title.is_none());
+    assert!(world.macs[0].store().with_replica(|r| Ok(matches!(r.notices(),
+        [ararat_core::sync::replica::Notice::RestoreDiscarded { key, title, .. }]
+            if key.id == moved && title == &huge
+    ))).unwrap());
     assert_eq!(world.macs[0].workspace.selected("w"), Some(recreated.as_str()));
-    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 0);
     let other = world.macs[0]
         .workspace
         .items
@@ -578,7 +579,7 @@ fn a_recreated_page_keeps_its_oversized_title_until_the_user_shortens_it() {
     world.send(0);
     world.receive(1).unwrap();
     assert_eq!(world.macs[1].workspace.items[&other].title.as_deref(), Some("Other"));
-    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    assert!(world.macs[1].workspace.items[&recreated].title.is_none());
     world.macs[0].edit(|workspace| workspace.rename_tab(&recreated, "Fits").unwrap());
     world.converge().unwrap();
     for mac in &world.macs {

@@ -187,7 +187,7 @@ struct ProfileDeleteFixtureTests {
         try store.registerRegularProfiles(directories: [ProfileDeleteFixture.survivor])
         _ = try store.createSpaceInProfile(windowId: "fixture", name: "Keep", spaceId: "keep",
                                            directory: ProfileDeleteFixture.survivor)
-        let intent = try store.previewProfileDeletion(directory: ProfileDeleteFixture.target)
+        let intent = try store.previewProfileDeletion(directory: ProfileDeleteFixture.target, registered: [])
         try store.beginProfileDeletion(preview: intent)
         args[2] = "--ararat-profiledelete-case=verify"
         let restart = try ProfileDeleteFixture(arguments: args)

@@ -974,7 +974,10 @@ public final class SidebarView: NSView {
                 return
             }
         }
+        let previous = self.snapshot.shownSpaceId
+        let follows = previous != snapshot.shownSpaceId && snapshotSpace?.id == previous
         replaceSnapshot(snapshot, finishMotion: true)
+        if follows, let id = snapshot.shownSpaceId { showSpaceWithoutNotification(id: id) }
     }
 
     private func applyPrivateMode() {
@@ -1451,6 +1454,7 @@ public final class SidebarView: NSView {
             self.refreshPointer()
             if self.drag?.active == true && !self.dragSettling { self.resolveDrag() }
         }
+        scroll.onViewportResized = { [weak self] in self?.materializeRows() }
         scroll.onScroll = { [weak self, weak scroll] event in self?.handleSpaceScroll(event, from: scroll) ?? false }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true

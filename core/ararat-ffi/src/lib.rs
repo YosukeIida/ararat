@@ -396,6 +396,26 @@ impl WorkspaceStore {
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
+    fn pinned(mut store: Store, workspace: Workspace) -> Arc<Self> {
+        Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
+            let weak = weak.clone();
+            store.set_workspace_install(move |install| {
+                let owner = weak.upgrade().ok_or_else(|| StoreError::new("Workspace closed".into()))?;
+                owner.with_workspace_install(install)
+            });
+            Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false,
+                sync_installs: Default::default(), archive_installs: Default::default(), join_download: Default::default(), sync_page_changes: Default::default() }
+        })
+    }
+
+    fn with_workspace_install(&self, install: impl FnOnce(&mut dyn FnMut(Workspace)) -> ararat_core::sync::Result<()>) -> ararat_core::sync::Result<()> {
+        let mut local = self.workspace.lock().unwrap();
+        self.store.flush()?;
+        install(&mut |current| {
+            if **local != current { self.install_received(&mut local, current); }
+        })
+    }
+
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
         let removed_space = local.spaces.iter().any(|old| !current.spaces.iter().any(|space| space.id == old.id));
         let changed: std::collections::HashSet<_> = local.items.iter().filter_map(|(id, item)| {
@@ -408,14 +428,22 @@ impl WorkspaceStore {
         }).collect();
         let mut live = self.live.lock().unwrap();
         let mut pages = self.sync_page_changes.lock().unwrap();
-        let open = |id: &str| current.items.get(id).is_some_and(|item| item.lifecycle == Lifecycle::Open)
-            && !current.is_archived(id);
-        pages.selections.retain(|window, id| current.selected(window) == Some(id.as_str()) && open(id));
+        pages.selections.retain(|window, id| current.selected(window) == Some(id.as_str())
+            && current.items.get(id).is_some_and(|item| item.lifecycle == Lifecycle::Open
+                || item.lifecycle == Lifecycle::Unloaded && local.items.get(id).is_some_and(|old| old.lifecycle == Lifecycle::Unloaded))
+            && !current.is_archived(id));
         for (window, state) in &current.windows {
             let Some(id) = state.selected.as_ref() else { continue };
+            let Some(item) = current.items.get(id) else { continue };
             let replaced = local.selected(window) != Some(id);
             let discarded = changed.contains(id) && live.live_tab(id).is_some();
-            if (replaced || discarded) && open(id) {
+            let moved = local.shown_space(window) != current.shown_space(window);
+            let load = match item.lifecycle {
+                Lifecycle::Open => replaced || discarded || moved,
+                Lifecycle::Unloaded => moved,
+                _ => false,
+            };
+            if load && !current.is_archived(id) {
                 pages.selections.insert(window.clone(), id.clone());
             }
         }
@@ -468,7 +496,7 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), archive_installs: AtomicU64::new(0), join_download: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Self::pinned(store, workspace))
     }
 
     #[uniffi::constructor]
@@ -791,11 +819,11 @@ impl WorkspaceStore {
         !self.private && self.workspace.lock().unwrap().is_regular_profile(&directory)
     }
 
-    pub fn preview_profile_deletion(&self, directory: String) -> Result<ProfileDeletionPreview, CoreError> {
+    pub fn preview_profile_deletion(&self, directory: String, registered: Vec<String>) -> Result<ProfileDeletionPreview, CoreError> {
         self.admit(true)?;
         let workspace = self.workspace.lock().unwrap();
         Ok(ProfileDeletionPreview {
-            fallback: workspace.deletion_fallback(&directory)?,
+            fallback: workspace.deletion_fallback(&directory, &registered)?,
             rule_count: workspace.profile_deletion_rule_count(&directory),
             logical_profile_id: workspace.logical_profile_id(&directory).map(|id| id.0.to_vec()),
             directory,
@@ -819,6 +847,22 @@ impl WorkspaceStore {
         })
     }
 
+    pub fn resumable_profile_deletion(&self, registered: Vec<String>) -> Result<PendingProfileDeletion, CoreError> {
+        self.admit(true)?;
+        let pending = self.pending_profile_deletion()
+            .ok_or_else(|| CoreError::Store { message: "There is no pending profile deletion.".into() })?;
+        let fallback = self.workspace.lock().unwrap().resumed_deletion_fallback(&pending.fallback, &registered)?;
+        Ok(PendingProfileDeletion { fallback, ..pending })
+    }
+
+    pub fn resume_profile_deletion(&self, intent: PendingProfileDeletion) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let step = ProfileDeletionStep::ChangeFallback { fallback: intent.fallback };
+        for op in self.store.delete_profile(intent.directory, step)? { workspace.apply(&op); }
+        Ok(())
+    }
+
     pub fn blocked_profile_directories(&self) -> Vec<String> {
         let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.keys().cloned().collect();
         directories.sort_unstable();
@@ -839,14 +883,15 @@ impl WorkspaceStore {
         Ok(())
     }
 
-    pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
+    pub fn finish_profile_deletion(&self, directory: String) -> Result<String, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        if matches!(workspace.profile_deletions.get(&directory), Some(ProfileDeletionState::Confirmed)) { return Ok(()); }
+        let name = workspace.profile_display_name(&directory).to_owned();
+        if matches!(workspace.profile_deletions.get(&directory), Some(ProfileDeletionState::Confirmed)) { return Ok(name); }
         let ops = self.store.delete_profile(directory.clone(), ProfileDeletionStep::Finish)?;
         let affected = workspace.apply_profile_deletion(&directory, ops);
         self.live.lock().unwrap().forget_items(&affected);
-        Ok(())
+        Ok(name)
     }
 
     // Routing crosses as its own snapshot type, not a full workspace snapshot: the pane only

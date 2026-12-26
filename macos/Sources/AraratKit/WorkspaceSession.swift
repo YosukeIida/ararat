@@ -130,14 +130,18 @@ public final class WorkspaceSession: @unchecked Sendable {
         let platform = SyncPlatformAdapter(path: path, userData: userData)
         let enableInitialShortcut = bundleIdentifier != "net.iodine2.ararat.preview"
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: enableInitialShortcut, platform: platform)
+        connectSync(store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path))
+        return store
+    }
+
+    func connectSync(_ store: WorkspaceStore, path: String, platform: any SyncPinsSlot, slot: any SyncCredentialSlot) {
         self.store = store
-        workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path), userData: userData) { [weak self] in
+        workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, userData: userData) { [weak self] in
             DispatchQueue.main.async {
                 let pages = store.takeSyncPageChanges()
                 self?.refreshAfterSync(closing: pages.closed, selections: pages.selections)
             }
         }
-        return store
     }
 
     @MainActor

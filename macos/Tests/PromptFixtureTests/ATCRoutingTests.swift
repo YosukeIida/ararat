@@ -279,7 +279,7 @@ func atcFixtureKeepsTheRulesProfileUntilThatProfileIsDeleted() throws {
         #expect(store.route(url: ATCRoutingCheck.coldURL).destination == .littleWindow(.named("Profile 1")))
         #expect(store.route(url: "https://atc-rule-recent.test/").destination == .littleWindow(.named("Profile 1")))
         #expect(store.routing() == rules)
-        try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: "Profile 1"))
+        try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: "Profile 1", registered: []))
         try store.finishProfileDeletion(directory: "Profile 1")
         #expect(store.route(url: ATCRoutingCheck.coldURL).destination == .littleWindow(.default))
         #expect(!store.snapshot(windowId: "atc").profiles.contains { $0.directory == "Profile 1" })

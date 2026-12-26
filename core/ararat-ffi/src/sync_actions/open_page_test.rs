@@ -104,6 +104,98 @@ fn clear_keeps_one_page_for_two_windows() { deleted_while_open(&["w", "w2"], fal
 
 #[test]
 #[ignore]
+fn deleted_page_with_a_held_title_reopens_once_after_restart() {
+    let (a, mac, dir, group, (b, joined, _), other) = pair();
+    let id = gone_tab(&a, "held");
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    b.select_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    let title = "あ".repeat(350_000);
+    b.rename_tab(w(), id.clone(), title.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 1);
+    drop(b);
+    a.archive_item(w(), id.clone()).unwrap();
+    a.delete_archive_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let url = "https://held.test/";
+    let old = b.live_open(w(), id.clone(), url.into()).unwrap();
+    assert_eq!(drain(&b, &other, &joined), 0);
+    let changes = b.take_sync_page_changes();
+    assert_eq!(changes.closed, [old.id]);
+    let new = &changes.selections["w"];
+    assert_ne!(new, &id);
+    b.live_open(w(), new.clone(), url.into()).unwrap();
+    assert!(b.take_sync_page_changes().selections.is_empty());
+    let notice = b.replica_notices().unwrap().restore.unwrap();
+    assert_eq!(notice.count, 1);
+    assert!(notice.title == title);
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    for store in [&a, &b] {
+        assert_eq!(copies(store, url), std::slice::from_ref(new));
+    }
+}
+
+#[test]
+#[ignore]
+fn page_loading_during_the_receive_does_not_bring_back_its_deleted_tab() {
+    let (a, mac, dir, group, (b, joined, _), other) = pair();
+    let id = gone_tab(&a, "held");
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    b.select_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    let title = "あ".repeat(350_000);
+    b.rename_tab(w(), id.clone(), title.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 1);
+    drop(b);
+    a.archive_item(w(), id.clone()).unwrap();
+    a.delete_archive_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let url = "https://held.test/";
+    let old = b.live_open(w(), id.clone(), url.into()).unwrap();
+    let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (store, page, item, seen, path) = (Arc::downgrade(&b), old.id.clone(), id.clone(), loaded.clone(), dir.join("b.sqlite"));
+    *other.before.lock().unwrap() = Some(Box::new(move |_, _| {
+        let present: bool = rusqlite::Connection::open(&path).unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM records WHERE kind='item' AND id=?1)", [&item], |r| r.get(0)).unwrap();
+        if !present && !seen.swap(true, SeqCst) {
+            finish_loading(&store.upgrade().unwrap(), &item, &page);
+        }
+        false
+    }));
+    let pending = drain(&b, &other, &joined);
+    *other.before.lock().unwrap() = None;
+    assert!(loaded.load(SeqCst), "no request followed the received deletion");
+    let made = copies(&b, url);
+    assert_eq!((made.len(), pending), (1, 0), "tabs for the page and edits still waiting");
+    assert_ne!(made[0], id);
+    assert_eq!(b.selected_item(w()).as_ref(), Some(&made[0]));
+    let changes = b.take_sync_page_changes();
+    assert_eq!(changes.closed, [old.id]);
+    assert_eq!(changes.selections["w"], made[0]);
+    assert!(b.replica_notices().unwrap().restore.unwrap().title == title);
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    for store in [&a, &b] { assert_eq!(copies(store, url), made); }
+}
+
+#[test]
+#[ignore]
 fn an_archive_received_first_clears_the_selection() {
     let (a, mac, _, group, peer, other) = pair();
     let b = &peer.0;
@@ -809,3 +901,126 @@ fn lost_moved_split_and_open_tabs() {
     }
     for store in [b, &late.0] { assert!(discarded_reasons(store).is_empty()); }
 }
+
+fn finish_loading(store: &WorkspaceStore, item: &str, page: &str) {
+    let tab = crate::LiveTab {
+        off_the_record: false, profile: crate::Profile::Default, live_id: page.into(), item: Some(item.into()),
+        opener: None, navigated: false, url: Some("https://held.test/".into()), title: Some("Loaded".into()),
+    };
+    let outcome = store.live_apply(crate::LiveTransaction {
+        off_the_record: false, epoch: 1, rev: 0, cause: crate::LiveCause::Engine,
+        strips: vec![crate::LiveStrip { window: w(), tabs: vec![tab], active: Some(page.into()) }],
+    }).unwrap();
+    assert_eq!(outcome.persistence_error, None);
+    assert!(!store.store.replica_local().unwrap().items.contains_key(item));
+}
+
+fn resume_deleted_tab(resume: impl FnOnce(&WorkspaceStore, Arc<Mac>, &rusqlite::Connection)) {
+    let (_dir, path, mac, _) = interrupted_install(false, true);
+    let target = open(&path, mac.clone());
+    target.create_space(w(), "Local".into(), "local".into()).unwrap();
+    let id = gone_tab(&target, "held");
+    let page = target.live_open(w(), id.clone(), "https://held.test/".into()).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER remote_delete AFTER UPDATE OF slot ON sync_replica
+         BEGIN DELETE FROM records WHERE kind='item' AND id='{id}'; END"
+    )).unwrap();
+    resume(&target, mac, &db);
+    assert!(!target.store.replica_local().unwrap().items.contains_key(&id));
+    finish_loading(&target, &id, &page.id);
+}
+
+#[test]
+fn resume_deleted_tab_on_status() {
+    resume_deleted_tab(|store, _, _| { store.replica_retired().unwrap(); });
+}
+
+#[test]
+fn resume_deleted_tab_on_schedule() {
+    resume_deleted_tab(|store, mac, _| {
+        *mac.before.lock().unwrap() = Some(Box::new(|_, _| true));
+        store.schedule_replica(fixture_credentials(), mac, false).unwrap_err();
+    });
+}
+
+#[test]
+fn resume_deleted_tab_before_pin_error() {
+    resume_deleted_tab(|store, mac, _| {
+        mac.fail_pin_read.store(2, SeqCst);
+        let error = store.run_replica_sync(fixture_credentials(), mac, true, false).err().unwrap();
+        assert!(error.to_string().contains("Independent pins unavailable"), "{error}");
+    });
+}
+
+#[test]
+fn resume_deleted_tab_on_rotation_status() {
+    resume_deleted_tab(|store, _, _| { store.replica_rotation_status(fixture_credentials()).unwrap(); });
+}
+
+#[test]
+fn resume_deleted_tab_before_import_error() {
+    resume_deleted_tab(|store, mac, db| {
+        db.execute_batch("CREATE TRIGGER broken_pending AFTER UPDATE OF slot ON sync_replica
+            BEGIN INSERT INTO sync_outbox(intent,status) VALUES (x'ff','state'); END").unwrap();
+        let error = store.run_replica_sync(fixture_credentials(), mac, true, false).err().unwrap();
+        assert!(error.to_string().contains("Invalid saved sync state"), "{error}");
+    });
+}
+
+fn load_during_install(replacing: bool) {
+    let (a, mac, dir, group, peer, other) = pair();
+    let id = gone_tab(&a, "held");
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    peer.0.select_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    converge(&a, &mac, &group, &peer, &other);
+    let (b, joined, _) = peer;
+    let bytes = joined.credential_bytes().unwrap();
+    drop(b);
+    let path = dir.join("b.sqlite");
+    let other = if replacing { Arc::new(Mac::default()) } else { other };
+    let b = open(&path, other.clone());
+    let page = b.live_open(w(), id.clone(), "https://held.test/".into()).unwrap();
+    let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (store, item, seen) = (Arc::downgrade(&b), id.clone(), loaded.clone());
+    let load = move || {
+        let present: bool = rusqlite::Connection::open(&path).unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM records WHERE kind='item' AND id=?1)", [&item], |r| r.get(0)).unwrap();
+        if !present && !seen.swap(true, SeqCst) {
+            finish_loading(&store.upgrade().unwrap(), &item, &page.id);
+        }
+    };
+    let delete = || {
+        a.archive_item(w(), id.clone()).unwrap();
+        a.delete_archive_item(w(), id.clone()).unwrap();
+        advance(61_000);
+        assert_eq!(drain(&a, &mac, &group), 0);
+    };
+    if replacing {
+        delete();
+        let review = b.review_replica_replacement(bytes.clone(), other.clone()).unwrap();
+        *other.on_read.lock().unwrap() = Some(Box::new(load));
+        b.replace_replica_writer(bytes, review, other.clone()).unwrap();
+        *other.on_read.lock().unwrap() = None;
+    } else {
+        let (c, third) = second(&dir, "c");
+        let sponsor = restore_replica_group(bytes, other.clone()).unwrap();
+        let (channel, proof, _, _) = pair_offer(&b, &other, &sponsor, &c, &third);
+        delete();
+        *other.before.lock().unwrap() = Some(Box::new(move |_, _| { load(); false }));
+        channel.admit_replica(b.clone(), proof, sponsor, other.clone()).unwrap();
+        *other.before.lock().unwrap() = None;
+    }
+    assert!(loaded.load(SeqCst));
+    assert!(!tabs(&b).contains(&id));
+}
+
+#[test]
+#[ignore]
+fn page_loading_during_admission_keeps_the_deleted_tab_absent() { load_during_install(false); }
+
+#[test]
+#[ignore]
+fn page_loading_during_replacement_keeps_the_deleted_tab_absent() { load_during_install(true); }

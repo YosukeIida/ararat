@@ -547,6 +547,15 @@ pub(crate) mod tests {
 
     #[test]
     fn approval_keeps_paired_pages_and_closes_only_the_changed_directory() {
+        approve_profile_change(false);
+    }
+
+    #[test]
+    fn approval_reopens_the_selected_tab_in_its_new_space() {
+        approve_profile_change(true);
+    }
+
+    fn approve_profile_change(moved_space: bool) {
         use crate::{LiveCause, LiveStrip, LiveTab, LiveTransaction};
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("workspace.sqlite");
@@ -575,6 +584,11 @@ pub(crate) mod tests {
         let moved = received.items.get_mut("tab-mail").unwrap();
         moved.membership.parent = Some("pin-home".into());
         moved.profile_id = Some(home);
+        if moved_space {
+            moved.lifecycle = ararat_core::model::Lifecycle::Unloaded;
+            received.windows.get_mut("w").unwrap().shown_space = Some("space-home".into());
+        }
+        store.install_received(&mut local, received.clone());
         store.install_received(&mut local, received);
         drop(local);
         let changes = store.take_sync_page_changes();
@@ -583,6 +597,16 @@ pub(crate) mod tests {
         assert!(store.take_sync_page_changes().closed.is_empty());
         assert!(store.live_tab("tab-mail".into()).is_none());
         assert_eq!(store.item_profile("tab-mail".into()), Some(crate::Profile::Named("Profile 1".into())));
+        if moved_space {
+            let candidate = store.restoration_candidate("w".into()).unwrap();
+            assert_eq!(candidate.space, "space-home");
+            assert_eq!(candidate.id, changes.selections["w"]);
+            store.live_open("w".into(), candidate.id, candidate.url).unwrap();
+            let view = store.snapshot("w".into());
+            assert_eq!(view.shown_space_id.as_deref(), Some("space-home"));
+            assert_eq!(view.selected_id.as_deref(), Some("tab-mail"));
+            return;
+        }
         for tab in &tabs {
             assert_eq!(store.live_tab(tab.item.clone().unwrap()), Some(tab.live_id.clone()));
         }
