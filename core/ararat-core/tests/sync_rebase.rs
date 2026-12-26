@@ -854,3 +854,35 @@ fn resolve_deleted_elsewhere(keep: bool) {
         }
     }
 }
+
+#[test]
+fn deleting_the_data_removes_a_shared_rule_the_deletion_hid() {
+    use ararat_core::storage::ProfileDeletionStep;
+    let mut world = World::new(2);
+    world.delete_second_profile(0).unwrap();
+    world.macs[1].edit(|workspace| {
+        let little = Destination::LittleWindow(Profile::from_directory(SECOND));
+        let added = rule(workspace, "mine".into(), &little);
+        workspace.add_rule(added).unwrap()
+    });
+    world.sync(1).unwrap();
+    world.converge().unwrap();
+    let workspace = &world.macs[1].workspace;
+    assert!(workspace.deleted_elsewhere(SECOND));
+    let fallback = workspace.deletion_fallback(SECOND, &[]).unwrap();
+    let rule_count = workspace.profile_deletion_rule_count(SECOND);
+    assert_eq!(rule_count, 1);
+    let store = world.macs[1].store();
+    store
+        .delete_profile(SECOND.into(), ProfileDeletionStep::Begin { fallback, rule_count })
+        .unwrap();
+    store
+        .delete_profile(SECOND.into(), ProfileDeletionStep::Finish)
+        .unwrap();
+    world.reopen(1);
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert!(!mac.shared().contains_key(&Key::v1("routing_rule", "mine")));
+        assert!(!mac.workspace.routing_rules.contains_key("mine"));
+    }
+}
