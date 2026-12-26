@@ -4,7 +4,7 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-26T16:37:11Z'
+updated_date: '2026-12-26T17:10:07Z'
 labels:
   - unit:old-log-4-5
 dependencies:
@@ -113,4 +113,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 4-7 の監査が終わった．消した 9 件のうち 6 件に，今も必要な期待が混ざっていたので戻した（367c7f28．core 1,274 件が合格）．246 と 260 と 4-7 を合わせた branch は preview.5 の公開の後に統合する．次は 4-8
 
 2026-12-27: 4-7 を develop に統合した（8b416eb8）．4-8 を子（DeepSeek，old-log-4-8）が始めた
+
+2026-12-27: 4-8 を develop に統合した（製品 -733 行，試験は減っていない．core 1,274 件が合格）．5-1 を子（DeepSeek，old-log-5-1）が始めた
 <!-- SECTION:NOTES:END -->
