@@ -4,7 +4,7 @@ title: '同期: 復元したタブを，ほかの Mac の Clear で知らせな�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T08:16:22Z'
-updated_date: '2026-12-26T09:43:51Z'
+updated_date: '2026-12-26T10:21:06Z'
 labels:
   - unit:lost-restore
 dependencies: []
@@ -31,4 +31,6 @@ preview.5 の候補（4a79fd50）の乱数の試験で見つかった．Mac A �
 2026-12-26: 原因と直しが届いた（lost-restore，17f96fac，reports/lost-restore-final.txt）．送信前の「しまう」と「戻す」が打ち消し合い，復元が送られないか，送信が Clear に負けても通知されない．公開中の preview.4 でも，操作を固定した試験で起きる．種 1099091 は 40 回中 0 回の失敗．Codex がレビュー中
 
 2026-12-26: レビューで止まった（reports/lost-restore-review-final.txt）．改名して元に戻しただけのタブも復元と誤認し，ほかの Mac の Clear と 1 件削除から外れて残る．印の付け方を lost-restore-2（Claude）が直す
+
+2026-12-26: 直し直しが届いた（lost-restore-2，f9d99efe，reports/lost-restore-2-final.txt）．復元の操作そのものを待ち行列に残す形．製品は +22/-6 行．中継 305 件と乱数 80 回が合格．Codex がレビュー中（lost-restore-2-review）
 <!-- SECTION:NOTES:END -->
