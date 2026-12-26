@@ -179,7 +179,17 @@ impl Workspace {
             return Err(EditError(format!("item {dragged} is a split, not a pane")));
         }
         let (root, _) = self.list_for(dragged).ok_or_else(|| EditError(format!("item {dragged} is not in a workspace list")))?;
-        if self.list_for(target).map(|(root, _)| root) != Some(root) {
+        let favorite_partner = |favorite: &str, other: &str| -> bool {
+            let Some((favorite_root, _)) = self.list_for(favorite) else { return false };
+            let Some(space) = self.spaces.iter().find(|space| space.favorites.as_deref() == Some(favorite_root)) else { return false };
+            matches!(self.items.get(favorite).map(|item| &item.kind), Some(ItemKind::Tab { .. }))
+                && matches!(self.items.get(other).map(|item| &item.kind), Some(ItemKind::Tab { .. }))
+                && self.pane_split(favorite).is_none() && self.pane_split(other).is_none()
+                && self.list_for(other).is_some_and(|(other_root, _)| other_root == space.pinned || other_root == space.today)
+        };
+        let favorite = if favorite_partner(dragged, target) { Some(dragged.to_string()) }
+            else if favorite_partner(target, dragged) { Some(target.to_string()) } else { None };
+        if self.list_for(target).map(|(root, _)| root) != Some(root) && favorite.is_none() {
             return Err(EditError("a split holds rows of one list".into()));
         }
         if self.is_descendant(dragged, target) || self.is_descendant(target, dragged) {
@@ -218,9 +228,17 @@ impl Workspace {
             (_, None) => {
                 if next.pane_split(dragged).is_some() { ops.extend(next.detach_row(dragged, now)?); }
                 let split = next.fresh_id();
-                ops.extend(next.wrap_in_split(target, &split, now)?);
-                ops.extend(next.insert_into_split(next.items[dragged].clone(), &split,
-                    if side == SplitSide::Left { 0 } else { 1 })?);
+                if let Some(favorite) = &favorite {
+                    ops.extend(next.wrap_in_split(favorite, &split, now)?);
+                    let favorite_is_dragged = favorite.as_str() == dragged;
+                    let other = if favorite_is_dragged { target } else { dragged };
+                    let index = if favorite_is_dragged == (side == SplitSide::Left) { 1 } else { 0 };
+                    ops.extend(next.insert_into_split(next.items[other].clone(), &split, index)?);
+                } else {
+                    ops.extend(next.wrap_in_split(target, &split, now)?);
+                    ops.extend(next.insert_into_split(next.items[dragged].clone(), &split,
+                        if side == SplitSide::Left { 0 } else { 1 })?);
+                }
                 split
             }
         };
