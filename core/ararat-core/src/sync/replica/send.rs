@@ -607,8 +607,7 @@ impl Image {
                 .ok_or_else(|| invalid("Missing resulting item"))?;
             let deleted = entries
                 .iter()
-                .any(|e| e.operation.key.kind == *kind && e.operation.verb == Verb::Delete)
-                && !entries.iter().any(|e| e.operation.key.kind == *kind && e.operation.key.schema != 1);
+                .any(|e| e.operation.key.kind == *kind && e.operation.verb == Verb::Delete);
             if deleted {
                 entries.retain(|e| e.operation.verb == Verb::Delete);
             }
