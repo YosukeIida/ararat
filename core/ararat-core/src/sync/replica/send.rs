@@ -542,8 +542,6 @@ impl Image {
         let required = next
             .check_changes(&self.state, clock)
             .map_err(BuildError::Validation)?;
-        next.check_sent(&self.state, clock)
-            .map_err(BuildError::Validation)?;
         let history = BTreeMap::from([(dot, (clock, deps))]);
         let target_ids = targets
             .values()
@@ -1653,7 +1651,6 @@ fn deleting_folder_places_its_new_shared_child_in_today() -> Result<()> {
     dot.seq += 1;
     let next = mac.image.state.merged_verified(dot, &[prior], clock, ops)?;
     next.check_changes(&mac.image.state, clock)?;
-    next.check_sent(&mac.image.state, clock)?;
     let view = next.workspace(&deleted)?;
     assert!(!view.items.contains_key("folder"));
     assert_eq!(view.items[&tab.id].membership.parent.as_ref(), Some(&today));
@@ -1983,5 +1980,24 @@ fn a_move_waits_for_its_oversized_new_folder() -> Result<()> {
     let view = mac.workspace(&original)?;
     assert_eq!(view.items[&tab.id].membership.parent.as_deref(), Some("home:today"));
     assert!(!view.is_archived(&tab.id));
+    Ok(())
+}
+
+#[test]
+fn publishing_tabs_builds_one_reference_index_per_batch() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mac = Replica::open(&db, &pins)?;
+    let (mut local, tab) = removed_space_workspace();
+    local.create_tab("w", "https://other.test").unwrap();
+    let edit = changes(&Workspace::default(), &local, &BTreeSet::new(), None)?.unwrap();
+    let client = Client::new(&OfflineSend, "https://example.com", [42; 16], [43; 16], zeroize::Zeroizing::new([45; 32]))?;
+    let session = mac.image.session(&client, &[2; 32], &[44; 32], 1_800_000_000, 128)?;
+    merge::REFERENCE_BUILDS.set(0);
+    let packet = mac.build(&session, &edit, &local, session.seconds)?.unwrap();
+    sent_item(&packet, &session.keys, &tab.id)?;
+    sent_item(&packet, &session.keys, local.selected("w").unwrap())?;
+    assert_eq!(merge::REFERENCE_BUILDS.get(), 1);
     Ok(())
 }

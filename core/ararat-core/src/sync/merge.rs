@@ -1066,6 +1066,11 @@ fn winner<'a>(key: &Key, entries: &'a [Entry]) -> Option<&'a Entry> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static REFERENCE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Default)]
 pub(super) struct References {
     spaces: BTreeMap<String, records::SpaceBody>,
@@ -1167,6 +1172,8 @@ impl records::RuleBody {
 
 impl References {
     pub(super) fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
+        #[cfg(test)]
+        REFERENCE_BUILDS.set(REFERENCE_BUILDS.get() + 1);
         let mut refs = Self::default();
         for (key, raw) in resulting {
             refs.set(key, Some(raw))?;
@@ -1467,8 +1474,11 @@ impl State {
             .collect::<Vec<_>>();
         let refs = References::new(&resulting)?;
         refs.validate(&changed, &old, clock)?;
-        self.required_keys(prior, &refs)
+        let required = self.required_keys(prior, &refs)?;
+        self.check_rows_with(prior, &BTreeSet::from([clock]), ReferenceCheck::Author, &refs)?;
+        Ok(required)
     }
+    #[cfg(test)]
     pub(super) fn check_sent(&self, prior: &State, clock: Clock) -> Result<()> {
         self.check_rows(prior, &BTreeSet::from([clock]), ReferenceCheck::Author)
     }
@@ -1488,6 +1498,10 @@ impl State {
             .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
             .collect();
         let refs = References::new(&resulting)?;
+        self.check_rows_with(prior, clocks, check, &refs)
+    }
+
+    fn check_rows_with(&self, prior: &State, clocks: &BTreeSet<Clock>, check: ReferenceCheck, refs: &References) -> Result<()> {
         for (key, entry) in self.winning() {
             if prior.winning().get(key) == Some(entry) {
                 continue;
