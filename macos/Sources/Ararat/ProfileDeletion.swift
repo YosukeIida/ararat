@@ -17,6 +17,11 @@ final class ProfileDeletion: ObservableObject {
     let usesDefaultPath: Bool
     private let checkScenario: ProfileDeleteFixture.Scenario?
     let session: WorkspaceSession
+    private var registration: (id: UUID, directory: String)?
+    var openProfile: (String, @escaping ((any ARPasswordsAPI)?) -> Void) -> Void = { directory, completion in
+        guard let symbol = dlsym(Launcher.handle, "AraratPasswords") else { completion(nil); return }
+        if let handle = Runtime.openPasswords(symbol, profile: directory, loaded: completion) { completion(handle) }
+    }
     var pending: PendingProfileDeletion? { session.queue.sync { session.store?.pendingProfileDeletion() } }
 
     nonisolated static func requestedPath(_ arguments: [String]) -> String? {
@@ -133,7 +138,16 @@ final class ProfileDeletion: ObservableObject {
         }
     }
 
+    @discardableResult
+    func cancelRegistration() -> Bool {
+        guard let directory = registration?.directory else { return false }
+        registration = nil
+        state = .cancelled(directory)
+        return true
+    }
+
     func cancel() {
+        if cancelRegistration() { return }
         guard case .blocked(let directory, _) = state else { engine.cancel(); return }
         guard pending?.directory == directory else { return }
         state = .cancelling(directory)
@@ -167,9 +181,35 @@ final class ProfileDeletion: ObservableObject {
                   preview == nil ? store.pendingProfileDeletion() == intent : store.isRegularProfileRegistered(directory: directory)
             else { throw CoreError.Store(message: "The profile is unavailable.") }
         }
-        if preview != nil, directory.hasPrefix("Sync-") {
-            try SyncProfileDirectory.removeUnopened(directory, in: userData, registered: engine.regularDirectories())
+        if let preview, directory.hasPrefix("Sync-"),
+           try SyncProfileDirectory.needsRegistration(directory, in: userData, registered: engine.regularDirectories()) {
+            register(intent, preview: preview)
+        } else {
+            delete(intent, preview: preview)
         }
+    }
+
+    private func register(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview) {
+        let directory = intent.directory
+        let id = UUID()
+        registration = (id, directory)
+        state = .running(directory, .preparing)
+        openProfile(directory) { [self] handle in
+            guard registration?.id == id else { return }
+            registration = nil
+            do {
+                guard handle != nil,
+                      try !SyncProfileDirectory.needsRegistration(directory, in: userData, registered: engine.regularDirectories())
+                else { throw CoreError.Store(message: "Chromium could not open this profile. Try deleting it again.") }
+                delete(intent, preview: preview)
+            } catch {
+                state = .failed(directory, String(describing: error))
+            }
+        }
+    }
+
+    private func delete(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview?) {
+        let directory = intent.directory
         var beginError: Error?
         state = .running(directory, .preparing)
         engine.deleteDirectory(directory, fallback: intent.fallback, resume: preview == nil) { [self] in
