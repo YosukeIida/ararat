@@ -979,6 +979,27 @@ fn preview_state(
                 .insert(key.id.clone(), fresh(&key.id, group, &mut occupied));
         }
     }
+    if !choices.kept.is_empty() {
+        occupied.extend(local.routing_rules.keys().cloned());
+        for (key, raw) in &source {
+            if key.kind != "routing_rule" || key.id == crate::storage::INITIAL_MEET_RULE_ID
+                || !deleted.contains(key)
+            {
+                continue;
+            }
+            let rule: records::RuleBody = serde_json::from_slice(raw)?;
+            let destination = match rule.destination {
+                Target::LittleWindow { profile } => Some(profile),
+                Target::Space { id } => local_spaces.get(&id).map(|s| s.profile.clone()),
+                Target::MostRecent => None,
+            };
+            if choices.kept.contains_key(&rule.profile)
+                || destination.is_some_and(|p| choices.kept.contains_key(&p))
+            {
+                mapping.ids.insert(key.id.clone(), fresh(&key.id, group, &mut occupied));
+            }
+        }
+    }
     if mapping.ids.values().collect::<BTreeSet<_>>().len() != mapping.ids.len() {
         return Err(invalid("A preview ID mapping is not injective"));
     }

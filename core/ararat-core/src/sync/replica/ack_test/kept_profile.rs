@@ -213,3 +213,101 @@ fn individually_deleted_tab_is_recreated_with_its_selection() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn rules_settings_and_chords_follow_the_review() -> Result<()> {
+    use crate::model::{ArchiveAfter, LittleWindowOpenIn, Op, Profile, Record, Theme};
+    use crate::routing::{Destination, MatchStyle, Rule, UrlCondition};
+    use crate::storage::INITIAL_MEET_RULE_ID;
+    let mut base = workspace();
+    let other = Profile::Named("Profile 1".into());
+    for (id, profile, target) in [
+        ("to-other", Profile::Default, other.clone()),
+        ("to-kept", other, Profile::Default),
+        (INITIAL_MEET_RULE_ID, Profile::Default, Profile::Default),
+    ] {
+        base.apply(&Op::Put(Record::RoutingRule {
+            order: crate::order::key_between(None, None),
+            rule: Rule {
+                id: id.into(),
+                profile,
+                destination: Destination::LittleWindow(target),
+                conditions: vec![UrlCondition {
+                    style: MatchStyle::Contains,
+                    text: id.into(),
+                }],
+            },
+        }));
+    }
+    let mut shared = retire(&base);
+    shared.routing_rules.clear();
+    let chord = Some(crate::key_bindings::KeyCombination {
+        key: "e".into(),
+        shift: true,
+        command: true,
+        option: false,
+        control: false,
+    });
+    shared.set_theme(Theme::Dark);
+    shared.set_key_binding("copy_link", chord.clone()).unwrap();
+    let (prior, remote) = states(&base, &shared)?;
+    base.set_key_binding("force_reload", chord).unwrap();
+    base.set_theme(Theme::Light);
+    base.settings.little_window_open_in = LittleWindowOpenIn::Space("extra".into());
+    base.set_archive_after(Profile::Default, ArchiveAfter::Days7);
+    let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+    let question = preview(&answer(7))?;
+    assert!(question.conflicts.iter().any(|c| c.field == "theme"));
+    assert!(
+        question
+            .conflicts
+            .iter()
+            .any(|c| c.field.starts_with("shortcut."))
+    );
+    for choice in [Choice::Local, Choice::Remote] {
+        let mut c = answer(7);
+        c.values = question
+            .conflicts
+            .iter()
+            .map(|q| Resolution {
+                key: q.key.clone(),
+                field: q.field.clone(),
+                choice,
+            })
+            .collect();
+        let review = preview(&c)?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        let ops: Vec<_> = review.batches.iter().flatten().collect();
+        assert!(
+            ops.iter()
+                .any(|op| op.key == Key::v1("archive_after", &wire::hex(&[7; 16])))
+        );
+        let rules: Vec<_> = ops
+            .iter()
+            .filter(|o| o.key.kind == "routing_rule")
+            .collect();
+        assert_eq!(rules.len(), 2);
+        for (id, owner, target) in [("to-other", 7, 5), ("to-kept", 5, 7)] {
+            let op = rules
+                .iter()
+                .find(|o| o.key.id == review.mapping.id(id))
+                .unwrap();
+            assert_ne!(op.key.id, id);
+            let row: records::RuleBody = serde_json::from_slice(op.body.as_ref().unwrap())?;
+            assert_eq!(row.profile, wire::hex(&[owner; 16]));
+            assert_eq!(
+                row.destination,
+                records::Target::LittleWindow {
+                    profile: wire::hex(&[target; 16])
+                }
+            );
+        }
+        let settings = ops.iter().find(|o| o.key.kind == "settings").unwrap();
+        let row: crate::model::Settings = serde_json::from_slice(settings.body.as_ref().unwrap())?;
+        assert_eq!(
+            row.little_window_open_in,
+            LittleWindowOpenIn::Space(review.mapping.id("extra"))
+        );
+    }
+    Ok(())
+}
