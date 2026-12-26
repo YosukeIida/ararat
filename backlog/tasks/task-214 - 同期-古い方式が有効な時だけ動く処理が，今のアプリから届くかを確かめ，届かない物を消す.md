@@ -4,9 +4,9 @@ title: '同期: 古い方式が有効な時だけ動く処理が，今のアプ�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T01:13:14Z'
-updated_date: '2026-12-26T05:40:40Z'
+updated_date: '2026-12-26T05:53:18Z'
 labels:
-  - unit:old-sync-removal
+  - unit:old-log-4-5
 dependencies:
   - TASK-172
 references:
@@ -99,4 +99,6 @@ TASK-172 で古い方式の経路を消した後も，Store の sync_enabled が
 2026-12-26: 4-3 と 4-4 が届いた（製品 -825 行，試験 約 -15,200 行）．sync_merge の 17 件は，元の調査が本文を読まずに古いと書いた物で，今も使う records::parse の試験が混ざっていた．Claude が 1 件ずつ監査し，今も起こる場面を今の土台へ戻す（old-log-audit）．その後に統合する
 
 2026-12-26: 監査（reports/old-log-audit-final.txt）で，今も起こる場面を見ていた試験を 21 件戻した．どれも，対応する条件を外すと落ちる．仕様と食い違う 2 点は別の task．develop と合わせた試験の後に統合する
+
+2026-12-26: 4-3 と 4-4 を develop に統合した（20108012．製品 -825 行，試験は 21 件戻して約 -15,000 行．core 1,252 件が合格）．4-5 と 4-6 を子（DeepSeek，old-log-4-5）が始めた．試験を消す時は本文を読んで理由を書く決まりにした
 <!-- SECTION:NOTES:END -->
