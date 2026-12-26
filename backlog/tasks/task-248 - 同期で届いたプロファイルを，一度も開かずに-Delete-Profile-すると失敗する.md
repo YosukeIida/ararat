@@ -1,0 +1,24 @@
+---
+id: TASK-248
+title: 同期で届いたプロファイルを，一度も開かずに Delete Profile すると失敗する
+status: To Do
+assignee: []
+created_date: '2026-12-26T06:28:59Z'
+labels: []
+dependencies: []
+priority: high
+ordinal: 254000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-164 の VM の確認（reports/verify-vm-kept-profile-final.txt の不合格 1．画像 data/kept-profile-hand/1-05b）で見つかった．同期で届いた Work を一度も表示しないまま，Delete Space，Delete Profile と進むと，「Files remain in a directory Chromium does not recognize.」で失敗し，再試行も同じ．一度表示した後は消せる．エンジンの側の検査（engine/ararat/ararat_profile_deletion.mm:574）が，登録の無いディレクトリがディスクにある時に断る．消した後の表示が「Sync-B82CE3B8-… Profile deleted.」と，内部のフォルダ名になる点も直す
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 一度も開いていない，同期で届いたプロファイルを消せる．ディレクトリも残らない
+- [ ] #2 Chromium が知らない，利用者のファイルがあるディレクトリは，今までどおり消さない
+- [ ] #3 消した後の表示が，プロファイルの名前になる
+<!-- AC:END -->
