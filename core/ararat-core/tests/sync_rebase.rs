@@ -855,6 +855,79 @@ fn resolve_deleted_elsewhere(keep: bool) {
     }
 }
 
+fn tab_archived_by_a_profile_deletion() -> (World, Id) {
+    let mut world = World::new(2);
+    world.macs[1].edit(|workspace| {
+        let ops = workspace
+            .create_space_in_profile_ops("Work", "work", SECOND)
+            .unwrap();
+        for op in &ops {
+            workspace.apply(op);
+        }
+        ops
+    });
+    world.macs[1].edit(|workspace| workspace.show_space("w", "work").unwrap());
+    let tab = world.macs[1].open_tab("https://private.test/");
+    world.converge().unwrap();
+    world.delete_second_profile(0).unwrap();
+    world.converge().unwrap();
+    let received = &world.macs[1].workspace;
+    assert!(received.deleted_elsewhere(SECOND));
+    assert!(received.is_archived(&tab) && received.item_profile_is_retired(&tab));
+    (world, tab)
+}
+
+fn keep_second_profile(world: &mut World, index: usize) {
+    use ararat_core::storage::ProfileDeletionStep;
+    world.macs[index]
+        .store()
+        .delete_profile(SECOND.into(), ProfileDeletionStep::KeepAsNew)
+        .unwrap();
+    world.reopen(index);
+}
+
+#[test]
+fn deleting_an_archived_tab_of_a_profile_deleted_elsewhere_erases_its_history_file() {
+    for kept in [false, true] {
+        for deleted_on in [1, 0] {
+            let (mut world, tab) = tab_archived_by_a_profile_deletion();
+            if kept {
+                keep_second_profile(&mut world, 1);
+                world.converge().unwrap();
+            }
+            world.macs[deleted_on].edit(|workspace| workspace.delete_archive_item(&tab).unwrap());
+            world.converge().unwrap();
+            let workspace = &world.macs[1].workspace;
+            assert!(!workspace.items.contains_key(&tab));
+            assert!(
+                workspace.history_purges.values().any(|(profile, item, _)| {
+                    profile.directory() == SECOND && *item == tab
+                }),
+                "kept {kept}, deleted on Mac {deleted_on}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keeping_a_profile_does_not_share_a_rule_its_deletion_hid() {
+    let mut world = World::new(2);
+    world.delete_second_profile(0).unwrap();
+    world.macs[1].edit(|workspace| {
+        let little = Destination::LittleWindow(Profile::from_directory(SECOND));
+        let added = rule(workspace, "mine".into(), &little);
+        workspace.add_rule(added).unwrap()
+    });
+    world.sync(1).unwrap();
+    world.converge().unwrap();
+    assert!(world.macs[1].workspace.routing().rules.is_empty());
+    keep_second_profile(&mut world, 1);
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert!(mac.workspace.routing().rules.is_empty());
+    }
+}
+
 #[test]
 fn deleting_the_data_removes_a_shared_rule_the_deletion_hid() {
     use ararat_core::storage::ProfileDeletionStep;
