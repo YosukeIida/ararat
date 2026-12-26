@@ -4,7 +4,7 @@ title: 時計がずれた Mac が，ほかの Mac のタブを早く，または
 status: In Progress
 assignee: []
 created_date: '2026-12-25T22:48:30Z'
-updated_date: '2026-12-26T00:08:24Z'
+updated_date: '2026-12-26T00:56:16Z'
 labels:
   - unit:activity-clock
 dependencies: []
@@ -30,4 +30,6 @@ TASK-214 の試験の移し替えで見つかった（reports/world-failures-2-f
 2026-12-26: 直しが届いた（activity-clock，aa292adc，2f408f57，ab3022a5．core 1329，FFI 84，中継 53，Swift 1562 が合格）．同期中の Mac は，起動後に中継の時刻を得るまで自動の Archive をしない．気になる点: Arc の取り込みの過去の利用時刻が取り込みの時刻になる．子（Claude）がレビュー中
 
 2026-12-26: レビュー（reports/activity-clock-review-final.txt）で統合を止める点が 1 つ: Arc から取り込んだタブの過去の利用時刻が取り込みの時刻になる．2 回目の直しを子（Claude，activity-clock-2）に渡した．自動の Archive が止まったままになる場面も直す
+
+2026-12-26: 2 回目の直しが届いた（activity-clock-2，5e76c94a〜50f2cde5）．Arc の取り込みの時刻，止まったままの timer，グループの作成と最初の参加の時のずれを直した．親の決定: 接続先が分からない Mac は，既定の中継に時刻を聞かず，自分の時計で動かす（activity-clock-3 が直している）．中継がオリジンごと無くなった時は，つながるまで自動の Archive は止まる（既知の限界）．その後に全体をレビューする
 <!-- SECTION:NOTES:END -->
