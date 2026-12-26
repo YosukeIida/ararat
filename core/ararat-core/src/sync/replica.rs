@@ -575,7 +575,10 @@ fn activate_locked(
             let mut ops = reflected_ops(image, &local, &pending, refresh)?;
             image.state.skip_future_activity(&mut ops, relay_now)?;
             crate::storage::write_ops(&tx, &ops, false)?;
-            let mut workspace = crate::storage::load(&tx)?;
+            let mut workspace = local.clone();
+            for op in &ops {
+                workspace.apply(op);
+            }
             save_profile_removals(&tx, &local, &workspace)?;
             let mut repairs = image.move_new_panes(&local, &mut workspace, &incoming)?;
             if !repairs.is_empty() {

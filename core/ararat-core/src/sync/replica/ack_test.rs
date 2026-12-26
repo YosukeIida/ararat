@@ -3008,3 +3008,30 @@ fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
 }
 
 mod kept_profile;
+
+#[test]
+fn applying_a_tab_edit_reads_the_workspace_once() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    drop(crate::storage::Store::open(file.path()).unwrap());
+    let db = Connection::open(file.path())?;
+    let pins = Pins::default();
+    install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let mut local = Workspace::default();
+    local.register_profile_bindings(vec!["Default".into()], false).unwrap();
+    local.create_space("w", "Home", "home").unwrap();
+    local.create_tab("w", "https://first.test").unwrap();
+    let id = local.selected("w").unwrap().to_owned();
+    let tx = db.unchecked_transaction()?;
+    crate::storage::write_ops(&tx, &local.to_ops(), false)?;
+    tx.commit()?;
+    publish_rejoin(&mut mac.image.state, &Workspace::default(), &local, 1, None)?;
+    let mut edited = local.clone();
+    edited.set_tab_url(&id, "https://changed.test").unwrap();
+    publish_rejoin(&mut mac.image.state, &local, &edited, 2, None)?;
+    crate::storage::WORKSPACE_LOADS.set(0);
+    mac.persist(Change::Rebase(BTreeSet::from([Key::v1("item", &id)])))?;
+    assert_eq!(crate::storage::WORKSPACE_LOADS.get(), 1);
+    assert_eq!(mac.local_workspace()?.items[&id].kind, edited.items[&id].kind);
+    Ok(())
+}
