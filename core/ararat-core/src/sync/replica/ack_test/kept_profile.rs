@@ -41,10 +41,13 @@ fn retire(base: &Workspace) -> Workspace {
 }
 
 fn states(base: &Workspace, shared: &Workspace) -> Result<(State, State)> {
+    let mut first = base.clone();
+    first.rename_profile("Default".into(), "Before").unwrap();
     let mut prior = State::default();
-    publish_rejoin(&mut prior, &Workspace::default(), base, 1, None)?;
+    publish_rejoin(&mut prior, &Workspace::default(), &first, 1, None)?;
+    publish_after(&mut prior, &first, base, (2, 1, 2), (1, 1))?;
     let mut remote = prior.clone();
-    publish_rejoin(&mut remote, base, shared, 2, None)?;
+    publish_after(&mut remote, base, shared, (1, 2, 3), (2, 1))?;
     Ok((prior, remote))
 }
 
@@ -163,7 +166,7 @@ fn independent_shares_converge_with_one_copy_of_every_common_item() -> Result<()
         assert!(preview.ready());
         assert_eq!(preview.batches.len(), 1);
         let clock = Clock {
-            millis: 3,
+            millis: 4,
             counter: 0,
             device: [n; 32],
         };
@@ -556,7 +559,7 @@ fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Re
         let old = mac.image.state.clone();
         let current = remote_records(&old);
         let clock = Clock {
-            millis: 3 + i as u64,
+            millis: 4 + i as u64,
             counter: 0,
             device: [1; 32],
         };
@@ -572,7 +575,7 @@ fn resume_batches(db: &Connection, pins: &InterruptPins, ids: &[[u8; 16]]) -> Re
             Dot {
                 epoch: 1,
                 device: clock.device,
-                seq: clock.millis,
+                seq: clock.millis - 1,
             }
             .into(),
             &[],
@@ -649,5 +652,63 @@ fn restored_split_has_one_location_choice_for_all_panes() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn publish_after(
+    state: &mut State,
+    before: &Workspace,
+    after: &Workspace,
+    (device, seq, millis): (u8, u64, u64),
+    seen: (u8, u64),
+) -> Result<()> {
+    let device = [device; 32];
+    let clock = Clock {
+        millis,
+        counter: 0,
+        device,
+    };
+    let current = remote_records(state);
+    let mut fields = vec![];
+    for op in publication_operations(
+        changes(before, after, &BTreeSet::new(), None)?.unwrap().ops,
+        &current,
+        clock,
+    )? {
+        fields.extend(records::expand(
+            &op,
+            current.get(&op.key).map(Vec::as_slice),
+        )?);
+    }
+    state.merge_verified(
+        Dot {
+            epoch: 1,
+            device,
+            seq,
+        }
+        .into(),
+        &[Dot {
+            epoch: 1,
+            device: [seen.0; 32],
+            seq: seen.1,
+        }
+        .into()],
+        clock,
+        fields,
+    )
+}
+
+#[test]
+fn a_kept_answer_works_after_a_commit_that_depends_on_another() -> Result<()> {
+    let first = workspace();
+    let mut base = first.clone();
+    base.create_tab("w", "https://second-commit.test/").unwrap();
+    let mut prior = State::default();
+    publish_rejoin(&mut prior, &Workspace::default(), &first, 1, None)?;
+    publish_after(&mut prior, &first, &base, (2, 1, 2), (1, 1))?;
+    let mut remote = prior.clone();
+    publish_after(&mut remote, &base, &retire(&base), (1, 2, 3), (2, 1))?;
+    let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+    assert!(review.ready(), "{:?}", review.conflicts);
     Ok(())
 }

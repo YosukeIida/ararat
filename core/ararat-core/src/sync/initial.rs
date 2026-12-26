@@ -640,7 +640,7 @@ fn preview_state(
         let context = digest(&serde_json::to_vec(&(
             group, &choices.kept, &choices.profiles, &choices.directories, &choices.spaces,
             before_rejoin.profile_bindings.iter().collect::<BTreeMap<_, _>>(),
-            previous_state.map(|s| s.winning().iter().collect::<Vec<_>>()),
+            previous_state.map(|s| s.winning().iter().map(|(key, e)| (key, e.dot, &e.operation)).collect::<Vec<_>>()),
             source.iter().collect::<Vec<_>>(), shown.iter().collect::<Vec<_>>(), &deleted,
         ))?);
         inputs.insert("kept".into(), wire::hex(&context));
