@@ -4,7 +4,7 @@ title: 長すぎて保留の編集が，相手がその項目を消して作り�
 status: Review
 assignee: []
 created_date: '2026-12-26T00:08:22Z'
-updated_date: '2026-12-26T03:59:23Z'
+updated_date: '2026-12-26T04:30:51Z'
 labels:
   - unit:stuck-held-edit
 dependencies: []
@@ -29,4 +29,6 @@ TASK-214 の試験の戻し（world-port-3）と TASK-230 で見つかった．�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 直しが届いた（stuck-held-edit，e4b0ecb4）．捨てた編集は，今ある「Tab deleted on another Mac」の通知で，題名と URL を残して知らせる．親が消えた分割の場面は，製品の操作では作れない．Claude がレビュー中
+
+2026-12-26: レビュー（reports/stuck-held-edit-review-final.txt）で，統合を止める点が 2 件: ほかの Mac が同じ ID の生きた項目を取り込んだだけで，保留の編集が捨てられる．フォルダの長い名前が知らせなく消える．親が直した（捨てるのは，削除か復元の時だけ．フォルダも「Folder deleted on another Mac」で知らせる．長い題名の通知で OK が画面の外に出る問題も直した）．確認中: 中継 191 件と Swift の全試験．残る点（直さない）: 復元を受信する前に短く直した編集も，通知付きで捨てられる．長い URL の通知が残る間，保存が 1 件で 24 ms 重くなる
 <!-- SECTION:NOTES:END -->
