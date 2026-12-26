@@ -2635,6 +2635,22 @@ func secondRestoreReviewText(reason: String) async throws {
     return find(host)
 }
 
+@Test @MainActor
+func setUpCardSaysWhatPairingWaitsFor() async throws {
+    let session = WorkspaceSession()
+    _ = try session.openRegularStore(path: statusDatabasePath())
+    let model = SyncSettingsModel(sync: try #require(session.workspaceSync))
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.canSetUp }
+    model.rootMode = .pairing
+    #expect(markerText("sync-setup-waiting", model) == nil)
+    model.pairing = true
+    #expect(markerText("sync-setup-waiting", model) == "Waiting for your other Mac to finish pairing.")
+    model.pairApproval = "0123456789"
+    #expect(markerText("sync-setup-waiting", model) == "Click Approve Pairing to continue.")
+}
+
 @Test(arguments: ["listed", "removed", "replaced"], [false, true]) @MainActor
 func stoppedSecondRestoreNamesItsEarlierEntry(entry: String, restart: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()

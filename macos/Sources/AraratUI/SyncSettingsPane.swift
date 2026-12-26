@@ -872,7 +872,11 @@ struct SyncSettingsPane: View {
                 }
             }
             if let mode = model.rootMode {
-                if !model.pairing {
+                if model.pairing {
+                    let waiting = model.pairApproval == nil
+                        ? "Waiting for your other Mac to finish pairing." : "Click Approve Pairing to continue."
+                    Text(waiting).background { SettingsMarker(id: "sync-setup-waiting", text: waiting) }
+                } else {
                     deploymentFields
                     if mode == .create { createControls }
                     if mode == .pairing {
