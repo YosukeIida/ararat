@@ -382,7 +382,7 @@ fn scheduling_captured_edits_matches_full_load() -> Result<()> {
         let Fixture { _dir, db, pins, mut workspace } = fixture()?;
         let anchor = pins.read()?.unwrap();
         let mut rng = Rng(seed);
-        let verified = VerifiedMap::default();
+        let runtime = ReplicaRuntime::default();
         for step in 0..32 {
             let ops = action(&mut workspace, &mut rng, step)?;
             write_new(&db, &ops)?;
@@ -391,8 +391,8 @@ fn scheduling_captured_edits_matches_full_load() -> Result<()> {
                 .run_to_completion(128, std::time::Duration::ZERO, None)?;
             let now = 1796000000 + step as u64;
             let clock = || if step % 9 == 8 { Err(invalid("No relay time")) } else { Ok(now) };
-            let fast = poll::schedule(&db, &pins, &verified, Some(&anchor), false, clock);
-            let expected = poll::schedule(&full, &pins, &verified, None, false, clock);
+            let fast = poll::schedule(&db, &pins, &runtime, Some(&anchor), false, clock);
+            let expected = poll::schedule(&full, &pins, &runtime, None, false, clock);
             assert_eq!(fast, expected, "seed {seed} step {step}");
             assert_eq!(schedule_rows(&db)?, schedule_rows(&full)?);
             assert_eq!(pins.read()?.as_ref(), Some(&anchor));
@@ -407,8 +407,8 @@ fn scheduling_checks_the_journal_without_decoding_verified_values() -> Result<()
     let ops = create(&mut workspace, "https://example.test", 1)?;
     write_new(&db, &ops)?;
     let anchor = pins.read()?.unwrap();
-    let verified = VerifiedMap::default();
-    let run = |previous| poll::schedule(&db, &pins, &verified, previous, false, || Ok(1796000000));
+    let runtime = ReplicaRuntime::default();
+    let run = |previous| poll::schedule(&db, &pins, &runtime, previous, false, || Ok(1796000000));
     journal::DECODED.set(0);
     assert!(run(Some(&anchor))?.is_some());
     assert_eq!(journal::DECODED.get(), 0);
@@ -428,7 +428,7 @@ fn scheduling_rechecks_other_writes_during_clock_request() -> Result<()> {
     let Fixture { _dir, db, pins, mut workspace } = fixture()?;
     write_new(&db, &create(&mut workspace, "https://example.test", 1)?)?;
     let other = Connection::open(db.path().unwrap())?;
-    let error = poll::schedule(&db, &pins, &VerifiedMap::default(), pins.read()?.as_deref(), false, || {
+    let error = poll::schedule(&db, &pins, &ReplicaRuntime::default(), pins.read()?.as_deref(), false, || {
         other.execute("DELETE FROM sync_rows", [])?;
         Ok(1796000000)
     }).unwrap_err();

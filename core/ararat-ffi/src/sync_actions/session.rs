@@ -349,19 +349,6 @@ impl Credentials {
     }
 }
 
-impl WorkspaceStore {
-    fn reload_after(&self, install: &mut dyn FnMut() -> SyncResult<()>) -> SyncResult<()> {
-        let mut workspace = self.workspace.lock().unwrap();
-        self.store.flush()?;
-        install()?;
-        let current = self.store.replica_local()?;
-        if **workspace != current {
-            self.install_received(&mut workspace, current);
-        }
-        Ok(())
-    }
-}
-
 #[uniffi::export]
 impl WorkspaceStore {
     pub fn restore_replica_join(&self, bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
@@ -383,7 +370,6 @@ impl WorkspaceStore {
             Client::new(&transport, &credentials.origin, credentials.group,
                 credentials.generation, Zeroizing::new(credentials.signing))?.time()
         });
-        if resumed { self.reload_after(&mut || Ok(()))?; }
         Ok(next?)
     }
 
@@ -416,8 +402,7 @@ impl WorkspaceStore {
             Notice::RestoreDiscarded { .. } | Notice::NotRemoved { .. } => None,
         });
         let before = self.sync_install_count();
-        let reload = |install: &mut dyn FnMut() -> SyncResult<()>| self.reload_after(install);
-        self.store.poll_replica(&client, &credentials.content, &read, credentials.epoch, periodic, &reload, |receive| {
+        self.store.poll_replica(&client, &credentials.content, &read, credentials.epoch, periodic, |receive| {
             let replica = match receive {
                 Receive::Quiet(devices, notices, wait) => return Ok(SyncReplicaCycle {
                     group: credentials.group.to_vec(),
@@ -436,7 +421,10 @@ impl WorkspaceStore {
                 Receive::Full(replica) => replica,
             };
             let result = credentials.sync_replica(replica, &client, read.clone(), periodic, flush);
-            self.reload_after(&mut || Ok(()))?;
+            self.with_workspace_install(|publish| {
+                publish(replica.local_workspace()?);
+                Ok(())
+            })?;
             if replica.forked() && !replica.retired() && replica.replaced_by().is_none() {
                 return Err(StoreError("Sync stopped because the history conflicts with this Mac. Edits are saved here.".into(), StoreFailure::SyncReview));
             }

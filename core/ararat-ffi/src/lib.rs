@@ -396,6 +396,26 @@ impl WorkspaceStore {
         Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
+    fn pinned(mut store: Store, workspace: Workspace) -> Arc<Self> {
+        Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
+            let weak = weak.clone();
+            store.set_workspace_install(move |install| {
+                let owner = weak.upgrade().ok_or_else(|| StoreError::new("Workspace closed".into()))?;
+                owner.with_workspace_install(install)
+            });
+            Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false,
+                sync_installs: Default::default(), archive_installs: Default::default(), join_download: Default::default(), sync_page_changes: Default::default() }
+        })
+    }
+
+    fn with_workspace_install(&self, install: impl FnOnce(&mut dyn FnMut(Workspace)) -> ararat_core::sync::Result<()>) -> ararat_core::sync::Result<()> {
+        let mut local = self.workspace.lock().unwrap();
+        self.store.flush()?;
+        install(&mut |current| {
+            if **local != current { self.install_received(&mut local, current); }
+        })
+    }
+
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
         let removed_space = local.spaces.iter().any(|old| !current.spaces.iter().any(|space| space.id == old.id));
         let changed: std::collections::HashSet<_> = local.items.iter().filter_map(|(id, item)| {
@@ -476,7 +496,7 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), archive_installs: AtomicU64::new(0), join_download: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Self::pinned(store, workspace))
     }
 
     #[uniffi::constructor]

@@ -91,8 +91,7 @@ impl WorkspaceStore {
         let client = Client::new(&adapter, &saved.origin, saved.group, saved.generation, keys.signing.clone())?;
         let bootstrap = client.replica_bootstrap(client.time()?, &saved.operator)?;
         let roster = Roster::verify(&bootstrap.revisions, saved.group, saved.generation, saved.genesis)?;
-        let reload = |install: &mut dyn FnMut() -> SyncResult<()>| self.reload_after(install);
-        self.store.with_reloading_replica(&reload, |r| {
+        self.store.with_replica(|r| {
             if r.confirm_replacement(&roster)? {
                 return Err(StoreError("Writer replaced".into(), StoreFailure::SyncReview));
             }
@@ -112,7 +111,6 @@ impl WorkspaceStore {
                 return status(r, &keys);
             }
             let step = r.advance_rotation(&client, &keys, &epoch, &saved.content, &saved.operator, client.time()?, cancel);
-            self.reload_after(&mut || Ok(()))?;
             Ok(match step? {
                 RotationStep::Review => SyncReplicaRotation::Review,
                 _ => status(r, &keys)?,

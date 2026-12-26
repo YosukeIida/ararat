@@ -1279,7 +1279,7 @@ impl Store {
         &self, client: &Client<'_>, epoch: &Epoch, content: &Digest, old_content: &Digest,
     ) -> Result<(Device, Option<CopyReset>)> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.replica))?;
             replica.set_reset_roster(epoch.roster())?;
             replica.ensure_running()?;
             let device = digest(&crypto::public_key(&client.signing));
@@ -1294,7 +1294,7 @@ impl Store {
 
     pub fn follows_copy(&self, roster: &Roster, device: Device) -> Result<bool> {
         self.with_replica_connection(|db, pins| {
-            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
+            let writer = Replica::load_writer(db, pins, true, Some(&self.replica))?;
             let Some(raw) = pins.read()? else { return Ok(false) };
             let (_, saved, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
             Ok(saved.local == device && roster.tip().members.contains_key(&device)
@@ -1313,7 +1313,7 @@ impl Store {
         approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.replica))?;
             replica.ensure_running()?;
             let (review, pin) = replica.replaceable_pin(client, epoch, content, old_content)?;
             if review != approved {
@@ -1341,7 +1341,7 @@ impl Store {
         approved: Option<CopyReset>,
     ) -> Result<()> {
         self.with_replica_connection(|db, pins| {
-            let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
+            let mut replica = Replica::load_writer(db, pins, true, Some(&self.replica))?;
             let new = digest(&crypto::public_key(&client.signing));
             if epoch.roster().replacement_for(old) != Some(new) {
                 return Err(invalid("Missing signed replacement"));
