@@ -210,6 +210,9 @@ pub(in crate::sync) fn apply_mapping(
     }
     for (directory, old) in &local.profile_bindings {
         if let Some(new) = mapping.profiles.get(&wire::hex(&old.0)) {
+            if preview.choices.kept.contains_key(&wire::hex(&old.0)) {
+                ops.push(Op::Put(Record::RetiredProfile(*old)));
+            }
             ops.push(Op::Put(Record::ProfileBinding {
                 directory: directory.clone(),
                 profile_id: ProfileId(wire::unhex(new)?),
@@ -259,7 +262,7 @@ pub(in crate::sync) fn apply_mapping(
         if removed {
             ops.extend(records::deletion(local, key));
         }
-        if pending.contains(&placed)
+        if (pending.contains(&placed) || !preview.choices.kept.is_empty() && reviewed.contains_key(&placed))
             && (key != &placed || body != owned || preview.local_only.contains(&placed))
             && let Some(body) = records::parse(&placed, owned)?
         {

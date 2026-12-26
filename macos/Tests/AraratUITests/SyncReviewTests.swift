@@ -503,3 +503,58 @@ import Testing
     status.recordFailure(CoreError.Sync(message: "Relay returned HTTP 403", kind: .other))
     #expect(SyncSettingsPane.statusMessage(status.error!).contains("may have been removed"))
 }
+
+private func keptProfile(_ label: String, spaces: Int = 0, tabs: Int = 0, folders: Int = 0, splits: Int = 0,
+                         rules: Int = 0, archived: Int = 0, recreated: Int = 0) -> SyncReview.KeptProfile {
+    .init(label: label, spaces: spaces, tabs: tabs, folders: folders, splits: splits, rules: rules,
+          from_archive: archived, recreated: recreated)
+}
+
+@Test func deletedProfileCountsOmitZeroRows() {
+    #expect(keptProfile("Work").details(shared: false).isEmpty)
+    #expect(keptProfile("Work", spaces: 1, splits: 1, archived: 1).details(shared: false) ==
+        ["1 space · 1 split view", "1 item will move from Archive into the new profile."])
+    let many = keptProfile("Work", spaces: 3, tabs: 128, folders: 6, splits: 2, rules: 4, archived: 12, recreated: 2)
+    #expect(many.details(shared: true) == [
+        "3 spaces · 128 tabs · 6 folders · 2 split views · 4 link rules",
+        "12 items will move from Archive into the new profile.",
+        "2 items deleted on other Macs will be shared again.",
+        "Will appear as a new profile on every Mac. This Mac keeps its profile and sign-ins."
+    ])
+}
+
+@Test func deletedProfilesReplaceOnlyTheirOwnBlockers() {
+    let catalog = SyncReview.Catalog(profiles: [])
+    let newer = "Some changes need a newer version of Ararat. Update Ararat on both Macs and try again."
+    let work = "Work (Profile 1) was deleted from sync. Choose Review Later to keep your local data.\n\nOnly if you also want to delete Work (Profile 1) on this Mac: details"
+    let last = "“Work (Profile 2)” was deleted from sync. To keep it on this Mac, choose Review Later."
+    func review(_ blockers: [String], missing: [String] = []) -> SyncReview {
+        SyncReview(mapping_options: .init(local: catalog, shared: catalog), profiles: [:], missing: missing, summary: [],
+                   questions: [], oversized: [], blockers: blockers,
+                   kept_profiles: ["b": keptProfile("Work (Profile 1)"), "a": keptProfile("Work (Profile 2)")])
+    }
+    #expect(review([work, last]).deletedProfiles.map(\.id) == ["b", "a"])
+    #expect(review([work, last]).otherBlockers.isEmpty)
+    #expect(review([work, last]).remaining == "Answer 2 questions to continue")
+    #expect(review([work], missing: ["one"]).remaining == "Answer 2 questions to continue")
+    #expect(review([work]).remaining == "Answer 1 question to continue")
+    #expect(!review([work]).ready)
+    #expect(review([work, newer]).otherBlockers == [newer])
+    #expect(review([work, newer]).remaining == nil)
+    #expect(review([]).ready && review([]).remaining == nil)
+}
+
+@Test func deletedProfileChoicesKeepIssuedIdentities() throws {
+    let returned = #"{"kept":{"old":"new","second":"other"},"profiles":{"mine":"live"},"directories":{},"inputs":{"kept":"digest"},"values":[],"keep_local":[]}"#
+    var choices = try JSONDecoder().decode(SyncSettingsChoices.self, from: Data(returned.utf8))
+    let sent = try JSONSerialization.jsonObject(with: Data(choices.json().utf8)) as? NSDictionary
+    #expect(try sent == JSONSerialization.jsonObject(with: Data(returned.utf8)) as? NSDictionary)
+    choices.share(deleted: "third", shared: true)
+    #expect(choices.kept == ["old": "new", "second": "other", "third": ""])
+    choices.share(deleted: "old", shared: false)
+    #expect(choices.kept == ["second": "other", "third": ""])
+    choices.pair(shared: "live", local: "second")
+    #expect(choices.kept == ["third": ""] && choices.profiles == ["second": "live"])
+    choices.share(deleted: "third", shared: false)
+    #expect(try !choices.json().contains("kept"))
+}
