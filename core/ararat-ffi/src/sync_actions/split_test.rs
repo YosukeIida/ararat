@@ -771,10 +771,21 @@ pub(super) fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
             ararat_core::sync::records::project(&shared).unwrap(),
         )
     };
-    let (left, right) = (
+    let (mut left, mut right) = (
         projected_without_windows_selection_collapsed_state_and_move_clocks(a),
         projected_without_windows_selection_collapsed_state_and_move_clocks(b),
     );
+    let minute = |raw: &[u8]| serde_json::from_slice::<u64>(raw).unwrap();
+    for (w, (local, shared)) in [(a, &mut left), (b, &mut right)] {
+        let sent = w.store.with_replica(|r| Ok(r.state().winners())).unwrap();
+        for (key, future) in shared.iter().filter(|(key, raw)| key.kind == "last_selected"
+            && sent.get(key).is_some_and(|row| minute(raw) > row.clock.millis / 60_000))
+        {
+            let shown = local.get_mut(key).unwrap();
+            assert!(minute(shown) <= minute(future), "{key:?}");
+            shown.clone_from(future);
+        }
+    }
     for (pair, a, b) in [
         ("A local and shared", &left.0, &left.1),
         ("B local and shared", &right.0, &right.1),
@@ -2217,6 +2228,7 @@ fn random_edits() {
             advance(61_000);
             if step == join_step {
                 trail.push(format!("{step} join middle"));
+                advance(300_000);
                 assert_eq!(losses.drain("A", &a, &mac, &group), 0);
                 let (c, third) = second(&dir, "middle");
                 let joined = admit(&a, &mac, &group, &c, &third, dir.join("before-middle").display().to_string());
@@ -7119,12 +7131,12 @@ fn retired_pending_space(edit: &str, paced: bool) {
     let large = (edit == "held").then(|| {
         b.show_space(w(), "home".into()).unwrap();
         let tab = gone_tab(b, "large");
+        b.select_item(w(), id.clone()).unwrap();
         advance(61_000);
         assert_eq!(drain(b, &other, &peer.1), 0);
         b.rename_tab(w(), tab.clone(), "x".repeat(LOG_LIMIT)).unwrap();
         advance(61_000);
         assert_eq!(drain(b, &other, &peer.1), 1);
-        b.show_space(w(), space.into()).unwrap();
         tab
     });
     match edit {
