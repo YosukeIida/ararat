@@ -856,6 +856,9 @@ struct SyncSettingsPane: View {
                 if model.status.canRejoin && model.status.error == "Signed roster no longer admits this device" {
                     Text("Use the group’s current recovery phrase. It changed when this Mac was removed.")
                 }
+                if let notice = model.status.earlierEntryNotice {
+                    Text(verbatim: notice).background { SettingsMarker(id: "sync-earlier-entry", text: notice) }
+                }
             }
             if let mode = model.rootMode {
                 if !model.pairing {

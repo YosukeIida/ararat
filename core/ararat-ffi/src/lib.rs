@@ -92,7 +92,7 @@ impl From<StoreError> for CoreError {
             StoreFailure::Http(429, retry_after) => SyncFailureKind::RelayBusy { retry_after },
             StoreFailure::SyncReview => SyncFailureKind::ReviewRequired,
             StoreFailure::SyncDatabaseBusy => SyncFailureKind::TemporaryDatabase,
-            StoreFailure::HistoryLimit(_) | StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
+            StoreFailure::HistoryLimit(_) | StoreFailure::GroupKeyChanged | StoreFailure::DatabaseBusy | StoreFailure::LocalStorage | StoreFailure::Http(..) | StoreFailure::Other => return Self::Store { message: error.0 },
         };
         Self::Sync { message: error.0, kind }
     }
@@ -263,7 +263,7 @@ impl ararat_core::sync::pins::PinStorage for Platform {
         self.0.remove_legacy_sync(backup)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, ararat_core::storage::StoreError> {
-        self.0.pin_read().map_err(|_| ararat_core::storage::StoreError::new("Independent pins unavailable".into()))
+        self.0.pin_read().map_err(|_| StoreError("Independent pins unavailable".into(), ararat_core::storage::StoreFailure::LocalStorage))
     }
     fn compare_and_set(&self, expected: Option<&[u8]>, next: &[u8]) -> Result<(), ararat_core::storage::StoreError> {
         self.0.pin_advance(expected.map(<[u8]>::to_vec), next.to_vec())

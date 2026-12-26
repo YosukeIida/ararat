@@ -353,7 +353,7 @@ impl WorkspaceStore {
         if self.replica_active() && !self.store.replica_retired()? {
             return Err(invalid("The workspace already joined."));
         }
-        restore_replica(bytes, platform, Some(self), None)
+        restore_replica(bytes, platform, Some(self), None, false)
     }
 
     pub fn schedule_replica(
@@ -734,10 +734,10 @@ fn device_ids(ids: Vec<Vec<u8>>) -> Result<Vec<Device>, CoreError> {
 
 #[uniffi::export]
 pub fn restore_replica_group(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
-    restore_replica(bytes, platform, None, None)
+    restore_replica(bytes, platform, None, None, false)
 }
 
-fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Option<&WorkspaceStore>, replacing: Option<&WorkspaceStore>) -> Result<Arc<SyncGroupAction>, CoreError> {
+fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Option<&WorkspaceStore>, replacing: Option<&WorkspaceStore>, following: bool) -> Result<Arc<SyncGroupAction>, CoreError> {
     let credentials = Credentials::read(bytes)?;
     let adapter = ReplicaTransport(Platform(platform));
     let client = Client::new(&adapter, &credentials.origin, credentials.group,
@@ -758,6 +758,7 @@ fn restore_replica(bytes: Vec<u8>, platform: Arc<dyn SyncPlatform>, joining: Opt
         }
         target.open_handoff(&keys, &roster, bootstrap.handoff.as_deref().ok_or_else(|| invalid("Missing admission handoff"))?)?
     } else if let Some(workspace) = replacing
+        && !(following && workspace.store.follows_copy(&roster, local)?)
         && workspace.store.remember_copy_removal(&roster, &bootstrap.revisions, local, None)?
     {
         return Err(reenrollment::retirement(workspace)?);

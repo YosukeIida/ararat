@@ -713,7 +713,9 @@ impl Replica<'_> {
             }
             pin.stored.members.clone()
         };
-        let local = successor.filter(|_| !members.iter().any(|(key, _)| digest(key) == pin.stored.local))
+        let local = self.reset_roster.as_ref().zip(successor)
+            .and_then(|(roster, id)| roster.lineage(pin.stored.local, id))
+            .and_then(|chain| chain.into_iter().find(|id| members.iter().any(|(key, _)| digest(key) == *id)))
             .unwrap_or(pin.stored.local);
         StatePin::from_trusted(
             &encode(head),

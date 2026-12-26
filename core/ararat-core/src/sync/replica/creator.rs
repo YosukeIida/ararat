@@ -324,19 +324,19 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     image.check_authority(&roster)?;
     let local = image.pin.stored.local;
     let pinned = saved.is_some();
-    let mut last = local;
+    let mut pinned_at = local;
     if let Some(raw) = saved {
         let (_, pin, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
         if pin.local != local && !roster.succeeds(pin.local, local) {
             return Err(invalid("Different independent writer"));
         }
         if let Some(id) = credential && pin.local != id
-            && !((id == local && roster.replacement_for(local) == Some(pin.local))
-                || (pin.local == local && roster.replacement_for(local) == Some(id)))
+            && !roster.lineage(local, id).is_some_and(|chain| chain.contains(&pin.local))
+            && !roster.lineage(local, pin.local).is_some_and(|chain| chain.contains(&id))
         {
             return Err(invalid("Different independent writer"));
         }
-        last = pin.local;
+        pinned_at = pin.local;
         let previous = std::mem::replace(&mut image.pin.stored, pin);
         image.pin.member(image.pin.stored.local)?;
         image.check_authority(&roster)?;
@@ -344,9 +344,11 @@ fn retired_for(db: &Connection, pins: &dyn PinStorage, credential: Option<Device
     }
     if (pinned || credential.is_some()) && roster.tip().members.contains_key(&local) { return Err(invalid("Missing signed retirement")); }
     image.replaced_by = roster.replacement_for(local);
+    let mut last = pinned_at;
     while let Some(next) = roster.replacement_for(last) { last = next; }
     image.removed = !roster.tip().members.contains_key(&last) || !pinned && image.replaced_by.is_none();
-    let active = image.replaced_by.filter(|id| roster.tip().members.contains_key(id));
+    let active = [Some(pinned_at), roster.replacement_for(pinned_at)].into_iter().flatten()
+        .find(|id| *id != local && roster.tip().members.contains_key(id));
     Ok(Some((image, active)))
 }
 
@@ -422,7 +424,7 @@ impl Store {
             let local = writer.image.pin.stored.local;
             let restored = candidate.is_none() && roster.succeeds(old, local);
             if !restored && roster.tip().members.contains_key(&removed) { return Ok(false); }
-            if !restored && local != old && local != removed { return Err(invalid("Restored writer changed")); }
+            if !restored && local != removed && roster.lineage(local, old).is_none() { return Err(invalid("Restored writer changed")); }
             writer.check_pinned_roster(roster)?;
             let tx = db.unchecked_transaction()?;
             save_retirement(&tx, local, roster, entries)?;
@@ -436,12 +438,13 @@ impl Store {
         self.with_replica_connection(|db, pins| {
             let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             if writer.image.pin.stored.local == new { return Ok(()); }
-            if writer.image.pin.stored.local != old || epoch.roster().replacement_for(old) != Some(new) {
+            let local = writer.image.pin.stored.local;
+            if epoch.roster().lineage(local, old).is_none() || epoch.roster().replacement_for(old) != Some(new) {
                 return Err(invalid("Missing signed replacement"));
             }
             writer.check_pinned_roster(epoch.roster())?;
             let tx = db.unchecked_transaction()?;
-            save_retirement(&tx, old, epoch.roster(), entries)?;
+            save_retirement(&tx, local, epoch.roster(), entries)?;
             tx.commit()?;
             Ok(())
         })

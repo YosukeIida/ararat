@@ -243,6 +243,14 @@ impl Roster {
         })
     }
 
+    pub(super) fn lineage(&self, old: Device, new: Device) -> Option<Vec<Device>> {
+        let mut chain = vec![old];
+        while *chain.last()? != new {
+            chain.push(self.replacement_for(*chain.last()?)?);
+        }
+        Some(chain)
+    }
+
     pub(super) fn succeeds(&self, new: Device, old: Device) -> bool {
         self.admission_revision(&new).is_some_and(|at| self.admission_revision(&old).is_some_and(|prior| prior < at)
             && self.revision(at).is_ok_and(|entry| !entry.members.contains_key(&old)))

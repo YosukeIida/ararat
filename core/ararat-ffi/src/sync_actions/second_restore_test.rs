@@ -132,7 +132,7 @@ impl Restored {
 fn restore_again(first: FirstCopy, phrase: bool) {
     let mut s = Restored::once();
     match first {
-        FirstCopy::Active => (),
+        FirstCopy::Active => *s.mac.pins.lock().unwrap() = None,
         FirstCopy::Removed => s.remove_current(),
         FirstCopy::ReplacedTwiceRemoved => {
             s.move_current();
@@ -140,6 +140,7 @@ fn restore_again(first: FirstCopy, phrase: bool) {
         }
         FirstCopy::PairedAgainRemoved => {
             let old = device(&s.kb);
+            *s.mac.pins.lock().unwrap() = None;
             let store = s.restore("again");
             s.stops(&store);
             let store = s.reports(store, false);
@@ -220,3 +221,6 @@ fn twice_removed_without_pin() {
     let store = s.reports(store, true);
     s.rejoin(&store, false, "before-second", &made);
 }
+
+#[path = "replace_again_test.rs"]
+mod replace_again_test;

@@ -78,6 +78,7 @@ pub struct Mac {
     on_read: Mutex<Option<Box<dyn Fn() + Send>>>,
     pins: Mutex<Option<Vec<u8>>>,
     lock_pin: std::sync::atomic::AtomicBool,
+    fail_pin_read: AtomicUsize,
     forge: Mutex<Option<&'static str>>,
     lose_reply: Mutex<Option<String>>,
     commit_bodies: Mutex<Option<Vec<Vec<u8>>>>,
@@ -157,7 +158,9 @@ impl SyncPlatform for Mac {
         true
     }
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
-        if self.lock_pin.load(SeqCst) { return Err(invalid("Keychain is locked")); }
+        if self.lock_pin.load(SeqCst) || self.fail_pin_read.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) == Ok(1) {
+            return Err(invalid("Keychain is locked"));
+        }
         if let Some(check) = self.on_read.lock().unwrap().as_ref() {
             check();
         }
@@ -5113,9 +5116,15 @@ fn restore_ancestor(stage: &str) {
             settle_copy(&a, &owner, &mut ka);
             *copy.pins.lock().unwrap() = fresh.pins.lock().unwrap().clone();
         } else {
-            let second = restore("second.sqlite", &copy);
-            reports(&second, &kb, &copy, "Writer replaced");
-            kb = enroll(&second, &copy, &mut ka, "rejoin");
+            replace(&restore("second.sqlite", &copy), &copy, &mut kb);
+            settle_copy(&a, &owner, &mut ka);
+            remove_and_switch(&a, &owner, &current(&ka), &[sync_fixed(sync_credential_device(kb.clone()).unwrap()).unwrap()]);
+            settle_copy(&a, &owner, &mut ka);
+            let removed = restore("removed.sqlite", &copy);
+            reports(&removed, &kb, &copy, "Signed roster no longer admits this device");
+            kb = enroll(&removed, &copy, &mut ka, "rejoin");
+            settle_copy(&other, &third, &mut kc);
+            advance(86_400_000);
         }
     }
     let writer = restore("restored.sqlite", &copy);
@@ -5156,6 +5165,13 @@ fn restore_ancestor(stage: &str) {
     writer.create_tab("w".into(), "https://restored.test".into()).unwrap();
     let local = tabs(&writer).into_iter().find(|id| !before.contains(id)).unwrap();
     assert!(writer.run_replica_sync(kb.clone(), copy.clone(), true, true).is_err());
+    if stage == "twice" {
+        advance(86_400_000);
+        replace(&writer, &copy, &mut kb);
+        settle_copy(&a, &owner, &mut ka);
+        assert!(tabs(&writer).contains(&local) && tabs(&a).contains(&local));
+        return;
+    }
     reports(&writer, &kb, &copy, "Writer replaced");
     drop(writer);
     let writer = open(&dir.join("restored.sqlite"), copy.clone());

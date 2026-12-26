@@ -582,6 +582,14 @@ impl Image {
         self.queue.iter().flat_map(|i| i.edits.keys()).collect::<BTreeSet<_>>().len()
     }
 
+    fn pending_except_visits(&self) -> usize {
+        self.queue.iter().flat_map(|intent| {
+            intent.edits.iter().filter(|(_, indices)| {
+                indices.iter().any(|&i| intent.ops.get(i).is_none_or(|op| op.key.kind != "last_selected"))
+            }).map(|(id, _)| id)
+        }).collect::<BTreeSet<_>>().len()
+    }
+
     fn pending_counts(&self) -> PendingCounts {
         let mut queued = self.queue.iter();
         let signed = self.attempt.as_ref().and_then(|_| queued.next());
@@ -840,7 +848,8 @@ impl<'a> Replica<'a> {
             if matches!(self.image.recovery, Recovery::Matching { confirmed: false, .. }) {
                 reset_changes = self.image.pending_tab_changes(true)?;
             }
-            self.image.notices.push(Notice::Matched { discarded: self.pending() });
+            let discarded = if replacement.is_some() { self.image.pending_except_visits() } else { self.pending() };
+            self.image.notices.push(Notice::Matched { discarded });
             self.image.queue.clear();
             self.image.attempt = None;
             self.image.receipt = None;
