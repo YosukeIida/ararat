@@ -104,6 +104,47 @@ fn clear_keeps_one_page_for_two_windows() { deleted_while_open(&["w", "w2"], fal
 
 #[test]
 #[ignore]
+fn deleted_page_with_a_held_title_reopens_once_after_restart() {
+    let (a, mac, dir, group, (b, joined, _), other) = pair();
+    let id = gone_tab(&a, "held");
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    b.select_item(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    let title = "あ".repeat(350_000);
+    b.rename_tab(w(), id.clone(), title.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 1);
+    drop(b);
+    a.archive_item(w(), id.clone()).unwrap();
+    a.delete_archive_row(w(), id.clone()).unwrap();
+    advance(61_000);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    let b = open(&dir.join("b.sqlite"), other.clone());
+    let url = "https://held.test/";
+    let old = b.live_open(w(), id.clone(), url.into()).unwrap();
+    assert_eq!(drain(&b, &other, &joined), 0);
+    let changes = b.take_sync_page_changes();
+    assert_eq!(changes.closed, [old.id]);
+    let new = &changes.selections["w"];
+    assert_ne!(new, &id);
+    b.live_open(w(), new.clone(), url.into()).unwrap();
+    assert!(b.take_sync_page_changes().selections.is_empty());
+    let notice = b.replica_notices().unwrap().restore.unwrap();
+    assert_eq!(notice.count, 1);
+    assert!(notice.title == title);
+    advance(61_000);
+    assert_eq!(drain(&b, &other, &joined), 0);
+    assert_eq!(drain(&a, &mac, &group), 0);
+    for store in [&a, &b] {
+        assert_eq!(copies(store, url), std::slice::from_ref(new));
+    }
+}
+
+#[test]
+#[ignore]
 fn an_archive_received_first_clears_the_selection() {
     let (a, mac, _, group, peer, other) = pair();
     let b = &peer.0;

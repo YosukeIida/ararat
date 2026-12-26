@@ -515,7 +515,7 @@ fn activate(
             crate::storage::write_ops(&tx, &repairs, false)?;
             super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, &mut workspace)?;
             if let Some(pages) = &image.open_pages {
-                let edits = image.keep_open_pages(pages, &local, &mut workspace, now);
+                let edits = image.keep_open_pages(pages, &local, &mut workspace, now)?;
                 if !edits.is_empty() {
                     super::store::write(&tx, &edits, Some(pins))?;
                 }
@@ -1469,7 +1469,7 @@ pub(crate) fn capture_clear(
     if single_row && (image.queue.iter().any(|intent| {
         intent.plan.held() == Some(Limit::Oversized)
             && intent.ops.iter().any(|op| family(&op.key) == "item" && ids.contains(&op.key.id))
-    }) || image.oversized_row(&local, ids)?) {
+    }) || image.oversized_row(&local, ids.iter().filter_map(|id| local.items.get(id)))?) {
         return Ok(false);
     }
     let prior = image.queue.len();
