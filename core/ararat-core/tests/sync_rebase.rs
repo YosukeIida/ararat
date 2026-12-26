@@ -756,3 +756,16 @@ fn a_second_move_shortening_a_cycle_keeps_the_bypassed_folder_in_place() {
         assert_eq!(parent(mac, "a").as_deref(), Some("d"));
     }
 }
+
+#[test]
+fn retry_just_before_reservation_expiry_uses_a_short_ticket() {
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| w.create_folder("a", "a", "home:pinned", 0, &[]).unwrap());
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    world.macs[1].edit(|w| w.create_folder("b", "b", "home:pinned", 0, &[]).unwrap());
+    world.sync(1).unwrap();
+    world.clock += 27_000;
+    world.sync(0).unwrap();
+    world.converge().unwrap();
+    assert_shown_at_the_shared_place(&world, &["a", "b"]);
+}
