@@ -175,25 +175,34 @@ final class ProfileDeletion: ObservableObject {
         if case .running = state { throw CoreError.Store(message: "A profile deletion is already running.") }
         let registered = engine.regularDirectories()
         let intent = try preview.map { PendingProfileDeletion(directory: $0.directory, fallback: $0.fallback) }
-            ?? withStore { try $0.resumeProfileDeletion(registered: registered) }
+            ?? withStore { try $0.resumableProfileDeletion(registered: registered) }
         let directory = intent.directory
         try withStore { store in
             try Self.verifyNames([directory, intent.fallback], store: store)
             guard store.isRegularProfileRegistered(directory: intent.fallback),
-                  preview == nil ? store.pendingProfileDeletion() == intent : store.isRegularProfileRegistered(directory: directory)
+                  preview == nil || store.isRegularProfileRegistered(directory: directory)
             else { throw CoreError.Store(message: "The profile is unavailable.") }
+            if preview == nil, store.pendingProfileDeletion() != intent { try store.resumeProfileDeletion(intent: intent) }
         }
-        let registersTarget = try preview != nil && directory.hasPrefix("Sync-")
-            && SyncProfileDirectory.needsRegistration(directory, in: userData, registered: registered)
+        let needsRegistration = { [self] (profile: String) in
+            try profile.hasPrefix("Sync-")
+                && SyncProfileDirectory.needsRegistration(profile, in: userData, registered: engine.regularDirectories())
+        }
         let deleteTarget = { [self] in
-            guard registersTarget else { return delete(intent, preview: preview) }
-            register(directory, for: directory, failure: "Chromium could not open this profile. Try deleting it again.") { [self] in
-                delete(intent, preview: preview)
+            do {
+                guard try preview != nil && needsRegistration(directory) else { return delete(intent, preview: preview) }
+                register(directory, for: directory, failure: "Chromium could not open this profile. Try deleting it again.") { [self] in
+                    delete(intent, preview: preview)
+                }
+            } catch {
+                state = .failed(directory, String(describing: error))
             }
         }
+        if preview != nil { _ = try needsRegistration(directory) }
         if registered.contains(intent.fallback) {
             deleteTarget()
         } else {
+            _ = try needsRegistration(intent.fallback)
             register(intent.fallback, for: directory,
                      failure: "No other profile could be opened. Open a space in another profile, then try again.", then: deleteTarget)
         }

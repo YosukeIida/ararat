@@ -318,6 +318,55 @@ func profileDeletionResumesWithAnotherFallbackWhenTheSavedOneIsUnusable() throws
 }
 
 @Test @MainActor
+func profileDeletionKeepsTheSavedFallbackWhenTheNextOneHasTwoSpellings() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    profile.engine.directories = [dan]
+    try profile.confirm()
+    try profile.register()
+    #expect(profile.engine.begin?() == true)
+    try profile.store.registerRegularProfiles(directories: ["default"])
+
+    profile.engine.requested = nil
+    profile.engine.directories = ["Default", "default"]
+    for _ in 0..<2 {
+        let resumed = try profile.restart()
+        guard case .failed(profile.name, _) = resumed.state else {
+            Issue.record("Expected the ambiguous fallback to be refused")
+            return
+        }
+        #expect(resumed.pending?.fallback == dan && profile.engine.requested == nil)
+    }
+}
+
+@Test @MainActor
+func profileDeletionDoesNotOpenAFallbackWithUnknownFiles() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    try Data([1]).write(to: profile.root.appendingPathComponent(dan).appendingPathComponent(".unknown"))
+    profile.engine.directories = []
+    #expect(throws: CoreError.self) { try profile.confirm() }
+    #expect(profile.opened.isEmpty && profile.engine.requested == nil && profile.deletion.pending == nil)
+}
+
+@Test @MainActor
+func profileDeletionChecksTheTargetAgainAfterOpeningTheFallback() throws {
+    let profile = try UnopenedProfile()
+    let dan = try profile.receive("dan")
+    profile.engine.directories = []
+    try profile.confirm()
+    #expect(profile.opened == [dan])
+    try Data([1]).write(to: profile.folder.appendingPathComponent(".unknown"))
+    profile.engine.directories = [dan]
+    profile.reply?(TestPasswords())
+    guard case .failed(profile.name, _) = profile.deletion.state else {
+        Issue.record("Expected the changed folder to be refused")
+        return
+    }
+    #expect(profile.opened == [dan] && profile.engine.requested == nil && profile.deletion.pending == nil)
+}
+
+@Test @MainActor
 func profileDeletionResumesByRegisteringTheSavedFallbackWhenChromiumKnowsNone() throws {
     let profile = try UnopenedProfile()
     let dan = try profile.receive("dan")

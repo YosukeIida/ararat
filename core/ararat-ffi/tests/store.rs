@@ -273,11 +273,14 @@ fn profile_deletion_prefers_a_registered_fallback_and_replaces_one_that_is_lost(
     assert_eq!(fallback(&["Default", "Profile 1"]), "Default");
     assert_eq!(fallback(&["Profile 1"]), "Profile 1");
     assert_eq!(fallback(&["No space", "Unused"]), "Default");
-    assert!(db.resume_profile_deletion(vec![]).is_err());
+    assert!(db.resumable_profile_deletion(vec![]).is_err());
 
     db.begin_profile_deletion(db.preview_profile_deletion("Unused".into(), vec!["Profile 1".into()]).unwrap()).unwrap();
     let resumed = |registered: &[&str]| {
-        let intent = db.resume_profile_deletion(registered.iter().map(|id| id.to_string()).collect()).unwrap();
+        let saved = db.pending_profile_deletion();
+        let intent = db.resumable_profile_deletion(registered.iter().map(|id| id.to_string()).collect()).unwrap();
+        assert_eq!(db.pending_profile_deletion(), saved);
+        db.resume_profile_deletion(intent.clone()).unwrap();
         assert_eq!(db.pending_profile_deletion(), Some(intent.clone()));
         intent.fallback
     };

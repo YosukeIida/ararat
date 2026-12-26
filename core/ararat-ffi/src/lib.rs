@@ -827,17 +827,20 @@ impl WorkspaceStore {
         })
     }
 
-    pub fn resume_profile_deletion(&self, registered: Vec<String>) -> Result<PendingProfileDeletion, CoreError> {
+    pub fn resumable_profile_deletion(&self, registered: Vec<String>) -> Result<PendingProfileDeletion, CoreError> {
         self.admit(true)?;
         let pending = self.pending_profile_deletion()
             .ok_or_else(|| CoreError::Store { message: "There is no pending profile deletion.".into() })?;
-        let mut workspace = self.workspace.lock().unwrap();
-        let fallback = workspace.resumed_deletion_fallback(&pending.fallback, &registered)?;
-        if fallback != pending.fallback {
-            let step = ProfileDeletionStep::ChangeFallback { fallback: fallback.clone() };
-            for op in self.store.delete_profile(pending.directory.clone(), step)? { workspace.apply(&op); }
-        }
+        let fallback = self.workspace.lock().unwrap().resumed_deletion_fallback(&pending.fallback, &registered)?;
         Ok(PendingProfileDeletion { fallback, ..pending })
+    }
+
+    pub fn resume_profile_deletion(&self, intent: PendingProfileDeletion) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let step = ProfileDeletionStep::ChangeFallback { fallback: intent.fallback };
+        for op in self.store.delete_profile(intent.directory, step)? { workspace.apply(&op); }
+        Ok(())
     }
 
     pub fn blocked_profile_directories(&self) -> Vec<String> {
