@@ -811,10 +811,9 @@ impl Replica<'_> {
 impl Image {
     fn carry_deletions(&self, proofs: &[Vec<u8>], old: &Digest, next: &mut State) -> Result<()> {
         let present: BTreeSet<_> = next.entries.keys().map(|k| (family(k), k.id.as_str())).collect();
-        let restored: BTreeSet<_> = self.queue.iter().flat_map(Intent::restored).collect();
         let missing: Vec<_> = self.state.winning().iter().filter(|(key, entry)| {
             key.kind == family(key) && !present.contains(&(family(key), key.id.as_str()))
-                && (entry.operation.verb != Verb::Delete || restored.contains(key))
+                && (entry.operation.verb != Verb::Delete || !self.queue.is_empty())
         }).collect();
         if missing.is_empty() {
             return Ok(());

@@ -478,3 +478,128 @@ fn replaced_after_hearing_early() {
     assert!(seats[2].sync());
     agree(&mut seats, &gone, &signed);
 }
+
+fn drop_by_rotation(seats: &mut [Seat], kind: &str, signed: &Value) {
+    if kind != "honest" { seats[2].lie(revision(signed), signed); }
+    assert!(seats[2].sync());
+    seats[2].rotate();
+    seats[2].sync();
+    seats[2].honest();
+}
+
+fn last_head(log: &Arc<Mutex<Vec<Value>>>) -> Value { log.lock().unwrap().last().unwrap().clone() }
+
+fn receive_without_sending(seat: &Seat) {
+    advance(61_000);
+    seat.m.slot_limit.store(1, SeqCst);
+    let step = seat.w.run_replica_sync(seat.k.clone(), seat.m.clone(), true, true).unwrap();
+    assert!(matches!(step.progress, SyncReplicaProgress::Wait { .. }), "the slot must be refused");
+    assert_eq!(seat.m.slot_limit.load(SeqCst), 0);
+    assert_ne!(step.pending, 0);
+}
+
+fn unsent_tab_in_deleted_folder(kind: &str) {
+    let (_dir, mut seats, gone, _) = scene("genuine");
+    let w = || "w".to_string();
+    seats[0].w.create_folder(w(), "docs".into(), "Docs".into(), "home:pinned".into(), 0, vec![]).unwrap();
+    for i in [0, 1, 2, 0, 1, 2] { assert!(seats[i].sync()); }
+    let made = seats[1].tab("https://unsent-b.test");
+    seats[1].w.move_item(w(), made.clone(), "docs".into(), 0, false).unwrap();
+    let log = heads(&seats[0]);
+    seats[0].w.delete_folder(w(), "docs".into()).unwrap();
+    assert!(seats[0].sync());
+    let signed = last_head(&log);
+    receive_without_sending(&seats[1]);
+    drop_by_rotation(&mut seats, kind, &signed);
+    for _ in 0..3 { for s in seats.iter_mut() { s.sync(); } }
+    for s in &seats { assert_eq!(count(s, "https://unsent-b.test"), 1, "{} {:?}", s.name, s.errors); }
+    agree_after(&mut seats, &gone);
+}
+
+fn agree_after(seats: &mut [Seat], gone: &str) {
+    for s in seats.iter() {
+        assert!(s.errors.is_empty(), "{} {:?}", s.name, s.errors);
+        split_test::same_contents(&seats[0].w, &s.w);
+        assert!(!tabs(&s.w).contains(&gone.to_owned()), "{}", s.name);
+        assert_eq!(s.w.replica_pending().unwrap().edits, 0, "{}", s.name);
+    }
+}
+
+#[test]
+#[ignore]
+fn honest_unsent_tab_in_deleted_folder() { unsent_tab_in_deleted_folder("honest"); }
+
+#[test]
+#[ignore]
+fn early_unsent_tab_in_deleted_folder() { unsent_tab_in_deleted_folder("genuine"); }
+
+#[test]
+#[ignore]
+fn follower_rotates_and_sponsors_after_carrying_a_deletion() {
+    let (dir, mut seats, gone, signed) = scene("genuine");
+    drop_by_rotation(&mut seats, "genuine", &signed);
+    assert!(seats[1].sync(), "{:?}", seats[1].errors);
+    seats[1].rotate();
+    assert!(seats[1].sync(), "{:?}", seats[1].errors);
+    let d = join(&seats[1], &dir, "d");
+    seats.push(d);
+    seats[3].tab("https://from-d.test");
+    assert!(seats[3].sync());
+    seats[1].rotate();
+    agree(&mut seats, &gone, &signed);
+    for s in &seats { assert_eq!(count(s, "https://from-d.test"), 1); }
+}
+
+fn resume_after_a_cut(n: i64) {
+    let (dir, mut seats, gone, signed) = scene("genuine");
+    drop_by_rotation(&mut seats, "genuine", &signed);
+    seats[1].tab("https://unsent-b.test");
+    assert!(!released(|| seats[1].sync()));
+    assert!(seats[1].w.store.with_replica(|r| Ok(r.forked())).unwrap());
+    let mut left = n;
+    *seats[1].m.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        left -= 1;
+        left < 0
+    }));
+    advance(61_000);
+    let first = seats[1].w.run_replica_sync(seats[1].k.clone(), seats[1].m.clone(), true, true);
+    seats[1].m.before.lock().unwrap().take();
+    assert!(!matches!(first, Ok(ref s) if matches!(s.progress, SyncReplicaProgress::Rotated { .. })));
+    assert_eq!(seats[1].w.replica_pending().unwrap().edits, 1);
+    seats[1].w.store.flush().unwrap();
+    seats[1].w = open(&dir.join("b.sqlite"), seats[1].m.clone());
+    for s in seats.iter_mut() { s.errors.clear(); }
+    agree(&mut seats, &gone, &signed);
+    assert_eq!(count(&seats[0], "https://unsent-b.test"), 1);
+}
+
+#[test]
+#[ignore]
+fn resume_survives_a_cut_at_request_0() { resume_after_a_cut(0); }
+
+#[test]
+#[ignore]
+fn resume_survives_a_cut_at_request_2() { resume_after_a_cut(2); }
+
+#[test]
+#[ignore]
+fn resume_survives_a_cut_at_request_4() { resume_after_a_cut(4); }
+
+#[test]
+#[ignore]
+fn resume_rejects_a_history_other_than_the_saved_one() {
+    let (_dir, mut seats, _, signed) = scene("genuine");
+    seats[2].lie(revision(&signed), &signed);
+    assert!(seats[2].sync());
+    seats[2].rotate();
+    seats[2].sync();
+    seats[2].honest();
+    seats[1].tab("https://unsent-b.test");
+    assert!(!released(|| seats[1].sync()));
+    seats[1].w.store.with_replica(|r| r.swap_fork_evidence()).unwrap();
+    for _ in 0..3 {
+        assert!(!seats[1].sync());
+        assert!(seats[1].w.store.with_replica(|r| Ok(r.forked())).unwrap(), "{:?}", seats[1].errors);
+        assert!(seats[1].w.store.with_replica(|r| Ok(r.rotation_conflict())).unwrap());
+    }
+}

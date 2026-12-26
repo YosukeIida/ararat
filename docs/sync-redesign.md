@@ -161,6 +161,8 @@ The floor a Mac uses never moves back while it verifies the chain. If the relay 
 
 A receiving Mac treats a deletion missing from the new base as a received deletion. It discards an unsent restore with a notice and applies the usual deletion rules to open pages and browsing history. A Mac that an earlier version stopped at a rotation check verifies again from its saved position when Ararat starts or on Retry. It accepts only a history that begins with the proofs saved at the stop. If the check succeeds, it resumes with its unsent edits. If the required proofs have been collected, it asks before discarding local changes to match the group.
 
+A Mac stopped by a real fork fetches the roster only on Retry or when Ararat starts. It saves a removal or replacement only when the signed roster confirms it. Otherwise it stays stopped and saves nothing. Once removed, it can sync again by pairing or by recovering with the phrase.
+
 ### A restore blocking an ACK
 
 Keep verifying and pinning new revisions while a queued restore blocks the ACK. The first time this Mac observes both a pending restore and an ACK limit (ack_limit) below the verified revision, save the relay time from GET /v1/time. If the request fails, try again on the next sync. Keep one start time for this Mac’s sync state. Reports, retries, new operation IDs, additional restores, restarts and key rotations leave it unchanged. Clear it when the ACK limit catches up to the verified revision or when no restores remain pending. The next restore gets a new start time even if other edits are still queued. A daily quota pause alone is temporary.
