@@ -182,7 +182,7 @@ impl Image {
                 .any(|op| op.key == key && op.verb == Verb::Delete)
     }
 
-    fn fold_returns(&mut self, paced: bool) -> Result<bool> {
+    fn fold_moves(&mut self, local: &Workspace, paced: bool) -> Result<bool> {
         let mut changes: BTreeMap<_, (_, Vec<_>)> = BTreeMap::new();
         for (i, intent) in self.queue.iter().enumerate() {
             if intent.action.clear() { continue; }
@@ -202,28 +202,38 @@ impl Image {
         }
         let mut removed = BTreeSet::new();
         for (key, (base, rows)) in changes {
+            if rows.len() == 1 { continue; }
             let (start, index) = rows[0];
             let first = &self.queue[start];
             let mut current = &first.ops[index].body;
-            let mut end = 0;
+            let Some(previous) = item_body(&key, current.as_deref())? else { continue };
+            let cycle = matches!(self.destination_repair(local, &key.id, &previous, false)?, Some(DestinationRepair::Cycle(_)));
+            let mut end = None;
             for &(i, j) in &rows[1..] {
                 let next = &self.queue[i];
                 let op = &next.ops[j];
                 if op.verb != Verb::Put || current != &next.before[j] { break; }
                 current = &op.body;
-                if item_body(&key, current.as_deref())?.is_some_and(|new| new.membership.parent == base) {
-                    end = i;
+                let Some(new) = item_body(&key, current.as_deref())? else { break };
+                if new.membership.parent == base || cycle && previous.membership.parent != new.membership.parent {
+                    end = Some((i, j));
                 }
             }
-            for &(i, j) in rows.iter().skip(1).take_while(|(i, _)| *i <= end) {
-                let (head, tail) = self.queue.make_contiguous().split_at_mut(i);
-                let (first, next) = (&mut head[start], &mut tail[0]);
-                first.ops[index].body = next.ops[j].body.take();
-                first.inherit_edits(next, j, index);
-                first.references.extend_from_slice(&next.references);
-                first.id = crypto::random()?;
+            let Some((last, target)) = end else { continue };
+            let mut merged = first.part(&[index])?;
+            for &(i, j) in rows.iter().take_while(|(i, _)| *i < last) {
+                if i != start {
+                    merged.inherit_edits(&self.queue[i], j, 0);
+                    merged.references.extend_from_slice(&self.queue[i].references);
+                }
                 removed.insert((i, j));
             }
+            let next = &mut self.queue[last];
+            merged.inherit_edits(next, target, 0);
+            next.inherit_edits(&merged, 0, target);
+            next.before[target] = merged.before.pop().unwrap();
+            next.references.extend(merged.references);
+            next.id = crypto::random()?;
         }
         if removed.is_empty() { return Ok(false); }
         for (i, j) in removed.into_iter().rev() {
@@ -961,21 +971,23 @@ impl Replica<'_> {
         }
         if !ancestors.is_empty() || !closing.is_empty() {
             let mut workspace = self.image.shared_tree(&closing)?;
+            let mut moves: BTreeMap<_, _> = closing.iter().enumerate().map(|(i, op)| (op.key.id.clone(), i)).collect();
             if !closing.is_empty() {
                 for intent in &self.image.queue {
                     if !matches!(intent.action, Action::Edit) || intent.plan == Plan::Archive { continue; }
                     for (op, before) in intent.ops.iter().zip(&intent.before) {
-                        if op.key.kind != "item" || cycle_items.contains(&op.key.id) { continue; }
+                        if op.key.kind != "item" { continue; }
                         if let Some(next) = item_body(&op.key, op.body.as_deref())?
                             && item_body(&op.key, before.as_deref())?.and_then(|old| old.membership.parent) != next.membership.parent
+                            && (!cycle_items.contains(&op.key.id) || next.membership.parent.as_ref().is_some_and(|p| cycle_items.contains(p)))
                             && let Some(item) = workspace.items.get_mut(&op.key.id)
                         {
                             item.membership = next.membership;
+                            moves.insert(op.key.id.clone(), moves.len());
                         }
                     }
                 }
             }
-            let moves = closing.iter().enumerate().map(|(i, op)| (op.key.id.clone(), i)).collect();
             for action in workspace.repair_tree_with_pending(&moves) {
                 if let crate::model::Op::Put(crate::model::Record::Item(item)) = action
                     && cycle_items.contains(&item.id)

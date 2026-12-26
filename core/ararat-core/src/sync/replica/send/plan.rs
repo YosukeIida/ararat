@@ -14,7 +14,7 @@ impl Intent {
         records::ordered_units(&edits, local, split_runs)
     }
 
-    fn part(&self, indices: &[usize]) -> Result<Self> {
+    pub(super) fn part(&self, indices: &[usize]) -> Result<Self> {
         let mut part = Self {
             id: crypto::random()?,
             plan: if self.plan == Plan::Archive { Plan::Archive } else { Plan::Packed },
@@ -203,7 +203,7 @@ impl Replica<'_> {
             }
             return Ok(None);
         }
-        if self.image.fold_returns(paced)? {
+        if self.image.fold_moves(local, paced)? {
             self.save()?;
         }
         let q = &self.image.queue;
