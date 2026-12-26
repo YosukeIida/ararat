@@ -135,3 +135,124 @@ fn deleting_a_folder_waits_for_the_move_out_but_not_the_reverse() {
     assert_eq!(world.macs[0].workspace.items[&moved].membership.parent.as_deref(), Some("home:pinned"));
     assert!(world.macs[0].workspace.items.contains_key(&extra));
 }
+
+#[test]
+fn deleted_tab_with_a_held_title() {
+    check_deleted_tab(Deletion::Title);
+}
+
+#[test]
+fn deleted_tab_with_a_held_url() {
+    check_deleted_tab(Deletion::Url);
+}
+
+#[test]
+fn deleted_and_restored_tab_with_a_held_title() {
+    check_deleted_tab(Deletion::RestoreTitle);
+}
+
+#[test]
+fn deleted_and_restored_tab_with_a_held_url() {
+    check_deleted_tab(Deletion::RestoreUrl);
+}
+
+#[test]
+fn deleted_split_pane_with_a_held_title() {
+    check_deleted_tab(Deletion::Split);
+}
+
+#[test]
+fn deleted_folder_with_a_held_title() {
+    check_deleted_tab(Deletion::Folder);
+}
+
+#[test]
+fn deleted_tab_leaves_the_other_hold_alone() {
+    check_deleted_tab(Deletion::TwoHolds);
+}
+
+#[derive(PartialEq)]
+enum Deletion {
+    Title,
+    Url,
+    RestoreTitle,
+    RestoreUrl,
+    Split,
+    Folder,
+    TwoHolds,
+}
+
+fn check_deleted_tab(case: Deletion) {
+    use ararat_core::model::{Hlc, SplitSide};
+    use ararat_core::sync::records::ItemBody;
+    use ararat_core::sync::replica::{Notice, RestoreLoss};
+    use ararat_core::sync::wire::{Key, Operation, Verb, hex};
+
+    let restored = matches!(case, Deletion::RestoreTitle | Deletion::RestoreUrl);
+    let edit_url = matches!(case, Deletion::Url | Deletion::RestoreUrl);
+    let two = case == Deletion::TwoHolds;
+    let mut world = World::with_members(3, 2);
+    let mac = &mut world.macs[0];
+    let id = mac.open_tab("https://deleted.test");
+    if case == Deletion::Split {
+        let sibling = mac.open_tab("https://pane.test");
+        mac.edit(|w| w.make_split(&id, &sibling, SplitSide::Left).unwrap().0);
+    }
+    if case == Deletion::Folder {
+        mac.edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, std::slice::from_ref(&id)).unwrap());
+    }
+    let other = mac.open_tab("https://other.test");
+    world.converge().unwrap();
+    let key = Key::v1("item", &id);
+    let mut original: ItemBody = serde_json::from_slice(&world.macs[0].shared()[&key]).unwrap();
+    let long = long_url();
+    if edit_url {
+        world.macs[0].edit(|w| w.set_tab_url(&id, &long).unwrap());
+    } else {
+        world.macs[0].edit(|w| w.rename_tab(&id, &long).unwrap());
+    }
+    if two {
+        world.macs[0].edit(|w| w.rename_tab(&other, &long).unwrap());
+    }
+    world.settle().unwrap();
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, if two { 2 } else { 1 });
+    world.reopen(0);
+    let mut deletes = vec![Operation { key: key.clone(), verb: Verb::Delete, body: None }];
+    if case == Deletion::Folder {
+        deletes.push(Operation { key: Key::v1("item", "folder"), verb: Verb::Delete, body: None });
+    }
+    world.publish_as(C, &[A, B, C], deletes);
+    if restored {
+        world.clock += 10;
+        original.membership.hlc = Hlc { millis: world.clock, counter: 0, node: hex(&device(&C)) };
+        let body = Some(serde_json::to_vec(&original).unwrap());
+        world.publish_as(C, &[A, B, C], vec![Operation { key: key.clone(), verb: Verb::Restore, body }]);
+    }
+    world.receive(0).unwrap();
+    world.reopen(0);
+    world.settle().unwrap();
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, u64::from(two));
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.items.contains_key(&id), restored);
+        if restored {
+            let item = &mac.workspace.items[&id];
+            assert!(item.title.is_none());
+            assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://deleted.test"));
+        }
+    }
+    assert!(world.macs[0].store().with_replica(|r| Ok(matches!(r.notices(),
+        [Notice::RestoreDiscarded { key: k, title, url: Some(url), reason: RestoreLoss::RemoteDeletion }]
+            if k == &key && (if edit_url { url } else { title }) == &long
+    ))).unwrap());
+    if two {
+        assert!(world.macs[0].workspace.items[&other].title.as_ref() == Some(&long));
+    }
+    let target = if restored { &id } else { &other };
+    if restored || two {
+        world.macs[0].edit(|w| w.rename_tab(target, "Fits").unwrap());
+    }
+    world.converge().unwrap();
+    if restored || two {
+        assert_eq!(world.macs[1].workspace.items[target].title.as_deref(), Some("Fits"));
+    }
+}
