@@ -1,10 +1,12 @@
 ---
 id: TASK-245
 title: 中断した導入の後，画面のワークスペースが空のままになる（最初の同期が届くまで）
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:08Z'
-labels: []
+updated_date: '2026-12-26T06:27:45Z'
+labels:
+  - unit:reload-after-install
 dependencies: []
 priority: medium
 ordinal: 251000
@@ -21,3 +23,9 @@ TASK-232 の調査（reports/small-screens-final.txt の 2）で見つかった�
 - [ ] #1 導入の途中で終了した後，オフラインで開いても，Space とタブがすぐに出る（復旧，ペアリング，作成，写しの置換）
 - [ ] #2 空のワークスペースへの編集が，導入した内容を上書きしない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（Codex）が始めた
+<!-- SECTION:NOTES:END -->

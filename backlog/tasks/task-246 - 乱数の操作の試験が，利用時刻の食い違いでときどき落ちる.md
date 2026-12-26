@@ -1,10 +1,12 @@
 ---
 id: TASK-246
 title: 乱数の操作の試験が，利用時刻の食い違いでときどき落ちる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:10Z'
-labels: []
+updated_date: '2026-12-26T06:27:46Z'
+labels:
+  - unit:activity-real-time
 dependencies: []
 priority: medium
 ordinal: 252000
@@ -22,3 +24,9 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 - [ ] #2 時計の進んだ Mac で，その経路が未来の時刻を共有しない
 - [ ] #3 同じ 20 種が合格する
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（Codex）が始めた
+<!-- SECTION:NOTES:END -->
