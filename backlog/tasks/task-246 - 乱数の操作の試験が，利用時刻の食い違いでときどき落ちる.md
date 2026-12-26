@@ -1,12 +1,12 @@
 ---
 id: TASK-246
 title: 乱数の操作の試験が，利用時刻の食い違いでときどき落ちる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:10Z'
-updated_date: '2026-12-26T10:58:02Z'
+updated_date: '2026-12-26T11:30:54Z'
 labels:
-  - unit:activity-real-time
+  - unit:activity-real-time-2
 dependencies: []
 priority: medium
 ordinal: 252000
@@ -39,4 +39,6 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 2026-12-26: 乱数の照合の 1 行は lost-restore の branch（ceefcfc5）に入れた．別に，収束の後に利用時刻だけの未送信の編集が 1 件残る失敗がある（種 2000219 は直す前でも 15 回中 7 回．2000214 は 82 回中 1 回）．タブは失われない
 
 2026-12-26: gate031（d5802648）の乱数 40 種は 39 種が合格．照合の問題は 0 件になった．残る 1 種（1099138．6 回中 3 回）は，利用時刻だけの未送信の編集が 1 件残る形（29933371 → 29933381 分．60 分未満の進みは最大 5 分ためて送る仕組みの所）．DB は data/gate031/db-1099138，中身は data/queue-dump.py で見られる．タブは失われない
+
+2026-12-26: 残り 2 件と，利用時刻だけが残る原因を activity-real-time-2（Codex）が始めた．preview.5 の後に統合する
 <!-- SECTION:NOTES:END -->
