@@ -5025,6 +5025,19 @@ fn resume_copy(stage: &str, pin: &str) {
         assert!(restored.review_replica_replacement(saved.clone(), copy.clone()).is_err());
         *copy.pins.lock().unwrap() = prior;
         assert!(!restored.replica_retired().unwrap_or(false));
+        if (stage, pin) == ("again", "newpin") {
+            let review = restored.review_replica_replacement(saved.clone(), copy.clone()).unwrap();
+            assert_eq!(review.reset.as_ref().unwrap().edits, 1);
+            assert!(tabs(&restored).contains(&created));
+            let mut new = restored.replace_replica_writer(saved, review, copy.clone()).unwrap();
+            for _ in 0..2 {
+                settle_copy(&restored, &copy, &mut new);
+                settle_copy(&a, &mac, &mut ka);
+            }
+            assert!(!tabs(&restored).contains(&created) && !tabs(&a).contains(&created));
+            split_test::same_contents(&a, &restored);
+            return;
+        }
         assert!(matches!(restored.review_replica_replacement(saved, copy.clone()),
             Err(CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. })));
         drop(restored);

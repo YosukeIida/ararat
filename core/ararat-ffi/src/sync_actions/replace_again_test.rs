@@ -436,7 +436,7 @@ fn collected_without_edits() {
 #[ignore]
 fn collected_with_a_queued_edit() {
     let (mut t, store) = below_boundary("queued");
-    t.refuses(store, &[]);
+    t.matches(store, 1, &[]);
     assert_eq!(urls(&t.s.a, "https://queued.test"), 1);
 }
 
@@ -445,7 +445,7 @@ fn collected_with_a_queued_edit() {
 fn collected_with_edits() {
     let (mut t, store) = below_boundary("clean");
     let made = [add_tab(&store, "https://second.test")];
-    t.refuses(store, &made);
+    t.matches(store, 1, &made);
 }
 
 fn visit(store: &WorkspaceStore) {
@@ -478,9 +478,9 @@ fn collected_with_a_renamed_tab() {
     visit(&store);
     let renamed = tabs(&store)[0].clone();
     store.rename_tab("w".into(), renamed.clone(), "Renamed".into()).unwrap();
-    t.refuses(store, &[renamed.clone()]);
+    t.matches(store, 1, &[]);
     let title = t.s.a.store.replica_local().unwrap().items.get(&renamed).unwrap().display_title().to_string();
-    assert_eq!(title, "Renamed");
+    assert_ne!(title, "Renamed");
 }
 
 #[test]
@@ -493,10 +493,13 @@ fn collected_edit_after_the_review() {
     let sent = t.admissions();
     let error = store.replace_replica_writer(t.s.kb.clone(), review.clone(), t.s.mac.clone()).err().unwrap();
     assert!(matches!(&error, CoreError::Sync { message, .. } if message == "Stale reset confirmation"), "{error}");
-    let error = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).err().unwrap();
-    assert!(matches!(&error, CoreError::Sync { message, .. } if message == "Writer replaced"), "{error}");
+    let review = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    assert_eq!(review.reset.as_ref().unwrap().edits, 1);
     assert_eq!(t.admissions(), sent);
-    t.s.rejoin(&store, false, "before-rejoin", &made);
+    t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    t.settle(&store);
+    assert!(!tabs(&store).contains(&made[0]));
+    t.delivered(&store, &[]);
 }
 
 #[test]
@@ -671,9 +674,13 @@ fn boundary_passes_after_the_review() {
     assert_eq!(t.admissions(), sent);
     assert!(tabs(&store).contains(&made));
     assert!(!store.replica_retired().unwrap_or(false));
-    let error = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).err().unwrap();
-    assert!(matches!(&error, CoreError::Sync { message, .. } if message == "Writer replaced"), "{error}");
-    t.s.rejoin(&store, false, "before-rejoin", &[made]);
+    let review = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    assert_eq!(review.reset.as_ref().unwrap().edits, 2);
+    assert!(tabs(&store).contains(&made));
+    t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    t.settle(&store);
+    assert!(!tabs(&store).contains(&made));
+    t.delivered(&store, &[]);
 }
 
 #[test]

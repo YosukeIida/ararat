@@ -390,8 +390,6 @@ public struct WorkspaceSyncStatus: Sendable {
             "Ararat couldn’t send this Mac’s edits. They’re still on this Mac. Click Retry to check again."
         case "Writer replaced":
             "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
-        case WorkspaceSyncStatus.outdatedCopy:
-            "This copy of your data is out of date and has unsent edits, so this Mac needs to join the sync group again. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."
         case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
             "The workspace changed. Choose Review Later, then open Review Workspace Merge and check your answers."
         case "Invalid schema-1 item membership", "Invalid record reference or membership clock at author's cut":
@@ -414,7 +412,6 @@ public struct WorkspaceSyncStatus: Sendable {
     }
 
     package static let historyConflict = "Sync stopped because the history conflicts with this Mac. Edits are saved here."
-    package static let outdatedCopy = "Outdated copy has unsent edits"
     package static let keysMissing = "This Mac doesn’t have the sync keys for this data. This can happen after you move to a new Mac. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group, or join with a recovery phrase."
     package var previousDevice: Data?
     package var earlierDevice: Data?
@@ -492,7 +489,7 @@ public struct WorkspaceSyncStatus: Sendable {
     }
 
     private var rosterDeparture: Bool {
-        error == "Signed roster no longer admits this device" || error == "Writer replaced" || error == Self.outdatedCopy
+        error == "Signed roster no longer admits this device" || error == "Writer replaced"
     }
 
     public var authorizationRefused: Bool {
@@ -1551,7 +1548,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                let saved = installedGroup, (try? retiredAfterReplacement(saved.replacement)) == true {
                 markRetired()
                 status.error = (try? store.replicaWriterIdentity(bytes: saved.credentials).removed) == true
-                    ? "Signed roster no longer admits this device" : replacedReason()
+                    ? "Signed roster no longer admits this device" : "Writer replaced"
                 emit(.status(status))
                 return
             }
@@ -2209,11 +2206,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         return device
     }
 
-    private func replacedReason() -> String {
-        guard status.earlierDevice != nil, let pending = try? store.replicaPending(), pending.edits > 0 else { return "Writer replaced" }
-        return WorkspaceSyncStatus.outdatedCopy
-    }
-
     private func markRetired() {
         status.earlierDevice = earlierEntry()
         status.resumingPairing = false
@@ -2269,8 +2261,6 @@ public final class WorkspaceSync: @unchecked Sendable {
         let kept = "Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, " + press
         let message: String
         switch reason {
-        case "Writer replaced":
-            message = replacedReason()
         case "Invalid prior content key":
             message = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. " + kept
         case "The copy has a pending rotation handoff":
