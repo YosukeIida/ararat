@@ -604,3 +604,192 @@ fn adding_a_pane_to_a_favorite_tab_places_the_split_last_in_pinned() {
         ws.check_tree().unwrap();
     }
 }
+
+struct MixedWorkspace {
+    ws: Workspace,
+    favorites: String,
+    pinned: String,
+    today: String,
+    favorite: String,
+    favorite_other: String,
+    today_tab: String,
+    pinned_tab: String,
+    folder: String,
+    folder_tab: String,
+}
+
+fn mixed_workspace() -> MixedWorkspace {
+    let mut ws = Workspace::default();
+    ws.create_space("window", "Work", "work").unwrap();
+    let favorites = ws.spaces[0].favorites.clone().unwrap();
+    let pinned = ws.spaces[0].pinned.clone();
+    let today = ws.spaces[0].today.clone();
+    let named = |ws: &mut Workspace, url: &str, name: &str| -> String {
+        ws.create_tab("window", url).unwrap();
+        let id = ws.selected("window").unwrap().to_string();
+        ws.rename_tab(&id, name).unwrap();
+        if let ItemKind::Tab { saved_title, .. } = &mut ws.items.get_mut(&id).unwrap().kind {
+            *saved_title = Some(name.into());
+        }
+        id
+    };
+    let favorite = named(&mut ws, "https://favorite.example/", "Favorite");
+    ws.move_item(&favorite, &favorites, 0, false).unwrap();
+    let favorite_other = named(&mut ws, "https://favorite-other.example/", "Favorite Other");
+    ws.move_item(&favorite_other, &favorites, 1, false).unwrap();
+    let today_tab = named(&mut ws, "https://today.example/", "Today");
+    let pinned_tab = named(&mut ws, "https://pinned.example/", "Pinned");
+    ws.move_item(&pinned_tab, &pinned, 0, false).unwrap();
+    let folder_tab = named(&mut ws, "https://foldered.example/", "Foldered");
+    let folder = "folder".to_string();
+    ws.create_folder(&folder, "Folder", &pinned, 1, std::slice::from_ref(&folder_tab)).unwrap();
+    MixedWorkspace {
+        ws,
+        favorites,
+        pinned,
+        today,
+        favorite,
+        favorite_other,
+        today_tab,
+        pinned_tab,
+        folder,
+        folder_tab,
+    }
+}
+
+#[test]
+fn a_favorite_and_a_pinned_or_today_tab_split_last_in_pinned_either_direction() {
+    for (other, favorite_shown) in [
+        ("today", true),
+        ("pinned", true),
+        ("folder", true),
+        ("today", false),
+        ("pinned", false),
+        ("folder", false),
+    ] {
+        for side in [SplitSide::Left, SplitSide::Right] {
+            let MixedWorkspace {
+                mut ws,
+                favorites,
+                pinned,
+                today,
+                favorite,
+                favorite_other,
+                today_tab,
+                pinned_tab,
+                folder,
+                folder_tab,
+            } = mixed_workspace();
+            let other_id = match other {
+                "today" => today_tab,
+                "pinned" => pinned_tab,
+                _ => folder_tab,
+            };
+            let (target, dragged) = if favorite_shown {
+                (favorite.clone(), other_id)
+            } else {
+                (other_id, favorite.clone())
+            };
+            ws.select_item("window", &target).unwrap();
+            let before = ws.clone();
+            let windows = ws.windows.clone();
+            let dragged_before = ws.items[&dragged].clone();
+            let target_before = ws.items[&target].clone();
+            let (ops, change) = replayed_split(&mut ws, |ws| ws.make_split(&dragged, &target, side));
+            let split = change.split;
+            let item_ops: Vec<_> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Put(ararat_core::model::Record::Item(item)) => Some(item.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(item_ops.len(), 3);
+            assert!(item_ops.contains(&split.as_str()));
+            assert!(item_ops.contains(&dragged.as_str()));
+            assert!(item_ops.contains(&target.as_str()));
+            assert_eq!(ws.items[&split].membership.parent.as_deref(), Some(pinned.as_str()));
+            assert_eq!(children(&ws, &pinned).last().map(String::as_str), Some(split.as_str()));
+            assert!(ws.items.contains_key(&folder));
+            assert_eq!(ws.items[&folder].membership.parent.as_deref(), Some(pinned.as_str()));
+            let expected = match side {
+                SplitSide::Left => vec![dragged.clone(), target.clone()],
+                SplitSide::Right => vec![target.clone(), dragged.clone()],
+            };
+            assert_eq!(children(&ws, &split), expected);
+            assert_eq!(
+                ws.split_factors(&split).unwrap(),
+                vec![(expected[0].clone(), 0.5), (expected[1].clone(), 0.5)]
+            );
+            assert_eq!(children(&ws, &favorites), vec![favorite_other.clone()]);
+            if other == "today" {
+                assert!(children(&ws, &today).is_empty());
+            }
+            for (id, prior) in [(&dragged, &dragged_before), (&target, &target_before)] {
+                let after = &ws.items[id];
+                assert_eq!(after.kind, prior.kind);
+                assert_eq!(after.title, prior.title);
+                assert_eq!(after.profile_id, prior.profile_id);
+                assert_eq!(after.lifecycle, prior.lifecycle);
+            }
+            assert_eq!(ws.windows, windows);
+            assert_eq!(ws.selected("window"), Some(target.as_str()));
+            let pinned_children = children(&ws, &pinned);
+            let split_children = children(&ws, &split);
+            let split_order = ws.items[&split].membership.order.clone();
+            let mut archived = ws.clone();
+            replayed(&mut archived, |ws| ws.archive_item(&split));
+            assert!(archived.is_archived(&split));
+            assert!(archived.archive().iter().any(|item| item.id == split));
+            replayed(&mut archived, |ws| ws.restore_item("window", &split));
+            assert_eq!(archived.items[&split].membership.parent.as_deref(), Some(pinned.as_str()));
+            assert_eq!(archived.items[&split].membership.order, split_order);
+            assert_eq!(children(&archived, &pinned), pinned_children);
+            assert_eq!(children(&archived, &split), split_children);
+            assert_eq!(children(&archived, &favorites), vec![favorite_other.clone()]);
+            assert_eq!(before.items.len() + 1, ws.items.len());
+            ws.check_tree().unwrap();
+            archived.check_tree().unwrap();
+        }
+    }
+}
+
+#[test]
+fn favorite_mixed_splits_refuse_today_pinned_other_space_folders_and_split_members() {
+    let MixedWorkspace {
+        mut ws,
+        favorite,
+        today_tab,
+        pinned_tab,
+        folder,
+        folder_tab,
+        ..
+    } = mixed_workspace();
+    refused_split(&mut ws, |ws| ws.make_split(&today_tab, &pinned_tab, SplitSide::Right));
+    refused_split(&mut ws, |ws| ws.make_split(&pinned_tab, &today_tab, SplitSide::Left));
+    refused_split(&mut ws, |ws| ws.make_split(&today_tab, &folder_tab, SplitSide::Right));
+    refused_split(&mut ws, |ws| ws.make_split(&folder_tab, &today_tab, SplitSide::Left));
+    refused_split(&mut ws, |ws| ws.make_split(&favorite, &folder, SplitSide::Right));
+    refused_split(&mut ws, |ws| ws.make_split(&folder, &favorite, SplitSide::Left));
+    ws.create_space("window", "Other", "other").unwrap();
+    ws.create_tab("window", "https://other.example/").unwrap();
+    let other_tab = ws.selected("window").unwrap().to_string();
+    refused_split(&mut ws, |ws| ws.make_split(&favorite, &other_tab, SplitSide::Left));
+    refused_split(&mut ws, |ws| ws.make_split(&other_tab, &favorite, SplitSide::Right));
+
+    let mut member = mixed_workspace();
+    let pinned_tab = member.pinned_tab.clone();
+    replayed_split(&mut member.ws, |ws| ws.add_split_pane(&pinned_tab, SplitSide::Right));
+    let before = member.ws.clone();
+    let error = member.ws.make_split(&member.favorite, &pinned_tab, SplitSide::Right).unwrap_err();
+    assert_eq!(error.0, "a split holds rows of one list");
+    assert_eq!(member.ws, before);
+
+    let mut shown = mixed_workspace();
+    let today_tab = shown.today_tab.clone();
+    replayed_split(&mut shown.ws, |ws| ws.add_split_pane(&today_tab, SplitSide::Right));
+    let before = shown.ws.clone();
+    let error = shown.ws.make_split(&today_tab, &shown.favorite, SplitSide::Right).unwrap_err();
+    assert_eq!(error.0, "a split holds rows of one list");
+    assert_eq!(shown.ws, before);
+}

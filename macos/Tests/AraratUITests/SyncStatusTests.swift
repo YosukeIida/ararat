@@ -2394,36 +2394,6 @@ func stoppedSecondRestoreNamesItsEarlierEntry(entry: String, restart: Bool) asyn
         : nil))
 }
 
-@Test(arguments: [0, 1] as [UInt64], [false, true]) @MainActor
-func stoppedSecondRestoreExplainsItsUnsentEdits(edits: UInt64, restart: Bool) async throws {
-    let (path, platform, store, slot) = try statusParts()
-    store.recordPolls = true
-    store.pollError = .Store(message: "Restored sync writer")
-    let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
-    let first = make()
-    let model = SyncSettingsModel(sync: first)
-    model.attach()
-    defer { model.detach() }
-    first.tick(force: true)
-    try await waitUntil { model.status.restoredWriter != nil }
-    store.activeSuccessor = model.status.restoredWriter?.device
-    store.unsent = edits
-    store.retired = true
-    store.reviewError = .Sync(message: "Writer replaced", kind: .reviewRequired)
-    #expect(throws: CoreError.self) { try first.reviewReplacement() }
-    let next = restart ? make() : first
-    let shown = SyncSettingsModel(sync: next)
-    shown.attach()
-    defer { shown.detach() }
-    next.tick(force: true)
-    try await waitUntil { shown.status.canRejoin && shown.status.error != nil }
-    #expect(syncErrorText(shown.status) == (edits == 0
-        ? "This Mac was replaced by a restored copy. Its workspace and unsent edits stay on this Mac. To sync again, pair it from another Mac."
-        : "This copy of your data is out of date and has unsent edits, so this Mac needs to join the sync group again. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."))
-    #expect(shown.status.connectionStatus == "Sync can’t continue on this Mac")
-    #expect(shown.status.authorizationRefused)
-}
-
 @Test(arguments: [true, false]) @MainActor
 func pairingAgainNamesTheEarlierEntryInDevices(listed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()

@@ -1,10 +1,12 @@
 ---
 id: TASK-236
 title: 長すぎて保留の編集が，相手がその項目を消して作り直した後も，送信待ちに残り続ける
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T00:08:22Z'
-labels: []
+updated_date: '2026-12-26T03:20:10Z'
+labels:
+  - unit:stuck-held-edit
 dependencies: []
 priority: medium
 ordinal: 242000
