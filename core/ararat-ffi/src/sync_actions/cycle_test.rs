@@ -9955,6 +9955,10 @@ fn late_switch(second: bool) {
 #[ignore]
 fn late_switch_phrase_is_not_announced_again_once_seen() { late_switch(false); }
 
+#[test]
+#[ignore]
+fn late_switch_during_a_second_change_announces_the_new_phrase() { late_switch(true); }
+
 fn flip_rotation_record(path: &std::path::Path, at: usize) {
     let db = rusqlite::Connection::open(path).unwrap();
     let mut record: Vec<u8> = db
