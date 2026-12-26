@@ -414,10 +414,12 @@ public struct WorkspaceSyncStatus: Sendable {
     package static let historyConflict = "Sync stopped because the history conflicts with this Mac. Edits are saved here."
     package static let keysMissing = "This Mac doesn’t have the sync keys for this data. This can happen after you move to a new Mac. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group, or join with a recovery phrase."
     package var previousDevice: Data?
+    package var earlierDevice: Data?
     package var phraseChanged = false
     public var devices: [SyncDeviceStatus] = [] {
         didSet {
             if let previousDevice, !devices.contains(where: { $0.id == previousDevice }) { self.previousDevice = nil }
+            if let earlierDevice, !devices.contains(where: { $0.id == earlierDevice }) { self.earlierDevice = nil }
             if Set(oldValue.map(\.id)) != Set(devices.map(\.id)) { invitationNotice = nil }
         }
     }
@@ -1251,6 +1253,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.canCancelRecovery = false
             emit(.status(status))
             let previous = try !cancel && keysMissing() ? store.missingKeyWriter() : nil
+            let earlier = cancel ? nil : earlierEntry()
             let step: SyncReplicaRecoveryStep
             if cancel { step = try store.cancelReplicaRecovery(platform: platform) }
             else if retry { step = try store.retryReplicaRecovery(platform: platform) }
@@ -1274,6 +1277,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             case .installed:
                 status = WorkspaceSyncStatus()
                 status.previousDevice = previous
+                status.earlierDevice = earlier
                 status.recovery = .installed
                 resumed = true
                 nextSync = .now
@@ -2133,10 +2137,12 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         }
         let previous = try slot.hasSaved(.rejoin) && slot.read(.group) == nil ? store.missingKeyWriter() : nil
+        let earlier = earlierEntry()
         try group.installReplica(workspace: store, backup: backup, approval: preview.approval,
                                  choices: choices, platform: platform)
         try finishRejoin()
         status.previousDevice = previous
+        status.earlierDevice = earlier
     }
 
     public struct CopyReset: Sendable, Codable, Equatable {
@@ -2170,7 +2176,16 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
+    private func earlierEntry() -> Data? {
+        guard store.replicaActive(), let data = try? slot.read(.group),
+              let saved = try? JSONDecoder().decode(SavedGroup.self, from: data),
+              let device = try? syncCredentialDevice(bytes: saved.credentials),
+              (try? store.activeReplicaReplacement()) == device else { return nil }
+        return device
+    }
+
     private func markRetired() {
+        status.earlierDevice = earlierEntry()
         status.resumingPairing = false
         status.setupAvailable = false
         refreshedReplacement = nil
@@ -2203,8 +2218,9 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func replacementFailure(_ error: Error) -> Error {
         guard let failure = error as? CoreError, let reason = failure.storeMessage else { return error }
+        let button = status.replacing ? "Resume Replacement" : "Review Replacement…"
         if case .Sync(_, .replacementHistoryNotCovered) = failure {
-            return CoreError.Sync(message: "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing.", kind: .replacementHistoryNotCovered)
+            return CoreError.Sync(message: "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing. To sync again, remove this Mac under Devices on another Mac, then click \(button) here and pair it.", kind: .replacementHistoryNotCovered)
         }
         if case let .Sync(_, .relayBusy(seconds)) = failure {
             let message: String
@@ -2215,7 +2231,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             return CoreError.Sync(message: message, kind: .relayBusy(retryAfter: seconds))
         }
-        let button = status.replacing ? "Resume Replacement" : "Review Replacement…"
         if reason.hasPrefix("store failed: ") {
             return invalid(reason.dropFirst("store failed: ".count).replacingOccurrences(of: "click Retry", with: "click \(button)")
                 .replacingOccurrences(of: "Retry will", with: "\(button) will"))
@@ -2230,7 +2245,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             message = "This copy of your data was made while the recovery phrase was changing, so this Mac can’t resume sync with it. " + kept
         case "Invalid reset root", "Stale sync writer", "Stale reset confirmation",
              "The local or remote inputs need a new preview approval",
-             "Replacement head changed", "Missing replacement rotation proofs", "Unknown roster revision":
+             "Missing replacement rotation proofs", "Unknown roster revision":
             message = "The sync group changed. Try again."
         case "Sync stopped pending reset", "Conflicting sync history",
              "Invalid replacement rotation", "Invalid replacement history",

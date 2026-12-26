@@ -233,7 +233,15 @@ extension WorkspaceSyncStatus {
         return "The recovery phrase changed after this backup was made. Check that you have the current phrase in Sync settings."
     }
 
+    var earlierEntryNotice: String? {
+        guard canRejoin, let earlierDevice else { return nil }
+        return "This Mac’s earlier entry (\(SyncDeviceList.shortID(earlierDevice))) is still in the group. On another Mac, remove it under Devices. If the group already has 8 Macs, do this before you pair. If you join with a recovery phrase, select this entry in the list instead."
+    }
+
     var movedNotice: String? {
+        if let earlierDevice, devices.contains(where: { $0.id == earlierDevice && !$0.own }) {
+            return "This Mac’s earlier entry (\(SyncDeviceList.shortID(earlierDevice))) is still in the group. Remove it under Devices."
+        }
         guard let id = previousDevice, devices.contains(where: { $0.id == id && !$0.own }) else { return nil }
         return "If you no longer use your previous Mac (\(SyncDeviceList.shortID(id))), remove it under Devices."
     }

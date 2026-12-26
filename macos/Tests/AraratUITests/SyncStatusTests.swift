@@ -126,6 +126,8 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var activeSuccessor: Data?
     override func activeReplicaReplacement() throws -> Data? { activeSuccessor }
     override func replicaRetired() throws -> Bool { retired }
+    var rejoined = false
+    override func replicaInstalled(bytes: Data) throws -> Bool { try rejoined || super.replicaInstalled(bytes: bytes) }
     var rotationReads = 0
     override func replicaRotationStatus(bytes: Data) throws -> SyncReplicaRotation {
         rotationReads += 1
@@ -1966,6 +1968,10 @@ private final class ChangingJoin: SyncGroupAction, @unchecked Sendable {
     var change: (@Sendable () throws -> Void)?
     var removeAnswers = false
     var changesRemaining = 0
+    var installed: (() -> Void)?
+    override func deployment() -> SyncDeployment {
+        SyncDeployment(origin: "https://relay.test", generation: Data(count: 16), operator: Data(count: 32))
+    }
     override func joinReplicaPreview(workspace: WorkspaceStore, backup: String, choices: String,
                                      platform: SyncPlatform) throws -> SyncInitialPreview {
         requests.append(choices)
@@ -1982,6 +1988,7 @@ private final class ChangingJoin: SyncGroupAction, @unchecked Sendable {
             try change()
             throw CoreError.Sync(message: "The local or remote inputs need a new preview approval", kind: .joinChanged)
         }
+        installed?()
     }
 }
 
@@ -2345,6 +2352,86 @@ func secondRestoreReviewText(reason: String) async throws {
     }
 }
 
+@MainActor private func markerText(_ id: String, _ model: SyncSettingsModel) -> String? {
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    host.frame = NSRect(x: 0, y: 0, width: 700, height: 1400)
+    host.layoutSubtreeIfNeeded()
+    func find(_ view: NSView) -> String? {
+        if let marker = view as? SettingsMarkerView, marker.identifier?.rawValue == id { return marker.text }
+        return view.subviews.compactMap(find).first
+    }
+    return find(host)
+}
+
+@Test(arguments: ["listed", "removed", "replaced"], [false, true]) @MainActor
+func stoppedSecondRestoreNamesItsEarlierEntry(entry: String, restart: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.pollError = .Store(message: "Restored sync writer")
+    let make = { WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}) }
+    let first = make()
+    let model = SyncSettingsModel(sync: first)
+    model.attach()
+    defer { model.detach() }
+    first.tick(force: true)
+    try await waitUntil { model.status.restoredWriter != nil }
+    #expect(model.status.earlierEntryNotice == nil)
+    let own = try #require(model.status.restoredWriter?.device)
+    store.activeSuccessor = entry == "listed" ? own : entry == "replaced" ? Data(repeating: 9, count: 32) : nil
+    store.retired = true
+    store.reviewError = .Sync(message: "Writer replaced", kind: .reviewRequired)
+    #expect(throws: CoreError.self) { try first.reviewReplacement() }
+    let next = restart ? make() : first
+    let shown = SyncSettingsModel(sync: next)
+    shown.attach()
+    defer { shown.detach() }
+    next.tick(force: true)
+    try await waitUntil { shown.status.canRejoin }
+    #expect(markerText("sync-join", shown) != nil)
+    let id = own.prefix(5).map { String(format: "%02x", $0) }.joined()
+    #expect(markerText("sync-earlier-entry", shown) == (entry == "listed"
+        ? "This Mac’s earlier entry (\(id)) is still in the group. On another Mac, remove it under Devices. If the group already has 8 Macs, do this before you pair. If you join with a recovery phrase, select this entry in the list instead."
+        : nil))
+}
+
+@Test(arguments: [true, false]) @MainActor
+func pairingAgainNamesTheEarlierEntryInDevices(listed: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.retired = true
+    let credentials = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.group))).credentials
+    let own = try syncCredentialDevice(bytes: credentials)
+    store.activeSuccessor = own
+    let backup = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("before.sqlite").path
+    try store.initialSyncBackup(path: backup)
+    try slot.save(JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: backup, creator: false, replica: true)), as: .rejoin)
+    let group = ChangingJoin(noHandle: .init())
+    group.installed = {
+        store.retired = false
+        store.activeSuccessor = nil
+        store.rejoined = true
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
+                             restoreGroup: { _, _ in group }, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.setupAvailable }
+    model.refreshPreview(SyncSettingsChoices())
+    try await waitUntil { model.preview != nil && !model.busy }
+    #expect(model.error == nil)
+    model.approvePreview()
+    try await waitUntil { !model.busy && model.status.active }
+    #expect(model.error == nil)
+    #expect(model.status.earlierDevice == own)
+    var status = model.status
+    status.devices = [SyncDeviceStatus(id: listed ? own : Data(repeating: 9, count: 32), revision: 2, own: false, joinedWithPhrase: false)]
+    let id = own.prefix(5).map { String(format: "%02x", $0) }.joined()
+    #expect(status.movedNotice == (listed ? "This Mac’s earlier entry (\(id)) is still in the group. Remove it under Devices." : nil))
+    #expect(status.earlierEntryNotice == nil)
+}
+
 @Test @MainActor
 func manualReplacementRetry() async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -2359,7 +2446,7 @@ func manualReplacementRetry() async throws {
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick()
     try await waitUntil { model.status.restoredWriter != nil }
-    let history = "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing."
+    let history = "Ararat couldn’t verify all the changes this Mac had already seen. Sync is paused. Keep your backup and check your latest edits on another Mac before continuing. To sync again, remove this Mac under Devices on another Mac, then click Review Replacement… here and pair it."
     store.reviewError = .Sync(message: "Missing verified manifest", kind: .replacementHistoryNotCovered)
     #expect(throws: CoreError.self) { try sync.reviewReplacement() }
     try await waitUntil { model.status.failureKind == .replacementHistoryNotCovered }
@@ -2452,7 +2539,7 @@ func failedReplacementChecksExplainHowToSyncAgain() async throws {
                                ("Invalid reset root", changed), ("Stale sync writer", changed),
                                ("Sync stopped pending reset", text), ("Conflicting sync history", text),
                                ("database or disk is full", "database or disk is full"), ("Relay request failed", "Relay request failed"),
-                               ("Replacement head changed", changed), ("Missing replacement rotation proofs", changed), ("Unknown roster revision", changed),
+                               ("Missing replacement rotation proofs", changed), ("Unknown roster revision", changed),
                                ("Missing verified manifest", fallback), ("Invalid saved sync state", fallback), ("Relay returned HTTP 404", "Relay returned HTTP 404"),
                                ("store failed: Restore the missing profile folder “Sync-1” in User Data, then click Retry.", "Restore the missing profile folder “Sync-1” in User Data, then click Resume Replacement."),
                                ("store failed: A new profile folder disappeared or is no longer empty. Retry will create fresh folders.", "A new profile folder disappeared or is no longer empty. Resume Replacement will create fresh folders."),
