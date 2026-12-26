@@ -1288,9 +1288,6 @@ impl Store {
             let device = digest(&crypto::public_key(&client.signing));
             if replica.later_writer(epoch.roster(), device).is_some() {
                 let (review, _) = replica.replaceable_pin(client, epoch, content, old_content)?;
-                if review.is_some_and(|r| r.edits > 0) {
-                    return Err(invalid("The copy has unsent edits below the collection boundary"));
-                }
                 return Ok((device, review));
             }
             let cut = replica.copy_cut(client, epoch, content, None)?;
