@@ -203,9 +203,8 @@ impl Replica<'_> {
             }
             return Ok(None);
         }
-        if self.image.returns_to_original_parent()? {
-            let (removed, _) = self.image.rebase_held(local)?;
-            self.persist(Change::Rebase(removed))?;
+        if self.image.fold_returns()? {
+            self.save()?;
         }
         let q = &self.image.queue;
         let Some(first) = q.front() else {

@@ -182,27 +182,55 @@ impl Image {
                 .any(|op| op.key == key && op.verb == Verb::Delete)
     }
 
-    fn returns_to_original_parent(&self) -> Result<bool> {
-        let Some(first) = self.queue.front() else { return Ok(false) };
-        if !matches!(first.action, Action::Edit) || !matches!(first.plan, Plan::Open) { return Ok(false); }
-        for (op, before) in first.ops.iter().zip(&first.before) {
-            if op.key.kind != "item" || op.verb != Verb::Put { continue; }
-            let (Some(old), Some(new)) = (item_body(&op.key, before.as_deref())?, item_body(&op.key, op.body.as_deref())?) else { continue };
-            let base = old.membership.parent;
-            if new.membership.parent == base { continue; }
-            let mut current = op.body.clone();
-            for intent in self.queue.iter().skip(1) {
-                if !matches!(intent.action, Action::Edit) || !matches!(intent.plan, Plan::Open) || intent.expires != 0 { return Ok(false); }
-                for (next, before) in intent.ops.iter().zip(&intent.before) {
-                    if next.key != op.key || next.verb != Verb::Put { continue; }
-                    if current != *before { return Ok(false); }
-                    let Some(body) = item_body(&next.key, next.body.as_deref())? else { continue };
-                    current = next.body.clone();
-                    if body.membership.parent == base { return Ok(true); }
+    fn fold_returns(&mut self) -> Result<bool> {
+        let mut changes: BTreeMap<_, (_, Vec<_>)> = BTreeMap::new();
+        for (i, intent) in self.queue.iter().enumerate() {
+            if !matches!(intent.action, Action::Edit) || intent.plan != Plan::Open || intent.expires != 0 { break; }
+            for (j, op) in intent.ops.iter().enumerate() {
+                if op.key.kind != "item" { continue; }
+                if let Some((_, rows)) = changes.get_mut(&op.key) {
+                    rows.push((i, j));
+                } else if i == 0 && op.verb == Verb::Put
+                    && let Some(old) = item_body(&op.key, intent.before[j].as_deref())?
+                    && item_body(&op.key, op.body.as_deref())?.is_some_and(|new| new.membership.parent != old.membership.parent)
+                {
+                    changes.insert(op.key.clone(), (old.membership.parent, vec![(i, j)]));
                 }
             }
+            if changes.is_empty() { break; }
         }
-        Ok(false)
+        let mut removed = BTreeSet::new();
+        for (key, (base, rows)) in changes {
+            let (start, index) = rows[0];
+            let first = &self.queue[start];
+            let mut current = &first.ops[index].body;
+            let mut end = 0;
+            for &(i, j) in &rows[1..] {
+                let next = &self.queue[i];
+                let op = &next.ops[j];
+                if op.verb != Verb::Put || current != &next.before[j] { break; }
+                current = &op.body;
+                if item_body(&key, current.as_deref())?.is_some_and(|new| new.membership.parent == base) {
+                    end = i;
+                }
+            }
+            for &(i, j) in rows.iter().skip(1).take_while(|(i, _)| *i <= end) {
+                let (head, tail) = self.queue.make_contiguous().split_at_mut(i);
+                let (first, next) = (&mut head[start], &mut tail[0]);
+                first.ops[index].body = next.ops[j].body.take();
+                first.inherit_edits(next, j, index);
+                first.references.extend_from_slice(&next.references);
+                first.id = crypto::random()?;
+                removed.insert((i, j));
+            }
+        }
+        if removed.is_empty() { return Ok(false); }
+        for (i, j) in removed.into_iter().rev() {
+            self.queue[i].remove_op(j);
+            self.queue[i].id = crypto::random()?;
+        }
+        self.queue.retain(|i| !matches!(i.action, Action::Edit) || !i.ops.is_empty());
+        Ok(true)
     }
 
     fn rebased_edit(&self, op: &Operation, before: Option<Vec<u8>>, shared: Option<&[u8]>) -> Result<records::Edit> {

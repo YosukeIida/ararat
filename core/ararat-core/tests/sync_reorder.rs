@@ -585,3 +585,16 @@ fn a_recreated_page_keeps_its_oversized_title_until_the_user_shortens_it() {
         assert_eq!(mac.workspace.items[&recreated].title.as_deref(), Some("Fits"));
     }
 }
+
+#[test]
+fn returning_to_the_original_parent_does_not_pack_unrelated_edits() {
+    let (mut world, moved, _) = three_spaces_tab();
+    move_away_and_back(&mut world, &moved, false);
+    for i in 0..12 {
+        world.macs[0].edit(|w| w.create_folder(&format!("f{i}"), "F", "start:pinned", 0, &[]).unwrap());
+    }
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    let pending = world.macs[0].store().with_replica(|r| Ok(r.send_status()?.pending)).unwrap();
+    assert_eq!(pending.items, 12);
+    assert_eq!(pending.sealed, 2);
+}
