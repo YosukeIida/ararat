@@ -290,7 +290,11 @@ fn kept_rejoin(phrase: bool, count: usize) {
                 let hidden = v
                     .items
                     .values()
-                    .filter(|i| i.profile_id == Some(old) && !v.is_archived(&i.id))
+                    .filter(|i| {
+                        !matches!(i.kind, ItemKind::Container)
+                            && i.profile_id == Some(old)
+                            && !v.is_archived(&i.id)
+                    })
                     .count();
                 assert_eq!(tabs_at(&peer, "example.com/articles"), count);
                 assert_eq!(
