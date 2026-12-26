@@ -195,6 +195,12 @@ final class ProfileDeleteCheck {
                 && probe?.renderedProfileLabel(uncreated) == expectedTitles[2] && probe?.profileDeleteEnabled(uncreated) == true
         }
         try record("return_cancels", true)
+        if fixture.scenario == .live {
+            let folder = fixture.profile.appendingPathComponent(uncreated)
+            try files.createDirectory(at: folder.appendingPathComponent("Ararat Tab History"), withIntermediateDirectories: true)
+            try Data(String(repeating: "a", count: 32).utf8).write(to: folder.appendingPathComponent("Ararat Tab History Generation"))
+            try record("history_without_registration", !deletion.engine.regularDirectories().contains(uncreated))
+        }
         try await confirm(uncreated)
         try await outcome(.deleted(uncreated, label))
         try await wait("uncreated profile directory removed", timeout: 38) { !profileExists(uncreated) }

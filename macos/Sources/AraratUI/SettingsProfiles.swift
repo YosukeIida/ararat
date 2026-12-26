@@ -292,7 +292,7 @@ private struct SettingsProfileCard: View {
                 if !spaces.isEmpty {
                     let reason = "Spaces in this profile (\(spaces.count)): \(spaces.map(\.title).joined(separator: ", "))"
                     Text(reason)
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                         .background(SettingsMarker(id: "profile-delete-spaces-" + profile.directory, text: reason))
                     Button("Manage Spaces") { model.navigate(.spaces) }.buttonStyle(.link)
                         .background(SettingsMarker(id: "profile-manage-spaces-" + profile.directory))

@@ -584,7 +584,14 @@ impl Drop for Store {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WORKSPACE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn load(conn: &Connection) -> Result<Workspace, StoreError> {
+    #[cfg(test)]
+    WORKSPACE_LOADS.set(WORKSPACE_LOADS.get() + 1);
     let mut workspace = Workspace::default();
     let mut stmt = conn.prepare("SELECT kind, id, body FROM records")?;
     let mut rows = stmt.query([])?;

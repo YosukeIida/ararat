@@ -197,7 +197,7 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
     func controlTextDidChange(_ notification: Notification) { refresh() }
     private func refresh() { create.isEnabled = !submitting && !name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     @objc private func submit() {
-        let value = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = name.nameForSaving.trimmingCharacters(in: .whitespacesAndNewlines)
         guard active, !submitting, !value.isEmpty else { return }
         submitting = true
         name.isEditable = false

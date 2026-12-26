@@ -159,6 +159,7 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     #expect(sheet.informativeText.contains("Saved files stay. This cannot be undone."))
     #expect(sheet.window.defaultButtonCell?.title == "Cancel")
     #expect(sheet.buttons.last?.hasDestructiveAction == true)
+    #expect(sheet.buttons.last?.title == "Delete Profile")
     func key(_ code: UInt16, characters: String, in window: NSWindow) throws -> NSEvent {
         try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                      timestamp: ProcessInfo.processInfo.systemUptime,
@@ -192,6 +193,8 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     model.update(snapshot: snapshot)
     model.requestProfileDeletion?(named)
     #expect(alert?.informativeText.contains("Archived tabs stay in Archive.") == true)
+    #expect(alert?.messageText == "Delete data for ‘Work’ from this Mac?")
+    #expect(alert?.buttons.last?.title == "Delete Data")
     #expect(alert?.window.defaultButtonCell?.title == "Cancel")
     answer?(.alertFirstButtonReturn)
     #expect(confirmed == [preview])
@@ -272,4 +275,30 @@ func profileDeletionDeadEndCreatesASpaceInARegisteredOtherProfile() async throws
     #expect(throws: CoreError.self) {
         try store.createSpaceInProfile(windowId: windowID, name: "Blocked", spaceId: "blocked", directory: "Default")
     }
+}
+
+@Test @MainActor
+func settingsNamePasteNeverLaysOutTheDiscardedText() throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 180, height: 28),
+                          styleMask: [], backing: .buffered, defer: false)
+    let field = NameField(frame: window.contentLayoutRect)
+    field.cell?.isScrollable = true
+    window.contentView = field
+    defer { window.contentView = nil }
+    window.makeFirstResponder(field)
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    let storage = try #require(editor.textStorage)
+    let observer = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification,
+                                                          object: storage, queue: nil) { _ in
+        MainActor.assumeIsolated {
+            #expect(editor.string.utf8.count <= 4096)
+        }
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    pasteboard.setString(String(repeating: "a", count: 1_049_000), forType: .string)
+    _ = editor.readSelection(from: pasteboard, type: .string)
+    #expect(editor.string == String(repeating: "a", count: 4096))
 }

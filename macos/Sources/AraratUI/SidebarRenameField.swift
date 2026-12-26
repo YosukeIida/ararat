@@ -31,7 +31,7 @@ final class SidebarRenameField: NameField, NSTextFieldDelegate {
         if !commit || stringValue.trimmingCharacters(in: .whitespacesAndNewlines) == originalTitle { dismiss(); return }
         deferredFocus.cancel()
         submitting = true
-        save(stringValue) { [weak self, weak origin = window] success in
+        save(nameForSaving) { [weak self, weak origin = window] success in
             guard let self else { return }
             self.submitting = false
             if success { self.dismiss() }

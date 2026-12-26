@@ -44,6 +44,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
     private var needsGrouping = true
     private var listRows: [ListRow] = []
     private var tableRows: [ListRow] = []
+    private var stackedProfiles = false
     private var entryRows: [Int] = []
     private var renderedDay: Date?
     private var needsReload = true
@@ -137,6 +138,24 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         table.delegate = self
         table.navigate = { [weak self] event in self?.navigateTable(with: event) ?? false }
         table.didLayout = { [weak self] in self?.restoreVisibleFocus() }
+        table.didResize = { [weak self] in
+            guard let self else { return }
+            let stacked = table.frame.width < 256
+            if stackedProfiles != stacked {
+                stackedProfiles = stacked
+                var profiles = IndexSet()
+                for index in tableRows.indices.reversed() {
+                    guard case .summary = tableRows[index] else { break }
+                    profiles.insert(index)
+                }
+                if !profiles.isEmpty {
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0
+                        table.noteHeightOfRows(withIndexesChanged: profiles)
+                    }
+                }
+            }
+        }
         search.tabTarget = { [weak self] in self?.firstFocusTarget() }
         back.previousTarget = { [weak self] in
             guard let self else { return nil }
@@ -407,7 +426,8 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         if case .entry = tableRows[row] { return true }; return false
     }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        tableRows[row].isHeading ? SidebarMetrics.archiveHeadingHeight : SidebarMetrics.archiveRowPitch
+        if stackedProfiles, case .summary = tableRows[row] { return 128 }
+        return tableRows[row].isHeading ? SidebarMetrics.archiveHeadingHeight : SidebarMetrics.archiveRowPitch
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         switch tableRows[row] {
@@ -833,8 +853,10 @@ private final class ArchiveSearchField: NSSearchField {
 final class ArchiveTableView: NSTableView {
     var navigate: ((NSEvent) -> Bool)?
     var didLayout: (() -> Void)?
+    var didResize: (() -> Void)?
     override func keyDown(with event: NSEvent) { if navigate?(event) != true { super.keyDown(with: event) } }
     override func layout() { super.layout(); didLayout?() }
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); didResize?() }
 }
 private final class ArchiveProfileButton: SidebarDockButton {
     var navigate: ((Bool) -> Void)?
@@ -852,7 +874,22 @@ private final class ArchiveProfileRow: NSView {
     let button = ArchiveProfileButton(title: "New Space…", target: nil, action: nil)
     private let name = NSTextField(labelWithString: "")
     private let count = NSTextField(labelWithString: "")
-    private let hint = NSTextField(labelWithString: "To restore tabs, choose New Space… first.")
+    private let hint = NSTextField(wrappingLabelWithString: "To restore tabs, choose New Space… first.")
+    private lazy var inline = [
+        name.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -SidebarMetrics.archiveRowInset),
+        button.bottomAnchor.constraint(equalTo: hint.topAnchor),
+    ]
+    private lazy var stacked = button.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        let tall = newSize.height > SidebarMetrics.archiveRowPitch
+        if tall != stacked.isActive {
+            if tall { NSLayoutConstraint.deactivate(inline) }
+            stacked.isActive = tall
+            if !tall { NSLayoutConstraint.activate(inline) }
+        }
+    }
     override init(frame: NSRect) {
         super.init(frame: frame)
         name.font = .systemFont(ofSize: SidebarMetrics.libraryFontSize)
@@ -870,14 +907,14 @@ private final class ArchiveProfileRow: NSView {
         NSLayoutConstraint.activate([
             name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.archiveRowInset),
             name.bottomAnchor.constraint(equalTo: count.topAnchor),
-            name.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -SidebarMetrics.archiveRowInset),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
             count.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-            count.centerYAnchor.constraint(equalTo: centerYAnchor),
+            count.centerYAnchor.constraint(equalTo: topAnchor, constant: SidebarMetrics.archiveRowPitch / 2),
             hint.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -SidebarMetrics.archiveRowInset),
             hint.topAnchor.constraint(equalTo: count.bottomAnchor),
             button.trailingAnchor.constraint(equalTo: trailingAnchor),
-            button.bottomAnchor.constraint(equalTo: hint.topAnchor),
-        ])
+        ] + inline)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
     func update(_ summary: SpacelessArchive) {

@@ -104,10 +104,13 @@ public final class SettingsWindowController: NSWindowController {
                 let pending = try preview(profile.directory)
                 let alert = NSAlert()
                 alert.alertStyle = .warning
-                alert.messageText = "Delete profile ‘\(profile.name)’ from this Mac?"
+                let deletedElsewhere = model.snapshot.deletedElsewhere.contains(profile)
+                alert.messageText = deletedElsewhere
+                    ? "Delete data for ‘\(profile.name)’ from this Mac?"
+                    : "Delete profile ‘\(profile.name)’ from this Mac?"
                 let count = pending.ruleCount
                 let rules = count == 1 ? "rule" : "rules"
-                let archive = model.snapshot.deletedElsewhere.contains(profile)
+                let archive = deletedElsewhere
                     ? "Archived tabs stay in Archive."
                     : "Archived tabs move to a remaining profile’s Archive."
                 alert.informativeText = """
@@ -122,7 +125,7 @@ public final class SettingsWindowController: NSWindowController {
                     alert.informativeText = "Profile directory: \(profile.directory)\n\n" + alert.informativeText
                 }
                 alert.addButton(withTitle: "Cancel")
-                alert.addButton(withTitle: "Delete Profile").hasDestructiveAction = true
+                alert.addButton(withTitle: deletedElsewhere ? "Delete Data" : "Delete Profile").hasDestructiveAction = true
                 presentConfirmation(alert, kind: .profileDeletion, on: window) { [weak self] response in
                     guard response == .alertSecondButtonReturn, self?.model.canDeleteProfile(profile.directory) == true else { return }
                     do { try confirm(pending) }
@@ -740,6 +743,7 @@ struct SettingsDetail: View {
                     .background(SettingsMarker(id: SettingsModel.headerIconMarker))
             }
             Text(model.page == .about ? "Ararat" : model.title)
+                .lineLimit(1)
                 .font(model.page == .about ? .system(size: 26, weight: .bold) : .title.bold()).background(SettingsMarker(id: SettingsModel.headerTitleMarker))
             Text(model.subtitle).foregroundStyle(.secondary).background(SettingsMarker(id: SettingsModel.headerSubtitleMarker))
         }.frame(maxWidth: .infinity).padding(.top, 18).padding(.bottom, model.page == .about ? 8 : 18)

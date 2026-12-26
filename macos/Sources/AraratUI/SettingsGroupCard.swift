@@ -37,6 +37,7 @@ struct SettingsGroupHeading: View {
     var marker: String?
     var body: some View {
         Text(title)
+            .lineLimit(1)
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
