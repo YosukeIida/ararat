@@ -974,7 +974,10 @@ public final class SidebarView: NSView {
                 return
             }
         }
+        let previous = self.snapshot.shownSpaceId
+        let follows = previous != snapshot.shownSpaceId && snapshotSpace?.id == previous
         replaceSnapshot(snapshot, finishMotion: true)
+        if follows, let id = snapshot.shownSpaceId { showSpaceWithoutNotification(id: id) }
     }
 
     private func applyPrivateMode() {

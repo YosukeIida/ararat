@@ -4866,3 +4866,54 @@ func archiveExpirySwitchesProfileWithoutWaiting() async throws {
     #expect(reset.heading == "Tab lost during sync")
     #expect(reset.message == "“Trip” was lost during sync before this Mac could send your changes.")
 }
+
+@Test @MainActor
+func retryWithoutTheRelayFillsTheOpenWindow() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source.sqlite").path
+    do {
+        let other = try WorkspaceStore.openPinnedBrowser(path: source, enableInitialShortcut: false, platform: MemorySlot(source))
+        _ = try other.createSpaceInProfile(windowId: "other", name: "Received", spaceId: "received", directory: "Default")
+    }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    defer { try? platform.removePins() }
+    platform.failAfterAdvance = true
+    #expect(throws: (any Error).self) { try WorkspaceStore.openReplicaFixture(path: path, platform: platform) }
+    platform.failAfterAdvance = false
+    try platform.removePins()
+    try SyncPinsCheck.execute(path, """
+        INSERT INTO sync_pair_anchor VALUES (zeroblob(16), X'\(fixtureDevice())', zeroblob(1));
+        ATTACH '\(source)' AS source;
+        CREATE TABLE received AS SELECT * FROM source.records;
+        CREATE TRIGGER install AFTER UPDATE OF slot ON sync_replica
+        BEGIN INSERT OR REPLACE INTO records SELECT * FROM received; END;
+        """)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let session = WorkspaceSession()
+    session.connectSync(store, path: path, platform: platform, slot: StatusSlot([.group: try fixtureGroup()]))
+    let engine = try EngineAdapter(path: path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let sidebar = SidebarView(snapshot: store.snapshot(windowId: "w"))
+    session.register(engine, window: "w")
+    var shown: WorkspaceSnapshot?
+    engine.onSnapshot = { shown = $0; sidebar.update(snapshot: $0) }
+    engine.refresh()
+    try await waitUntil { shown != nil }
+    #expect(shown?.spaces.isEmpty == true)
+    let model = SyncSettingsModel(sync: try #require(session.workspaceSync))
+    model.attach()
+    defer { model.detach() }
+    session.workspaceSync?.perform({ $0.tick() }) { _ in }
+    try await waitUntil { model.status.error == "The installation was interrupted. Click Retry to finish it." }
+    session.workspaceSync?.perform({ $0.retry() }) { _ in }
+    try await waitUntil { (try? store.pendingReplicaInstallation()) == .some(nil) }
+    #expect(try SyncPinsCheck.query(path, "SELECT id FROM records WHERE kind='space'") == Data("received".utf8))
+    try await waitUntil { shown?.spaces.map(\.id) == ["received"] }
+}
+
+private func fixtureDevice() throws -> String {
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 45, count: 32)).publicKey.rawRepresentation
+    return SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+}
