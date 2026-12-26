@@ -170,9 +170,12 @@ fn a_folder_made_inside_a_cycle_shares_where_it_is_shown() {
         assert_eq!(shared_parent(mac, "a").as_deref(), Some("home:pinned"));
         assert_eq!(shared_parent(mac, "b").as_deref(), Some("a"));
     }
+    for (index, id) in ["again-0", "again-1"].into_iter().enumerate() {
+        world.macs[index].edit(|w| w.create_folder(id, id, "b", 0, &[]).unwrap());
+    }
     world.sign_without_seeing_each_other([1, 0]);
     world.assert_both_still_send();
-    assert_shown_at_the_shared_place(&world, &["from-0", "from-1", "a", "b"]);
+    assert_shown_at_the_shared_place(&world, &["from-0", "from-1", "again-0", "again-1", "a", "b"]);
 }
 #[test]
 fn a_pane_added_to_a_split_without_a_place_shares_where_it_is_shown() {
@@ -567,6 +570,9 @@ fn an_unsent_move_that_closes_a_cycle_wins_over_the_older_move() {
         world.macs[index].edit(|workspace| workspace.move_item(id, into, 0, false).unwrap());
     }
     world.send(0);
+    let commits = world.relay.commits.borrow().len();
+    world.send(1);
+    assert_eq!(world.relay.commits.borrow().len(), commits + 1);
     world.assert_both_still_send();
     assert_shown_at_the_shared_place(&world, &["a", "b"]);
     for mac in &world.macs {
@@ -614,7 +620,9 @@ fn cycle_repair_survives_restart_and_retry_with_the_split_intact() {
         }
         if held {
             world.receive(sender).unwrap();
+            world.reopen(sender);
             assert!(world.macs[sender].store().replica_pending().unwrap().edits > 0);
+            assert_eq!(parent(&world.macs[sender], ids[last]).as_deref(), Some(ids[first]));
             world.macs[sender].edit(|w| w.rename_folder(ids[last], "Fits").unwrap());
         }
         world.sync_with(sender, delivery).unwrap();
