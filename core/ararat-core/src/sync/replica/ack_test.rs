@@ -3006,3 +3006,5 @@ fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
     })?;
     same_on_both_macs(&join, "archived pane")
 }
+
+mod kept_profile;

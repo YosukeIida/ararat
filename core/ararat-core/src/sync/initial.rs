@@ -33,6 +33,8 @@ pub struct Resolution {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Choices {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kept: BTreeMap<String, String>,
     pub profiles: BTreeMap<String, String>,
     pub directories: BTreeMap<String, String>,
     pub spaces: BTreeMap<String, String>,
@@ -221,6 +223,8 @@ impl Mapping {
 #[derive(Serialize, Deserialize)]
 pub struct Preview {
     pub(super) choices: Choices,
+    #[serde(skip)]
+    kept_profiles: BTreeMap<String, review::KeptProfile>,
     meet_removed: bool,
     #[serde(skip)]
     pub(super) rejoin: Rejoin,
@@ -361,14 +365,15 @@ pub(super) struct Rejoin {
     pub(super) stranded: BTreeSet<String>,
     restored: BTreeMap<String, bool>,
     unmatched: BTreeSet<String>,
+    verified: BTreeSet<String>,
 }
 
 fn reconcile_rejoin(
+    kept: &BTreeMap<String, String>,
     local: &mut Workspace,
     source: &Projection,
     previous: &State,
-    remote: &BTreeMap<String, ItemBody>,
-    remote_owners: &BTreeMap<String, String>,
+    (remote, remote_owners): (&BTreeMap<String, ItemBody>, &BTreeMap<String, String>),
     shown: &Projection,
     deleted: &BTreeSet<Key>,
 ) -> Result<Rejoin> {
@@ -382,6 +387,7 @@ fn reconcile_rejoin(
         let (Some(raw), Some(old)) = (source.get(key), prior.get(key)) else { continue };
         let current: records::SpaceBody = serde_json::from_slice(raw)?;
         let old: records::SpaceBody = serde_json::from_slice(old)?;
+        if kept.contains_key(&current.profile) { continue; }
         if current == old { removed.insert(key.clone()); }
         if current.profile == old.profile && current.pinned == old.pinned
             && current.today == old.today && current.favorites == old.favorites
@@ -391,6 +397,7 @@ fn reconcile_rejoin(
     }
     let mut stranded = BTreeSet::new();
     let mut unmatched = BTreeSet::new();
+    let mut verified = BTreeSet::new();
     let current = items(source)?;
     for (id, item) in &current {
         let key = Key::v1("item", id);
@@ -403,6 +410,12 @@ fn reconcile_rejoin(
             if gone && remote.contains_key(id) { unmatched.insert(id.clone()); }
             continue;
         };
+        if kept.contains_key(&item.profile) {
+            if remote.get(id).is_some_and(|peer| std::mem::discriminant(&peer.kind) == std::mem::discriminant(&old.kind)) {
+                verified.insert(id.clone());
+            }
+            continue;
+        }
         let peer = remote.get(id).filter(matches);
         let split = [&current, &prior_items, remote].into_iter().any(|rows| {
             rows.get(id).is_some_and(|row| inherits(row, rows, |i| matches!(i.kind, ItemBodyKind::Split { .. })))
@@ -462,7 +475,7 @@ fn reconcile_rejoin(
         });
     }
     local.repair_tree();
-    Ok(Rejoin { removed, restored, stranded, unmatched, open_spaces, ..Default::default() })
+    Ok(Rejoin { verified, removed, restored, stranded, unmatched, open_spaces, ..Default::default() })
 }
 
 fn preview_state(
@@ -483,6 +496,35 @@ fn preview_state(
         &shown.iter().map(|(k, v)| (k, v.as_slice())).collect(),
     )?;
     let remote_items = &remote_refs.items;
+    let mut choices = choices.clone();
+    if choices.inputs.contains_key("kept") {
+        choices.kept.retain(|old, _| {
+            wire::unhex(old).ok().is_none_or(|id| {
+                local.bound_directory(ProfileId(id)).is_some_and(|dir| local.is_regular_profile(dir))
+            })
+        });
+    }
+    for (old, new) in &mut choices.kept {
+        let from = ProfileId(wire::unhex(old)?);
+        if heads.is_some() || !remote_refs.retired.contains(old)
+            || !local.bound_directory(from).is_some_and(|dir| local.is_regular_profile(dir))
+            || choices.profiles.contains_key(old) || wire::hex(&from.0) != *old
+        {
+            return Err(invalid("Only a locally active, remotely deleted profile can be shared again"));
+        }
+        if new.is_empty() {
+            *new = wire::hex(&local.fresh_profile_id().map_err(|e| invalid(&e.0))?.0);
+        }
+        let to = ProfileId(wire::unhex(new)?);
+        if wire::hex(&to.0) != *new || local.bound_directory(to).is_some()
+            || local.retired_profiles.contains(&to) || remote.entries.keys().any(|k| k.id == *new)
+            || previous_state.is_some_and(|s| s.entries.keys().any(|k| k.id == *new))
+            || choices.directories.contains_key(new) || local.items.contains_key(new)
+            || local.spaces.iter().any(|s| s.id == *new) || local.routing_rules.contains_key(new)
+        {
+            return Err(invalid("A replacement profile needs an unused ID"));
+        }
+    }
     let remote_spaces = spaces(&shown)?;
     let remote_owners = owners(&remote_spaces, remote_items);
     let prior = previous.map(|p| &p.mapping);
@@ -510,7 +552,10 @@ fn preview_state(
             }
         }
         rejoined = local.clone();
-        rejoin = reconcile_rejoin(&mut rejoined, &source, previous, remote_items, &remote_owners, &shown, &deleted)?;
+        rejoin = reconcile_rejoin(
+            &choices.kept, &mut rejoined, &source, previous,
+            (remote_items, &remote_owners), &shown, &deleted,
+        )?;
         if !rejoin.removed.is_empty() || !rejoin.stranded.is_empty() {
             let mut projected = records::project(&rejoined)?;
             for id in rejoin.open_spaces.keys() {
@@ -582,7 +627,6 @@ fn preview_state(
         }
     }
     let local_items = items(&source)?;
-    let mut choices = choices.clone();
     let live = |id: &String| {
         shown.contains_key(&Key::v1("profile_name", id))
             && !shown.contains_key(&Key::v1("profile_deletion", id))
@@ -597,6 +641,22 @@ fn preview_state(
         choices.keep_local.clear();
     }
     let mut inputs = BTreeMap::new();
+    if !choices.kept.is_empty() {
+        let spaces = spaces(&source)?;
+        choices.spaces.retain(|id, _| spaces.get(id).is_some_and(|s| !choices.kept.contains_key(&s.profile)));
+        let context = digest(&serde_json::to_vec(&(
+            group, &choices.kept, &choices.profiles, &choices.directories, &choices.spaces,
+            before_rejoin.profile_bindings.iter().collect::<BTreeMap<_, _>>(),
+            previous_state.map(|s| s.winning().iter().map(|(key, e)| (key, e.dot, &e.operation)).collect::<Vec<_>>()),
+            review_version(&source, Some(local))?, review_version(&shown, None)?,
+            deleted.iter().filter(|key| key.kind != "last_selected").collect::<Vec<_>>(),
+        ))?);
+        inputs.insert("kept".into(), wire::hex(&context));
+    }
+    if choices.inputs.get("kept") != inputs.get("kept") {
+        choices.values.clear();
+        choices.keep_local.clear();
+    }
     let input = |key: &Key, field: &str| -> Result<(String, String)> {
         Ok((
             serde_json::to_string(&(key, field))?,
@@ -626,7 +686,7 @@ fn preview_state(
     choices.values = values;
     let mut mapping = map_profiles(local, &shown, &choices)?;
     let ownership_known = local.unresolved_profile_items().is_empty();
-    if choices.profiles.is_empty()
+    if choices.kept.is_empty() && choices.profiles.is_empty()
         && choices.directories.is_empty()
         && ownership_known
         && local.profile_bindings.len() == 1
@@ -718,6 +778,9 @@ fn preview_state(
             .and_then(|map| map.ids.get(id))
             .filter(|mapped| remote_spaces.contains_key(*mapped));
         let profile = mapping.profile(&space.profile);
+        if choices.kept.contains_key(&space.profile) {
+            continue;
+        }
         if !choices.spaces.contains_key(id)
             && !remote_spaces.contains_key(id)
             && initial_space(space)
@@ -780,6 +843,7 @@ fn preview_state(
         return Err(invalid("Chosen local space is unavailable"));
     }
     for (id, space) in &local_spaces {
+        let namespace = choices.kept.get(&space.profile).map(|p| wire::unhex(p)).transpose()?;
         let mapped = if let Some(target) = matched.get(id) {
             target.clone()
         } else if original_exclusions.contains(&Key::v1("space", id))
@@ -787,7 +851,7 @@ fn preview_state(
             || remote.frontiers().contains_key(&Key::v1("space", id))
             || remote_owners.contains_key(id)
         {
-            fresh(id, group, &mut occupied)
+            fresh(id, namespace.unwrap_or(group), &mut occupied)
         } else {
             id.clone()
         };
@@ -804,9 +868,9 @@ fn preview_state(
             mapping.ids.insert(space.favorites.clone(), favorites);
             for root in [&space.pinned, &space.today] {
                 let to = if original_exclusions.contains(&Key::v1("space", id))
-                    || remote_owners.contains_key(root)
+                    || namespace.is_some() || remote_owners.contains_key(root)
                 {
-                    fresh(root, group, &mut occupied)
+                    fresh(root, namespace.unwrap_or(group), &mut occupied)
                 } else {
                     root.clone()
                 };
@@ -890,7 +954,7 @@ fn preview_state(
         let restoring = rejoin.restored.contains_key(id) && remote_items.get(id).is_some_and(|peer| {
             mapping.record_profile(&key, &item.profile) == remote_mapping.record_profile(&key, &peer.profile)
         });
-        let compatible = restoring || same_retired_item || remote_items.get(id).is_some_and(|peer| {
+        let compatible = rejoin.verified.contains(id) || restoring || same_retired_item || remote_items.get(id).is_some_and(|peer| {
             if std::mem::discriminant(&peer.kind) != kind
                 || item.state != peer.state
                 || archived != inherited_archive(peer, remote_items)
@@ -911,6 +975,7 @@ fn preview_state(
     }
     for (id, item) in &local_items {
         if held.contains(&Key::v1("item", id)) { continue; }
+        if rejoin.verified.contains(id) && !collision_ids.contains(id) { continue; }
         let mut parent = Some(id.as_str());
         let mut seen = BTreeSet::new();
         while let Some(related) = parent.filter(|value| seen.insert(*value)) {
@@ -941,8 +1006,56 @@ fn preview_state(
                 .insert(key.id.clone(), fresh(&key.id, group, &mut occupied));
         }
     }
+    let rule_target = |rule: &records::RuleBody| match &rule.destination {
+        Target::LittleWindow { profile } => Some(profile.clone()),
+        Target::Space { id } => local_spaces.get(id).map(|s| s.profile.clone()),
+        Target::MostRecent => None,
+    };
+    if !choices.kept.is_empty() {
+        occupied.extend(local.routing_rules.keys().cloned());
+        for (key, raw) in &source {
+            if key.kind != "routing_rule" || key.id == crate::storage::INITIAL_MEET_RULE_ID
+                || !deleted.contains(key)
+            {
+                continue;
+            }
+            let rule: records::RuleBody = serde_json::from_slice(raw)?;
+            if choices.kept.contains_key(&rule.profile)
+                || rule_target(&rule).is_some_and(|p| choices.kept.contains_key(&p))
+            {
+                mapping.ids.insert(key.id.clone(), fresh(&key.id, group, &mut occupied));
+            }
+        }
+    }
     if mapping.ids.values().collect::<BTreeSet<_>>().len() != mapping.ids.len() {
         return Err(invalid("A preview ID mapping is not injective"));
+    }
+    let location_root = |id: &str| {
+        let mut root = Key::v1("item", id);
+        for child in local.ancestors(id) {
+            let Some(parent) = &child.membership.parent else { break };
+            if !rejoin.verified.contains(parent)
+                || remote_items[&child.id].membership.parent.as_ref() != Some(parent)
+                || remote_items[parent].profile != remote_items[id].profile
+            {
+                break;
+            }
+            root = Key::v1("item", parent);
+        }
+        root
+    };
+    if !rejoin.verified.is_empty() {
+        for id in local_items.keys() {
+            if let Some(parent) = local.ancestors(id).find(|a| rejoin.verified.contains(&a.id)
+                && remote_items[&a.id].profile != local_items[&a.id].profile
+                && resolutions.get(&(location_root(&a.id), "membership")) == Some(&Choice::Remote))
+            {
+                mapping.record_profiles.insert(Key::v1("item", id), remote_items[&parent.id].profile.clone());
+                if let Some(space) = remote_owners.get(&parent.id) {
+                    rejoin.open_spaces.insert(id.clone(), space.clone());
+                }
+            }
+        }
     }
     let mut remapped = Projection::new();
     let mut local_only = BTreeSet::new();
@@ -1025,6 +1138,32 @@ fn preview_state(
             let shared: Value = serde_json::from_slice(remote_raw)?;
             let mut right = shared.clone();
             if key.kind == "item" {
+                if rejoin.verified.contains(&key.id) {
+                    let mut use_remote = false;
+                    if remote_items[&key.id].profile != local_items[&key.id].profile {
+                        let root = location_root(&key.id);
+                        match resolutions.get(&(root.clone(), "membership")) {
+                            Some(Choice::Remote) => use_remote = true,
+                            Some(Choice::Local) => {}
+                            _ if root != key => {}
+                            _ => conflicts.push(Conflict {
+                                key: key.clone(), field: "membership".into(),
+                                local: serde_json::to_value(&local_items[&key.id].membership)?,
+                                remote: right["membership"].clone(),
+                                keep_both: false,
+                            }),
+                        }
+                    }
+                    let (from, to) = if use_remote { (&right, &mut left) } else { (&left, &mut right) };
+                    let object = to.as_object_mut().ok_or_else(|| invalid("Invalid item placement"))?;
+                    for field in ["profile", "state", "membership", "source_today", "archived_at", "retention"] {
+                        if let Some(value) = from.get(field) {
+                            object.insert(field.into(), value.clone());
+                        } else {
+                            object.remove(field);
+                        }
+                    }
+                }
                 let stranded = rejoin.stranded.contains(&key.id) && right["state"] == "archived";
                 if shared_archive.contains(&key.id) || stranded {
                     for field in ["membership", "source_today"] {
@@ -1095,11 +1234,82 @@ fn preview_state(
     let (batches, mut too_large) = if heads.is_some() {
         prepare_batches(&additions, &shown, &groups)?
     } else {
-        replica_batches(&additions, &shown, &groups)?
+        replica_batches(&additions, &shown, &groups, (!choices.kept.is_empty()).then_some(remote_items))?
     };
     too_large.extend(implicit.difference(&original_exclusions).cloned());
+    if !choices.kept.is_empty() {
+        for key in &implicit {
+            if key.kind == "item" && local_items.get(&key.id).is_some_and(|item| {
+                choices.kept.contains_key(&item.profile)
+                    && inherits(item, &local_items, |row| matches!(row.kind, ItemBodyKind::Split { .. }))
+            }) {
+                too_large.insert(key.clone());
+            }
+        }
+    }
     if conflicts.is_empty() && too_large.is_empty() {
         super::merge::validate_initial(&shown, &batches)?;
+    }
+    let mut kept_profiles = BTreeMap::new();
+    if heads.is_none() {
+        for directory in before_rejoin.profile_directories() {
+            let Some(id) = before_rejoin.logical_profile_id(directory) else { continue };
+            let old = wire::hex(&id.0);
+            if remote_refs.retired.contains(&old) && !choices.profiles.contains_key(&old) {
+                let others = before_rejoin.profile_directories().into_iter()
+                    .filter(|d| *d != directory).map(|d| before_rejoin.profile_display_name(d));
+                let name = before_rejoin.profile_display_name(directory);
+                kept_profiles.insert(old, review::KeptProfile {
+                    label: crate::model::profile_label(directory, name, others),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    if !kept_profiles.is_empty() {
+        let prior = previous_state.map(remote_records).unwrap_or_default();
+        for (key, raw) in records::project(before_rejoin)? {
+            if original_exclusions.contains(&key) { continue; }
+            match records::parse(&key, &raw)? {
+                Some(Body::Space(space)) => {
+                    if let Some(info) = kept_profiles.get_mut(&space.profile) { info.spaces += 1; }
+                }
+                Some(Body::RoutingRule(rule)) => {
+                    if key.id == crate::storage::INITIAL_MEET_RULE_ID && deleted.contains(&key) { continue; }
+                    if let Some(info) = kept_profiles.get_mut(&rule.profile) { info.rules += 1; }
+                    if let Some(target) = rule_target(&rule)
+                        && target != rule.profile && let Some(info) = kept_profiles.get_mut(&target)
+                    {
+                        info.rules += 1;
+                    }
+                }
+                Some(Body::Item(item)) => {
+                    let Some(info) = kept_profiles.get_mut(&item.profile) else { continue };
+                    let id = mapping.id(&key.id);
+                    if choices.kept.contains_key(&item.profile)
+                        && !additions.contains_key(&Key::v1("item", &id)) { continue; }
+                    match item.kind {
+                        ItemBodyKind::Tab { .. } => info.tabs += 1,
+                        ItemBodyKind::Folder => info.folders += 1,
+                        ItemBodyKind::Split { .. } => info.splits += 1,
+                    }
+                    if deleted.contains(&key) { info.recreated += 1; }
+                    if let Some(peer) = remote_items.get(&key.id)
+                        && peer.profile == item.profile && inherited_archive(peer, remote_items)
+                        && !before_rejoin.is_archived(&key.id)
+                        && let Some(old) = prior.get(&key)
+                        && let Some(Body::Item(old)) = records::parse(&key, old)?
+                        && old.profile == item.profile
+                        && std::mem::discriminant(&old.kind) == std::mem::discriminant(&item.kind)
+                        && std::mem::discriminant(&peer.kind) == std::mem::discriminant(&item.kind)
+                        && (!choices.kept.contains_key(&item.profile) || id == key.id)
+                    {
+                        info.from_archive += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     if previous_state.is_some() {
         let mut merged = remote_refs.items;
@@ -1142,6 +1352,11 @@ fn preview_state(
         &markers,
         remote_version,
     ))?);
+    let approved_content = if choices.kept.is_empty() {
+        approved_content
+    } else {
+        digest(&serde_json::to_vec(&(approved_content, &batches))?)
+    };
     let rebound = mapping
         .record_profiles
         .keys()
@@ -1150,6 +1365,7 @@ fn preview_state(
         .collect();
     Ok(Preview {
         rejoin,
+        kept_profiles,
         held,
         empty_spaces: use_shared.into_iter().cloned().collect(),
         choices,
@@ -1262,6 +1478,7 @@ fn map_profiles(local: &Workspace, remote: &Projection, choices: &Choices) -> Re
         }
         map.profiles.insert(local_id.clone(), remote_id.clone());
     }
+    map.profiles.extend(choices.kept.clone());
     let resulting: Vec<_> = local_ids.iter().map(|id| map.profile(id)).collect();
     if resulting.iter().collect::<BTreeSet<_>>().len() != resulting.len() {
         return Err(invalid("Two logical profiles map to the same binding"));
@@ -1821,8 +2038,19 @@ fn operation_groups(
     records: &Projection,
     previous: &Projection,
     rebinds: &BTreeMap<Key, String>,
-) -> Result<impl Iterator<Item = Vec<Operation>> + use<>> {
+    shared: Option<&BTreeMap<String, ItemBody>>,
+) -> Result<impl Iterator<Item = (Option<Key>, Vec<Operation>)> + use<>> {
     let items = items(records)?;
+    let mut moving = BTreeSet::new();
+    if let Some(shared) = shared {
+        for (id, item) in &items {
+            if matches!(item.kind, ItemBodyKind::Folder)
+                && shared.get(id).is_some_and(|old| old.profile != item.profile)
+            {
+                moving.insert(id.clone());
+            }
+        }
+    }
     let depth_and_group = |id: &str| {
         let mut depth = 0;
         let mut root = id;
@@ -1833,7 +2061,7 @@ fn operation_groups(
             let Some(item) = items.get(next) else {
                 break;
             };
-            if matches!(item.kind, ItemBodyKind::Split { .. }) {
+            if matches!(item.kind, ItemBodyKind::Split { .. }) || moving.contains(next) {
                 root = next;
             }
             parent = item.membership.parent.as_deref();
@@ -1873,7 +2101,10 @@ fn operation_groups(
             body: Some(raw.clone()),
         });
     }
-    Ok(grouped.into_values())
+    Ok(grouped.into_iter().map(move |((rank, _, root), ops)| {
+        let folder = (rank == 2 && moving.contains(&root)).then(|| Key::v1("item", &root));
+        (folder, ops)
+    }))
 }
 
 pub fn creator_preview(
@@ -1909,6 +2140,7 @@ fn replica_batches(
     additions: &Projection,
     previous: &Projection,
     rebinds: &BTreeMap<Key, String>,
+    shared: Option<&BTreeMap<String, ItemBody>>,
 ) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
     let mut batches = Vec::new();
     let mut too_large = BTreeSet::new();
@@ -1919,9 +2151,12 @@ fn replica_batches(
         counter: u32::MAX,
         device: [255; 32],
     };
-    for group in operation_groups(additions, previous, rebinds)? {
+    for (folder, group) in operation_groups(additions, previous, rebinds, shared)? {
         let mut cost = 0;
-        for op in publication_operations(group.clone(), previous, clock)? {
+        for mut op in publication_operations(group.clone(), previous, clock)? {
+            if folder.is_some() && op.key.kind == "item" {
+                op.verb = Verb::Create;
+            }
             let mut payload = 0;
             for field in records::expand(&op, previous.get(&op.key).map(Vec::as_slice))? {
                 payload += wire::encode(&field.value()).len() + 256;
@@ -1929,7 +2164,11 @@ fn replica_batches(
             cost += (payload + 5).next_multiple_of(1024) + 1024;
         }
         if cost > super::crypto::item::ITEM_LIMIT {
-            too_large.extend(group.into_iter().map(|op| op.key));
+            if let Some(key) = folder {
+                too_large.insert(key);
+            } else {
+                too_large.extend(group.into_iter().map(|op| op.key));
+            }
             continue;
         }
         if !batch.is_empty() && size + cost > super::crypto::item::ITEM_LIMIT {
@@ -1993,7 +2232,7 @@ fn prepare_batches(
         counter: u32::MAX,
         device: [255; 32],
     };
-    for group in operation_groups(records, previous, rebinds)? {
+    for (_, group) in operation_groups(records, previous, rebinds, None)? {
         let mut group_size = 0;
         let mut group_count = 0;
         for op in publication_operations(group.clone(), previous, largest_clock)? {
@@ -3140,3 +3379,6 @@ fn rejoining_drops_unchanged_records_before_and_after_collection() {
     assert_eq!(saved.title.as_deref(), Some("New name"));
     assert_eq!(saved.state, records::ItemState::Archived);
 }
+
+#[cfg(test)]
+mod kept_profile_test;

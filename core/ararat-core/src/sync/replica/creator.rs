@@ -226,7 +226,12 @@ impl<'a> Creator<'a> {
         let mut reviewed: records::Projection = preview.source.iter()
             .filter(|(key, _)| key.kind == "routing_rule")
             .map(|(key, body)| preview.mapping.record(key, body)).collect::<Result<_>>()?;
-        if previous.is_some() {
+        if !preview.choices.kept.is_empty() {
+            reviewed = initial::remote_records(replica.state());
+            for op in replica.image.queue.iter().flat_map(|intent| &intent.ops) {
+                if let Some(raw) = &op.body { reviewed.insert(op.key.clone(), raw.clone()); }
+            }
+        } else if previous.is_some() {
             for op in replica.image.queue.iter().flat_map(|intent| &intent.ops) {
                 if op.key.kind == "item" && let Some(body) = &op.body {
                     reviewed.insert(op.key.clone(), body.clone());

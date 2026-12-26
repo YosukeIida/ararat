@@ -2099,6 +2099,261 @@ func changedJoinReview(scenario: String) async throws {
     #expect(model.reviewNotice == nil)
 }
 
+private final class DeletedProfiles: @unchecked Sendable {
+    let labels: [String: String]
+    let live: Bool
+    var requests: [SyncSettingsChoices] = []
+    var unavailable = false
+    private var issued = 0
+
+    init(_ labels: [String: String], live: Bool) {
+        self.labels = labels
+        self.live = live
+    }
+
+    func preview(_ json: String) throws -> SyncInitialPreview {
+        var choices = try json == "{}" ? SyncSettingsChoices() : JSONDecoder().decode(SyncSettingsChoices.self, from: Data(json.utf8))
+        requests.append(choices)
+        if unavailable { choices.kept = nil }
+        for (id, value) in (choices.kept ?? [:]).sorted(by: { $0.key < $1.key }) where value.isEmpty {
+            issued += 1
+            choices.kept?[id] = "issued-\(issued)"
+        }
+        choices.inputs = choices.kept == nil ? [:] : ["kept": "digest"]
+        let deleted = unavailable ? [:] : labels.filter { choices.profiles[$0.key] == nil }
+        let blockers = deleted.filter { choices.kept?[$0.key] == nil }.map { "\($0.value) was deleted from sync. Choose Review Later to keep your local data." }
+        let review: [String: Any] = [
+            "choices": try JSONSerialization.jsonObject(with: Data(choices.json().utf8)),
+            "kept_profiles": deleted.mapValues { ["label": $0, "spaces": 1, "tabs": 2, "folders": 0, "splits": 0, "rules": 0, "from_archive": 3, "recreated": 0] as [String: Any] },
+            "mapping_options": ["local": ["profiles": labels.map { ["id": $0.key, "label": $0.value] }],
+                                "shared": ["profiles": live ? [["id": "live", "label": "Personal"]] : []]],
+            "profiles": choices.profiles, "missing": [], "summary": [], "questions": [], "oversized": [], "blockers": blockers
+        ]
+        return SyncInitialPreview(approval: Data(count: 32), readiness: blockers.isEmpty,
+                                  previewJson: String(decoding: try JSONSerialization.data(withJSONObject: review), as: UTF8.self))
+    }
+}
+
+private final class DeletedProfilesJoin: SyncGroupAction, @unchecked Sendable {
+    var core: DeletedProfiles!
+    var installed: String?
+    var changesBeforeInstall = 1
+    override func deployment() -> SyncDeployment {
+        SyncDeployment(origin: "https://relay.test", generation: Data(count: 16), operator: Data(count: 32))
+    }
+    override func joinReplicaPreview(workspace: WorkspaceStore, backup: String, choices: String,
+                                     platform: SyncPlatform) throws -> SyncInitialPreview { try core.preview(choices) }
+    override func installReplica(workspace: WorkspaceStore, backup: String, approval: Data,
+                                 choices: String, platform: SyncPlatform) throws {
+        if changesBeforeInstall > 0 {
+            changesBeforeInstall -= 1
+            throw CoreError.Sync(message: "The local or remote inputs need a new preview approval", kind: .joinChanged)
+        }
+        installed = choices
+    }
+}
+
+private final class DeletedProfilesRecovery: SyncReplicaRecoveryProtocol, @unchecked Sendable {
+    let core: DeletedProfiles
+    var confirmed: String?
+    init(_ core: DeletedProfiles) { self.core = core }
+    func preview(backup: String, choices: String, lost: [Data], platform: SyncPlatform) throws -> SyncReplicaRecoveryReview {
+        SyncReplicaRecoveryReview(devices: [], removals: lost, initial: try core.preview(choices))
+    }
+    func confirm(workspace: WorkspaceStore, approval: SyncInitialApproval, selection: SyncReplicaRecoverySelection,
+                 platform: SyncPlatform) throws {
+        confirmed = approval.choices
+        throw CoreError.Store(message: "Stop after recording the choices")
+    }
+}
+
+@MainActor private func reviewControls(_ model: SyncSettingsModel) throws -> [String: SettingsMarkerView] {
+    let host = NSHostingView(rootView: SyncReviewCard(preview: try #require(model.preview), notice: nil, choices: model.choices,
+                                                      update: { _ in }, later: {}, approve: {}))
+    host.frame = NSRect(x: 0, y: 0, width: 700, height: 900)
+    host.layoutSubtreeIfNeeded()
+    var found: [String: SettingsMarkerView] = [:]
+    func visit(_ view: NSView) {
+        if let marker = view as? SettingsMarkerView, let id = marker.identifier?.rawValue, id.hasPrefix("sync-") { found[id] = marker }
+        view.subviews.forEach(visit)
+    }
+    visit(host)
+    return found
+}
+
+@Test(arguments: [["old": "Work"], ["old": "Work (Profile 1)", "second": "Work (Profile 2)"]], [false, true]) @MainActor
+func deletedProfilesAreSharedOnlyAfterAnExplicitChoice(labels: [String: String], live: Bool) async throws {
+    let slot = StatusSlot([:])
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let backup = root.appendingPathComponent("before.sqlite").path
+    try store.initialSyncBackup(path: backup)
+    let saved = WorkspaceSync.SavedGroup(credentials: Data(), backup: backup, creator: false, replica: true)
+    try slot.save(JSONEncoder().encode(saved), as: .group)
+    let core = DeletedProfiles(labels, live: live)
+    let group = DeletedProfilesJoin(noHandle: .init())
+    group.core = core
+    func open() -> (WorkspaceSync, SyncSettingsModel) {
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
+                                 restoreGroup: { _, _ in group }, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        sync.tick()
+        return (sync, model)
+    }
+    let (_, first) = open()
+    defer { first.detach() }
+    first.run { try $0.resumePreview() }
+    try await waitUntil { first.preview != nil && !first.busy }
+    #expect(first.choices.kept == nil && first.preview?.readiness == false)
+    #expect(core.requests.count == 1 && core.requests[0].kept == nil)
+    var shown = try reviewControls(first)
+    #expect(shown["sync-approve-preview"]?.isEnabled == false)
+    let counts = "1 space · 2 tabs\n3 items will move from Archive into the new profile."
+    for (id, label) in labels { #expect(shown["sync-deleted-\(id)"]?.text == "\(label)\n\(counts)") }
+
+    for id in labels.keys.sorted() {
+        #expect(first.preview?.readiness == false)
+        var next = first.choices
+        next.share(deleted: id, shared: true)
+        first.refreshPreview(next)
+        try await waitUntil { !first.busy && first.choices.kept?[id]?.isEmpty == false }
+    }
+    let identities = try #require(first.choices.kept)
+    #expect(Set(identities.keys) == Set(labels.keys) && Set(identities.values).count == labels.count)
+    #expect(first.choices.inputs == ["kept": "digest"])
+    #expect(core.requests.flatMap { ($0.kept ?? [:]).values }.filter(\.isEmpty).count == labels.count)
+    shown = try reviewControls(first)
+    #expect(shown["sync-approve-preview"]?.isEnabled == true)
+    for id in labels.keys { #expect(shown["sync-deleted-\(id)"]?.text?.hasSuffix("sign-ins.") == true) }
+    #expect(try store.replicaBackupMatches(path: backup) && group.installed == nil)
+
+    first.reviewLater()
+    try await waitUntil { !first.busy && first.preview == nil }
+    #expect(first.choices.kept == nil)
+    let (sync, second) = open()
+    defer { second.detach() }
+    second.announceReview = { _ in }
+    second.run { try $0.resumePreview() }
+    try await waitUntil { second.preview != nil && !second.busy }
+    #expect(second.choices.kept == identities && core.requests.last?.kept == identities)
+    #expect(core.requests.last?.inputs == ["kept": "digest"])
+
+    var changed = second.choices
+    changed.share(deleted: "old", shared: false)
+    second.refreshPreview(changed)
+    try await waitUntil { !second.busy && second.choices.kept?["old"] == nil }
+    #expect(second.preview?.readiness == false && second.choices.kept?["second"] == identities["second"])
+    #expect(try reviewControls(second)["sync-approve-preview"]?.isEnabled == false)
+    changed.share(deleted: "old", shared: true)
+    second.refreshPreview(changed)
+    try await waitUntil { !second.busy && second.preview?.readiness == true }
+    let final = second.choices
+    second.approvePreview()
+    try await waitUntil { !second.busy && second.preview == nil }
+    sync.tick(now: .now + .seconds(6))
+    try await waitUntil { second.preview != nil }
+    #expect(second.choices.kept == final.kept && core.requests.last?.kept == final.kept)
+    #expect(second.reviewNotice?.hasSuffix("Answers that still apply were kept.") == true)
+    second.approvePreview()
+    try await waitUntil { group.installed != nil }
+    let installed = try JSONDecoder().decode(SyncSettingsChoices.self, from: Data(#require(group.installed).utf8))
+    #expect(installed.kept == final.kept && installed.inputs == ["kept": "digest"])
+}
+
+@Test(arguments: [false, true]) @MainActor
+func returnReviewsLaterWhileADeletedProfileIsUndecided(shared: Bool) throws {
+    _ = NSApplication.shared
+    let core = DeletedProfiles(["old": "Work"], live: false)
+    let preview = try core.preview(shared ? #"{"kept":{"old":"new"},"profiles":{},"directories":{},"inputs":{},"values":[],"keep_local":[]}"# : "{}")
+    var later = 0
+    let host = NSHostingView(rootView: SyncReviewCard(preview: preview, notice: nil, choices: try .restored(preview, answers: nil),
+                                                      update: { _ in }, later: { later += 1 }, approve: { Issue.record("Enabled sync") }))
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    _ = window.performKeyEquivalent(with: event)
+    #expect(later == (shared ? 0 : 1))
+}
+
+@Test @MainActor
+func deletedProfilesAreAbsentWithoutADeletion() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let model = SyncSettingsModel(sync: WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {}))
+    model.preview = try DeletedProfiles([:], live: true).preview("{}")
+    let shown = try reviewControls(model)
+    #expect(Array(shown.keys) == ["sync-approve-preview"] && shown["sync-approve-preview"]?.isEnabled == true)
+}
+
+@Test @MainActor
+func deletingAProfileLocallyDropsItsSavedShareChoice() async throws {
+    let slot = StatusSlot([:])
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let backup = root.appendingPathComponent("before.sqlite").path
+    try store.initialSyncBackup(path: backup)
+    let saved = WorkspaceSync.SavedGroup(credentials: Data(), backup: backup, creator: false, replica: true)
+    try slot.save(JSONEncoder().encode(saved), as: .group)
+    var choices = SyncSettingsChoices()
+    choices.kept = ["old": "new"]
+    choices.profiles = ["mine": "live"]
+    try SyncReviewDraft(choices: choices.json(), answers: Data("[]".utf8)).save(backup: backup)
+    let core = DeletedProfiles(["old": "Work"], live: true)
+    core.unavailable = true
+    let group = DeletedProfilesJoin(noHandle: .init())
+    group.core = core
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot,
+                             restoreGroup: { _, _ in group }, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.announceReview = { _ in }
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    model.run { try $0.resumePreview() }
+    try await waitUntil { !model.busy && (model.preview != nil || model.error != nil) }
+    #expect(model.error == nil && model.preview?.readiness == true)
+    #expect(model.choices.kept == nil && model.choices.profiles == ["mine": "live"])
+    #expect(try #require(SyncReviewDraft.read(backup: backup)).choices.contains("kept") == false)
+}
+
+@Test @MainActor
+func deletedProfilesAreOfferedWhenJoiningWithAPhrase() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    platform.recoverySlot = slot
+    store.retired = true
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    let action = DeletedProfilesRecovery(DeletedProfiles(["old": "Work"], live: false))
+    _ = try sync.beginRecovery { action }
+    _ = try sync.reviewRecovery(lost: [])
+    try sync.reviewRecoveryMerge(keep: [])
+    try await waitUntil { model.preview != nil }
+    let before = try reviewControls(model)
+    #expect(before["sync-deleted-old"] != nil && before["sync-approve-preview"]?.isEnabled == false)
+    var choices = model.choices
+    choices.share(deleted: "old", shared: true)
+    model.refreshPreview(choices)
+    try await waitUntil { !model.busy && model.choices.kept?["old"] == "issued-1" }
+    #expect(try reviewControls(model)["sync-approve-preview"]?.isEnabled == true)
+    model.approvePreview(removal: model.status.removal)
+    try await waitUntil { action.confirmed != nil }
+    let confirmed = try JSONDecoder().decode(SyncSettingsChoices.self, from: Data(#require(action.confirmed).utf8))
+    #expect(confirmed.kept == ["old": "issued-1"] && confirmed.inputs == ["kept": "digest"])
+}
+
 @Test @MainActor func signedRosterDepartureMessages() {
     for (reason, message) in [
         ("Signed roster no longer admits this device", "This Mac was removed from the sync group. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group."),
