@@ -440,7 +440,7 @@ impl Store {
             crate::sync::store::retry_after_update(&mut conn, pins.as_deref())?;
         }
         if let Some(pins) = pins.as_deref() {
-            crate::sync::replica::resume_installation(&conn, pins)?;
+            let _ = crate::sync::replica::resume_installation(&conn, pins);
         }
         let read = conn.transaction()?;
         let mut workspace = load(&read)?;

@@ -1582,6 +1582,26 @@ fn interrupted_install_is_visible_offline_before_the_first_edit() {
 }
 
 #[test]
+fn a_keychain_failure_during_an_interrupted_install_still_opens_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _) = second(dir.path(), "source");
+    let path = dir.path().join("target.sqlite");
+    let mac = Arc::new(Mac::default());
+    let target = open(&path, mac.clone());
+    target.register_regular_profiles(vec!["Default".into()]).unwrap();
+    mac.refuse_pin.store(true, SeqCst);
+    ararat_core::sync::replica::install_archive_fixture(&target.store, &source.workspace.lock().unwrap()).unwrap_err();
+    drop(target);
+    let path = path.display().to_string();
+    let target = WorkspaceStore::open_pinned_browser(path.clone(), false, mac.clone()).unwrap();
+    assert!(target.snapshot("w".into()).spaces.is_empty());
+    drop(target);
+    mac.refuse_pin.store(false, SeqCst);
+    let target = WorkspaceStore::open_pinned_browser(path, false, mac).unwrap();
+    assert_eq!(target.snapshot("w".into()).spaces.len(), 1);
+}
+
+#[test]
 fn interrupted_pairing_without_a_pin_stays_cancellable() {
     offline_install(false, true);
 }
