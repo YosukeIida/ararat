@@ -536,6 +536,10 @@ fn assert_retired_profile_notices(mut local: Workspace, directory: &str, expecte
             && other.contains(&format!("choose Delete Profile for {expected}.")),
         "Expected {expected:?} in both notices:\n{last}\n{other}"
     );
+    for step in ["Review Later", "passwords", "Delete Space", "Archive", "Review Workspace Merge"] {
+        assert!(other.contains(step), "{step}: {other}");
+    }
+    assert!(!last.contains("Delete Profile"), "{last}");
 }
 
 #[test]

@@ -65,6 +65,23 @@ fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins()
 }
 
 #[test]
+fn a_sync_member_launches_and_saves_edits_without_reading_pins() {
+    let path = temporary("member");
+    drop(reopen(&path));
+    let pins = pins(&path);
+    local_state::start(&Connection::open(&path).unwrap(), &pins, A);
+    let reads = pins.reads.load(Ordering::SeqCst);
+    let (member, mut workspace) = Store::open_pinned(&path, Some(false), pins.clone()).unwrap();
+    assert!(member.replica_active());
+    let mut ops = vec![workspace.bind_profile("Default", PROFILE).unwrap()];
+    workspace.apply(&ops[0]);
+    ops.extend(workspace.create_space("w", "Work", "work").unwrap());
+    member.write_confirmed(ops).unwrap();
+    assert_eq!(member.replica_pending().unwrap().edits, 1);
+    assert_eq!(pins.reads.load(Ordering::SeqCst), reads);
+}
+
+#[test]
 fn pinned_browser_uses_the_channel_shortcut_only_on_first_migration() {
     for enabled in [true, false] {
         let path = temporary("shortcut");

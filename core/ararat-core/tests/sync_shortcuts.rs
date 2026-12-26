@@ -152,3 +152,28 @@ fn records_of_an_unknown_kind_or_version_stay_whole() {
         assert_eq!(mac.workspace.items[&tab].title.as_deref(), Some("Mine"));
     }
 }
+
+#[test]
+fn an_edit_is_sent_beside_a_newer_version_of_the_same_row() {
+    let mut world = World::with_members(3, 2);
+    let current = Key::v1("key_binding", "new_tab");
+    let newer = Key { schema: 2, ..current.clone() };
+    let body = b"{ \"future\": 1.0 }".to_vec();
+    let row = Operation { key: newer.clone(), verb: Verb::Put, body: Some(body.clone()) };
+    world.publish_as(C, &[A, B, C], vec![row]);
+    world.settle().unwrap();
+    world.reopen(0);
+    assert!(world.macs[0].workspace.key_binding_overrides.is_empty());
+    world.macs[0].edit(|w| w.set_key_binding("new_tab", None).unwrap());
+    world.reopen(0);
+    assert_eq!(world.macs[0].workspace.key_binding_overrides["new_tab"], None);
+    world.settle().unwrap();
+    for index in [0, 1] {
+        world.reopen(index);
+        let mac = &world.macs[index];
+        assert_eq!(mac.workspace.key_binding_overrides["new_tab"], None);
+        assert_eq!(mac.shared()[&current], b"null");
+        assert_eq!(mac.shared()[&newer], body);
+        assert_eq!(mac.store().replica_pending().unwrap().edits, 0);
+    }
+}
