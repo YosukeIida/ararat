@@ -194,3 +194,21 @@ fn an_edit_is_sent_beside_a_newer_version_of_the_same_row() {
         assert_eq!(mac.workspace.key_binding_overrides["new_tab"], None);
     }
 }
+
+#[test]
+fn the_group_can_rotate_after_a_reset_beside_a_newer_version() {
+    let mut world = World::with_members(3, 2);
+    let newer = Key { schema: 2, ..Key::v1("key_binding", "new_tab") };
+    let row = Operation { key: newer, verb: Verb::Put, body: Some(b"{}".to_vec()) };
+    world.publish_as(C, &[A, B, C], vec![row]);
+    world.settle().unwrap();
+    let rotate = |world: &World| world.macs[0].store()
+        .with_replica(|r| Ok(r.rotation_base(&CONTENT, &[9; 32])?))
+        .map(|_| ());
+    world.macs[0].edit(|w| w.set_key_binding("new_tab", None).unwrap());
+    world.settle().unwrap();
+    rotate(&world).unwrap();
+    world.macs[0].edit(|w| w.reset_key_binding("new_tab").unwrap());
+    world.settle().unwrap();
+    rotate(&world).unwrap();
+}
