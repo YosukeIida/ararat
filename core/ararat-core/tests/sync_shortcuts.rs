@@ -176,4 +176,14 @@ fn an_edit_is_sent_beside_a_newer_version_of_the_same_row() {
         assert_eq!(mac.shared()[&newer], body);
         assert_eq!(mac.store().replica_pending().unwrap().edits, 0);
     }
+    world.macs[0].edit(|w| w.reset_key_binding("new_tab").unwrap());
+    world.settle().unwrap();
+    for index in [0, 1] {
+        world.reopen(index);
+        let mac = &world.macs[index];
+        assert!(!mac.workspace.key_binding_overrides.contains_key("new_tab"));
+        let shared = mac.shared();
+        assert!(!shared.contains_key(&current));
+        assert_eq!(shared.get(&newer), Some(&body));
+    }
 }
