@@ -364,13 +364,9 @@ impl WorkspaceStore {
     ) -> Result<Option<u64>, CoreError> {
         let credentials = Credentials::read(bytes)?;
         let transport = ReplicaTransport(Platform(platform));
-        Ok(self.store.with_replica(|replica| {
-            if replica.retired() || replica.review().is_some() || replica.forked() { return Ok(None) }
-            if !resumed && !replica.has_sendable_edits() { return Ok(None) }
-            let client = Client::new(&transport, &credentials.origin, credentials.group,
-                credentials.generation, Zeroizing::new(credentials.signing))?;
-            let now = client.time()?;
-            Ok(replica.schedule(now, resumed)?.map(|at| at.saturating_sub(now)))
+        Ok(self.store.schedule_replica(resumed, || {
+            Client::new(&transport, &credentials.origin, credentials.group,
+                credentials.generation, Zeroizing::new(credentials.signing))?.time()
         })?)
     }
 
