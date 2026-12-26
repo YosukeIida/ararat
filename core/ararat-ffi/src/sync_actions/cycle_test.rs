@@ -11301,3 +11301,35 @@ fn approved_new_group_survives_an_interrupted_install() {
     assert_eq!(tabs(&store), before);
     assert!(store.replica_pending().unwrap().edits > 0);
 }
+
+#[test]
+#[ignore]
+fn a_copy_that_can_match_the_group_cannot_start_a_new_one() {
+    let (a, mac, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    let path = dir.join("copy.sqlite");
+    a.initial_sync_backup(path.display().to_string()).unwrap();
+    remove_and_switch(&a, &mac, &group, &[]);
+    advance(61_000);
+    let step = a.run_replica_sync(keys.clone(), mac.clone(), true, true).unwrap();
+    let SyncReplicaProgress::Rotated { credentials } = step.progress else { panic!("rotation was not installed") };
+    keys = credentials;
+    a.create_tab("w".into(), "https://later.test".into()).unwrap();
+    settle_copy(&a, &mac, &mut keys);
+    let current = restore_replica_group(keys.clone(), mac.clone()).unwrap();
+    collect_through_head(&mac, &current, || settle_copy(&a, &mac, &mut keys));
+    let copy = Arc::new(Mac::default());
+    *copy.pins.lock().unwrap() = mac.pins.lock().unwrap().clone();
+    let restored = open(&path, copy.clone());
+    let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
+    assert!(review.reset.is_some());
+    let mut deployment = group.deployment();
+    deployment.generation = vec![44; 16];
+    let offered = restored.is_phrase_copy(keys.clone()).unwrap();
+    let prepared = restored.prepare_new_group(deployment, Some(keys.clone()),
+        dir.join("new.sqlite").display().to_string(), None, None).is_ok();
+    let mut new = restored.replace_replica_writer(keys, review, copy.clone()).unwrap();
+    settle_copy(&restored, &copy, &mut new);
+    split_test::same_contents(&restored, &a);
+    assert!(!offered && !prepared, "offered: {offered}, prepared: {prepared}");
+}

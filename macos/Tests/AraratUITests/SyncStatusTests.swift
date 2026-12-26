@@ -5198,3 +5198,17 @@ func newGroupResumesAfterCredentialWriteFailure(_ afterSave: Bool) async throws 
     #expect(!model.status.canStartNewGroup && model.status.damage == nil)
     #expect(slot.contains(.group) && !slot.contains(.recoveryCandidate) && !slot.contains(.replacement))
 }
+
+@Test @MainActor func syncStartsAfterTheKeychainWasLockedAtLaunch() throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    platform.failRecoveryRead = true
+    slot.readFailure = .Store(message: "Could not read sync credentials (-25308).")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    #expect(store.polls.isEmpty)
+    platform.failRecoveryRead = false
+    slot.readFailure = nil
+    for second in 1...3 { sync.tick(now: .now + .seconds(second * 60)) }
+    #expect(!store.polls.isEmpty)
+}

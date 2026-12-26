@@ -764,3 +764,16 @@ private func failedRelayTimeRequestsKeepTheRetryPace(_ state: Stopped, failure: 
     stopped.pass(seconds: 1200)
     #expect(stopped.requests == before + 1)
 }
+
+@Test @MainActor private func damageIsFoundAfterAnUnfinishedNewGroup() async throws {
+    let mac = try RepairMac(.image) { mac in
+        let saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+        let creator = WorkspaceSync.SavedGroup(credentials: saved.credentials, backup: "", creator: true, replica: true)
+        try mac.slot.save(JSONEncoder().encode(creator), as: .recoveryCandidate)
+        try mac.slot.save(Data([1]), as: .replacement)
+    }
+    defer { mac.model.detach() }
+    for _ in 0..<3 { await mac.tick() }
+    #expect(mac.model.status.damage == .state)
+    #expect(mac.shown("sync-repair") == SyncLocalDamage.state.message)
+}
