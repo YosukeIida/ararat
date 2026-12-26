@@ -803,7 +803,15 @@ public final class SidebarView: NSView {
     public func setArchiveSync(_ sync: WorkspaceSync?, windowID: String) {
         archiveSync = sync
         archiveWindow = windowID
+        if let sync {
+            NotificationCenter.default.addObserver(self, selector: #selector(spacesWaitChanged),
+                                                   name: WorkspaceSync.spacesWaitChanged, object: sync)
+        }
     }
+
+    var awaitingSpaces: Bool { archiveSync?.awaitingSpaces == true }
+
+    @objc private func spacesWaitChanged() { onCreatePageChanged?() }
 
     public func setLibraryOpen(_ open: Bool, scrolling: Bool = false, downloads: Bool = false) {
         // A private workspace has no Library archive page.
