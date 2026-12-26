@@ -1071,6 +1071,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn importing_from_arc_again_only_moves_activity_forward() {
+        const HOUR: u64 = 3_600_000;
+        let sidebar = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json")
+            .replace("\"unpinned\"", "\"swap\"").replace("\"pinned\"", "\"unpinned\"").replace("\"swap\"", "\"pinned\"");
+        let tab = "tab-spec";
+        for skew in [None, Some(-48 * HOUR as i64), Some(0), Some(48 * HOUR as i64)] {
+            let (store, slot) = match skew {
+                Some(_) => review_store(&format!("import-again-{skew:?}")),
+                None => (WorkspaceStore::open(crate::temp_db::fresh_db("import-alone").display().to_string()).unwrap(), Arc::new(Slot::default())),
+            };
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            let relay = now.checked_add_signed(-skew.unwrap_or(0)).unwrap();
+            if skew.is_some() { read_relay_time(&slot, relay).unwrap(); }
+            let import = |age: u64| {
+                let date = (now - age) as f64 / 1000.0 - 978_307_200.0;
+                let windows = serde_json::json!({"windows": [{"expandedItems": [], "itemLastActiveDates": [tab, date]}]}).to_string();
+                store.import_arc_sidebar("w".into(), sidebar.clone(), Some(windows), None, None, None, None).unwrap();
+            };
+            for (age, latest) in [(5 * HOUR, 5 * HOUR), (240 * HOUR, 5 * HOUR), (2 * HOUR, 2 * HOUR)] {
+                import(age);
+                store.live_auto_archive("w".into(), now).unwrap();
+                let workspace = store.workspace.lock().unwrap();
+                assert!(!workspace.is_archived(tab), "{skew:?} {age}");
+                assert!(workspace.last_selected[tab].abs_diff(relay - latest) < 120_000, "{skew:?} {age}");
+            }
+        }
+    }
+
+    #[test]
     fn tabs_imported_from_arc_expire_by_their_last_use() {
         let (store, slot) = review_store("import");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;

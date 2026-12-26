@@ -665,6 +665,7 @@ impl WorkspaceStore {
             }
         }
         drop(live);
+        self.store.keep_later_activity(&mut next, &mut imported.last_selected, now)?;
         ops.extend(rebound.into_iter().filter(|op|
             !matches!(op, Op::Put(Record::Item(item)) if imported.items.contains_key(&item.id))));
         ops.extend(imported.to_ops());

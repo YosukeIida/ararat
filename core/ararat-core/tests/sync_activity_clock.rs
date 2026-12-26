@@ -341,6 +341,87 @@ fn importing_again_does_not_renew_a_shared_tab() {
     assert_eq!(shared(&world, 1, &old), used);
 }
 
+fn import_again(world: &mut World, mac: usize, skew: i64, id: &str, age: i64) {
+    let now = local(world, skew);
+    let mac = &mut world.macs[mac];
+    let mut dates = [(id.to_owned(), now.checked_add_signed(-age).unwrap())].into();
+    mac.store.as_ref().unwrap().keep_later_activity(&mut mac.workspace, &mut dates, now).unwrap();
+    let ops: Vec<_> = dates.into_iter().map(|(item, at)| Op::Put(Record::LastSelected { item, at })).collect();
+    for op in &ops { mac.workspace.apply(op); }
+    assert!(mac.store().write_import(ops, false, false, now).unwrap().is_none());
+}
+
+#[test]
+fn importing_again_keeps_a_recently_used_tab_in_today() {
+    for skew in [-2 * DAY, 0, 2 * DAY] {
+        for (sent, timer_first) in [(true, true), (false, true), (true, false), (false, false)] {
+            for restart in [false, true] {
+                let case = format!("{skew} {sent} {timer_first} {restart}");
+                let mut world = World::new(2);
+                let used = open(&mut world, 0, "https://used.test", skew);
+                let shown = open(&mut world, 0, "https://shown.test", skew);
+                world.settle().unwrap();
+                pass(&mut world, DAY);
+                select(&mut world, 0, &used, skew);
+                let minute = world.clock / 60_000;
+                select(&mut world, 0, &shown, skew);
+                if sent { world.settle().unwrap(); }
+                import_again(&mut world, 0, skew, &used, 10 * DAY);
+                if restart { world.reopen(0); }
+                pass(&mut world, HOUR);
+                if !timer_first { world.settle().unwrap(); }
+                tick(&mut world, 0, skew).unwrap();
+                assert!(!world.macs[0].workspace.is_archived(&used), "{case}");
+                world.settle().unwrap();
+                tick(&mut world, 1, 0).unwrap();
+                world.settle().unwrap();
+                assert_eq!(archived(&world, &used), [false, false], "{case}");
+                assert_eq!(shared(&world, 1, &used), minute, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn importing_a_later_use_moves_the_tab_to_that_time() {
+    for skew in [-2 * DAY, 0, 2 * DAY] {
+        for sent in [false, true] {
+            let mut world = World::new(2);
+            let id = open(&mut world, 0, "https://used.test", skew);
+            open(&mut world, 0, "https://shown.test", skew);
+            if sent { world.settle().unwrap(); }
+            pass(&mut world, 10 * HOUR);
+            import_again(&mut world, 0, skew, &id, 2 * HOUR);
+            let used = local(&world, -2 * HOUR) / 60_000;
+            pass(&mut world, 5 * HOUR);
+            tick(&mut world, 0, skew).unwrap();
+            world.settle().unwrap();
+            assert_eq!(archived(&world, &id), [false, false], "{skew} {sent}");
+            assert_eq!(shared(&world, 1, &id), used, "{skew} {sent}");
+        }
+    }
+}
+
+#[test]
+fn an_import_before_the_relay_answers_does_not_archive_a_recently_used_tab() {
+    for (sent, before, after) in [(true, 2 * DAY, 2 * DAY), (false, -2 * DAY, 0)] {
+        let mut world = World::new(2);
+        let id = open(&mut world, 0, "https://used.test", before);
+        let shown = open(&mut world, 0, "https://shown.test", before);
+        world.settle().unwrap();
+        pass(&mut world, 3 * DAY);
+        select(&mut world, 0, &id, before);
+        select(&mut world, 0, &shown, before);
+        if sent { world.settle().unwrap(); }
+        *world.macs[0].pins.0.relay.lock().unwrap() = None;
+        import_again(&mut world, 0, after, &id, DAY);
+        pass(&mut world, HOUR);
+        tick(&mut world, 0, after).unwrap();
+        world.settle().unwrap();
+        assert_eq!(archived(&world, &id), [false, false], "{sent}");
+    }
+}
+
 #[test]
 fn the_timer_reads_activity_that_was_sent_before_the_workspace_reloads() {
     let mut world = World::new(2);

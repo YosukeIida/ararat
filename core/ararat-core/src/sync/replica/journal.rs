@@ -76,6 +76,12 @@ pub(super) fn load_intent(db: &Connection, id: Group) -> Result<Intent> {
         .query_row([pack(&Row::Intent(id))?], |row| row.get(0))?;
     unpack(&raw)
 }
+pub(super) fn load_frontier(db: &Connection, state: &mut State, key: &Key) -> Result<()> {
+    let raw: Option<Vec<u8>> = db.prepare_cached("SELECT v FROM sync_rows WHERE k=?1")?
+        .query_row([pack(&Row::Frontier(key.clone()))?], |row| row.get(0)).optional()?;
+    if let Some(raw) = raw { state.entries.insert(key.clone(), unpack(&raw)?); }
+    Ok(())
+}
 
 impl Rows {
     fn root(&self) -> Digest {

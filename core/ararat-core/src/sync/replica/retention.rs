@@ -229,19 +229,27 @@ pub(super) fn relay_millis(pins: &dyn PinStorage) -> u64 {
 }
 
 fn pending_activity(db: &Connection, now: &Sample) -> Result<BTreeMap<String, (u64, u64)>> {
-    let mut pending = BTreeMap::new();
-    for mut intent in pending_image(db)?.queue {
+    let mut pending: BTreeMap<String, (u64, Vec<u64>)> = BTreeMap::new();
+    let mut image = pending_image(db)?;
+    for mut intent in std::mem::take(&mut image.queue) {
         let recorded = intent.ops.clone();
         intent.settle(now.relay_millis / 1000, Some(now.reading.clone()))?;
         for (old, op) in recorded.iter().zip(&intent.ops) {
             if op.key.kind != "last_selected" { continue; }
             let local = intent.local.get(&op.key).unwrap_or(&old.body);
             if let (Some(local), Some(settled)) = (local, &op.body) {
-                pending.insert(op.key.id.clone(), (serde_json::from_slice(local)?, serde_json::from_slice(settled)?));
+                let (recorded, minutes) = pending.entry(op.key.id.clone()).or_default();
+                *recorded = serde_json::from_slice(local)?;
+                minutes.push(serde_json::from_slice(settled)?);
             }
         }
     }
-    Ok(pending)
+    pending.into_iter().map(|(id, (recorded, mut minutes))| {
+        journal::load_frontier(db, &mut image.state, &Key::v1("last_selected", &id))?;
+        minutes.extend(image.state.past_activity(&id, now.relay_millis)?);
+        let latest = minutes.into_iter().max_by_key(|minute| (*minute <= now.relay_millis / 60_000, *minute));
+        Ok((id, (recorded, latest.unwrap_or(recorded))))
+    }).collect()
 }
 
 impl crate::storage::Store {
@@ -257,6 +265,13 @@ impl crate::storage::Store {
         let Some(origin) = origin else { return Ok(()) };
         if pins.relay_sample().is_some() || self.uses_mac_clock(pins)? { return Ok(()); }
         crate::sync::transport::read_clock(transport, origin)
+    }
+
+    pub fn keep_later_activity(&self, local: &mut Workspace, imported: &mut std::collections::HashMap<String, u64>, now: u64) -> Result<()> {
+        let relay_now = self.archive_time(local, now)?.unwrap_or(now);
+        imported.retain(|id, at| local.last_selected.get(id)
+            .is_none_or(|used| relay_now.saturating_sub(now.saturating_sub(*at)) > *used));
+        Ok(())
     }
 
     pub fn archive_time(&self, local: &mut Workspace, now: u64) -> Result<Option<u64>> {

@@ -466,16 +466,20 @@ impl State {
         for op in ops {
             let Op::Put(crate::model::Record::LastSelected { item, at }) = op else { continue };
             if *at <= now { continue; }
-            let mut past = None;
-            for entry in self.entries.get(&Key::v1("last_selected", item)).into_iter().flatten() {
-                if let Some(raw) = &entry.operation.body {
-                    let minute: u64 = serde_json::from_slice(raw)?;
-                    past = past.max(Some(minute).filter(|minute| *minute <= now / 60_000));
-                }
-            }
-            if let Some(minute) = past { *at = minute * 60_000; }
+            if let Some(minute) = self.past_activity(item, now)? { *at = minute * 60_000; }
         }
         Ok(())
+    }
+
+    pub(super) fn past_activity(&self, item: &str, now: u64) -> Result<Option<u64>> {
+        let mut past = None;
+        for entry in self.entries.get(&Key::v1("last_selected", item)).into_iter().flatten() {
+            if let Some(raw) = &entry.operation.body {
+                let minute: u64 = serde_json::from_slice(raw)?;
+                past = past.max(Some(minute).filter(|minute| *minute <= now / 60_000));
+            }
+        }
+        Ok(past)
     }
 }
 
