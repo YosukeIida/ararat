@@ -1,10 +1,10 @@
 ---
 id: TASK-234
 title: 時計がずれた Mac が，ほかの Mac のタブを早く，または遅く Archive に入れる
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-25T22:48:30Z'
-updated_date: '2026-12-26T00:56:16Z'
+updated_date: '2026-12-26T01:18:39Z'
 labels:
   - unit:activity-clock
 dependencies: []
@@ -32,4 +32,6 @@ TASK-214 の試験の移し替えで見つかった（reports/world-failures-2-f
 2026-12-26: レビュー（reports/activity-clock-review-final.txt）で統合を止める点が 1 つ: Arc から取り込んだタブの過去の利用時刻が取り込みの時刻になる．2 回目の直しを子（Claude，activity-clock-2）に渡した．自動の Archive が止まったままになる場面も直す
 
 2026-12-26: 2 回目の直しが届いた（activity-clock-2，5e76c94a〜50f2cde5）．Arc の取り込みの時刻，止まったままの timer，グループの作成と最初の参加の時のずれを直した．親の決定: 接続先が分からない Mac は，既定の中継に時刻を聞かず，自分の時計で動かす（activity-clock-3 が直している）．中継がオリジンごと無くなった時は，つながるまで自動の Archive は止まる（既知の限界）．その後に全体をレビューする
+
+2026-12-26: 3 回目の直し（ab897055）で，接続先が分からない Mac はどこにも接続せず，自分の時計で動く．develop と合わせた 0a2bf15d を Codex がレビュー中（activity-clock-review-2）．親が全試験を流している（乱数 1098800）
 <!-- SECTION:NOTES:END -->
