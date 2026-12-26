@@ -343,7 +343,7 @@ impl Image {
         Ok(current.membership.parent)
     }
 
-    fn rebase_held(
+    pub(super) fn rebase_held(
         &mut self,
         local: &Workspace,
     ) -> Result<(BTreeSet<Key>, BTreeMap<String, Vec<String>>)> {

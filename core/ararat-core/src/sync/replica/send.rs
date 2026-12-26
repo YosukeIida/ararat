@@ -184,11 +184,14 @@ impl Image {
 
     fn fold_moves(&mut self, local: &Workspace) -> Result<Option<BTreeSet<Key>>> {
         let mut changes: BTreeMap<_, (_, Vec<_>)> = BTreeMap::new();
+        let mut deleted = BTreeSet::new();
+        let mut restored = false;
         for (i, intent) in self.queue.iter().enumerate() {
             if intent.action.clear() { continue; }
             if !matches!(intent.action, Action::Edit) || intent.plan != Plan::Open || intent.expires != 0 { break; }
             for (j, op) in intent.ops.iter().enumerate() {
                 if op.key.kind != "item" { continue; }
+                if op.verb == Verb::Delete { deleted.insert(op.key.clone()); } else { restored |= deleted.contains(&op.key); }
                 if let Some((_, rows)) = changes.get_mut(&op.key) {
                     rows.push((i, j));
                 } else if op.verb == Verb::Put
@@ -198,6 +201,9 @@ impl Image {
                     changes.insert(op.key.clone(), (old.membership.parent, vec![(i, j)]));
                 }
             }
+        }
+        if restored && changes.values().any(|(_, rows)| rows.len() > 1) {
+            return Ok(Some(self.rebase_held(local)?.0));
         }
         let mut removed = BTreeSet::new();
         let mut satisfied = BTreeSet::new();
