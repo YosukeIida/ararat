@@ -492,3 +492,13 @@ func syncDeploymentUsesCanonicalUnpaddedBase64url() {
         #expect(WorkspaceSync.decodeBase64url(bad, count: 32) == nil)
     }
 }
+
+@Test @MainActor
+func longProfileHeadingsStayOnOneLine() {
+    _ = NSApplication.shared
+    func height(_ title: String) -> CGFloat {
+        NSHostingView(rootView: SettingsGroupHeading(title: title).frame(width: 400)
+            .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+    }
+    #expect(height(String(repeating: "a", count: 4096)) == height("Work"))
+}
