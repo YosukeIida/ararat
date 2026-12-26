@@ -89,6 +89,7 @@ pub enum StoreFailure {
     Http(u16, Option<u64>),
     DatabaseBusy,
     SyncDatabaseBusy,
+    LocalStorage,
     SyncReview,
     GroupKeyChanged,
     JoinPending,
@@ -142,11 +143,12 @@ impl StoreError {
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
-        if matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)) {
-            Self(e.to_string(), StoreFailure::DatabaseBusy)
-        } else {
-            Self::new(e.to_string())
-        }
+        let kind = match e.sqlite_error_code() {
+            Some(DatabaseBusy | DatabaseLocked) => StoreFailure::DatabaseBusy,
+            Some(_) => StoreFailure::LocalStorage,
+            None => StoreFailure::Other,
+        };
+        Self(e.to_string(), kind)
     }
 }
 

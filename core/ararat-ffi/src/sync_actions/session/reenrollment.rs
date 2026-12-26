@@ -72,7 +72,7 @@ impl WorkspaceStore {
             Ok(bootstrap) => {
                 let roster = Roster::verify(&bootstrap.revisions, old.group, old.generation, old.genesis)?;
                 check_replacement(self, &roster, &bootstrap.revisions, local, new, sync_fixed(review.predecessor.clone())?)?;
-                review.reset = Some(self.store.copy_reset_inputs(local)?.into());
+                review.reset = Some(self.store.copy_reset_inputs(&roster, local)?.into());
             }
             Err(StoreError(_, StoreFailure::Http(401 | 403, _))) => {
                 let current = self.review_replica_replacement(credentials, platform)?;
@@ -101,8 +101,15 @@ fn replacement_review(
     workspace: &WorkspaceStore, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>,
 ) -> Result<SyncReplacementReview, CoreError> {
     let adapter = ReplicaTransport(Platform(platform.clone()));
-    let group = restore_replica(credentials, platform, None, Some(workspace))?;
-    let (old, reset) = workspace.store.check_replica_writer(&group.client(&adapter)?, &group.epoch, &group.secrets.content)?;
+    let old_content = Zeroizing::new(Credentials::read(credentials.clone())?.content);
+    let group = restore_replica(credentials.clone(), platform.clone(), None, Some(workspace), true)?;
+    let checked = workspace.store.check_replica_writer(&group.client(&adapter)?, &group.epoch, &group.secrets.content, &old_content);
+    if matches!(&checked, Err(StoreError(_, StoreFailure::Other)))
+        && workspace.store.follows_copy(group.epoch.roster(), group.device.keys.candidate()?.id).unwrap_or(false)
+    {
+        restore_replica(credentials, platform, None, Some(workspace), false)?;
+    }
+    let (old, reset) = checked?;
     if group.device.keys.candidate()?.id != old {
         return Err(invalid("The restored writer's signing key is unavailable."));
     }
@@ -172,7 +179,7 @@ fn replace_writer(
     let bootstrap = if let Some(bootstrap) = already_committed {
         bootstrap
     } else {
-        let current = restore_replica(credentials, platform, None, Some(workspace))?;
+        let current = restore_replica(credentials, platform, None, Some(workspace), true)?;
         if current.epoch.roster_tip() != expected {
             return Err(StoreError::stale_reset().into());
         }

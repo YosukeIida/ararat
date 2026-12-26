@@ -1140,15 +1140,21 @@ struct ReplacementCut {
 }
 
 impl Replica<'_> {
-    pub(super) fn inherit_writer(&mut self) -> Result<()> {
-        self.image.inherited_ack.push(self.image.pin.member(self.image.pin.stored.local)?);
+    pub(super) fn inherit_writer(&mut self, successor: Device) -> Result<()> {
+        let roster = self.reset_roster.as_ref().ok_or_else(|| invalid("Verify membership before reset"))?;
+        let chain = roster.lineage(self.image.pin.stored.local, successor)
+            .ok_or_else(|| invalid("Missing signed replacement"))?;
+        for &id in &chain[..chain.len() - 1] {
+            let admitted = roster.revision(roster.admission_revision(&id).ok_or_else(|| invalid("Unknown state writer"))?)?;
+            self.image.inherited_ack.push(roster.row_member(admitted.epoch, id)?);
+        }
         self.image.contact.pending = None;
         Ok(())
     }
 
     pub(super) fn inherit_receipt(&mut self, pin: &StatePin, row: &Value, replaced: bool) -> Result<()> {
         if replaced {
-            self.inherit_writer()?;
+            self.inherit_writer(pin.stored.local)?;
         }
         if !row.is_null() {
             let highest = &tuple::<3>(row)?[0];
@@ -1165,7 +1171,10 @@ impl Replica<'_> {
             let (_, saved, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(raw)?;
             let signed = decode(&saved.signed, LOG_LIMIT)?;
             let revision = natural(&tuple::<7>(&tuple::<2>(&signed)?[0])?[1])?;
-            if saved.local != self.image.pin.stored.local {
+            let roster = self.reset_roster.as_ref().ok_or_else(|| invalid("Verify membership before reset"))?;
+            if !roster.lineage(self.image.pin.stored.local, pin.stored.local)
+                .is_some_and(|chain| chain.contains(&saved.local))
+            {
                 return Err(invalid("Replacement conflicts with independent pin"));
             }
             if pin.verified_manifest_hash(revision)? != Some(hash_value("manifest", &signed)) {
@@ -1174,6 +1183,26 @@ impl Replica<'_> {
             pin.stored.generation = pin.stored.generation.max(saved.generation);
         }
         Ok(prior)
+    }
+
+    fn later_writer(&self, roster: &Roster, device: Device) -> Option<Device> {
+        let local = self.image.pin.stored.local;
+        (local != device && roster.lineage(local, device).is_some()).then_some(device)
+    }
+
+    fn replaceable_pin(
+        &mut self, client: &Client<'_>, epoch: &Epoch, content: &Digest, old_content: &Digest,
+    ) -> Result<(Option<old_copy::CopyReset>, StatePin)> {
+        let successor = self.later_writer(epoch.roster(), digest(&crypto::public_key(&client.signing)));
+        if let Some(cut) = self.copy_cut(client, epoch, content, successor)? {
+            return Ok((Some(cut.review), cut.pin));
+        }
+        let pin = if epoch.epoch() != natural(&tuple::<6>(&self.image.pin.manifest()?.scope)?[3])? {
+            self.rotated_replacement_pin(client, epoch, old_content, content, successor)?
+        } else {
+            self.replacement_cut(client, epoch, content, successor)?.candidate.pin
+        };
+        Ok((None, pin))
     }
 
     fn replacement_cut(
@@ -1249,13 +1278,33 @@ impl Store {
         })
     }
 
-    pub fn check_replica_writer(&self, client: &Client<'_>, epoch: &Epoch, content: &Digest) -> Result<(Device, Option<CopyReset>)> {
+    pub fn check_replica_writer(
+        &self, client: &Client<'_>, epoch: &Epoch, content: &Digest, old_content: &Digest,
+    ) -> Result<(Device, Option<CopyReset>)> {
         self.with_replica_connection(|db, pins| {
             let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             replica.set_reset_roster(epoch.roster())?;
             replica.ensure_running()?;
+            let device = digest(&crypto::public_key(&client.signing));
+            if replica.later_writer(epoch.roster(), device).is_some() {
+                let (review, _) = replica.replaceable_pin(client, epoch, content, old_content)?;
+                if review.is_some_and(|r| r.edits > 0) {
+                    return Err(invalid("The copy has unsent edits below the collection boundary"));
+                }
+                return Ok((device, review));
+            }
             let cut = replica.copy_cut(client, epoch, content, None)?;
             Ok((replica.image.pin.stored.local, cut.map(|c| c.review)))
+        })
+    }
+
+    pub fn follows_copy(&self, roster: &Roster, device: Device) -> Result<bool> {
+        self.with_replica_connection(|db, pins| {
+            let writer = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
+            let Some(raw) = pins.read()? else { return Ok(false) };
+            let (_, saved, _): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&raw)?;
+            Ok(saved.local == device && roster.tip().members.contains_key(&device)
+                && writer.later_writer(roster, device).is_some())
         })
     }
 
@@ -1272,16 +1321,10 @@ impl Store {
         self.with_replica_connection(|db, pins| {
             let mut replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
             replica.ensure_running()?;
-            let cut = replica.copy_cut(client, epoch, content, None)?;
-            if cut.as_ref().map(|c| c.review) != approved {
+            let (review, pin) = replica.replaceable_pin(client, epoch, content, old_content)?;
+            if review != approved {
                 return Err(StoreError::stale_reset());
             }
-            let pin = match cut {
-                Some(cut) => cut.pin,
-                None if epoch.epoch() != natural(&tuple::<6>(&replica.image.pin.manifest()?.scope)?[3])? =>
-                    replica.rotated_replacement_pin(client, epoch, old_content, content)?,
-                None => replica.replacement_cut(client, epoch, content, None)?.candidate.pin,
-            };
             let head = membership_head(
                 pin.manifest()?,
                 pin.hash(),
@@ -1313,7 +1356,7 @@ impl Store {
             if local == new && pins.read()? == replica.anchor {
                 return replica.set_reset_roster(epoch.roster());
             }
-            if local != old {
+            if epoch.roster().lineage(local, old).is_none() {
                 return Err(invalid("Restored writer changed"));
             }
             replica.carry_rotation_notice(epoch, new)?;

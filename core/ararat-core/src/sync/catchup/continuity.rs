@@ -171,8 +171,8 @@ fn chain(
             if fixed::<32>(&tuple::<2>(signed)?[1])? != parent.transition {
                 return Err(invalid("Invalid membership proof").into());
             }
-            if successor == Some(parent.signer)
-                && roster.replacement_for(pin.stored.local) == successor
+            if roster.replacement_for(pin.stored.local) == Some(parent.signer)
+                && successor.is_some_and(|id| roster.lineage(parent.signer, id).is_some())
             {
                 pin.stored.local = parent.signer;
                 pin.own.clear();

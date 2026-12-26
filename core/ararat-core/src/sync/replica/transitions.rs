@@ -68,7 +68,7 @@ pub(super) fn replacement_error(error: VerifyError) -> crate::sync::Error {
 pub(super) fn continuity_error(error: VerifyError) -> crate::sync::Error {
     match error {
         VerifyError::InvalidProof(e) | VerifyError::InvalidMembership(e)
-            if e.0 == "Unknown roster revision" => e,
+            if e.0 == "Unknown roster revision" || e.1 == StoreFailure::LocalStorage => e,
         _ => invalid("Replacement continuity check failed"),
     }
 }
@@ -161,7 +161,7 @@ impl Replica<'_> {
     }
 
     pub(super) fn rotated_replacement_pin(
-        &mut self, client: &Client<'_>, epoch: &Epoch, old: &Digest, content: &Digest,
+        &mut self, client: &Client<'_>, epoch: &Epoch, old: &Digest, content: &Digest, successor: Option<Device>,
     ) -> Result<StatePin> {
         self.check_replaceable()?;
         self.set_reset_roster(epoch.roster())?;
@@ -172,17 +172,19 @@ impl Replica<'_> {
         let floor = natural(&tuple::<2>(boundary)?[0])?;
         let mut download = RotationDownload::default();
         if !download.read(self.image.revision()?, epoch.epoch(), |body| get("page", body))? {
-            return Err(invalid("Missing replacement rotation proofs"));
+            return Err(crate::sync::Error::join_changed());
         }
-        let mut checked = self.verify_rotations(epoch, old, content, floor, &download.pages.proofs, |body| get("base", body))
-            .map_err(replacement_error)?;
-        checked.follow_replacement(epoch, content, floor, None, |body| get("page", body))?;
+        let mut checked = Self::check_rotations(
+            &self.image.pin, &self.image.directory, Some((&self.image, old)), successor, epoch, content, floor,
+            &download.pages.proofs, &mut BTreeMap::new(), |body| get("base", body),
+        ).map_err(replacement_error)?;
+        checked.follow_replacement(epoch, content, floor, successor, |body| get("page", body))?;
         let mut pin = checked.candidate.pin;
         if pin.stored.local != digest(&crypto::public_key(&client.signing)) {
             return Err(invalid("Replacement does not match the current writer"));
         }
         self.replacement_anchor(&mut pin)?;
-        self.inherit_receipt(&pin, row, false)?;
+        self.inherit_receipt(&pin, row, successor.is_some())?;
         pin.collect(boundary)?;
         if pin.floor > self.image.ack_limit {
             return Err(invalid("Collection passed pending work"));

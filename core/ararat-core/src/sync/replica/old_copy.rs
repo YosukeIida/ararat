@@ -18,10 +18,10 @@ pub(super) struct CopyCut {
 }
 
 impl Store {
-    pub fn copy_reset_inputs(&self, old: Device) -> Result<CopyReset> {
+    pub fn copy_reset_inputs(&self, roster: &Roster, old: Device) -> Result<CopyReset> {
         self.with_replica_connection(|db, pins| {
             let replica = Replica::load_writer(db, pins, true, Some(&self.verified_map))?;
-            if replica.image.pin.stored.local != old {
+            if roster.lineage(replica.image.pin.stored.local, old).is_none() {
                 return Err(invalid("Restored writer changed"));
             }
             replica.copy_inputs(pins.read()?.is_some())
@@ -92,7 +92,9 @@ impl Replica<'_> {
             )?;
             anchor.check_authority(epoch.roster())?;
             let after = anchor.manifest()?.revision;
-            if saved.local != self.image.pin.stored.local {
+            if !epoch.roster().lineage(self.image.pin.stored.local, pin.stored.local)
+                .is_some_and(|chain| chain.contains(&saved.local))
+            {
                 return Err(invalid("Replacement conflicts with independent pin"));
             }
             if self.head_conflicts(&anchor, &pin)?
@@ -107,7 +109,7 @@ impl Replica<'_> {
         let from = pinned.map_or(current.revision, |p| p.0);
         let mut later = Vec::new();
         if from < current.revision && join::check_tail(from, &mut later, page)? != pin.hash() {
-            return Err(invalid("Replacement head changed"));
+            return Err(StoreError::join_changed());
         }
         let mut proofs = Vec::new();
         if floor < from {
@@ -220,7 +222,7 @@ impl Replica<'_> {
             |body| get("page", body),
         )?;
         let keys = ItemKeys::new(content, epoch.group(), epoch.epoch());
-        self.inherit_writer()?;
+        self.inherit_writer(cut.pin.stored.local)?;
         self.install_current(
             &keys,
             cut.floor,

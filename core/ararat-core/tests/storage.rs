@@ -594,3 +594,14 @@ fn quitting_while_an_old_broken_tree_is_repaired_loses_nothing() {
         assert_eq!(stored.items.len(), before.2.iter().filter(|(kind, ..)| kind == "item").count(), "{stop}");
     }
 }
+
+#[test]
+fn a_full_database_is_a_local_storage_failure() {
+    use ararat_core::storage::{StoreError, StoreFailure};
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE a(x); PRAGMA max_page_count=1;").unwrap();
+    let full: StoreError = db.execute("INSERT INTO a VALUES(zeroblob(100000))", []).unwrap_err().into();
+    assert_eq!(full.1, StoreFailure::LocalStorage);
+    let absent: StoreError = db.query_row("SELECT x FROM a", [], |r| r.get::<_, i64>(0)).unwrap_err().into();
+    assert_eq!(absent.1, StoreFailure::Other);
+}
