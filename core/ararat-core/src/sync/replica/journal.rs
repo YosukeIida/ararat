@@ -38,7 +38,7 @@ impl Change<'_> {
                 let changed = current
                     .winning()
                     .iter()
-                    .filter(|(k, e)| old.get(k) != Some(*e))
+                    .filter(|(k, e)| old.get(k) != Some(*e) || current.activity_changed(state, k))
                     .map(|(k, _)| k.clone())
                     .chain(released.iter().cloned())
                     .collect::<BTreeSet<_>>();
@@ -76,21 +76,24 @@ pub(super) fn load_intent(db: &Connection, id: Group) -> Result<Intent> {
         .query_row([pack(&Row::Intent(id))?], |row| row.get(0))?;
     unpack(&raw)
 }
+pub(super) fn load_frontier(db: &Connection, state: &mut State, key: &Key) -> Result<()> {
+    let raw: Option<Vec<u8>> = db.prepare_cached("SELECT v FROM sync_rows WHERE k=?1")?
+        .query_row([pack(&Row::Frontier(key.clone()))?], |row| row.get(0)).optional()?;
+    if let Some(raw) = raw { state.entries.insert(key.clone(), unpack(&raw)?); }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Rows {
     fn root(&self) -> Digest {
         digest(&self.hashes.values().copied().collect::<Vec<_>>().concat())
     }
-    pub(super) fn load(db: &Connection, raw: &[u8]) -> Result<(Image, Self, Refresh)> {
-        let (mut image, ids, expires, expected, refresh): (
-            Image,
-            Vec<Group>,
-            u64,
-            Digest,
-            Refresh,
-        ) = unpack(raw)?;
+    fn scan(db: &Connection, expected: Digest, mut read: impl FnMut(&Row, &[u8]) -> Result<()>) -> Result<Self> {
         let mut rows = Self::default();
-        let mut intents = BTreeMap::new();
         let mut q = db.prepare("SELECT k,v FROM sync_rows")?;
         let mut cursor = q.query([])?;
         while let Some(row) = cursor.next()? {
@@ -103,7 +106,34 @@ impl Rows {
                 .as_blob()
                 .map_err(|_| invalid("Invalid journal row"))?;
             let key: Row = unpack(k)?;
-            match &key {
+            read(&key, v)?;
+            if rows.hashes.insert(key, row_hash(k, v)).is_some() {
+                return Err(invalid("Duplicate journal entry"));
+            }
+        }
+        if rows.root() != expected {
+            return Err(invalid("Damaged sync journal"));
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn verify_root(db: &Connection, expected: Digest) -> Result<()> {
+        Self::scan(db, expected, |_, _| Ok(())).map(|_| ())
+    }
+
+    pub(super) fn load(db: &Connection, raw: &[u8]) -> Result<(Image, Self, Refresh)> {
+        let (mut image, ids, expires, expected, refresh): (
+            Image,
+            Vec<Group>,
+            u64,
+            Digest,
+            Refresh,
+        ) = unpack(raw)?;
+        let mut intents = BTreeMap::new();
+        let mut rows = Self::scan(db, expected, |key, v| {
+            #[cfg(test)]
+            DECODED.set(DECODED.get() + 1);
+            match key {
                 Row::Directory => image.directory.entries = unpack(v)?,
                 Row::Frontier(key) => {
                     image.state.entries.insert(key.clone(), unpack(v)?);
@@ -136,13 +166,8 @@ impl Rows {
                     intents.insert(*id, unpack::<Intent>(v)?);
                 }
             }
-            if rows.hashes.insert(key, row_hash(k, v)).is_some() {
-                return Err(invalid("Duplicate journal entry"));
-            }
-        }
-        if rows.root() != expected {
-            return Err(invalid("Damaged sync journal"));
-        }
+            Ok(())
+        })?;
         for id in ids {
             let intent = intents
                 .remove(&id)

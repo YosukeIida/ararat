@@ -542,10 +542,9 @@ fn gap_edit(mode: &str) {
     if switch { b.select_item(w(), rest.clone()).unwrap(); }
     b.store.flush().unwrap();
     let mut saved = None;
-    for round in 0..3 {
+    for _ in 0..3 {
         advance(61_000);
-        let new_edit = mode == "late" && round == 0;
-        assert_eq!(drain(b, &other, &peer.1), u64::from(new_edit));
+        assert_eq!(drain(b, &other, &peer.1), 0);
         assert_eq!(drain(&a, &mac, &group), 0);
         let view = b.store.replica_local().unwrap();
         assert!(!view.items.contains_key(&id));
@@ -562,9 +561,7 @@ fn gap_edit(mode: &str) {
         assert!(notice.is_none());
         assert_eq!(kept.len(), 1);
         let item = kept[0];
-        if !new_edit {
-            assert_eq!(a.store.replica_local().unwrap().items[&item.id].kind, item.kind);
-        }
+        assert_eq!(a.store.replica_local().unwrap().items[&item.id].kind, item.kind);
         assert_eq!(saved.get_or_insert(item.id.clone()), &item.id);
         let expected = if navigate { "https://edited.test/" } else { "https://page.test/" };
         assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == expected));

@@ -704,6 +704,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var nextSync = ContinuousClock.now
     private var pace = SyncPace(now: .now)
+    private var clockPace = SyncPace(now: .now)
+    private var clockRead = false
     private var resumed = true
     private var synced = false
     private var scheduledSend: ContinuousClock.Instant?
@@ -755,6 +757,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         queue.async {
             if wake { self.resumed = true }
             self.pace.activity(active, at: now, wake: wake)
+            self.clockPace.activity(active, at: now, wake: wake)
             self.tick()
         }
     }
@@ -763,6 +766,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         queue.async {
             guard self.pace.active else { return }
             self.pace.reconnected(at: .now)
+            self.clockPace.reconnected(at: .now)
             self.tick()
         }
     }
@@ -1476,6 +1480,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
+        defer { readArchiveClock(at: max(now, .now)) }
         guard !recoveryTick(), status.damage == nil else { return }
         expirePairing()
         if status.expireWait(at: Date()) { emit(.status(status)) }
@@ -1614,6 +1619,23 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         checkDisabled()
+    }
+
+    private func readArchiveClock(at now: ContinuousClock.Instant) {
+        guard !clockRead, pair == nil, now >= pace.receive, pace.ready(at: now), clockPace.ready(at: now),
+              store.replicaActive() else { return }
+        let credentials: Data?
+        do { credentials = try localCredentials() } catch { return }
+        do {
+            try store.readArchiveClock(credentials: credentials, platform: platform)
+            clockRead = true
+        } catch CoreError.Sync(_, .temporaryNetwork) {
+            _ = clockPace.connectionFailed(at: max(now, .now), jitter: Double.random(in: 0...3))
+        } catch {
+            var delay: UInt64?
+            if case CoreError.Sync(_, .relayBusy(let seconds)) = error { delay = seconds }
+            _ = clockPace.relayBusy(delay, at: max(now, .now), jitter: Double.random(in: 0...3))
+        }
     }
 
     package struct ReplacementRequired: Error {}

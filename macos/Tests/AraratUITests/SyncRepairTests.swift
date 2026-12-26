@@ -639,3 +639,128 @@ private func unreadableApprovedReplacementIsCheckedOnce() async throws {
     await mac.tick()
     #expect(mac.store.checks == 2)
 }
+
+private enum Stopped: String, CaseIterable, Sendable {
+    case review, recovery, keysMissing, keysBroken, pin, keys, outbox, image
+
+    var knowsRelay: Bool { ![.keysMissing, .keysBroken, .keys].contains(self) }
+}
+
+@MainActor private final class StoppedMac {
+    let mac: RepairMac
+    let idle: String
+    private(set) var requests = 0
+    var respond: () throws -> SyncHttpResponse = { throw CoreError.Store(message: "offline") }
+    private var now = ContinuousClock.now
+
+    init(_ state: Stopped) throws {
+        var tab = ""
+        mac = try RepairMac { mac in
+            mac.platform.onRequest = {}
+            tab = try #require(mac.store.createTab(windowId: "w", url: "https://idle.test").selectedId)
+            _ = try mac.store.createTab(windowId: "w", url: "https://shown.test")
+            switch state {
+            case .review: break
+            case .recovery: try mac.slot.recoverySave(expected: nil, next: Data([9]))
+            case .keysMissing:
+                try mac.slot.remove(.group)
+                try mac.platform.removePins()
+            case .keysBroken: try mac.slot.save(Data([1]))
+            case .pin, .keys, .outbox, .image: try mac.apply(#require(Break(rawValue: state.rawValue)))
+            }
+        }
+        idle = tab
+        if state == .review { mac.store.pollError = .Sync(message: "Sync stopped", kind: .reviewRequired) }
+        mac.platform.relay = { [unowned self] request in
+            #expect(request.url == "https://relay.test/v1/time" && request.headers.isEmpty && request.body.isEmpty)
+            return try MainActor.assumeIsolated {
+                requests += 1
+                return try respond()
+            }
+        }
+    }
+
+    func pass(seconds: Int, step: Int = 1) {
+        for _ in 0..<(seconds / step) {
+            now += .seconds(step)
+            mac.platform.millis += UInt64(step) * 1000
+            mac.sync.tick(now: now)
+        }
+    }
+
+    func archived(after hours: UInt64, wallOnly: Bool = false) throws -> Bool {
+        if !wallOnly { mac.platform.millis += hours * 3_600_000 }
+        let wall = UInt64(Date().timeIntervalSince1970 * 1000) + hours * 3_600_000
+        _ = try mac.store.liveAutoArchive(windowId: "w", now: wall)
+        return mac.store.snapshot(windowId: "w").archive.contains { $0.id == idle }
+    }
+
+    static func time() -> SyncHttpResponse {
+        var body = Data([0x82, 0x1A])
+        withUnsafeBytes(of: UInt32(Date().timeIntervalSince1970).bigEndian) { body.append(contentsOf: $0) }
+        body.append(0x50)
+        body.append(Data(repeating: 43, count: 16))
+        return SyncHttpResponse(retryAfter: nil, status: 200, body: body)
+    }
+}
+
+@Test(arguments: Stopped.allCases) @MainActor
+private func stoppedSyncAsksOnlyItsOwnRelayForTheArchiveTimer(_ state: Stopped) throws {
+    let stopped = try StoppedMac(state)
+    defer { stopped.mac.model.detach() }
+    #expect(try !stopped.archived(after: 0))
+    stopped.respond = { StoppedMac.time() }
+    stopped.pass(seconds: 900)
+    #expect(stopped.requests == (state.knowsRelay ? 1 : 0))
+    #expect(try !stopped.archived(after: 0))
+    #expect(try stopped.archived(after: 13))
+}
+
+@Test(arguments: [Stopped.review, .outbox, .keys]) @MainActor
+private func aLockedKeychainHoldsTheArchiveTimerUntilItOpens(_ state: Stopped) throws {
+    let stopped = try StoppedMac(state)
+    defer { stopped.mac.model.detach() }
+    stopped.respond = { StoppedMac.time() }
+    stopped.mac.slot.fail(lockedKeychain)
+    stopped.pass(seconds: 900)
+    #expect(stopped.requests == 0)
+    #expect(try !stopped.archived(after: 13, wallOnly: true))
+    stopped.mac.slot.fail(nil)
+    stopped.pass(seconds: 900)
+    #expect(stopped.requests == (state.knowsRelay ? 1 : 0))
+    #expect(try !stopped.archived(after: 0))
+    #expect(try stopped.archived(after: 13))
+}
+
+@Test @MainActor
+private func aRelayTimeWithoutAContinuousClockIsRequestedAgain() throws {
+    let stopped = try StoppedMac(.review)
+    defer { stopped.mac.model.detach() }
+    stopped.respond = { [unowned stopped] in
+        stopped.mac.platform.onRequest = stopped.requests == 1 ? nil : {}
+        return StoppedMac.time()
+    }
+    stopped.pass(seconds: 900)
+    #expect(stopped.requests == 2)
+    #expect(try !stopped.archived(after: 0))
+    #expect(try stopped.archived(after: 13))
+}
+
+@Test(arguments: Stopped.allCases.filter(\.knowsRelay), ["offline", "unavailable", "busy", "refused"]) @MainActor
+private func failedRelayTimeRequestsKeepTheRetryPace(_ state: Stopped, failure: String) throws {
+    let stopped = try StoppedMac(state)
+    defer { stopped.mac.model.detach() }
+    switch failure {
+    case "unavailable": stopped.respond = { SyncHttpResponse(retryAfter: nil, status: 503, body: Data()) }
+    case "busy": stopped.respond = { SyncHttpResponse(retryAfter: 600, status: 429, body: Data()) }
+    case "refused": stopped.respond = { SyncHttpResponse(retryAfter: nil, status: 404, body: Data()) }
+    default: break
+    }
+    stopped.pass(seconds: 3600)
+    let limit = failure == "busy" ? 6 : failure == "refused" ? 24 : 12
+    #expect((2...limit).contains(stopped.requests), "\(stopped.requests)")
+    stopped.respond = { StoppedMac.time() }
+    let before = stopped.requests
+    stopped.pass(seconds: 1200)
+    #expect(stopped.requests == before + 1)
+}

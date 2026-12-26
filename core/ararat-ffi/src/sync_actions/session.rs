@@ -364,13 +364,9 @@ impl WorkspaceStore {
     ) -> Result<Option<u64>, CoreError> {
         let credentials = Credentials::read(bytes)?;
         let transport = ReplicaTransport(Platform(platform));
-        Ok(self.store.with_replica(|replica| {
-            if replica.retired() || replica.review().is_some() || replica.forked() { return Ok(None) }
-            if !resumed && !replica.has_sendable_edits() { return Ok(None) }
-            let client = Client::new(&transport, &credentials.origin, credentials.group,
-                credentials.generation, Zeroizing::new(credentials.signing))?;
-            let now = client.time()?;
-            Ok(replica.schedule(now, resumed)?.map(|at| at.saturating_sub(now)))
+        Ok(self.store.schedule_replica(resumed, || {
+            Client::new(&transport, &credentials.origin, credentials.group,
+                credentials.generation, Zeroizing::new(credentials.signing))?.time()
         })?)
     }
 
@@ -453,6 +449,12 @@ impl WorkspaceStore {
                 _ => SyncFailureKind::Other,
             },
         })
+    }
+
+    pub fn read_archive_clock(&self, credentials: Option<Vec<u8>>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
+        let credentials = credentials.and_then(|bytes| Credentials::read(bytes).ok());
+        let origin = credentials.as_ref().map(|saved| saved.origin.as_str());
+        Ok(self.store.read_archive_clock(&ReplicaTransport(Platform(platform)), origin)?)
     }
 
     pub fn confirm_replica_reset(&self, review: SyncResetReview) -> Result<(), CoreError> {

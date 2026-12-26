@@ -19,6 +19,9 @@ pub trait PinStorage: Send + Sync {
     fn clock(&self) -> Option<super::clock::Reading> {
         None
     }
+    fn relay_sample(&self) -> Option<super::clock::Sample> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

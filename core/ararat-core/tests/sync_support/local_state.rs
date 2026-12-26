@@ -146,11 +146,15 @@ impl PinStorage for Names {
     fn clock(&self) -> Option<ararat_core::sync::clock::Reading> {
         self.0.clock()
     }
+    fn relay_sample(&self) -> Option<ararat_core::sync::clock::Sample> {
+        self.0.relay_sample()
+    }
 }
 
 pub struct Mac {
     pub store: Store,
     pub key: Digest,
+    pins: std::sync::Arc<Names>,
     _dir: tempfile::TempDir,
 }
 
@@ -162,10 +166,11 @@ impl Mac {
         let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
         start(&Connection::open(&path).unwrap(), &pins.0, key);
         drop(store);
-        let (store, _) = Store::open_pinned(&path, None, pins).unwrap();
+        let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
         Mac {
             store,
             key,
+            pins,
             _dir: dir,
         }
     }
@@ -181,6 +186,10 @@ impl Mac {
         self.try_sync(relay, at).unwrap();
     }
     pub fn try_sync(&self, relay: &LocalState, at: u64) -> Result<Progress, StoreError> {
+        *self.pins.0.relay.lock().unwrap() = Some(ararat_core::sync::clock::Sample {
+            reading: ararat_core::sync::clock::Reading { boot: "fixture".into(), monotonic_millis: 0 },
+            relay_millis: at * 1000,
+        });
         let c = archive_client(relay, self.key);
         self.store
             .with_replica(|r| {
@@ -342,11 +351,13 @@ impl Transport for LocalState {
                 } else {
                     now
                 };
+                let limit = &tuple::<6>(&tuple::<2>(&value)[0])[5];
+                let limit = u64::try_from(limit.as_integer().unwrap()).unwrap();
                 let ticket = array([
                     value,
                     bytes([self.restarts.get() as u8; 16]),
                     uint(now),
-                    uint(now + 5),
+                    uint(limit.min(now + 5)),
                     bytes(ararat_core::sync::crypto::item::hash_value(
                         "manifest", &head,
                     )),

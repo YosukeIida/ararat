@@ -188,7 +188,7 @@ impl Image {
         let mut restored = false;
         for (i, intent) in self.queue.iter().enumerate() {
             if intent.action.clear() { continue; }
-            if !matches!(intent.action, Action::Edit) || intent.plan != Plan::Open || intent.expires != 0 { break; }
+            if !intent.can_fold_moves(i) { break; }
             for (j, op) in intent.ops.iter().enumerate() {
                 if op.key.kind != "item" { continue; }
                 if op.verb == Verb::Delete { deleted.insert(op.key.clone()); } else { restored |= deleted.contains(&op.key); }
@@ -1177,7 +1177,7 @@ impl Replica<'_> {
                 return Ok(schedule.wait_progress(now, at));
             }
             if folded != Some(self.image.imported)
-                && self.image.queue.front().is_some_and(|i| i.plan == Plan::Open && i.expires == 0)
+                && self.image.queue.front().is_some_and(|i| i.can_fold_moves(0))
             {
                 folded = Some(self.image.imported);
                 if let Some(keys) = self.image.fold_moves(local)? {
@@ -1380,6 +1380,11 @@ impl Prepared {
 impl Intent {
     fn deletes_space(&self) -> bool {
         self.ops.iter().any(|op| op.key.kind == "space" && op.verb == Verb::Delete)
+    }
+
+    fn can_fold_moves(&self, index: usize) -> bool {
+        matches!(self.action, Action::Edit) && self.expires == 0
+            && (self.plan == Plan::Open || index == 0 && self.plan == Plan::Packed)
     }
 
     fn combine(&mut self, next: &Intent) -> bool {
