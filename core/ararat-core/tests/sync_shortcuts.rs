@@ -2,7 +2,10 @@ mod sync_support;
 #[path = "sync_world/replica.rs"]
 mod sync_world;
 
-use ararat_core::{model::Workspace, sync::{records, wire::*}};
+use ararat_core::{
+    model::Workspace,
+    sync::{initial, merge::LogState, records, wire::*},
+};
 use sync_world::*;
 
 #[test]
@@ -51,4 +54,101 @@ fn a_later_command_with_an_explicit_binding_beats_an_earlier_default() {
     assert_eq!(ws.key_binding("toggle_sidebar").unwrap(), Some(key));
     assert_eq!(ws.key_binding("close_tab").unwrap(), None);
     assert_eq!(ws.key_binding_overrides.len(), 1);
+}
+
+#[test]
+fn unknown_commands_survive_reset_restart_and_a_later_send() {
+    let mut world = World::with_members(3, 2);
+    world.macs[0].open_tab("https://shared.test");
+    world.settle().unwrap();
+    let ops = [
+        ("a_reader", shortcut("y", true, true)),
+        ("zz_reader", shortcut("u", true, true)),
+        ("copy_link", shortcut("t", true, false)),
+    ]
+    .map(|(id, value)| Operation {
+        key: Key::v1("key_binding", id),
+        verb: Verb::Put,
+        body: Some(serde_json::to_vec(&value).unwrap()),
+    });
+    world.publish_as(C, &[A, B, C], ops.to_vec());
+    world.receive(0).unwrap();
+    world.reopen(0);
+    let mac = &mut world.macs[0];
+    assert!(mac.workspace.key_binding("a_reader").is_err());
+    assert_eq!(
+        mac.workspace.key_binding("copy_link").unwrap(),
+        Some(shortcut("t", true, false))
+    );
+    mac.edit(|w| w.reset_all_key_bindings());
+    mac.open_tab("https://later.test");
+    world.converge().unwrap();
+    for index in [0, 1] {
+        world.reopen(index);
+        let mac = &world.macs[index];
+        let shared = mac.shared();
+        for op in &ops[..2] {
+            assert_eq!(shared[&op.key], op.body.clone().unwrap());
+            assert!(mac.workspace.key_binding_overrides.contains_key(&op.key.id));
+        }
+        assert!(!shared.contains_key(&ops[2].key));
+        assert_eq!(mac.workspace.key_binding_overrides.len(), 2);
+        assert_eq!(mac.store().replica_pending().unwrap().edits, 0);
+    }
+}
+
+#[test]
+fn a_removed_command_is_not_offered_for_publication() {
+    let mut ws = Workspace::default();
+    for command in ["removed_command", "copy_link"] {
+        ws.key_binding_overrides
+            .insert(command.into(), Some(shortcut("y", true, true)));
+    }
+    let preview = initial::preview(
+        [0; 16],
+        &ws,
+        &LogState::default(),
+        &initial::Choices::default(),
+    )
+    .unwrap();
+    let offered: Vec<_> = preview
+        .added
+        .iter()
+        .filter(|key| key.kind == "key_binding")
+        .map(|key| key.id.as_str())
+        .collect();
+    assert_eq!(offered, ["copy_link"]);
+    let review = preview.review().unwrap().to_string();
+    assert!(!review.contains("removed_command"));
+}
+
+#[test]
+fn records_of_an_unknown_kind_or_version_stay_whole() {
+    let mut world = World::with_members(3, 2);
+    let tab = world.macs[0].open_tab("https://shared.test");
+    world.settle().unwrap();
+    let body = b"{ \"future\": 1.0 }".to_vec();
+    let newer = Key {
+        schema: 2,
+        ..Key::v1("later_kind", "not/a/path")
+    };
+    let kept = [newer, Key::v1("ext_item_note", &tab)];
+    let ops = kept.iter().map(|key| Operation {
+        key: key.clone(),
+        verb: Verb::Put,
+        body: Some(body.clone()),
+    });
+    world.publish_as(C, &[A, B, C], ops.collect());
+    world.settle().unwrap();
+    world.reopen(0);
+    world.macs[0].edit(|w| w.rename_tab(&tab, "Mine").unwrap());
+    world.settle().unwrap();
+    for index in [0, 1] {
+        world.reopen(index);
+        let mac = &world.macs[index];
+        for key in &kept {
+            assert_eq!(mac.shared()[key], body, "{key:?}");
+        }
+        assert_eq!(mac.workspace.items[&tab].title.as_deref(), Some("Mine"));
+    }
 }

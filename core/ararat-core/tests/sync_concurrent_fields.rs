@@ -3,7 +3,7 @@ mod sync_support;
 mod sync_world;
 
 use ararat_core::{
-    model::{Id, ItemKind, Op, Profile, Record, Theme},
+    model::{ArchiveAfter, Id, ItemKind, Look, Op, Profile, Record, Settings, SplitSide, Theme},
     routing::{Destination, SpaceTarget},
     sync::wire::Key,
 };
@@ -229,4 +229,83 @@ fn concurrent_changes_to_different_fields_are_all_kept() {
             assert!(!mac.workspace.settings.tooltips_shown);
         }
     }
+}
+
+#[test]
+fn every_shared_field_reaches_the_other_mac_and_survives_a_restart() {
+    let mut world = World::with_shared_spaces(&["trip"]);
+    let mac = &mut world.macs[0];
+    let archived = mac.open_tab("https://archived.test");
+    let left = mac.open_tab("https://left.test");
+    let right = mac.open_tab("https://right.test");
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/sync-v1/records.json")).unwrap();
+    let case = cases.as_array().unwrap().iter().find(|c| c["kind"] == "settings");
+    let settings: Settings =
+        serde_json::from_str(case.unwrap()["changed"].as_str().unwrap()).unwrap();
+    let look: Look = serde_json::from_value(serde_json::json!({
+        "colors": [{"red": 0.1, "green": 0.2, "blue": 0.3, "x": 0.4, "y": 0.5}],
+        "opacity": 0.8, "grain": 0.1, "glass": true, "appearance": "Dark"
+    }))
+    .unwrap();
+    let little = Destination::LittleWindow(Profile::Default);
+    let mut split = Id::new();
+    mac.edit(|w| {
+        let mut ops = w.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap();
+        let (made, change) = w.make_split(&left, &right, SplitSide::Right).unwrap();
+        split = change.split;
+        ops.extend(made);
+        ops.extend(w.convert_split(&split).unwrap());
+        ops.extend(w.convert_split(&split).unwrap());
+        let factors = vec![(left.clone(), 1.5), (right.clone(), 0.5)];
+        ops.extend(w.set_split_factors(&split, factors).unwrap());
+        ops.extend(w.rename_tab(&left, "Pane").unwrap());
+        ops.extend(w.archive_item(&archived).unwrap());
+        ops.extend(w.set_space_icon("trip", Some("star".into())).unwrap());
+        ops.extend(w.set_space_look("trip", Some(look)).unwrap());
+        ops.extend(w.move_space("trip", 0).unwrap());
+        let route = rule(w, "route".into(), &little);
+        ops.extend(w.add_rule(route).unwrap());
+        ops.extend(w.set_default_destination(little.clone()).unwrap());
+        ops.extend(w.set_archive_after(Profile::Default, ArchiveAfter::Days7));
+        let chord = Some(shortcut("u", true, true));
+        ops.extend(w.set_key_binding("force_reload", chord).unwrap());
+        let op = Op::Put(Record::Settings(settings));
+        w.apply(&op);
+        ops.push(op);
+        let mut saved = w.items[&right].clone();
+        if let ItemKind::Tab { saved_title, .. } = &mut saved.kind {
+            *saved_title = Some("Saved".into());
+        }
+        let op = Op::Put(Record::Item(saved));
+        w.apply(&op);
+        ops.push(op);
+        ops
+    });
+    world.converge().unwrap();
+    world.reopen(1);
+    let [sent, received] = [0, 1].map(|index| &world.macs[index].workspace);
+    assert_ne!(received.settings, Settings::default());
+    assert_eq!(received.settings, sent.settings);
+    assert_eq!(received.spaces, sent.spaces);
+    assert!(received.spaces[0].icon.is_some() && received.spaces[0].look.is_some());
+    assert_eq!(received.routing_default, little);
+    assert_eq!(received.routing_rules, sent.routing_rules);
+    assert_eq!(received.key_binding_overrides, sent.key_binding_overrides);
+    assert_eq!(received.archive_after, sent.archive_after);
+    assert_eq!(received.archive_after[&Profile::Default], ArchiveAfter::Days7);
+    assert!(received.is_archived(&archived));
+    assert_eq!(received.items.len(), sent.items.len());
+    for (id, item) in &sent.items {
+        let other = &received.items[id];
+        assert_eq!(other.kind, item.kind);
+        assert_eq!(other.title, item.title);
+        assert_eq!(other.profile_id, item.profile_id);
+        assert_eq!(other.membership, item.membership);
+        assert_eq!(other.archive, item.archive);
+    }
+    assert_eq!(
+        received.items[&archived].lifecycle_changed_at,
+        sent.items[&archived].lifecycle_changed_at
+    );
 }

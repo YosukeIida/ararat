@@ -432,3 +432,73 @@ fn restoring_a_root_keeps_an_independent_nested_archive_and_stamps_only_the_root
     assert_eq!(ws.items["tab-a"].membership.order, root_membership.order);
     assert!(!ws.items.contains_key("split-1") && !ws.items.contains_key("inner"));
 }
+
+#[test]
+fn archive_clock_edges() {
+    let mut ws = ararat_core::model::Workspace::default();
+    ws.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://archive.test").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    ws.archive_item(&id).unwrap();
+    let key = ararat_core::sync::wire::Key::v1("item", &id);
+    let raw = ararat_core::sync::records::project(&ws).unwrap();
+    let mut item: serde_json::Value = serde_json::from_slice(&raw[&key]).unwrap();
+    let valid = |item: &serde_json::Value| {
+        ararat_core::sync::records::parse(&key, &serde_json::to_vec(item).unwrap()).is_ok()
+    };
+    item.as_object_mut().unwrap().remove("archived_at");
+    assert!(!valid(&item));
+    for value in ["null", "-1", "0.1", "18446744073709551616"] {
+        item["archived_at"] = serde_json::from_str(value).unwrap();
+        assert!(!valid(&item));
+    }
+    for at in [0, u64::MAX] {
+        item["archived_at"] = at.into();
+        assert!(valid(&item));
+    }
+    item["state"] = "live".into();
+    item["source_today"] = serde_json::Value::Null;
+    assert!(!valid(&item));
+    let mut tab = ws.items.remove(&id).unwrap();
+    for (name, stamp) in [("é", u64::MAX), ("é", u64::MAX), ("old", 0)] {
+        tab.id = name.into();
+        tab.lifecycle_changed_at = stamp;
+        ws.items.insert(name.into(), tab.clone());
+    }
+    assert_eq!(
+        ws.archive()
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect::<Vec<_>>(),
+        ["é", "é", "old"]
+    );
+    ws.restore_item("w", "é").unwrap();
+    assert_ne!(ws.items["é"].lifecycle_changed_at, u64::MAX);
+    ws.archive_item("é").unwrap();
+    assert_ne!(ws.items["é"].lifecycle_changed_at, u64::MAX);
+}
+
+#[test]
+fn empty_archived_split_is_stored_but_hidden() {
+    use ararat_core::model::SplitSide;
+    let mut ws = ararat_core::model::Workspace::default();
+    ws.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://left.test").unwrap();
+    let a = ws.selected("w").unwrap().to_owned();
+    ws.create_tab("w", "https://right.test").unwrap();
+    let b = ws.selected("w").unwrap().to_owned();
+    let (_, change) = ws.make_split(&b, &a, SplitSide::Right).unwrap();
+    let split = change.split;
+    ws.archive_item(&split).unwrap();
+    assert!(ws.archive().iter().any(|i| i.id == split));
+    ws.items.remove(&a);
+    ws.items.remove(&b);
+    assert!(ws.archive().iter().all(|i| i.id != split));
+    assert!(
+        ararat_core::sync::records::project(&ws)
+            .unwrap()
+            .contains_key(&ararat_core::sync::wire::Key::v1("item", &split))
+    );
+}
