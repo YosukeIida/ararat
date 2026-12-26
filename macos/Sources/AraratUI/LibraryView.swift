@@ -137,9 +137,10 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         table.dataSource = self
         table.delegate = self
         table.navigate = { [weak self] event in self?.navigateTable(with: event) ?? false }
-        table.didLayout = { [weak self] in
+        table.didLayout = { [weak self] in self?.restoreVisibleFocus() }
+        table.didResize = { [weak self] in
             guard let self else { return }
-            let stacked = table.tableColumns[0].width < 256
+            let stacked = table.frame.width < 256
             if stackedProfiles != stacked {
                 stackedProfiles = stacked
                 var profiles = IndexSet()
@@ -147,9 +148,13 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
                     guard case .summary = tableRows[index] else { break }
                     profiles.insert(index)
                 }
-                if !profiles.isEmpty { table.noteHeightOfRows(withIndexesChanged: profiles) }
+                if !profiles.isEmpty {
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0
+                        table.noteHeightOfRows(withIndexesChanged: profiles)
+                    }
+                }
             }
-            restoreVisibleFocus()
         }
         search.tabTarget = { [weak self] in self?.firstFocusTarget() }
         back.previousTarget = { [weak self] in
@@ -848,8 +853,10 @@ private final class ArchiveSearchField: NSSearchField {
 final class ArchiveTableView: NSTableView {
     var navigate: ((NSEvent) -> Bool)?
     var didLayout: (() -> Void)?
+    var didResize: (() -> Void)?
     override func keyDown(with event: NSEvent) { if navigate?(event) != true { super.keyDown(with: event) } }
     override func layout() { super.layout(); didLayout?() }
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); didResize?() }
 }
 private final class ArchiveProfileButton: SidebarDockButton {
     var navigate: ((Bool) -> Void)?
@@ -904,7 +911,7 @@ private final class ArchiveProfileRow: NSView {
             count.leadingAnchor.constraint(equalTo: name.leadingAnchor),
             count.centerYAnchor.constraint(equalTo: topAnchor, constant: SidebarMetrics.archiveRowPitch / 2),
             hint.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-            hint.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -SidebarMetrics.archiveRowInset),
             hint.topAnchor.constraint(equalTo: count.bottomAnchor),
             button.trailingAnchor.constraint(equalTo: trailingAnchor),
         ] + inline)
