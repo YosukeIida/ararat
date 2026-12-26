@@ -841,7 +841,6 @@ func tabRenameLimitsLargePastesBeforeSaving() throws {
     let row = try f.view("tab-spec")
     row.beginRename()
     let field = try #require(row.renameField)
-    try #require(f.window.makeFirstResponder(field))
     let editor = try #require(field.currentEditor() as? NSTextView)
     editor.selectAll(nil)
     let pasteboard = NSPasteboard.withUniqueName()

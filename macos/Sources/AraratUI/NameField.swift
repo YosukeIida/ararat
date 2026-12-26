@@ -1,46 +1,42 @@
 import AppKit
 import SwiftUI
 
-private final class NameEditor: NSTextView {
-    override func shouldChangeText(inRanges ranges: [NSValue], replacementStrings strings: [String]?) -> Bool {
-        guard let strings, ranges.count == 1, strings.count == 1, let input = strings.first, !input.isEmpty else {
-            return super.shouldChangeText(inRanges: ranges, replacementStrings: strings)
-        }
-        let range = ranges[0].rangeValue
-        let remaining = 4096 - (string as NSString).replacingCharacters(in: range, with: "").utf8.count
-        guard input.utf8.count > remaining else {
-            return super.shouldChangeText(inRanges: ranges, replacementStrings: strings)
-        }
-        var end = input.startIndex
-        let limit = input.utf8.prefix(max(0, remaining)).endIndex
-        while end < limit {
-            let next = input.index(after: end)
-            if next > limit { break }
-            end = next
-        }
-        if end != input.startIndex { insertText(String(input[..<end]), replacementRange: range) }
-        return false
+final class NameFormatter: Formatter {
+    static let limit = 4096
+
+    override func string(for value: Any?) -> String? { value as? String }
+
+    override func getObjectValue(_ value: AutoreleasingUnsafeMutablePointer<AnyObject?>?, for string: String,
+                                 errorDescription: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
+        value?.pointee = string as NSString
+        return true
     }
-}
 
-private final class NameCell: NSTextFieldCell {
-    private let editor = NameEditor()
-
-    override func fieldEditor(for controlView: NSView) -> NSTextView? {
-        editor.isFieldEditor = true
-        return editor
+    override func isPartialStringValid(_ partial: AutoreleasingUnsafeMutablePointer<NSString>,
+                                       proposedSelectedRange selection: NSRangePointer?,
+                                       originalString original: String, originalSelectedRange previous: NSRange,
+                                       errorDescription: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
+        let text = partial.pointee as String
+        let excess = text.utf8.count - Self.limit
+        guard excess > 0, text.utf8.count > original.utf8.count else { return true }
+        let inserted = selection?.pointee.location ?? partial.pointee.length
+        let head = partial.pointee.substring(to: inserted), tail = partial.pointee.substring(from: inserted)
+        let room = max(0, Self.limit - tail.utf8.count)
+        var kept = head.utf8.prefix(room).endIndex
+        while kept > head.startIndex, head.rangeOfComposedCharacterSequence(at: kept).lowerBound != kept {
+            kept = head.rangeOfComposedCharacterSequence(at: kept).lowerBound
+        }
+        let start = String(head[..<kept])
+        partial.pointee = (start + tail) as NSString
+        selection?.pointee = NSRange(location: (start as NSString).length, length: 0)
+        return false
     }
 }
 
 class NameField: NSTextField {
     override init(frame: NSRect) {
         super.init(frame: frame)
-        cell = NameCell(textCell: "")
-        isEditable = true
-        isSelectable = true
-        isBezeled = true
-        drawsBackground = true
-        cell?.isScrollable = true
+        formatter = NameFormatter()
     }
 
     @available(*, unavailable)
@@ -58,6 +54,8 @@ struct SettingsNameField: NSViewRepresentable {
     func makeNSView(context: Context) -> NameField {
         let field = NameField()
         field.placeholderString = label
+        field.bezelStyle = .roundedBezel
+        field.cell?.isScrollable = true
         field.setAccessibilityLabel(label)
         field.delegate = context.coordinator
         if submit != nil {
