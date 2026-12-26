@@ -287,12 +287,15 @@ impl Transport for LocalState {
                 for (i, commit) in commits
                     .iter()
                     .enumerate()
-                    .skip((start - first).saturating_sub(1) as usize)
+                    .skip(start.saturating_sub(first + 1) as usize)
                 {
                     let [proof, bodies] = tuple(commit);
                     let index = i as u64 + first + 1;
                     if index > after {
                         proofs.push(array([uint(index), bytes(encode(proof))]));
+                    }
+                    if bodies.as_array().unwrap().is_empty() {
+                        continue;
                     }
                     let batch = &tuple::<2>(&tuple::<2>(proof)[0])[0];
                     for (w, row) in tuple::<6>(batch)[5]

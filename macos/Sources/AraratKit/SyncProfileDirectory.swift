@@ -13,7 +13,7 @@ package enum SyncProfileDirectory {
         if name.hasPrefix("Sync-") {
             guard let id = UUID(uuidString: String(name.dropFirst(5))) else { return false }
             guard name == "Sync-" + id.uuidString else { throw failure }
-        } else if name.wholeMatch(of: #/Profile [0-9]+/#) == nil {
+        } else if name.wholeMatch(of: #/Profile [0-9]+/#) == nil || fileType(root.appendingPathComponent(name)) == nil {
             return false
         }
         let matches = registered.filter { $0.caseInsensitiveCompare(name) == .orderedSame }

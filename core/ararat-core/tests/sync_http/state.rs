@@ -5871,3 +5871,187 @@ mod held_split {
         check_unchanged(&plain, &large, &plain_tab, &plain_tab, "rename_plain");
     }
 }
+
+#[test]
+#[ignore]
+fn large_publication_and_join() {
+    use ararat_core::sync::initial::Choices;
+    use std::time::{Duration, Instant};
+    #[derive(Default)]
+    struct Timed(LocalState, Cell<Duration>, Cell<usize>);
+    impl Transport for Timed {
+        fn execute(&self, request: Request) -> Result<Response, StoreError> {
+            let start = Instant::now();
+            let reply = if request.url.ends_with("/ack") {
+                let commits = self.0.commits.borrow();
+                let [proof, _] = commits
+                    .iter()
+                    .rev()
+                    .map(tuple::<2>)
+                    .find(|[_, rows]| !rows.as_array().unwrap().is_empty())
+                    .unwrap();
+                let [_, head] = tuple(proof);
+                let revision = tuple::<7>(&tuple::<2>(head)[0])[1].clone();
+                Response { status: 200, body: encode(&array([Value::Null, array([revision, head.clone()])])) }
+            } else {
+                self.0.execute(request)?
+            };
+            self.1.set(self.1.get() + start.elapsed());
+            self.2.set(self.2.get() + reply.body.len());
+            Ok(reply)
+        }
+    }
+    for n in [5000, 2000, 20000] {
+        let g = Genesis::generate(loopback().into(), GENERATION).unwrap();
+        let epoch = g.epoch().unwrap();
+        let relay = Timed::default();
+        relay.0.restarts.set(1);
+        relay.0.relay_time.set(NOW);
+        relay.0.origin.replace(Some((joined_head(&epoch, &g.keys.signing), epoch.base(), 1)));
+        let client = |key| SyncClient::new(&relay, loopback(), epoch.group(), GENERATION, key).unwrap();
+        let a = client(g.keys.signing.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let open = |name| {
+            Store::open_pinned(&dir.path().join(name), None, Arc::new(MemoryPins::default())).unwrap().0
+        };
+        let store = open("a");
+        let mut ws = Workspace::default();
+        ws.profile_bindings.insert("Default".into(), PROFILE);
+        ws.create_space("w", "Home", "home").unwrap();
+        ws.create_tab("w", "https://example.test/ordinary-address-for-a-page-in-the-workspace").unwrap();
+        let mut item = ws.items[ws.selected("w").unwrap()].clone();
+        for i in 1..n {
+            item.id = format!("tab-{i:08}");
+            item.membership.order = format!("V{i:08}z");
+            ws.items.insert(item.id.clone(), item.clone());
+        }
+        store.write_confirmed(ws.to_ops()).unwrap();
+        let choices = Choices::default();
+        let backup = dir.path().join("backup");
+        store.sync_backup(backup.clone()).unwrap();
+        let content = &g.secrets.content;
+        let read = ararat_core::sync::crypto::epoch_key(content, epoch.group(), 1, "relay");
+        let mut t = Instant::now();
+        let mut lap = |name: &str| {
+            eprintln!("{n} {name} {:?} bytes={}", t.elapsed() - relay.1.take(), relay.2.take());
+            t = Instant::now();
+        };
+        let creator = Creator::verify(&a, &epoch, content).unwrap();
+        let review = creator.preview(&backup, &choices).unwrap();
+        lap("review");
+        creator.install(&store, &backup, &choices, review.approved_content).unwrap();
+        lap("install");
+        let sync = || {
+            store
+                .with_replica(|r| {
+                    let local = r.local_workspace()?;
+                    loop {
+                        let now = relay.0.relay_time.get();
+                        match r.sync(&a, content, &read, now, 128, &local)? {
+                            Progress::Current => break,
+                            Progress::Wait(at) if at > now && at < NOW + 86400 => relay.0.relay_time.set(at),
+                            progress => panic!("{progress:?}"),
+                        }
+                    }
+                    Ok(r.pending())
+                })
+                .unwrap()
+        };
+        assert_eq!(sync(), 0);
+        lap("publish");
+        eprintln!("commits={}", relay.0.commits.borrow().len());
+        let pin = store.with_replica(|r| r.pairing_pin(&a, &epoch, content)).unwrap().0;
+        let other = open("b");
+        let keys = DeviceKeys::generate().unwrap();
+        let b = client(keys.signing.clone());
+        let (mut sponsor, code) = Sponsor::create(NOW).unwrap();
+        let candidate = keys.candidate().unwrap();
+        let (joiner, ke1) = Joiner::start(sponsor.id(), code, NOW + 300, NOW).unwrap();
+        let ke2 = sponsor.start(&ke1, candidate.sign, NOW).unwrap();
+        let (mut joiner, ke3) = joiner.finish(&ke2, NOW).unwrap();
+        let mut sponsor = sponsor.finish(&ke3, NOW).unwrap();
+        let incoming =
+            sponsor.receive_candidate(&joiner.send_candidate(candidate, NOW).unwrap(), NOW).unwrap();
+        let offer = sponsor.confirm_replica(incoming, AdmissionTarget::current(&epoch), pin, NOW).unwrap();
+        let target = joiner.receive_target(&offer, NOW).unwrap();
+        let proof = joiner.admit(&other, target, &keys, NOW).unwrap();
+        let add = sponsor.admit(&proof, &epoch, &g.secrets, &g.keys, NOW).unwrap();
+        let next = Epoch::verify_roster(
+            &[g.roster.clone(), add.roster],
+            epoch.group(),
+            GENERATION,
+            public_key(&g.keys.signing),
+            content,
+        )
+        .unwrap();
+        let prior = tuple::<2>(&tuple::<2>(relay.0.commits.borrow().last().unwrap())[0])[1].clone();
+        let parent = Manifest::from_signed(&public_key(&g.keys.signing), &encode(&prior)).unwrap();
+        let signed = Manifest {
+            scope: roster_scope(&next),
+            revision: parent.revision + 1,
+            positions: parent.positions,
+            root: parent.root,
+            transition: next.roster_tip(),
+            parent: Some(pin.manifest),
+            signer: device(&g.keys.signing),
+        }
+        .sign(&g.keys.signing)
+        .unwrap();
+        relay
+            .0
+            .commits
+            .borrow_mut()
+            .push(array([array([array([text("membership"), bytes(next.roster_tip())]), signed]), array([])]));
+        let backup = dir.path().join("other");
+        other.sync_backup(backup.clone()).unwrap();
+        let mut download = JoinDownload::default();
+        lap("pair");
+        let joined = Creator::join(&other, &b, &next, content, &mut download).unwrap();
+        lap("receive");
+        let mut choices = choices;
+        choices.directories.insert(hex(&PROFILE.0), "Profile 1".into());
+        let join_review = joined.preview(&backup, &choices).unwrap();
+        assert!(join_review.ready(), "{:?}", join_review.conflicts);
+        lap("join_review");
+        let approved = Creator::approved_join(&other, &b, &next, content, &mut download).unwrap();
+        lap("approve");
+        approved.install(&other, &backup, &choices, join_review.approved_content).unwrap();
+        lap("apply");
+        assert_eq!(
+            other.with_replica(|r| Ok(r.state().frontiers())).unwrap(),
+            store.with_replica(|r| Ok(r.state().frontiers())).unwrap()
+        );
+        relay.0.commits.borrow_mut().pop();
+        if n == 5000 {
+            let mut local = store.with_replica(|r| r.local_workspace()).unwrap();
+            let id = |i| review.mapping.id(&format!("tab-{i:08}"));
+            let mut first = 1;
+            for (edits, count) in [0, 100, 400].into_iter().enumerate() {
+                if count > 0 {
+                    let url = format!("data:text/html,{}", "x".repeat(1_049_000));
+                    let ops =
+                        (first..=count).flat_map(|i| local.set_tab_url(&id(i), &url).unwrap()).collect();
+                    first = count + 1;
+                    store.write_confirmed(ops).unwrap();
+                    sync();
+                }
+                lap("setup");
+                store
+                    .write_confirmed(
+                        local.set_tab_url(&id(401), &format!("https://other.test/{count}")).unwrap(),
+                    )
+                    .unwrap();
+                let before = relay.0.commits.borrow().len();
+                sync();
+                lap(&format!("edit-{count}"));
+                assert_eq!(relay.0.commits.borrow().len(), before + 1);
+                let status = store.with_replica(|r| r.send_status()).unwrap();
+                assert_eq!(status.pending.items, 0);
+                assert_eq!(status.pending.edits, edits as u64);
+                if count > 0 {
+                    assert_eq!(status.limit, Some(Limit::Oversized));
+                }
+            }
+        }
+    }
+}
