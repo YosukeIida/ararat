@@ -325,6 +325,12 @@ impl Image {
             };
             let edit = self.rebased_edit(op, before.clone(), raw)?;
             let mut updated = edit.operation(verb, clock, raw)?;
+            if op.key.kind == "last_selected" && op.body == *before
+                && let Some(current) = raw
+                && serde_json::from_slice::<u64>(current).map_err(Error::from)? > now / 60
+            {
+                updated.body.clone_from(&op.body);
+            }
             if op.key.kind == "item"
                 && let Some(body) = &updated.body
                 && let Some((item, _)) = Self::archived_with(&removed, &op.key, body, clock.millis)?

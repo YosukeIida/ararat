@@ -17,6 +17,18 @@ impl Replica<'_> {
     pub(super) fn settle_captures(&mut self, now: u64) -> Result<()> {
         keep_folder_exemptions(&mut self.image.queue, &self.image.state)?;
         let mut corrections: BTreeMap<_, (_, Option<Vec<u8>>)> = BTreeMap::new();
+        let mut latest = BTreeMap::new();
+        for intent in &self.image.queue {
+            if matches!(intent.action, Action::Capture { imported_at: Some(_), .. }) {
+                for op in intent.ops.iter().filter(|op| op.key.kind == "last_selected") {
+                    if let Some(raw) = self.image.state.winning().get(&op.key).and_then(|e| e.operation.body.as_ref())
+                        && serde_json::from_slice::<u64>(raw)? > now / 60
+                    {
+                        latest.insert(op.key.id.clone(), self.image.state.past_activity(&op.key.id, now.saturating_mul(1000))?);
+                    }
+                }
+            }
+        }
         let mut changed = false;
         for intent in &mut self.image.queue {
             if matches!(intent.action, Action::Expire(_)) {
@@ -24,7 +36,8 @@ impl Replica<'_> {
                 continue;
             }
             let mut modified = matches!(intent.action, Action::Capture { .. });
-            if !modified && corrections.is_empty() && intent.local.is_empty() {
+            let importing = matches!(intent.action, Action::Capture { imported_at: Some(_), .. });
+            if latest.is_empty() && !modified && corrections.is_empty() && intent.local.is_empty() {
                 continue;
             }
             let original = intent.ops.clone();
@@ -41,6 +54,17 @@ impl Replica<'_> {
                     }
                     *before = settled;
                     modified = true;
+                }
+                if op.key.kind == "last_selected" && let Some(previous) = latest.get_mut(&op.key.id) {
+                    if let Some(raw) = &mut op.body {
+                        let minute: u64 = serde_json::from_slice(raw)?;
+                        *previous = (*previous).max(Some(minute).filter(|m| *m <= now / 60));
+                        if importing && let Some(at) = previous {
+                            *raw = serde_json::to_vec(at)?;
+                        }
+                    } else {
+                        *previous = None;
+                    }
                 }
                 if op.body != old.body {
                     intent.local.entry(op.key.clone()).or_insert(old.body);
@@ -279,10 +303,23 @@ impl crate::storage::Store {
         let Some(sample) = pins.relay_sample() else { return Ok(self.uses_mac_clock(pins)?.then_some(now)) };
         let relay_now = sample.relay_millis;
         let (stored, pending) = self.sync_transaction(move |tx| {
-            let stored = tx.prepare("SELECT id, CAST(body AS INTEGER) FROM records WHERE kind='last_selected'")?
+            let mut stored = tx.prepare("SELECT id, CAST(body AS INTEGER) FROM records WHERE kind='last_selected'")?
                 .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
                 .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
-            Ok((stored, pending_activity(tx, &sample).ok()))
+            let pending = pending_activity(tx, &sample).ok();
+            if let Some(pending) = &pending {
+                for (id, at) in &mut stored {
+                    if pending.contains_key(id) { continue; }
+                    let mut state = State::default();
+                    journal::load_frontier(tx, &mut state, &Key::v1("last_selected", id))?;
+                    if let Some(minute) = state.past_activity(id, relay_now)?
+                        && minute > *at / 60_000
+                    {
+                        *at = minute * 60_000;
+                    }
+                }
+            }
+            Ok((stored, pending))
         })?;
         for (id, at) in stored {
             if let Some(shown) = local.last_selected.get_mut(&id) { *shown = at; }
