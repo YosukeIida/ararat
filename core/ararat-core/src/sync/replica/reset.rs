@@ -145,11 +145,13 @@ impl Image {
                 if op.key.kind != "item" { continue; }
                 if matches!(op.verb, Verb::Create | Verb::Restore) {
                     obsolete.remove(&op.key);
-                } else if intent.plan == Plan::Oversized && op.verb == Verb::Put
+                } else if op.verb == Verb::Put
                     && let Some(previous) = old.winning().get(&op.key)
                     && previous.operation.body.is_some()
-                    && self.state.winning().get(&op.key).is_none_or(|e| e.operation.body.is_none()
-                        || e.generation != previous.generation && e.operation.verb == Verb::Restore)
+                    && match self.state.winning().get(&op.key) {
+                        Some(e) if e.operation.body.is_some() => e.generation != previous.generation && e.operation.verb == Verb::Restore,
+                        _ => intent.plan == Plan::Oversized,
+                    }
                 {
                     obsolete.insert(op.key.clone());
                 }
@@ -184,6 +186,7 @@ impl Image {
         'deleted: for (key, _) in deleted {
             let reason = local_deletions.get(key).copied().unwrap_or(RestoreLoss::RemoteDeletion);
             if obsolete.contains(key)
+                && self.queue.iter().any(|i| i.plan == Plan::Oversized && i.ops.iter().any(|op| &op.key == key))
                 && let Some((op, _)) = edits[&key.id.as_str()].last()
                 && let Some(item) = item_body(key, op.body.as_deref())?
                 && !matches!(item.kind, records::ItemBodyKind::Split { .. })

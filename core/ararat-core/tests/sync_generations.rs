@@ -223,6 +223,7 @@ fn delete_and_make_again(together: bool, rename: bool) {
     w.receive(0).unwrap();
     let purges = w.macs[0].workspace.history_purges.values();
     assert_eq!(purges.filter(|(_, id, _)| *id == t).count(), usize::from(!together));
+    assert!(w.macs[0].store().with_replica(|r| Ok(r.notices().is_empty())).unwrap());
     w.converge().unwrap();
     for m in &w.macs {
         assert_eq!(m.workspace.items[&t].title, None);
@@ -237,4 +238,9 @@ fn a_rename_dropped_by_a_deletion_does_not_return_with_the_tab_made_again() {
 #[test]
 fn a_tab_deleted_and_made_again_in_one_receive_keeps_its_history() {
     delete_and_make_again(true, false);
+}
+
+#[test]
+fn a_rename_does_not_reach_a_tab_deleted_and_made_again_in_one_receive() {
+    delete_and_make_again(true, true);
 }
