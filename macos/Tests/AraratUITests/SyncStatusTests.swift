@@ -2585,7 +2585,7 @@ func replacementNeedsFreshConfirmationBeforeDiscardingEdits() async throws {
     store.replacementError = .Sync(message: "Stale reset confirmation", kind: .reviewRequired)
     #expect(throws: CoreError.self) { try sync.confirmReplacement(keep) }
     try await waitUntil { model.status.operationMessage == "This copy or the sync group changed. Review the replacement again." }
-    #expect(model.status.error == "The sync group changed. Try again.")
+    #expect(model.status.error == "The sync group changed. Click Review Replacement… to try again.")
     #expect(model.status.failureKind == .reviewRequired)
     #expect(!model.status.replacing)
     store.newReset = SyncCopyReset(revision: 4, edits: 2, pinPresent: false)
@@ -2808,7 +2808,7 @@ func manualReplacementRetry() async throws {
     try await waitUntil { model.status.failureKind == .joinChanged }
     #expect(spoken.contains("Checking sync history…"))
     #expect(model.status.operationMessage != "Checking sync history…")
-    #expect(model.status.error == "The sync group changed. Try again.")
+    #expect(model.status.error == "The sync group changed. Click Review Replacement… to try again.")
     #expect(SyncSettingsPane.statusMessage(preview, pairing: true).contains("Review Workspace Merge"))
     store.reviewError = .Sync(message: "Relay returned HTTP 429", kind: .relayBusy(retryAfter: 60))
     #expect(throws: CoreError.self) { try sync.reviewReplacement() }
@@ -2880,13 +2880,14 @@ func stoppedHistoryResume() async throws {
 func failedReplacementChecksExplainHowToSyncAgain() async throws {
     let text = "Ararat couldn’t verify this Mac’s sync data. Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, then click Resume Replacement here and pair it."
     let phrase = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, then click Resume Replacement here and pair it."
-    let changed = "The sync group changed. Try again."
+    let changed = "The sync group changed. Click Resume Replacement to try again."
     let changing = phrase.replacingOccurrences(of: "before the recovery phrase changed", with: "while the recovery phrase was changing")
     let fallback = "Ararat couldn’t finish replacing this Mac. Your spaces, tabs and unsent edits stay on this Mac."
     for (reason, expected) in [("Invalid prior content key", phrase), ("The copy has a pending rotation handoff", changing), ("Invalid item order", text), ("Finish pending sync recovery first", fallback), ("Invalid replacement rotation", text), ("Invalid replacement history", text),
                                ("Invalid sync signature", text), ("Collection boundary conflicts with pin", text), ("Invalid base chunk", text),
                                ("Bootstrap did not reach the advertised roster", text), ("Unauthorized state writer", fallback), ("Roster does not extend pinned authority", fallback),
                                ("Invalid reset root", changed), ("Stale sync writer", changed),
+                               ("The local or remote inputs need a new preview approval", changed),
                                ("Sync stopped pending reset", text), ("Conflicting sync history", text),
                                ("database or disk is full", "database or disk is full"), ("Relay request failed", "Relay request failed"),
                                ("Missing replacement rotation proofs", changed), ("Unknown roster revision", changed),
