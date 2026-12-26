@@ -839,14 +839,15 @@ impl WorkspaceStore {
         Ok(())
     }
 
-    pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
+    pub fn finish_profile_deletion(&self, directory: String) -> Result<String, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        if matches!(workspace.profile_deletions.get(&directory), Some(ProfileDeletionState::Confirmed)) { return Ok(()); }
+        let name = workspace.profile_display_name(&directory).to_owned();
+        if matches!(workspace.profile_deletions.get(&directory), Some(ProfileDeletionState::Confirmed)) { return Ok(name); }
         let ops = self.store.delete_profile(directory.clone(), ProfileDeletionStep::Finish)?;
         let affected = workspace.apply_profile_deletion(&directory, ops);
         self.live.lock().unwrap().forget_items(&affected);
-        Ok(())
+        Ok(name)
     }
 
     // Routing crosses as its own snapshot type, not a full workspace snapshot: the pane only

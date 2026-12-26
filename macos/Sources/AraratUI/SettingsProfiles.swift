@@ -27,7 +27,7 @@ public enum SettingsProfileDeletionState: Equatable {
     case cancelling(String)
     case cancellationCompleted(String, registered: Bool)
     case blocked(String, String)
-    case deleted(String)
+    case deleted(String, String)
     case failed(String, String, canRetry: Bool)
 
     var blocksDeletion: Bool {
@@ -59,12 +59,17 @@ public enum SettingsProfileDeletionState: Equatable {
         switch self {
         case .idle: nil
         case .running(let directory, _, _), .cancelled(let directory),
-             .blocked(let directory, _), .cancelling(let directory), .cancellationCompleted(let directory, _), .deleted(let directory), .failed(let directory, _, _): directory
+             .blocked(let directory, _), .cancelling(let directory), .cancellationCompleted(let directory, _), .deleted(let directory, _), .failed(let directory, _, _): directory
         }
     }
 }
 
 extension SettingsModel {
+    func profileDeletionLabel(_ directory: String) -> String {
+        if case .deleted(_, let name) = profileDeletionState { return name }
+        return profileLabel(directory)
+    }
+
     func profileDisplayName(_ directory: String) -> String {
         snapshot.profileDisplayName(directory)
     }
@@ -180,7 +185,7 @@ struct SettingsProfileDeletionBanner: View {
                         ProgressView().controlSize(.small).accessibilityLabel("Deleting profile")
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(model.profileLabel(directory))
+                        Text(model.profileDeletionLabel(directory))
                         Text(model.profileDeletionState.message)
                             .background(SettingsMarker(id: "profile-deletion-status-" + directory, text: model.profileDeletionState.message))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
