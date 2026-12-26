@@ -226,6 +226,7 @@ enum Msg {
 
 pub enum ProfileDeletionStep {
     Begin { fallback: String, rule_count: u64 },
+    ChangeFallback { fallback: String },
     Cancel { registered: bool },
     Finish,
 }
@@ -692,6 +693,15 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                             ws.check_deletion_target(&target).map_err(|e| StoreError::new(e.0))?;
                             if !ws.is_deletion_fallback(&fallback) || ws.profile_deletion_rule_count(&target) != rule_count {
                                 return Err(StoreError::new("The affected profiles or routes changed. Confirm deletion again.".into()));
+                            }
+                            vec![Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Pending(fallback) })]
+                        }
+                        ProfileDeletionStep::ChangeFallback { fallback } => {
+                            if !matches!(ws.profile_deletions.get(&target), Some(ProfileDeletionState::Pending(_))) {
+                                return Err(StoreError::new("No pending profile deletion.".into()));
+                            }
+                            if !ws.is_deletion_fallback(&fallback) {
+                                return Err(StoreError::new("Profile ownership changed during deletion.".into()));
                             }
                             vec![Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Pending(fallback) })]
                         }

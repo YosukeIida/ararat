@@ -939,7 +939,7 @@ fn deleting_a_local_profile_retires_its_identity_but_an_older_copy_still_has_it(
         final_backup.logical_profile_id("Default")
     );
     let single = fresh();
-    assert!(single.deletion_fallback("Default").is_err());
+    assert!(single.deletion_fallback("Default", &[]).is_err());
     let mut retired = fresh();
     retired
         .retired_profiles

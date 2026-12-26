@@ -98,11 +98,21 @@ impl Workspace {
         self.is_regular_profile(directory) && self.spaces.iter().any(|s| s.profile.directory() == directory)
     }
 
-    pub fn deletion_fallback(&self, target: &str) -> Result<Id, EditError> {
+    pub fn deletion_fallback(&self, target: &str, registered: &[String]) -> Result<Id, EditError> {
         self.check_deletion_target(target)?;
+        self.recent_fallback(None, registered)
+    }
+
+    pub fn resumed_deletion_fallback(&self, saved: &str, registered: &[String]) -> Result<Id, EditError> {
+        self.recent_fallback(Some(saved), registered)
+    }
+
+    fn recent_fallback(&self, saved: Option<&str>, registered: &[String]) -> Result<Id, EditError> {
         let spaces = self.routing_spaces();
-        spaces.recency.iter().find_map(|id| self.spaces.iter().find(|s| &s.id == id && self.is_regular_profile(s.profile.directory())))
-            .map(|s| s.profile.directory().into()).ok_or_else(|| EditError("A remaining profile needs a space.".into()))
+        let recent = spaces.recency.iter().filter_map(|id| self.spaces.iter().find(|s| &s.id == id)).map(|s| s.profile.directory());
+        let usable: Vec<_> = saved.into_iter().chain(recent).filter(|directory| self.is_deletion_fallback(directory)).collect();
+        usable.iter().find(|directory| registered.iter().any(|id| id == *directory)).or(usable.first())
+            .map(|directory| (*directory).into()).ok_or_else(|| EditError("A remaining profile needs a space.".into()))
     }
 
     pub fn profile_deletion_rule_count(&self, target: &str) -> u64 {
