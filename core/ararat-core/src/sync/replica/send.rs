@@ -182,22 +182,23 @@ impl Image {
                 .any(|op| op.key == key && op.verb == Verb::Delete)
     }
 
-    fn fold_returns(&mut self) -> Result<bool> {
+    fn fold_returns(&mut self, paced: bool) -> Result<bool> {
         let mut changes: BTreeMap<_, (_, Vec<_>)> = BTreeMap::new();
         for (i, intent) in self.queue.iter().enumerate() {
+            if intent.action.clear() { continue; }
             if !matches!(intent.action, Action::Edit) || intent.plan != Plan::Open || intent.expires != 0 { break; }
             for (j, op) in intent.ops.iter().enumerate() {
                 if op.key.kind != "item" { continue; }
                 if let Some((_, rows)) = changes.get_mut(&op.key) {
                     rows.push((i, j));
-                } else if i == 0 && op.verb == Verb::Put
+                } else if (i == 0 || paced) && op.verb == Verb::Put
                     && let Some(old) = item_body(&op.key, intent.before[j].as_deref())?
                     && item_body(&op.key, op.body.as_deref())?.is_some_and(|new| new.membership.parent != old.membership.parent)
                 {
                     changes.insert(op.key.clone(), (old.membership.parent, vec![(i, j)]));
                 }
             }
-            if changes.is_empty() { break; }
+            if !paced && changes.is_empty() { break; }
         }
         let mut removed = BTreeSet::new();
         for (key, (base, rows)) in changes {

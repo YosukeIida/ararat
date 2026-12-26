@@ -203,7 +203,7 @@ impl Replica<'_> {
             }
             return Ok(None);
         }
-        if self.image.fold_returns()? {
+        if self.image.fold_returns(paced)? {
             self.save()?;
         }
         let q = &self.image.queue;
