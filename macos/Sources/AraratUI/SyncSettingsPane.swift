@@ -475,7 +475,7 @@ extension SyncRestoreNotice {
         case .localExpiry: "Tab expired in Archive"
         case .automaticReset: "Tab lost during sync"
         case .localClear: "Tab permanently deleted"
-        case .remoteDeletion: "Tab deleted on another Mac"
+        case .remoteDeletion: url == nil ? "Folder deleted on another Mac" : "Tab deleted on another Mac"
         case .retryDeadline: "Restore not completed"
         }
     }
@@ -707,7 +707,7 @@ struct SyncSettingsPane: View {
             } else if let notice = model.status.restoreNotice {
                 card(notice.heading) {
                     if notice.count > 1 { Text("1 of \(notice.count)") }
-                    Text(verbatim: notice.message).textSelection(.enabled)
+                    Text(verbatim: notice.message).lineLimit(3).truncationMode(.middle).textSelection(.enabled)
                     if let url = notice.selectableURL {
                         Text(verbatim: url)
                             .lineLimit(1)
