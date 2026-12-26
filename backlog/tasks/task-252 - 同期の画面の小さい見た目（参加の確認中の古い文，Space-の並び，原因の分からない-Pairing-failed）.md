@@ -1,9 +1,10 @@
 ---
 id: TASK-252
 title: 同期の画面の小さい見た目（参加の確認中の古い文，Space の並び，原因の分からない Pairing failed）
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:06Z'
+updated_date: '2026-12-26T21:05:20Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-164 の VM の確認で気になった点．1. フレーズでの参加の�
 - [ ] #1 1 で，確認中は今の状態の文だけが出る
 - [ ] #2 2 が決まりどおりかが分かっている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
+<!-- SECTION:NOTES:END -->

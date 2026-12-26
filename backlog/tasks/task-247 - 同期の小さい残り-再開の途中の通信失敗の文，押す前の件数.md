@@ -1,9 +1,10 @@
 ---
 id: TASK-247
 title: '同期の小さい残り: 再開の途中の通信失敗の文，押す前の件数'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:11Z'
+updated_date: '2026-12-26T21:05:20Z'
 labels: []
 dependencies: []
 priority: low
@@ -22,3 +23,9 @@ ordinal: 253000
 - [ ] #2 2 で，押す前と後の件数が同じ
 - [ ] #3 3 で，送信が止まらない，または待っている理由が出る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
+<!-- SECTION:NOTES:END -->

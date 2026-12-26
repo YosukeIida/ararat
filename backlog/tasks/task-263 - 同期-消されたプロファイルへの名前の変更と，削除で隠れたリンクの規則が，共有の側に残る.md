@@ -1,9 +1,10 @@
 ---
 id: TASK-263
 title: 同期-消されたプロファイルへの名前の変更と，削除で隠れたリンクの規則が，共有の側に残る
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T17:28:47Z'
+updated_date: '2026-12-26T21:05:21Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,9 @@ TASK-256 のレビュー（reports/deleted-elsewhere-review-final.txt の「task
 - [ ] #1 消されたプロファイルの名前の変更が送られない
 - [ ] #2 削除で隠れた規則が，共有の側から消えるか，残す理由が仕様にある
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
+<!-- SECTION:NOTES:END -->

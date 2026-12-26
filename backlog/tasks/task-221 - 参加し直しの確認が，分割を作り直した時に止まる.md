@@ -1,10 +1,10 @@
 ---
 id: TASK-221
 title: 参加し直しの確認が，分割を作り直した時に止まる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T13:07:33Z'
-updated_date: '2026-12-26T20:27:18Z'
+updated_date: '2026-12-26T21:05:19Z'
 labels:
   - unit:rejoin-tree-checks
 dependencies: []
@@ -34,4 +34,6 @@ ordinal: 227000
 2026-12-26: 再現の試験は develop に入れず data/task221/rejoin-test.patch に置いた．#[ignore] の試験も中継の試験の実行では流れるため
 
 2026-12-27: Codex（join-review）が直し，Claude がレビューした（reports/join-review-final.txt，join-review-check-final.txt．止める指摘 0 件）．全試験の後に develop へ統合する
+
+2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
 <!-- SECTION:NOTES:END -->
