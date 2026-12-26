@@ -4,7 +4,7 @@ title: 乱数の操作の試験が，利用時刻の食い違いでときどき�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:10Z'
-updated_date: '2026-12-26T11:30:54Z'
+updated_date: '2026-12-26T11:43:26Z'
 labels:
   - unit:activity-real-time-2
 dependencies: []
@@ -41,4 +41,6 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 2026-12-26: gate031（d5802648）の乱数 40 種は 39 種が合格．照合の問題は 0 件になった．残る 1 種（1099138．6 回中 3 回）は，利用時刻だけの未送信の編集が 1 件残る形（29933371 → 29933381 分．60 分未満の進みは最大 5 分ためて送る仕組みの所）．DB は data/gate031/db-1099138，中身は data/queue-dump.py で見られる．タブは失われない
 
 2026-12-26: 残り 2 件と，利用時刻だけが残る原因を activity-real-time-2（Codex）が始めた．preview.5 の後に統合する
+
+2026-12-26: 残り 2 件の直しが届いた（activity-real-time-2，418099fb，reports/activity-real-time-2-final.txt）．利用時刻だけが 1 件残るのは，60 分未満の進みを最大 5 分ためる仕様どおりの動作で，試験の側を直した．Claude がレビュー中（activity-review-2）．中継の試験は VM の後に親が流す
 <!-- SECTION:NOTES:END -->
