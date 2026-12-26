@@ -1,10 +1,10 @@
 ---
 id: TASK-221
 title: 参加し直しの確認が，分割を作り直した時に止まる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T13:07:33Z'
-updated_date: '2026-12-25T15:58:14Z'
+updated_date: '2026-12-26T20:27:18Z'
 labels:
   - unit:rejoin-tree-checks
 dependencies: []
@@ -32,4 +32,6 @@ ordinal: 227000
 2026-12-26: 再現した（試験 rejoin_restores_an_archived_split_after_the_other_mac_remakes_it，reports/rejoin-tree-checks.txt）．行き止まりではない: 確認の画面で Other Macs を選ぶか，手元の分割を Archive に戻すか解けば進める．画面の文もその案内になっている．直しの案（消えた Space の下の Archive の行への参照を検査で許す）は，不正な行を見逃す余地が増えるので，今は直さず優先度を下げた
 
 2026-12-26: 再現の試験は develop に入れず data/task221/rejoin-test.patch に置いた．#[ignore] の試験も中継の試験の実行では流れるため
+
+2026-12-27: Codex（join-review）が直し，Claude がレビューした（reports/join-review-final.txt，join-review-check-final.txt．止める指摘 0 件）．全試験の後に develop へ統合する
 <!-- SECTION:NOTES:END -->
