@@ -330,3 +330,34 @@ func plusMenuSuppressesTooltipsAndRestartsIdleOnClose() throws {
     sidebar.tooltip.update(target: plus, point: point)
     #expect(sidebar.tooltip.text == "New Space")
 }
+
+@Test @MainActor
+func archiveProfileRemainsReadableWhenTheWindowNarrows() throws {
+    let (window, sidebar, container, _) = fixture()
+    defer { window.contentView = nil }
+    sidebar.toggleLibrary()
+    container.finishMotion()
+    let library = try #require(descendants(sidebar).compactMap { $0 as? LibraryView }.first)
+    let profile = WorkspaceProfile(directory: "Profile 1", name: "Work")
+    library.update(archive: [], spaceless: [SpacelessArchive(profile: profile, tabCount: 3, searchTerms: [])])
+    for width: CGFloat in [1000, 520, 1000] {
+        window.setContentSize(NSSize(width: width, height: 720))
+        container.layoutSubtreeIfNeeded()
+        let row = try #require(library.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        row.layoutSubtreeIfNeeded()
+        let button = try #require(row.subviews.compactMap { $0 as? NSButton }.first)
+        let labels = row.subviews.compactMap { $0 as? NSTextField }
+        #expect(labels.count == 3)
+        #expect(row.bounds.contains(button.frame))
+        for label in labels {
+            #expect(row.bounds.contains(label.frame))
+            #expect(!button.frame.intersects(label.frame))
+            let cell = try #require(label.cell)
+            let available = NSRect(x: 0, y: 0, width: label.bounds.width, height: 500)
+            #expect(label.frame.height >= floor(cell.cellSize(forBounds: available).height))
+            if label.stringValue == "Work" { #expect(label.frame.width >= floor(cell.cellSize.width)) }
+        }
+        if width == 1000 { #expect(row.bounds.height == SidebarMetrics.archiveRowPitch) }
+        else { #expect(row.bounds.width < 150) }
+    }
+}
