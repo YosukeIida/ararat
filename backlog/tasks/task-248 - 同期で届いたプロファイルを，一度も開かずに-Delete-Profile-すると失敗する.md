@@ -4,7 +4,7 @@ title: 同期で届いたプロファイルを，一度も開かずに Delete Pr
 status: Review
 assignee: []
 created_date: '2026-12-26T06:28:59Z'
-updated_date: '2026-12-26T07:22:18Z'
+updated_date: '2026-12-26T08:42:53Z'
 labels:
   - unit:delete-unopened-2
 dependencies: []
@@ -35,4 +35,6 @@ TASK-164 の VM の確認（reports/verify-vm-kept-profile-final.txt の不合�
 2026-12-26: レビュー（reports/delete-unopened-review-final.txt）で 2 件: タブのある Space を消すと，履歴の後片付けがディレクトリにファイルを作り，今も失敗する．ディレクトリを消した後に止まると，同期が止まる．親が形を変えた: ディレクトリを消さず，エンジンの今ある入口でプロファイルを登録させてから，いつもの削除に進む（指示書 delete-unopened-2.md）．利用者のデータを消す道は見つからなかった
 
 2026-12-26: 別のレビュー（reports/delete-unopened-review-2-final.txt）で，統合を止める指摘は無く，develop に統合した（c23c2a1b）．実機のエンジンでの登録から削除までは，次の VM で見る（手順は reports/delete-unopened-2-final.txt）
+
+2026-12-26: VM で，指示の順と Cancel は合格．ほかの未表示のプロファイルが直近に届いていると，代わりを確かめられずに失敗する．直しを fallback-and-rows（Claude）が始めた
 <!-- SECTION:NOTES:END -->

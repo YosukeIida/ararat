@@ -1,12 +1,12 @@
 ---
 id: TASK-250
 title: 開いているタブの長い編集が保留のまま，ほかの Mac がそのタブを消すと，同じタブが 2 枚できる
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:02Z'
-updated_date: '2026-12-26T07:27:15Z'
+updated_date: '2026-12-26T08:42:53Z'
 labels:
-  - unit:open-window-sync
+  - unit:window-after-sync
 dependencies: []
 priority: high
 ordinal: 256000
@@ -34,4 +34,6 @@ TASK-164 の VM の確認（追加で見つかった物．画像 4-10，4-11）�
 2026-12-26: 2 枚になる現象は，コアでは再現しなかった（1 枚だけ作られ，長い名前がまた保留になる）．長い名前を引き継がず，通知に残すようにした．2 枚になるかは VM で見る
 
 2026-12-26: レビュー（reports/open-window-review-final.txt）で，統合を止める指摘は無く，develop に統合した．VM で，同じ手順を見てから閉じる
+
+2026-12-26: 候補の VM で，まだ不合格（data/gate030-hand/result.md の 2 と 3．どちらも 2 回中 2 回）．コアと FFI の試験では再現していなかった．Claude が Swift の側の順から調べ直している（window-after-sync）
 <!-- SECTION:NOTES:END -->

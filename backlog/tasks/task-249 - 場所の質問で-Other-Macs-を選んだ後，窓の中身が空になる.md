@@ -1,12 +1,12 @@
 ---
 id: TASK-249
 title: 場所の質問で Other Macs を選んだ後，窓の中身が空になる
-status: Review
+status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:00Z'
-updated_date: '2026-12-26T07:27:15Z'
+updated_date: '2026-12-26T08:42:53Z'
 labels:
-  - unit:open-window-sync
+  - unit:window-after-sync
 dependencies: []
 priority: high
 ordinal: 255000
@@ -31,4 +31,6 @@ TASK-164 の VM の確認（不合格 2．画像 2-09，2-10，2-13）で見つ�
 2026-12-26: 直しが届いた（open-window-sync，reports/open-window-sync-final.txt）．親が中継，Swift，core を流している
 
 2026-12-26: レビュー（reports/open-window-review-final.txt）で，統合を止める指摘は無く，develop に統合した．VM で，同じ手順を見てから閉じる
+
+2026-12-26: 候補の VM で，まだ不合格（data/gate030-hand/result.md の 2 と 3．どちらも 2 回中 2 回）．コアと FFI の試験では再現していなかった．Claude が Swift の側の順から調べ直している（window-after-sync）
 <!-- SECTION:NOTES:END -->
