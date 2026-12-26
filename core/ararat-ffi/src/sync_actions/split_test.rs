@@ -5917,8 +5917,8 @@ fn concurrent_placement(cycle: bool, n: usize, reset: bool, phrase: bool) {
     }));
     let left = drain(&a,&mac,&group);
     eprintln!("A pending={left} limit={:?}",a.store.with_replica(|r|Ok(r.send_status()?.limit)).unwrap());
-    if cycle { assert_eq!(left,1); assert!(mac.log.lock().unwrap().iter().any(|r| r.2.ends_with("/release"))); }
-    else { assert_eq!(left,0); }
+    assert_eq!(left,0);
+    if cycle { assert!(mac.log.lock().unwrap().iter().any(|r| r.2.ends_with("/release"))); }
     mac.before.lock().unwrap().take();
     assert_eq!(peer.0.replica_pending().unwrap().edits,0);
     if reset {
@@ -5942,7 +5942,10 @@ fn concurrent_placement(cycle: bool, n: usize, reset: bool, phrase: bool) {
     assert_eq!(drain(&c,&third,&j.1),0);
     let v=c.store.replica_local().unwrap();
     v.check_tree().unwrap();
-    if !cycle { assert_eq!(v.items["sub"].membership.parent.as_deref(),Some("today-named")); }
+    if cycle {
+        assert_eq!(v.items["folder"].membership.parent.as_deref(),Some("side"));
+        assert_eq!(v.items["side"].membership.parent.as_deref(),Some("pin-named"));
+    } else { assert_eq!(v.items["sub"].membership.parent.as_deref(),Some("today-named")); }
     if reset { same_contents(&a,&c); return; }
     let (late,_) = late_join(&c,&third,&dir,&j.1,false);
     advance(61_000);
@@ -5950,7 +5953,6 @@ fn concurrent_placement(cycle: bool, n: usize, reset: bool, phrase: bool) {
         let view = w.store.replica_local().unwrap();
         for id in Losses::tracked(&shown) { assert!(view.items.contains_key(id), "{name} lost {id}"); }
     }
-    if cycle { same_contents(&late.0,&c); return; }
     converge(&a,&mac,&group,&peer,&other);
     same_contents(&a,&c);
     same_contents(&a,&late.0);
