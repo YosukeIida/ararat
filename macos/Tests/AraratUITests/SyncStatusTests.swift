@@ -287,7 +287,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
             reading.signal()
             _ = finish.wait(timeout: .now() + 4)
         }
-        return SyncReplicaPending(sealed: pending.sealed + sealed, edits: pending.edits + unsent + sealed, items: pending.items + unsentItems)
+        return SyncReplicaPending(replacementEdits: pending.replacementEdits + unsent, sealed: pending.sealed + sealed, edits: pending.edits + unsent + sealed, items: pending.items + unsentItems)
     }
 }
 
@@ -915,6 +915,7 @@ private let syncFailures: [(error: CoreError, automatic: Bool, temporaryInvitati
     (.Store(message: "Signed roster no longer admits this device"), false, false),
     (.Store(message: "Local sync clock is ahead of relay time"), false, false),
     (.Store(message: "Invalid invitation"), false, false),
+    (.Store(message: "Invitation has already consumed its one pairing attempt"), false, false),
     (.Store(message: "The pairing invitation expired."), false, false),
     (.Store(message: "Relay returned HTTP 401"), false, false),
     (.Store(message: "Relay returned HTTP 403"), false, false),
@@ -1146,6 +1147,14 @@ func sponsorRecoversAfterPairingFailure() async throws {
         let expected: String
         switch reason {
         case _ where temporary: expected = interrupted
+        case "The pairing invitation expired.":
+            expected = "Pairing failed. The invitation expired. Create a new one on a Mac that already syncs, then try again."
+        case "Invitation has already consumed its one pairing attempt":
+            expected = "Pairing failed. This invitation was already used. Create a new invitation and try again."
+        case "Invalid invitation":
+            expected = "Pairing failed. The invitation is invalid. Create a new invitation and try again."
+        case "Sync must finish before adding another Mac":
+            expected = "Pairing failed. Wait for sync to finish, then create a new invitation."
         case "Pairing authentication failed", "Invalid invitation or eight-digit code":
             expected = "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
         case "Relay returned HTTP 401", "Relay returned HTTP 403", "Relay returned HTTP 426",
@@ -1153,7 +1162,7 @@ func sponsorRecoversAfterPairingFailure() async throws {
             expected = "Pairing failed. " + SyncSettingsPane.statusMessage(reason)
             var duplicate = model.status
             duplicate.error = reason
-            #expect(SyncSettingsPane.invitationMessage(duplicate) == "Pairing failed.")
+            #expect(SyncSettingsPane.invitationMessage(duplicate) == "Pairing failed. Try again once this Mac can sync.")
         default: expected = "Pairing failed. Create a new invitation and try again."
         }
         #expect(SyncSettingsPane.invitationMessage(model.status) == expected)
@@ -2693,19 +2702,21 @@ func reviewedOldCopyShowsOneEditCount(edits: UInt64, expected: String?) async th
     model.attach()
     defer { model.detach() }
     store.recordPolls = true
-    store.unsent = 6
+    store.unsent = edits
     store.sealed = 1
     store.pollError = .Store(message: "Restored sync writer")
     sync.tick()
-    try await waitUntil { model.status.restoredWriter != nil && model.status.pending?.queued == 6 }
-    #expect(markerText("sync-waiting-edits", model) == "6 edits waiting")
+    try await waitUntil { model.status.restoredWriter != nil && model.status.pending?.queued == edits }
+    #expect(markerText("sync-waiting-edits", model) == expected)
+    #expect(markerText("sync-sealed-edits", model) == nil)
     let old = try #require(model.status.restoredWriter?.device)
     model.replacement = WorkspaceSync.Replacement(SyncReplacementReview(oldDevice: old, newDevice: Data(repeating: 7, count: 32),
         candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: SyncCopyReset(revision: 4, edits: edits, pinPresent: true)))
     #expect(markerText("sync-waiting-edits", model) == expected)
     #expect(markerText("sync-sealed-edits", model) == nil)
     model.replacement = nil
-    #expect(markerText("sync-sealed-edits", model) == "1 edit waiting for confirmation")
+    #expect(markerText("sync-waiting-edits", model) == expected)
+    #expect(markerText("sync-sealed-edits", model) == nil)
 }
 
 @Test(arguments: [false, true]) @MainActor
@@ -3612,6 +3623,21 @@ func replacementAfterRestart(outcome: String) async throws {
     #expect(!model.status.canRejoin && model.status.restoredWriter == nil)
 }
 
+@Test @MainActor
+func unreadableRotationDoesNotAssumeAPhraseChange() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    store.rotation = .pending(lost: nil)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.membershipAvailable }
+    #expect(model.status.rotationLost == nil)
+    #expect(model.status.operationMessage == "Ararat can’t read which devices were selected. Resume to check the change.")
+}
+
 @Test(arguments: [true, false]) @MainActor
 func pendingRotationAfterRestart(completed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -3945,6 +3971,7 @@ func recoveryApprovalChecksDeviceListAndLocalChanges(change: String) async throw
     _ = try sync.beginRecovery { action }
     try sync.reviewRecoveryMerge(keep: [])
     try await waitUntil { model.preview != nil }
+    #expect(model.status.connectionStatus == "Review first sync")
     if change == "roster" {
         action.devices = [SyncDeviceStatus(id: Data([1]), revision: 1, own: false, joinedWithPhrase: false)]
         model.refreshPreview(SyncSettingsChoices())
@@ -3957,6 +3984,7 @@ func recoveryApprovalChecksDeviceListAndLocalChanges(change: String) async throw
     #expect((action.lost == nil) == (change != "head"))
     if change == "roster" {
         #expect(model.preview == nil && model.status.recoverySelection == nil)
+        #expect(model.status.connectionStatus == "Sync can’t continue on this Mac")
         #expect(model.error == "Devices changed. Review the list again before continuing.")
     } else {
         #expect(model.preview != nil)
@@ -4014,7 +4042,8 @@ func rosterChangeOnlyAppearsOnceDuringRemoval(reason: String) async throws {
     #expect(model.error == nil && syncErrorText(model.status) == nil)
     #expect(model.status.rotation == .review && model.status.rotationLost == lost)
     store.prepareError = nil
-    let next = try sync.reviewRotation(lost: model.status.rotationLost)
+    let selected = try #require(model.status.rotationLost)
+    let next = try sync.reviewRotation(lost: selected)
     #expect(next.lost == lost)
     model.run { try $0.confirmRotation(next, keep: []); try $0.runRotation() }
     try await waitUntil { !model.busy }
@@ -4431,7 +4460,8 @@ func cancelRecoveryWithChangedPhrase() async throws {
     #expect(SyncSettingsPane.statusMessage("Sync group is full") == "This group already has 8 Macs. Remove one under Devices, then create a new invitation.")
     #expect(SyncSettingsPane.statusMessage("Recovery needs a free slot or an explicit removal") == "This group already has 8 Macs. Select a Mac you no longer use, then continue.")
     let expired = "The pairing invitation expired."
-    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == expired)
+    #expect(SyncSettingsPane.statusMessage(expired, pairing: true) == "The invitation expired. Create a new one on a Mac that already syncs, then try again.")
+    #expect(SyncSettingsPane.statusMessage("Pairing invitation expired") == "The invitation expired. Create a new one on a Mac that already syncs, then try again.")
 }
 
 @Test func approvedPairingWaitsOnlyWhileTheInvitationCanStillWork() {

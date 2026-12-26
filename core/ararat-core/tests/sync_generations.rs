@@ -223,6 +223,7 @@ fn delete_and_make_again(together: bool, rename: bool) {
     w.receive(0).unwrap();
     let purges = w.macs[0].workspace.history_purges.values();
     assert_eq!(purges.filter(|(_, id, _)| *id == t).count(), usize::from(!together));
+    assert!(w.macs[0].store().with_replica(|r| Ok(r.notices().is_empty())).unwrap());
     w.converge().unwrap();
     for m in &w.macs {
         assert_eq!(m.workspace.items[&t].title, None);
@@ -237,4 +238,110 @@ fn a_rename_dropped_by_a_deletion_does_not_return_with_the_tab_made_again() {
 #[test]
 fn a_tab_deleted_and_made_again_in_one_receive_keeps_its_history() {
     delete_and_make_again(true, false);
+}
+
+#[test]
+fn a_rename_does_not_reach_a_tab_deleted_and_made_again_in_one_receive() {
+    delete_and_make_again(true, true);
+}
+
+#[test]
+fn edits_of_a_live_tab_survive_an_import_or_an_archive_and_restore_elsewhere() {
+    for made_again_before in [false, true] {
+        for import in [false, true] {
+            for what in 0..3 {
+                for delivery in [Delivery::Acknowledged, Delivery::LostRequest] {
+                    let mut w = World::new(2);
+                    let t = w.macs[0].open_tab("https://mine.test");
+                    w.macs[0].open_tab("https://other.test");
+                    w.settle().unwrap();
+                    let item = w.macs[1].workspace.items[&t].clone();
+                    if made_again_before {
+                        w.macs[1].edit(|x| x.archive_item(&t).unwrap());
+                        w.macs[1].edit(|x| x.delete_archive_item(&t).unwrap());
+                        w.settle().unwrap();
+                        w.macs[1].edit(|x| put(x, vec![Op::Put(Record::Item(item.clone()))]));
+                        w.settle().unwrap();
+                    }
+                    w.macs[0].edit(|x| match what {
+                        0 => x.rename_tab(&t, "kept").unwrap(),
+                        1 => x.set_tab_url(&t, "https://kept.test").unwrap(),
+                        _ => x.move_item(&t, "home:pinned", 0, false).unwrap(),
+                    });
+                    if delivery != Delivery::Acknowledged {
+                        w.sync_with(0, delivery).unwrap();
+                        w.reopen(0);
+                    }
+                    if import {
+                        w.macs[1].edit(|x| put(x, vec![Op::Put(Record::Item(item.clone()))]));
+                    } else {
+                        w.macs[1].edit(|x| x.archive_item(&t).unwrap());
+                        w.send(1);
+                        w.macs[1].edit(|x| x.restore_item("w", &t).unwrap());
+                    }
+                    w.send(1);
+                    w.converge().unwrap();
+                    for m in &w.macs {
+                        let i = &m.workspace.items[&t];
+                        let kept = match what {
+                            0 => i.title.as_deref() == Some("kept"),
+                            1 => matches!(&i.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://kept.test"),
+                            _ => i.membership.parent.as_deref() == Some("home:pinned"),
+                        };
+                        assert!(kept, "made again {made_again_before}, import {import}, edit {what}, {delivery:?}: {i:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_move_dropped_with_its_generation_leaves_the_place_of_the_tab_made_again() {
+    let mut w = World::new(2);
+    let t = w.macs[0].open_tab("https://mine.test");
+    w.macs[0].open_tab("https://other.test");
+    w.settle().unwrap();
+    let item = w.macs[1].workspace.items[&t].clone();
+    w.macs[0].edit(|x| x.move_item(&t, "home:pinned", 0, false).unwrap());
+    w.sync_with(0, Delivery::LostRequest).unwrap();
+    w.macs[1].edit(|x| x.archive_item(&t).unwrap());
+    w.macs[1].edit(|x| x.delete_archive_item(&t).unwrap());
+    w.send(1);
+    w.macs[1].edit(|x| put(x, vec![Op::Put(Record::Item(item))]));
+    w.send(1);
+    w.receive(0).unwrap();
+    w.converge().unwrap();
+    for m in &w.macs {
+        assert_eq!(m.workspace.items[&t].membership.parent.as_deref(), Some("home:today"));
+    }
+    w.assert_both_still_send();
+}
+
+#[test]
+fn edits_after_an_unsent_undo_survive_the_tab_being_made_again_elsewhere() {
+    for reopen in [false, true] {
+        let mut w = World::new(2);
+        let t = w.macs[0].open_tab("https://mine.test");
+        w.macs[0].open_tab("https://other.test");
+        w.settle().unwrap();
+        let again = |m: &Mac| vec![Op::Put(Record::Item(m.workspace.items[&t].clone()))];
+        let (mine, theirs) = (again(&w.macs[0]), again(&w.macs[1]));
+        w.macs[0].edit(|x| x.archive_item(&t).unwrap());
+        w.macs[0].edit(|x| x.delete_archive_item(&t).unwrap());
+        w.macs[0].edit(|x| put(x, mine));
+        w.macs[0].edit(|x| x.rename_tab(&t, "after the undo").unwrap());
+        if reopen {
+            w.reopen(0);
+        }
+        w.macs[1].edit(|x| x.archive_item(&t).unwrap());
+        w.macs[1].edit(|x| x.delete_archive_item(&t).unwrap());
+        w.send(1);
+        w.macs[1].edit(|x| put(x, theirs));
+        w.send(1);
+        w.converge().unwrap();
+        for m in &w.macs {
+            assert_eq!(m.workspace.items[&t].title.as_deref(), Some("after the undo"), "restart {reopen}");
+        }
+    }
 }

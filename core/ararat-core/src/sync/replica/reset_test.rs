@@ -1754,6 +1754,22 @@ fn rotate_group(a: Admissions) -> Result<(Admissions, Epoch, Zeroizing<Digest>)>
 }
 
 #[test]
+fn late_rotation_by_this_mac_still_prompts_for_the_new_phrase() -> Result<()> {
+    let (a, next, _) = rotated_admissions()?;
+    let (db, pins) = a.setup()?;
+    let mut mac = Replica::open(&db, &pins)?;
+    mac.set_reset_roster(next.roster())?;
+    mac.image.rotation_install = mac.resolve_rotation(next.roster())?;
+    mac.persist(Change::Receive {
+        rotated: true, state: &mac.image.state.clone(), map: &mac.image.map.clone(), released: BTreeSet::new(),
+        local_deletions: BTreeMap::new(), foreign: BTreeSet::new(), removed: 0,
+    })?;
+    let reopened = Replica::open(&db, &pins)?;
+    assert_eq!(reopened.rotation_status(&a.genesis.keys)?, Some(RotationStatus::Unseen(next.roster_tip())));
+    Ok(())
+}
+
+#[test]
 fn staged_membership_pages_come_before_the_boundary() -> Result<()> {
     let (a, next, _) = rotated_admissions()?;
     let (db, pins) = a.setup()?;
@@ -4880,13 +4896,15 @@ fn profile_removal_notices_commit_with_the_workspace_and_survive_replay() -> Res
         body: Some(b"true".to_vec()),
     }])?;
     mac.persist(Change::Recover)?;
-    assert!(store.profile_removals()?.is_empty());
+    let hidden = store.profile_removals()?;
+    assert_eq!(hidden.len(), 1);
+    assert!(hidden[0].1.contains("maps.test") && hidden[0].1.contains("https://trip.test/"));
     let release = || Change::Rebase(BTreeSet::from([Key::v1("space", "travel"), Key::v1("routing_rule", "map")]));
     db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
         BEGIN SELECT RAISE(ABORT,'interrupted'); END;")?;
     assert!(mac.persist(release()).is_err());
     assert_eq!(crate::storage::load(&db)?.spaces.len(), 1);
-    assert!(store.profile_removals()?.is_empty());
+    assert_eq!(store.profile_removals()?, hidden);
     db.execute("DROP TRIGGER interrupt", [])?;
     drop(store);
     let mut resumed = Replica::open(&db, pins.as_ref())?;

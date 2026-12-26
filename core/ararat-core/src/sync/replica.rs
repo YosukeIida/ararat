@@ -57,7 +57,7 @@ mod retention;
 pub(crate) mod rotation;
 pub use rotation::{RecoveryPlan, RecoveryStep, Recovered, RotationBase, RotationPayload, RotationStatus, RotationStep};
 mod send;
-pub(super) use send::import_conflict;
+pub(super) use send::{import_conflict, initial_folder_size};
 pub use pace::{Limit, SendStatus};
 use reset::{Contacts, Recovery};
 pub use reset::{Contact, Notice, RestoreLoss, Review, StopReason};
@@ -476,9 +476,11 @@ fn save_profile_removals(tx: &Transaction<'_>, before: &Workspace, after: &Works
     }
     for (id, stored) in &before.routing_rules {
         let rule = &stored.rule;
-        if after.routing_rules.contains_key(id)
-            || !(retired(&rule.profile) || rule.destination.little_window_profile().is_some_and(retired))
-        {
+        let lost = match after.routing_rules.get(id) {
+            Some(next) => next.rule.profile == rule.profile && retired(&rule.profile),
+            None => retired(&rule.profile) || rule.destination.little_window_profile().is_some_and(retired),
+        };
+        if !lost || before.deleted_elsewhere(rule.profile.directory()) {
             continue;
         }
         let conditions = rule.conditions.iter().map(|condition| {
@@ -688,6 +690,7 @@ impl Image {
             edits.extend(intent.edits.keys());
         }
         PendingCounts {
+            replacement_edits: self.pending_except_visits() as u64,
             edits: edits.len() as u64,
             sealed: (edits.len() - unsent) as u64,
             items: items.len() as u64,
@@ -985,7 +988,15 @@ impl<'a> Replica<'a> {
         if replacement.is_none() && (matches!(change, Change::Receive { rotated: true, .. })
             || matches!(change, Change::Reset) && self.image.handoff.is_some())
         {
-            tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [self.image.pin.stored.local])?;
+            let local = self.image.pin.stored.local;
+            tx.execute("DELETE FROM sync_rotation_notice WHERE device=?1", [local])?;
+            if self.image.rotation_install.is_none()
+                && let Some(roster) = &self.reset_roster
+                && let Some(rotation) = roster.revisions.iter().find(|r| r.epoch == roster.tip().epoch)
+                && rotation.author == local
+            {
+                tx.execute("INSERT INTO sync_rotation_notice VALUES(?1,?2)", params![local, rotation.hash])?;
+            }
         }
         let preserve_pages = replacement.is_none()
             && matches!(change, Change::Receive { .. } | Change::Reset | Change::Rebase(_));
@@ -1634,6 +1645,7 @@ pub(crate) fn waiting_clear(db: &Connection) -> Result<HashSet<String>> {
 
 #[derive(Debug)]
 pub struct PendingCounts {
+    pub replacement_edits: u64,
     pub sealed: u64,
     pub edits: u64,
     pub items: u64,

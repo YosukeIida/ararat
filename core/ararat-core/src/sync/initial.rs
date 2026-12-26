@@ -1166,7 +1166,13 @@ fn preview_state(
                         }
                     }
                 }
-                let stranded = rejoin.stranded.contains(&key.id) && right["state"] == "archived";
+                let stranded = rejoin.stranded.contains(&key.id) && left["state"] == "archived" && right["state"] == "archived";
+                if stranded && rejoin.restored.contains_key(&key.id)
+                    && matches!(local_items[&key.id].kind, ItemBodyKind::Split { .. })
+                    && !remote_refs.accepts(&key.id, &Body::Item(remote_items[&key.id].clone()), None)
+                {
+                    right["membership"] = left["membership"].clone();
+                }
                 if shared_archive.contains(&key.id) || stranded {
                     for field in ["membership", "source_today"] {
                         left[field] = right[field].clone();
@@ -1236,7 +1242,7 @@ fn preview_state(
     let (batches, mut too_large) = if heads.is_some() {
         prepare_batches(&additions, &shown, &groups)?
     } else {
-        replica_batches(&additions, &shown, &groups, (!choices.kept.is_empty()).then_some(remote_items))?
+        replica_batches(&additions, &shown, &groups, (!choices.kept.is_empty()).then_some(remote_items), remote)?
     };
     too_large.extend(implicit.difference(&original_exclusions).cloned());
     if !choices.kept.is_empty() {
@@ -1354,11 +1360,6 @@ fn preview_state(
         &markers,
         remote_version,
     ))?);
-    let approved_content = if choices.kept.is_empty() {
-        approved_content
-    } else {
-        digest(&serde_json::to_vec(&(approved_content, &batches))?)
-    };
     let rebound = mapping
         .record_profiles
         .keys()
@@ -2135,6 +2136,7 @@ fn replica_batches(
     previous: &Projection,
     rebinds: &BTreeMap<Key, String>,
     shared: Option<&BTreeMap<String, ItemBody>>,
+    state: &State,
 ) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
     let mut batches = Vec::new();
     let mut too_large = BTreeSet::new();
@@ -2147,19 +2149,24 @@ fn replica_batches(
     };
     for (folder, group) in operation_groups(additions, previous, rebinds, shared)? {
         let mut cost = 0;
-        for mut op in publication_operations(group.clone(), previous, clock)? {
-            if folder.is_some() && op.key.kind == "item" {
-                op.verb = Verb::Create;
+        let mut fields = Vec::new();
+        for op in publication_operations(group.clone(), previous, clock)? {
+            let expanded = records::expand(&op, previous.get(&op.key).map(Vec::as_slice))?;
+            if folder.is_some() {
+                fields.extend(expanded);
+            } else {
+                let payload: usize = expanded.iter().map(|field| wire::encode(&field.value()).len() + 256).sum();
+                cost += (payload + 5).next_multiple_of(1024) + 1024;
             }
-            let mut payload = 0;
-            for field in records::expand(&op, previous.get(&op.key).map(Vec::as_slice))? {
-                payload += wire::encode(&field.value()).len() + 256;
-            }
-            cost += (payload + 5).next_multiple_of(1024) + 1024;
+        }
+        if folder.is_some() {
+            cost = super::replica::initial_folder_size(state, clock, fields);
         }
         if cost > super::crypto::item::ITEM_LIMIT {
             if let Some(key) = folder {
                 too_large.insert(key);
+            } else if let Some(space) = group.iter().find_map(|op| rebinds.get(&op.key)) {
+                too_large.insert(Key::v1("space", space));
             } else {
                 too_large.extend(group.into_iter().map(|op| op.key));
             }
@@ -3120,10 +3127,8 @@ fn oversized_profile_change_can_be_replaced_before_approval() {
     assert!(blocked.too_large.contains(&Key::v1("space", "home")));
     let review = blocked.review().unwrap();
     let oversized = review["oversized"].as_array().unwrap();
-    assert!(!oversized.is_empty());
-    assert!(oversized.iter().any(|row| {
-        row["advice"] == "This profile change is too large to send. Choose the shared profile to continue."
-    }));
+    assert_eq!(oversized.len(), 1);
+    assert_eq!(oversized[0]["advice"], "This profile change is too large to send. Choose the shared profile to continue.");
     choices.values[0].choice = Choice::Remote;
     let shared = preview(&choices);
     assert!(shared.too_large.is_empty(), "{:?}", shared.too_large);

@@ -404,7 +404,7 @@ impl Job {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RotationStatus {
-    Pending(Vec<Device>),
+    Pending(Option<Vec<Device>>),
     Committed(Digest),
     Superseded(Digest),
     Unseen(Digest),
@@ -427,7 +427,7 @@ impl Record {
                 .optional()?;
             return Ok(hash.map(RotationStatus::Unseen));
         }
-        let Ok(job) = self.job(&candidate.sign) else { return Ok(Some(RotationStatus::Pending(vec![]))) };
+        let Ok(job) = self.job(&candidate.sign) else { return Ok(Some(RotationStatus::Pending(None))) };
         if candidate.seal != job.seal {
             return Err(invalid("Rotation key changed"));
         }
@@ -435,7 +435,7 @@ impl Record {
         Ok(Some(match job.phase {
             Phase::Committed => RotationStatus::Committed(hash()?),
             Phase::Superseded => RotationStatus::Superseded(hash()?),
-            _ => RotationStatus::Pending(job.lost),
+            _ => RotationStatus::Pending(Some(job.lost)),
         }))
     }
 }
@@ -474,7 +474,7 @@ impl Replica<'_> {
         {
             return Err(invalid("Rotation differs from verified roster"));
         }
-        Ok(Some((digest(raw), (own && next.epoch == roster.tip().epoch).then_some(next.hash))))
+        Ok(Some((digest(raw), ((own || next.author == local) && next.epoch == roster.tip().epoch).then_some(next.hash))))
     }
 
     pub(in crate::sync::replica) fn release_orphan_recovery(

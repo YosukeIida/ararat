@@ -7,6 +7,39 @@ fn item_size(kind: &str, key: &str, payload: Value) -> (Value, Option<usize>) {
     (plain, (padded < crypto::item::ITEM_LIMIT).then_some(padded))
 }
 
+pub(in crate::sync) fn initial_folder_size(state: &State, clock: Clock, ops: Vec<Operation>) -> usize {
+    let dot = merge::Dot { epoch: u64::MAX, device: clock.device, incarnation: [0; 16], seq: u64::MAX };
+    let mut dependencies = state.positions.clone();
+    dependencies.values_mut().for_each(|seq| *seq = u64::MAX);
+    dependencies.insert((dot.device, dot.incarnation), dot.seq - 1);
+    let mut rows = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
+    for operation in ops {
+        rows.entry(operation.key.id.clone()).or_default().insert(operation.key.clone(), vec![entry_value(&merge::Entry {
+            dot, clock, operation, generation: None, dependencies: dependencies.clone(),
+        })]);
+    }
+    for (key, entries) in &state.entries {
+        if family(key) == "item" && let Some(row) = rows.get_mut(&key.id) {
+            row.entry(key.clone()).or_insert_with(|| entries.iter().map(entry_value).collect());
+        }
+    }
+    let header = ItemHeader {
+        author: dot.device, operation: [0; 16], id: [0; 32],
+        generation: [0; 16], version: [0; 16], deleted: false,
+    };
+    let keys = ItemKeys::new(&[0; 32], [0; 16], dot.epoch);
+    let desc = crypto::item::descriptor([0; 16], [0; 16], [0; 32], false);
+    let ordinal = array([bytes([0; 32]), uint(99999), bytes([0; 32])]);
+    let read = array([bytes(header.id), desc.clone(), ordinal]);
+    let write = array([bytes(header.id), desc]);
+    let overhead = encode(&read).len() + encode(&write).len();
+    rows.into_iter().map(|(id, fields)| {
+        let payload = array(fields.into_values().flatten());
+        let Some(size) = item_size("item", &id, payload).1 else { return crypto::item::ITEM_LIMIT + 1 };
+        overhead + encode(&header.sized_row(&keys, size)).len()
+    }).sum()
+}
+
 enum BuildError {
     Validation(Error),
     Failure(Error),
@@ -312,6 +345,11 @@ impl Image {
                 continue;
             }
             if op.verb == Verb::Delete && raw.is_none() {
+                continue;
+            }
+            if op.key.kind == "profile_name" && op.verb == Verb::Put
+                && self.state.winning().contains_key(&Key::v1("profile_deletion", &op.key.id))
+            {
                 continue;
             }
             if op.verb == Verb::Put && records::entity(&op.key.kind) && raw.is_none() {

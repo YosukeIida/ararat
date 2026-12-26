@@ -1134,8 +1134,12 @@ struct SyncSettingsPane: View {
             if let notice = model.status.movedNotice { Text(verbatim: notice) }
                 if let message = status.operationMessage { Text(verbatim: message) }
                 if status.rotation == .review {
-                    Button("Review Devices") { reviewRotation(status.rotationLost) }
-                    Button("Cancel") { model.run { $0.dismissRotationReview() } }
+                    if let lost = status.rotationLost {
+                        Button("Review Devices") { reviewRotation(lost) }
+                        Button("Cancel") { model.run { $0.dismissRotationReview() } }
+                    } else {
+                        Button("Back to Devices") { model.run { $0.dismissRotationReview() } }
+                    }
                 } else {
                     if !status.advancingRotation {
                         Button(status.rotationLimit == nil ? "Resume" : "Try Again…") { model.run { try $0.runRotation() } }
@@ -1304,7 +1308,7 @@ struct SyncSettingsPane: View {
             return "Pairing failed. Update Ararat on both Macs, create a new invitation, and enter its code on the other Mac."
         default:
             guard let detail = WorkspaceSyncStatus.knownStatusMessage(reason) else { return "Pairing failed. Create a new invitation and try again." }
-            return reason == status.error ? "Pairing failed." : "Pairing failed. " + detail
+            return reason == status.error ? "Pairing failed. Try again once this Mac can sync." : "Pairing failed. " + detail
         }
     }
 
@@ -1316,6 +1320,7 @@ struct SyncSettingsPane: View {
     }
 
     nonisolated static func statusMessage(_ error: String, pairing: Bool = false, groupChange: Bool = false, rotating: Bool = false) -> String {
+        if error == "Pairing failed." { return "Pairing failed. Create a new invitation and try again." }
         if error == "Sync group is full" { return fullInvitation }
         if error == "Recovery needs a free slot or an explicit removal" { return fullRecovery }
         if let notice = earlierRecovery(error) { return notice }

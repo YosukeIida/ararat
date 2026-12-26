@@ -4462,10 +4462,10 @@ fn sponsor_installs_after_lost_switch() {
     *mac.lose_reply.lock().unwrap() = Some("/switch".into());
     switch_epoch(&a, &mac, &group);
     let status = || a.store.with_replica(|r| r.rotation_status(&group.device.keys)).unwrap();
-    assert_eq!(status(), Some(RotationStatus::Pending(vec![])));
+    assert_eq!(status(), Some(RotationStatus::Pending(Some(vec![]))));
     let sync = |keys| a.run_replica_sync(keys, mac.clone(), true, true).unwrap();
     let SyncReplicaProgress::Rotated { credentials } = sync(group.credential_bytes().unwrap()).progress else { panic!() };
-    assert_eq!(status(), Some(RotationStatus::Pending(vec![])));
+    assert_eq!(status(), Some(RotationStatus::Pending(Some(vec![]))));
     assert_eq!(sync(credentials).pending, 0);
     assert!(matches!(status(), Some(RotationStatus::Unseen(_))));
 }
@@ -6397,7 +6397,7 @@ fn replica_rotation_actions() {
     let removal = a.review_replica_rotation(old.clone(), lost.clone(), mac.clone()).unwrap();
     assert_eq!(removal.candidates, lost);
     a.prepare_replica_rotation(old.clone(), removal, vec![], mac.clone()).unwrap();
-    assert!(matches!(pending(), SyncReplicaRotation::Pending { lost: ids } if ids == lost));
+    assert!(matches!(pending(), SyncReplicaRotation::Pending { lost: Some(ids) } if ids == lost));
     for _ in 0..10 {
         let start = mac.log.lock().unwrap().len();
         let result = step(false);
@@ -9838,7 +9838,7 @@ fn corrupt_rotation_prepared(cancel: bool) {
     let path = dir.join("a.sqlite");
     corrupt_sync_rotation(&path);
     let reopened = open(&path, owner.clone());
-    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { .. }));
+    assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { lost: None }));
     assert!(reopened.can_cancel_replica_rotation(keys.clone()).unwrap());
     let step = reopened.advance_replica_rotation(keys.clone(), cancel, owner.clone()).unwrap();
     assert!(matches!(step, SyncReplicaRotation::Review));
@@ -9862,13 +9862,20 @@ fn corrupt_rotation_record_can_cancel_and_sync() { corrupt_rotation_prepared(tru
 
 #[test]
 #[ignore]
-fn corrupt_rotation_record_after_switch_moves_to_new_key() {
+fn corrupt_rotation_record_after_switch_moves_to_new_key() { corrupt_switch(false); }
+
+#[test]
+#[ignore]
+fn switch_after_resume_still_announces_the_new_phrase() { corrupt_switch(true); }
+
+fn corrupt_switch(late: bool) {
     let (a, owner, dir, group) = creator();
     let mut keys = group.credential_bytes().unwrap();
     settle_copy(&a, &owner, &mut keys);
     let review = a.review_replica_rotation(keys.clone(), vec![], owner.clone()).unwrap();
     a.prepare_replica_rotation(keys.clone(), review, vec![], owner.clone()).unwrap();
-    *owner.lose_reply.lock().unwrap() = Some("/switch".into());
+    if late { owner.hold_switch.store(true, SeqCst); }
+    else { *owner.lose_reply.lock().unwrap() = Some("/switch".into()); }
     for _ in 0..40 {
         if a.advance_replica_rotation(keys.clone(), false, owner.clone()).is_err() { break; }
     }
@@ -9884,7 +9891,13 @@ fn corrupt_rotation_record_after_switch_moves_to_new_key() {
     let reopened = open(&path, owner.clone());
     assert!(matches!(reopened.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { .. }));
     let step = reopened.advance_replica_rotation(keys.clone(), false, owner.clone()).unwrap();
-    assert!(matches!(step, SyncReplicaRotation::Installing));
+    if late {
+        assert!(matches!(step, SyncReplicaRotation::Review));
+        let held = owner.held_switch.lock().unwrap().take().unwrap();
+        assert_eq!(owner.request(held).unwrap().status, 200);
+    } else {
+        assert!(matches!(step, SyncReplicaRotation::Installing));
+    }
     drop(reopened);
     let reopened = open(&path, owner.clone());
     settle_copy(&reopened, &owner, &mut keys);
@@ -9894,6 +9907,57 @@ fn corrupt_rotation_record_after_switch_moves_to_new_key() {
     assert_eq!(tabs(&reopened).iter().filter(|id| **id == created).count(), 1);
     assert_eq!(owner.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit") && r.3 == 200).count(), commits + 1);
 }
+
+fn late_switch(second: bool) {
+    let (a, owner, dir, group) = creator();
+    let mut keys = group.credential_bytes().unwrap();
+    settle_copy(&a, &owner, &mut keys);
+    let prepare = |w: &Arc<WorkspaceStore>, keys: &Vec<u8>| {
+        let review = w.review_replica_rotation(keys.clone(), vec![], owner.clone()).unwrap();
+        w.prepare_replica_rotation(keys.clone(), review, vec![], owner.clone()).unwrap();
+    };
+    prepare(&a, &keys);
+    owner.hold_switch.store(true, SeqCst);
+    for _ in 0..40 {
+        if a.advance_replica_rotation(keys.clone(), false, owner.clone()).is_err() { break; }
+    }
+    a.store.flush().unwrap();
+    drop(a);
+    let path = dir.join("a.sqlite");
+    corrupt_sync_rotation(&path);
+    let a = open(&path, owner.clone());
+    assert!(matches!(a.advance_replica_rotation(keys.clone(), false, owner.clone()).unwrap(), SyncReplicaRotation::Review));
+    if second {
+        prepare(&a, &keys);
+        assert!(matches!(a.replica_rotation_status(keys.clone()).unwrap(), SyncReplicaRotation::Pending { lost: Some(_) }));
+    }
+    let held = owner.held_switch.lock().unwrap().take().unwrap();
+    assert_eq!(owner.request(held).unwrap().status, 200);
+    if second {
+        assert!(matches!(a.advance_replica_rotation(keys.clone(), false, owner.clone()).unwrap(), SyncReplicaRotation::Installing));
+    }
+    settle_copy(&a, &owner, &mut keys);
+    assert_eq!(restore_replica_group(keys.clone(), owner.clone()).unwrap().epoch_number(), 2);
+    let status = |w: &Arc<WorkspaceStore>, keys: &Vec<u8>| w.replica_rotation_status(keys.clone()).unwrap();
+    let SyncReplicaRotation::Unseen { hash } = status(&a, &keys) else { panic!("The new phrase was not announced") };
+    a.replica_phrase(keys.clone(), Some(hash.clone()), owner.clone()).unwrap();
+    a.replica_phrase_seen(hash).unwrap();
+    a.create_tab("w".into(), "https://after-phrase.test".into()).unwrap();
+    settle_copy(&a, &owner, &mut keys);
+    a.store.flush().unwrap();
+    drop(a);
+    let a = open(&path, owner.clone());
+    settle_copy(&a, &owner, &mut keys);
+    assert!(matches!(status(&a, &keys), SyncReplicaRotation::Idle));
+}
+
+#[test]
+#[ignore]
+fn late_switch_phrase_is_not_announced_again_once_seen() { late_switch(false); }
+
+#[test]
+#[ignore]
+fn late_switch_during_a_second_change_announces_the_new_phrase() { late_switch(true); }
 
 fn flip_rotation_record(path: &std::path::Path, at: usize) {
     let db = rusqlite::Connection::open(path).unwrap();

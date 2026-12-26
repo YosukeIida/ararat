@@ -294,38 +294,6 @@ impl Epoch {
             chain,
         })
     }
-
-    pub(super) fn detached(&self, raw: &[u8]) -> Result<(Header, Head)> {
-        let value = decode(raw, 512)?;
-        let [header, nonce, ciphertext, signature] = tuple(&value)?;
-        let nonce = fixed(nonce)?;
-        let ciphertext = fixed(ciphertext)?;
-        let signature = fixed(signature)?;
-        let scope = Header::parse(header)?;
-        self.check_header(&scope)?;
-        let Coordinate::Log(seq) = scope.coordinate else {
-            return Err(invalid("Detached link is not a log"));
-        };
-        if self.keys.name(&scope) != scope.name {
-            return Err(invalid("Detached link has an invalid name"));
-        }
-        verify(
-            &self.header_key(&scope)?,
-            &signature_input(header, nonce, ciphertext),
-            &signature,
-        )?;
-        let digest = chain_digest(header, nonce, ciphertext, signature);
-        self.check_sealed_head(&scope, digest)?;
-        let head = Head {
-            dot: Dot {
-                epoch: scope.epoch,
-                device: scope.device,
-                seq,
-            },
-            digest,
-        };
-        Ok((scope, head))
-    }
 }
 
 impl BlobKeys {
