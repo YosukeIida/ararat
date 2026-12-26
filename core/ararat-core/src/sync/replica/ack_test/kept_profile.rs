@@ -130,6 +130,10 @@ fn restored_on_another_mac_requires_a_location_answer() -> Result<()> {
             choice,
         }];
         let review = preview(&c)?;
+        assert_eq!(
+            review.rejoin.open_spaces.get(tab).map(String::as_str),
+            (choice == Choice::Remote).then_some("live")
+        );
         let mut changed = review.choices.clone();
         changed.kept = answer(8).kept;
         let again = preview(&changed)?;

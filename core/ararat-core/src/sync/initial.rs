@@ -1051,6 +1051,9 @@ fn preview_state(
                 && resolutions.get(&(location_root(&parent.id), "membership")) == Some(&Choice::Remote)
             {
                 mapping.record_profiles.insert(Key::v1("item", id), remote_items[&parent.id].profile.clone());
+                if let Some(space) = remote_owners.get(&parent.id) {
+                    rejoin.open_spaces.insert(id.clone(), space.clone());
+                }
             }
         }
     }
