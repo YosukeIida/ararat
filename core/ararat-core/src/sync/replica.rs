@@ -352,12 +352,17 @@ impl Image {
 
     fn repair_pending(&self, view: &mut Workspace, incoming: &[(i64, Intent)]) -> Result<Vec<crate::model::Op>> {
         let mut reattach = BTreeSet::new();
+        let mut deleting = BTreeSet::new();
         let mut moves = BTreeMap::new();
         let mut order = 0;
         for intent in self.queue.iter().chain(incoming.iter().map(|(_, intent)| intent)) {
             if intent.plan == Plan::Archive || !matches!(intent.action, Action::Edit | Action::Capture { .. }) { continue; }
             for (op, before) in intent.ops.iter().zip(&intent.before) {
                 if op.key.kind != "item" { continue; }
+                if op.verb == Verb::Delete {
+                    deleting.insert(&op.key.id);
+                    continue;
+                }
                 let Some(parent) = view.items.get(&op.key.id).and_then(|item| item.membership.parent.as_ref()) else { continue };
                 if let Some(next) = item_body(&op.key, op.body.as_deref())?
                     && next.membership.parent.as_ref() == Some(parent)
@@ -369,6 +374,15 @@ impl Image {
                     } else if self.state.winning().get(&Key::v1("item", parent)).is_some_and(|e| e.operation.verb == Verb::Delete) {
                         reattach.insert(op.key.clone());
                     }
+                }
+            }
+        }
+        if !deleting.is_empty() {
+            for item in view.items.values() {
+                if item.membership.parent.as_ref().is_some_and(|id| deleting.contains(id))
+                    && !view.is_archived(&item.id)
+                {
+                    reattach.insert(Key::v1("item", &item.id));
                 }
             }
         }

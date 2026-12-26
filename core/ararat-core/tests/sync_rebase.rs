@@ -678,3 +678,20 @@ fn two_unsent_moves_keep_the_places_shown_before_sending() {
         }
     }
 }
+
+#[test]
+fn a_live_child_of_a_folder_pending_deletion_is_shown_in_today_before_signing() {
+    let mut world = World::new(2);
+    let tab = world.macs[0].open_tab("https://tab.test");
+    world.macs[0].edit(|w| w.create_folder("f", "F", "home:pinned", 0, &[]).unwrap());
+    world.settle().unwrap();
+    world.macs[0].edit(|w| w.delete_folder("f").unwrap());
+    world.macs[1].edit(|w| w.move_item(&tab, "f", 0, false).unwrap());
+    world.send(1);
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    world.reopen(0);
+    assert_eq!(parent(&world.macs[0], &tab).as_deref(), Some("home:today"));
+    assert!(!world.macs[0].workspace.is_archived(&tab));
+    world.converge().unwrap();
+    assert_shown_at_the_shared_place(&world, &[&tab]);
+}
