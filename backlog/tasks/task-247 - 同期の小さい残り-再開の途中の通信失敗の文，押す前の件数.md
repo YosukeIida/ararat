@@ -1,0 +1,24 @@
+---
+id: TASK-247
+title: '同期の小さい残り: 再開の途中の通信失敗の文，押す前の件数'
+status: To Do
+assignee: []
+created_date: '2026-12-26T06:27:11Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 253000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+1. 鍵の交代で止まった Mac の再開の途中で通信に失敗すると，原因によらず history conflicts と出て，もう一度 Retry か起動が要る（session.rs:436．reports/floor-rotation-review-final.txt の (b)2）．2. 古い写しの Review Replacement… を押す前は，使った時刻だけの変更も数えた件数が出る（replica_pending に，それを除いた件数を足す案．reports/small-screens-final.txt）．3. 先の回収の位置を聞いた Mac が，まだ回収されていない削除済みの項目を同じ ID で取り込み直すと，中継が HTTP 400 を返して送信が止まる．位置が追い付くと再開する
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 1 で，通信の失敗は通信の失敗として出て，自動でやり直す
+- [ ] #2 2 で，押す前と後の件数が同じ
+- [ ] #3 3 で，送信が止まらない，または待っている理由が出る
+<!-- AC:END -->
