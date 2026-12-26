@@ -149,10 +149,12 @@ impl SyncPlatform for Mac {
     fn allocate_profiles(
         &self,
         n: u64,
-        _: Vec<String>,
-        _: Vec<String>,
+        registered: Vec<String>,
+        existing: Vec<String>,
     ) -> Result<Vec<String>, CoreError> {
-        Ok((0..n).map(|i| format!("Sync-{}", i + 1)).collect())
+        Ok((1..).map(|i| format!("Sync-{i}"))
+            .filter(|name| !registered.contains(name) && !existing.contains(name))
+            .take(n as usize).collect())
     }
     fn remove_legacy_sync(&self, _: Option<String>) -> bool {
         true
@@ -2428,6 +2430,9 @@ mod first_upload_test;
 
 #[path = "split_test.rs"]
 mod split_test;
+
+#[path = "kept_profile_test.rs"]
+mod kept_profile_test;
 
 #[path = "second_restore_test.rs"]
 mod second_restore_test;

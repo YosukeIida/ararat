@@ -135,7 +135,7 @@ fn random_pace(seed: u64) {
     eprintln!("seed={seed} pace={paced}");
 }
 
-fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
+pub(super) fn drain(w: &WorkspaceStore, m: &Arc<Mac>, g: &SyncGroupAction) -> u64 {
     if RANDOM_PACE.get() == Some(true) {
         w.schedule_replica(g.credential_bytes().unwrap(), m.clone(), false).unwrap();
     }
@@ -1063,7 +1063,7 @@ impl Dice {
     }
 }
 
-fn converge(
+pub(super) fn converge(
     a: &WorkspaceStore,
     mac: &Arc<Mac>,
     group: &SyncGroupAction,
@@ -4102,7 +4102,7 @@ fn unseen_1500() { large_unseen(1500, false); }
 #[ignore]
 fn unseen_restart() { large_unseen(450, true); }
 
-fn gone_tab(w: &WorkspaceStore, name: &str) -> String {
+pub(super) fn gone_tab(w: &WorkspaceStore, name: &str) -> String {
     w.create_tab("w".into(), format!("https://{name}.test/")).unwrap();
     w.store.replica_local().unwrap().selected("w").unwrap().to_owned()
 }
@@ -6462,7 +6462,7 @@ fn foreign_space_join_with_this_macs_profile() {
     delete_imported_space(a, mac, dir, group, peer, other, id);
 }
 
-fn delete_named_profile(a: &WorkspaceStore) {
+pub(super) fn delete_named_profile(a: &WorkspaceStore) {
     let v = a.store.replica_local().unwrap();
     let directory = v.spaces.iter().find(|s| s.id == "named").unwrap().profile.directory().to_owned();
     a.show_space("w".into(), "home".into()).unwrap();
