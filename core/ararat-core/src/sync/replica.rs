@@ -246,8 +246,11 @@ struct Image {
     imported: i64,
     expiry_retry: u64,
 }
+pub type Reload<'a> = dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()> + 'a;
+
 pub struct Replica<'a> {
     db: &'a Connection,
+    reload: Option<&'a Reload<'a>>,
     pins: &'a dyn PinStorage,
     verified: Option<&'a VerifiedMap>,
     anchor: Option<Vec<u8>>,
@@ -489,7 +492,7 @@ pub(crate) fn resume_installation(db: &Connection, pins: &dyn PinStorage) -> Res
         )? { return Ok(()); }
     }
     tx.commit()?;
-    activate(db, pins, &image, &anchor, prior, refresh)
+    activate(db, pins, &image, &anchor, &prior, &refresh)
 }
 
 fn activate(
@@ -497,8 +500,8 @@ fn activate(
     pins: &dyn PinStorage,
     image: &Image,
     anchor: &[u8],
-    prior: Option<Vec<u8>>,
-    refresh: journal::Refresh,
+    prior: &Option<Vec<u8>>,
+    refresh: &journal::Refresh,
 ) -> Result<()> {
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let staged: Vec<u8> =
@@ -537,7 +540,7 @@ fn activate(
                 super::store::bind_directories(&tx, &directories, &mut local)?;
             }
             let relay_now = retention::relay_millis(pins);
-            let mut ops = reflected_ops(image, &local, &pending, &refresh)?;
+            let mut ops = reflected_ops(image, &local, &pending, refresh)?;
             image.state.skip_future_activity(&mut ops, relay_now)?;
             crate::storage::write_ops(&tx, &ops, false)?;
             let mut workspace = crate::storage::load(&tx)?;
@@ -563,7 +566,7 @@ fn activate(
     }
     let saved = pins.read()?;
     if saved.as_deref() != Some(anchor) {
-        if saved != prior {
+        if saved != *prior {
             return Err(invalid("Restored sync writer"));
         }
         pins.compare_and_set(prior.as_deref(), &anchor)?;
@@ -782,6 +785,7 @@ impl<'a> Replica<'a> {
         let cache = image.cache(None)?;
         Ok(Self {
             db,
+            reload: None,
             pins,
             verified: None,
             anchor: None,
@@ -816,13 +820,14 @@ impl<'a> Replica<'a> {
         let (image, rows, refresh, cache) = Image::load(&tx, &raw, &anchor, verified)?;
         tx.commit()?;
         if slot == 1 {
-            activate(db, pins, &image, &anchor, prior, refresh)?;
+            activate(db, pins, &image, &anchor, &prior, &refresh)?;
         }
         if !restoring && (pins.read()?.as_ref() != Some(&anchor) || image.restored_copy(db, pins)?) {
             return Err(invalid("Restored sync writer"));
         }
         let mut replica = Self {
             db,
+            reload: None,
             pins,
             verified,
             anchor: Some(anchor),
@@ -953,7 +958,7 @@ impl<'a> Replica<'a> {
         if matches!(change, Change::Reset) {
             if !captured(&tx, self.image.imported)?.is_empty() {
                 tx.rollback()?;
-                *self = Self::open(self.db, self.pins)?;
+                *self = Self { reload: self.reload, ..Self::open(self.db, self.pins)? };
                 let Recovery::Matching { floor, .. } = self.image.recovery else {
                     return Err(invalid("No pending reset"));
                 };
@@ -990,7 +995,11 @@ impl<'a> Replica<'a> {
         if self.image.open_pages.is_some() && let Some(edit) = AFTER_PAGE_STAGE.take() {
             edit();
         }
-        activate(self.db, self.pins, &self.image, &anchor, prior, refresh)?;
+        let mut install = || activate(self.db, self.pins, &self.image, &anchor, &prior, &refresh);
+        match self.reload {
+            Some(reload) if !matches!(refresh, journal::Refresh::None) => reload(&mut install)?,
+            _ => install()?,
+        }
         if let Some(verified) = self.verified
             && self.cache.matches(&self.image.map)
         {

@@ -1,10 +1,10 @@
 ---
 id: TASK-245
 title: 中断した導入の後，画面のワークスペースが空のままになる（最初の同期が届くまで）
-status: Done
+status: Review
 assignee: []
 created_date: '2026-12-26T06:27:08Z'
-updated_date: '2026-12-26T09:23:31Z'
+updated_date: '2026-12-26T09:37:59Z'
 labels:
   - unit:reload-after-install
 dependencies: []
@@ -36,4 +36,6 @@ TASK-232 の調査（reports/small-screens-final.txt の 2）で見つかった�
 2026-12-26: VM で，フレーズと，pin の保存の後のペアリングは合格．pin の保存の前に終了した時は，Retry の後も窓が空．window-after-sync が直す
 
 2026-12-26: 本当の原因が分かり，直しが届いた（window-after-sync，reports/window-after-sync-final.txt）．249: サイドバーが，窓の Space でなく直前に描いていた Space を優先していた．250: 受信が行を消した後も，メモリの古いワークスペースが残り，ページの読み込みの完了が消えた行を書き戻していた．245: 中継につながらないと，Retry で終わった導入が窓に伝わらなかった．Codex がロックの順をレビュー中
+
+2026-12-26: develop に統合した．Swift 1,607 件が合格．次の VM で data/gate030-hand/result.md の 2，3，4 の順を見る
 <!-- SECTION:NOTES:END -->

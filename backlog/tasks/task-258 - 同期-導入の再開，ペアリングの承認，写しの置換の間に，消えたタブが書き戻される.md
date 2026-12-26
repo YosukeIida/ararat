@@ -4,7 +4,7 @@ title: '同期: 導入の再開，ペアリングの承認，写しの置換の�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T09:32:00Z'
-updated_date: '2026-12-26T09:32:25Z'
+updated_date: '2026-12-26T09:59:08Z'
 labels:
   - unit:reload-every-install
 dependencies: []
@@ -28,4 +28,6 @@ TASK-250 の直しのレビュー（reports/window-review-final.txt の A1〜A3�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 子（Codex）が始めた（reload-every-install）
+
+2026-12-26: 直しが届いた（reload-every-install，b3f6a440，reports/reload-every-install-final.txt）．導入を確定する所を 1 つにし，そこで必ずメモリも入れ替える．A2 の中継の試験 2 件は合格．中継の全件（1,091 件）を流し，Claude がレビュー中（reload-review）
 <!-- SECTION:NOTES:END -->
