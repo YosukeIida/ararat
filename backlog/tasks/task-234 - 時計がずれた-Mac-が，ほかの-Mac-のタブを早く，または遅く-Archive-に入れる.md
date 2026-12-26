@@ -4,7 +4,7 @@ title: 時計がずれた Mac が，ほかの Mac のタブを早く，または
 status: Review
 assignee: []
 created_date: '2026-12-25T22:48:30Z'
-updated_date: '2026-12-26T02:36:15Z'
+updated_date: '2026-12-26T02:44:48Z'
 labels:
   - unit:activity-clock
 dependencies: []
@@ -40,4 +40,6 @@ TASK-214 の試験の移し替えで見つかった（reports/world-failures-2-f
 2026-12-26: 3 回目までの木で中継の全試験を流し，5 件が落ちた（moved_pair，moved_cancel，moved_phrase，stage_select_late_and_navigate，retired_keeps_oversized）．develop では全部合格．4 回目の直しに含めた．乱数 40 種（1098800〜）の結果は下に記す
 
 2026-12-26: 4 回目の直し（activity-clock-4，e3524f8f まで）で，レビューの 2 件と中継の 5 件，乱数の種 1098803 が直った．develop と合わせた候補 gate030（f0774e74）で全試験を実行中（乱数 1098900）．Codex が最後のレビュー中（activity-clock-review-3）
+
+2026-12-26: 最後のレビュー（reports/activity-clock-review-3.txt）で，前の 2 件は直っていた．新しく見つかった 2 件（A3，A4）は，未来の時刻が共有されていた時だけで，今の develop より悪くならず，戻せるので，統合を止めない（TASK-239 に積んだ）．全試験の合格を待って統合する
 <!-- SECTION:NOTES:END -->
