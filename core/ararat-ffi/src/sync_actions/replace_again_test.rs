@@ -854,3 +854,37 @@ fn first_mac_of_the_group_restored_again() {
         assert!(active.len() == 2 && !active.contains(&old));
     }
 }
+
+fn admit_during(route: &'static str, below: bool) {
+    let (mut t, store) = if below { below_boundary("clean") } else {
+        let mut t = Twice::new(true);
+        let store = t.s.restore("second");
+        (t, store)
+    };
+    let made = if below { vec![] } else { vec![add_tab(&store, "https://second.test")] };
+    let (a, owner, group, dir) = (t.s.a.clone(), t.s.owner.clone(), t.s.group(), t.s.dir.clone());
+    let mut fired = false;
+    *t.s.mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if fired || !url.split('?').next().unwrap().ends_with(route) { return; }
+        fired = true;
+        let (d, mac) = second(&dir, "newcomer");
+        admit(&a, &owner, &group, &d, &mac, dir.join("before-newcomer").display().to_string());
+    }));
+    let count = t.members().len();
+    let result = store.review_replica_replacement(t.s.kb.clone(), t.s.mac.clone());
+    t.s.mac.hook.lock().unwrap().take();
+    assert_eq!(t.members().len(), count + 1);
+    assert!(!store.replica_retired().unwrap_or(false), "copy was stopped for good: {:?}", result.err());
+    let review = store.review_replica_replacement(t.s.kb.clone(), t.s.mac.clone()).unwrap();
+    t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    t.settle(&store);
+    t.delivered(&store, &made);
+}
+
+#[test]
+#[ignore]
+fn peer_admitted_after_bootstrap() { admit_during("/bootstrap", false); }
+
+#[test]
+#[ignore]
+fn peer_admitted_after_bootstrap_below_boundary() { admit_during("/bootstrap", true); }

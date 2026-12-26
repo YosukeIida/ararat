@@ -104,7 +104,7 @@ fn replacement_review(
     let old_content = Zeroizing::new(Credentials::read(credentials.clone())?.content);
     let group = restore_replica(credentials.clone(), platform.clone(), None, Some(workspace), true)?;
     let checked = workspace.store.check_replica_writer(&group.client(&adapter)?, &group.epoch, &group.secrets.content, &old_content);
-    if matches!(&checked, Err(StoreError(_, StoreFailure::Other)))
+    if matches!(&checked, Err(StoreError(reason, StoreFailure::Other)) if reason != "Unknown roster revision")
         && workspace.store.follows_copy(group.epoch.roster(), group.device.keys.candidate()?.id).unwrap_or(false)
     {
         restore_replica(credentials, platform, None, Some(workspace), false)?;
