@@ -789,7 +789,15 @@ impl Preview {
                     json!({"key":key,"name":shared.label(key),"allowed":false,
                         "advice":"This profile change is too large to send. Choose the shared profile to continue."})
                 } else {
-                    local.oversized(key)
+                    let row = local.get(&key.kind, &key.id);
+                    if key.kind == "item" && row["kind"]["type"] == "folder"
+                        && row["profile"].as_str().is_some_and(|id| self.choices.kept.contains_key(id))
+                    {
+                        json!({"key":key,"name":local.label(key),"allowed":true,
+                            "advice":"Move some tabs out of this folder and try again, choose Keep on This Mac to exclude the folder and its contents, or choose Review Later."})
+                    } else {
+                        local.oversized(key)
+                    }
                 }
             })
             .collect();

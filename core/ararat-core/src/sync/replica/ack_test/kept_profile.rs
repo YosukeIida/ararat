@@ -777,3 +777,66 @@ fn shared_folder_location_includes_local_and_recreated_descendants() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_folder_that_cannot_move_in_one_send_is_not_approvable() -> Result<()> {
+    for count in [300, 480, 700, 900] {
+        let mut base = workspace();
+        let tab = base.selected("w").unwrap().to_owned();
+        base.create_folder(
+            "folder",
+            "Folder",
+            "extra:pinned",
+            0,
+            std::slice::from_ref(&tab),
+        )
+        .unwrap();
+        for i in 0..count {
+            let mut item = base.items[&tab].clone();
+            item.id = format!("kid-{i}");
+            item.membership.order = format!("V{i:08}z");
+            base.items.insert(item.id.clone(), item);
+        }
+        let (prior, remote) = states(&base, &retire(&base))?;
+        let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
+        if count == 300 {
+            assert!(review.ready());
+            assert!(
+                review.batches.iter().any(|batch| batch
+                    .iter()
+                    .filter(|op| op.key.kind == "item")
+                    .count()
+                    == count + 2)
+            );
+            continue;
+        }
+        assert!(
+            !review.ready(),
+            "approved {} sends that the sender holds as oversized",
+            review.batches.len()
+        );
+        let key = Key::v1("item", "folder");
+        assert_eq!(review.too_large, BTreeSet::from([key.clone()]));
+        let json = review.review()?;
+        assert_eq!(json["oversized"][0]["allowed"], true);
+        assert!(
+            json["oversized"][0]["advice"]
+                .as_str()
+                .unwrap()
+                .contains("Review Later")
+        );
+        let mut choices = review.choices;
+        choices.keep_local.insert(key);
+        let excluded = replica_preview([1; 16], &base, &choices, &remote, Some(&prior))?;
+        assert!(excluded.ready());
+        assert_eq!(
+            excluded
+                .local_only
+                .iter()
+                .filter(|k| k.kind == "item")
+                .count(),
+            count + 2
+        );
+    }
+    Ok(())
+}
