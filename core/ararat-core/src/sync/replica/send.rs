@@ -31,6 +31,7 @@ type BuildResult<T> = std::result::Result<T, BuildError>;
 enum DestinationRepair {
     Archive,
     Reattach(String),
+    Cycle(BTreeSet<String>),
 }
 
 struct Prepared {
@@ -89,6 +90,7 @@ impl Image {
         let mut child = id.to_owned();
         let rows = self.state.winning();
         while let Some(parent) = &top.membership.parent {
+            if parent == id { return Ok(Some(DestinationRepair::Cycle(visited))); }
             if !visited.insert(parent.clone()) { break; }
             let entry = rows.get(&Key::v1("item", parent));
             if let Some(raw) = entry.and_then(|e| e.operation.body.as_deref()) {
@@ -835,6 +837,8 @@ impl Replica<'_> {
         let mut repaired = intent.clone();
         let mut changed = false;
         let mut ancestors = BTreeSet::new();
+        let mut closing = Vec::new();
+        let mut cycle_items = BTreeSet::new();
         for (op, before) in repaired.ops.iter_mut().zip(&mut repaired.before) {
             if op.key.kind != "item" { continue; }
             let Some(raw) = op.body.as_deref() else { continue };
@@ -857,6 +861,11 @@ impl Replica<'_> {
             };
             let Some(repair) = repair else { continue };
             if accepted && !matches!(repair, DestinationRepair::Archive) { continue; }
+            if let DestinationRepair::Cycle(ids) = repair {
+                cycle_items.extend(ids);
+                closing.push(Operation { key: op.key.clone(), verb: op.verb, body: Some(merged) });
+                continue;
+            }
             if let DestinationRepair::Reattach(child) = repair {
                 if child != op.key.id {
                     ancestors.insert(Key::v1("item", &child));
@@ -921,9 +930,16 @@ impl Replica<'_> {
                 if item.state == records::ItemState::Live { ancestors.insert(key); }
             }
         }
-        if !ancestors.is_empty() {
-            let mut workspace = self.image.shared_tree(&[])?;
-            workspace.repair_tree();
+        if !ancestors.is_empty() || !closing.is_empty() {
+            let mut workspace = self.image.shared_tree(&closing)?;
+            let moves = closing.iter().enumerate().map(|(i, op)| (op.key.id.clone(), i)).collect();
+            for action in workspace.repair_tree_with_pending(&moves) {
+                if let crate::model::Op::Put(crate::model::Record::Item(item)) = action
+                    && cycle_items.contains(&item.id)
+                {
+                    ancestors.insert(Key::v1("item", &item.id));
+                }
+            }
             let projected = records::project(&workspace)?;
             for key in ancestors {
                 if repaired.ops.iter().any(|op| op.key == key) { continue; }
