@@ -81,7 +81,7 @@ fn compare_writes(db: &Connection, batches: &[Vec<Op>]) -> Result<()> {
     let (old_rows, old_outbox) = {
         let tx = db.unchecked_transaction()?;
         for ops in batches {
-            crate::sync::store::write_captured(&tx, ops, None)?;
+            crate::sync::store::write_captured(&tx, ops, None, None)?;
         }
         let result = (records(&tx)?, outbox(&tx)?);
         drop(tx);
@@ -259,7 +259,7 @@ fn selection_write_does_not_read_other_records() -> Result<()> {
     db.execute("INSERT INTO records(kind, id, body) VALUES('space', 'broken', '{')", [])?;
     let ops = workspace.select_item_at("w", &a, 1_900_000_120_000).map_err(|e| invalid(&e.0))?;
     let tx = db.unchecked_transaction()?;
-    assert!(crate::sync::store::write_captured(&tx, &ops, None).is_err());
+    assert!(crate::sync::store::write_captured(&tx, &ops, None, None).is_err());
     drop(tx);
     write_new(&db, &ops)?;
     assert!(crate::storage::load(&db).is_err());
@@ -318,7 +318,7 @@ fn selection_write_rolls_back_a_midway_failure_like_the_full_path() -> Result<()
     assert!(records(&db)? == before.0 && outbox(&db)? == before.1);
     let old_error = {
         let tx = db.unchecked_transaction()?;
-        let error = crate::sync::store::write_captured(&tx, &ops, None).unwrap_err();
+        let error = crate::sync::store::write_captured(&tx, &ops, None, None).unwrap_err();
         drop(tx);
         error
     };
@@ -360,5 +360,78 @@ fn selection_write_keeps_the_pending_clear_repair() -> Result<()> {
         _ => panic!("restore was not marked as a pending-clear repair"),
     };
     assert!(restored.contains(&id));
+    Ok(())
+}
+
+fn schedule_rows(db: &Connection) -> Result<Vec<Vec<rusqlite::types::Value>>> {
+    let mut values = Vec::new();
+    for table in ["sync_pace", "sync_replica", "sync_rows", "sync_outbox", "records"] {
+        let mut query = db.prepare(&format!("SELECT * FROM {table} ORDER BY 1,2"))?;
+        let columns = query.column_count();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            values.push((0..columns).map(|i| row.get(i)).collect::<rusqlite::Result<_>>()?);
+        }
+    }
+    Ok(values)
+}
+
+#[test]
+fn scheduling_captured_edits_matches_full_load() -> Result<()> {
+    for seed in [124, 78523, 20261223] {
+        let Fixture { _dir, db, pins, mut workspace } = fixture()?;
+        let anchor = pins.read()?.unwrap();
+        let mut rng = Rng(seed);
+        let verified = VerifiedMap::default();
+        for step in 0..32 {
+            let ops = action(&mut workspace, &mut rng, step)?;
+            write_new(&db, &ops)?;
+            let mut full = Connection::open_in_memory()?;
+            rusqlite::backup::Backup::new(&db, &mut full)?
+                .run_to_completion(128, std::time::Duration::ZERO, None)?;
+            let now = 1796000000 + step as u64;
+            let clock = || if step % 9 == 8 { Err(invalid("No relay time")) } else { Ok(now) };
+            let fast = poll::schedule(&db, &pins, &verified, Some(&anchor), false, clock);
+            let expected = poll::schedule(&full, &pins, &verified, None, false, clock);
+            assert_eq!(fast, expected, "seed {seed} step {step}");
+            assert_eq!(schedule_rows(&db)?, schedule_rows(&full)?);
+            assert_eq!(pins.read()?.as_ref(), Some(&anchor));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn scheduling_checks_the_journal_without_decoding_verified_values() -> Result<()> {
+    let Fixture { _dir, db, pins, mut workspace } = fixture()?;
+    let ops = create(&mut workspace, "https://example.test", 1)?;
+    write_new(&db, &ops)?;
+    let anchor = pins.read()?.unwrap();
+    let verified = VerifiedMap::default();
+    let run = |previous| poll::schedule(&db, &pins, &verified, previous, false, || Ok(1796000000));
+    journal::DECODED.set(0);
+    assert!(run(Some(&anchor))?.is_some());
+    assert_eq!(journal::DECODED.get(), 0);
+    run(None)?;
+    let count: i64 = db.query_row("SELECT count(*) FROM sync_rows", [], |row| row.get(0))?;
+    assert!(count > 0);
+    assert_eq!(journal::DECODED.get(), count as usize);
+    for sql in ["UPDATE sync_rows SET v=x'ff'", "DELETE FROM sync_rows"] {
+        db.execute(sql, [])?;
+        assert_eq!(run(Some(&anchor)).unwrap_err(), run(None).unwrap_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn scheduling_rechecks_other_writes_during_clock_request() -> Result<()> {
+    let Fixture { _dir, db, pins, mut workspace } = fixture()?;
+    write_new(&db, &create(&mut workspace, "https://example.test", 1)?)?;
+    let other = Connection::open(db.path().unwrap())?;
+    let error = poll::schedule(&db, &pins, &VerifiedMap::default(), pins.read()?.as_deref(), false, || {
+        other.execute("DELETE FROM sync_rows", [])?;
+        Ok(1796000000)
+    }).unwrap_err();
+    assert_eq!(error, invalid("Damaged sync journal"));
     Ok(())
 }

@@ -1731,6 +1731,51 @@ impl Transport for Clocked {
     }
 }
 
+struct RelayAhead(u64);
+impl Transport for RelayAhead {
+    fn execute(&self, _: Request) -> Result<Response> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        Ok(Response { status: 200, body: encode(&array([uint(now + self.0), bytes([43; 16])])) })
+    }
+}
+
+#[test]
+fn first_join_on_a_slow_mac_installs_the_approved_profile_of_a_large_space() -> Result<()> {
+    use crate::sync::initial::{Choice, Choices, Resolution};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let hour = 3_600_000;
+    let mut shared = Workspace::default();
+    shared.profile_bindings.insert("Default".into(), crate::model::ProfileId([4; 16]));
+    shared.profile_names.insert("Default".into(), crate::model::ProfileName { name: "Home".into(), user_renamed: true });
+    shared.create_space("w", "Home", "home").unwrap();
+    for n in 0..260 { shared.create_tab("w", &format!("https://{n}.test/")).unwrap(); }
+    let mut local = on_another_mac(&shared);
+    for at in shared.last_selected.values_mut() { *at = now - hour; }
+    for at in local.last_selected.values_mut() { *at = now - 2 * hour; }
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &shared, 1, None)?;
+    let dir = tempfile::tempdir()?;
+    let (store, _) = crate::storage::Store::open_pinned(&dir.path().join("a.sqlite"), None, std::sync::Arc::new(Pins::default())).unwrap();
+    store.write_confirmed(local.to_ops())?;
+    let backup = dir.path().join("backup.sqlite");
+    store.sync_backup(backup.clone())?;
+    let relay = RelayAhead(2 * 3600);
+    let client = Client::new(&relay, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let creator = Creator { pairing: None, pin, directory, map: Map::default(), state, group: [42; 16], client: &client };
+    let choices = Choices {
+        directories: BTreeMap::from([(crate::sync::wire::hex(&[4; 16]), "Recovered Profile".into())]),
+        values: vec![Resolution { key: Key::v1("space", "home"), field: "profile".into(), choice: Choice::Local }],
+        ..Default::default()
+    };
+    let preview = creator.preview(&backup, &choices)?;
+    assert!(preview.ready(), "{:?}", preview.review()?);
+    creator.install(&store, &backup, &choices, preview.approved_content)?;
+    let home = store.replica_local()?.spaces.into_iter().find(|space| space.id == "home").unwrap();
+    assert_eq!(home.profile.directory(), "Default");
+    Ok(())
+}
+
 fn rejoin_after_backup(change: impl FnOnce(&mut Replica) -> Result<()>) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("a.sqlite");

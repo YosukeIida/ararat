@@ -653,3 +653,33 @@ fn an_earlier_send_does_not_hide_a_peer_move_after_a_return() {
     world.reopen(0);
     assert_eq!(place(&world.macs[0].workspace, &moved), place(&world.macs[1].workspace, &moved));
 }
+
+#[test]
+fn returning_after_an_interrupted_move_depends_on_acceptance() {
+    for paced in [false, true] {
+        for delivery in [Delivery::LostReceipt, Delivery::LostRequest] {
+            let (mut world, moved, sibling) = three_spaces_tab();
+            let mac = &mut world.macs[0];
+            if paced {
+                mac.edit(|w| w.rename_tab(&sibling, "Other").unwrap());
+                mac.store().with_replica(|r| r.schedule(world.clock / 1000, false)).unwrap();
+            }
+            mac.edit(|w| w.move_item(&moved, "work:pinned", 0, false).unwrap());
+            world.sync_with(0, delivery).unwrap();
+            world.macs[0].edit(|w| w.move_item(&moved, "start:today", 1, false).unwrap());
+            world.macs[1].edit(|w| w.move_item(&moved, "trip:pinned", 0, false).unwrap());
+            world.send(1);
+            world.converge().unwrap();
+            for mac in &world.macs {
+                let expected = match delivery {
+                    Delivery::LostRequest => "trip:pinned",
+                    _ => "start:today",
+                };
+                assert_eq!(parent(&mac.workspace, &moved), expected, "{paced} {delivery:?}");
+                if paced {
+                    assert_eq!(mac.workspace.items[&sibling].title.as_deref(), Some("Other"));
+                }
+            }
+        }
+    }
+}

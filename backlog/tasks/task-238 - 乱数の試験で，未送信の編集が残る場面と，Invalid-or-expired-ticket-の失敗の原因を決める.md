@@ -1,10 +1,10 @@
 ---
 id: TASK-238
 title: 乱数の試験で，未送信の編集が残る場面と，Invalid or expired ticket の失敗の原因を決める
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T02:34:26Z'
-updated_date: '2026-12-26T02:36:15Z'
+updated_date: '2026-12-26T03:20:10Z'
 labels:
   - unit:random-leftovers
 dependencies: []
@@ -20,6 +20,12 @@ TASK-237 のレビュー（reports/pending-moves-review-final.txt の (b)）で�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 1 と 2 が，製品の不具合か，試験の土台の問題かが決まり，不具合なら直っている
-- [ ] #2 3 で相手の移動が残る
+- [x] #1 1 と 2 が，製品の不具合か，試験の土台の問題かが決まり，不具合なら直っている
+- [x] #2 3 で相手の移動が残る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 1 と 2 は試験の土台の問題（予約の期限の前に収束と判定した．試験用の中継が期限を超えるチケットを出した）で，土台を直した．3 は製品の不具合で，9 行で直した（441c9ab2，develop に統合）．種 130 は 60 回，種 1014 は 20 回，乱数 0〜499 で 0 件
+<!-- SECTION:NOTES:END -->

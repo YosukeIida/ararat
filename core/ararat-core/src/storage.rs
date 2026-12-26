@@ -267,6 +267,7 @@ pub struct Store {
     writer: Option<JoinHandle<()>>,
     pub(crate) pins: Option<Arc<dyn PinStorage>>,
     pub(crate) sync_active: AtomicBool,
+    pub(crate) relay_unknown: AtomicBool,
 }
 
 impl Store {
@@ -479,11 +480,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(replica_active), replica_db: Mutex::new(replica_db), check_progress: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active), relay_unknown: AtomicBool::new(false) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { verified_map: Default::default(), last_receive: Default::default(), replica_active: AtomicBool::new(false), replica_db: Default::default(), check_progress: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false), relay_unknown: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
@@ -668,7 +669,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     check_deletion_revision(&tx, deletion_revision)?;
                     let conflict = crate::sync::store::import_conflict(&tx, &ops, pins, changes_space, now)?;
                     if conflict.is_none() && !loaded {
-                        crate::sync::store::write(&tx, &ops, pins)?;
+                        crate::sync::store::write_at(&tx, &ops, pins, Some(now))?;
                         tx.commit()?;
                     }
                     Ok(conflict)

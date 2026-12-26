@@ -1222,3 +1222,98 @@ fn a_favorite_split_lands_last_in_pinned_on_both_macs_and_survives_relaunch_with
         }
     }
 }
+
+#[test]
+fn a_favorite_and_today_or_pinned_split_lands_last_in_pinned_on_both_macs_and_survives_relaunch_without_pending() {
+    for (in_folder, favorite_dragged, origin) in [
+        (false, true, 0),
+        (false, false, 1),
+        (true, true, 0),
+        (true, false, 1),
+    ] {
+        let mut world = World::with_shared_spaces(&[]);
+        let favorite = world.macs[0].open_tab("https://favorite-mixed.test");
+        let other = world.macs[0].open_tab("https://other-mixed.test");
+        world.macs[0].edit(|workspace| {
+            let favorites = workspace
+                .spaces
+                .iter()
+                .find(|space| space.id == "home")
+                .unwrap()
+                .favorites
+                .clone()
+                .unwrap();
+            let mut ops = workspace.move_item(&favorite, &favorites, 0, false).unwrap();
+            if in_folder {
+                ops.extend(
+                    workspace
+                        .create_folder("folder", "Folder", "home:pinned", 0, std::slice::from_ref(&other))
+                        .unwrap(),
+                );
+            }
+            ops
+        });
+        world.settle().unwrap();
+        let (dragged, target) = if favorite_dragged {
+            (&favorite, &other)
+        } else {
+            (&other, &favorite)
+        };
+        let expected = vec![dragged.to_string(), target.to_string()];
+        world.macs[origin].edit(|workspace| {
+            workspace.make_split(dragged, target, SplitSide::Left).unwrap().0
+        });
+        world.settle().unwrap();
+        let split = world.macs[0]
+            .workspace
+            .children("home:pinned")
+            .into_iter()
+            .find(|item| matches!(item.kind, ItemKind::Split { .. }))
+            .unwrap()
+            .id
+            .clone();
+        for mac in &world.macs {
+            let workspace = &mac.workspace;
+            workspace.check_tree().unwrap();
+            let space = workspace.spaces.iter().find(|space| space.id == "home").unwrap();
+            let pinned = workspace.children(&space.pinned);
+            assert_eq!(pinned.last().unwrap().id, split);
+            if in_folder {
+                assert_eq!(pinned.first().unwrap().id, "folder");
+                assert!(workspace.children("folder").is_empty());
+            }
+            assert!(workspace.children(space.favorites.as_ref().unwrap()).is_empty());
+            assert_eq!(
+                workspace
+                    .children(&split)
+                    .into_iter()
+                    .map(|item| item.id.clone())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let pending = mac.store().sync_pending().unwrap();
+            assert_eq!(
+                (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
+                (0, 0, 0, 0, 0, false)
+            );
+            assert!(pending.reviews.is_empty());
+        }
+        let mut ids = vec![split.as_str(), favorite.as_str(), other.as_str()];
+        if in_folder {
+            ids.push("folder");
+        }
+        assert_same_and_shared(&world, &ids);
+        for mac in [0, 1] {
+            world.reopen(mac);
+            let pending = world.macs[mac].store().sync_pending().unwrap();
+            assert_eq!(
+                (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
+                (0, 0, 0, 0, 0, false)
+            );
+            assert!(pending.reviews.is_empty());
+            world.macs[mac].workspace.check_tree().unwrap();
+        }
+        world.converge().unwrap();
+        assert_same_and_shared(&world, &ids);
+    }
+}

@@ -4,9 +4,9 @@ title: '同期: 別の Mac で消されたプロファイルを，内容を保�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T21:00:19Z'
-updated_date: '2026-12-26T02:43:31Z'
+updated_date: '2026-12-26T03:52:20Z'
 labels:
-  - unit:kept-profile-design
+  - unit:kept-profile
 dependencies: []
 priority: medium
 ordinal: 170000
@@ -29,4 +29,10 @@ ordinal: 170000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-26: 設計を子（Codex，kept-profile-design）に渡した
+
+2026-12-26: 設計が届いた（reports/kept-profile-design-final.txt，data/task164/prototype.patch）．親の決定: この案で進める．別の生きたプロファイルへ既に復元された同じ項目は，自動で動かさず，今ある競合の確認に出す．Rust の部分（164a〜e）を子（Codex，kept-profile）に渡した．画面（164f）は別の単位
+
+2026-12-26: Rust の部分が届いた（kept-profile，0791b7b1．製品 225 行．preview.1〜4 の受信の試験も合格）．Claude がレビュー中（kept-profile-review）．画面を子（Claude，kept-profile-screen）が実装中
+
+2026-12-26: 画面が届いた（kept-profile-screen，329afac0．Swift の全試験 1,577 件が合格）．VM で見る手順は reports/kept-profile-screen-final.txt．Rust のレビューの後にまとめて統合する
 <!-- SECTION:NOTES:END -->

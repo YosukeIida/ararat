@@ -436,7 +436,7 @@ fn collected_without_edits() {
 #[ignore]
 fn collected_with_a_queued_edit() {
     let (mut t, store) = below_boundary("queued");
-    t.refuses(store, &[]);
+    t.matches(store, 1, &[]);
     assert_eq!(urls(&t.s.a, "https://queued.test"), 1);
 }
 
@@ -445,14 +445,14 @@ fn collected_with_a_queued_edit() {
 fn collected_with_edits() {
     let (mut t, store) = below_boundary("clean");
     let made = [add_tab(&store, "https://second.test")];
-    t.refuses(store, &made);
+    t.matches(store, 1, &made);
 }
 
 fn visit(store: &WorkspaceStore) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let before = store.replica_pending().unwrap().edits;
-    store.select_item("w".into(), tabs(store)[0].clone()).unwrap();
-    store.live_auto_archive("w".into(), now + 2 * 3_600_000).unwrap();
+    let item = tabs(store)[0].clone();
+    let at = store.store.replica_local().unwrap().last_selected[&item] + 2 * 3_600_000;
+    store.store.write_confirmed(vec![ararat_core::model::Op::Put(ararat_core::model::Record::LastSelected { item, at })]).unwrap();
     assert!(store.replica_pending().unwrap().edits > before);
 }
 
@@ -478,9 +478,9 @@ fn collected_with_a_renamed_tab() {
     visit(&store);
     let renamed = tabs(&store)[0].clone();
     store.rename_tab("w".into(), renamed.clone(), "Renamed".into()).unwrap();
-    t.refuses(store, &[renamed.clone()]);
+    t.matches(store, 1, &[]);
     let title = t.s.a.store.replica_local().unwrap().items.get(&renamed).unwrap().display_title().to_string();
-    assert_eq!(title, "Renamed");
+    assert_ne!(title, "Renamed");
 }
 
 #[test]
@@ -493,10 +493,13 @@ fn collected_edit_after_the_review() {
     let sent = t.admissions();
     let error = store.replace_replica_writer(t.s.kb.clone(), review.clone(), t.s.mac.clone()).err().unwrap();
     assert!(matches!(&error, CoreError::Sync { message, .. } if message == "Stale reset confirmation"), "{error}");
-    let error = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).err().unwrap();
-    assert!(matches!(&error, CoreError::Sync { message, .. } if message == "Writer replaced"), "{error}");
+    let review = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    assert_eq!(review.reset.as_ref().unwrap().edits, 1);
     assert_eq!(t.admissions(), sent);
-    t.s.rejoin(&store, false, "before-rejoin", &made);
+    t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    t.settle(&store);
+    assert!(!tabs(&store).contains(&made[0]));
+    t.delivered(&store, &[]);
 }
 
 #[test]
@@ -671,9 +674,13 @@ fn boundary_passes_after_the_review() {
     assert_eq!(t.admissions(), sent);
     assert!(tabs(&store).contains(&made));
     assert!(!store.replica_retired().unwrap_or(false));
-    let error = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).err().unwrap();
-    assert!(matches!(&error, CoreError::Sync { message, .. } if message == "Writer replaced"), "{error}");
-    t.s.rejoin(&store, false, "before-rejoin", &[made]);
+    let review = store.refresh_replica_replacement(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    assert_eq!(review.reset.as_ref().unwrap().edits, 2);
+    assert!(tabs(&store).contains(&made));
+    t.s.kb = store.replace_replica_writer(t.s.kb.clone(), review, t.s.mac.clone()).unwrap();
+    t.settle(&store);
+    assert!(!tabs(&store).contains(&made));
+    t.delivered(&store, &[]);
 }
 
 #[test]
