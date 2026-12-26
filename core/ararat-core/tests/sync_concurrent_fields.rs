@@ -3,7 +3,10 @@ mod sync_support;
 mod sync_world;
 
 use ararat_core::{
-    model::{ArchiveAfter, Id, ItemKind, Look, Op, Profile, Record, Settings, SplitSide, Theme},
+    model::{
+        ArchiveAfter, DownloadDevice, Id, ItemKind, Lifecycle, Look, Op, Profile, Record, Settings,
+        SplitSide, Theme,
+    },
     routing::{Destination, SpaceTarget},
     sync::wire::Key,
 };
@@ -308,4 +311,56 @@ fn every_shared_field_reaches_the_other_mac_and_survives_a_restart() {
         received.items[&archived].lifecycle_changed_at,
         sent.items[&archived].lifecycle_changed_at
     );
+}
+
+#[test]
+fn receiving_a_tab_leaves_it_unloaded_and_changes_no_device_state() {
+    let mut world = World::new(2);
+    let journal = |mac: &Mac| -> i64 {
+        rusqlite::Connection::open(&mac.path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM journal", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = world.macs[1].workspace.clone();
+    let written = journal(&world.macs[1]);
+    let tab = world.macs[0].open_tab("https://sent.test");
+    world.macs[0].edit(|w| {
+        w.set_download_device(DownloadDevice {
+            directory: "/Users/private/downloads".into(),
+            ask_where_to_save: true,
+        })
+    });
+    world.converge().unwrap();
+    world.reopen(1);
+    let received = &world.macs[1].workspace;
+    assert_eq!(world.macs[0].workspace.items[&tab].lifecycle, Lifecycle::Open);
+    assert_eq!(received.items[&tab].lifecycle, Lifecycle::Unloaded);
+    assert_eq!(received.windows, before.windows);
+    assert_eq!(received.download_device, before.download_device);
+    assert_eq!(journal(&world.macs[1]), written);
+}
+
+#[test]
+fn a_restored_tab_reordered_on_the_other_mac_stays_restored_in_one_place() {
+    for first in [0, 1] {
+        let mut world = World::new(2);
+        let other = world.macs[0].open_tab("https://other.test");
+        let tab = world.macs[0].open_tab("https://tab.test");
+        world.settle().unwrap();
+        assert_eq!(world.macs[1].workspace.children("home:today")[0].id, tab);
+        world.macs[1].edit(|w| w.move_item(&tab, "home:today", 1, false).unwrap());
+        world.macs[0].edit(|w| w.archive_item(&tab).unwrap());
+        world.send(0);
+        world.macs[0].edit(|w| w.restore_item("w", &tab).unwrap());
+        for index in [first, 1 - first] {
+            world.send(index);
+        }
+        world.converge().unwrap();
+        let today = |mac: usize| -> Vec<Id> {
+            world.macs[mac].workspace.children("home:today").iter().map(|i| i.id.clone()).collect()
+        };
+        assert_eq!(today(0), [other.clone(), tab.clone()], "Mac {first} first");
+        assert_eq!(today(1), today(0), "Mac {first} first");
+    }
 }

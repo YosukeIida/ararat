@@ -185,11 +185,14 @@ impl Mac {
     pub fn sync(&self, relay: &LocalState, at: u64) {
         self.try_sync(relay, at).unwrap();
     }
-    pub fn try_sync(&self, relay: &LocalState, at: u64) -> Result<Progress, StoreError> {
+    pub fn set_clock(&self, millis: u64) {
         *self.pins.0.relay.lock().unwrap() = Some(ararat_core::sync::clock::Sample {
-            reading: ararat_core::sync::clock::Reading { boot: "fixture".into(), monotonic_millis: 0 },
-            relay_millis: at * 1000,
+            reading: ararat_core::sync::clock::Reading { boot: "fixture".into(), monotonic_millis: millis },
+            relay_millis: millis,
         });
+    }
+    pub fn try_sync(&self, relay: &LocalState, at: u64) -> Result<Progress, StoreError> {
+        self.set_clock(at * 1000);
         let c = archive_client(relay, self.key);
         self.store
             .with_replica(|r| {

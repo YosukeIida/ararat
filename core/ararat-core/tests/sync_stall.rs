@@ -1158,9 +1158,43 @@ fn shortening_an_address_releases_the_tab_and_its_activity() {
 }
 
 #[test]
+fn a_split_whose_panes_fit_only_apart_is_held_whole_until_it_fits() {
+    let mut world = World::new(2);
+    let address = |name: &str| format!("https://{name}.test/{}", "x".repeat(550_000));
+    let commits = world.relay.commits.borrow().len();
+    let (mut left, mut right, mut split) = (Id::new(), Id::new(), Id::new());
+    world.macs[0].edit(|w| {
+        let mut ops = w.create_tab("w", &address("left")).unwrap();
+        left = w.selected("w").unwrap().to_owned();
+        ops.extend(w.create_tab("w", &address("right")).unwrap());
+        right = w.selected("w").unwrap().to_owned();
+        let (made, change) = w.make_split(&left, &right, SplitSide::Right).unwrap();
+        split = change.split;
+        ops.extend(made);
+        ops
+    });
+    world.settle().unwrap();
+    world.reopen(0);
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert_eq!((status.pending.sealed, status.pending.edits), (0, 1));
+    assert_eq!(world.relay.commits.borrow().len(), commits);
+    for id in [&left, &right, &split] {
+        assert!(world.macs[0].workspace.items.contains_key(id));
+        assert!(!world.macs[1].workspace.items.contains_key(id));
+    }
+    world.macs[0].edit(|w| w.set_tab_url(&left, "https://short.test").unwrap());
+    world.converge().unwrap();
+    for pane in [&left, &right] {
+        assert_eq!(world.macs[1].workspace.items[pane].membership.parent.as_ref(), Some(&split));
+    }
+}
+
+#[test]
 fn retrying_a_held_address_does_not_advance_the_writer() {
     let mut world = World::new(2);
     let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "a".repeat(1_049_000)));
+    world.macs[0].reload();
     assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
     let before = world.macs[0].local();
     let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();

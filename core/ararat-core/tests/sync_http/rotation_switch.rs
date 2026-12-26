@@ -1391,7 +1391,8 @@ fn pair_after_collection(
         .for_replica_pair()
     };
     let saved = store.sync_paired_pin(candidate.id).unwrap();
-    let pending = store.sync_pending().unwrap();
+    let pending = store.replica_pending().unwrap();
+    let pending = (pending.sealed, pending.edits, pending.items);
     let monitor = Connection::open(&path).unwrap();
     let version = || {
         monitor
@@ -1437,7 +1438,8 @@ fn pair_after_collection(
         assert_eq!(version(), before);
         assert!(pins.read().unwrap().is_none() && !store.replica_active());
         assert_eq!(store.sync_paired_pin(candidate.id).unwrap(), saved);
-        assert_eq!(store.sync_pending().unwrap(), pending);
+        let after = store.replica_pending().unwrap();
+        assert_eq!((after.sealed, after.edits, after.items), pending);
     }
     let choices = ararat_core::sync::initial::Choices::default();
     if !collected {

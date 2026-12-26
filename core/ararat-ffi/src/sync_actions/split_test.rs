@@ -1072,8 +1072,14 @@ pub(super) fn converge(
     other: &Arc<Mac>,
 ) {
     for _ in 0..3 {
-        assert_eq!(drain(a, mac, group), 0);
-        assert_eq!(drain(&peer.0, other, &peer.1), 0);
+        for (w, m, g) in [(a, mac, group), (&*peer.0, other, &*peer.1)] {
+            if drain(w, m, g) != 0 {
+                let delay = w.schedule_replica(g.credential_bytes().unwrap(), m.clone(), false).unwrap().unwrap();
+                assert!((1..=300).contains(&delay));
+                advance(delay * 1000);
+                assert_eq!(drain(w, m, g), 0);
+            }
+        }
     }
     same_workspace(a, &peer.0);
 }
@@ -2384,7 +2390,7 @@ fn random_edits() {
             }
             for w in [&a, &peer.0] { w.store.replica_local().unwrap().check_tree().unwrap(); }
         }
-        advance(61_000);
+        advance(300_000);
         for _ in 0..2 {
             losses.drain("A", &a, &mac, &group);
             losses.drain("B", &peer.0, &other, &peer.1);

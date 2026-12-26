@@ -12,7 +12,7 @@ use std::{
 };
 
 use ararat_core::{
-    model::{Op, ProfileId, ProfileName, Record, Workspace},
+    model::{ProfileId, Workspace},
     storage::{Store, StoreError},
     sync::{
         clock::{Reading, Sample},
@@ -170,49 +170,6 @@ pub fn temporary(name: &str) -> PathBuf {
     let mut suffix = [0; 8];
     getrandom::fill(&mut suffix).unwrap();
     temp_db::fresh_db(&format!("sync-{name}-{}", hex(&suffix)))
-}
-
-pub fn store(
-    path: &Path,
-    seed: &[u8; 32],
-    epoch: &Epoch,
-    genesis: &Verified,
-    directory: &str,
-) -> (Store, Workspace) {
-    let (store, mut workspace) = reopen(path);
-    let ops = vec![
-        Op::Put(Record::ProfileName {
-            directory: directory.into(),
-            value: ProfileName {
-                name: "Personal".into(),
-                user_renamed: true,
-            },
-        }),
-        Op::Put(Record::ProfileBinding {
-            directory: directory.into(),
-            profile_id: PROFILE,
-        }),
-    ];
-    store.write_confirmed(ops.clone()).unwrap();
-    for op in &ops {
-        workspace.apply(op);
-    }
-    store.enable_sync(epoch, device(seed), genesis).unwrap();
-    let reading = Reading {
-        boot: "fixture".into(),
-        monotonic_millis: 0,
-    };
-    *pins(path).reading.lock().unwrap() = Some(reading.clone());
-    store
-        .sync_record_sample(Sample {
-            reading,
-            relay_millis: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64,
-        })
-        .unwrap();
-    (store, workspace)
 }
 
 pub fn seal(

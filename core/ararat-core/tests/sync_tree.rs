@@ -1195,12 +1195,15 @@ fn a_favorite_split_lands_last_in_pinned_on_both_macs_and_survives_relaunch_with
                         .collect::<Vec<_>>(),
                     [second.clone(), first.clone()]
                 );
-                let pending = mac.store().sync_pending().unwrap();
+                let pending = mac.store().replica_pending().unwrap();
                 assert_eq!(
-                    (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
-                    (0, 0, 0, 0, 0, false)
+                    (pending.edits, pending.sealed, pending.items),
+                    (0, 0, 0)
                 );
-                assert!(pending.reviews.is_empty());
+                assert_eq!(
+                    mac.store().with_replica(|replica| Ok(replica.pending())).unwrap(),
+                    0
+                );
             }
             let mut ids = vec![split.as_str(), first.as_str(), second.as_str()];
             if folder {
@@ -1209,12 +1212,15 @@ fn a_favorite_split_lands_last_in_pinned_on_both_macs_and_survives_relaunch_with
             assert_same_and_shared(&world, &ids);
             for mac in [0, 1] {
                 world.reopen(mac);
-                let pending = world.macs[mac].store().sync_pending().unwrap();
+                let pending = world.macs[mac].store().replica_pending().unwrap();
                 assert_eq!(
-                    (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
-                    (0, 0, 0, 0, 0, false)
+                    (pending.edits, pending.sealed, pending.items),
+                    (0, 0, 0)
                 );
-                assert!(pending.reviews.is_empty());
+                assert_eq!(
+                    world.macs[mac].store().with_replica(|replica| Ok(replica.pending())).unwrap(),
+                    0
+                );
                 world.macs[mac].workspace.check_tree().unwrap();
             }
             world.converge().unwrap();
@@ -1291,12 +1297,15 @@ fn a_favorite_and_today_or_pinned_split_lands_last_in_pinned_on_both_macs_and_su
                     .collect::<Vec<_>>(),
                 expected
             );
-            let pending = mac.store().sync_pending().unwrap();
+            let pending = mac.store().replica_pending().unwrap();
             assert_eq!(
-                (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
-                (0, 0, 0, 0, 0, false)
+                (pending.edits, pending.sealed, pending.items),
+                (0, 0, 0)
             );
-            assert!(pending.reviews.is_empty());
+            assert_eq!(
+                mac.store().with_replica(|replica| Ok(replica.pending())).unwrap(),
+                0
+            );
         }
         let mut ids = vec![split.as_str(), favorite.as_str(), other.as_str()];
         if in_folder {
@@ -1305,12 +1314,15 @@ fn a_favorite_and_today_or_pinned_split_lands_last_in_pinned_on_both_macs_and_su
         assert_same_and_shared(&world, &ids);
         for mac in [0, 1] {
             world.reopen(mac);
-            let pending = world.macs[mac].store().sync_pending().unwrap();
+            let pending = world.macs[mac].store().replica_pending().unwrap();
             assert_eq!(
-                (pending.queued, pending.sealed, pending.oversized, pending.blocked, pending.dependent, pending.paused),
-                (0, 0, 0, 0, 0, false)
+                (pending.edits, pending.sealed, pending.items),
+                (0, 0, 0)
             );
-            assert!(pending.reviews.is_empty());
+            assert_eq!(
+                world.macs[mac].store().with_replica(|replica| Ok(replica.pending())).unwrap(),
+                0
+            );
             world.macs[mac].workspace.check_tree().unwrap();
         }
         world.converge().unwrap();

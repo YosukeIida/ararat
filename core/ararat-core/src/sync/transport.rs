@@ -214,13 +214,6 @@ impl<'a> Client<'a> {
         self
     }
 
-    fn group_route(&self) -> String {
-        format!("/v1/groups/{}", base64url(&self.group))
-    }
-    fn epoch_route(&self, epoch: u64) -> String {
-        format!("{}/epochs/{epoch}", self.group_route())
-    }
-
     pub(super) fn request_time(&self, seconds: u64) -> Result<u64> {
         if let Some(clock) = self.relay_clock {
             return clock();
@@ -698,24 +691,6 @@ impl<'a> Client<'a> {
                 return Err(invalid("Bootstrap did not reach the advertised roster"));
             }
         }
-    }
-
-    pub fn acknowledge(&self, epoch: &crypto::Epoch, seconds: u64) -> Result<()> {
-        let (_, rotation) = epoch.epoch_base_revision();
-        let id = crypto::digest(&crypto::public_key(&self.signing));
-        if !rotation.members.contains_key(&id) {
-            return Ok(());
-        }
-        let signature = crypto::sign(&self.signing, &self.ack_statement(epoch.epoch(), rotation.hash, id));
-        let body = encode(&array([bytes(id), bytes(rotation.hash), bytes(signature)]));
-        let path = format!("{}/ack", self.epoch_route(epoch.epoch()));
-        let raw = self.execute(Method::Post, &path, body, 128, Some(Auth { seconds, epoch: Some(epoch.epoch()), read_key: None, recovery: None }))?;
-        let [] = tuple(&decode(&raw, 128)?)?;
-        Ok(())
-    }
-
-    fn ack_statement(&self, epoch: u64, rotation: Digest, id: Device) -> Value {
-        array([text("ararat-sync/v1/epoch-ack"), bytes(self.group), uint(epoch), bytes(rotation), bytes(id)])
     }
 
     fn execute(

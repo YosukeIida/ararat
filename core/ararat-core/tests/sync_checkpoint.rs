@@ -1,8 +1,6 @@
 mod sync_support;
 use sync_support::*;
-use zeroize::Zeroizing;
 
-const START: u64 = 1_796_000_000_000;
 #[test]
 fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry() {
     let path = temporary("failed-upgrade");
@@ -236,25 +234,43 @@ fn version_twelve_retries_legacy_cleanup_after_reset_commit() {
 
 #[test]
 fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
-    use sync_support::{fixture, reopen, store, temporary};
+    use ararat_core::{
+        model::{Op, ProfileName, Record},
+        sync::replica::Progress,
+    };
     for version in 2..=11 {
-        let (epoch, genesis, _, _) = fixture();
         let path = temporary("old-log");
-        {
-            let (db, _) = store(&path, &A, &epoch, &genesis, "Default");
-            assert!(db.sync_enabled());
+        let (setup, mut workspace) = reopen(&path);
+        let ops = vec![
+            Op::Put(Record::ProfileName {
+                directory: "Default".into(),
+                value: ProfileName {
+                    name: "Personal".into(),
+                    user_renamed: true,
+                },
+            }),
+            Op::Put(Record::ProfileBinding {
+                directory: "Default".into(),
+                profile_id: PROFILE,
+            }),
+        ];
+        setup.write_confirmed(ops.clone()).unwrap();
+        for op in &ops {
+            workspace.apply(op);
         }
+        drop((setup, workspace));
         let pins = sync_support::pins(&path);
-        *pins.legacy.lock().unwrap() = pins.slot.lock().unwrap().take();
+        *pins.legacy.lock().unwrap() = Some(vec![8]);
         assert!(pins.legacy.lock().unwrap().is_some());
         let sql = rusqlite::Connection::open(&path).unwrap();
         sql.execute_batch(
-            "INSERT INTO sync_reset VALUES (1, X'01');
-            DROP TABLE sync_log;
-            CREATE TABLE sync_log (coordinate BLOB PRIMARY KEY, digest BLOB NOT NULL,
-                payload BLOB NOT NULL, raw BLOB NOT NULL) WITHOUT ROWID;
-            DROP TABLE sync_frontier;
-            CREATE TABLE sync_checkpoint (only_row INTEGER PRIMARY KEY, checkpoint BLOB NOT NULL);",
+            "INSERT INTO sync_configuration(only_row,scope,clock) VALUES (1,'{}','{}');
+             INSERT INTO sync_reset VALUES (1, X'01');
+             DROP TABLE sync_log;
+             CREATE TABLE sync_log (coordinate BLOB PRIMARY KEY, digest BLOB NOT NULL,
+                 payload BLOB NOT NULL, raw BLOB NOT NULL) WITHOUT ROWID;
+             DROP TABLE sync_frontier;
+             CREATE TABLE sync_checkpoint (only_row INTEGER PRIMARY KEY, checkpoint BLOB NOT NULL);",
         )
         .unwrap();
         if version == 9 {
@@ -274,18 +290,49 @@ fn version_twelve_resets_old_log_and_accepts_the_first_new_receipt() {
                 .unwrap(),
             12
         );
-        db.enable_sync(&epoch, sync_support::device(&A), &genesis).unwrap();
         drop(db);
-        let (db, mut ws) = reopen(&path);
-        db.write_confirmed(ws.create_space("owner", "One", "one").unwrap())
+        drop(sql);
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        sync_support::local_state::install_members(&connection, pins.as_ref(), A, 0, &[A, B]);
+        drop(connection);
+        let (store, mut workspace) = reopen(&path);
+        let relay = sync_support::local_state::LocalState::default();
+        relay.restarts.set(1);
+        let client = sync_support::local_state::archive_client(&relay, A);
+        let mut ops = vec![Op::Put(Record::ProfileName {
+            directory: "Default".into(),
+            value: ProfileName {
+                name: "Synced".into(),
+                user_renamed: true,
+            },
+        })];
+        for op in &ops {
+            workspace.apply(op);
+        }
+        ops.extend(
+            workspace
+                .create_space("owner", "One", "one")
+                .unwrap(),
+        );
+        store.write_confirmed(ops).unwrap();
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let mut replica =
+            ararat_core::sync::replica::Replica::open(&connection, pins.as_ref()).unwrap();
+        assert_eq!(replica.pending(), 1);
+        let progress = replica
+            .sync(
+                &client,
+                &CONTENT,
+                &CONTENT,
+                sync_support::local_state::NOW,
+                128,
+                &workspace,
+            )
             .unwrap();
-        let batch = db
-            .seal_sync(epoch.clone(), Zeroizing::new(A), START)
-            .unwrap()
-            .unwrap();
-        let view = db
-            .receive_sync(epoch.clone(), batch.header.name, batch.raw, START)
-            .unwrap();
+        assert_eq!(progress, Progress::Current);
+        assert_eq!(replica.pending(), 0);
+        let view = store.replica_local().unwrap();
+        assert_eq!(view.profile_names["Default"].name, "Synced");
         assert_eq!(view.spaces[0].id, "one");
     }
 }

@@ -2003,10 +2003,19 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     @MainActor
     func loadSelectionAfterSync(_ id: String, claimed: inout Set<String>) {
         guard !selectionClosed, let host, WindowCloseState(host) == .open,
-              !restoringSelection, tabHandoffs == 0, selectionRequest == nil,
-              queue.sync(execute: { store?.selectedItem(windowId: windowID) == id }) else { return }
+              tabHandoffs == 0,
+              queue.sync(execute: {
+                  guard let store, store.selectedItem(windowId: windowID) == id else { return false }
+                  guard let request = selectionRequest, !request.restoring, request.item != id else { return true }
+                  return store.itemProfile(itemId: request.item) == nil
+              }) else { return }
         syncSelection = id
         guard claimed.insert(id).inserted else { return }
+        if restoringSelection || selectionRequest != nil {
+            if let live = queue.sync(execute: { store?.liveTab(item: id) }), session.tab(live) != nil { return }
+            invalidateSelection()
+            finishCrashRecovery()
+        }
         loadCloseSuccessor(id, afterSync: true)
     }
 

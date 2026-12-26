@@ -1,5 +1,6 @@
 import SQLite3
 import AppKit
+import AraratEngineAPI
 import CryptoKit
 import LocalAuthentication
 import SwiftUI
@@ -4941,4 +4942,157 @@ func retryWithoutTheRelayFillsTheOpenWindow() async throws {
 private func fixtureDevice() throws -> String {
     let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 45, count: 32)).publicKey.rawRepresentation
     return SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+}
+
+@MainActor private final class PageTab: NSObject {
+    @objc let liveId: String
+    @objc var itemId: String?
+    @objc let view = NSView()
+    @objc let isLoading = false
+    @objc let crashed = false
+    @objc let networkError = 0
+    @objc let url = "about:blank"
+    @objc let title = ""
+    @objc let navigationCount: UInt = 0
+    init(item: String, live: String) { itemId = item; liveId = live }
+    @objc(captureSnapshot:) func capture(_ completion: @escaping (NSImage?) -> Void) { completion(nil) }
+}
+
+@MainActor private final class PageHost: NSObject {
+    @objc weak var delegate: AnyObject?
+    var defersOpens = false
+    var pages: [PageTab] = []
+    var pending: [(command: String, item: String)] = []
+    var discarded: [String] = []
+    var active: String?
+    private let shown = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+    @objc func window() -> NSWindow { shown }
+    @objc func isClosing() -> Bool { false }
+    @objc func isClosingAll() -> Bool { false }
+    @objc func hasBrowser() -> Bool { !pages.isEmpty }
+    @objc func profileDirectory() -> String { "Default" }
+    @objc(setProfileDirectory:) func setProfile(_ name: String) -> Bool { true }
+    @objc func activeItemId() -> String? { active }
+    @objc func tabs() -> [Any] { pages }
+    @objc(setWorkspacePageHidden:) func setHidden(_ hidden: Bool) {}
+    @objc(setWorkspaceRemote:) func setRemote(_ remote: Bool) {}
+    @objc(setSplitFrames:frozen:) func setSplitFrames(_ frames: [String: NSValue], frozen: Bool) -> Bool { true }
+    @objc(cancelPendingOpen:) func cancelPendingOpen(_ command: String) -> Bool {
+        let count = pending.count
+        pending.removeAll { $0.command == command }
+        return pending.count != count
+    }
+    @objc(discardProfileTab:) func discard(_ live: String) {
+        guard let page = pages.first(where: { $0.liveId == live }) else { return }
+        pages.removeAll { $0 === page }
+        discarded.append(live)
+        if active == page.itemId { active = nil }
+    }
+    @objc(openURL:commandId:itemId:profile:external:untrusted:historyStamp:)
+    func open(_ url: String, command: String, item: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
+        if defersOpens { pending.append((command, item)); return true }
+        pages.append(PageTab(item: item, live: command))
+        active = item
+        return true
+    }
+}
+
+enum SelectedPage: CaseIterable { case restoreWaiting, restoreOpened, clickWaiting, clickOpened, loaded, anotherChosen }
+
+@Test(arguments: SelectedPage.allCases) @MainActor
+func syncLoadsTheTabThatReplacedTheSelectedOne(_ scene: SelectedPage) async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let source = root.appendingPathComponent("source.sqlite").path
+    let url = "https://page.test/"
+    let old: String, other: String, new: String
+    do {
+        let before = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: MemorySlot(path))
+        _ = try before.createSpaceInProfile(windowId: "w", name: "Home", spaceId: "home", directory: "Default")
+        _ = try before.showSpaceSelecting(windowId: "w", spaceId: "home")
+        other = try #require(before.createTab(windowId: "w", url: "https://other.test/").selectedId)
+        old = try #require(before.createTab(windowId: "w", url: url).selectedId)
+        try before.flush()
+    }
+    try SyncPinsCheck.execute(path, "VACUUM INTO '\(source)'")
+    do {
+        let remote = try WorkspaceStore.openPinnedBrowser(path: source, enableInitialShortcut: false, platform: MemorySlot(source))
+        new = try #require(remote.createTab(windowId: "w", url: url).selectedId)
+        _ = try remote.archiveItem(windowId: "w", id: old)
+        _ = try remote.selectItem(windowId: "w", id: new)
+        try remote.flush()
+    }
+    try SyncPinsCheck.execute(source, "DELETE FROM records WHERE id='\(old)'")
+    let platform = MemorySlot(path)
+    defer { try? platform.removePins() }
+    platform.failAfterAdvance = true
+    #expect(throws: (any Error).self) { try WorkspaceStore.openReplicaFixture(path: path, platform: platform) }
+    platform.failAfterAdvance = false
+    try platform.removePins()
+    try SyncPinsCheck.execute(path, """
+        INSERT INTO sync_pair_anchor VALUES (zeroblob(16), X'\(fixtureDevice())', zeroblob(1));
+        ATTACH '\(source)' AS source;
+        CREATE TABLE received AS SELECT * FROM source.records;
+        CREATE TRIGGER install AFTER UPDATE OF slot ON sync_replica
+        BEGIN DELETE FROM records; INSERT INTO records SELECT * FROM received; END;
+        """)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let session = WorkspaceSession()
+    session.connectSync(store, path: path, platform: platform, slot: StatusSlot([.group: try fixtureGroup()]))
+    let engine = try EngineAdapter(path: path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    class_addProtocol(PageHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    class_addProtocol(PageTab.self, objc_getProtocol("ARTabAPI")!)
+    let host = PageHost()
+    let api = try #require(host as? any ARWindowHostAPI)
+    engine.attach(api)
+    var revision = 0
+    func report(_ command: String?) async {
+        let tabs: [[String: Any]] = host.pages.map {
+            ["off_the_record": false, "profile": "Default", "live_id": $0.liveId, "item": $0.itemId as Any? ?? NSNull(),
+             "opener": NSNull(), "url": NSNull(), "title": NSNull(), "navigated": false, "crashed": false]
+        }
+        let active = host.pages.first { $0.itemId == host.active }?.liveId
+        engine.windowHost(api, didReceiveTransaction: ["off_the_record": false, "epoch": 1, "rev": revision,
+            "cause": command.map { ["Command": $0] } as Any? ?? "Engine",
+            "strips": [["window": "w", "tabs": tabs, "active": active as Any? ?? NSNull()]]])
+        revision += 1
+        await withCheckedContinuation { done in session.queue.async { DispatchQueue.main.async { done.resume() } } }
+    }
+    await report(nil)
+
+    let chosen = scene == .anotherChosen ? other : old
+    host.defersOpens = [.restoreWaiting, .clickWaiting, .anotherChosen].contains(scene)
+    switch scene {
+    case .restoreWaiting, .restoreOpened, .loaded: engine.restoreSelection()
+    case .clickWaiting, .clickOpened: engine.select(id: old, url: url)
+    case .anotherChosen: engine.select(id: other, url: "https://other.test/")
+    }
+    try await waitUntil { host.pending.map(\.item) == [chosen] || host.pages.map(\.itemId) == [chosen] }
+    let first = try #require(host.pending.first?.command ?? host.pages.first?.liveId)
+    if scene == .loaded { await report(first) }
+
+    session.workspaceSync?.perform({ $0.tick() }) { _ in }
+    session.workspaceSync?.perform({ $0.retry() }) { _ in }
+    try await waitUntil { store.selectedItem(windowId: "w") == new }
+    #expect(store.itemProfile(itemId: old) == nil)
+    if scene == .anotherChosen {
+        await withCheckedContinuation { done in session.workspaceSync?.perform({ _ in () }) { _ in done.resume() } }
+        await withCheckedContinuation { done in session.queue.async { DispatchQueue.main.async { done.resume() } } }
+        #expect(host.pending.map(\.command) == [first] && host.pages.isEmpty)
+        return
+    }
+    if !host.defersOpens { try await waitUntil { host.discarded == [first] } }
+    try await waitUntil { host.pending.map(\.item) == [new] || host.pages.map(\.itemId) == [new] }
+    if let open = host.pending.first {
+        #expect(engine.windowHost(api, shouldOpenCommand: open.command, itemId: new))
+        host.pending = []
+        host.pages = [PageTab(item: new, live: open.command)]
+        host.active = new
+    }
+    await report(host.pages.first?.liveId)
+    #expect(store.snapshot(windowId: "w").selectedId == new)
+    #expect(host.active == new && host.pages.count == 1 && host.pending.isEmpty)
+    #expect(!engine.hasPendingSelectionForCheck)
 }
