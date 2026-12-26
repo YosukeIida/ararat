@@ -2189,8 +2189,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     sidebar.splitIsVertical = { [weak adapter] pane in adapter?.splitIsVertical(pane) }
     sidebar.onMakeSplit = { [weak adapter] dragged, target, side, done in
-      guard let adapter else { done(false); return }
-      adapter.makeSplit(dragged: dragged, target: target, side: side) { made in done(made) }
+      guard let adapter else { done(nil); return }
+      adapter.makeSplit(dragged: dragged, target: target, side: side) { snapshot in done(snapshot) }
     }
     sidebar.pageHalfAt = { [weak container] point, axis in container?.paneDropHalf(at: point, axis: axis) }
     sidebar.showPaneDrop = { [weak container] half in container?.showPaneDrop(half) }

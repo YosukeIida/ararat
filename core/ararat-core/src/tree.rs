@@ -86,6 +86,10 @@ impl Workspace {
     }
 
     pub fn repair_tree(&mut self) -> Vec<Op> {
+        self.repair_tree_with_pending(&BTreeMap::new())
+    }
+
+    pub(crate) fn repair_tree_with_pending(&mut self, moves: &BTreeMap<Id, usize>) -> Vec<Op> {
         let ids = self.sorted_ids();
         let mut changed = BTreeSet::new();
         for id in &ids {
@@ -98,7 +102,8 @@ impl Workspace {
         for id in &ids {
             while let Some((id, cycle)) = match self.walk(id) {
                 Walk::Cycle(cycle) => cycle.into_iter().min_by(|a, b|
-                    (&self.items[a].membership.hlc, a).cmp(&(&self.items[b].membership.hlc, b))).map(|id| (id, true)),
+                    (moves.get(a), &self.items[a].membership.hlc, a)
+                        .cmp(&(moves.get(b), &self.items[b].membership.hlc, b))).map(|id| (id, true)),
                 Walk::Orphan(at) if !self.detached_archive(&at) => Some((at, false)),
                 _ => None,
             } {

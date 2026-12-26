@@ -322,6 +322,8 @@ impl Transport for LocalState {
                     items.pop();
                 }
                 let room = usize::try_from(limit.as_integer().unwrap()).unwrap() - proofs.len();
+                let mut size = 0;
+                let room = room.min(items.iter().take_while(|(_, v)| { size += encode(v).len(); size < 700_000 }).count().max(1));
                 let done = items.len() <= room;
                 items.truncate(room);
                 let (pos, key) = if done {

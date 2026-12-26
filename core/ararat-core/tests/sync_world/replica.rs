@@ -732,3 +732,74 @@ impl World {
         self.hidden.insert(seed, mac);
     }
 }
+
+pub mod flat {
+    use super::*;
+    use super::Mac as Inner;
+    pub struct World { relay: LocalState, clock: std::cell::Cell<u64> }
+    pub struct Mac { inner: Inner, pub path: PathBuf, pub ws: Workspace }
+    #[derive(Debug, Clone)]
+    pub struct Pending { pub queued: u64, pub sealed: u64 }
+    fn wall() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 }
+    impl Mac {
+        pub fn write(&self, ops: Vec<Op>) { self.inner.store().write_confirmed(ops).unwrap(); }
+        pub fn store(&self) -> &Store { self.inner.store() }
+        pub fn reopen(&mut self, pinned: bool) {
+            self.inner.store = None;
+            let (store, ws) = if pinned { Store::open_pinned(&self.path, None, self.inner.pins.clone()).unwrap() } else { Store::open(&self.path).unwrap() };
+            self.inner.store = Some(store);
+            self.ws = ws;
+        }
+        pub fn view(&self) -> Projection { records::project(&self.ws).unwrap() }
+        pub fn winners(&self) -> BTreeMap<ararat_core::sync::wire::Key, ararat_core::sync::merge::Entry> { self.store().with_replica(|r| Ok(r.state().winners())).unwrap() }
+        pub fn pending(&self) -> Result<Pending, StoreError> { self.store().replica_pending().map(|p| Pending { queued: p.edits - p.sealed, sealed: p.sealed }) }
+        pub fn no_clock(&self) { *self.inner.pins.0.reading.lock().unwrap() = None; }
+    }
+    impl World {
+        pub fn new(n: usize) -> (Self, Vec<Mac>) {
+            let relay = LocalState::default();
+            relay.restarts.set(1);
+            let mut world = Self { relay, clock: std::cell::Cell::new(wall() / 1_000) };
+            let mut macs: Vec<_> = [A, B].into_iter().take(n).map(|seed| {
+                let inner = Inner::new(seed, &[A, B]);
+                *inner.pins.0.reading.lock().unwrap() = Some(Reading { boot: "fixture".into(), monotonic_millis: 0 });
+                let mut ws = inner.workspace.clone();
+                let op = Op::Put(Record::ProfileBinding { directory: "Default".into(), profile_id: PROFILE });
+                ws.apply(&op);
+                let mac = Mac { path: inner.path.clone(), inner, ws };
+                mac.write(vec![op]);
+                mac
+            }).collect();
+            let op = Op::Put(Record::ProfileName { directory: "Default".into(), value: ProfileName { name: "Personal".into(), user_renamed: true } });
+            macs[0].ws.apply(&op);
+            macs[0].write(vec![op]);
+            world.settle(&mut macs).unwrap();
+            (world, macs)
+        }
+        pub fn install(&self, mac: &mut Mac) -> Result<(), StoreError> {
+            for _ in 0..200 {
+                let client = archive_client(&self.relay, mac.inner.seed);
+                self.clock.set(self.clock.get().max(wall() / 1_000));
+                let at = self.clock.get();
+                let progress = mac.store().with_replica(|r| { let local = r.local_workspace()?; r.sync(&client, &CONTENT, &CONTENT, at, 128, &local) })?;
+                mac.ws = mac.store().with_replica(|r| r.local_workspace())?;
+                match progress { ararat_core::sync::replica::Progress::Wait(until) => self.clock.set(until.max(at + 1)), _ => return Ok(()) }
+            }
+            panic!("still waiting")
+        }
+        pub fn push(&mut self, mac: &mut Mac) -> Result<bool, StoreError> {
+            let busy = mac.pending()?.queued + mac.pending()?.sealed != 0;
+            self.install(mac)?;
+            Ok(busy)
+        }
+        pub fn settle(&mut self, macs: &mut [Mac]) -> Result<(), StoreError> {
+            for _ in 0..60 {
+                let mut busy = false;
+                for mac in macs.iter_mut() { busy |= self.push(mac)?; }
+                for mac in macs.iter_mut() { self.install(mac)?; busy |= mac.pending()?.queued != 0; }
+                if !busy { return Ok(()); }
+            }
+            Ok(())
+        }
+    }
+}

@@ -3,7 +3,7 @@ mod sync_support;
 mod sync_world;
 
 use ararat_core::{
-    model::{Id, Op, SplitSide, Workspace},
+    model::{Id, ItemKind, Op, SplitSide, Workspace},
     sync::wire::Key,
 };
 
@@ -402,4 +402,186 @@ fn changing_space_identity_is_refused_before_it_can_block_sync() {
     let synced = world.sync(0);
     assert!(synced.is_ok(), "{synced:?}");
     world.assert_both_still_send();
+}
+
+#[test]
+fn reordering_while_deleting_the_folder_the_other_mac_moved_the_tab_into_keeps_the_order() {
+    for one_write in [false, true] {
+        let (mut world, moved) = two_tabs("space");
+        world.macs[0]
+            .edit(|workspace| workspace.create_folder("f2", "F2", "start:pinned", 0, &[]).unwrap());
+        world.settle().unwrap();
+        world.macs[1].edit(|workspace| workspace.move_item(&moved, "f2", 0, false).unwrap());
+        world.send(1);
+        world.macs[0].edit(|workspace| {
+            let mut ops = reorder(workspace, &moved);
+            if one_write {
+                ops.extend(workspace.delete_folder("f2").unwrap());
+            }
+            ops
+        });
+        if !one_write {
+            world.macs[0].edit(|workspace| workspace.delete_folder("f2").unwrap());
+        }
+        let wanted = place(&world.macs[0].workspace, &moved);
+        assert_eq!(wanted.0, "start:today");
+        world.send(0);
+        both_show(&mut world, &moved, &wanted)
+            .unwrap_or_else(|error| panic!("one write {one_write}: {error}"));
+    }
+}
+
+#[test]
+fn reordering_while_dissolving_the_split_the_other_mac_moved_the_tab_into_keeps_the_order() {
+    for one_write in [false, true] {
+        let (mut world, moved, left) = {
+            let mut world = World::with_shared_spaces(&["start", "work"]);
+            let mac = &mut world.macs[0];
+            mac.edit(|workspace| workspace.show_space("w", "start").unwrap());
+            mac.open_tab("https://b.test");
+            let moved = mac.open_tab("https://a.test");
+            let left = mac.open_tab("https://l.test");
+            let right = mac.open_tab("https://r.test");
+            mac.edit(|workspace| {
+                workspace.make_split(&left, &right, SplitSide::Left).unwrap().0
+            });
+            world.settle().unwrap();
+            (world, moved, left)
+        };
+        world.macs[1]
+            .edit(|workspace| workspace.make_split(&moved, &left, SplitSide::Left).unwrap().0);
+        world.send(1);
+        world.macs[0].edit(|workspace| {
+            let mut ops = reorder(workspace, &moved);
+            if one_write {
+                ops.extend(workspace.separate_pane(&left).unwrap());
+            }
+            ops
+        });
+        if !one_write {
+            world.macs[0].edit(|workspace| workspace.separate_pane(&left).unwrap());
+        }
+        let wanted = place(&world.macs[0].workspace, &moved);
+        assert_eq!(wanted.0, "start:today");
+        world.send(0);
+        both_show(&mut world, &moved, &wanted)
+            .unwrap_or_else(|error| panic!("one write {one_write}: {error}"));
+    }
+}
+
+fn three_spaces_tab() -> (World, Id, Id) {
+    let mut world = World::with_shared_spaces(&["start", "work", "trip"]);
+    let mac = &mut world.macs[0];
+    mac.edit(|workspace| workspace.show_space("w", "start").unwrap());
+    let sibling = mac.open_tab("https://b.test");
+    let moved = mac.open_tab("https://a.test");
+    world.settle().unwrap();
+    (world, moved, sibling)
+}
+
+fn move_away_and_back(world: &mut World, moved: &str, one_write: bool) {
+    if one_write {
+        world.macs[0].edit(|workspace| {
+            let mut ops = workspace.move_item(moved, "work:pinned", 0, false).unwrap();
+            let index = workspace.children("start:today").len();
+            ops.extend(workspace.move_item(moved, "start:today", index, false).unwrap());
+            ops
+        });
+    } else {
+        world.macs[0].edit(|workspace| workspace.move_item(moved, "work:pinned", 0, false).unwrap());
+        world.macs[0].edit(|workspace| {
+            let index = workspace.children("start:today").len();
+            workspace.move_item(moved, "start:today", index, false).unwrap()
+        });
+    }
+}
+
+#[test]
+fn moving_a_tab_away_and_back_before_sending_keeps_the_other_macs_move() {
+    for one_write in [false, true] {
+        let (mut world, moved, _) = three_spaces_tab();
+        move_away_and_back(&mut world, &moved, one_write);
+        world.macs[1].edit(|workspace| workspace.move_item(&moved, "trip:pinned", 0, false).unwrap());
+        let wanted = place(&world.macs[1].workspace, &moved);
+        assert_eq!(wanted.0, "trip:pinned");
+        world.send(1);
+        world.send(0);
+        both_show(&mut world, &moved, &wanted)
+            .unwrap_or_else(|error| panic!("one write {one_write}: {error}"));
+    }
+}
+
+#[test]
+fn moving_a_tab_away_and_back_while_held_keeps_the_other_macs_move_with_or_without_a_receive() {
+    for one_write in [false, true] {
+        for intervening_receive in [false, true] {
+            let (mut world, moved, sibling) = three_spaces_tab();
+            let huge = format!("data:text/html,{}", "x".repeat(1_049_000));
+            world.macs[0].edit(|workspace| workspace.rename_tab(&moved, &huge).unwrap());
+            world.sync(0).unwrap();
+            move_away_and_back(&mut world, &moved, one_write);
+            if intervening_receive {
+                world.macs[1].edit(|workspace| workspace.rename_tab(&sibling, "Other").unwrap());
+                world.send(1);
+                world.sync(0).unwrap();
+            }
+            world.macs[1].edit(|workspace| workspace.move_item(&moved, "trip:pinned", 0, false).unwrap());
+            let wanted = place(&world.macs[1].workspace, &moved);
+            assert_eq!(wanted.0, "trip:pinned");
+            world.send(1);
+            world.send(0);
+            world.macs[0].edit(|workspace| workspace.rename_tab(&moved, "Fits").unwrap());
+            both_show(&mut world, &moved, &wanted).unwrap_or_else(|error| {
+                panic!("one write {one_write}, intervening receive {intervening_receive}: {error}")
+            });
+        }
+    }
+}
+
+#[test]
+fn a_recreated_page_keeps_its_oversized_title_until_the_user_shortens_it() {
+    let (mut world, moved) = two_tabs("space");
+    world.macs[0].edit(|workspace| workspace.archive_item(&moved).unwrap());
+    world.settle().unwrap();
+    let huge = format!("data:text/html,{}", "x".repeat(1_049_000));
+    world.macs[0].edit(|workspace| workspace.rename_tab(&moved, &huge).unwrap());
+    world.sync(0).unwrap();
+    world.macs[0].edit(|workspace| workspace.restore_item("w", &moved).unwrap());
+    world.macs[1].edit(|workspace| workspace.delete_archive_item(&moved).unwrap());
+    world.send(1);
+    world.send(0);
+    assert!(!world.macs[0].workspace.items.contains_key(&moved));
+    let again: Vec<_> = world.macs[0]
+        .workspace
+        .items
+        .values()
+        .filter(|item| matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://a.test"))
+        .map(|item| item.id.clone())
+        .collect();
+    assert_eq!(again.len(), 1);
+    let recreated = again[0].clone();
+    assert_eq!(
+        world.macs[0].workspace.items[&recreated].title.as_deref(),
+        Some(huge.as_str())
+    );
+    assert_eq!(world.macs[0].workspace.selected("w"), Some(recreated.as_str()));
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    let other = world.macs[0]
+        .workspace
+        .items
+        .values()
+        .find(|item| matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://b.test"))
+        .unwrap()
+        .id
+        .clone();
+    world.macs[0].edit(|workspace| workspace.rename_tab(&other, "Other").unwrap());
+    world.send(0);
+    world.receive(1).unwrap();
+    assert_eq!(world.macs[1].workspace.items[&other].title.as_deref(), Some("Other"));
+    assert_eq!(world.macs[0].store().replica_pending().unwrap().edits, 1);
+    world.macs[0].edit(|workspace| workspace.rename_tab(&recreated, "Fits").unwrap());
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.items[&recreated].title.as_deref(), Some("Fits"));
+    }
 }

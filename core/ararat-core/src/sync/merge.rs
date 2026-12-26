@@ -343,7 +343,7 @@ impl State {
         for op in &ops {
             projected.apply(op);
         }
-        self.repair_replica(&mut projected, &BTreeSet::new())?;
+        self.repair_replica(&mut projected, &BTreeSet::new(), &BTreeMap::new())?;
         Ok(projected)
     }
 
@@ -353,7 +353,7 @@ impl State {
         Ok(projected)
     }
 
-    pub(super) fn repair_replica(&self, view: &mut Workspace, reattach: &BTreeSet<Key>) -> Result<Vec<Op>> {
+    pub(super) fn repair_replica(&self, view: &mut Workspace, reattach: &BTreeSet<Key>, moves: &BTreeMap<String, usize>) -> Result<Vec<Op>> {
         use crate::model::{ArchiveInfo, ItemKind, Lifecycle, Record};
         let roots: BTreeSet<_> = view.spaces.iter().flat_map(|s| [&s.today, &s.pinned].into_iter().chain(&s.favorites)).collect();
         let mut ops = Vec::new();
@@ -388,7 +388,7 @@ impl State {
             ops.push(Op::Put(Record::Item(archived)));
         }
         for op in &ops { view.apply(op); }
-        ops.extend(view.repair_tree());
+        ops.extend(view.repair_tree_with_pending(moves));
         Ok(ops)
     }
 

@@ -4,8 +4,9 @@ title: 中継が嘘の回収の位置を返しても，鍵の交代の後にほ�
 status: To Do
 assignee: []
 created_date: '2026-12-23T04:40:00Z'
-updated_date: '2026-12-23T04:59:18Z'
-labels: []
+updated_date: '2026-12-25T23:50:03Z'
+labels:
+  - unit:floor-rotation-design
 dependencies:
   - TASK-118
 priority: medium
@@ -34,3 +35,11 @@ Stable の条件（決定 280，283）．TASK-118 の条件 10（境界の署名
 - [ ] #2 正しい中継での除名と，続けて行う交代，参加，再設定が，今までどおり通る
 - [ ] #3 始点より前の境界の署名の検査が要るかを決め，設計書 §4 を日英とも今の動作に合わせている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 設計を子（Codex，floor-rotation-design）に渡した
+
+2026-12-26: Codex の設計は途中で止められた（We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to get broader access.）．途中までの記録は reports/floor-rotation-design-stopped.txt，試作は data/task143-partial.diff．試作では，正しい位置，続けて行う交代，除名は通り，正しくない位置の 2 つはまだ失敗していた．**Codex には出し直さない．**続け方は owner の判断を待つ
+<!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-146
 title: '同期: 手元の確認用データが壊れて止まった Mac が，画面の操作で同期に戻れるようにする'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-23T07:39:40Z'
-updated_date: '2026-12-25T22:09:25Z'
+updated_date: '2026-12-26T00:18:47Z'
 labels:
   - unit:local-damage-exits
 dependencies: []
@@ -19,10 +19,10 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 「Invalid sync signature」が，手元の破損と中継の応答で別の種類になり，画面の文も分かれる
-- [ ] #2 手元の破損（pin，DB）で止まった Mac が，未送信の編集を失わずに，画面の操作だけで参加し直せる
-- [ ] #3 「Roster does not extend pinned authority」で止まった Mac が抜けられるかを確認し，抜けられなければ同じ直しに含める
-- [ ] #4 破損を装った中継の応答では，除名や破棄を保存せず，検証も弱まらない
+- [x] #1 「Invalid sync signature」が，手元の破損と中継の応答で別の種類になり，画面の文も分かれる
+- [x] #2 手元の破損（pin，DB）で止まった Mac が，未送信の編集を失わずに，画面の操作だけで参加し直せる
+- [x] #3 「Roster does not extend pinned authority」で止まった Mac が抜けられるかを確認し，抜けられなければ同じ直しに含める
+- [x] #4 破損を装った中継の応答では，除名や破棄を保存せず，検証も弱まらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -53,4 +53,8 @@ pin か同期の DB が 1 か所壊れると，その Mac は止まる．ほか�
 2026-12-26: 仕上げ（鍵を消す前に復旧フレーズを控える，確認の文，検査の繰り返しの抑制）を develop に統合した（17740227）．Swift の全試験と中継 145 件が合格．親が差分を読み，24 語が状態やログに残らないことを確かめた．残りは VM での画面の確認
 
 2026-12-26: VM（macOS 27）で確認した（reports/verify-vm-gate029-final.txt）．正常な Mac に修復は出ない．image の破損，行の欠落，anchor の破損，端末の鍵の欠落から，画面の操作だけで Up to date に戻り，未送信のタブも残った．修復の途中の強制終了からも戻れた．pin の破損は macOS が項目ごと捨てるので「pin が無い」道になり，戻れた
+
+2026-12-26: 0.0.11-preview.4 で公開した．公開した実物での preview.3 からの更新（鍵の引き継ぎ）を VM で確認中
+
+2026-12-26: 条件を照合して完了．1: 中継の応答だけの文（WorkspaceSync.swift:368）と修復の文に分かれた．2: VM で，画面の操作だけで戻り未送信も残った．3: 試験 damage_position_members_after_removal_uses_phrase．4: 判定は手元だけを読み，中継の応答では出ない（レビューで確認）．残る点: フレーズの部分だけが壊れた資格情報は，誤った 24 語を出す
 <!-- SECTION:NOTES:END -->

@@ -1,0 +1,137 @@
+mod sync_support;
+#[path = "sync_world/replica.rs"]
+mod sync_world;
+
+use ararat_core::{model::ItemKind, sync::replica::Limit};
+use sync_world::*;
+
+fn long_url() -> String {
+    format!("https://big.test/{}", "x".repeat(1_049_000))
+}
+
+fn assert_final(world: &World) {
+    for mac in &world.macs {
+        let pending = mac.store().replica_pending().unwrap();
+        assert_eq!((pending.sealed, pending.edits, pending.items), (0, 0, 0));
+        assert_eq!(mac.store().with_replica(|r| Ok(r.pending())).unwrap(), 0);
+    }
+    assert!(world.macs[0].shared() == world.macs[1].shared());
+}
+
+#[test]
+fn review_held_child_of_a_new_folder() {
+    for held in ["first", "moved"] {
+        let mut world = World::new(2);
+        let first = world.macs[0].open_tab("https://first.test");
+        let moved = world.macs[0].open_tab("https://moved.test");
+        let sibling = world.macs[0].open_tab("https://sibling.test");
+        world.converge().unwrap();
+        let target = if held == "first" { &first } else { &moved };
+        world.macs[0].edit(|w| w.set_tab_url(target, &long_url()).unwrap());
+        world.macs[0].edit(|w| {
+            w.create_folder("folder", "Folder", "home:pinned", 0, std::slice::from_ref(&first))
+                .unwrap()
+        });
+        world.macs[0].edit(|w| w.move_item(&moved, "folder", 0, false).unwrap());
+        world.macs[0].edit(|w| w.move_item(&sibling, "folder", 0, false).unwrap());
+        world.settle().unwrap();
+        let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+        assert_eq!(status.limit, Some(Limit::Oversized));
+        assert_eq!(status.pending.sealed, 0);
+        assert_eq!(status.pending.edits, 2);
+        let peer = &world.macs[1].workspace;
+        assert!(peer.items.contains_key("folder"));
+        assert_eq!(peer.items["folder"].membership.parent.as_deref(), Some("home:pinned"));
+        assert_eq!(peer.items[&sibling].membership.parent.as_deref(), Some("folder"));
+        let other = if held == "first" { &moved } else { &first };
+        assert_eq!(peer.items[other].membership.parent.as_deref(), Some("folder"));
+        assert_eq!(peer.items[target].membership.parent.as_deref(), Some("home:today"));
+        for (index, mac) in world.macs.iter().enumerate() {
+            assert_eq!(mac.workspace.items["folder"].title.as_deref(), Some("Folder"));
+            assert_eq!(
+                mac.workspace.items[target].membership.parent.as_deref(),
+                Some(if index == 0 { "folder" } else { "home:today" })
+            );
+            assert_eq!(mac.workspace.items[other].membership.parent.as_deref(), Some("folder"));
+            assert_eq!(mac.workspace.items[&sibling].membership.parent.as_deref(), Some("folder"));
+        }
+        world.macs[0].edit(|w| w.set_tab_url(target, "https://short.test").unwrap());
+        world.converge().unwrap();
+        assert_final(&world);
+        let (first_url, moved_url) = if held == "first" {
+            ("https://short.test", "https://moved.test")
+        } else {
+            ("https://first.test", "https://short.test")
+        };
+        for mac in &world.macs {
+            assert_eq!(mac.workspace.items["folder"].title.as_deref(), Some("Folder"));
+            assert_eq!(mac.workspace.items["folder"].membership.parent.as_deref(), Some("home:pinned"));
+            for id in [&first, &moved, &sibling] {
+                let item = &mac.workspace.items[id];
+                assert_eq!(item.membership.parent.as_deref(), Some("folder"));
+            }
+            assert!(matches!(&mac.workspace.items[&first].kind, ItemKind::Tab { url, .. } if url == first_url));
+            assert!(matches!(&mac.workspace.items[&moved].kind, ItemKind::Tab { url, .. } if url == moved_url));
+            assert!(matches!(&mac.workspace.items[&sibling].kind, ItemKind::Tab { url, .. } if url == "https://sibling.test"));
+        }
+    }
+}
+
+#[test]
+fn deleting_a_folder_waits_for_the_move_out_but_not_the_reverse() {
+    let (mut world, tab) = World::with_shared_tab();
+    world.macs[0].edit(|w| {
+        w.create_folder("folder", "Folder", "home:pinned", 0, &[tab.clone()])
+            .unwrap()
+    });
+    world.converge().unwrap();
+    world.macs[0].edit(|w| w.set_tab_url(&tab, &long_url()).unwrap());
+    world.macs[0].edit(|w| w.move_item(&tab, "home:pinned", 0, false).unwrap());
+    world.macs[0].edit(|w| w.delete_folder("folder").unwrap());
+    world.settle().unwrap();
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert_eq!(status.pending.sealed, 0);
+    assert_eq!(status.pending.edits, 3);
+    let peer = &world.macs[1].workspace;
+    assert!(peer.items.contains_key("folder"));
+    assert_eq!(peer.items[&tab].membership.parent.as_deref(), Some("folder"));
+    assert!(matches!(&peer.items[&tab].kind, ItemKind::Tab { url, .. } if url == "https://shared.test"));
+    world.macs[0].edit(|w| w.set_tab_url(&tab, "https://short.test").unwrap());
+    world.converge().unwrap();
+    assert_final(&world);
+    for mac in &world.macs {
+        assert!(!mac.workspace.items.contains_key("folder"));
+        let item = &mac.workspace.items[&tab];
+        assert_eq!(item.membership.parent.as_deref(), Some("home:pinned"));
+        assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://short.test"));
+    }
+
+    let mut world = World::new(2);
+    let moved = world.macs[0].open_tab("https://moved.test");
+    let extra = world.macs[0].open_tab("https://extra.test");
+    world.macs[0].edit(|w| w.move_item(&moved, "home:pinned", 0, false).unwrap());
+    world.macs[0].edit(|w| w.move_item(&extra, "home:pinned", 1, false).unwrap());
+    world.macs[0].edit(|w| {
+        w.create_folder("folder", "Folder", "home:pinned", 0, &[moved.clone(), extra.clone()])
+            .unwrap()
+    });
+    world.converge().unwrap();
+    world.macs[0].edit(|w| w.set_tab_url(&extra, &long_url()).unwrap());
+    world.macs[0].edit(|w| w.move_item(&moved, "home:pinned", 0, false).unwrap());
+    world.macs[0].edit(|w| w.delete_folder("folder").unwrap());
+    world.settle().unwrap();
+    let status = world.macs[0].store().with_replica(|r| r.send_status()).unwrap();
+    assert_eq!(status.limit, Some(Limit::Oversized));
+    assert_eq!(status.pending.sealed, 0);
+    assert_eq!(status.pending.edits, 2);
+    let peer = &world.macs[1].workspace;
+    assert!(peer.items.contains_key("folder"));
+    assert_eq!(peer.items[&moved].membership.parent.as_deref(), Some("home:pinned"));
+    assert_eq!(peer.items[&extra].membership.parent.as_deref(), Some("folder"));
+    assert!(matches!(&peer.items[&moved].kind, ItemKind::Tab { url, .. } if url == "https://moved.test"));
+    assert!(matches!(&peer.items[&extra].kind, ItemKind::Tab { url, .. } if url == "https://extra.test"));
+    assert!(world.macs[0].workspace.is_archived(&extra));
+    assert_eq!(world.macs[0].workspace.items[&moved].membership.parent.as_deref(), Some("home:pinned"));
+    assert!(world.macs[0].workspace.items.contains_key(&extra));
+}

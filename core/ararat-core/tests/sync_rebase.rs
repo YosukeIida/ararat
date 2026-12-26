@@ -167,11 +167,15 @@ fn a_folder_made_inside_a_cycle_shares_where_it_is_shown() {
     for index in [0, 1] {
         world.receive(index).unwrap();
         let mac = &world.macs[index];
-        assert_eq!(shared_parent(mac, "a").as_deref(), Some("b"));
-        assert_eq!(shared_parent(mac, "b").as_deref(), Some("home:pinned"));
+        assert_eq!(shared_parent(mac, "a").as_deref(), Some("home:pinned"));
+        assert_eq!(shared_parent(mac, "b").as_deref(), Some("a"));
     }
+    for (index, id) in ["again-0", "again-1"].into_iter().enumerate() {
+        world.macs[index].edit(|w| w.create_folder(id, id, "b", 0, &[]).unwrap());
+    }
+    world.sign_without_seeing_each_other([1, 0]);
     world.assert_both_still_send();
-    assert_shown_at_the_shared_place(&world, &["from-0", "from-1", "a", "b"]);
+    assert_shown_at_the_shared_place(&world, &["from-0", "from-1", "again-0", "again-1", "a", "b"]);
 }
 #[test]
 fn a_pane_added_to_a_split_without_a_place_shares_where_it_is_shown() {
@@ -544,5 +548,99 @@ fn a_tab_archived_after_its_space_was_deleted_stays_archived() {
     for mac in &world.macs {
         assert!(mac.workspace.is_archived(&tab));
         assert!(mac.workspace.is_archived("f"));
+    }
+}
+
+#[test]
+fn an_unsent_move_that_closes_a_cycle_wins_over_the_older_move() {
+    let mut world = World::new(2);
+    world.macs[0].edit(|workspace| {
+        let mut ops = Vec::new();
+        for id in ["a", "b"] {
+            ops.extend(
+                workspace
+                    .create_folder(id, id, "home:pinned", 0, &[])
+                    .unwrap(),
+            );
+        }
+        ops
+    });
+    world.settle().unwrap();
+    for (index, (id, into)) in [("a", "b"), ("b", "a")].into_iter().enumerate() {
+        world.macs[index].edit(|workspace| workspace.move_item(id, into, 0, false).unwrap());
+    }
+    world.send(0);
+    let commits = world.relay.commits.borrow().len();
+    world.send(1);
+    assert_eq!(world.relay.commits.borrow().len(), commits + 1);
+    world.assert_both_still_send();
+    assert_shown_at_the_shared_place(&world, &["a", "b"]);
+    for mac in &world.macs {
+        assert_eq!(parent(mac, "b").as_deref(), Some("a"));
+        assert_eq!(parent(mac, "a").as_deref(), Some("home:pinned"));
+    }
+}
+
+#[test]
+fn cycle_repair_survives_restart_and_retry_with_the_split_intact() {
+    for (count, owners, first, delivery, held) in [
+        (2, [0, 1, 0], 1, Delivery::LostReceipt, false),
+        (3, [0, 1, 1], 0, Delivery::LostRequest, false),
+        (3, [0, 1, 2], 2, Delivery::LostReceipt, false),
+        (3, [0, 1, 2], 0, Delivery::LostRequest, true),
+    ] {
+        let mut world = World::new(owners.iter().max().unwrap() + 1);
+        let ids = &["a", "b", "c"][..count];
+        for id in ids {
+            world.macs[0].edit(|w| w.create_folder(id, id, "home:pinned", 0, &[]).unwrap());
+        }
+        let [left, right] = ["left", "right"].map(|name| world.macs[0].open_tab(&format!("https://{name}.test")));
+        let mut split = Id::new();
+        world.macs[0].edit(|w| {
+            let (ops, change) = w.make_split(&left, &right, SplitSide::Right).unwrap();
+            split = change.split;
+            ops
+        });
+        world.macs[0].edit(|w| w.move_item(&split, "a", 0, false).unwrap());
+        world.converge().unwrap();
+        let last = (first + count - 1) % count;
+        let sender = owners[last];
+        if held {
+            world.macs[sender].edit(|w| w.rename_folder(ids[last], &"x".repeat(1_049_000)).unwrap());
+            world.sync(sender).unwrap();
+        }
+        for (i, id) in ids.iter().enumerate() {
+            world.macs[owners[i]].edit(|w| w.move_item(id, ids[(i + 1) % count], 0, false).unwrap());
+        }
+        for step in 0..count - 1 {
+            let mac = owners[(first + step) % count];
+            if mac != sender {
+                world.send(mac);
+            }
+        }
+        if held {
+            world.receive(sender).unwrap();
+            world.reopen(sender);
+            assert!(world.macs[sender].store().replica_pending().unwrap().edits > 0);
+            assert_eq!(parent(&world.macs[sender], ids[last]).as_deref(), Some(ids[first]));
+            world.macs[sender].edit(|w| w.rename_folder(ids[last], "Fits").unwrap());
+        }
+        world.sync_with(sender, delivery).unwrap();
+        world.reopen(sender);
+        world.macs[sender].workspace.check_tree().unwrap();
+        assert_eq!(parent(&world.macs[sender], ids[first]).as_deref(), Some("home:pinned"));
+        world.converge().unwrap();
+        assert_shown_at_the_shared_place(&world, ids);
+        assert_shown_at_the_shared_place(&world, &[&split, &left, &right]);
+        for mac in &world.macs {
+            for (i, id) in ids.iter().enumerate() {
+                let expected = if i == first { "home:pinned" } else { ids[(i + 1) % count] };
+                assert_eq!(parent(mac, id).as_deref(), Some(expected));
+            }
+            assert_eq!(parent(mac, &split).as_deref(), Some("a"));
+            for pane in [&left, &right] {
+                assert_eq!(parent(mac, pane).as_ref(), Some(&split));
+            }
+        }
     }
 }

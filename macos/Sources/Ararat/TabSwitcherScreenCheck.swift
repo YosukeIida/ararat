@@ -673,7 +673,7 @@ final class TabSwitcherScreenCheck {
             let red = try await open(runtime, url: url("red"))
             try await awaitPicture(runtime, red, "red")
             let made: Bool = await withCheckedContinuation { continuation in
-                adapter.makeSplit(dragged: blue, target: red, side: .right) { continuation.resume(returning: $0) }
+                adapter.makeSplit(dragged: blue, target: red, side: .right) { continuation.resume(returning: $0 != nil) }
             }
             guard made, let blueLive = tab(runtime, blue)?.liveId, let redLive = tab(runtime, red)?.liveId
             else { throw CheckFailure(condition: "make split", observed: ["made": made, "blue_item": blue, "red_item": red]) }
