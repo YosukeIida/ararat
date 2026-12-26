@@ -4,7 +4,7 @@ title: 同期で届いたプロファイルを，一度も開かずに Delete Pr
 status: Review
 assignee: []
 created_date: '2026-12-26T06:28:59Z'
-updated_date: '2026-12-26T08:58:57Z'
+updated_date: '2026-12-26T09:10:14Z'
 labels:
   - unit:delete-unopened-2
 dependencies: []
@@ -39,4 +39,6 @@ TASK-164 の VM の確認（reports/verify-vm-kept-profile-final.txt の不合�
 2026-12-26: VM で，指示の順と Cancel は合格．ほかの未表示のプロファイルが直近に届いていると，代わりを確かめられずに失敗する．直しを fallback-and-rows（Claude）が始めた
 
 2026-12-26: 代わりの選び方の直しが届いた（fallback-and-rows，7400e6a1．Chromium に登録のある物を優先する）．削除の流れを変えるので Codex がレビュー中（fallback-review）．サイドバーの行の直し（03815bbf）も同じ branch
+
+2026-12-26: 代わりの選び方を develop に統合した．レビュー 2 回（reports/fallback-review-final.txt，fallback-review-2-final.txt）．1 回目で見つかった，再開の失敗の後に起動できなくなる経路は親が直した．Swift 1,605 件が合格．次の VM で，3 つのプロファイルを受け取った形を見る
 <!-- SECTION:NOTES:END -->
