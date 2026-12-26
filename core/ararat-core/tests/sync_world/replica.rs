@@ -385,6 +385,10 @@ impl World {
 
     pub fn converge(&mut self) -> Result<(), Stop> {
         self.settle()?;
+        if self.macs.iter().any(|mac| mac.store().replica_pending().unwrap().edits > 0) {
+            self.clock += 30_000;
+            self.settle()?;
+        }
         let first = self.macs[0].shared();
         for mac in &self.macs {
             let pending = mac.store().replica_pending().unwrap();

@@ -351,11 +351,13 @@ impl Transport for LocalState {
                 } else {
                     now
                 };
+                let limit = &tuple::<6>(&tuple::<2>(&value)[0])[5];
+                let limit = u64::try_from(limit.as_integer().unwrap()).unwrap();
                 let ticket = array([
                     value,
                     bytes([self.restarts.get() as u8; 16]),
                     uint(now),
-                    uint(now + 5),
+                    uint(limit.min(now + 5)),
                     bytes(ararat_core::sync::crypto::item::hash_value(
                         "manifest", &head,
                     )),
