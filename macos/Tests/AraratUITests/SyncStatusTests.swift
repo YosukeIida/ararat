@@ -2097,9 +2097,7 @@ private final class DeletedProfiles: @unchecked Sendable {
     func preview(_ json: String) throws -> SyncInitialPreview {
         var choices = try json == "{}" ? SyncSettingsChoices() : JSONDecoder().decode(SyncSettingsChoices.self, from: Data(json.utf8))
         requests.append(choices)
-        if unavailable, choices.kept != nil {
-            throw CoreError.Sync(message: "Only a locally active, remotely deleted profile can be shared again", kind: .other)
-        }
+        if unavailable { choices.kept = nil }
         for (id, value) in (choices.kept ?? [:]).sorted(by: { $0.key < $1.key }) where value.isEmpty {
             issued += 1
             choices.kept?[id] = "issued-\(issued)"
@@ -2306,7 +2304,7 @@ func deletingAProfileLocallyDropsItsSavedShareChoice() async throws {
     sync.tick()
     model.run { try $0.resumePreview() }
     try await waitUntil { !model.busy && (model.preview != nil || model.error != nil) }
-    #expect(model.error == nil && model.reviewNotice != nil)
+    #expect(model.error == nil && model.preview?.readiness == true)
     #expect(model.choices.kept == nil && model.choices.profiles == ["mine": "live"])
     #expect(try #require(SyncReviewDraft.read(backup: backup)).choices.contains("kept") == false)
 }

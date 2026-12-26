@@ -1046,9 +1046,9 @@ fn preview_state(
     };
     if !rejoin.verified.is_empty() {
         for id in local_items.keys() {
-            if let Some(parent) = local.ancestors(id).find(|a| rejoin.verified.contains(&a.id))
-                && remote_items[&parent.id].profile != local_items[&parent.id].profile
-                && resolutions.get(&(location_root(&parent.id), "membership")) == Some(&Choice::Remote)
+            if let Some(parent) = local.ancestors(id).find(|a| rejoin.verified.contains(&a.id)
+                && remote_items[&a.id].profile != local_items[&a.id].profile
+                && resolutions.get(&(location_root(&a.id), "membership")) == Some(&Choice::Remote))
             {
                 mapping.record_profiles.insert(Key::v1("item", id), remote_items[&parent.id].profile.clone());
                 if let Some(space) = remote_owners.get(&parent.id) {

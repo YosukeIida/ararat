@@ -880,3 +880,45 @@ fn remote_activity_preserves_location_and_exclusion_answers() -> Result<()> {
     assert!(changed.choices.keep_local.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_pane_pulled_out_of_a_shared_split_accepts_every_location_answer() -> Result<()> {
+    for pulled_before_deletion in [true, false] {
+        let mut base = workspace();
+        let one = base.selected("w").unwrap().to_owned();
+        let split = base.add_split_pane(&one, SplitSide::Right).unwrap().1;
+        let third = base.add_split_pane(&one, SplitSide::Right).unwrap().1.pane;
+        let mut before = base.clone();
+        if pulled_before_deletion {
+            before.separate_pane(&third).unwrap();
+        }
+        let mut shared = retire(&before);
+        shared.restore_item_in_profile("w", &split.split, Some("Profile 1")).unwrap();
+        if !pulled_before_deletion {
+            shared.separate_pane(&third).unwrap();
+        }
+        let (prior, remote) = states(&base, &shared)?;
+        let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
+        let question = preview(&answer(7))?;
+        assert_eq!(question.conflicts.len(), if pulled_before_deletion { 1 } else { 2 });
+        for bits in 0..1u32 << question.conflicts.len() {
+            let mut c = question.choices.clone();
+            for (i, q) in question.conflicts.iter().enumerate() {
+                let choice = if bits >> i & 1 == 1 { Choice::Remote } else { Choice::Local };
+                c.values.push(Resolution { key: q.key.clone(), field: q.field.clone(), choice });
+            }
+            let review = preview(&c)?;
+            assert!(review.ready(), "{bits:b}");
+            let mut rows = remote_records(&remote);
+            for op in review.batches.iter().flatten() {
+                rows.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            for id in [&one, &split.pane, &third] {
+                let item: records::ItemBody =
+                    serde_json::from_slice(&rows[&Key::v1("item", &review.mapping.id(id))])?;
+                assert_eq!(item.state, records::ItemState::Live, "{bits:b} {id}");
+            }
+        }
+    }
+    Ok(())
+}
