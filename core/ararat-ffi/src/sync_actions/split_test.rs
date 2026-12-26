@@ -752,6 +752,7 @@ pub(super) fn same_contents(a: &WorkspaceStore, b: &WorkspaceStore) {
     assert_eq!(a.routing(), b.routing());
     let projected_without_windows_selection_collapsed_state_and_move_clocks = |w: &WorkspaceStore| {
         let mut view = w.store.replica_local().unwrap();
+        w.store.archive_time(&mut view, NOW.load(SeqCst)).unwrap();
         view.check_tree().unwrap();
         for space in &view.spaces {
             for root in [&space.today, &space.pinned, space.favorites.as_ref().unwrap()] {
