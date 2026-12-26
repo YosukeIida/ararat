@@ -1,10 +1,10 @@
 ---
 id: TASK-246
 title: 乱数の操作の試験が，利用時刻の食い違いでときどき落ちる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T06:27:10Z'
-updated_date: '2026-12-26T13:04:49Z'
+updated_date: '2026-12-26T16:41:47Z'
 labels:
   - unit:activity-real-time-2
 dependencies: []
@@ -20,9 +20,9 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 食い違いを書いた経路が分かっている
-- [ ] #2 時計の進んだ Mac で，その経路が未来の時刻を共有しない
-- [ ] #3 同じ 20 種が合格する
+- [x] #1 食い違いを書いた経路が分かっている
+- [x] #2 時計の進んだ Mac で，その経路が未来の時刻を共有しない
+- [x] #3 同じ 20 種が合格する
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -47,4 +47,6 @@ TASK-143 のレビュー（reports/floor-rotation-review-final.txt の (b)3）�
 2026-12-26: レビューは止める指摘 0 件（reports/activity-review-2-final.txt）．グループから外された Mac だけ時計を切り替える特別扱いは，別のまれな早すぎる Archive を生むので外した（6ee5896a）．残る制限: 外された Mac の時計が 12 時間以上進んでいると，再起動の後に使ったばかりのタブが Archive に入る．戻せる．中継の全件と乱数は VM の後に流す
 
 2026-12-26: 6ee5896a で，種 1099138 と 2000219 が各 20 回，2000214 が 10 回，すべて合格．中継 1,097 件，コア 1,278 件が合格．preview.5 の公開の後に統合する
+
+2026-12-27: develop に統合した（8b416eb8）．統合した形で種 2000100〜2000119 の 20 種がすべて合格
 <!-- SECTION:NOTES:END -->
