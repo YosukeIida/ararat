@@ -140,12 +140,15 @@ impl Image {
 
     pub(super) fn notify_deleted_tabs(&mut self, old: &State, db: &Connection, local_deletions: &BTreeMap<Key, RestoreLoss>) -> Result<BTreeSet<Key>> {
         let mut obsolete = BTreeSet::new();
+        let mut created = BTreeSet::new();
         for intent in &self.queue {
             for op in &intent.ops {
                 if op.key.kind != "item" { continue; }
                 if matches!(op.verb, Verb::Create | Verb::Restore) {
                     obsolete.remove(&op.key);
+                    created.insert(&op.key);
                 } else if op.verb == Verb::Put
+                    && !created.contains(&op.key)
                     && let Some(previous) = old.winning().get(&op.key)
                     && previous.operation.body.is_some()
                     && match self.state.winning().get(&op.key) {
