@@ -1,0 +1,22 @@
+---
+id: TASK-262
+title: ショートカットをリセットすると，新しい版の Mac が書いた値も消える
+status: To Do
+assignee: []
+created_date: '2026-12-26T14:29:59Z'
+labels: []
+dependencies: []
+priority: low
+ordinal: 268000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+TASK-214 の 4-7 の監査（reports/old-log-4-7-audit-final.txt）で見つかった．schema 2 の行がある時，ショートカットのリセットで同じ行の schema 2 の値も消える（replica/send.rs:602 付近．実測）．docs/sync-protocol.md:211 の「受け取ったまま残す」と食い違う．今の版は schema 2 を書かないので，今の利用者には起きない
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 仕様書と実装が合う
+<!-- AC:END -->
