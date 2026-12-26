@@ -723,3 +723,40 @@ fn kept_answer_is_refused_after_a_local_edit() {
     let raw = serde_json::json!({"kept": {hex(&old.0): ""}}).to_string();
     assert!(install(&ready.approval, &raw).is_err());
 }
+
+fn kept_archive(phrase: bool) {
+    let (owner, b, other, dir, old) = away_with(|b| {
+        b.show_space("w".into(), "home".into()).unwrap();
+        b.live_delete_space("w".into(), "named".into()).unwrap();
+    });
+    let joined = enter(&owner, &b, &other, dir.join("kept-b"), old, phrase, "Local");
+    settle(&[&owner, &joined]);
+    for seat in [&owner, &joined] {
+        let view = seat.0.store.replica_local().unwrap();
+        let new = view.items["tab-00000"].profile_id.unwrap();
+        assert_ne!(new, old);
+        assert!(view.retired_profiles.contains(&old));
+        assert!(view.profile_bindings.values().any(|id| *id == new));
+        assert!(
+            view.spaces
+                .iter()
+                .all(|s| view.logical_profile_id(s.profile.directory()) != Some(new))
+        );
+        for id in ["tab-00000", "tab-00001", "tab-00002"] {
+            assert!(view.is_archived(id));
+            assert_eq!(view.items[id].profile_id, Some(new));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn kept_archive_by_pairing() {
+    kept_archive(false);
+}
+
+#[test]
+#[ignore]
+fn kept_archive_by_phrase() {
+    kept_archive(true);
+}
