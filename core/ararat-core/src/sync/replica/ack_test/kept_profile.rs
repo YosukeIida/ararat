@@ -67,6 +67,16 @@ fn archive_reuses_the_entire_split_and_keeps_distinct_space_roots() -> Result<()
     let (prior, remote) = states(&base, &retire(&base))?;
     let preview = |n| replica_preview([1; 16], &base, &answer(n), &remote, Some(&prior));
     let review = preview(7)?;
+    let before = replica_preview([1; 16], &base, &Choices::default(), &remote, Some(&prior))?;
+    for p in [&before, &review] {
+        let json = p.review()?;
+        let info = &json["kept_profiles"][wire::hex(&[4; 16])];
+        assert_eq!(info["tabs"], 2);
+        assert_eq!(info["folders"], 1);
+        assert_eq!(info["splits"], 1);
+        assert_eq!(info["spaces"], 2);
+        assert_eq!(info["from_archive"], 4);
+    }
     assert!(review.ready(), "{:?}", review.conflicts);
     assert_ne!(review.mapping.id("extra"), "extra");
     assert_ne!(review.mapping.id("extra"), preview(8)?.mapping.id("extra"));
@@ -101,6 +111,7 @@ fn restored_on_another_mac_requires_a_location_answer() -> Result<()> {
     let preview = |c: &Choices| replica_preview([1; 16], &base, c, &remote, Some(&prior));
     let mut c = answer(7);
     let question = preview(&c)?;
+    c = question.choices.clone();
     assert!(!question.ready());
     let key = Key::v1("item", tab);
     assert!(
@@ -116,6 +127,12 @@ fn restored_on_another_mac_requires_a_location_answer() -> Result<()> {
             choice,
         }];
         let review = preview(&c)?;
+        let mut changed = review.choices.clone();
+        changed.kept = answer(8).kept;
+        let again = preview(&changed)?;
+        assert!(!again.ready());
+        assert!(again.choices.values.is_empty());
+        assert_ne!(again.approved_content, review.approved_content);
         assert!(review.ready(), "{:?}", review.conflicts);
         assert_eq!(review.mapping.id(tab), tab);
         assert_eq!(
@@ -202,6 +219,10 @@ fn individually_deleted_tab_is_recreated_with_its_selection() -> Result<()> {
     let (prior, remote) = states(&base, &shared)?;
     let review = replica_preview([1; 16], &base, &answer(7), &remote, Some(&prior))?;
     assert!(review.ready());
+    assert_eq!(
+        review.review()?["kept_profiles"][wire::hex(&[4; 16])]["recreated"],
+        1
+    );
     let new = review.mapping.id(id);
     assert_ne!(new, id);
     assert!(
@@ -265,7 +286,7 @@ fn rules_settings_and_chords_follow_the_review() -> Result<()> {
             .any(|c| c.field.starts_with("shortcut."))
     );
     for choice in [Choice::Local, Choice::Remote] {
-        let mut c = answer(7);
+        let mut c = question.choices.clone();
         c.values = question
             .conflicts
             .iter()
@@ -308,6 +329,163 @@ fn rules_settings_and_chords_follow_the_review() -> Result<()> {
             row.little_window_open_in,
             LittleWindowOpenIn::Space(review.mapping.id("extra"))
         );
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct InterruptPins {
+    saved: Pins,
+    fail: Mutex<bool>,
+}
+impl PinStorage for InterruptPins {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        self.saved.read()
+    }
+    fn compare_and_set(&self, old: Option<&[u8]>, new: &[u8]) -> Result<()> {
+        if std::mem::take(&mut *self.fail.lock().unwrap()) {
+            return Err(invalid("stop before pin"));
+        }
+        self.saved.compare_and_set(old, new)
+    }
+}
+
+#[test]
+fn invitation_and_recovery_are_atomic_across_activation() -> Result<()> {
+    let genesis =
+        crate::sync::membership::Genesis::generate("https://example.com".into(), [43; 16])?;
+    let epoch = genesis.epoch()?;
+    for (stage, invite) in [
+        ("INSERT", false),
+        ("pin", true),
+        ("UPDATE", false),
+        ("done", true),
+    ] {
+        let mut base = workspace();
+        let tab = base.selected("w").unwrap().to_owned();
+        let split = base.add_split_pane(&tab, SplitSide::Right).unwrap().1;
+        base.create_folder(
+            "folder",
+            "Folder",
+            "extra:pinned",
+            0,
+            std::slice::from_ref(&split.split),
+        )
+        .unwrap();
+        let (prior, state) = states(&base, &retire(&base))?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite");
+        let pins = std::sync::Arc::new(InterruptPins::default());
+        crate::storage::Store::open(&path)
+            .unwrap()
+            .0
+            .write_confirmed(base.to_ops())?;
+        let db = Connection::open(&path)?;
+        let (_, directory, pin) = initial();
+        Replica::install(&db, &*pins, pin, directory, Map::default(), prior)?;
+        let open = || {
+            crate::storage::Store::open_pinned(&path, None, pins.clone())
+                .unwrap()
+                .0
+        };
+        let store = open();
+        store.with_replica(|mac| {
+            mac.image.removed = true;
+            mac.save()
+        })?;
+        let backup = dir.path().join("backup.sqlite");
+        store.sync_backup(backup.clone())?;
+        let client = Client::new(
+            &Clocked,
+            "https://relay.example",
+            [42; 16],
+            [43; 16],
+            Zeroizing::new(A),
+        )?;
+        let (m, directory, _) = initial();
+        let other = public_key(&[46; 32]);
+        let pin = StatePin::from_trusted(
+            &encode(&m.sign(&A)?),
+            vec![(public_key(&A), [1; 16]), (other, [2; 16])],
+            &directory,
+            digest(&other),
+        )?;
+        let pairing = invite.then_some(([3; 32], Some(epoch.roster())));
+        let creator = Creator {
+            pairing,
+            pin,
+            directory,
+            map: Map::default(),
+            state,
+            group: [42; 16],
+            client: &client,
+        };
+        let review = creator.preview(&backup, &answer(7))?;
+        assert!(review.ready(), "{:?}", review.conflicts);
+        drop(store);
+        let store = open();
+        assert_eq!(
+            store.replica_local()?.profile_bindings["Default"],
+            ProfileId([4; 16])
+        );
+        assert_eq!(
+            review.approved_content,
+            creator.preview(&backup, &review.choices)?.approved_content
+        );
+        assert_ne!(
+            review.approved_content,
+            creator.preview(&backup, &answer(8))?.approved_content
+        );
+        if stage == "pin" {
+            *pins.fail.lock().unwrap() = true;
+        }
+        if matches!(stage, "INSERT" | "UPDATE") {
+            db.execute_batch(&format!("CREATE TRIGGER stop BEFORE {stage} ON sync_replica BEGIN SELECT RAISE(ABORT,'stop'); END"))?;
+        }
+        let result = creator.install_as(
+            &store,
+            &backup,
+            &review.choices,
+            review.approved_content,
+            if invite { None } else { Some(&[]) },
+        );
+        if stage == "done" {
+            result?;
+        } else {
+            assert!(format!("{result:?}").contains("stop"), "{result:?}");
+        }
+        drop(store);
+        db.execute_batch("DROP TRIGGER IF EXISTS stop")?;
+        let target = ProfileId([if stage == "INSERT" { 4 } else { 7 }; 16]);
+        let mut queue = None;
+        for pass in 0..3 {
+            if pass > 0 {
+                let mac = Replica::open(&db, &*pins)?;
+                if stage != "INSERT" {
+                    assert_eq!(mac.image.queue.len(), review.batches.len());
+                    let ids: Vec<_> = mac.image.queue.iter().map(|i| i.id).collect();
+                    assert_eq!(queue.get_or_insert(ids.clone()), &ids);
+                }
+            }
+            let view = open().replica_local()?;
+            assert_eq!(view.profile_bindings["Default"], target);
+            assert_eq!(
+                view.retired_profiles.contains(&ProfileId([4; 16])),
+                stage != "INSERT",
+                "{stage} {pass}"
+            );
+            assert_eq!(view.items[&tab].profile_id, Some(target));
+            assert_eq!(view.selected("w"), base.selected("w"));
+            assert_eq!(
+                view.items[&split.split].membership.parent.as_deref(),
+                Some("folder")
+            );
+            assert_eq!(
+                view.items[&split.pane].membership.parent.as_ref(),
+                Some(&split.split)
+            );
+            assert!(!view.is_archived(&tab));
+        }
     }
     Ok(())
 }

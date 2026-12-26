@@ -2,6 +2,18 @@ use super::*;
 use crate::storage::INITIAL_MEET_RULE_ID;
 use serde_json::json;
 
+#[derive(Default, Serialize)]
+pub(super) struct KeptProfile {
+    pub label: String,
+    pub spaces: usize,
+    pub tabs: usize,
+    pub folders: usize,
+    pub splits: usize,
+    pub rules: usize,
+    pub from_archive: usize,
+    pub recreated: usize,
+}
+
 fn short(text: &str) -> String {
     if text.chars().count() > 80 {
         format!("{}…", text.chars().take(79).collect::<String>())
@@ -782,7 +794,7 @@ impl Preview {
             })
             .collect();
         Ok(
-            json!({"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
+            json!({"kept_profiles":self.kept_profiles,"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),
         )
     }
 }
