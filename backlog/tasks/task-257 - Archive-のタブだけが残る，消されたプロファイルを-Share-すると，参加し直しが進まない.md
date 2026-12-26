@@ -1,10 +1,12 @@
 ---
 id: TASK-257
 title: Archive のタブだけが残る，消されたプロファイルを Share すると，参加し直しが進まない
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T08:42:51Z'
-labels: []
+updated_date: '2026-12-26T08:58:56Z'
+labels:
+  - unit:keep-archived-profile
 dependencies: []
 priority: high
 ordinal: 263000
@@ -20,3 +22,9 @@ preview.5 の候補の VM（data/gate030-hand/result.md の 5，画像 2-04，2-
 <!-- AC:BEGIN -->
 - [ ] #1 Archive のタブだけのプロファイルを Share して，参加が終わる．タブは Archive に残る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-26: 子（Codex）が始めた
+<!-- SECTION:NOTES:END -->
