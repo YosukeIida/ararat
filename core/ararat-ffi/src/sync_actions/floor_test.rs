@@ -585,6 +585,59 @@ fn resume_survives_a_cut_at_request_2() { resume_after_a_cut(2); }
 #[ignore]
 fn resume_survives_a_cut_at_request_4() { resume_after_a_cut(4); }
 
+fn refused_resume(route: &'static str, status: u16) -> CoreError {
+    let (_dir, mut seats, _, signed) = scene("genuine");
+    drop_by_rotation(&mut seats, "genuine", &signed);
+    assert!(!released(|| seats[1].sync()));
+    assert!(seats[1].w.store.with_replica(|r| Ok(r.rotation_conflict())).unwrap());
+    advance(61_000);
+    *seats[1].m.old_relay.lock().unwrap() = Some((route, status));
+    let error = seats[1].w.run_replica_sync(seats[1].k.clone(), seats[1].m.clone(), true, true).err().unwrap();
+    seats[1].m.old_relay.lock().unwrap().take();
+    error
+}
+
+#[test]
+#[ignore]
+fn resume_retries_when_the_server_is_unavailable() {
+    assert!(matches!(refused_resume("page", 503), CoreError::Sync { kind: crate::SyncFailureKind::TemporaryNetwork, .. }));
+}
+
+#[test]
+#[ignore]
+fn resume_waits_when_the_server_is_busy() {
+    assert!(matches!(refused_resume("page", 429), CoreError::Sync { kind: crate::SyncFailureKind::RelayBusy { .. }, .. }));
+}
+
+#[test]
+#[ignore]
+fn resume_stops_when_the_server_refuses_this_mac() {
+    assert!(matches!(refused_resume("page", 401), CoreError::Sync { kind: crate::SyncFailureKind::ReviewRequired, .. }));
+}
+
+#[test]
+#[ignore]
+fn different_history_stops_again_after_the_network_returns() {
+    let (_dir, mut seats, _, signed) = scene("genuine");
+    seats[2].lie(revision(&signed), &signed);
+    assert!(seats[2].sync());
+    seats[2].rotate();
+    seats[2].sync();
+    seats[2].honest();
+    seats[1].tab("https://unsent-b.test");
+    assert!(!released(|| seats[1].sync()));
+    seats[1].w.store.with_replica(|r| r.swap_fork_evidence()).unwrap();
+    for cut in [true, false, true, false] {
+        advance(61_000);
+        *seats[1].m.before.lock().unwrap() = cut.then(|| Box::new(|_: &str, _: &str| true) as _);
+        let error = seats[1].w.run_replica_sync(seats[1].k.clone(), seats[1].m.clone(), true, true).err().unwrap();
+        let CoreError::Sync { kind, .. } = error else { panic!() };
+        assert!(if cut { matches!(kind, crate::SyncFailureKind::TemporaryNetwork) }
+            else { matches!(kind, crate::SyncFailureKind::ReviewRequired) }, "{cut}");
+        assert!(seats[1].w.store.with_replica(|r| Ok(r.forked())).unwrap());
+    }
+}
+
 #[test]
 #[ignore]
 fn resume_rejects_a_history_other_than_the_saved_one() {
