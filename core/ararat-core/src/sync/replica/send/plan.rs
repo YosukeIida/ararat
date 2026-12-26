@@ -14,7 +14,7 @@ impl Intent {
         records::ordered_units(&edits, local, split_runs)
     }
 
-    fn part(&self, indices: &[usize]) -> Result<Self> {
+    pub(super) fn part(&self, indices: &[usize]) -> Result<Self> {
         let mut part = Self {
             id: crypto::random()?,
             plan: if self.plan == Plan::Archive { Plan::Archive } else { Plan::Packed },
@@ -203,10 +203,6 @@ impl Replica<'_> {
             }
             return Ok(None);
         }
-        if self.image.returns_to_original_parent()? {
-            let (removed, _) = self.image.rebase_held(local)?;
-            self.persist(Change::Rebase(removed))?;
-        }
         let q = &self.image.queue;
         let Some(first) = q.front() else {
             return Ok(None);
@@ -347,7 +343,7 @@ impl Image {
         Ok(current.membership.parent)
     }
 
-    fn rebase_held(
+    pub(super) fn rebase_held(
         &mut self,
         local: &Workspace,
     ) -> Result<(BTreeSet<Key>, BTreeMap<String, Vec<String>>)> {

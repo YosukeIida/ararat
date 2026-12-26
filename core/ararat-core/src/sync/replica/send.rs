@@ -182,27 +182,83 @@ impl Image {
                 .any(|op| op.key == key && op.verb == Verb::Delete)
     }
 
-    fn returns_to_original_parent(&self) -> Result<bool> {
-        let Some(first) = self.queue.front() else { return Ok(false) };
-        if !matches!(first.action, Action::Edit) || !matches!(first.plan, Plan::Open) { return Ok(false); }
-        for (op, before) in first.ops.iter().zip(&first.before) {
-            if op.key.kind != "item" || op.verb != Verb::Put { continue; }
-            let (Some(old), Some(new)) = (item_body(&op.key, before.as_deref())?, item_body(&op.key, op.body.as_deref())?) else { continue };
-            let base = old.membership.parent;
-            if new.membership.parent == base { continue; }
-            let mut current = op.body.clone();
-            for intent in self.queue.iter().skip(1) {
-                if !matches!(intent.action, Action::Edit) || !matches!(intent.plan, Plan::Open) || intent.expires != 0 { return Ok(false); }
-                for (next, before) in intent.ops.iter().zip(&intent.before) {
-                    if next.key != op.key || next.verb != Verb::Put { continue; }
-                    if current != *before { return Ok(false); }
-                    let Some(body) = item_body(&next.key, next.body.as_deref())? else { continue };
-                    current = next.body.clone();
-                    if body.membership.parent == base { return Ok(true); }
+    fn fold_moves(&mut self, local: &Workspace) -> Result<Option<BTreeSet<Key>>> {
+        let mut changes: BTreeMap<_, (_, Vec<_>)> = BTreeMap::new();
+        let mut deleted = BTreeSet::new();
+        let mut restored = false;
+        for (i, intent) in self.queue.iter().enumerate() {
+            if intent.action.clear() { continue; }
+            if !matches!(intent.action, Action::Edit) || intent.plan != Plan::Open || intent.expires != 0 { break; }
+            for (j, op) in intent.ops.iter().enumerate() {
+                if op.key.kind != "item" { continue; }
+                if op.verb == Verb::Delete { deleted.insert(op.key.clone()); } else { restored |= deleted.contains(&op.key); }
+                if let Some((_, rows)) = changes.get_mut(&op.key) {
+                    rows.push((i, j));
+                } else if op.verb == Verb::Put
+                    && let Some(old) = item_body(&op.key, intent.before[j].as_deref())?
+                    && item_body(&op.key, op.body.as_deref())?.is_some_and(|new| new.membership.parent != old.membership.parent)
+                {
+                    changes.insert(op.key.clone(), (old.membership.parent, vec![(i, j)]));
                 }
             }
         }
-        Ok(false)
+        if restored && changes.values().any(|(_, rows)| rows.len() > 1) {
+            return Ok(Some(self.rebase_held(local)?.0));
+        }
+        let mut removed = BTreeSet::new();
+        let mut satisfied = BTreeSet::new();
+        for (key, (base, rows)) in changes {
+            if rows.len() == 1 { continue; }
+            let (start, index) = rows[0];
+            let first = &self.queue[start];
+            let mut current = &first.ops[index].body;
+            let Some(previous) = item_body(&key, current.as_deref())? else { continue };
+            let cycle = matches!(self.destination_repair(local, &key.id, &previous, false)?, Some(DestinationRepair::Cycle(_)));
+            let mut end = None;
+            for &(i, j) in &rows[1..] {
+                let next = &self.queue[i];
+                let op = &next.ops[j];
+                if op.verb != Verb::Put || current != &next.before[j] { break; }
+                current = &op.body;
+                let Some(new) = item_body(&key, current.as_deref())? else { break };
+                if new.membership.parent == base || cycle && previous.membership.parent != new.membership.parent {
+                    end = Some((i, j));
+                }
+            }
+            let Some((last, target)) = end else { continue };
+            let final_op = &self.queue[last].ops[target];
+            if let Some(shared) = self.state.winning().get(&key).and_then(|e| e.operation.body.as_deref())
+                && item_body(&key, final_op.body.as_deref())?.is_some_and(|new| new.membership.parent == base)
+                && self.rebased_edit(final_op, first.before[index].clone(), Some(shared))?
+                    .reapply(Some(shared)).map_err(records::ApplyError::error)?.as_deref() == Some(shared)
+                && !self.queue.iter().take(start).any(|i| i.ops.iter().any(|op| op.key == key))
+            {
+                satisfied.insert(key);
+                removed.extend(rows.into_iter().take_while(|(i, _)| *i <= last));
+                continue;
+            }
+            let mut merged = first.part(&[index])?;
+            for &(i, j) in rows.iter().take_while(|(i, _)| *i < last) {
+                if i != start {
+                    merged.inherit_edits(&self.queue[i], j, 0);
+                    merged.references.extend_from_slice(&self.queue[i].references);
+                }
+                removed.insert((i, j));
+            }
+            let next = &mut self.queue[last];
+            merged.inherit_edits(next, target, 0);
+            next.inherit_edits(&merged, 0, target);
+            next.before[target] = merged.before.pop().unwrap();
+            next.references.extend(merged.references);
+            next.id = crypto::random()?;
+        }
+        if removed.is_empty() { return Ok(None); }
+        for (i, j) in removed.into_iter().rev() {
+            self.queue[i].remove_op(j);
+            self.queue[i].id = crypto::random()?;
+        }
+        self.queue.retain(|i| !matches!(i.action, Action::Edit) || !i.ops.is_empty());
+        Ok(Some(satisfied))
     }
 
     fn rebased_edit(&self, op: &Operation, before: Option<Vec<u8>>, shared: Option<&[u8]>) -> Result<records::Edit> {
@@ -932,7 +988,23 @@ impl Replica<'_> {
         }
         if !ancestors.is_empty() || !closing.is_empty() {
             let mut workspace = self.image.shared_tree(&closing)?;
-            let moves = closing.iter().enumerate().map(|(i, op)| (op.key.id.clone(), i)).collect();
+            let mut moves: BTreeMap<_, _> = closing.iter().enumerate().map(|(i, op)| (op.key.id.clone(), i)).collect();
+            if !closing.is_empty() {
+                for intent in &self.image.queue {
+                    if !matches!(intent.action, Action::Edit) || intent.plan == Plan::Archive { continue; }
+                    for (op, before) in intent.ops.iter().zip(&intent.before) {
+                        if op.key.kind != "item" { continue; }
+                        if let Some(next) = item_body(&op.key, op.body.as_deref())?
+                            && item_body(&op.key, before.as_deref())?.and_then(|old| old.membership.parent) != next.membership.parent
+                            && (!cycle_items.contains(&op.key.id) || next.membership.parent.as_ref().is_some_and(|p| cycle_items.contains(p)))
+                            && let Some(item) = workspace.items.get_mut(&op.key.id)
+                        {
+                            item.membership = next.membership;
+                            moves.insert(op.key.id.clone(), moves.len());
+                        }
+                    }
+                }
+            }
             for action in workspace.repair_tree_with_pending(&moves) {
                 if let crate::model::Op::Put(crate::model::Record::Item(item)) = action
                     && cycle_items.contains(&item.id)
@@ -963,6 +1035,7 @@ impl Replica<'_> {
         let client = s.client;
         let seconds = s.seconds;
         let mut retried_slot = false;
+        let mut folded = None;
         loop {
             if self.anchor.is_none() || self.pins.read()? != self.anchor {
                 return Err(invalid("Stale writer"));
@@ -1102,6 +1175,14 @@ impl Replica<'_> {
             {
                 schedule.save(self.db)?;
                 return Ok(schedule.wait_progress(now, at));
+            }
+            if folded != Some(self.image.imported)
+                && self.image.queue.front().is_some_and(|i| i.plan == Plan::Open && i.expires == 0)
+            {
+                folded = Some(self.image.imported);
+                if let Some(keys) = self.image.fold_moves(local)? {
+                    self.persist(Change::Rebase(keys))?;
+                }
             }
             let Some((count, mut batch, prepared)) = self.pack(&s, local, now, pace.is_some())?
             else {

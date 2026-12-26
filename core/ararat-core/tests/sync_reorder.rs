@@ -585,3 +585,71 @@ fn a_recreated_page_keeps_its_oversized_title_until_the_user_shortens_it() {
         assert_eq!(mac.workspace.items[&recreated].title.as_deref(), Some("Fits"));
     }
 }
+
+#[test]
+fn returning_to_the_original_parent_does_not_pack_unrelated_edits() {
+    let (mut world, moved, _) = three_spaces_tab();
+    move_away_and_back(&mut world, &moved, false);
+    for i in 0..12 {
+        world.macs[0].edit(|w| w.create_folder(&format!("f{i}"), "F", "start:pinned", 0, &[]).unwrap());
+    }
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    let pending = world.macs[0].store().with_replica(|r| Ok(r.send_status()?.pending)).unwrap();
+    assert_eq!(pending.items, 12);
+    assert_eq!(pending.sealed, 2);
+}
+
+#[test]
+fn returning_across_a_clear_keeps_the_other_macs_move() {
+    let (mut world, moved, sibling) = three_spaces_tab();
+    let gone = world.macs[0].open_tab("https://gone.test");
+    world.macs[0].edit(|w| w.archive_item(&gone).unwrap());
+    world.settle().unwrap();
+    world.macs[0].edit(|w| w.move_item(&moved, "work:pinned", 0, false).unwrap());
+    world.macs[0].store().with_replica(|r| r.clear_archive(std::slice::from_ref(&gone))).unwrap();
+    world.reopen(0);
+    world.macs[0].edit(|w| w.move_item(&moved, "start:today", 1, false).unwrap());
+    world.macs[1].edit(|w| w.move_item(&moved, "trip:pinned", 0, false).unwrap());
+    let wanted = place(&world.macs[1].workspace, &moved);
+    world.send(1);
+    both_show(&mut world, &moved, &wanted).unwrap();
+    assert!(!world.macs[1].workspace.items.contains_key(&gone));
+    assert!(world.macs[1].workspace.items.contains_key(&sibling));
+}
+
+#[test]
+fn returning_across_a_large_import_keeps_the_other_macs_move() {
+    let (mut world, moved, sibling) = three_spaces_tab();
+    world.macs[0].edit(|w| w.rename_tab(&sibling, "Other").unwrap());
+    world.macs[0].edit(|w| w.move_item(&moved, "work:pinned", 0, false).unwrap());
+    world.macs[0].edit(|w| {
+        let mut tab = w.items[&sibling].clone();
+        (0..2100).map(|i| {
+            tab.id = format!("import{i}");
+            tab.membership.order = format!("V{i:08}z");
+            let op = Op::Put(ararat_core::model::Record::Item(tab.clone()));
+            w.apply(&op);
+            op
+        }).collect()
+    });
+    world.macs[0].edit(|w| w.move_item(&moved, "start:today", 1, false).unwrap());
+    world.macs[0].store().with_replica(|r| r.schedule(world.clock / 1000, false)).unwrap();
+    world.macs[1].edit(|w| w.move_item(&moved, "trip:pinned", 0, false).unwrap());
+    let wanted = place(&world.macs[1].workspace, &moved);
+    world.send(1);
+    world.sync_with(0, Delivery::LostReceipt).unwrap();
+    world.sync(1).unwrap();
+    assert_eq!(shared_place(&world.macs[1], &moved), wanted);
+}
+
+#[test]
+fn an_earlier_send_does_not_hide_a_peer_move_after_a_return() {
+    let (mut world, moved, sibling) = three_spaces_tab();
+    world.macs[0].edit(|w| w.rename_tab(&sibling, "Other").unwrap());
+    move_away_and_back(&mut world, &moved, false);
+    world.macs[1].edit(|w| w.move_item(&moved, "trip:pinned", 0, false).unwrap());
+    world.send(1);
+    world.sync_with(0, Delivery::LostRequest).unwrap();
+    world.reopen(0);
+    assert_eq!(place(&world.macs[0].workspace, &moved), place(&world.macs[1].workspace, &moved));
+}
