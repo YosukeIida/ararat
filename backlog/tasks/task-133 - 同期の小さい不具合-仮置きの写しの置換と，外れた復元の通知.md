@@ -4,7 +4,7 @@ title: '同期の小さい不具合: 仮置きの写しの置換と，外れた�
 status: Review
 assignee: []
 created_date: '2026-12-22T17:39:45Z'
-updated_date: '2026-12-26T07:20:23Z'
+updated_date: '2026-12-26T07:40:54Z'
 labels:
   - unit:copy-replace-2
 dependencies: []
@@ -43,4 +43,6 @@ ordinal: 139000
 2026-12-26: 4 件の直しを子（Codex，copy-replace-2）が始めた
 
 2026-12-26: 4 件の直しが届いた（copy-replace-2，reports/copy-replace-2-final.txt）．Claude が中継の試験を含めて再レビュー中（copy-replace-review-2）
+
+2026-12-26 親の決定: 1（pin の保存に失敗した瞬間の写しの置換）はやめる．2 回の直しで，そのたびに新しい行き止まりが見つかった（reports/copy-replace-review-final.txt，copy-replace-review-2-final.txt）．develop はこの写しを破損と判定し，Repair Sync… から戻れる（試験 damage_copy_of_interrupted_save_is_state）．まれな場面で，戻る道があるので，複雑な処理を足す価値が無い．branch pstack/copy-replace-2/work に作業を残す．2（通知）と 3（文）だけを取り込む（small-notices．試験中）．閲覧履歴の消し残しは TASK-212 に足す
 <!-- SECTION:NOTES:END -->
