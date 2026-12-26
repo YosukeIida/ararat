@@ -1451,6 +1451,7 @@ public final class SidebarView: NSView {
             self.refreshPointer()
             if self.drag?.active == true && !self.dragSettling { self.resolveDrag() }
         }
+        scroll.onViewportResized = { [weak self] in self?.materializeRows() }
         scroll.onScroll = { [weak self, weak scroll] event in self?.handleSpaceScroll(event, from: scroll) ?? false }
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
