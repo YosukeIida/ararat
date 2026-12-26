@@ -360,6 +360,20 @@ impl Replica<'_> {
     pub fn forked(&self) -> bool {
         matches!(self.image.recovery, Recovery::Fork(_))
     }
+    #[cfg(feature = "test-counts")]
+    pub fn swap_fork_evidence(&mut self) -> Result<()> {
+        let Recovery::Fork(proofs) = &mut self.image.recovery else { return Err(invalid("Not forked")) };
+        let last = proofs.len() - 1;
+        assert!(last > 0);
+        proofs[0] = proofs[last].clone();
+        self.save()
+    }
+    pub fn rotation_conflict(&self) -> bool {
+        let Recovery::Fork(proofs) = &self.image.recovery else { return false };
+        proofs.last().and_then(|raw| decode(raw, LOG_LIMIT).ok()).is_some_and(|proof| {
+            tuple::<2>(&proof).ok().and_then(|[event, _]| list(event).ok()?.first()?.as_text()) == Some("rotation")
+        })
+    }
     pub fn review(&self) -> Option<Review> {
         match self.image.recovery {
             Recovery::Stopped(reason, _) => Some(Review {

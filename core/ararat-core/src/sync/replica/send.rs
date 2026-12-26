@@ -1129,10 +1129,12 @@ impl Replica<'_> {
                 self.save()?;
             }
             self.import_pending()?;
-            let collected = self.image.queue.iter().flat_map(|i| i.ops.iter().zip(&i.before))
-                .filter(|(op,before)| (op.verb == Verb::Restore || op.verb == Verb::Create && before.is_some())
-                    && self.image.deletion_revision(&s.keys.name(family(&op.key), &op.key.id)).is_some_and(|rev| rev <= self.image.pin.floor))
-                .map(|(op,_)| op.key.clone()).collect::<BTreeSet<_>>();
+            let collected = self.image.queue.iter().flat_map(Intent::restored)
+                .filter(|key| match self.image.deletion_revision(&s.keys.name(family(key), &key.id)) {
+                    Some(revision) => revision <= self.image.pin.floor,
+                    None => self.image.state.winning().get(key).is_some_and(|e| e.operation.verb == Verb::Delete),
+                })
+                .cloned().collect::<BTreeSet<_>>();
             if !collected.is_empty() {
                 self.discard_restores(collected, RestoreLoss::RemoteDeletion)?;
             }
@@ -1292,7 +1294,7 @@ impl Replica<'_> {
                     continue;
                 }
             }
-            let floor = number(floor)?;
+            let floor = number(floor)?.max(self.image.pin.floor);
             if floor > self.image.pin.floor && list(&p.reads)?.iter().any(|read| {
                 let Ok([id, old, _]) = tuple(read) else { return false };
                 !old.is_null() && fixed(id).ok().and_then(|id| self.image.deletion_revision(&id))

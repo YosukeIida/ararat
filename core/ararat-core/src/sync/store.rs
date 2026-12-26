@@ -269,18 +269,6 @@ pub(super) fn stored_dot(key: [u8; 48]) -> Dot {
     }
 }
 
-fn load_bodies(db: &Connection) -> Result<BTreeMap<Dot, Vec<u8>>> {
-    let mut bodies = BTreeMap::new();
-    let mut scan = db.prepare_cached("SELECT coordinate, raw FROM sync_log WHERE length(raw) > 0")?;
-    let mut rows = scan.query([])?;
-    while let Some(row) = rows.next()? {
-        let key: [u8; 48] = row.get(0)?;
-        let dot = stored_dot(key);
-        bodies.insert(dot, row.get(1)?);
-    }
-    Ok(bodies)
-}
-
 fn load_clock(db: &Connection) -> Result<Clock> {
     let raw: String = db.query_row("SELECT clock FROM sync_configuration", [], |row| row.get(0))?;
     Ok(serde_json::from_str(&raw)?)
@@ -1408,56 +1396,6 @@ impl Store {
             }
             Ok(pending)
         })
-    }
-
-    pub(super) fn cached_read(&self, scope: Digest, path: String) -> Result<Option<Vec<u8>>> {
-        self.sync_transaction(move |tx| {
-            Ok(tx.query_row("SELECT body FROM sync_download WHERE scope = ?1 AND path = ?2",
-                params![scope.as_slice(), path], |row| row.get(0)).optional()?)
-        })
-    }
-
-    pub(super) fn save_read(&self, scope: Digest, path: String, body: Vec<u8>) -> Result<()> {
-        self.sync_transaction(move |tx| {
-            tx.execute("INSERT OR REPLACE INTO sync_download VALUES (?1, ?2, ?3)",
-                params![scope.as_slice(), path, body])?;
-            Ok(())
-        })
-    }
-
-    pub(super) fn clear_reads(&self, keep: Option<Digest>) -> Result<()> {
-        self.sync_transaction(move |tx| {
-            tx.execute("DELETE FROM sync_download WHERE scope IS NOT ?1", [keep.as_ref().map(|v| v.as_slice())])?;
-            Ok(())
-        })
-    }
-
-    pub(super) fn verified_tail(&self, epoch: &Epoch, pins: &mut Pins, checkpoint: Digest, replay: bool)
-        -> Result<Option<(LogState, BTreeMap<Dot, Vec<u8>>, bool)>> {
-        if pins.epoch != epoch.epoch() {
-            return Ok(None);
-        }
-        let scope = Scope::new(epoch, pins.device);
-        let mut expected = pins.clone();
-        let platform = self.pins.clone();
-        let (generation, tail) = self.sync_transaction(move |tx| {
-            let current = Pins::check(tx, platform.as_deref())?;
-            if is_fenced(tx)?
-                || Scope::read(tx)?.as_ref() != Some(&scope) {
-                return Err(invalid("Verified state does not match independent pins"));
-            }
-            expected.generation = expected.generation.max(current.generation);
-            check_read_pins(tx, &current, &expected, None, "Verified state does not match independent pins")?;
-            let state = load_state(tx)?;
-            let raw = load_bodies(tx)?;
-            let retired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_retired_checkpoint WHERE hash = ?1)",
-                [checkpoint.as_slice()], |row| row.get(0))?;
-            let tail = ((replay || state.checkpoint == Some(checkpoint)) && state.heads() == current.heads)
-                .then_some((state, raw, retired));
-            Ok((current.generation, tail))
-        })?;
-        pins.generation = generation;
-        Ok(tail)
     }
 
     pub fn sync_state(&self) -> Result<LogState> {
