@@ -184,8 +184,9 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     states.send(.cancellationCompleted(named.directory, registered: true))
     #expect(model.profileDeletionState.message.contains("The profile and its remaining data were kept."))
     #expect(model.canDeleteProfile(named.directory))
-    states.send(.deleted(named.directory))
+    states.send(.deleted(named.directory, named.name))
     model.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal]))
+    #expect(model.profileDeletionLabel(named.directory) == "Work")
     #expect(!model.canDeleteProfile(normal.directory))
 }
 

@@ -3080,7 +3080,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
             case .running(let directory, let phase):
               .running(directory, phase, canCancel: phase != .deleting && deletion.pending == nil)
             case .cancelled(let directory): .cancelled(directory)
-            case .deleted(let directory): .deleted(directory)
+            case .deleted(let directory, let name): .deleted(directory, name)
             case .blocked(let directory, let message): .blocked(directory, message)
             case .cancelling(let directory): .cancelling(directory)
             case .cancellationCompleted(let directory, let registered): .cancellationCompleted(directory, registered: registered)

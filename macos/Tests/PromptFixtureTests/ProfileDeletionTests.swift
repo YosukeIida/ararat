@@ -47,6 +47,74 @@ final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     func cancel() { MainActor.assumeIsolated { finish?(.cancelled, nil) } }
 }
 
+@Test(arguments: ["empty", "absent", "unknown", "link", "case", "alias", "registered", "restart", "replaced"]) @MainActor
+func profileDeletionOfSyncAllocation(scenario: String) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: root) }
+    let name = try SyncProfileDirectory.allocate(1, in: root, registered: ["Default"])[0]
+    let folder = root.appendingPathComponent(name)
+    let unknown = folder.appendingPathComponent(".unknown")
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let store = try WorkspaceStore.open(path: path)
+    _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home")
+    try store.registerRegularProfiles(directories: [name])
+    _ = try store.renameProfile(windowId: "w", directory: name, name: "Work")
+    let engine = StartupProfiles()
+    let arguments = ["--ararat-db=" + path]
+    let deletion = try ProfileDeletion(engine: engine, userData: root.path, arguments: arguments, checkScenario: nil)
+    switch scenario {
+    case "unknown": try Data([1]).write(to: unknown)
+    case "link":
+        try files.removeItem(at: folder)
+        try files.createSymbolicLink(at: folder, withDestinationURL: root)
+    case "case":
+        try files.removeItem(at: folder)
+        try files.createDirectory(at: root.appendingPathComponent(name.lowercased()), withIntermediateDirectories: false)
+    case "alias": engine.directories = [name.lowercased()]
+    case "absent": try files.removeItem(at: folder)
+    case "registered": engine.directories = [name]
+    default: break
+    }
+    let preview = try deletion.preview(directory: name)
+    if ["unknown", "link", "case", "alias"].contains(scenario) {
+        #expect(throws: CoreError.self) { try deletion.confirm(preview) }
+        #expect(engine.requested == nil && deletion.pending == nil)
+        if scenario == "unknown" { #expect(try Data(contentsOf: unknown) == Data([1])) }
+        if scenario == "link" { #expect(try files.destinationOfSymbolicLink(atPath: folder.path) == root.path) }
+        if scenario == "case" { #expect(try files.contentsOfDirectory(atPath: root.path).contains(name.lowercased())) }
+        if scenario == "alias" { #expect(files.fileExists(atPath: folder.path)) }
+        return
+    }
+    try deletion.confirm(preview)
+    if scenario == "registered" {
+        #expect(engine.requested?.directory == name && files.fileExists(atPath: folder.path))
+        return
+    }
+    try #require(!files.fileExists(atPath: folder.path))
+    try #require(engine.begin?() == true)
+    let active: ProfileDeletion
+    if scenario == "restart" || scenario == "replaced" {
+        if scenario == "replaced" { try files.createDirectory(at: folder, withIntermediateDirectories: false) }
+        active = try ProfileDeletion(engine: engine, userData: root.path, arguments: arguments, checkScenario: nil)
+        active.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+        if scenario == "replaced" {
+            #expect(engine.resuming && files.fileExists(atPath: folder.path))
+            engine.finish?(.blocked, "The profile directory changed.")
+            #expect(active.pending?.directory == name)
+            return
+        }
+        #expect(engine.resuming && engine.begin?() == true)
+    } else {
+        active = deletion
+    }
+    engine.finish?(.completed, nil)
+    #expect(active.pending == nil)
+    #expect(active.state == .deleted(name, "Work"))
+    #expect(active.session.queue.sync { active.session.store?.confirmedProfileDirectories() } == [name])
+}
+
 @Test @MainActor
 func profileDeletionResumesThePersistedIntentAtStartup() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -72,7 +140,7 @@ func profileDeletionResumesThePersistedIntentAtStartup() throws {
     #expect(engine.resuming && engine.requested == startup.pending)
     #expect(engine.begin?() == true)
     engine.finish?(.completed, nil)
-    #expect(startup.state == .deleted("Unused"))
+    #expect(startup.state == .deleted("Unused", "Unused"))
     let reopened = try ProfileDeletion(engine: engine, userData: directory.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
     #expect(reopened.pending == nil)
     #expect(engine.blocked == ["Unused"])
@@ -180,7 +248,7 @@ func profileDeletionCancelsBeforeBeginAndRetriesAfterFinishFailure() throws {
     try deletion.retry()
     #expect(engine.begin?() == true)
     engine.finish?(.completed, nil)
-    #expect(deletion.state == .deleted("Unused") && deletion.pending == nil)
+    #expect(deletion.state == .deleted("Unused", "Unused") && deletion.pending == nil)
     #expect(store?.blockedProfileDirectories() == ["Unused"])
 }
 
@@ -217,7 +285,7 @@ func profileDeletionWithUnverifiedDirectoryCanBeCanceled(registered: Bool) throw
     try deletion.confirm(next)
     #expect(engine.begin?() == true)
     engine.finish?(.completed, nil)
-    #expect(deletion.state == .deleted(target))
+    #expect(deletion.state == .deleted(target, target))
 }
 
 @Test @MainActor

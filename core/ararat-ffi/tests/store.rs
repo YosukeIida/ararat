@@ -344,7 +344,7 @@ fn profile_deletion_resumes_after_reopen_and_keeps_the_workspace_items_and_journ
     assert!(!journals("tab-spec").is_empty() && db.pending_profile_deletion().is_some());
     assert_eq!(extensions("Default"), 1);
     conn.execute_batch("DROP TRIGGER fail_profile_finish").unwrap();
-    db.finish_profile_deletion("Default".into()).unwrap();
+    assert_eq!(db.finish_profile_deletion("Default".into()).unwrap(), "Same name");
     db.finish_profile_deletion("Default".into()).unwrap();
     assert_eq!((extensions("Default"), extensions("Profile 1")), (0, 1));
     assert!(stale.rename_profile("w".into(), "Default".into(), "Late write".into()).is_err());

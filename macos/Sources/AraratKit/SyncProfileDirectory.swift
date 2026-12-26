@@ -3,6 +3,27 @@ import Foundation
 package enum SyncProfileDirectory {
     package static func newName() -> String { "Sync-" + UUID().uuidString }
 
+    package static func removeUnopened(_ name: String, in root: URL, registered: [String]) throws {
+        let failure = CoreError.Store(message: "The profile directory could not be verified.")
+        guard let id = UUID(uuidString: String(name.dropFirst(5))) else { return }
+        guard name == "Sync-" + id.uuidString else { throw failure }
+        let matches = registered.filter { $0.caseInsensitiveCompare(name) == .orderedSame }
+        if matches == [name] { return }
+        guard matches.isEmpty else { throw failure }
+        let fd = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else { throw failure }
+        defer { close(fd) }
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            .filter { $0.caseInsensitiveCompare(name) == .orderedSame }
+        if entries.isEmpty { return }
+        var info = stat()
+        guard entries == [name], fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_mode & S_IFMT == S_IFDIR else { throw failure }
+        guard unlinkat(fd, name, AT_REMOVEDIR) == 0 else {
+            throw CoreError.Store(message: "Files remain in a directory Chromium does not recognize.")
+        }
+    }
+
     private static func unused(_ name: String, in root: URL, registered: [String]) throws -> URL {
         guard name.hasPrefix("Sync-"), UUID(uuidString: String(name.dropFirst(5))) != nil,
               !registered.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else {
