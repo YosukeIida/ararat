@@ -1,46 +1,28 @@
 import AppKit
 import SwiftUI
 
-final class NameFormatter: Formatter {
-    static let limit = 4096
+class NameField: NSTextField {
+    private static let limit = 4096
 
-    override func string(for value: Any?) -> String? { value as? String }
-
-    override func getObjectValue(_ value: AutoreleasingUnsafeMutablePointer<AnyObject?>?, for string: String,
-                                 errorDescription: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
-        value?.pointee = string as NSString
-        return true
+    private func prefix(_ text: String, fitting bytes: Int) -> String {
+        var remaining = bytes
+        return String(text.prefix { character in
+            remaining -= character.utf8.count
+            return remaining >= 0
+        })
     }
 
-    override func isPartialStringValid(_ partial: AutoreleasingUnsafeMutablePointer<NSString>,
-                                       proposedSelectedRange selection: NSRangePointer?,
-                                       originalString original: String, originalSelectedRange previous: NSRange,
-                                       errorDescription: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
-        let text = partial.pointee as String
-        let excess = text.utf8.count - Self.limit
-        guard excess > 0, text.utf8.count > original.utf8.count else { return true }
-        let inserted = selection?.pointee.location ?? partial.pointee.length
-        let head = partial.pointee.substring(to: inserted), tail = partial.pointee.substring(from: inserted)
-        let room = max(0, Self.limit - tail.utf8.count)
-        var kept = head.utf8.prefix(room).endIndex
-        while kept > head.startIndex, head.rangeOfComposedCharacterSequence(at: kept).lowerBound != kept {
-            kept = head.rangeOfComposedCharacterSequence(at: kept).lowerBound
-        }
-        let start = String(head[..<kept])
-        partial.pointee = (start + tail) as NSString
-        selection?.pointee = NSRange(location: (start as NSString).length, length: 0)
+    @objc(textView:shouldChangeTextInRange:replacementString:)
+    func textView(_ editor: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+        guard let replacementString, !replacementString.isEmpty, !editor.hasMarkedText() else { return true }
+        let current = editor.string
+        let replaced = (current as NSString).substring(with: range).utf8.count
+        let room = Self.limit - current.utf8.count + replaced
+        guard replacementString.utf8.count > room else { return true }
+        let kept = prefix(replacementString, fitting: room)
+        if !kept.isEmpty { editor.insertText(kept, replacementRange: range) }
         return false
     }
-}
-
-class NameField: NSTextField {
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        formatter = NameFormatter()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
 }
 
 struct SettingsNameField: NSViewRepresentable {
