@@ -351,20 +351,6 @@ impl LogState {
         Ok(())
     }
 
-    pub(in crate::sync) fn save_receipt(
-        &self,
-        tx: &Transaction<'_>,
-        dot: wire::Dot,
-        changed: &BTreeSet<Key>,
-        raw: &[u8],
-    ) -> Result<()> {
-        tx.execute(
-            "INSERT INTO sync_log VALUES (?1,?2,?3)",
-            params![coordinate(dot), encode(&self.proofs[&dot])?, raw],
-        )?;
-        self.save_rows(tx, Some(changed))
-    }
-
     pub(in crate::sync) fn save_cut(
         &self,
         tx: &Transaction<'_>,
