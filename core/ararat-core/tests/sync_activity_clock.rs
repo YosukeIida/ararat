@@ -271,3 +271,15 @@ fn an_uncorrected_writer_and_a_corrected_one_stop_sending() {
         assert_eq!(world.macs[0].shared(), world.macs[1].shared());
     }
 }
+
+#[test]
+fn the_timer_reads_activity_that_was_sent_before_the_workspace_reloads() {
+    let mut world = World::new(2);
+    let id = open(&mut world, 0, "https://used.test", -2 * DAY);
+    open(&mut world, 0, "https://shown.test", -2 * DAY);
+    let stale = world.macs[0].workspace.clone();
+    world.settle().unwrap();
+    world.macs[0].workspace = stale;
+    tick(&mut world, 0, -2 * DAY).unwrap();
+    assert!(!world.macs[0].workspace.is_archived(&id));
+}

@@ -252,7 +252,16 @@ impl crate::storage::Store {
                 .is_ok_and(|image| image.is_some()).then_some(now)));
         };
         let relay_now = sample.relay_millis;
-        for (id, (recorded, settled)) in self.sync_transaction(move |tx| pending_activity(tx, &sample))? {
+        let (stored, pending) = self.sync_transaction(move |tx| {
+            let stored = tx.prepare("SELECT id, CAST(body AS INTEGER) FROM records WHERE kind='last_selected'")?
+                .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+                .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
+            Ok((stored, pending_activity(tx, &sample)?))
+        })?;
+        for (id, at) in stored {
+            if let Some(shown) = local.last_selected.get_mut(&id) { *shown = at; }
+        }
+        for (id, (recorded, settled)) in pending {
             if let Some(at) = local.last_selected.get_mut(&id).filter(|at| **at / 60_000 == recorded) {
                 *at = settled * 60_000;
             }
