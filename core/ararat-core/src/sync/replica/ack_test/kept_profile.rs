@@ -491,6 +491,17 @@ fn invitation_and_recovery_are_atomic_across_activation() -> Result<()> {
         if stage == "pin" {
             *pins.fail.lock().unwrap() = true;
         }
+        if stage == "done" {
+            let id = base.selected("w").unwrap().to_owned();
+            let mut page = base.items[&id].clone();
+            let crate::model::ItemKind::Tab { saved_title, .. } = &mut page.kind else { unreachable!() };
+            *saved_title = Some("New page title".into());
+            store.write_confirmed(vec![
+                crate::model::Op::Put(crate::model::Record::Item(page)),
+                crate::model::Op::Put(crate::model::Record::LastSelected { item: id, at: 1_900_000_000_000 }),
+            ])?;
+            assert!(store.replica_backup_matches(&backup)?);
+        }
         if matches!(stage, "INSERT" | "UPDATE") {
             db.execute_batch(&format!("CREATE TRIGGER stop BEFORE {stage} ON sync_replica BEGIN SELECT RAISE(ABORT,'stop'); END"))?;
         }
@@ -520,6 +531,11 @@ fn invitation_and_recovery_are_atomic_across_activation() -> Result<()> {
                 }
             }
             let view = open().replica_local()?;
+            if stage == "done" {
+                let id = base.selected("w").unwrap();
+                assert_eq!(view.last_selected[id] / 60_000, 1_900_000_000_000 / 60_000);
+                assert!(matches!(&view.items[id].kind, crate::model::ItemKind::Tab { saved_title: Some(t), .. } if t == "New page title"));
+            }
             assert_eq!(view.profile_bindings["Default"], target);
             assert_eq!(
                 view.retired_profiles.contains(&ProfileId([4; 16])),
@@ -893,6 +909,25 @@ fn a_folder_that_cannot_move_in_one_send_is_not_approvable() -> Result<()> {
             count + 2
         );
     }
+    Ok(())
+}
+
+#[test]
+fn kept_approval_survives_activity_and_page_titles_but_not_a_rename() -> Result<()> {
+    let mut base = workspace();
+    let tab = base.selected("w").unwrap().to_owned();
+    let (prior, remote) = states(&base, &retire(&base))?;
+    let preview = |w: &Workspace, c: &Choices| replica_preview([1; 16], w, c, &remote, Some(&prior));
+    let approved = preview(&base, &answer(7))?;
+    assert!(approved.ready());
+    let approval = |w: &Workspace| preview(w, &approved.choices).map(|p| p.approved_content);
+    *base.last_selected.entry(tab.clone()).or_default() += 120_000;
+    assert_eq!(approval(&base)?, approved.approved_content);
+    let crate::model::ItemKind::Tab { saved_title, .. } = &mut base.items.get_mut(&tab).unwrap().kind else { unreachable!() };
+    *saved_title = Some("Page updated".into());
+    assert_eq!(approval(&base)?, approved.approved_content);
+    base.rename_tab(&tab, "My name").unwrap();
+    assert_ne!(approval(&base)?, approved.approved_content);
     Ok(())
 }
 

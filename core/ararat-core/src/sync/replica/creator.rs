@@ -45,7 +45,7 @@ pub struct Creator<'a> {
 
 fn version(local: &Workspace) -> Result<Digest> {
     let bindings: BTreeMap<_, _> = local.profile_bindings.iter().collect();
-    Ok(digest(&pack(&(records::project(local)?, bindings))?))
+    Ok(digest(&pack(&(initial::review_version(&records::project(local)?, None)?, bindings))?))
 }
 
 impl<'a> Creator<'a> {
@@ -107,11 +107,11 @@ impl<'a> Creator<'a> {
         })
     }
 
-    fn review(&self, backup: &Path, choices: &Choices) -> Result<(Preview, Digest, Option<State>)> {
-        self.review_at(backup, choices, self.pin.hash())
+    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<State>)> {
+        self.review(backup, choices, head, None)
     }
 
-    pub(super) fn review_at(&self, backup: &Path, choices: &Choices, head: Digest) -> Result<(Preview, Digest, Option<State>)> {
+    fn review(&self, backup: &Path, choices: &Choices, head: Digest, current: Option<&Workspace>) -> Result<(Preview, Digest, Option<State>)> {
         let db = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let local = storage::load(&db)?;
         let previous = if installed(&db)? {
@@ -127,7 +127,7 @@ impl<'a> Creator<'a> {
             None
         };
         let baseline = version(&local)?;
-        let mut preview = initial::replica_preview(self.group, &local, choices, &self.state, previous.as_ref())?;
+        let mut preview = initial::replica_preview(self.group, current.unwrap_or(&local), choices, &self.state, previous.as_ref())?;
         preview.approved_content = digest(&pack(&(
             head,
             self.pairing.map(|(anchor, _)| anchor),
@@ -139,7 +139,7 @@ impl<'a> Creator<'a> {
     }
 
     pub fn preview(&self, backup: &Path, choices: &Choices) -> Result<Preview> {
-        Ok(self.review(backup, choices)?.0)
+        Ok(self.review_at(backup, choices, self.pin.hash())?.0)
     }
 
     pub fn install(
@@ -155,7 +155,8 @@ impl<'a> Creator<'a> {
     pub(super) fn install_as(
         self, store: &Store, backup: &Path, choices: &Choices, approval: Digest, recovery: Option<&[Device]>,
     ) -> Result<()> {
-        let (mut preview, baseline, previous) = self.review(backup, choices)?;
+        let current = store.replica_local()?;
+        let (mut preview, baseline, previous) = self.review(backup, choices, self.pin.hash(), Some(&current))?;
         let recovering = recovery.is_some();
         let change = if recovering { Change::Recover } else { Change::Install };
         let changed = || if self.pairing.is_some() || recovering {
@@ -166,7 +167,7 @@ impl<'a> Creator<'a> {
         if matches!(self.pairing, Some((_, None))) {
             return Err(changed());
         }
-        if !preview.ready() || preview.approved_content != approval {
+        if version(&current)? != baseline || !preview.ready() || preview.approved_content != approval {
             return Err(changed());
         }
         let seconds = self.client.fresh_time()?;
@@ -241,7 +242,9 @@ impl<'a> Creator<'a> {
         let state = replica.state().clone();
         let result = replica.persist_anchored(change, independent.clone(), |tx| {
             let local = storage::load(tx)?;
-            if installed(tx)? != prior || store.sync_enabled() || version(&local)? != baseline {
+            if installed(tx)? != prior || store.sync_enabled() || local.profile_bindings != current.profile_bindings
+                || records::project(&local)? != records::project(&current)?
+            {
                 return Err(changed());
             }
             if let Some((_, Some(roster))) = self.pairing {

@@ -1360,11 +1360,6 @@ fn preview_state(
         &markers,
         remote_version,
     ))?);
-    let approved_content = if choices.kept.is_empty() {
-        approved_content
-    } else {
-        digest(&serde_json::to_vec(&(approved_content, &batches))?)
-    };
     let rebound = mapping
         .record_profiles
         .keys()
