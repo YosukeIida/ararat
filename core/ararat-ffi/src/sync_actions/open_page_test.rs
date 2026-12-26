@@ -119,7 +119,7 @@ fn deleted_page_with_a_held_title_reopens_once_after_restart() {
     assert_eq!(drain(&b, &other, &joined), 1);
     drop(b);
     a.archive_item(w(), id.clone()).unwrap();
-    a.delete_archive_row(w(), id.clone()).unwrap();
+    a.delete_archive_item(w(), id.clone()).unwrap();
     advance(61_000);
     assert_eq!(drain(&a, &mac, &group), 0);
     let b = open(&dir.join("b.sqlite"), other.clone());
