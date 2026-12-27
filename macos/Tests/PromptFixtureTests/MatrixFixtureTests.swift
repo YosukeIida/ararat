@@ -1387,6 +1387,44 @@ func switchingBackRestoresTheDefaultTabWhenItsOpenReplyWasDelayed() async throws
     #expect(runtime.snapshot.selectedId == first)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func returningToALiveTabUpdatesTheSidebarWhileAnotherProfileIsOpening(revealTab: Bool) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "profiles", card: NSView(), seedProfiles: true)
+    defer { engine.shutdown() }
+    let (fake, host) = matrixFake()
+    var sidebar: WorkspaceSnapshot?
+    engine.onSnapshot = { sidebar = $0 }
+    engine.attach(host)
+    try await matrixWait { sidebar?.shownSpaceId == "default" }
+    let first = try #require(sidebar?.spaces.first(where: { $0.id == "default" })?.today.first)
+    engine.select(id: first.id, url: try #require(first.url))
+    try await matrixWait { fake.opened.count == 1 }
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "profiles", epoch: 1, rev: 0, command: fake.opened[0]))
+    try await matrixWait { sidebar?.selectedId == first.id && !engine.hasPendingSelectionForCheck }
+
+    fake.deferOpen = true
+    engine.windowHost(host, showProfile: "Profile 1")
+    try await matrixWait { !fake.pendingOpens.isEmpty }
+    try #require(sidebar?.shownSpaceId == "named")
+    if revealTab {
+        let tab = try #require(fake.entries.first) as! any ARTabAPI
+        #expect(engine.windowHost(host, revealTab: tab))
+    } else {
+        engine.windowHost(host, showProfile: "Default")
+    }
+    #expect(fake.shownProfile == "Default")
+    #expect(sidebar?.shownSpaceId == "default")
+    #expect(sidebar?.selectedId == first.id)
+    #expect(fake.pendingOpens.isEmpty)
+    if !revealTab {
+        try await matrixWait { !fake.activated.isEmpty }
+        #expect(fake.active == first.id)
+    }
+}
+
 @Test @MainActor
 func selectingSplitOpensSiblingInBackgroundAndProjectsBothFrames() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

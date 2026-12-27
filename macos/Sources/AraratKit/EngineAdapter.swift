@@ -1343,15 +1343,16 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public func windowHost(_ host: any ARWindowHostAPI, revealTab tab: any ARTabAPI) -> Bool {
         guard !selectionClosed, !host.isClosing(), !host.isClosingAll(), let item = tab.itemId else { return false }
         let live = tab.liveId
+        func ownsTab() -> Bool { store?.liveTab(item: item) == live && store?.liveWindow(item: item) == windowID }
+        guard queue.sync(execute: ownsTab) else { return false }
+        invalidateSelection()
         do {
             let snapshot: WorkspaceSnapshot? = try queue.sync {
-                guard let store, store.liveTab(item: item) == live, store.liveWindow(item: item) == windowID,
-                      let space = store.itemSpace(itemId: item) else { return nil }
+                guard let store, ownsTab(), let space = store.itemSpace(itemId: item) else { return nil }
                 return try store.showSpaceSelectingTab(windowId: windowID, spaceId: space, itemId: item)
             }
             guard let snapshot, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
                   host.setProfileDirectory(space.profileName) else { return false }
-            invalidateSelection()
             MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
             return true
         } catch { report(error); return false }
@@ -1363,19 +1364,14 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             MainActor.assumeIsolated { onQuitProfileSwitch?() }
             return
         }
-        let snapshot: WorkspaceSnapshot? = queue.sync {
-            do {
-                guard let store = self.store,
-                      let space = store.recentSpaceForProfile(windowId: self.windowID, profile: profile == "Default" ? .default : .named(profile)) else { return nil }
-                return try store.showSpaceSelecting(windowId: self.windowID, spaceId: space)
-            } catch {
-                self.report(error)
-                return nil
-            }
-        }
-        guard let snapshot else { return }
+        guard let spaceID = queue.sync(execute: {
+            store?.recentSpaceForProfile(windowId: windowID, profile: profile == "Default" ? .default : .named(profile))
+        }) else { return }
         invalidateSelection()
-        guard host.setProfileDirectory(profile) else { return }
+        let snapshot: WorkspaceSnapshot?
+        do { snapshot = try queue.sync { try store?.showSpaceSelecting(windowId: windowID, spaceId: spaceID) } }
+        catch { report(error); return }
+        guard let snapshot, host.setProfileDirectory(profile) else { return }
         MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
         if let id = snapshot.selectedId,
            let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
