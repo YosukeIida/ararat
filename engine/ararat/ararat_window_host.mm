@@ -104,6 +104,10 @@
 #include "components/crx_file/crx_verifier.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/storage/storage_notification_service_impl.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/views/media_router/media_remoting_dialog_view.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "base/metrics/statistics_recorder.h"
@@ -1081,6 +1085,17 @@ void AraratInstallWindowFactory() {
     if (!item) return {};
     title = base::SysNSStringToUTF16(item.title);
     return base::BindOnce(^{ [NSApp sendAction:item.action to:item.target from:item]; });
+  };
+  g_ararat_show_storage_pressure = [](BrowserWindowInterface* browser) -> bool {
+    for (auto* core : AraratHosts()) {
+      if (!core->window() || core->window()->browser() != browser) continue;
+      ARWindowHost* host = (__bridge ARWindowHost*)core->owner();
+      id<ARWindowHostDelegate> delegate = host.delegate;
+      return !host.isClosing && !host.isClosingAll && host.window.isVisible && !host.window.isMiniaturized &&
+             [delegate respondsToSelector:@selector(windowHost:showToast:)] &&
+             [delegate windowHost:host showToast:@"Low disk space. Free up space and try again."];
+    }
+    return false;
   };
   g_ararat_create_browser_window = &AraratCreateBrowserWindowForPendingHost;
   g_ararat_devtools_changed = [](content::WebContents* inspected, content::WebContents*) {
@@ -3343,6 +3358,48 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
         completion(result.is_string() ? [NSString stringWithUTF8String:result.GetString().c_str()] : @"");
       }));
 }
+- (void)checkNewTabPageReady:(void (^)(BOOL))completion {
+  auto* flags = base::CommandLine::ForCurrentProcess();
+  auto* page = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
+  if (!page || page->GetLastCommittedURL() != chrome::ChromeUINewTabPageURLAsGURL() ||
+      (flags->GetSwitchValueASCII("ararat-check") != "urlfield" &&
+       flags->GetSwitchValueASCII("ararat-screen") != "urlfield")) {
+    completion(NO);
+    return;
+  }
+  page->GetPrimaryMainFrame()->ExecuteJavaScript(
+      u"document.documentElement.getAttribute('lazy-loaded') === 'true'",
+      base::BindOnce(^(base::Value value) { completion(value.is_bool() && value.GetBool()); }));
+}
+
+- (BOOL)checkStoragePressure {
+  auto* flags = base::CommandLine::ForCurrentProcess();
+  if (flags->GetSwitchValueASCII("ararat-check") != "toasts" &&
+      flags->GetSwitchValueASCII("ararat-screen") != "toasts") return NO;
+  StorageNotificationServiceImpl service;
+  auto key = blink::StorageKey::CreateFirstParty(url::Origin::Create(GURL("https://storage.invalid")));
+  {
+    base::AutoReset unavailable(&g_ararat_show_storage_pressure, nullptr);
+    service.MaybeShowStoragePressureNotification(key);
+    if (!service.GetLastSentAtForTesting().is_null()) return NO;
+  }
+  service.MaybeShowStoragePressureNotification(key);
+  service.MaybeShowStoragePressureNotification(key);
+  return !service.GetLastSentAtForTesting().is_null();
+}
+
+- (BOOL)checkMediaRemoting {
+  auto* flags = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || (flags->GetSwitchValueASCII("ararat-check") != "toasts" &&
+                    flags->GetSwitchValueASCII("ararat-screen") != "toasts")) return NO;
+  auto* active = browser_->GetTabStripModel()->GetActiveWebContents();
+  if (!active || GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(active) != browser_) return NO;
+  __block bool denied = false;
+  media_router::MediaRemotingDialogCoordinatorViews dialog(active);
+  bool shown = dialog.Show(base::BindOnce(^(bool allowed) { denied = !allowed; }));
+  return !shown && !dialog.IsShowing() && denied;
+}
+
 - (BOOL)checkAutoSignInToast {
   if (!browser_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "copy-menu")
     return NO;

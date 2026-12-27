@@ -309,8 +309,12 @@ final class LittleWindowController: NSObject, NSPopoverDelegate, NSMenuDelegate 
     }
 
     func showLinkCopied() {
-        showToast(ToastPresentation.linkCopied, showsLinkIcon: true)
-        ToastPresentation.announce(ToastPresentation.linkCopied, from: toast, checking: checkToastAnnouncement)
+        showAnnouncedToast(ToastPresentation.linkCopied, showsLinkIcon: true)
+    }
+
+    func showAnnouncedToast(_ message: String, showsLinkIcon: Bool = false) {
+        showToast(message, showsLinkIcon: showsLinkIcon)
+        ToastPresentation.announce(message, from: toast, checking: checkToastAnnouncement)
     }
 
     private func showToast(_ message: String, showsLinkIcon: Bool = false) {

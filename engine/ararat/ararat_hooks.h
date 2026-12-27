@@ -62,6 +62,7 @@ class BrowserWindowInterface;
 class BrowserWindow;
 extern BrowserWindow* (*g_ararat_create_browser_window)(
     BrowserWindowInterface*);
+extern bool (*g_ararat_show_storage_pressure)(BrowserWindowInterface*);
 extern bool (*g_ararat_is_window)(BrowserWindowInterface*);
 extern bool (*g_ararat_is_shown_browser)(BrowserWindowInterface*);
 extern BrowserWindowInterface* g_ararat_empty_menu_browser;

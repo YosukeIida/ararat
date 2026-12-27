@@ -1,0 +1,192 @@
+--- a/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc
++++ b/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc
+@@ -198,9 +198,9 @@
+     content::WebContents* web_contents) {
+ #if !BUILDFLAG(IS_ANDROID)
+   auto* browser_interface = webui::GetBrowserWindowInterface(web_contents);
+-  if (!browser_interface || SidePanelUI::From(browser_interface)
+-                                ->IsSidePanelEntryShowing(SidePanelEntryKey(
+-                                    SidePanelEntryId::kCustomizeChrome))) {
++  auto* panel = browser_interface ? SidePanelUI::From(browser_interface) : nullptr;
++  if (!panel || panel->IsSidePanelEntryShowing(
++                    SidePanelEntryKey(SidePanelEntryId::kCustomizeChrome))) {
+     return;
+   }
+ 
+--- a/chrome/browser/storage/storage_notification_service_impl.cc
++++ b/chrome/browser/storage/storage_notification_service_impl.cc
+@@ -64,7 +64,9 @@
+   }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+-  ShowStoragePressureBubble(storage_key.origin());
++  if (!ShowStoragePressureBubble(storage_key.origin())) {
++    return;
++  }
+ #endif
+   disk_pressure_notification_last_sent_at_ = base::TimeTicks::Now();
+ }
+--- a/chrome/browser/ui/storage_pressure_bubble.h
++++ b/chrome/browser/ui/storage_pressure_bubble.h
+@@ -8,6 +8,6 @@
+ #include "url/origin.h"
+ 
+ // Shows a BubbleView that alerts the user about storage pressure.
+-void ShowStoragePressureBubble(const url::Origin& origin);
++bool ShowStoragePressureBubble(const url::Origin& origin);
+ 
+ #endif  // CHROME_BROWSER_UI_STORAGE_PRESSURE_BUBBLE_H_
+--- a/chrome/browser/ui/views/media_router/media_remoting_dialog_view.cc
++++ b/chrome/browser/ui/views/media_router/media_remoting_dialog_view.cc
+@@ -4,17 +4,19 @@
+ 
+ #include "chrome/browser/ui/views/media_router/media_remoting_dialog_view.h"
+ 
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/media_router/media_router_ui_service.h"
+ #include "chrome/browser/ui/toolbar/cast/cast_toolbar_button_controller.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+-#include "chrome/browser/ui/views/frame/browser_view.h"
+-#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
++#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/media_router/common/pref_names.h"
+ #include "components/prefs/pref_service.h"
++#include "content/public/browser/web_contents.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/mojom/dialog_button.mojom.h"
+@@ -38,18 +40,18 @@
+     PermissionCallback permission_callback) {
+   CHECK(permission_callback, base::NotFatalUntil::M162);
+ 
+-  Hide();  // Close the previous dialog if it is still showing.
+-
+   BrowserWindowInterface* const browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents_);
+-  if (!browser) {
++  auto* provider = ToolbarButtonProvider::From(browser);
++  auto* actions = provider ? provider->GetPinnedToolbarActions() : nullptr;
++  auto anchor = actions ? actions->GetBubbleAnchor(kActionRouteMedia)
++                        : views::BubbleAnchor();
++  if (anchor.IsNull()) {
+     std::move(permission_callback).Run(false);
+     return false;
+   }
+-  auto anchor = BrowserView::GetBrowserViewForBrowser(browser)
+-                    ->toolbar_button_provider()
+-                    ->GetPinnedToolbarActions()
+-                    ->GetBubbleAnchor(kActionRouteMedia);
++
++  Hide();
+   Profile* const profile =
+       Profile::FromBrowserContext(web_contents_->GetBrowserContext());
+   PrefService* const pref_service = profile->GetPrefs();
+--- a/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc
++++ b/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc
+@@ -11,7 +11,6 @@
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/storage_pressure_bubble.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+-#include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+ #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -23,7 +22,10 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/label.h"
+ #include "ui/views/layout/box_layout.h"
++
++bool (*g_ararat_show_storage_pressure)(BrowserWindowInterface*) = nullptr;
+ 
+ namespace {
+ 
+@@ -33,24 +35,28 @@
+ }  // namespace
+ 
+ // static
+-void ShowStoragePressureBubble(const url::Origin& origin) {
+-  StoragePressureBubbleView::ShowBubble(origin);
++bool ShowStoragePressureBubble(const url::Origin& origin) {
++  return StoragePressureBubbleView::ShowBubble(origin);
+ }
+ 
+-void StoragePressureBubbleView::ShowBubble(const url::Origin& origin) {
++bool StoragePressureBubbleView::ShowBubble(const url::Origin& origin) {
+   BrowserWindowInterface* const bwi =
+       GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+   if (!bwi) {
+-    return;
++    return false;
+   }
+ 
+-  auto* browser_view = BrowserView::GetBrowserViewForBrowser(bwi);
+-  auto* control = browser_view->toolbar_button_provider()->GetAppMenuControl();
++  auto* provider = ToolbarButtonProvider::From(bwi);
++  if (!provider) {
++    return g_ararat_show_storage_pressure && g_ararat_show_storage_pressure(bwi);
++  }
++  auto* control = provider->GetAppMenuControl();
+   views::BubbleAnchor anchor =
+       control ? control->GetAnchor() : views::BubbleAnchor();
+   StoragePressureBubbleView* bubble =
+       new StoragePressureBubbleView(anchor, bwi, origin);
+   views::BubbleDialogDelegateView::CreateBubble(bubble)->Show();
++  return true;
+ }
+ 
+ StoragePressureBubbleView::StoragePressureBubbleView(
+--- a/chrome/browser/ui/views/storage/storage_pressure_bubble_view.h
++++ b/chrome/browser/ui/views/storage/storage_pressure_bubble_view.h
+@@ -16,7 +16,7 @@
+   METADATA_HEADER(StoragePressureBubbleView, views::BubbleDialogDelegateView)
+ 
+  public:
+-  static void ShowBubble(const url::Origin& origin);
++  static bool ShowBubble(const url::Origin& origin);
+ 
+  private:
+   StoragePressureBubbleView(views::BubbleAnchor anchor,
+--- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc
++++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc
+@@ -882,7 +882,9 @@
+ 
+   auto* footer_controller =
+       new_tab_footer::NewTabFooterController::From(browser);
+-  CHECK(footer_controller);
++  if (!footer_controller) {
++    return;
++  }
+   OnFooterVisibilityUpdated(footer_controller->GetFooterVisible(web_contents_));
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ }
+@@ -1212,7 +1214,9 @@
+ 
+   auto* footer_controller =
+       new_tab_footer::NewTabFooterController::From(browser);
+-  CHECK(footer_controller);
++  if (!footer_controller) {
++    return;
++  }
+   footer_controller_observation_.Observe(footer_controller);
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ }
+--- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.cc
++++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.cc
+@@ -560,7 +560,9 @@
+ 
+   auto* footer_controller =
+       new_tab_footer::NewTabFooterController::From(browser);
+-  CHECK(footer_controller);
++  if (!footer_controller) {
++    return;
++  }
+   footer_controller_observation_.Observe(footer_controller);
+ #endif
+ }
