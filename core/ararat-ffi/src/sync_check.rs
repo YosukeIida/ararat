@@ -153,6 +153,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn repair_after_restoring_a_pre_sync_database_allows_setup_and_keeps_edits() {
+        use crate::sync_actions::{SyncDeployment, SyncLocalDamage};
+        for version in [8, 12] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("workspace.sqlite");
+            let slot = Arc::new(Slot::default());
+            let open = || WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
+            let store = open();
+            store.create_space_in_profile("w".into(), "Kept".into(), "kept".into(), "Default".into()).unwrap();
+            drop(store);
+            rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", version).unwrap();
+            drop(fixture(temp.path().join("live.sqlite").display().to_string(), slot.clone()).unwrap());
+            let store = open();
+            assert!(!store.replica_active());
+            assert_eq!(store.replica_damage(None).unwrap(), Some(SyncLocalDamage::State));
+            assert!(slot.pin_read().unwrap().is_some());
+            assert!(store.repair_replica(None, SyncLocalDamage::State).unwrap());
+            *slot.0.lock().unwrap() = None;
+            let deployment = SyncDeployment { origin: "https://relay.test".into(), generation: GENERATION.to_vec(), operator: public_key(&DEVICE_SEED).to_vec() };
+            store.prepare_creation(deployment, temp.path().join("backup.sqlite").display().to_string(), "{}".into(), None, None).unwrap();
+            assert!(store.store.replica_local().unwrap().spaces.iter().any(|space| space.id == "kept"));
+        }
+    }
+
+    #[test]
     fn clear_archive_does_not_wait_for_a_running_replica_sync() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("workspace.sqlite");

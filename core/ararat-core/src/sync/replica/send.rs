@@ -636,9 +636,7 @@ impl Image {
             let entries = groups
                 .get_mut(&name)
                 .ok_or_else(|| invalid("Missing resulting item"))?;
-            let deleted = entries
-                .iter()
-                .any(|e| e.operation.key.kind == *kind && e.operation.verb == Verb::Delete);
+            let deleted = row_deleted(kind, entries.iter());
             if deleted {
                 entries.retain(|e| e.operation.verb == Verb::Delete);
             }
@@ -1747,6 +1745,34 @@ fn sent_item(packet: &Prepared, keys: &ItemKeys, id: &str) -> Result<records::It
         state.entries.entry(entry.operation.key.clone()).or_default().push(entry);
     }
     Ok(serde_json::from_slice(state.winning()[&Key::v1("item", id)].operation.body.as_ref().unwrap())?)
+}
+
+#[test]
+fn shortcut_reset_sends_the_newer_value_unchanged() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    let pins = ack_test::Pins::default();
+    ack_test::install(&db, &pins)?;
+    let mut mac = Replica::open(&db, &pins)?;
+    let keys = ItemKeys::new(&[1; 32], [42; 16], 1);
+    let mut local = Workspace::default();
+    local.set_key_binding("new_tab", None).unwrap();
+    let mut publish = changes(&Workspace::default(), &local, &BTreeSet::new(), None)?.unwrap();
+    let key = Key::v1("key_binding", "new_tab");
+    let newer = Key { schema: 2, ..key.clone() };
+    publish.ops.push(Operation {
+        key: newer.clone(), verb: Verb::Put, body: Some(br#"{ "key": "F5" }"#.to_vec()),
+    });
+    publish.before.push(None);
+    apply_shared_edit(&mut mac, &keys, &publish, 100)?;
+    let mut reset = local.clone();
+    reset.reset_all_key_bindings();
+    let edit = changes(&local, &reset, &BTreeSet::new(), None)?.unwrap();
+    let packet = mac.image.build(&keys, Some(&[45; 32]), &mac.image.pin.manifest()?, &edit, 101, None)?.unwrap();
+    assert!(!fields(&tuple::<2>(&list(&packet.writes)?[0])?[1])?.3);
+    let entries = sent_entries(&packet, &keys, keys.name(&key.kind, &key.id))?;
+    assert!(entries.contains(&mac.image.state.entries[&newer][0]));
+    assert!(entries.iter().any(|e| e.operation.key == key && e.operation.verb == Verb::Delete));
+    Ok(())
 }
 
 #[test]

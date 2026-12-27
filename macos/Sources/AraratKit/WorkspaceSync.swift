@@ -419,6 +419,10 @@ public struct WorkspaceSyncStatus: Sendable {
             "This invitation was already used. Create a new invitation and try again."
         case "Invalid invitation":
             "The invitation is invalid. Create a new invitation and try again."
+        case "Missing signed retirement":
+            WorkspaceSyncStatus.keysReturned
+        case "This workspace already has sync credentials or an approved pairing.", "Cannot cancel installed device":
+            "The sync settings on this Mac changed. Check Sync settings before continuing. Your edits stay on this Mac."
         case "Sync must finish before adding another Mac":
             "Wait for sync to finish, then create a new invitation."
         case "Invalid invitation or eight-digit code":
@@ -436,6 +440,7 @@ public struct WorkspaceSyncStatus: Sendable {
 
     package static let historyConflict = "Sync stopped because the history conflicts with this Mac. Edits are saved here."
     package static let keysMissing = "This Mac doesn’t have the sync keys for this data. This can happen after you move to a new Mac. Your spaces, tabs and unsent edits stay on this Mac. To sync again, pair this Mac from another Mac in the group, or join with a recovery phrase."
+    package static let keysReturned = "This Mac’s previous sync settings are available again. Click Cancel Pairing to check them. Your unsent edits stay on this Mac."
     package var previousDevice: Data?
     package var earlierDevice: Data?
     package var phraseChanged = false
@@ -691,6 +696,16 @@ public final class WorkspaceSync: @unchecked Sendable {
     enum Cancellation: Codable {
         case pending(Data)
         case admitted(Data)
+
+        func matches(_ saved: SavedGroup) throws -> Bool {
+            switch self {
+            case .admitted(let credentials): return credentials == saved.credentials
+            case .pending(let device):
+                let candidate = try SyncDeviceAction.restorePairingCredential(bytes: device).candidate()
+                let id = try syncCredentialDevice(bytes: saved.credentials)
+                return try syncCandidateCode(candidate: candidate) == id.map { String(format: "%02x", $0) }.joined()
+            }
+        }
     }
 
     private struct SavedPair: Codable {
@@ -1101,9 +1116,35 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func retiredAfterReplacement(_ approved: Replacement?) throws -> Bool {
-        guard try store.replicaRetired() else { return false }
+        guard try store.replicaRetired() && !pairingKeysReturned() else { return false }
         guard let approved else { return true }
         return try store.activeReplicaReplacement() != approved.newDevice
+    }
+
+    private func pairingKeysReturned() throws -> Bool {
+        guard store.replicaActive() else { return false }
+        if try slot.read(.group) == nil {
+            guard try platform.pinRead() != nil else { return false }
+            if slot.hasSaved(.pairing), try slot.read(.rejoin) == nil { return true }
+        }
+        return try store.movedPairing()
+    }
+
+    private func checkPairingKeys() throws {
+        guard try pairingKeysReturned() else { return }
+        status.resumingPairing = true
+        if let data = try slot.read(.group) {
+            let saved = try JSONDecoder().decode(SavedGroup.self, from: data)
+            do {
+                try verifyRetirement(saved.credentials)
+                return
+            } catch CoreError.Store("Relay returned HTTP 404") {}
+        }
+        closePreview()
+        status.setupAvailable = false
+        status.error = WorkspaceSyncStatus.keysReturned
+        emit(.status(status))
+        throw invalid(WorkspaceSyncStatus.keysReturned)
     }
 
     private func canRejoinGroup() throws -> Bool {
@@ -1588,6 +1629,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         if slot.hasSaved(.rejoin) {
             guard force || ContinuousClock.now >= nextSync else { return }
             do {
+                try checkPairingKeys()
                 if try resumeRetirement() {
                     if let step = pendingJoin {
                         guard now >= joinRetry else { return }
@@ -1604,6 +1646,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 }
                 try finishRejoin()
             } catch {
+                if message(error) == WorkspaceSyncStatus.keysReturned { return }
                 if (try? store.replicaRetired()) == true || !findDamage(after: error) { pairingFailed(error) }
                 return
             }
@@ -1622,6 +1665,10 @@ public final class WorkspaceSync: @unchecked Sendable {
                     }
                     return
                 }
+            }
+            if pair == nil, status.error == WorkspaceSyncStatus.keysMissing,
+               (try? slot.read() != nil || platform.pinRead() != nil) == true {
+                status = WorkspaceSyncStatus()
             }
             if status.canRejoin || status.restoredWriter != nil { return }
             let installedGroup = try? savedGroup
@@ -1830,7 +1877,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.error = WorkspaceSyncStatus.groupRetired
             return nil
         }
-        if (try? store.replicaRetired()) == true {
+        if (try? retiredAfterReplacement(nil)) == true {
             markRetired()
         } else if message(error) == "Restored sync writer" {
             do {
@@ -2117,7 +2164,9 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         guard let backup else { throw invalid("The local backup is unavailable.") }
         let saved = SavedGroup(credentials: try action.credentialBytes(), backup: backup, creator: creator, replica: true)
+        if !creator { try checkPairingKeys() }
         let destination: SyncCredentialItem = try !creator && store.replicaRetired() ? .rejoin : .group
+        guard creator || !store.replicaActive() || destination == .rejoin else { throw invalid(WorkspaceSyncStatus.keysReturned) }
         try slot.save(JSONEncoder().encode(saved), as: destination)
         if creator {
             try slot.remove(.replacement)
@@ -2162,6 +2211,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func advanceJoin(_ step: JoinStep, now: ContinuousClock.Instant = .now) throws {
+        if slot.hasSaved(.rejoin) { try checkPairingKeys() }
         pendingJoin = nil
         status.retryInitialPreview = false
         do {
@@ -2836,21 +2886,29 @@ public final class WorkspaceSync: @unchecked Sendable {
         pairDeadline = .now.advanced(by: .seconds(min(reservation.expires - reservation.now, 300)))
     }
 
+    private func canCancelRejoin() throws -> Bool {
+        if store.replicaActive(), try slot.read(.rejoin) == nil { return true }
+        if try pairingKeysReturned() { return true }
+        if slot.activated { _ = try resumeRetirement() }
+        return try canRejoinGroup()
+    }
+
     public func cancelPairing() throws {
         if pair == nil || slot.hasSaved(.pairing) {
             let data = try slot.read(.pairing)
             if let data, let interrupted = try? JSONDecoder().decode(Cancellation.self, from: data) {
                 return try finishCancellation(interrupted)
             }
-            if slot.activated, slot.hasSaved(.rejoin) || data != nil { _ = try resumeRetirement() }
             let pending = try store.replicaActive() ? store.pendingReplicaInstallation() : nil
-            let rejoining = pending == nil && (slot.hasSaved(.rejoin) || data != nil) && (try? canRejoinGroup()) == true
+            let rejoining = try pending == nil && (slot.hasSaved(.rejoin) || data != nil) && canCancelRejoin()
             guard try rejoining || (platform.pinRead() == nil && (!store.replicaActive() || pending != nil)) else {
                 throw invalid("This Mac has already installed sync.")
             }
             let cancellation: Cancellation
             if let data {
-                let device = try JSONDecoder().decode(SavedPair.self, from: data).device
+                guard let device = try? JSONDecoder().decode(SavedPair.self, from: data).device else {
+                    throw invalid("Ararat couldn’t read the pending pairing on this Mac.")
+                }
                 if let pending {
                     let candidate = try SyncDeviceAction.restorePairingCredential(bytes: device).candidate()
                     guard try syncCandidateCode(candidate: candidate) == pending.map({ String(format: "%02x", $0) }).joined() else {
@@ -2881,20 +2939,21 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func finishCancellation(_ cancellation: Cancellation) throws {
+        var destination = SyncCredentialItem.group
         if store.replicaActive(), try store.pendingReplicaInstallation() == nil {
             let rejoining: Bool
             switch cancellation {
             case .admitted: rejoining = slot.hasSaved(.rejoin)
             case .pending: rejoining = true
             }
-            if rejoining && slot.activated { _ = try resumeRetirement() }
-            if try !rejoining || !canRejoinGroup() {
+            if try !rejoining || !canCancelRejoin() {
                 try slot.remove(.pairing)
                 status = WorkspaceSyncStatus()
                 nextSync = .now
                 stopPairing()
                 return
             }
+            destination = .rejoin
         }
         switch cancellation {
         case .pending(let device):
@@ -2902,9 +2961,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         case .admitted(let credentials):
             try store.cancelReplicaPairing(pairing: nil, group: credentials)
         }
-        let destination: SyncCredentialItem = try canRejoinGroup() ? .rejoin : .group
-        if let data = try slot.read(destination) {
-            let saved = try JSONDecoder().decode(SavedGroup.self, from: data)
+        if let saved = try slot.read(destination).map({ try JSONDecoder().decode(SavedGroup.self, from: $0) }),
+           try destination != .rejoin || cancellation.matches(saved) {
             try SyncReviewDraft.discard(backup: saved.backup)
             if let userData {
                 let registered = store.snapshot(windowId: "").profileDirectories + store.blockedProfileDirectories()
@@ -3058,7 +3116,18 @@ public final class WorkspaceSync: @unchecked Sendable {
             try finishCancellation(cancellation)
             return
         }
-        if try slot.hasSaved(.rejoin) || (slot.activated && !resumeRetirement()) {
+        if store.replicaActive() { status.resumingPairing = true }
+        try checkPairingKeys()
+        let admitted: Bool
+        do {
+            admitted = try slot.hasSaved(.rejoin) || (slot.read(.group) != nil && !resumeRetirement())
+        } catch where store.replicaActive() {
+            switch error {
+            case CoreError.Sync(_, .temporaryNetwork), CoreError.Sync(_, .relayBusy): throw error
+            default: throw invalid("Ararat couldn’t verify that this Mac can switch groups. Click Cancel Pairing to keep its previous sync settings. Your edits stay on this Mac.")
+            }
+        }
+        if admitted {
             try slot.remove(.pairing)
             status.resumingPairing = try slot.hasSaved(.rejoin) || platform.pinRead() == nil
             status.setupAvailable = status.resumingPairing

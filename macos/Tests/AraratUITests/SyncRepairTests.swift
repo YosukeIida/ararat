@@ -428,6 +428,275 @@ private func repairKeepsTheKeysOfAFinishedRejoin() async throws {
 }
 
 @Test @MainActor
+private func cancelledPairingDoesNotMeanThisMacWasRemoved() async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.platform.removePins()
+    await mac.tick()
+    #expect(mac.model.status.restoredWriter != nil && !mac.model.status.canRejoin)
+    #expect(mac.shown("sync-error") == nil)
+    #expect(try mac.slot.read() == group)
+    #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
+}
+
+private extension RepairMac {
+    func recordMovedPairing() throws {
+        let credentials = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group).credentials
+        let id = try syncCredentialDevice(bytes: credentials).map { String(format: "%02x", $0) }.joined()
+        let proof = "829820" + String(repeating: "00", count: 32) + "80"
+        try edit("INSERT INTO sync_retirement VALUES(1, X'\(id)', X'\(proof)')")
+    }
+}
+
+@Test @MainActor
+private func cancelPairingBeforeTheRosterArrivesKeepsTheOriginalKeys() async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    let pin = try mac.platform.pinRead()
+    let credentials = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group).credentials
+    let pending = try WorkspaceSync.approvedPair(
+        deployment: syncCredentialDeployment(bytes: credentials), rendezvous: Data(count: 16),
+        device: SyncDeviceAction.generate(), reservation: SyncReservedPairing(slot: Data(count: 16), expires: 400, now: 100),
+        message: Data([1]), backup: mac.path + ".backup")
+    try mac.slot.save(pending, as: .pairing)
+    await mac.tick()
+    #expect(mac.shown("sync-cancel-pairing") != nil)
+    #expect(try mac.slot.read(.pairing) == pending)
+    #expect(await mac.perform { try $0.cancelPairing() } == nil)
+    #expect(try mac.slot.read() == group && mac.platform.pinRead() == pin)
+    #expect(!mac.slot.contains(.pairing))
+    #expect(try mac.store.replicaPending().edits == mac.edits)
+}
+
+@Test(arguments: ["both", "group", "pin", "restart", "changed"]) @MainActor
+private func cancelPairingAfterKeysReturn(_ returned: String) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    mac.serveRetirement(nil)
+    var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+    var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
+    keys["signing"] = [Int](repeating: 9, count: 32)
+    joining.credentials = try JSONSerialization.data(withJSONObject: keys)
+    joining.backup = mac.path + ".backup"
+    try mac.slot.save(JSONEncoder().encode(joining), as: .rejoin)
+    if returned == "pin" { try mac.slot.remove(.group) }
+    if returned == "group" { try mac.platform.removePins() }
+    let pin = try mac.platform.pinRead()
+    let original = try mac.slot.read()
+    let events = mac.log.events
+    await mac.tick()
+    #expect(mac.shown("sync-cancel-pairing") != nil && !mac.model.status.setupAvailable)
+    #expect(mac.shown("sync-error")?.contains("Cancel Pairing") == true)
+    #expect(mac.slot.contains(.rejoin) && mac.log.events == events)
+    if returned == "restart" || returned == "changed" {
+        mac.log.interrupt(at: "rejoin")
+        #expect(await mac.perform { try $0.cancelPairing() } != nil)
+        if returned == "changed" {
+            keys["signing"] = [Int](repeating: 10, count: 32)
+            joining.credentials = try JSONSerialization.data(withJSONObject: keys)
+            try mac.slot.save(JSONEncoder().encode(joining), as: .rejoin)
+        }
+        try mac.reopen()
+        await mac.tick()
+        if returned == "changed" {
+            #expect(mac.slot.contains(.rejoin) && !mac.slot.contains(.pairing))
+            await mac.tick()
+            #expect(mac.shown("sync-cancel-pairing") != nil)
+            #expect(await mac.perform { try $0.cancelPairing() } == nil)
+        }
+    } else {
+        #expect(await mac.perform { try $0.cancelPairing() } == nil)
+    }
+    await mac.tick()
+    #expect(!mac.slot.contains(.rejoin) && !mac.slot.contains(.pairing))
+    #expect(try mac.slot.read() == original && mac.platform.pinRead() == pin)
+    #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
+    switch returned {
+    case "group": #expect(mac.model.status.restoredWriter != nil)
+    case "pin": #expect(mac.model.status.damage == .membership)
+    default:
+        #expect(mac.model.status.active && !mac.model.status.canRejoin)
+        #expect(try mac.store.replicaPending().edits == mac.edits)
+    }
+}
+
+private let retirementNotice = Data(hex: "8285756172617261742d73796e632f76312f7265746972657268747470733a2f2f72656c61792e74657374502b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b502a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2af6584041a20a235435720eba6f62e68c488e44556fc40cfcf1a6781c5f586c25f147f0149c928bd30dea6be787e7d542f2e9b0d341e36262d813129a886b8ccfbecf07")
+
+private extension Data {
+    init(hex: String) {
+        self.init(stride(from: 0, to: hex.count, by: 2).map { at in
+            let start = hex.index(hex.startIndex, offsetBy: at)
+            return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)!
+        })
+    }
+}
+
+private extension RepairMac {
+    func serveRetirement(_ notice: Data?) {
+        platform.relay = { request in
+            guard request.url.contains("/v1/retired/") else { throw CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork) }
+            return SyncHttpResponse(retryAfter: nil, status: notice == nil ? 404 : 200, body: notice ?? Data())
+        }
+    }
+
+    func joinNewGroup() throws {
+        var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+        var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
+        keys["signing"] = [Int](repeating: 9, count: 32)
+        keys["generation"] = [Int](repeating: 44, count: 16)
+        joining.credentials = try JSONSerialization.data(withJSONObject: keys)
+        joining.backup = path + ".backup"
+        try slot.save(JSONEncoder().encode(joining), as: .rejoin)
+    }
+}
+
+@Test(arguments: ["none", "replaced", "cancelled"], [false, true]) @MainActor
+private func rejoiningAfterTheGroupRetiredContinuesOnRelaunch(_ history: String, cancel: Bool) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    if history == "replaced" { try mac.edit("INSERT INTO sync_retirement VALUES(1, zeroblob(32), X'80')") }
+    if history == "cancelled" { try mac.recordMovedPairing() }
+    mac.serveRetirement(retirementNotice)
+    try mac.joinNewGroup()
+    try mac.reopen()
+    if cancel {
+        let error = await mac.perform { try $0.cancelPairing() }
+        #expect(error == nil && !mac.slot.contains(.rejoin))
+        return
+    }
+    await mac.tick()
+    #expect(mac.model.status.setupAvailable && mac.shown("sync-error") == nil)
+}
+
+@Test(arguments: [false, true], [false, true]) @MainActor
+private func pairingWithANewGroupRetriesWhileOffline(_ cancelled: Bool, busy: Bool) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    if cancelled { try mac.recordMovedPairing() }
+    try mac.slot.save(mac.approvedPair(), as: .pairing)
+    if busy { mac.platform.retryAfter = 60 }
+    try mac.reopen()
+    await mac.tick()
+    let expected = busy ? "The sync server is busy. Please retry later." : "Can’t reach the sync server. Check your internet connection and try syncing again."
+    #expect(mac.shown("sync-error") == expected)
+    if busy { #expect(mac.model.status.retryAt != nil) }
+    #expect(mac.slot.contains(.pairing) && mac.shown("sync-cancel-pairing") != nil)
+}
+
+@Test(arguments: ["offline", "500", "401", "403", "426", "429", "forged"]) @MainActor
+private func returnedKeysCanBeKeptWhenTheRetirementCheckFails(_ failure: String) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.recordMovedPairing()
+    try mac.joinNewGroup()
+    mac.platform.relay = { _ in
+        if failure == "offline" { throw CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork) }
+        if failure == "forged" {
+            return SyncHttpResponse(retryAfter: nil, status: 200, body: retirementNotice.dropLast() + [0])
+        }
+        return SyncHttpResponse(retryAfter: 60, status: UInt16(failure)!, body: Data())
+    }
+    let pin = try mac.platform.pinRead()
+    try mac.reopen()
+    await mac.tick()
+    #expect(mac.shown("sync-error") != nil)
+    #expect(mac.slot.contains(.rejoin) && mac.shown("sync-cancel-pairing") != nil)
+    #expect(await mac.perform { try $0.cancelPairing() } == nil)
+    #expect(!mac.slot.contains(.rejoin) && !mac.slot.contains(.pairing))
+    #expect(try mac.slot.read() == group && mac.platform.pinRead() == pin)
+    #expect(try mac.store.replicaPending().edits == mac.edits)
+}
+
+private extension RepairMac {
+    func approvedPair() throws -> Data {
+        let joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: slot.read(.rejoin) ?? group)
+        let device = Data(repeating: 9, count: 32) + Data(repeating: 44, count: 32)
+        return try WorkspaceSync.approvedPair(
+            deployment: syncCredentialDeployment(bytes: joining.credentials), rendezvous: Data(count: 16),
+            device: SyncDeviceAction.restorePairingCredential(bytes: device),
+            reservation: SyncReservedPairing(slot: Data(count: 16), expires: 400, now: 100),
+            message: Data([1]), backup: path + ".backup")
+    }
+}
+
+private enum JoinStage: String, CaseIterable, Sendable { case waiting, admitted, saving, reviewing }
+
+@Test(arguments: JoinStage.allCases, ["both", "group", "pin"]) @MainActor
+private func cancellingAnyStageKeepsWhatReturned(_ stage: JoinStage, _ returned: String) async throws {
+    for interruption in [nil, "rejoin", "pairing"] {
+        let mac = try RepairMac()
+        defer { mac.model.detach() }
+        if stage != .waiting { try mac.recordMovedPairing() }
+        if stage == .saving || stage == .reviewing { try mac.joinNewGroup() }
+        if stage != .reviewing { try mac.slot.save(mac.approvedPair(), as: .pairing) }
+        if returned == "pin" { try mac.slot.remove(.group) }
+        if returned == "group" { try mac.platform.removePins() }
+        let pin = try mac.platform.pinRead()
+        let original = try mac.slot.read()
+        mac.serveRetirement(nil)
+        await mac.tick()
+        #expect(mac.shown("sync-cancel-pairing") != nil)
+        #expect(mac.shown("sync-error")?.contains("Cancel Pairing") == true)
+        mac.platform.relay = nil
+        if let interruption { mac.log.interrupt(at: interruption) }
+        let first = await mac.perform { try $0.cancelPairing() }
+        if first != nil {
+            try mac.reopen()
+            await mac.tick()
+        }
+        #expect(!mac.slot.contains(.rejoin) && !mac.slot.contains(.pairing))
+        #expect(try mac.slot.read() == original && mac.platform.pinRead() == pin)
+        await mac.tick()
+        #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
+        switch returned {
+        case "group": #expect(mac.model.status.restoredWriter != nil && !mac.model.status.canRejoin)
+        case "pin": #expect(mac.model.status.damage == .membership)
+        default: #expect(try mac.model.status.active && mac.store.replicaPending().edits == mac.edits)
+        }
+    }
+}
+
+@Test(arguments: [8, 12]) @MainActor
+private func restoringADatabaseFromBeforeSyncCanSetUpAgain(version: Int) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    let pin = try mac.platform.pinRead()
+    let path = try testTemporaryDirectory().appendingPathComponent("restored.sqlite").path
+    let platform = MemorySlot(path)
+    do {
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+        _ = try store.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
+    }
+    try SyncPinsCheck.execute(path, "PRAGMA user_version = \(version)")
+    try platform.pinAdvance(expected: nil, next: #require(pin))
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: mac.slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    func perform(_ action: @escaping @Sendable (WorkspaceSync) throws -> Void) async -> Error? {
+        await withCheckedContinuation { done in
+            sync.perform(action) { result in
+                if case .failure(let error) = result { done.resume(returning: error) } else { done.resume(returning: nil) }
+            }
+        }
+    }
+    _ = await perform { $0.tick(force: true) }
+    #expect(model.status.damage == .state)
+    #expect(try mac.slot.read() == group && platform.pinRead() == pin)
+    #expect(await perform { try $0.repairSync(.state) } == nil)
+    #expect(try mac.slot.read() == nil && platform.pinRead() == nil)
+    #expect(model.status.canSetUp && model.status.connectionStatus == "Sync is off")
+    let deployment = try syncCredentialDeployment(bytes: JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group).credentials)
+    #expect(await perform { _ = try $0.prepareCreate(deployment: deployment, choices: "{}") } == nil)
+    let join = await perform { try $0.joinPair(link: "", code: "") } as? CoreError
+    #expect(join != nil && join?.storeMessage?.contains("already has sync credentials") == false)
+    #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
+}
+
+@Test @MainActor
 private func rejoiningWithoutAPinSkipsTheCheck() async throws {
     let mac = try RepairMac(.outbox) { mac in
         try mac.slot.save(group, as: .rejoin)
