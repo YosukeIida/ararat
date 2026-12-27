@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T14:05:00Z'
+updated_date: '2026-12-27T14:11:31Z'
 labels: []
 dependencies: []
 priority: medium
@@ -60,4 +60,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-27: Astra（max）の反証で，実装の前に直す指摘 7 件（鍵の要求が始まる前に失敗する組み合わせ 2 件，WebKit の接続先を限定できる根拠が無い，消去の漏れと別の保存領域の誤削除，曲送りの時の鍵の寿命など．reports/protected-media-review-final.txt）．Fable 5.2（protected-media-design-2）が直している
 
 2026-12-27: 設計を直した（7347d027）．止める 7 件はすべて正しく，直すか別の形で解決した．区間は Chromium が取り，WebKit には通信させない（暗号化していない HLS で動くことを確認）．変わった所だけを再確認中（protected-media-review-2）．owner が先に決めるのは，確認に使うアカウントと，規約を読んだ上で進めるか
+
+2026-12-27: 7347d027 の再確認（Astra xhigh）で，段階 3 の前に直す 7 件と，段階 4 の消去の 3 件（reports/protected-media-review-2-final.txt）．方式は維持できる．Fable 5.2（protected-media-design-3）がその箇所だけを直している
 <!-- SECTION:NOTES:END -->
