@@ -4,13 +4,14 @@
 directory, ungoogled/generic before ungoogled/macos. The vendored patches
 come from ungoogled-software/ungoogled-chromium (the tag in `ungoogled_tag`)
 and ungoogled-software/ungoogled-chromium-macos (a commit made for Chromium
-156.0.8078.79); `../build-inputs.toml` pins both commits. Each patch of ours
+159.0.8154.112); `../build-inputs.toml` pins both commits. Each patch of ours
 names the project it reuses, if any, in its first lines.
 
-The generic patches are byte-for-byte copies of the 158.0.8127.107-1 tag.
+The generic patches are byte-for-byte copies of the 159.0.8154.112-1 tag.
 Of the two macOS patches, `add-local-network-usage-description.patch` is a
 copy. `disable-crashpad-handler.patch` was rebased by hand for the
-`InitialStart` signature in 157 and also applies to 158.0.8127.107.
+`InitialStart` signature in 157; the pinned upstream commit now makes the same
+change and differs only in whitespace.
 `InitialStart` returns an empty send right and `StartHandler` returns false.
 
 Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
@@ -47,6 +48,17 @@ unavailable on a fresh profile for a day plus that wait. “Check for update”
 in `chrome://components` can request an immediate retry. The mock-clock test
 covers the daily limit after a component failure, overlap prevention,
 relaunch, wall-time expiry and clock rollback.
+
+`ararat/safe-browsing-proto-path.patch` corrects a GN path that
+`missing-dependencies.patch` still names after Chromium 159 moved it. Drop it
+when the pinned ungoogled-chromium tag names the new path.
+
+`ararat/disable-ambient-sign-in.patch` turns off ambient WebAuthn sign-in,
+which Chromium 159 turned on for an origin trial. Its account list is a bubble
+anchored to Chromium's toolbar. In an Ararat window the request would reach the
+plain permission dialog, where Allow signs in with the first account without
+naming it. With the feature off, Chromium treats such a request as an autofill
+request, as 158 did.
 
 `ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
 local-list timer for an empty API key or the unset token `dummytoken` used

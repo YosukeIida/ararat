@@ -1,8 +1,9 @@
 diff --git a/chrome/browser/ui/webui/ntp/BUILD.gn b/chrome/browser/ui/webui/ntp/BUILD.gn
+index 0f1f696..04e4fb1 100644
 --- a/chrome/browser/ui/webui/ntp/BUILD.gn
 +++ b/chrome/browser/ui/webui/ntp/BUILD.gn
-@@ -92,6 +92,7 @@
-       "//chrome/test:test_support_ui",
+@@ -93,6 +93,7 @@ if (!is_android) {
+       "//chrome/test/base:ui_test_utils",
        "//content/test:test_support",
        "//testing/gtest",
 +      "//ui/native_theme",
@@ -10,6 +11,7 @@ diff --git a/chrome/browser/ui/webui/ntp/BUILD.gn b/chrome/browser/ui/webui/ntp/
    }
  }
 diff --git a/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc b/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc
+index 25b725d..a5d34aa 100644
 --- a/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc
 +++ b/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc
 @@ -5,6 +5,8 @@
@@ -23,13 +25,13 @@ diff --git a/chrome/browser/ui/webui/ntp/new_tab_ui_browsertest.cc b/chrome/brow
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 @@ -22,6 +24,7 @@
  #include "third_party/blink/public/common/chrome_debug_urls.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
  #include "ui/base/page_transition_types.h"
- #include "ui/base/window_open_disposition.h"
 +#include "ui/native_theme/native_theme.h"
  #include "url/gurl.h"
  
  using content::OpenURLParams;
-@@ -63,6 +66,47 @@
+@@ -63,6 +66,47 @@ IN_PROC_BROWSER_TEST_F(NewTabUIBrowserTest, ShowIncognito) {
                                             chrome::ChromeUINewTabURLAsGURL()));
  }
  

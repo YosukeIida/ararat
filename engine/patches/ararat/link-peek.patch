@@ -194,8 +194,8 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
 +      params->initiator_frame_token != GetFrameToken() ||
 +      params->triggering_event_info !=
 +          blink::mojom::TriggeringEventInfo::kFromTrustedEvent ||
-+      (params->disposition != WindowOpenDisposition::kCurrentTab &&
-+       params->disposition != WindowOpenDisposition::kNewWindow) ||
++      (params->disposition != ui::mojom::WindowOpenDisposition::kCurrentTab &&
++       params->disposition != ui::mojom::WindowOpenDisposition::kNewWindow) ||
 +      IsSandboxed(network::mojom::WebSandboxFlags::kPopups) ||
 +      IsSandboxed(network::mojom::WebSandboxFlags::kDownloads) ||
 +      !VerifyOpenURLParams(this, GetProcess(), params, &url, &blob_factory) ||
@@ -327,7 +327,7 @@ diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_content
      bool* was_blocked) {
 +  if (g_ararat_adopt_link_peek && user_gesture &&
 +      window_features.ararat_primary_link && disposition ==
-+          WindowOpenDisposition::kNewForegroundTab) {
++          ui::mojom::WindowOpenDisposition::kNewForegroundTab) {
 +    content::WebContents* preview = new_contents.get();
 +    if (g_ararat_adopt_link_peek(source, target_url, new_contents))
 +      return preview;
@@ -347,9 +347,10 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
  #define IDC_CONTENT_CONTEXT_LOOP 50140
  #define IDC_CONTENT_CONTEXT_CONTROLS 50141
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 3b1a5b6..971c4a4 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -1690,6 +1690,8 @@ std::u16string RenderViewContextMenu::GetImageSearchProviderName(
+@@ -1729,6 +1729,8 @@ std::u16string RenderViewContextMenu::GetImageSearchProviderName(
  }
  
  void RenderViewContextMenu::RecordUsedItem(int id) {
@@ -358,7 +359,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    // Log general ID.
  
    int enum_id =
-@@ -1806,6 +1808,8 @@ void RenderViewContextMenu::RecordUsedItem(int id) {
+@@ -1844,6 +1846,8 @@ void RenderViewContextMenu::RecordUsedItem(int id) {
  }
  
  void RenderViewContextMenu::RecordShownItem(int id, bool is_submenu) {
@@ -367,7 +368,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    // The "RenderViewContextMenu.Shown" histogram is not recorded for submenus.
    if (is_submenu) {
      return;
-@@ -1940,6 +1944,8 @@ void RenderViewContextMenu::AppendDevtoolsForUnpackedExtensions() {
+@@ -1978,6 +1982,8 @@ void RenderViewContextMenu::AppendDevtoolsForUnpackedExtensions() {
                                    IDS_CONTENT_CONTEXT_INSPECTBACKGROUNDPAGE);
  }
  
@@ -376,7 +377,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
  void RenderViewContextMenu::AppendLinkItems() {
    if (!params_.link_url.is_empty()) {
      const bool in_app = IsInProgressiveWebApp();
-@@ -2028,6 +2034,12 @@ void RenderViewContextMenu::AppendLinkItems() {
+@@ -2066,6 +2072,12 @@ void RenderViewContextMenu::AppendLinkItems() {
                   : IDS_CONTENT_CONTEXT_OPENLINKNEWTAB);
      }
  
@@ -389,7 +390,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      if (show_open_in_new_window) {
        AddItemWithOptionalIcon(IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW,
                                IDS_CONTENT_CONTEXT_OPENLINKNEWWINDOW,
-@@ -3601,6 +3613,11 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3687,6 +3699,11 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
      case IDC_CONTENT_CONTEXT_PARTIAL_TRANSLATE:
        return navigation_allowed;
  
@@ -401,7 +402,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      case IDC_CONTENT_CONTEXT_OPENLINKBOOKMARKAPP:
      case IDC_CONTENT_CONTEXT_OPENLINKINPROFILE:
      case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB:
-@@ -3939,6 +3956,18 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4027,6 +4044,18 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
    }
  
    switch (id) {
@@ -411,15 +412,15 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
 +          IsOpenLinkAllowedByDlp(params_.link_url)) {
 +        OpenURLParams params = GetOpenURLParamsWithExtraHeaders(
 +            params_.link_url, params_.frame_url, params_.frame_origin,
-+            WindowOpenDisposition::kCurrentTab, ui::PAGE_TRANSITION_LINK,
++            ui::mojom::WindowOpenDisposition::kCurrentTab, ui::PAGE_TRANSITION_LINK,
 +            /*extra_headers=*/std::string(), /*started_from_context_menu=*/true);
 +        content::g_ararat_open_link_peek(source_web_contents_, params);
 +      }
 +      break;
 +    }
      case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB: {
-       WindowOpenDisposition new_tab_disposition =
-           WindowOpenDisposition::kNewBackgroundTab;
+       ui::mojom::WindowOpenDisposition new_tab_disposition =
+           ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
 diff --git a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
 --- a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
 +++ b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
@@ -557,30 +558,31 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
            actor::kGlicBlockFileSystemAccessApiFilePicker)) {
      return !IsActorActingOnWebContents(web_contents);
 diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
+index 070b8fd..5e8012c 100644
 --- a/components/permissions/permission_request_manager.cc
 +++ b/components/permissions/permission_request_manager.cc
-@@ -59,6 +59,7 @@
- #include "content/public/browser/render_frame_host.h"
+@@ -60,6 +60,7 @@
  #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/user_browser_context.h"
  #include "content/public/browser/web_contents.h"
 +#include "content/public/browser/web_contents_delegate.h"
  #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom.h"
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
  #include "ui/base/window_open_disposition_utils.h"
- #include "ui/display/screen.h"
-@@ -226,6 +227,13 @@
-   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-           switches::kDenyPermissionPrompts)) {
-     request->PermissionDenied();
-+    return;
-+  }
-+
+@@ -231,6 +232,13 @@ void PermissionRequestManager::AddRequest(
+     return;
+   }
+ 
 +  if (auto* delegate = web_contents()->GetDelegate();
 +      delegate && delegate->ShouldBlockPagePrompt()) {
 +    // Denying here would persist a content setting.
 +    request->Cancelled();
++    return;
++  }
++
+   if (display::Screen::Get()->IsHeadless()) {
+     request->PermissionDenied();
      return;
-   }
- 
 diff --git a/content/test/test_render_frame.cc b/content/test/test_render_frame.cc
 --- a/content/test/test_render_frame.cc
 +++ b/content/test/test_render_frame.cc

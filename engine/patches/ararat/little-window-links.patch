@@ -1,34 +1,51 @@
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index c1f8c6e..5a9515c 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-@@ -565,2 +565,4 @@ bool BrowserWebContentsDelegate::ShouldShowStaleContentOnEviction(
+@@ -598,6 +598,8 @@ bool BrowserWebContentsDelegate::ShouldShowStaleContentOnEviction(
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ }
  
 +bool (*g_ararat_open_command_link)(content::WebContents*, const content::OpenURLParams&) = nullptr;
 +
  content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
-@@ -627,2 +629,9 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     content::WebContents* source,
+     const content::OpenURLParams& params,
+@@ -628,6 +630,13 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     return nullptr;
+   }
  
 +  if (params.ararat_command_link && params.user_gesture && !params.post_data &&
 +      params.triggering_event_info == blink::mojom::TriggeringEventInfo::kFromTrustedEvent &&
-+      params.disposition == WindowOpenDisposition::kNewBackgroundTab &&
++      params.disposition == ui::mojom::WindowOpenDisposition::kNewBackgroundTab &&
 +      !params.url.SchemeIs("chrome-extension") && !navigation_handle_callback &&
 +      g_ararat_open_command_link && g_ararat_open_command_link(source, params))
 +    return nullptr;
 +
-   chrome::ConfigureTabGroupForNavigation(popup_delegate->nav_params());
-@@ -751,3 +760,4 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+   const bool is_popup =
+       source && blocked_content::ConsiderForPopupBlocking(
+                     popup_delegate->nav_params()->disposition);
+@@ -768,7 +777,8 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+   if (!app_browser_controller_ &&
+       disposition == ui::mojom::WindowOpenDisposition::kNewPopup &&
        fullscreen_controller->IsFullscreenForBrowser() &&
 -      !targeting_different_display) {
 +      !targeting_different_display &&
 +      !window_features.ararat_little_popup) {
-     disposition = WindowOpenDisposition::kNewForegroundTab;
-@@ -756,2 +766,6 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+     disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+   }
+ #endif
+@@ -778,6 +788,10 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+     disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+   }
  
 +  if (window_features.ararat_little_popup &&
-+      disposition == WindowOpenDisposition::kNewForegroundTab)
-+    disposition = WindowOpenDisposition::kNewPopup;
++      disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab)
++    disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
 +
    // At this point the |new_contents| is beyond the popup blocker, but we use
+   // the same logic for determining if the popup tracker needs to be attached.
+   if (source && blocked_content::ConsiderForPopupBlocking(disposition)) {
 diff --git a/content/browser/renderer_host/navigator.cc b/content/browser/renderer_host/navigator.cc
 --- a/content/browser/renderer_host/navigator.cc
 +++ b/content/browser/renderer_host/navigator.cc
@@ -72,7 +89,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
 +      params->features->ararat_blank_link && params->opener_suppressed &&
 +      !frame_tree_node()->opener() &&
 +      !params->is_form_submission && !params->form_submission_post_data &&
-+      params->disposition == WindowOpenDisposition::kNewForegroundTab &&
++      params->disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab &&
 +      params->consumes_user_activation;
 +  params->features->ararat_little_popup = little_window;
 +

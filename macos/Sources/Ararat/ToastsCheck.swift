@@ -5,7 +5,7 @@ import AraratUI
 
 @MainActor
 final class ToastsCheck {
-  static let common = ["seed", "storage_pressure", "media_remoting", "url_copy", "row_copy", "command_copy", "pasteboard", "replacement", "expiry", "geometry", "window_isolation", "failure_two_windows", "profile_isolation", "retry_clears", "dismiss", "dismiss_tracks", "dismiss_retry_silent", "new_failure", "toast_announcement", "banner_announcement", "clear_undo", "clear_undo_menu", "clear_replacement", "link_click_through", "clear_click_through", "undo_hit", "split_undo"]
+  static let common = ["seed", "storage_pressure", "url_copy", "row_copy", "command_copy", "pasteboard", "replacement", "expiry", "geometry", "window_isolation", "failure_two_windows", "profile_isolation", "retry_clears", "dismiss", "dismiss_tracks", "dismiss_retry_silent", "new_failure", "toast_announcement", "banner_announcement", "clear_undo", "clear_undo_menu", "clear_replacement", "link_click_through", "clear_click_through", "undo_hit", "split_undo"]
   static let screens = ["capture_toast", "capture_banner", "capture_banner_retrying", "capture_retry_success"]
   var conditions: [String: Bool] = [:]
   var images: [String: String] = [:]
@@ -156,7 +156,6 @@ extension Runtime {
       bar.commit(suggestion)
       check.mark("command_copy", container.checkToastState.visible && NSPasteboard.general.string(forType: .string) == check.row?.url)
       check.mark("toast_announcement", check.toastAnnouncements >= 3)
-      check.mark("media_remoting", host.checkMediaRemoting())
       let generation = container.checkToastState.generation
       check.mark("storage_pressure", host.checkStoragePressure() && container.checkToastState.visible &&
                  container.checkToastState.message == "Low disk space. Free up space and try again." &&

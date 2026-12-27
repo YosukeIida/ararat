@@ -465,7 +465,7 @@
  bool IsProfileDirectoryMarkedForDeletion(const base::FilePath& profile_path);
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
-@@ -1105,11 +1105,11 @@
+@@ -1108,11 +1108,11 @@ void ProfileManager::CreateMultiProfileAsync(
        FROM_HERE,
        {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
@@ -480,9 +480,9 @@
 +                                   new_path, std::move(initialized_callback),
 +                                   std::move(created_callback))));
  }
- #endif  // !BUILDFLAG(IS_ANDROID)
  
-@@ -1818,8 +1818,7 @@
+ // static
+@@ -1820,8 +1820,7 @@ void ProfileManager::UnloadProfile(const base::FilePath& profile_dir) {
  
    if (profile_io) {
      auto post = base::BindPostTask(
@@ -492,7 +492,7 @@
      auto it = profiles_pending_destruction_.find(profile_dir);
      if (it != profiles_pending_destruction_.end()) {
        it->second.push_back(base::BindPostTaskToCurrentDefault(std::move(post)));
-@@ -1840,7 +1839,7 @@
+@@ -1842,7 +1841,7 @@ void ProfileManager::UnloadProfile(const base::FilePath& profile_dir) {
        FROM_HERE,
        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
