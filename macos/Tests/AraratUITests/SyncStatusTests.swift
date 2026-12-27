@@ -5425,3 +5425,44 @@ func signedRetirementLetsAnExistingMemberPairAgain(_ refusal: String) async thro
     #expect(try slot.read(.group) == original)
     #expect(slot.contains(.rejoin))
 }
+
+private func joiningCredentials(_ slot: StatusSlot, store: StatusStore, path: String) throws -> Data {
+    var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.group)))
+    var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
+    keys["signing"] = [Int](repeating: 9, count: 32)
+    joining.credentials = try JSONSerialization.data(withJSONObject: keys)
+    joining.backup = path + ".backup"
+    try store.initialSyncBackup(path: joining.backup)
+    return try JSONEncoder().encode(joining)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func anUnsignedRetirementNeitherRetiresNorDamagesThisMac(_ rejoining: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let old = try slot.read(.group)
+    let pin = try platform.pinRead()
+    if rejoining { try slot.save(joiningCredentials(slot, store: store, path: path), as: .rejoin) }
+    store.recordPolls = true
+    store.pollError = .Store(message: "Relay returned HTTP 403")
+    try serveRetirement(on: platform)
+    let signed = try #require(platform.relay)
+    var checks = 0
+    platform.relay = { request in
+        let reply = try signed(request)
+        checks += 1
+        var body = reply.body
+        body[body.count - 1] ^= 1
+        return SyncHttpResponse(retryAfter: nil, status: 200, body: body)
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    for second in 0..<60 { sync.tick(edited: true, now: .now + .seconds(second * 10)) }
+    try await waitUntil { model.status.error != nil }
+    #expect(!model.status.canRejoin && !model.status.canStartNewGroup && model.status.damage == nil)
+    #expect(try slot.read(.group) == old)
+    #expect(try platform.pinRead() == pin)
+    #expect(slot.contains(.rejoin) == rejoining)
+    if rejoining { #expect(checks > 0) } else { #expect(checks == 1) }
+}

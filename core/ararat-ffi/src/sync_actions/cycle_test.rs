@@ -7129,9 +7129,7 @@ fn recovery_keeps_selected_mac() {
 fn stage_with_keep(workspace: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &SyncGroupAction,
                    backup: String, lost: Vec<Vec<u8>>, keep: Vec<Vec<u8>>, target: ProfileId) -> Result<(), CoreError> {
     workspace.initial_sync_backup(backup.clone()).unwrap();
-    let action = start_replica_recovery(group.recovery_phrase().unwrap(), SyncDeployment {
-        origin: loopback().into(), generation: GENERATION.to_vec(), operator: public_key(&OPERATOR).to_vec(),
-    }, mac.clone()).unwrap();
+    let action = start_replica_recovery(group.recovery_phrase().unwrap(), group.deployment(), mac.clone()).unwrap();
     let preview = |choices| action.preview(backup.clone(), choices, lost.clone(), mac.clone()).unwrap();
     let first = preview("{}".into());
     let mut choices = if first.initial.readiness { "{}".into() } else { map_profile_to(&first.initial, target) };
@@ -11445,6 +11443,116 @@ fn new_group_pairs_an_existing_member_with_unsent_edits() {
     settle_copy(&a, &first, &mut next);
     split_test::same_contents(&a, &b);
     assert!(a.store.replica_local().unwrap().items.values().any(|item| matches!(
+        &item.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://unsent.test/"
+    )));
+    NEW_GENERATION.store(false, SeqCst);
+}
+
+fn check_retired(store: &WorkspaceStore, mac: &Arc<Mac>, group: [u8; 16], keys: Vec<u8>) -> Result<(), CoreError> {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    let notice = OperatorStatement {
+        kind: OperatorAction::Retire, origin: loopback().into(), generation: GENERATION, group, roster: None,
+    };
+    let body = array([notice.value(), bytes(notice.sign(&OPERATOR))]);
+    *mac.reply.lock().unwrap() = Some(Box::new(move |_| (200, body.clone())));
+    let checked = store.verify_group_retirement(keys, mac.clone());
+    mac.reply.lock().unwrap().take();
+    checked
+}
+
+#[test]
+#[ignore]
+fn new_group_pairing_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(false, false); }
+
+#[test]
+#[ignore]
+fn new_group_recovery_resumes_after_a_relaunch_forgets_the_retirement() { rejoin_after_relaunch(true, false); }
+
+#[test]
+#[ignore]
+fn new_group_pairing_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(false, true); }
+
+#[test]
+#[ignore]
+fn new_group_recovery_of_a_restored_copy_resumes_after_a_relaunch() { rejoin_after_relaunch(true, true); }
+
+fn rejoin_after_relaunch(phrase: bool, restored: bool) {
+    let (a, first, dir, old) = creator();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &first, &old, &b, &other, path("before-b"));
+    install(&peer, &other).unwrap();
+    let mut old_keys = peer.1.credential_bytes().unwrap();
+    drop(peer);
+    settle_copy(&b, &other, &mut old_keys);
+    let file = dir.join(if restored { "copy.sqlite" } else { "b.sqlite" });
+    let b = if restored {
+        b.initial_sync_backup(file.display().to_string()).unwrap();
+        b.create_tab("w".into(), "https://after-backup.test/".into()).unwrap();
+        settle_copy(&b, &other, &mut old_keys);
+        drop(b);
+        open(&file, other.clone())
+    } else { b };
+    let kept = archived(&b, "https://archived.test/");
+    b.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
+
+    let group = old.epoch.group();
+    let keys = old.credential_bytes().unwrap();
+    check_retired(&a, &first, group, keys.clone()).unwrap();
+    let mut deployment = old.deployment();
+    deployment.generation = vec![44; 16];
+    NEW_GENERATION.store(true, SeqCst);
+    advance(61_000);
+    let g = a.prepare_new_group(deployment.clone(), Some(keys.clone()), path("before-a"), None, None).unwrap();
+    let request = &g.genesis.request;
+    let proof = encode(&array([request.value(), bytes(request.sign(&OPERATOR))]));
+    let mut next = g.approve_new_group(deployment.clone(), proof.clone()).unwrap().credentials;
+    g.start_new_group(a.clone(), Some(keys), deployment, proof, first.clone()).unwrap();
+    settle_copy(&a, &first, &mut next);
+    let new = restore_replica_group(next.clone(), first.clone()).unwrap();
+
+    check_retired(&b, &other, group, old_keys.clone()).unwrap();
+    let prior = other.pins.lock().unwrap().clone();
+    let joining = if phrase {
+        advance(61_000);
+        stage_recovery(&b, &other, &new, path("rejoin"), vec![]).unwrap();
+        None
+    } else {
+        Some(admit(&a, &first, &new, &b, &other, path("rejoin")).1.credential_bytes().unwrap())
+    };
+    drop(b);
+    let b = open(&file, other.clone());
+    assert!(!b.replica_retired().unwrap_or(false));
+    if let Some(keys) = &joining {
+        assert!(b.restore_replica_join(keys.clone(), other.clone()).is_err());
+    } else {
+        assert!(b.advance_replica_recovery(None, other.clone()).is_err());
+        assert!(b.cancel_replica_recovery(other.clone()).is_err());
+        assert!(other.recovery_read().unwrap().is_some());
+    }
+    assert!(*other.pins.lock().unwrap() == prior);
+    assert!(b.store.replica_local().unwrap().is_archived(&kept));
+
+    check_retired(&b, &other, group, old_keys.clone()).unwrap();
+    let mut joined = if let Some(keys) = joining {
+        let action = b.restore_replica_join(keys, other.clone()).unwrap();
+        other.interrupt_pin.store(true, SeqCst);
+        assert!(install(&(b.clone(), action.clone(), path("rejoin")), &other).is_err());
+        action.credential_bytes().unwrap()
+    } else { finish_phrase_install(&b, &other) };
+    drop(b);
+    let b = open(&file, other.clone());
+    assert!(!b.replica_retired().unwrap());
+    assert!(check_retired(&b, &other, group, old_keys).is_err());
+    assert!(!b.replica_retired().unwrap());
+    for _ in 0..2 {
+        settle_copy(&b, &other, &mut joined);
+        settle_copy(&a, &first, &mut next);
+    }
+    split_test::same_contents(&a, &b);
+    let shared = a.store.replica_local().unwrap();
+    assert!(shared.is_archived(&kept));
+    assert!(shared.items.values().any(|item| matches!(
         &item.kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://unsent.test/"
     )));
     NEW_GENERATION.store(false, SeqCst);
