@@ -278,6 +278,10 @@ Peekを開いたままウィンドウをリサイズし，
 カード外側のベールをクリックしても元ページに入力が届かないことを確認する．浮動サイドバー，コマンドバー，FindがPeekの手前に来ることを検査する．
 C1では，ベールが分割した両方のペインを覆うことも確認する．
 
+`peek_accessibility`，`peek_accessibility_dismissed`，`fullscreen_peek_accessibility` は，VoiceOverと同じく `AXUIElement` でウィンドウを読む．Peekを開いている間，一覧にあるページはPeekのページだけである．
+`accessibilityChildren()` の直接呼び出しでは代用できない．`accessibilityChildren()` のオーバーライドの中で `isAccessibilityHidden()` を呼ぶと，直接呼び出しではすべての子が返るのに，AppKitは別プロセスに `kAXErrorAttributeUnsupported` を返す．
+C2ではPeekが無くてもワークスペースのページが一覧に入らないため，閉じた後のページはC1でだけ照合する．
+
 C1とC2の両方で[Peekのページ要求](research/peek.ja.md#peek内のページからの要求)を1件ずつ検査する．
 アプリが応答し続け，カードと案内の表示が表の結果に一致することを確かめる．
 カメラとマイクの要求には仮想デバイスを使う．
