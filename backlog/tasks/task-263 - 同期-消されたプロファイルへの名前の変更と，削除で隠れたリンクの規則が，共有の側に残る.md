@@ -1,10 +1,10 @@
 ---
 id: TASK-263
 title: 同期-消されたプロファイルへの名前の変更と，削除で隠れたリンクの規則が，共有の側に残る
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T17:28:47Z'
-updated_date: '2026-12-27T11:03:24Z'
+updated_date: '2026-12-27T16:38:56Z'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +20,7 @@ TASK-256 のレビュー（reports/deleted-elsewhere-review-final.txt の「task
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 消されたプロファイルの名前の変更が送られない
-- [ ] #2 削除で隠れた規則が，共有の側から消えるか，残す理由が仕様にある
+- [x] #2 削除で隠れた規則が，共有の側から消えるか，残す理由が仕様にある
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,4 +33,6 @@ TASK-256 のレビュー（reports/deleted-elsewhere-review-final.txt の「task
 2026-12-27: #2 は，規則が残る理由を docs/sync-protocol（英日）に書いた（pstack/sync-leftovers/work，4726d1c7）．動作は変えていない
 
 2026-12-27: レビュー合格．0.0.12 の束に入れた．残り: 束の全試験
+
+2026-12-28: 0.0.12 で公開した（30536293）．束の全試験（Swift 1,649，中継 1,124，Rust 1,535）と，全 VM（macOS 27 と 26.4，各 194 件）が合格
 <!-- SECTION:NOTES:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-212
 title: '同期: 長く使わなかった Mac と時計が遅れた Mac で，削除したタブの閲覧履歴が残る'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T00:32:26Z'
-updated_date: '2026-12-27T11:03:23Z'
+updated_date: '2026-12-27T16:38:55Z'
 labels: []
 dependencies:
   - TASK-181
@@ -25,8 +25,8 @@ TASK-181 の後も，次の 2 つでは，別の Mac で完全に削除したタ
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 作り直しで無くなったタブの履歴を，消しすぎずに消せる方法があるかを決め，仕様書に書いている
-- [ ] #2 Archive に入った時刻も含めて，基準の時刻を決める
+- [x] #1 作り直しで無くなったタブの履歴を，消しすぎずに消せる方法があるかを決め，仕様書に書いている
+- [x] #2 Archive に入った時刻も含めて，基準の時刻を決める
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -47,4 +47,6 @@ TASK-181 の後も，次の 2 つでは，別の Mac で完全に削除したタ
 2026-12-27: 参加し直しの消し残し（9cec02ca）と，未来の時刻の移り（b6185190）を直した．Rust 1,316 件合格．親が差分を読んだ．2 回目のレビュー中（history-purge-review-2）．残り: 中継，Swift，VM の history-purge
 
 2026-12-27: 2 回目のレビューも合格（reports/history-purge-review-2-final.txt）．0.0.12 の束に入れた．残り: 束の全試験，VM の history-purge
+
+2026-12-28: 0.0.12 で公開した（30536293）．束の全試験（Swift 1,649，中継 1,124，Rust 1,535）と，全 VM（macOS 27 と 26.4，各 194 件）が合格
 <!-- SECTION:NOTES:END -->
