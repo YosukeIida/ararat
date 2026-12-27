@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T19:18:31Z'
+updated_date: '2026-12-27T20:31:48Z'
 labels: []
 dependencies: []
 priority: medium
@@ -70,4 +70,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-28: 段階 0 と 1 ができた（079d1de45）．patch 4 つ・13 ファイル・89 行，足した製品のファイル 2,622 行，試験 1,795 行．unit 42，browser 20 が合格．機能は既定で無効で，製品には再生ページの登録が無い．Codex（protected-media-1-review）がレビュー中．通れば段階 2
 
 2026-12-28: 段階 1 のレビューで，段階 2 の前に直す 3 件（同じ初期化データの曲送りで前の曲の session を区別できない，無効でも generateRequest('skd') の動きが変わる，準備中の曲送りで前の読み込みも送られる）と，段階 3 の前の 5 件（reports/protected-media-1-review-final.txt）．落ちる恐れとされた CHECK は macOS では着かない．protected-media-1b（Claude xhigh）が直している
+
+2026-12-28: 段階 1 の指摘をすべて直した（c52f2a12a．unit 52，browser 29 が 3 回続けて合格）．直した所を Codex が確認中（protected-media-1b-review）．段階 2 を Claude（protected-media-2）に出した．段階 3（Spotify で試す）の前で止まり，owner に聞く
 <!-- SECTION:NOTES:END -->
