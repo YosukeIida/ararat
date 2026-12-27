@@ -6857,7 +6857,11 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         a.show_space("w".into(), "home".into()).unwrap();
         a.create_tab("w".into(), "https://rejoin.test".into()).unwrap();
     }
-    a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap();
+    let sync = || { a.run_replica_sync(current.credential_bytes().unwrap(), mac.clone(), true, true).unwrap(); };
+    sync();
+    if !another && copy.is_none() {
+        collect_through_head(&mac, &current, || { advance(61_000); sync(); });
+    }
     assert!(!tabs(&a).contains(&returning));
     let (a, mac, current) = if another {
         SECOND_GROUP.store(true, SeqCst);
@@ -6924,6 +6928,8 @@ fn rejoin(another: bool, phrase: bool, copy: Option<RemovedCopy>) {
         (b, Some(id))
     } else { (open(&path, other.clone()), None) };
     assert!(!b.replica_retired().unwrap());
+    assert_eq!(b.store.replica_local().unwrap().history_purges.values().map(|(_, id, _)| id).collect::<Vec<_>>(),
+        if another { vec![] } else { vec![&returning] });
     let new = joined.device.keys.candidate().unwrap().id;
     assert_ne!(old, new);
     assert_eq!(joined.replica_devices().unwrap().len(), 2);

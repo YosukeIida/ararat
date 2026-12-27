@@ -1997,6 +1997,41 @@ fn rejoin_deleted_tab(collected: bool, interrupt: bool) -> Result<()> {
 }
 
 #[test]
+fn rejoin_keeps_the_history_of_a_deleted_tab_that_stays_on_this_mac() -> Result<()> {
+    for collected in [false, true] {
+        let base = rejoin_workspace();
+        let tab = base.selected("w").unwrap();
+        let mut state = State::default();
+        publish_rejoin(&mut state, &Workspace::default(), &base, 1, None)?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a.sqlite");
+        let pins = std::sync::Arc::new(Pins::default());
+        crate::storage::Store::open(&path).unwrap().0.write_confirmed(base.to_ops())?;
+        let (_, directory, pin) = initial();
+        Replica::install(&Connection::open(&path)?, &*pins, pin, directory, Map::default(), state.clone())?;
+        let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+        store.with_replica(|mac| {
+            mac.image.removed = true;
+            mac.save()
+        })?;
+        let mut shared = base.clone();
+        shared.archive_item(tab).unwrap();
+        shared.delete_archive_item(tab).unwrap();
+        publish_rejoin(&mut state, &base, &shared, 2, None)?;
+        if collected { state.replace_verified(vec![], "item", tab)?; }
+        let mut choices = crate::sync::initial::Choices::default();
+        choices.keep_local.insert(Key::v1("item", tab));
+        let preview = install_rejoin(&store, dir.path(), Map::default(), state, choices)?;
+        let view = store.replica_local()?;
+        let kept = preview.mapping.id(tab);
+        assert_ne!(kept, tab);
+        assert!(view.items.contains_key(&kept));
+        assert!(view.history_purges.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn rejoin_keeps_the_active_pane_when_its_neighbor_closes() -> Result<()> {
     rejoin_selection(true)
 }
