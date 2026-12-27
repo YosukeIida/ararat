@@ -376,7 +376,8 @@ final class ProfileDeleteCheck {
 
     private func verifyDeletion() async throws {
         try await wait("Default unregistered and disk directory removed", timeout: 38) {
-            deletion.pending == nil && !profileExists(target)
+            if case .failed(_, let reason) = deletion.state { throw ProfileDeleteFixture.Failure(reason) }
+            return deletion.pending == nil && !profileExists(target)
                 && chromiumDirectories()?.contains(survivor) == true
                 && chromiumDirectories()?.contains(target) == false
                 && snapshot.profiles.map(\.directory) == [survivor]

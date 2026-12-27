@@ -2343,6 +2343,8 @@ pub struct WorkspaceSnapshot {
     pub profiles: Vec<WorkspaceProfile>,
     #[uniffi(default = [])]
     pub deleted_elsewhere: Vec<WorkspaceProfile>,
+    #[uniffi(default = None)]
+    pub deleting_profile: Option<WorkspaceProfile>,
     #[uniffi(default = false)]
     pub has_archived_items: bool,
     #[uniffi(default = None)]
@@ -2885,6 +2887,8 @@ fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::coll
         directory: directory.into(), name: view.profile_display_name(directory).into(),
     };
     let profiles: Vec<_> = view.profile_directories().into_iter().map(profile_row).collect();
+    let deleting_profile = view.profile_deletions.iter().find_map(|(directory, state)|
+        state.fallback().map(|_| profile_row(directory)));
     let mut deleted_elsewhere: Vec<_> = view.profile_bindings.keys()
         .filter(|directory| view.deleted_elsewhere(directory)).map(|directory| profile_row(directory)).collect();
     deleted_elsewhere.sort_by(|a, b| a.directory.cmp(&b.directory));
@@ -2928,7 +2932,7 @@ fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::coll
     // The window's current row, so a collapsed holder (folder or pinned section) keeps it
     // visible in this window's rows.
     let current = view.selected(window_id);
-    WorkspaceSnapshot { archive, deleted_elsewhere, spaceless_archives, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, deleting_profile, deleted_elsewhere, spaceless_archives, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {

@@ -44,7 +44,7 @@ public enum SettingsProfileDeletionState: Equatable {
         case .running(_, .downloads, _): "Waiting for this profile’s downloads to finish…"
         case .running(_, .beforeUnload, true): "Waiting for pages to close. Choosing to stay on a page cancels profile deletion."
         case .running(_, .beforeUnload, false): "Waiting for pages to close…"
-        case .running: "Deleting the profile…"
+        case .running: "Deleting the profile… Ararat can safely resume deletion for only one profile at a time."
         case .cancelled: "Profile deletion was canceled. No profile data was deleted."
         case .blocked(_, let reason): "\(reason) Choose Cancel Deletion to clear this pending deletion."
         case .cancelling: "Canceling profile deletion…"
@@ -67,6 +67,7 @@ public enum SettingsProfileDeletionState: Equatable {
 extension SettingsModel {
     func profileDeletionLabel(_ directory: String) -> String {
         if case .deleted(_, let name) = profileDeletionState { return name }
+        if let profile = snapshot.deletingProfile, profile.directory == directory { return profile.name }
         return profileLabel(directory)
     }
 
@@ -196,7 +197,7 @@ struct SettingsProfilesSection: View {
                             .accessibilityLabel("Delete Data… \(model.profileLabel(profile.directory))")
                         Button("Keep as New Profile") { model.keepAsNewProfile(profile.directory) }
                             .background(SettingsMarker(id: "profile-keep-" + profile.directory))
-                            .disabled(model.profileDeletionState.blocksDeletion)
+                            .disabled(model.profileDeletionState.blocksDeletion && model.profileDeletionState.directory == profile.directory)
                             .accessibilityLabel("Keep as New Profile \(model.profileLabel(profile.directory))")
                     }
                 }

@@ -1,8 +1,10 @@
 #import "ararat/core/ararat_profile_deletion.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <fcntl.h>
+#include <memory>
 #include <optional>
 #include <signal.h>
 #include <sys/attr.h>
@@ -23,6 +25,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/sys_string_conversions.h"
+#include "chrome/browser/after_startup_task_utils.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
@@ -105,13 +108,21 @@ bool MatchesIdentity(const base::DictValue* record, const std::string& identity)
   return saved && !identity.empty() && *saved == identity;
 }
 
-void TrackRemoval(const base::FilePath& path, const std::string& expected) {
+std::shared_ptr<std::atomic_bool> TrackRemoval(const base::FilePath& path, const std::string& expected) {
   auto verify = base::BindRepeating([](const base::FilePath& target,
                                       const std::string& saved, int fd) {
     std::string identity;
     return IdentifyDirectory(fd, target, &identity) == Disk::kDirectory && identity == saved;
   }, path, expected);
-  TrackAraratProfileRemoval(path, base::BindRepeating(&base::DeleteVerifiedDirectory, path, verify));
+  auto active = std::make_shared<std::atomic_bool>(false);
+  auto remove = base::BindRepeating(&base::DeleteVerifiedDirectory, path, verify);
+  TrackAraratProfileRemoval(path, base::BindRepeating(^{
+    active->store(true);
+    bool removed = remove.Run();
+    active->store(false);
+    return removed;
+  }));
+  return active;
 }
 
 std::optional<base::DictValue> SavedLocalState(const base::FilePath& target) {
@@ -204,6 +215,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   BOOL cancelling_;
   BOOL committed_;
   BOOL resuming_;
+  std::shared_ptr<std::atomic_bool> removing_;
   BOOL closing_;
   BOOL helper_started_;
   BOOL history_drained_;
@@ -266,7 +278,8 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
       continue;
     }
     auto* saved = record->FindString("identity");
-    TrackRemoval(path, saved ? *saved : std::string());
+    auto active = TrackRemoval(path, saved ? *saved : std::string());
+    if ([directory isEqual:pending]) removing_ = active;
     if (!record->FindBool("marked").value_or(false)) continue;
     std::string identity;
     if (Identify(path, &identity) != Disk::kDirectory ||
@@ -454,8 +467,12 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     return;
   }
   if (resuming_ && disk == Disk::kDirectory) {
+    [self setPhase:ARProfileDeletionPhaseDeleting];
     target_keep_alive_.reset();
-    if (base::TimeTicks::Now() >= deadline_)
+    const auto now = base::TimeTicks::Now();
+    if ((removing_ && removing_->load()) || (now >= deadline_ && !AfterStartupTaskUtils::IsBrowserStartupComplete()))
+      deadline_ = now + base::Seconds(30);
+    if (now >= deadline_)
       [self finish:@"Chromium has not removed this profile directory. Retry to check again." result:ARProfileDeletionResultFailed];
     else
       [self poll];
@@ -591,7 +608,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     }
     if (!begin_()) { [self finish:@"The profile deletion could not begin." result:ARProfileDeletionResultFailed]; return; }
     committed_ = YES;
-    if (same_directory) TrackRemoval(target_, identity);
+    if (same_directory && !IsAraratProfileRemoval(target_)) removing_ = TrackRemoval(target_, identity);
     closing_ = YES;
     [forbidden addObject:checking];
     AraratInvalidateProfilePasswords(target_);
@@ -654,6 +671,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     return;
   }
   committed_ = resume;
+  if (!resume) removing_.reset();
   resuming_ = resume;
   registration_saved_ = history_drained_ = closing_ = helper_started_ = NO;
   checking = Key(directory);
