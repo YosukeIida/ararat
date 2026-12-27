@@ -6,7 +6,7 @@ import ObjectiveC.runtime
 
 @MainActor
 final class SplitFocusCheck {
-  static let names = ["single_no_ring", "seed", "ring_a", "gap", "divider_edges", "url_a", "copy_a", "click_b", "ring_b", "url_b", "copy_b", "next_wrap", "previous_wrap", "divider_drag_frozen", "divider_drag", "single_after_split"]
+  static let names = ["single_no_ring", "seed", "ring_a", "gap", "divider_edges", "url_a", "copy_a", "click_b", "ring_b", "url_b", "copy_b", "next_wrap", "previous_wrap", "divider_drag_frozen", "divider_drag", "single_after_split", "sidebar_leaves_split"]
   var conditions: [String: Bool] = [:]
   var images: [String: String] = [:]
   var capturing = false
@@ -14,6 +14,7 @@ final class SplitFocusCheck {
   var waitCount = 0
   var initialWidth: CGFloat = 0
   var dragEnd = NSPoint.zero
+  var homePoint = NSPoint.zero
   let pasteboard = NSPasteboard(name: NSPasteboard.Name("ararat-split-focus-\(UUID().uuidString)"))
   var presses: [[String: String]] = []
   var observations: [[String: String]] = []
@@ -279,6 +280,58 @@ extension Runtime {
       let state = adapter.checkSplitFocus()
       check.mark("single_after_split", state.ring == nil)
       record("single_after_split")
+      guard let port = promptFixturePort else { fail("missing split fixture"); return }
+      adapter.openCommandURL("http://127.0.0.1:\(port)/Home1", expectedSpace: snapshot.shownSpaceId, profile: host.profileDirectory())
+      browserCheckPhase = 13
+    case 13...15:
+      let names = ["Home1", "Home2", "Left"]
+      let index = browserCheckPhase - 13
+      guard let port = promptFixturePort, let active = host.activeItemId(), snapshot.selectedId == active,
+            tabs.contains(where: { $0.itemId == active && $0.title == names[index] && !$0.isLoading }) else { wait(names[index]); return }
+      if index < 2 {
+        adapter.openCommandURL("http://127.0.0.1:\(port)/\(names[index + 1])", expectedSpace: snapshot.shownSpaceId, profile: host.profileDirectory())
+      } else {
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1200, height: 800)), display: true)
+        guard let menu = NSApp.mainMenu?.item(withTag: 57323)?.submenu,
+              let item = menu.items.first(where: { $0.identifier?.rawValue == "add_split_view" }) else { fail("Tabs > Add Split View"); return }
+        menu.update()
+        guard item.isEnabled else { fail("Add Split View disabled"); return }
+        menu.performActionForItem(at: menu.index(of: item))
+      }
+      browserCheckPhase += 1
+    case 16:
+      guard let port = promptFixturePort, state.panes.count == 2, let active = host.activeItemId(),
+            adapter.checkSplitMembers(active).last == active, ring(active),
+            tabs.contains(where: { $0.itemId == active && !$0.isLoading }) else { wait("new right pane"); return }
+      host.checkNavigate("http://127.0.0.1:\(port)/Right", disposition: "current")
+      browserCheckPhase = 17
+    case 17:
+      guard let active = host.activeItemId(), snapshot.selectedId == active, ring(active),
+            tabs.contains(where: { $0.itemId == active && $0.title == "Right" && !$0.isLoading }),
+            let home = tabs.first(where: { $0.title == "Home2" })?.itemId,
+            let frame = sidebar.rowFrameForCheck(home) else { wait("Right and Home2"); return }
+      check.homePoint = NSPoint(x: frame.midX, y: frame.midY)
+      guard let down = mouse(.leftMouseDown, check.homePoint) else { fail("Home2 press"); return }
+      NSApp.sendEvent(down)
+      browserCheckPhase = 18
+    case 18:
+      guard let home = tabs.first(where: { $0.title == "Home2" })?.itemId, host.activeItemId() == home,
+            adapter.checkInFlightSelection(item: home) == nil else { wait("Home2 activation"); return }
+      record("Home2 pressed")
+      guard let up = mouse(.leftMouseUp, check.homePoint) else { fail("Home2 release"); return }
+      NSApp.sendEvent(up)
+      browserCheckPhase = 19
+    case 19:
+      guard let home = tabs.first(where: { $0.title == "Home2" }), let id = home.itemId,
+            sidebar.selectedRowID == id, snapshot.selectedId == id, host.activeItemId() == id,
+            state.panes.isEmpty, state.ring == nil, state.dividers.isEmpty,
+            host.checkPagePresentation(home.liveId)["presented"] as? Bool == true else {
+        wait("Home2 page after one click")
+        if check.waitCount >= 30 { fail("Home2 page missing after one sidebar click") }
+        return
+      }
+      check.mark("sidebar_leaves_split")
+      record("Home2 shown")
       let result = check.diagnostics(screen: screen)
       finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty, values: result)
     default: break

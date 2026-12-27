@@ -356,6 +356,41 @@ func engineRefreshesHoldArchivedRowsInEveryWindowAndResumeWithFreshSnapshots() a
     second.shutdown()
 }
 
+@Test @MainActor
+func oneSidebarClickLeavesTheSplitWhenSelectionFinishesBeforeMouseUp() async throws {
+    _ = NSApplication.shared
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let engine = try EngineAdapter(path: directory.appendingPathComponent("click.sqlite").path,
+                                   windowID: "click", card: NSView(), seedCheck: true)
+    defer { engine.shutdown() }
+    let store = try #require(engine.session.store)
+    let left = try #require(store.snapshot(windowId: "click").selectedId)
+    let split = try store.addSplitPane(windowId: "click", itemId: left, side: .right)
+    let initial = try store.selectItem(windowId: "click", id: split.pane)
+    let home = try #require(initial.spaces.flatMap(\.today).first { $0.url?.contains("Ararat Two") == true })
+    let sidebar = SidebarView(snapshot: initial)
+    sidebar.frame = NSRect(x: 0, y: 0, width: 240, height: 700)
+    sidebar.layoutSubtreeIfNeeded()
+    engine.refresh()
+    try await waitUntil { engine.checkSplitLayout().panes == 2 }
+    var held = false
+    engine.canPublishSnapshot = { sidebar.canPublishAutoArchive }
+    engine.onSnapshotTrace = { held = $0 == "snapshot-held" }
+    sidebar.onAutoArchiveReady = { [weak engine] in engine?.publishDeferredSnapshot() }
+    var selected: String?
+    sidebar.onSelect = { selected = $0.id }
+    let frame = try #require(sidebar.rowFrameForCheck(home.id))
+    let point = NSPoint(x: frame.midX, y: frame.midY)
+    try #require(sidebar.beginDragForCheck(id: home.id, at: point))
+    #expect(sidebar.selectedRowID == home.id)
+    _ = try store.selectItem(windowId: "click", id: #require(selected))
+    engine.refresh()
+    try await waitUntil { held }
+    #expect(sidebar.releaseDragForCheck(at: point))
+    try await waitUntil { !engine.checkSplitLayout().split }
+}
+
 @Test(arguments: ["reveal", "gesture", "momentum"]) @MainActor
 func engineHeldSnapshotPublishesWhenSidebarMotionExpires(motion: String) async throws {
     _ = NSApplication.shared

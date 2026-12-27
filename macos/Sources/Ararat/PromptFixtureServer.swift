@@ -624,6 +624,9 @@ final class PromptFixtureServer {
             """
         case "/keyboard":
           status = "200 OK"; headers = ""; body = Self.keyboardPage
+        case "/Home1", "/Home2", "/Left", "/Right":
+          let name = path.dropFirst()
+          status = "200 OK"; headers = ""; body = "<!doctype html><title>\(name)</title><h1>\(name)</h1>"
         case "/split-keyboard":
           status = "200 OK"; headers = ""; body = """
             <!doctype html><title>Split keyboard fixture</title>

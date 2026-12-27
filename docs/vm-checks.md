@@ -1365,6 +1365,14 @@ closing the active tab. The check waits for focus before requesting fullscreen.
 `screen-split-focus` checks that typing reaches the newly selected pane after a
 sidebar selection and after closing a command panel that stayed key during the switch.
 
+In `split-focus` and `screen-split-focus`, require `sidebar_leaves_split`.
+The check opens Home1, Home2 and Left in order, resizes the window to 1200 × 800,
+chooses **Tabs → Add Split View** and opens Right in the new pane. It presses
+Home2 in the sidebar and releases the mouse after activation completes. One click
+must show the Home2 page and remove the divider and focus ring.
+The earlier `single_after_split` check calls `workspace.select` directly, so it
+skips the interval when the sidebar holds page updates for a possible drag.
+
 For the interactive check, open two pages with autofocus inputs. Switch tabs
 and type without clicking the page. Return to the first tab and verify that
 typing resumes in its input. Repeat in a private window. In Little Window,
