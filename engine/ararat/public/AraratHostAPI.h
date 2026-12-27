@@ -389,7 +389,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (NSDictionary<NSString*, id>*)checkDevToolsTabState:(NSString*)liveId;
 - (BOOL)checkSetDevToolsDocked:(BOOL)docked;
 - (NSUInteger)checkDevToolsHostCount;
-- (void)checkNewTabPageReady:(void (^)(BOOL))completion;
+- (void)checkNewTabPage:(void (^)(BOOL ready, BOOL hasCustomizeButton))completion;
 - (BOOL)checkStoragePressure;
 - (BOOL)checkMediaRemoting;
 - (BOOL)checkAutoSignInToast;

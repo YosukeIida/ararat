@@ -14,7 +14,7 @@ import AraratUI
 @MainActor
 final class URLFieldCheckState {
     static let names = ["fixture", "seed", "host", "ip_host_untruncated", "file", "data", "about_blank", "new_tab", "new_tab_page", "customize_chrome",
-                        "new_tab_page_finished", "internal", "failed", "long_host", "long_host_narrow", "copy_states",
+                        "new_tab_page_finished", "new_tab_page_no_customize", "internal", "failed", "long_host", "long_host_narrow", "copy_states",
                         "copy_focus", "placeholder_buttons"]
     static let screens = ["capture_host", "capture_placeholder", "capture_internal", "capture_long_host",
                           "capture_long_host_narrow"]
@@ -29,7 +29,6 @@ final class URLFieldCheckState {
     var port: UInt16 = 0
     var fileURL = ""
     var longHost = ""
-    var newTabReady = false
     var phaseStart = 0
     var lastPhase = -1
 
@@ -185,8 +184,10 @@ extension Runtime {
             check.mark("new_tab")
             navigate("chrome://new-tab-page/", next: 61)
         case 61:
-            guard onSeed(), let page = tab(), check.newTabReady else {
-                host.checkNewTabPageReady { check.newTabReady = $0 }
+            guard onSeed(), let page = tab(), check.conditions["new_tab_page_no_customize"] != nil else {
+                host.checkNewTabPage { ready, hasCustomizeButton in
+                    if ready { check.mark("new_tab_page_no_customize", !hasCustomizeButton) }
+                }
                 wait("new tab page content"); return
             }
             if page.isLoading && phaseTicks() < 50 { wait("new tab page load"); return }

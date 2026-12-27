@@ -3358,18 +3358,21 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
         completion(result.is_string() ? [NSString stringWithUTF8String:result.GetString().c_str()] : @"");
       }));
 }
-- (void)checkNewTabPageReady:(void (^)(BOOL))completion {
+- (void)checkNewTabPage:(void (^)(BOOL, BOOL))completion {
   auto* flags = base::CommandLine::ForCurrentProcess();
   auto* page = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
   if (!page || page->GetLastCommittedURL() != chrome::ChromeUINewTabPageURLAsGURL() ||
       (flags->GetSwitchValueASCII("ararat-check") != "urlfield" &&
        flags->GetSwitchValueASCII("ararat-screen") != "urlfield")) {
-    completion(NO);
+    completion(NO, NO);
     return;
   }
   page->GetPrimaryMainFrame()->ExecuteJavaScript(
-      u"document.documentElement.getAttribute('lazy-loaded') === 'true'",
-      base::BindOnce(^(base::Value value) { completion(value.is_bool() && value.GetBool()); }));
+      u"document.documentElement.getAttribute('lazy-loaded') === 'true' ? "
+      u"!!document.querySelector('ntp-app').shadowRoot.querySelector('ntp-customize-buttons') : null",
+      base::BindOnce(^(base::Value value) {
+        completion(value.is_bool(), value.is_bool() && value.GetBool());
+      }));
 }
 
 - (BOOL)checkStoragePressure {

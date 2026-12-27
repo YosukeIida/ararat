@@ -1,0 +1,11 @@
+--- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
++++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
+@@ -388,7 +388,4 @@
+   dict.Set("footerEnabled",
+            base::FeatureList::IsEnabled(ntp_features::kNtpFooter));
+-  dict.Set(
+-      "showCustomizeButton",
+-      base::FeatureList::IsEnabled(ntp_features::kNtpCustomizeWebUiAndroid) ||
+-          !BUILDFLAG(IS_ANDROID));
++  dict.Set("showCustomizeButton", false);
+   dict.Set("isAndroid", static_cast<bool>(BUILDFLAG(IS_ANDROID)));

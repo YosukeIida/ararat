@@ -19,3 +19,7 @@ Today の A，B を順に選んで B を閉じると，core は Chromium の返�
 - `SpellcheckHunspellDictionary::DownloadDictionary` が失敗を通知せずに戻る．辞書がない場合にダウンロードへ進むと，初期化完了の通知も通らない．
 
 翻訳モデルは呼び出し元が `false` を処理する．プロファイルのリセットは取得処理がない場合も続行し，DevTools の CSS データは解決済みの Promise を返す．コンポーネントの更新確認は既存の `restore-component-updater.patch` で復元済みである．
+
+## TASK-279
+
+Chromium はデスクトップで `showCustomizeButton` を常に有効にする．Ararat の窓にはボタンが開くサイドパネルがないため，新しいタブのページに渡すこの値を無効にした．表示条件の単独試験では真から偽に変わった．VM の `urlfield` と `screen-urlfield` は遅延描画後の `ntp-app` の Shadow DOM に `ntp-customize-buttons` がないことを確認し，続いてサイドパネルの URL を直接開く既存の検査も行う．
