@@ -5235,6 +5235,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     } regular: {
     if mode == "window-drag" || mode == "screen-window-drag" { windowDragCheckTick(screen: mode == "screen-window-drag"); return }
     if mode == "screen-mediaplayer" { mediaScreenTick(host); return }
+    if mode == CloseSuccessorCheck.mode { closeSuccessorCheckTick(); return }
     guard let host else { return }
     if mode == "history-clear" {
       if historyClearCheck == nil { historyClearCheck = HistoryClearCheck(runtime: self) }
@@ -5282,7 +5283,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "urlfield" || mode == "screen-urlfield" { urlFieldCheckTick(host, screen: mode == "screen-urlfield"); return }
     if mode == "site-controls" || mode == "screen-site-controls" { siteControlsCheckTick(host, screen: mode == "screen-site-controls"); return }
     if ["auto-archive", "delete-space-live"].contains(mode) { liveBatchCheckTick(host, mode: mode); return }
-    if mode == CloseSuccessorCheck.mode { closeSuccessorCheckTick(host); return }
     if mode == "create-space" || mode == "screen-create-space" { createSpaceCheckTick(host, screen: mode == "screen-create-space"); return }
     if mode == "folder-upload" || mode == "screen-folder-upload" { folderUploadCheckTick(host, screen: mode == "screen-folder-upload"); return }
     if mode == "ext-actions" || mode == "screen-ext-actions" { extensionActionsCheckTick(host, screen: mode == "screen-ext-actions"); return }

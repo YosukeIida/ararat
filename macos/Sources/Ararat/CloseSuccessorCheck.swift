@@ -5,7 +5,8 @@ import AraratKit
 @MainActor
 final class CloseSuccessorCheck {
     static let mode = "close-successor"
-    static let conditionNames = ["seed", "opened", "successor_selected", "successor_loaded", "no_other_row_loaded", "closed_row_archived", "pinned_opened", "pinned_selection_cleared", "empty_card", "no_imported_web_contents", "empty_space_restored", "cmd_w_closes_only_selected_tab"]
+    static let conditionNames = ["seed", "opened", "successor_selected", "successor_loaded", "no_other_row_loaded", "closed_row_archived", "pinned_opened", "pinned_selection_cleared", "empty_card", "no_imported_web_contents", "empty_space_restored", "cmd_w_closes_only_selected_tab",
+                                 "shift_cmd_w_closes_window", "archive_unchanged", "today_tabs_reopened"]
     var conditions: [String: Bool] = [:]
 
     func mark(_ name: String, _ value: Bool = true) {
@@ -33,9 +34,21 @@ final class CloseSuccessorCheck {
 }
 
 extension Runtime {
-    func closeSuccessorCheckTick(_ host: any ARWindowHostAPI) {
+    func closeSuccessorCheckTick() {
         if closeSuccessorCheck == nil { closeSuccessorCheck = CloseSuccessorCheck() }
         guard let check = closeSuccessorCheck, let adapter else { return }
+        if browserCheckPhase == 12 {
+            guard host == nil, let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
+                  unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 0 else { return }
+            check.mark("shift_cmd_w_closes_window")
+            check.mark("archive_unchanged", adapter.session.queue.sync {
+                adapter.session.store?.snapshot(windowId: windowID).archive.map(\.id) == ["succ-c"]
+            })
+            browserCheckPhase = 13
+            _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+            return
+        }
+        guard let host else { return }
         let tabs = (host.tabs() as? [any ARTabAPI]) ?? []
         func mark(_ name: String, _ value: Bool = true) { check.mark(name, value) }
         func liveTab(_ id: String) -> String? { adapter.session.queue.sync { adapter.session.store?.liveTab(item: id) } }
@@ -115,17 +128,26 @@ extension Runtime {
             guard snapshot.selectedId == "succ-a", host.activeItemId() == "succ-a", liveTab("succ-a") != nil else { return }
             restoreWorkspaceItem("succ-b")
             browserCheckPhase = 9
-        case 9:
+        case 9, 11:
             guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow), host.hasBrowser(forProfile: "Profile 1"),
                   snapshot.selectedId == "succ-b", host.activeItemId() == "succ-b", liveTab("succ-b") != nil, tabs.count == 2,
                   let tab = tabs.first(where: { $0.itemId == "succ-b" && !$0.isLoading }) else { return }
             tab.focusCheckPage()
-            keyboardSend(host, command: "close", key: "w", code: 13, flags: .command, screen: true)
-            browserCheckPhase = 10
+            let closeWindow = browserCheckPhase == 11
+            browserCheckPhase += 1
+            keyboardSend(host, command: "close", key: closeWindow ? "W" : "w", code: 13,
+                         flags: closeWindow ? [.command, .shift] : .command, screen: true)
         case 10:
             guard snapshot.archive.contains(where: { $0.id == "succ-b" }), !tabs.contains(where: { $0.itemId == "succ-b" }) else { return }
             mark("cmd_w_closes_only_selected_tab", snapshot.selectedId == "succ-a" && host.activeItemId() == "succ-a"
                  && tabs.count == 1 && tabs.first?.itemId == "succ-a" && !snapshot.archive.contains { $0.id == "succ-a" })
+            restoreWorkspaceItem("succ-b")
+            browserCheckPhase = 11
+        case 13:
+            guard host.window().isVisible, host.activeItemId() == "succ-b", snapshot.selectedId == "succ-b",
+                  tabs.contains(where: { $0.itemId == "succ-b" && !$0.isLoading }) else { return }
+            let today = snapshot.spaces.first { $0.id == "space-successor" }?.today ?? []
+            mark("today_tabs_reopened", Set(today.map(\.id)) == ["succ-a", "succ-b"] && snapshot.archive.map(\.id) == ["succ-c"])
             finish()
         default: break
         }
