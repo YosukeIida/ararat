@@ -4,7 +4,7 @@ title: '同期の小さい残り: 再開の途中の通信失敗の文，押す�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:11Z'
-updated_date: '2026-12-27T06:35:54Z'
+updated_date: '2026-12-27T09:19:55Z'
 labels: []
 dependencies: []
 priority: low
@@ -30,4 +30,6 @@ ordinal: 253000
 2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
 
 2026-12-27: 残りは #3（回収前の同じ ID の取り込み直しで，理由の分からないまま送信が止まる）．根拠: reports/board-triage-final.txt
+
+2026-12-27: #3 の直しが届いた（pstack/sync-leftovers/work，fc655359）．中継に削除の記録が残る間は，理由を表示して自動で送り直す．親が差分を読んだ．残り: Swift の試験，レビュー
 <!-- SECTION:NOTES:END -->

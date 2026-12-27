@@ -4,7 +4,7 @@ title: 同期の画面の小さい見た目（参加の確認中の古い文，S
 status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:06Z'
-updated_date: '2026-12-27T06:35:54Z'
+updated_date: '2026-12-27T09:19:55Z'
 labels: []
 dependencies: []
 priority: low
@@ -29,4 +29,6 @@ TASK-164 の VM の確認で気になった点．1. フレーズでの参加の�
 2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
 
 2026-12-27: 残りは #2（再参加で Work の Space が最後へ移る．align_orders と再参加の試験）．根拠: reports/board-triage-final.txt
+
+2026-12-27: #2 を再現して直した（pstack/sync-leftovers/work，de04369d）．並び順の値が同じ Space の順を，元の ID で決める．残り: レビュー
 <!-- SECTION:NOTES:END -->
