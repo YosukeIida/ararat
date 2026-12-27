@@ -1975,12 +1975,14 @@ fn repair_keeps_the_private_tab_when_the_replica_survives() -> Result<()> {
     let db = Connection::open(&path)?;
     db.execute("UPDATE sync_replica SET anchor=x'ff'", [])?;
     let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    db.execute("INSERT INTO sync_local_key VALUES ('item','gone')", [])?;
     for (damage, credential) in [(LocalDamage::Position, Some(writer)), (LocalDamage::Membership, None)] {
-        db.execute("INSERT INTO sync_local_key VALUES ('item','gone')", [])?;
         assert_eq!(store.replica_damage(credential)?, Some(damage));
         store.repair_replica(credential, damage)?;
         assert!(store.replica_active());
-        assert_eq!(super::super::store::local_keys(&db)?, first.local_only);
+        let mut expected = first.local_only.clone();
+        if damage == LocalDamage::Position { expected.insert(Key::v1("item", "gone")); }
+        assert_eq!(super::super::store::local_keys(&db)?, expected);
         assert_eq!(store.creation_preflight(None, &Default::default())?.choices.keep_local, first.local_only);
     }
     Ok(())
@@ -3520,6 +3522,7 @@ fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
 
 mod kept_profile;
 mod rejoin_splits;
+mod repair;
 
 #[test]
 fn rejoin_restored_split_after_one_pane_moved_and_space_disappeared() -> Result<()> {

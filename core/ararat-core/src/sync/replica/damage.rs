@@ -71,7 +71,16 @@ fn inspect(db: &Connection, saved: Option<&[u8]>, credential: Option<Device>, ve
         || pin && !owned || anchor != expected && !intact {
         LocalDamage::Membership
     } else if pin || anchor != expected {
-        LocalDamage::Position
+        use rusqlite::Error::{InvalidColumnType, Utf8Error};
+        if !db.table_exists(None, "sync_local_key")? {
+            LocalDamage::Membership
+        } else {
+            match super::super::store::local_keys(db) {
+                Ok(_) => LocalDamage::Position,
+                Err(InvalidColumnType(..) | Utf8Error(..)) => LocalDamage::Membership,
+                Err(e) => return Err(e.into()),
+            }
+        }
     } else {
         return Ok(None);
     };
@@ -100,7 +109,7 @@ impl Store {
             let saved = pins.read()?;
             let found = inspect(tx, saved.as_deref(), credential, &verified)?.filter(|found| found.damage == approved)
                 .ok_or_else(|| super::super::Error("The sync data changed.".into(), StoreFailure::SyncReview))?;
-            super::super::store::repair_local_keys(tx)?;
+            if found.damage != LocalDamage::Position { super::super::store::repair_local_keys(tx)?; }
             if found.damage == LocalDamage::State {
                 schema(tx)?;
                 tx.execute_batch("DELETE FROM sync_replica; DELETE FROM sync_rows; DELETE FROM sync_pages;
