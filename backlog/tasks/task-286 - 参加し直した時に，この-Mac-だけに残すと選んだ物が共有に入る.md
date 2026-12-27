@@ -4,7 +4,7 @@ title: 参加し直した時に，この Mac だけに残すと選んだ物が�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:36Z'
-updated_date: '2026-12-27T14:49:32Z'
+updated_date: '2026-12-27T15:26:26Z'
 labels: []
 dependencies: []
 priority: medium
@@ -29,4 +29,6 @@ TASK-048 のレビューで見つかった，前からある問題．creator.rs:
 2026-12-27: 保留．keep-local-fix（TASK-048）が，同じ除外の記録（sync_local_key）と initial.rs の dependents を書き換えている．その結果の上で直す
 
 2026-12-27: Codex（rejoin-keep-local）に出した
+
+2026-12-28: 直しが届いた（d6d3853e．core 1,341，ffi 216 合格）．親が差分を読んだ．TASK-048 の 2 回目のレビューの後に，まとめて別の系統のレビューに出す
 <!-- SECTION:NOTES:END -->
