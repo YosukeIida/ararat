@@ -2006,13 +2006,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         let saved = SavedGroup(credentials: approved.credentials, backup: action.backupPath(), creator: true, replica: true)
         try slot.save(approved.creation, as: .replacement)
         try slot.save(JSONEncoder().encode(saved), as: .recoveryCandidate)
+        checkNewGroup = true
         return (action, deployment, proof)
     }
 
     public func startNewGroup(proof: String) throws {
         let credentials = try previousCredentials()
         let (action, deployment, proof) = try stageCreation(proof)
-        checkNewGroup = true
         do {
             try action.startNewGroup(workspace: store, credentials: credentials, deployment: deployment,
                                      proof: proof, platform: platform)
@@ -2348,6 +2348,9 @@ public final class WorkspaceSync: @unchecked Sendable {
         try group.installReplica(workspace: store, backup: backup, approval: preview.approval,
                                  choices: choices, platform: platform)
         try finishRejoin()
+        if !creator {
+            for item in [SyncCredentialItem.replacement, .recoveryCandidate] { try? slot.remove(item) }
+        }
         status.previousDevice = previous
         status.earlierDevice = earlier
     }
