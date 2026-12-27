@@ -4,7 +4,7 @@ title: メニューの About Ararat で，Chromium の About ではなく Ararat
 status: In Progress
 assignee: []
 created_date: '2026-12-27T22:23:02Z'
-updated_date: '2026-12-27T22:29:30Z'
+updated_date: '2026-12-27T22:37:19Z'
 labels: []
 dependencies: []
 priority: medium
@@ -31,4 +31,6 @@ owner の報告（2026-12-28，MacBook，画面の写しあり）: メニュー�
 2026-12-28: owner がメニューバーの Ararat > About Ararat だと確認（Stable 0.0.12）．main.swift のメニューの組み立ては Settings…（IDC_OPTIONS）だけをつなぎ替えていて，About は Chromium の動作のまま
 
 2026-12-28: Codex（about-menu）に出した．0.0.14 向け
+
+2026-12-28: 直しが届いた（7ce5675e5）．親が差分を読んだ．メニューの全項目の表は docs/menu-bar.ja.md．残り: Swift の全件，エンジンの build（about-page.patch），VM（empty，close，settings-about）．0.0.14 向け
 <!-- SECTION:NOTES:END -->
