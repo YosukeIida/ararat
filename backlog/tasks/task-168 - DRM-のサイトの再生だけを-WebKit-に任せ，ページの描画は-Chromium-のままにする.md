@@ -4,7 +4,7 @@ title: DRM のサイトの再生だけを WebKit に任せ，ページの描画�
 status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T12:46:26Z'
+updated_date: '2026-12-27T13:19:08Z'
 labels: []
 dependencies: []
 priority: medium
@@ -54,4 +54,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-27: 方式を比べた（docs/reviews/2026-12-27-drm-approach.ja.md．3 つのレビューは reports/drm-codex-final.txt，drm-fable-final.txt，drm-gemini2-final.txt）．共通: 映像（A2）は今は作らない，VMP 署名は問い合わせる価値がある．音だけの試作（A1）は意見が分かれた．owner の決定待ち
 
 2026-12-27: owner の決定: 使い捨ての試作は作らない．Compass を読み切って設計を固めてから，専用の worktree で直接組み込む．設計を protected-media-design（Claude）に出した．書いた後，別の系統にレビューさせる．実装は Chromium 159 の後
+
+2026-12-27: 設計ができた（pstack/protected-media-design/work，feb48f07，docs/protected-media.ja.md）．音だけなら，Chromium の patch 4 個・約 120 行と Ararat の層 約 3,500 行，非公開の API なしの見込み．orchestrator が読み，Astra（max）に反証させている．その後 owner に見せる
 <!-- SECTION:NOTES:END -->
