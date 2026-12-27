@@ -403,7 +403,7 @@ See `AGENTS.md`.
 
 ## 15. Roadmap
 
-After the U19 rehearsal on a separate branch and build root, the owner chose Chromium 158.0.8127.107 and ungoogled-chromium 158.0.8127.107-1. The pin moved to 159.0.8154.112 on 2026-12-27 for its security fixes (§4.7).
+After the U19 rehearsal on a separate branch and build root, the owner chose Chromium 158.0.8127.107 and ungoogled-chromium 158.0.8127.107-1. The pin moved to 159.0.8154.112 on 2026-12-27 for its security fixes, and on 2026-12-28 to 159.0.8154.113, which differs only in `chrome/VERSION`; the base patches stay at 159.0.8154.112-1 (§4.7).
 
 Each phase ends with a working build and a sandwich review.
 
