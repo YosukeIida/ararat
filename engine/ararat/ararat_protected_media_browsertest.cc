@@ -25,6 +25,11 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_test_util.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_paths.h"
@@ -752,6 +757,26 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
   EXPECT_TRUE(tab()->GetLastCommittedURL().SchemeIsBlob());
   EXPECT_EQ(tab()->GetTitle(), u"a blob");
   EXPECT_FALSE(IsProtected());
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
+                       ARestoredTabForgetsThatItSaidSafari) {
+  Open(kPlayer);
+  std::vector<sessions::SerializedNavigationEntry> history = {
+      sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(
+          0, tab()->GetController().GetLastCommittedEntry())};
+  ASSERT_TRUE(history[0].is_overriding_user_agent());
+  pages_.Uninstall();
+  DropUserAgentOverrides(history, tab()->GetBrowserContext());
+  content::WebContents* restored = chrome::AddRestoredTab(
+      browser(), history, 1, 0, std::string(), std::nullopt, true, false,
+      base::TimeTicks::Now(), base::Time::Now(), nullptr,
+      sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);
+  ASSERT_TRUE(content::WaitForLoadStop(restored));
+  EXPECT_EQ(restored->GetLastCommittedURL(), GURL(kPlayer));
+  ASSERT_EQ(To(kPlayer).size(), 2u);
+  EXPECT_NE(To(kPlayer)[1].user_agent, kSafariUserAgent);
+  EXPECT_NE(To(kPlayer)[1].brands, "");
 }
 
 class GoesOnAtCommit : public content::WebContentsObserver {

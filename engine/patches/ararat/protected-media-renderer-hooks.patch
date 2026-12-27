@@ -32,17 +32,20 @@ diff --git a/content/renderer/media/media_factory.cc b/content/renderer/media/me
  
  namespace content {
  
-@@ -427,6 +437,9 @@
+@@ -427,6 +437,12 @@
  
    EnsureDecoderFactory();
  
-+  base::ScopedClosureRunner clear_unused_ararat_demuxer(base::BindOnce(
-+      &media::DemuxerManager::SetNextEmbedderHlsDemuxerFactory,
-+      media::DemuxerManager::EmbedderHlsDemuxerFactory()));
++  base::ScopedClosureRunner clear_unused_ararat_demuxer;
++  if (g_ararat_add_media_renderer_factory) {
++    clear_unused_ararat_demuxer.ReplaceClosure(base::BindOnce(
++        &media::DemuxerManager::SetNextEmbedderHlsDemuxerFactory,
++        media::DemuxerManager::EmbedderHlsDemuxerFactory()));
++  }
    base::WeakPtr<media::MediaObserver> media_observer;
    auto factory_selector = CreateRendererFactorySelector(
        player_id, media_log.get(), url,
-@@ -703,6 +716,10 @@
+@@ -703,6 +719,10 @@
          player_id, media_log, decoder_factory, render_thread, render_frame_);
      factory_selector->AddBaseFactory(RendererType::kRendererImpl,
                                       std::move(renderer_impl_factory));
@@ -53,7 +56,7 @@ diff --git a/content/renderer/media/media_factory.cc b/content/renderer/media/me
    }
  
    return factory_selector;
-@@ -826,6 +843,10 @@
+@@ -826,6 +846,10 @@
    cdm_factory_ = std::make_unique<media::DefaultCdmFactory>();
  #endif  // BUILDFLAG(ENABLE_MOJO_CDM)
  

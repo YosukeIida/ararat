@@ -255,7 +255,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media.mojom` | rendererとbrowserの間のinterface．URLの読み込み，再生の操作，状態，鍵の要求の通知，CDMの作成 | `media/webkit/public/mojom/webkit_player.mojom` | 90行 |
 | `ararat_protected_media_sites.{h,cc}` | 対象の文書の判定，SafariのUser-Agent，許可するメディアのホスト | `media/webkit/common/webkit_player_features.{h,cc}` | 120行 |
 | `ararat_protected_media_playlist.{h,cc}` | プレイリストの検査と再構成（4.1節） | 新規 | 220行 |
-| `ararat_protected_media_user_agent.{h,cc}` | WebContentsごとの観察者と，転送を止めるthrottle．navigationごとにUser-Agentの上書きを付け外しし，上書きを付けてcommitした文書に，文書の状態を作成する | `media/webkit/browser/present_as_user_agent.{h,cc}` | 110行 |
+| `ararat_protected_media_user_agent.{h,cc}` | WebContentsごとの観察者と，転送を止めるthrottle．navigationごとにUser-Agentの上書きを付け外しし，上書きを付けてcommitした文書に，文書の状態を作成する．復元する履歴から，上書きの印を外す（5.1節） | `media/webkit/browser/present_as_user_agent.{h,cc}` | 110行 |
 | `ararat_protected_media_host.{h,cc}` | frameごとのMojoの窓口と，文書ごとの状態（再生ページ，プレイヤー，読み込みの世代，CDMの表）．文書，設定，プロファイルを検査し，鍵の要求に番号を付ける | `media/webkit/browser/webkit_player_factory_impl.{h,cc}` | 300行 |
 | `ararat_protected_media_player.{h,cc}` | プレイヤー1つ．読み込み，速度，シーク，音量，タブの消音，音が出ている状態，区間の取得 | `media/webkit/browser/webkit_player_impl.{h,cc}` | 340行 |
 | `ararat_protected_media_cdm.{h,cc}` | `media.mojom.ContentDecryptionModule`の実装．sessionの所属と世代，大きさと数の上限 | `media/webkit/browser/webkit_cdm.{h,cc}` | 400行 |
@@ -307,7 +307,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | Compassが同じ経路のために変更するChromiumのファイル | 21個 | 数えた |
 | その追加の行 | 空白行を除いて289行，空白行を含めて314行．削除は2行 | 数えた．`git apply --numstat`の値は314と2である |
 | Araratが触るファイル | 13個（Compassの21個から9個を外し，1個を加える）．段階4で1個を加えて14個になる | 段階1の実装で数えた |
-| Araratの追加の行 | 89行（削除は3行） | 段階1の実装で数えた（`git apply --numstat`） |
+| Araratの追加の行 | 95行（削除は3行） | 段階1の実装で数えた（`git apply --numstat`） |
 | 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
 
 Compassの21個から外す9個は次のとおりである．
@@ -720,6 +720,7 @@ User-Agentの上書きが届く範囲は，場面ごとに違う．
 | Shared WorkerとService Worker | workerの作成の時に，browserの通常のUser-Agentが渡される（`content/browser/worker_host/shared_worker_host.cc` 159:483-488，`content/browser/service_worker/service_worker_version.cc` 159:2895-2897） | 変えない．ページはSafari，workerはChromiumを名乗る食い違いが残る．Compassも同じである |
 | back/forward cacheからの復帰 | 文書は作り直されず，要求も出ない | 上書きを変えず，読み込み直さない．対象の文書は，対象のまま戻る |
 | 対象の文書が作成した`blob:`の文書 | originは対象の文書と同じだが，サーバーへの要求は無い | 対象にしない．判定はcommitしたURLとoriginの両方で行う．読み込み直すと，元の文書と一緒に`blob:`が消えていて，エラーになる |
+| タブの復元 | 履歴の「上書きした」印は保存されるが，上書きの文字列は保存されない．印だけが残ると，Chromiumは通常のUser-Agentを送りながら，Client Hintsを付けない | 復元の時に印を外す．前に保存した履歴も，読み込みの時に外れる |
 | HTTPのキャッシュ，Cache Storage | User-Agentを変えても，前の応答が無効になるとは限らない | 自動では消さない．段階3で，Spotifyを使った事があるプロファイルでも確認する |
 | ほかのサイトに埋め込まれたSpotify | main frameが一覧のホストでない | 変えない |
 
@@ -943,7 +944,7 @@ Compassのコードを写す，または元にして書き直すファイルは�
 | `ararat_safari_page.inc` | `media/webkit/renderer/safari_page.js` |
 | `protected-media-skd-init-data.patch`，`protected-media-hls-demuxer-hook.patch` | `patches/media-base-eme_constants.*.patch`，`patches/media-cdm-cdm_type_conversion.cc.patch`，`patches/components-cdm-renderer-external_clear_key_key_system_info.cc.patch`，`patches/third_party-blink-renderer-platform-media-web_content_decryption_module_session_impl.cc.patch`，`patches/media-filters-demuxer_manager.*.patch` |
 
-`ararat_protected_media_playlist.{h,cc}`，`ararat_protected_media_data.{h,mm}`と，残りの2つのpatchは新規である．patchは，`engine/patches/README.md`の決まりどおり，先頭の行に再利用した元を書く．
+`ararat_protected_media_playlist.{h,cc}`，`ararat_protected_media_data.{h,mm}`と，残りの2つのpatchは新規である．patchは，`engine/patches/README.md`の決まりどおり，先頭の行に，再利用した元と著作権の表示を書く．
 
 Compassの名前，ロゴ，アイコン，文言は写さない．Compassの検査用のメディア（`media/webkit/test/data/`）は使わず，検査用のHLSは自分で作成する．
 

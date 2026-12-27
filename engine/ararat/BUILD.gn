@@ -114,6 +114,7 @@ source_set("protected_media_tab") {
     ":protected_media_sites",
     "//base",
     "//chrome/browser/profiles:profile",
+    "//components/sessions",
     "//content/public/browser",
     "//third_party/blink/public/common",
   ]

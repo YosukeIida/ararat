@@ -117,7 +117,9 @@ void AddPasswordsNavigationThrottle(content::NavigationThrottleRegistry& registr
       AraratIsPasswordsURL(registry.GetNavigationHandle().GetURL())) {
     registry.AddThrottle(std::make_unique<PasswordsNavigationThrottle>(registry));
   }
-  ararat::AddProtectedMediaNavigationThrottle(registry);
+  if (g_ararat_attach_web_contents_observers) {
+    ararat::AddProtectedMediaNavigationThrottle(registry);
+  }
 }
 // AraratQuit is callable from anywhere, including before the browser's task
 // executor exists; the request is honoured at the started stage when it is.

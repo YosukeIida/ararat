@@ -1,5 +1,6 @@
 Reuses Compass, commit 647cb87e, BSD-3-Clause (third_party/compass/LICENSE):
 patches/media-filters-demuxer_manager.{h,cc}.patch.
+Copyright 2026 The Compass Authors.
 Changes: the factory holds the URL itself, so nothing keeps the data: URL here;
 no audio tracks are passed to the element.
 
@@ -70,23 +71,23 @@ diff --git a/media/filters/demuxer_manager.cc b/media/filters/demuxer_manager.cc
  DemuxerManager::~DemuxerManager() {
    if (demuxer_override_) {
      DemuxerType type = demuxer_override_->GetDemuxerType();
-@@ -249,6 +263,19 @@
-   }
- 
+@@ -251,6 +265,19 @@
  #if BUILDFLAG(ENABLE_HLS_DEMUXER)
-+  if ((hls_fallback_ || IsManifestDemuxerURL()) &&
-+      embedder_hls_demuxer_factory_) {
-+    if (auto demuxer =
-+            embedder_hls_demuxer_factory_.Run(base::BindPostTaskToCurrentDefault(
-+                base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
-+                                    weak_factory_.GetWeakPtr())))) {
+   if (hls_fallback_ || IsManifestDemuxerURL()) {
+     std::unique_ptr<Demuxer> demuxer;
++    if (embedder_hls_demuxer_factory_) {
++      demuxer =
++          embedder_hls_demuxer_factory_.Run(base::BindPostTaskToCurrentDefault(
++              base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
++                                  weak_factory_.GetWeakPtr())));
++    }
++    if (demuxer) {
 +      data_source_info_ = nullptr;
 +      SetDemuxer(std::move(demuxer));
 +      return std::move(on_demuxer_created)
 +          .Run(demuxer_.get(), Pipeline::StartType::kNormal,
 +               /*is_streaming=*/false, /*is_static=*/false);
 +    }
-+  }
-   if (hls_fallback_ || IsManifestDemuxerURL()) {
-     std::unique_ptr<Demuxer> demuxer;
      std::tie(data_source_info_, demuxer) = CreateHlsDemuxer();
+     SetDemuxer(std::move(demuxer));
+     return std::move(on_demuxer_created)

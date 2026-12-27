@@ -3,6 +3,7 @@
 #include "ararat/core/ararat_video_overlay_window.h"
 #include "ararat/core/ararat_profile_access.h"
 #include "ararat/core/ararat_profile_deletion.h"
+#include "ararat/core/ararat_protected_media_user_agent.h"
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -5001,6 +5002,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       found->second.reset();
     if (found != history_results_.end() && found->second) {
       auto& history = *found->second;
+      ararat::DropUserAgentOverrides(history.entries, target->GetProfile());
       contents = chrome::AddRestoredTab(target, history.entries, target->GetTabStripModel()->count(),
           history.selected, std::string(), std::nullopt, !background, false, base::TimeTicks::Now(),
           base::Time::Now(), nullptr, sessions::SerializedUserAgentOverride(), {}, true, std::nullopt);

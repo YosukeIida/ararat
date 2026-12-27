@@ -1,3 +1,8 @@
+// Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
+// Derived from Compass 647cb87e, media/webkit/browser/webkit_player_page.h.
+// Changes: an interface with a factory, so that checks can stand in for WebKit; messages
+// are JSON text; one client, the document; no layer, chunks or data store.
+
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_PAGE_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_PAGE_H_
 

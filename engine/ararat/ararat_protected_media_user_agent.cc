@@ -16,7 +16,11 @@
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/sessions/content/content_serialized_navigation_builder.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_entry_restore_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
@@ -187,6 +191,21 @@ void AddProtectedMediaNavigationThrottle(
   if (ProtectedMediaTab::FromWebContents(
           registry.GetNavigationHandle().GetWebContents())) {
     registry.AddThrottle(std::make_unique<ProtectedMediaThrottle>(registry));
+  }
+}
+
+void DropUserAgentOverrides(
+    std::vector<sessions::SerializedNavigationEntry>& history,
+    content::BrowserContext* context) {
+  using Builder = sessions::ContentSerializedNavigationBuilder;
+  auto restore_context = content::NavigationEntryRestoreContext::Create();
+  for (sessions::SerializedNavigationEntry& saved : history) {
+    if (saved.is_overriding_user_agent()) {
+      auto entry =
+          Builder::ToNavigationEntry(&saved, context, restore_context.get());
+      entry->SetIsOverridingUserAgent(false);
+      saved = Builder::FromNavigationEntry(saved.index(), entry.get());
+    }
   }
 }
 
