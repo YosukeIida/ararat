@@ -92,20 +92,52 @@ fn removing_a_tab_from_a_private_folder_leaves_it_open_on_the_other_mac() {
 }
 
 #[test]
-fn a_shared_tab_split_with_a_private_tab_keeps_syncing() {
-    let (mut world, shared) = World::with_shared_tab();
+fn deleting_a_private_folder_leaves_a_newly_received_tab_open_on_the_other_mac() {
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| w.create_folder("folder", "Folder", "home:pinned", 0, &[]).unwrap());
+    world.settle().unwrap();
     let mac = &mut world.macs[0];
+    rusqlite::Connection::open(&mac.path).unwrap()
+        .execute("INSERT INTO sync_local_key VALUES ('item', 'private')", []).unwrap();
+    mac.edit(|w| w.create_folder("private", "Private", "home:pinned", 0, &[]).unwrap());
+    mac.edit(|w| w.move_item("folder", "private", 0, false).unwrap());
+    let tab = world.macs[1].open_tab("https://incoming.test/");
+    world.macs[1].edit(|w| w.move_item(&tab, "folder", 0, false).unwrap());
+    world.settle().unwrap();
+    assert_eq!(world.macs[0].workspace.items[&tab].membership.parent.as_deref(), Some("folder"));
+    world.macs[0].edit(|w| w.delete_folder("folder").unwrap());
+    world.settle().unwrap();
+    assert!(world.macs[0].workspace.is_archived(&tab));
+    let other = &world.macs[1].workspace;
+    assert!(!other.is_archived(&tab));
+    assert_eq!(other.items[&tab].membership.parent.as_deref(), Some("folder"));
+}
+
+fn private_tab(mac: &mut Mac) -> Id {
     let ops = mac.workspace.create_tab("w", "https://private.test/").unwrap();
     let private = mac.workspace.selected("w").unwrap().to_owned();
     rusqlite::Connection::open(&mac.path).unwrap()
         .execute("INSERT INTO sync_local_key VALUES ('item', ?1)", [&private]).unwrap();
     mac.store().write_confirmed(ops).unwrap();
+    private
+}
+
+#[test]
+fn a_shared_tab_split_with_a_private_tab_keeps_syncing() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let private = private_tab(mac);
+    let order = mac.workspace.items[&private].membership.order.clone();
     mac.edit(|w| w.make_split(&shared, &private, SplitSide::Right).unwrap().0);
     mac.edit(|w| w.rename_tab(&shared, "In the split").unwrap());
     world.settle().unwrap();
     let title = |world: &World, mac: usize| world.macs[mac].workspace.items[&shared].title.clone();
     assert!(!world.macs[1].workspace.items.contains_key(&private));
     assert_eq!(title(&world, 1).as_deref(), Some("In the split"));
+    let mut view = world.macs[1].workspace.clone();
+    view.collapse_splits();
+    assert_eq!(view.items[&shared].membership.parent.as_deref(), Some("home:today"));
+    assert_eq!(view.items[&shared].membership.order, order);
     world.macs[0].edit(|w| w.separate_pane(&shared).unwrap());
     world.macs[0].edit(|w| w.rename_tab(&shared, "Separated").unwrap());
     world.settle().unwrap();
@@ -114,6 +146,28 @@ fn a_shared_tab_split_with_a_private_tab_keeps_syncing() {
     world.settle().unwrap();
     assert_eq!(title(&world, 0).as_deref(), Some("From the other Mac"));
     assert!(!world.macs[1].workspace.items.contains_key(&private));
+}
+
+#[test]
+fn a_private_pane_between_shared_panes_preserves_their_order_and_relative_widths() {
+    let (mut world, first) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let second = mac.open_tab("https://second.test/");
+    mac.edit(|w| w.make_split(&second, &first, SplitSide::Right).unwrap().0);
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    let split = mac.workspace.outermost_split(&first).unwrap();
+    let private = private_tab(mac);
+    mac.edit(|w| w.make_split(&private, &first, SplitSide::Right).unwrap().0);
+    mac.edit(|w| w.set_split_factors(&split, vec![
+        (first.clone(), 1.0), (private.clone(), 2.0), (second.clone(), 3.0),
+    ]).unwrap());
+    world.settle().unwrap();
+    let other = &world.macs[1];
+    assert!(!other.workspace.items.contains_key(&private));
+    let raw = &other.shared()[&Key::v1("item", &split)];
+    assert!(!std::str::from_utf8(raw).unwrap().contains(&private));
+    assert_eq!(other.workspace.split_factors(&split).unwrap(), [(first, 0.25), (second, 0.75)]);
 }
 
 #[test]

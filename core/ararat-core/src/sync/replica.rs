@@ -1454,12 +1454,13 @@ fn changes(
     excluded: &BTreeSet<Key>,
     activity: Option<(super::clock::Reading, &[crate::model::Op])>,
 ) -> Result<Option<Intent>> {
-    projected_changes(before, after, &records::project(after)?, excluded, activity)
+    projected_changes(before, after, &records::project(before)?, &records::project(after)?, excluded, activity)
 }
 
 fn projected_changes(
     before: &Workspace,
     after: &Workspace,
+    old: &records::Projection,
     new: &records::Projection,
     excluded: &BTreeSet<Key>,
     activity: Option<(super::clock::Reading, &[crate::model::Op])>,
@@ -1470,7 +1471,6 @@ fn projected_changes(
         crate::model::Op::Put(crate::model::Record::LastSelected { item, .. }) => Some(item),
         _ => None,
     }).collect();
-    let old = records::project(before)?;
     let mut archived = BTreeSet::new();
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let mut ops = vec![];
@@ -1583,13 +1583,16 @@ pub(super) fn capture(
     imported: Option<u64>,
 ) -> Result<()> {
     let unsampled = activity.as_ref().is_some_and(|(_, ops)| !ops.is_empty());
-    let new = records::project(after)?;
+    let mut old = records::project(before)?;
+    let mut new = records::project(after)?;
     let roots = super::store::local_keys(db)?;
-    let excluded = super::initial::dependents(&new, &roots)?;
+    let mut excluded = roots.clone();
+    super::initial::exclude_local_edits(&mut old, &mut excluded)?;
+    super::initial::exclude_local_edits(&mut new, &mut excluded)?;
     for key in excluded.difference(&roots) {
         db.execute("INSERT INTO sync_local_key VALUES (?1, ?2)", params![key.kind, key.id])?;
     }
-    if let Some(mut intent) = projected_changes(before, after, &new, &excluded, activity.clone())? {
+    if let Some(mut intent) = projected_changes(before, after, &old, &new, &excluded, activity.clone())? {
         if intent.ops.iter().any(|op| op.key.kind == "item"
             && (before.is_archived(&op.key.id) || after.is_archived(&op.key.id)))
         {

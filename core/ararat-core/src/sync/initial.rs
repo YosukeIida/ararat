@@ -728,7 +728,8 @@ fn preview_state(
     );
     let mut conflicts = Vec::new();
     let implicit = preflight_batches(&source)?.1;
-    let mut original_exclusions = dependents(&source, &choices.keep_local)?;
+    let mut original_exclusions = choices.keep_local.clone();
+    dependents(&source, &local_items, &mut original_exclusions, true)?;
     for (id, item) in &local.items {
         if !matches!(item.kind, ItemKind::Container) && !source.contains_key(&Key::v1("item", id)) {
             original_exclusions.insert(Key::v1("item", id));
@@ -1916,12 +1917,34 @@ fn merge_value(
     Ok(remote)
 }
 
-pub(super) fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Key>> {
-    if roots.is_empty() { return Ok(BTreeSet::new()); }
-    let mut excluded = roots.clone();
-    let spaces = spaces(records)?;
+pub(super) fn exclude_local_edits(records: &mut Projection, excluded: &mut BTreeSet<Key>) -> Result<()> {
+    if excluded.is_empty() { return Ok(()); }
     let items = items(records)?;
-    let owners = owners(&spaces, &items);
+    dependents(records, &items, excluded, false)?;
+    for (id, mut item) in items {
+        if let ItemBodyKind::Split { width_factors, .. } = &mut item.kind {
+            let count = width_factors.len();
+            width_factors.retain(|(pane, _)| !excluded.contains(&Key::v1("item", pane)));
+            if width_factors.len() != count {
+                records.insert(Key::v1("item", &id), serde_json::to_vec(&item)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dependents(records: &Projection, items: &BTreeMap<String, ItemBody>, excluded: &mut BTreeSet<Key>, whole_splits: bool) -> Result<()> {
+    if excluded.is_empty() { return Ok(()); }
+    let spaces = spaces(records)?;
+    let owners = owners(&spaces, items);
+    let mut splits = BTreeMap::<_, Vec<_>>::new();
+    for (id, item) in items {
+        if let Some(parent) = &item.membership.parent
+            && items.get(parent).is_some_and(|row| matches!(row.kind, ItemBodyKind::Split { .. }))
+        {
+            splits.entry(parent).or_default().push(Key::v1("item", id));
+        }
+    }
     loop {
         let count = excluded.len();
         for (id, space) in &spaces {
@@ -1929,7 +1952,7 @@ pub(super) fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<
                 excluded.insert(Key::v1("space", id));
             }
         }
-        for (id, item) in &items {
+        for (id, item) in items {
             let key = Key::v1("item", id);
             let parent = item
                 .membership
@@ -1942,15 +1965,14 @@ pub(super) fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<
                     .is_some_and(|owner| excluded.contains(&Key::v1("space", owner)))
                 || excluded.contains(&Key::v1("profile_name", &item.profile));
             if under_excluded {
-                excluded.insert(key.clone());
+                excluded.insert(key);
             }
-            if excluded.contains(&key)
-                && let Some(parent) = parent
-                && items
-                    .get(&parent.id)
-                    .is_some_and(|item| matches!(item.kind, ItemBodyKind::Split { .. }))
+        }
+        for (parent, panes) in &splits {
+            if panes.iter().all(|key| excluded.contains(key))
+                || whole_splits && panes.iter().any(|key| excluded.contains(key))
             {
-                excluded.insert(parent);
+                excluded.insert(Key::v1("item", parent));
             }
         }
         if excluded.len() == count {
@@ -1979,7 +2001,7 @@ pub(super) fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<
         };
         if local { excluded.insert(key.clone()); }
     }
-    Ok(excluded)
+    Ok(())
 }
 
 fn adjust_archive(
