@@ -3122,6 +3122,7 @@ fn new_group_includes_unsent_edits_after_keys_are_lost() -> Result<()> {
     assert!(store.check_new_group([43; 16], Some((head.signer, 1))).is_err());
     assert!(store.check_new_group([43; 16], None).is_err());
     *pins.0.lock().unwrap() = None;
+    assert_eq!(store.saved_group_id()?, [3; 16]);
     assert!(store.check_new_group([2; 16], None).is_err());
     let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
     let make = || {
@@ -3141,6 +3142,7 @@ fn new_group_includes_unsent_edits_after_keys_are_lost() -> Result<()> {
     assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
     db.execute_batch("DROP TRIGGER interrupt")?;
     make().start_new_group(&store, &backup, None)?;
+    assert_eq!(store.saved_group_id()?, [42; 16]);
     assert!(store.profile_removals()?.is_empty());
     assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
     store.with_replica(|r| {

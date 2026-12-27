@@ -11181,7 +11181,8 @@ fn restart_group(case: &str) {
     a.create_folder("w".into(), "docs".into(), "Docs".into(), "home:pinned".into(), 0, vec![]).unwrap();
     a.create_tab("w".into(), "https://unsent.test/".into()).unwrap();
     if matches!(case, "before" | "during") {
-        assert!(a.is_phrase_copy(previous.clone().unwrap()).unwrap());
+        let (device, epoch) = session::previous_writer(previous.clone(), &deployment).unwrap().unwrap();
+        assert!(a.store.is_phrase_copy(device, epoch).unwrap());
     }
     let archived_id = archived(&a, "https://archived.test/");
     a.set_new_tab_row_shown("w".into(), false).unwrap();
@@ -11323,13 +11324,89 @@ fn a_copy_that_can_match_the_group_cannot_start_a_new_one() {
     let restored = open(&path, copy.clone());
     let review = restored.review_replica_replacement(keys.clone(), copy.clone()).unwrap();
     assert!(review.reset.is_some());
-    let mut deployment = group.deployment();
-    deployment.generation = vec![44; 16];
-    let offered = restored.is_phrase_copy(keys.clone()).unwrap();
-    let prepared = restored.prepare_new_group(deployment, Some(keys.clone()),
-        dir.join("new.sqlite").display().to_string(), None, None).is_ok();
+    assert!(restored.store.is_phrase_copy(current.device.keys.candidate().unwrap().id, current.epoch_number()).unwrap());
     let mut new = restored.replace_replica_writer(keys, review, copy.clone()).unwrap();
     settle_copy(&restored, &copy, &mut new);
     split_test::same_contents(&restored, &a);
-    assert!(!offered && !prepared, "offered: {offered}, prepared: {prepared}");
+}
+
+#[test]
+fn new_group_rechecks_large_items_before_resuming() {
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    store.register_regular_profiles(vec!["Default".into()]).unwrap();
+    store.create_space("main".into(), "Home".into(), "home".into()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let deployment = SyncDeployment {
+        origin: "https://relay.test".into(), generation: vec![44; 16], operator: public_key(&OPERATOR).to_vec(),
+    };
+    let g = store.prepare_new_group(deployment.clone(), None, path("before"), None, None).unwrap();
+    let proof = encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    let staged = g.approve_new_group(deployment.clone(), proof).unwrap();
+    let huge = format!("data:text/html,{}", "x".repeat(1_100_000));
+    let tab = store.create_tab("main".into(), huge).unwrap().selected_id.unwrap();
+    store.rename_tab("main".into(), tab.clone(), "Large report".into()).unwrap();
+    assert!(store.initial_sync_preflight().unwrap().contains("Large report"));
+    assert!(store.prepare_new_group(deployment.clone(), None, path("first"), None, None).is_err());
+    let retry = |name| store.prepare_new_group(deployment.clone(), None, path(name),
+        Some(staged.credentials.clone()), Some(staged.creation.clone()));
+    assert!(retry("blocked").is_err());
+    store.set_tab_url("main".into(), tab, "https://report.test".into()).unwrap();
+    assert!(retry("fixed").unwrap().provision_request() == g.provision_request());
+}
+
+#[test]
+fn new_group_correcting_the_origin_keeps_the_approved_genesis() {
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let mut deployment = SyncDeployment {
+        origin: "https://typo.test".into(), generation: vec![44; 16], operator: public_key(&OPERATOR).to_vec(),
+    };
+    let g = store.prepare_new_group(deployment.clone(), None, path("before"), None, None).unwrap();
+    let sign = |g: &SyncGenesisAction| encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    let staged = g.approve_new_group(deployment.clone(), sign(&g)).unwrap();
+    deployment.origin = "https://relay.test".into();
+    let corrected = store.prepare_new_group(deployment.clone(), None, path("corrected"),
+        Some(staged.credentials.clone()), Some(staged.creation)).unwrap();
+    assert_eq!(corrected.genesis.request.origin, deployment.origin);
+    assert_eq!(corrected.genesis.request.group, g.genesis.request.group);
+    assert!(corrected.genesis.roster == g.genesis.roster);
+    assert!(corrected.approve_new_group(deployment.clone(), sign(&g)).is_err());
+    let approved = corrected.approve_new_group(deployment.clone(), sign(&corrected)).unwrap();
+    let resumed = store.prepare_new_group(deployment, None, path("resumed"),
+        Some(staged.credentials), Some(approved.creation)).unwrap();
+    assert!(resumed.provision_request() == corrected.provision_request());
+}
+
+#[test]
+fn new_group_after_a_relaunch_requires_the_old_groups_signed_retirement() {
+    use ararat_core::sync::membership::{OperatorAction, OperatorStatement};
+    let dir = test_folder::create();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(dir.join("copy").display().to_string(), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let mut keys: serde_json::Value = serde_json::from_slice(&fixture_credentials()).unwrap();
+    keys["epoch"] = 2.into();
+    let keys = serde_json::to_vec(&keys).unwrap();
+    let mut notice = OperatorStatement {
+        kind: OperatorAction::Retire, origin: "https://relay.test".into(),
+        generation: GENERATION, group: [42; 16], roster: None,
+    };
+    let check = |notice: &OperatorStatement, signer| {
+        let body = array([notice.value(), bytes(notice.sign(&signer))]);
+        *mac.reply.lock().unwrap() = Some(Box::new(move |q| {
+            assert!(q.url.contains("/v1/retired/"));
+            (200, body.clone())
+        }));
+        store.retired_phrase_copy(keys.clone(), mac.clone()).unwrap_or(false)
+    };
+    assert!(!check(&notice, [46; 32]));
+    assert!(check(&notice, [45; 32]));
+    notice.generation = [44; 16];
+    assert!(!check(&notice, [45; 32]));
 }

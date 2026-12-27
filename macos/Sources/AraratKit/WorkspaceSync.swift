@@ -367,6 +367,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var pending: SyncPending?
     fileprivate var showsPending: Bool { active && !setupAvailable && !publishing && reset == nil }
     public var deployment: SyncDeployment?
+    public fileprivate(set) var groupID: Data?
     package static let devicesChanged = "Devices changed. Review the list again before continuing."
     package static func knownStatusMessage(_ error: String, rotating: Bool = false, recovery: Bool = false) -> String? {
         if recovery && error != "Invalid sync signature" { return recoveryPhraseMessage(error) }
@@ -1512,16 +1513,6 @@ public final class WorkspaceSync: @unchecked Sendable {
     func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
         defer { announceInstalls() }
         defer { readArchiveClock(at: max(now, .now)) }
-        if checkNewGroup && store.replicaActive() {
-            do {
-                if try finishNewGroup() { return }
-                checkNewGroup = false
-            } catch {
-                status.recordFailure(error)
-                emit(.status(status))
-                return
-            }
-        }
         guard !recoveryTick(), status.damage == nil else { return }
         expirePairing()
         if status.expireWait(at: Date()) { emit(.status(status)) }
@@ -1571,6 +1562,19 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         }
         if store.replicaActive() {
+            if checkNewGroup {
+                do {
+                    if try finishNewGroup() { return }
+                    checkNewGroup = false
+                } catch {
+                    if status.damage == nil {
+                        var failure = status
+                        failure.recordFailure(error)
+                        emit(.status(failure))
+                    }
+                    return
+                }
+            }
             if status.canRejoin || status.restoredWriter != nil { return }
             let installedGroup = try? savedGroup
             if installedGroup == nil, (try? keysMissing()) == true {
@@ -1784,6 +1788,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 return error
             }
         }
+        if status.groupID == nil { status.groupID = try? store.savedGroupId() }
         status.recordFailure(error)
         return error
     }
@@ -1839,6 +1844,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.rotationLimit = nil
             }
         }
+        status.groupID = cycle.group
         if cycle.progress == .current { synced = true }
         status.matched = cycle.matched.map(WorkspaceSyncStatus.matchMessage)
         status.resetReview = nil
@@ -1979,7 +1985,13 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func finishNewGroup() throws -> Bool {
-        guard let saved = try stagedCreator(), try store.finishNewGroup(credentials: saved.credentials) else { return false }
+        guard let saved = try stagedCreator() else { return false }
+        do {
+            guard try store.finishNewGroup(credentials: saved.credentials) else { return false }
+        } catch {
+            _ = findDamage(after: error)
+            throw error
+        }
         try slot.installAdmission(saved)
         checkNewGroup = false
         newGroup = nil
@@ -1996,6 +2008,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         nextSync = .now
         status = WorkspaceSyncStatus()
         status.active = true
+        status.groupID = try? store.savedGroupId()
         status.progress = "Waiting to send"
         announceInstalls()
         DispatchQueue.main.async {
@@ -2274,6 +2287,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.canRejoin = false
                 status.retryAt = nil
                 status.deployment = group.deployment()
+                status.groupID = try? store.savedGroupId()
                 status.error = nil
                 status.progress = "Waiting to send"
                 nextSync = .now
@@ -2330,6 +2344,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func markRetired() {
+        status.groupID = try? store.savedGroupId()
         status.earlierDevice = earlierEntry()
         status.resumingPairing = false
         status.setupAvailable = false
@@ -2351,7 +2366,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         status.rotationLimit = nil
         status.canRejoin = false
         status.restoredWriter = old
-        status.phraseCopy = (try? store.isPhraseCopy(credentials: savedGroup.credentials)) == true
+        status.groupID = try? store.savedGroupId()
+        status.phraseCopy = false
         status.replacementDevice = successor
         status.replacing = successor != nil
         status.progress = "Writer fenced"
@@ -2385,6 +2401,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         let kept = "Your spaces, tabs and unsent edits stay on this Mac. If you have another Mac in the group, remove this Mac there under Devices, " + press
         let message: String
         switch reason {
+        case "Relay generation changed", "Relay returned HTTP 403":
+            guard (try? store.retiredPhraseCopy(credentials: savedGroup.credentials, platform: platform)) == true else {
+                return invalid("Ararat couldn’t verify that the old group was retired. Check the deployment and retirement notice with your operator, then click \(button).")
+            }
+            status.phraseCopy = true
+            message = "The operator retired the old sync group. Your edits stay on this Mac. Choose Start a New Sync Group… to continue."
         case "Invalid prior content key":
             status.phraseCopy = true
             message = "This copy of your data was made before the recovery phrase changed, so this Mac can’t resume sync with it. " + kept
@@ -2434,7 +2456,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         if saved.replacement != nil && status.replacementReason == nil { throw invalid("Finish replacing this Mac first.") }
         let review: Replacement
-        if status.failureKind == .replacementHistoryNotCovered { status.error = nil }
+        if status.failureKind == .replacementHistoryNotCovered || status.phraseCopy { status.error = nil }
+        status.phraseCopy = false
         status.checkPurpose = .replacement
         emit(.status(status))
         defer {

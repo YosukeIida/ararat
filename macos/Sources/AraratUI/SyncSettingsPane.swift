@@ -271,9 +271,26 @@ final class SyncSettingsModel: ObservableObject {
         }
     }
 
+    func beginCreation(_ mode: RootMode) {
+        provision = nil
+        rootMode = mode
+        choices = SyncSettingsChoices()
+        run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
+            self.oversized = $0
+        }
+    }
+
+    var canExport: Bool {
+        oversized.allSatisfy { rootMode == .create && $0.allowed && choices.keepLocal.contains($0.key) }
+    }
+
     private func failed(_ error: Error) {
         if error is WorkspaceSync.ReplacementRequired { return }
         let message = (error as? CoreError)?.storeMessage ?? error.localizedDescription
+        if rootMode == .restart && message == "Resolve preflight exclusions before creating a group." {
+            beginCreation(.restart)
+            return
+        }
         if (rootMode == .newPhrase && message != "Recovery phrase rejected") || message == "Finish the pending recovery first" { rootMode = nil }
         if message == "Finish the pending recovery first", status.error == WorkspaceSyncStatus.alreadyJoined { return }
         if status.operationMessage == WorkspaceSyncStatus.devicesChanged,
@@ -770,13 +787,6 @@ struct SyncSettingsPane: View {
             }
             else if model.status.active {
                 deviceCard
-                if let deployment = model.status.deployment {
-                    card("Deployment details", disableWhenBusy: false) {
-                        LabeledContent("Sync server origin", value: deployment.origin)
-                        LabeledContent("Deployment generation", value: WorkspaceSync.base64url(deployment.generation))
-                        LabeledContent("Operator public key", value: WorkspaceSync.base64url(deployment.operator))
-                    }.textSelection(.enabled)
-                }
             }
             else if (model.status.canSetUp || model.status.canRejoin) && !model.status.receiving {
                 if model.status.updateNotice {
@@ -788,17 +798,26 @@ struct SyncSettingsPane: View {
                 }
                 setupCard
             }
+            if model.status.damage == nil && (model.status.deployment != nil || model.status.groupID != nil) {
+                card("Deployment details", disableWhenBusy: false) {
+                    if let deployment = model.status.deployment {
+                        LabeledContent("Sync server origin", value: deployment.origin)
+                        LabeledContent("Deployment generation", value: WorkspaceSync.base64url(deployment.generation))
+                        LabeledContent("Operator public key", value: WorkspaceSync.base64url(deployment.operator))
+                    }
+                    if let group = model.status.groupID {
+                        let id = WorkspaceSync.base64url(group)
+                        LabeledContent("Group ID", value: id)
+                            .background { SettingsMarker(id: "sync-group-id", text: id) }
+                    }
+                }.textSelection(.enabled)
+            }
             if model.status.canStartNewGroup && model.rootMode == nil && !model.pairing && model.preview == nil {
                 Button("Start a New Sync Group…") { confirmNewGroup = true }
                     .disabled(model.busy)
                     .background { SettingsMarker(id: "sync-new-group", text: Self.newGroupConfirmation) }
                     .alert("Start a new sync group?", isPresented: $confirmNewGroup) {
-                        Button("Continue", role: .destructive) {
-                            model.provision = nil
-                            model.choices = SyncSettingsChoices()
-                            model.oversized = []
-                            model.rootMode = .restart
-                        }
+                        Button("Continue", role: .destructive) { model.beginCreation(.restart) }
                         Button("Cancel", role: .cancel) {}
                     } message: { Text(verbatim: Self.newGroupConfirmation) }
             }
@@ -871,21 +890,14 @@ struct SyncSettingsPane: View {
         }
     }
 
-    nonisolated static let newGroupConfirmation = "If you have another Mac in the group or your recovery phrase, use that first. You can’t go back to the old group. Everything in this Mac’s workspace, including unsent edits, will start the new group. Pair each other Mac again."
+    nonisolated static let newGroupConfirmation = "If you have another Mac in the group or your recovery phrase, use that first. Try Review Replacement… or Match Sync Group… first if available. You can’t go back to the old group. Everything in this Mac’s workspace, including unsent edits, will start the new group. Pair each other Mac again."
 
     private var setupCard: some View {
         card("Set up sync", marker: "sync-setup") {
             if model.rootMode == nil {
                 if !model.status.canRejoin {
                     let create = "Create a sync group"
-                    Button(create) {
-                        model.provision = nil
-                        model.rootMode = .create
-                        model.choices = SyncSettingsChoices()
-                        model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
-                            model.oversized = $0
-                        }
-                    }
+                    Button(create) { model.beginCreation(.create) }
                     .background { SettingsMarker(id: "sync-create", text: create) }
                     .id("sync-create")
                 }
@@ -939,13 +951,18 @@ struct SyncSettingsPane: View {
 
     @ViewBuilder private var createControls: some View {
         ForEach(model.oversized, id: \.key) { record in
-            if model.choices.keepLocal.contains(record.key) {
+            if model.rootMode == .restart {
+                OversizedNotice(record: record, keep: nil)
+            } else if model.choices.keepLocal.contains(record.key) {
                 Button("Include \(record.name) Again") { model.choices.keepLocal.remove(record.key) }
             } else {
                 OversizedNotice(record: record) { model.choices.exclude(record) }
             }
         }
         if !model.oversized.isEmpty {
+            if model.rootMode == .restart {
+                Button("Check Again") { model.beginCreation(.restart) }
+            }
             Button("Review Later") { model.rootMode = nil }
         }
         Button("Export public provisioning request…") {
@@ -967,7 +984,7 @@ struct SyncSettingsPane: View {
                 }
             }
         }
-        .disabled(model.oversized.contains { !$0.allowed || !model.choices.keepLocal.contains($0.key) })
+        .disabled(!model.canExport)
         if model.provision != nil {
             Button("Import signed operator proof…") {
                 withDeployment { deployment in

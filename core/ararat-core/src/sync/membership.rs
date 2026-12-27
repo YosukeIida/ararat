@@ -508,12 +508,12 @@ impl Genesis {
     }
 
     pub fn resume_creation(
-        body: &[u8], operator: &Device, keys: DeviceKeys, secrets: EpochSecrets,
+        body: &[u8], operator: &Device, keys: DeviceKeys, secrets: EpochSecrets, target_origin: String,
     ) -> Result<Self> {
         let value = decode(body, LOG_LIMIT)?;
         let [roster, proof, manifest, chunk, capsule] = tuple(&value)?;
         let [origin, generation, group, hash, signature] = tuple(proof)?;
-        let request = OperatorStatement {
+        let mut request = OperatorStatement {
             kind: OperatorAction::Provision,
             origin: string(origin)?.to_owned(),
             generation: fixed(generation)?,
@@ -521,6 +521,8 @@ impl Genesis {
             roster: Some(fixed(hash)?),
         };
         request.verify(operator, &fixed(signature)?)?;
+        super::transport::validate_origin(&target_origin)?;
+        request.origin = target_origin;
         let roster = binary(roster)?.to_vec();
         if request.roster != Some(digest(&roster)) {
             return Err(invalid("The approved group changed."));

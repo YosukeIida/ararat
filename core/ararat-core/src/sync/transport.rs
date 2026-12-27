@@ -269,6 +269,20 @@ impl<'a> Client<'a> {
         Ok((seconds, generation, Some(time)))
     }
 
+    pub fn verify_retirement(&self, operator: &Device) -> Result<()> {
+        let path = format!("/v1/retired/{}", base64url(&self.group));
+        let raw = self.execute(Method::Get, &path, Vec::new(), 4096, None)?;
+        let proof = decode(&raw, 4096)?;
+        let [statement, signature] = tuple(&proof)?;
+        let notice = OperatorStatement::parse(&encode(statement))?;
+        if notice.kind != OperatorAction::Retire || notice.origin != self.origin
+            || notice.generation != self.generation || notice.group != self.group
+        {
+            return Err(invalid("The retirement notice is for a different sync group."));
+        }
+        notice.verify(operator, &fixed(signature)?)
+    }
+
     pub fn create_replica(
         &self,
         genesis: &Genesis,

@@ -463,6 +463,10 @@ impl Store {
         self.with_replica_connection(|db, _| natural(&tuple::<6>(&saved_image(db)?.0.pin.manifest()?.scope)?[3]))
     }
 
+    pub fn saved_group_id(&self) -> Result<Group> {
+        self.with_replica_connection(|db, _| fixed(&tuple::<6>(&saved_image(db)?.0.pin.manifest()?.scope)?[2]))
+    }
+
     pub fn missing_key_writer(&self) -> Result<Option<Device>> {
         if !self.replica_active() { return Ok(None); }
         self.with_replica_connection(|db, pins| {

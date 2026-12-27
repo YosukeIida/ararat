@@ -90,8 +90,14 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var completeReplacement = false
     var replacementError: CoreError?
     var reviewError: CoreError?
+    var retirementVerified = false
+    override func retiredPhraseCopy(credentials: Data, platform: SyncPlatform) throws -> Bool { retirementVerified }
     override func reviewReplicaReplacement(credentials: Data, platform: SyncPlatform) throws -> SyncReplacementReview {
         if let reviewError { throw reviewError }
+        if let newReset {
+            return SyncReplacementReview(oldDevice: try syncCredentialDevice(bytes: credentials), newDevice: Data(repeating: 7, count: 32),
+                candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: newReset)
+        }
         return try super.reviewReplicaReplacement(credentials: credentials, platform: platform)
     }
     var newReset: SyncCopyReset?
@@ -258,7 +264,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
                 unsent = 0
             }
             let counts = try replicaPending()
-            return SyncReplicaCycle(group: Data(), devices: deviceIDs, pending: counts.edits, pendingItems: counts.items,
+            return SyncReplicaCycle(group: Data(repeating: 42, count: 16), devices: deviceIDs, pending: counts.edits, pendingItems: counts.items,
                                     sealed: counts.sealed, limit: limit, installed: false, matched: matched, nextSendSeconds: nextSend, progress: progress)
         }
         if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic, flush: flush) }
@@ -291,14 +297,14 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     }
 }
 
-func fixtureGroup() throws -> Data {
+func fixtureGroup(epoch: Int = 1) throws -> Data {
     let seed = Data(repeating: 45, count: 32)
     let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation
     let content = [Int](repeating: 44, count: 32)
     let values: [String: Any] = [
         "origin": "https://relay.test", "group": [Int](repeating: 42, count: 16),
         "generation": [Int](repeating: 43, count: 16), "genesis": Array(key), "operator": Array(key),
-        "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": 1
+        "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": epoch
     ]
     let credentials = try JSONSerialization.data(withJSONObject: values)
     return try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: false, replica: true))
@@ -4433,6 +4439,7 @@ func cancelRecoveryWithChangedPhrase() async throws {
         #expect(shown("sync-join", in: host) != nil && shown("sync-phrase", in: host) != nil)
         #expect(shown("sync-create", in: host) == nil)
         #expect(shown("sync-new-group", in: host) == SyncSettingsPane.newGroupConfirmation)
+        #expect(shown("sync-group-id", in: host) == WorkspaceSync.base64url(Data(repeating: 42, count: 16)))
     case "lockAfter": slot.readFailure = locked
     case "pinAfter": try platform.pinAdvance(expected: nil, next: pin)
     case "groupAfter": try slot.save(original)
@@ -4788,6 +4795,7 @@ func connectionHeadingAfterRelaunch(_ state: String) async throws {
         sync.tick()
         try await waitUntil { model.status.canSetUp || model.status.restoredWriter != nil || model.status.error != nil }
         #expect(model.status.connectionStatus == expected)
+        #expect(model.status.groupID == (state == "off" ? nil : Data(repeating: 42, count: 16)))
         #expect(model.status.canRetry == (state == "fork"))
         #expect(!model.status.retriesAutomatically)
         if state == "removed" || state == "replaced" {
@@ -5155,10 +5163,21 @@ func syncLoadsTheTabThatReplacedTheSelectedOne(_ scene: SelectedPage) async thro
     try await waitUntil { model.status.canStartNewGroup }
     let message = SyncSettingsPane.newGroupConfirmation
     #expect(message.hasPrefix("If you have another Mac in the group or your recovery phrase"))
+    #expect(message.contains("Review Replacement…") && message.contains("Match Sync Group…"))
     #expect(message.contains("can’t go back") && message.contains("unsent edits") && message.contains("Pair each other Mac again"))
     let before = store.snapshot(windowId: "w").spaces.map(\.id)
     let deployment = SyncDeployment(origin: "https://relay.example", generation: Data(repeating: 12, count: 16), operator: Data(count: 32))
-    model.rootMode = .restart
+    let snapshot = try store.createTab(windowId: "w", url: "data:text/html," + String(repeating: "x", count: 1_100_000))
+    let tab = try #require(snapshot.selectedId)
+    _ = try store.renameTab(windowId: "w", id: tab, title: "Large report")
+    model.beginCreation(.restart)
+    try await waitUntil { !model.busy }
+    #expect(model.oversized.first?.name.contains("Large report") == true)
+    #expect(!model.canExport)
+    _ = try store.setTabUrl(windowId: "w", id: tab, url: "https://report.test")
+    model.beginCreation(.restart)
+    try await waitUntil { !model.busy }
+    #expect(model.oversized.isEmpty && model.canExport)
     model.run({ try $0.prepareNewGroup(deployment: deployment) }) { model.provision = $0 }
     try await waitUntil { !model.busy }
     try #require(model.provision != nil)
@@ -5211,4 +5230,40 @@ func newGroupResumesAfterCredentialWriteFailure(_ afterSave: Bool) async throws 
     slot.readFailure = nil
     for second in 1...3 { sync.tick(now: .now + .seconds(second * 60)) }
     #expect(!store.polls.isEmpty)
+}
+
+@Test @MainActor func aCopyThatCanMatchTheGroupCannotStartANewOne() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    try platform.removePins()
+    try slot.save(fixtureGroup(epoch: 2))
+    store.recordPolls = true
+    store.pollError = .Store(message: "Restored sync writer")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.restoredWriter != nil }
+    let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 44, count: 16),
+        operator: try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 45, count: 32)).publicKey.rawRepresentation)
+    #expect(!model.status.canStartNewGroup)
+    #expect(throws: CoreError.self) { try sync.prepareNewGroup(deployment: deployment) }
+    store.reviewError = .Store(message: "Relay generation changed")
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.error?.contains("couldn’t verify") == true }
+    #expect(!model.status.canStartNewGroup)
+    store.retirementVerified = true
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.canStartNewGroup }
+    store.reviewError = .Store(message: "Invalid prior content key")
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.error?.contains("before the recovery phrase changed") == true }
+    #expect(model.status.canStartNewGroup)
+    _ = try sync.prepareNewGroup(deployment: deployment)
+    store.reviewError = nil
+    store.newReset = SyncCopyReset(revision: 4, edits: 0, pinPresent: false)
+    let review = try sync.reviewReplacement()
+    #expect(review.reset != nil)
+    try await waitUntil { !model.status.canStartNewGroup }
+    #expect(throws: CoreError.self) { try sync.prepareNewGroup(deployment: deployment) }
 }

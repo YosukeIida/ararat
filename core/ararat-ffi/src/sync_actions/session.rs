@@ -617,6 +617,10 @@ impl WorkspaceStore {
         Ok(self.store.saved_epoch()?)
     }
 
+    pub fn saved_group_id(&self) -> Result<Vec<u8>, CoreError> {
+        Ok(self.store.saved_group_id()?.to_vec())
+    }
+
     pub fn missing_key_writer(&self) -> Result<Option<Vec<u8>>, CoreError> {
         Ok(self.store.missing_key_writer()?.map(|id| id.to_vec()))
     }
@@ -972,7 +976,7 @@ impl SyncPairingSponsor {
     }
 }
 
-fn previous_writer(
+pub(super) fn previous_writer(
     credentials: Option<Vec<u8>>, deployment: &SyncDeployment,
 ) -> Result<Option<(Device, u64)>, CoreError> {
     let Some(bytes) = credentials else { return Ok(None) };
@@ -985,9 +989,14 @@ fn previous_writer(
 
 #[uniffi::export]
 impl WorkspaceStore {
-    pub fn is_phrase_copy(&self, credentials: Vec<u8>) -> Result<bool, CoreError> {
+    pub fn retired_phrase_copy(&self, credentials: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<bool, CoreError> {
         let keys = Credentials::read(credentials)?;
-        Ok(self.store.is_phrase_copy(keys.device_keys().candidate()?.id, keys.epoch)?)
+        if !self.store.is_phrase_copy(keys.device_keys().candidate()?.id, keys.epoch)?
+            || self.store.saved_group_id()? != keys.group { return Ok(false); }
+        let transport = ReplicaTransport(Platform(platform));
+        let client = Client::new(&transport, &keys.origin, keys.group, keys.generation, Zeroizing::new(keys.signing))?;
+        client.verify_retirement(&keys.operator)?;
+        Ok(true)
     }
 
     pub fn prepare_new_group(
@@ -1001,21 +1010,20 @@ impl WorkspaceStore {
         if let Some(bytes) = staged {
             let keys = Credentials::read(bytes)?;
             if keys.generation == generation {
-                if keys.operator != operator || keys.origin != deployment.origin {
-                    return Err(invalid("Use the same deployment as the approved request."));
+                if keys.operator != operator {
+                    return Err(invalid("Use the operator public key from the approved request."));
                 }
                 let genesis = Genesis::resume_creation(
                     &creation.ok_or_else(|| invalid("Missing approved creation request."))?,
                     &operator, keys.device_keys(), EpochSecrets {
                         content: Zeroizing::new(keys.content), recovery: Zeroizing::new(keys.recovery),
-                    },
+                    }, deployment.origin,
                 )?;
-                if genesis.request.group != keys.group || genesis.request.generation != generation
-                    || genesis.request.origin != deployment.origin {
+                if genesis.request.group != keys.group || genesis.request.generation != generation {
                     return Err(invalid("The approved request does not match this Mac."));
                 }
-                self.initial_sync_backup(backup.clone())?;
-                return Ok(Arc::new(SyncGenesisAction { genesis, backup: backup.into() }));
+                let backup = self.creator_backup(backup, &Choices::default())?;
+                return Ok(Arc::new(SyncGenesisAction { genesis, backup }));
             }
         }
         self.prepare_replica_genesis(deployment.origin, deployment.generation, backup, "{}".into())
