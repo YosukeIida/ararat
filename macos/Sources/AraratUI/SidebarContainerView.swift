@@ -61,12 +61,6 @@ public final class SidebarContainerView: NSView {
     public var pageCard: NSView { page }
     private weak var pageOverlay: NSView?
 
-    override public func accessibilityChildren() -> [Any]? {
-        guard let pageOverlay else { return super.accessibilityChildren() }
-        let views = [pageOverlay, toast, findBar, panel].filter { !$0.isHidden && !$0.isAccessibilityHidden() }
-        return NSAccessibility.unignoredChildren(from: views)
-    }
-
     public func setPageOverlay(_ overlay: NSView?, in root: NSView? = nil) {
         pageOverlay?.removeFromSuperview()
         pageOverlay = overlay
