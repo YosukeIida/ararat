@@ -648,12 +648,24 @@ impl WorkspaceStore {
 
     #[uniffi::method(default(local_state_json = None))]
     pub fn import_arc_sidebar(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
+        Ok(self.import_arc_workspace(window_id, json, windows_json, key_bindings_json, link_routing_json,
+            owner_profile, local_state_json, ArcImportMode::Confirmed)?.expect("confirmed import"))
+    }
+
+    pub fn import_arc_workspace(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>, mode: ArcImportMode) -> Result<Option<ImportResult>, CoreError> {
         self.admit(true)?;
         let names = import::arc_profile_names(local_state_json.as_deref());
         let explicit_names: BTreeSet<_> = names.keys().cloned().collect();
         let (mut imported, report) = import::arc_sidebar_with_profiles(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), names).map_err(|e| CoreError::Import { message: e.0 })?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let mut workspace = self.workspace.lock().unwrap();
+        if self.store.replica_active() && match mode {
+            ArcImportMode::Local => true,
+            ArcImportMode::Received => import::overlaps(&workspace, &imported),
+            ArcImportMode::Confirmed => false,
+        } {
+            return Ok(None);
+        }
         let blocked_destination = |d: &ararat_core::routing::Destination| matches!(d,
             ararat_core::routing::Destination::LittleWindow(p) if workspace.profile_deletions.contains_key(p.directory()));
         if imported.spaces.iter().any(|s| workspace.profile_deletions.contains_key(s.profile.directory()))
@@ -750,12 +762,12 @@ impl WorkspaceStore {
                         }
                     }
                 };
-                return Ok(ImportResult {
+                return Ok(Some(ImportResult {
                     workspace_refusal: Some(format!("Workspace was not imported. It would {reason} while sync is on. If you already imported it on another Mac, you don't need to import it here. Otherwise, {action} in Arc and import again.")),
                     snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
                     report: import::ImportReport::default().into(),
                     favicon_profiles: Vec::new(),
-                });
+                }));
             }
         } else if !changes_loaded_tab {
             self.store.write_confirmed(ops)?;
@@ -764,7 +776,7 @@ impl WorkspaceStore {
             return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
         }
         **workspace = next;
-        Ok(ImportResult { workspace_refusal: None, snapshot: self.displayed_snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
+        Ok(Some(ImportResult { workspace_refusal: None, snapshot: self.displayed_snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles }))
     }
 
     pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
@@ -2437,6 +2449,9 @@ impl From<import::ImportReport> for ImportReport {
             favourite_tabs: report.favourite_tabs as u64, spaces_with_look: report.spaces_with_look as u64 }
     }
 }
+
+#[derive(uniffi::Enum)]
+pub enum ArcImportMode { Local, Received, Confirmed }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct ImportResult {

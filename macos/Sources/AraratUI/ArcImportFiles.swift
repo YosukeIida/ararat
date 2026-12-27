@@ -69,6 +69,12 @@ struct ArcImportFiles: Sendable {
             throw ReadError(message: "StorableSidebar.json: \(message)")
         }
     }
+
+    func apply(to store: WorkspaceStore, windowID: String, mode: ArcImportMode) throws -> ImportResult? {
+        try store.importArcWorkspace(windowId: windowID, json: sidebar, windowsJson: windows,
+                                     keyBindingsJson: keyBindings, linkRoutingJson: routing,
+                                     ownerProfile: nil, localStateJson: localState, mode: mode)
+    }
 }
 
 

@@ -81,15 +81,14 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }, completion: completion)
     }
 
-    func importArc(files: ArcImportFiles, completion: @escaping Completion<ImportResult>) {
+    var workspaceSync: WorkspaceSync? { session.workspaceSync }
+
+    func importArc(files: ArcImportFiles, mode: ArcImportMode, completion: @escaping Completion<ImportResult?>) {
         enqueue({
             guard !self.isPrivate else { throw CoreError.Import(message: "Import requires a regular window.") }
             let store = try self.opened()
             do {
-                return try store.importArcSidebar(windowId: self.windowID, json: files.sidebar,
-                                                  windowsJson: files.windows, keyBindingsJson: files.keyBindings,
-                                                  linkRoutingJson: files.routing, ownerProfile: nil,
-                                                  localStateJson: files.localState)
+                return try files.apply(to: store, windowID: self.windowID, mode: mode)
             } catch CoreError.Import(let message) {
                 throw CoreError.Import(message: "StorableSidebar.json: \(message)")
             } catch CoreError.Store(let message), CoreError.Sync(let message, _) {

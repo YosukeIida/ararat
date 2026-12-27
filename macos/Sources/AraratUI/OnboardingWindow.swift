@@ -169,6 +169,8 @@ public final class OnboardingCheckProbe {
         case .checkingImport: return "checking-import"
         case .importUnavailable: return "import-unavailable"
         case .defaultBrowser: return "default-browser"
+        case .receiving: return "receiving"
+        case .confirmImport: return "confirm-import"
         case .progress: return "progress"
         case .done: return "done"
         case .error: return "error"
@@ -277,7 +279,11 @@ final class OnboardingContentView: NSView {
             appIcon(y: &y, width: width)
             title("Make Ararat your default browser?", width: width, y: &y, centered: true)
             body("Links from other apps open in the space that Air Traffic Control picks.", width: width, y: &y, centered: true)
-        case .progress:
+        case .confirmImport(let heading):
+            title(heading, width: width, y: &y)
+            body("If you imported from Arc on another Mac, importing now could undo your changes to tab names and locations there.",
+                 width: width, y: &y)
+        case .receiving, .progress:
             title("Importing from Arc", width: width, y: &y)
             currentImportStep(y: y, width: contentWidth)
         case .done:
@@ -400,7 +406,10 @@ final class OnboardingContentView: NSView {
         case .defaultBrowser:
             return [ButtonSpec(id: "onboarding-not-now", title: "Not Now", primary: false, action: #selector(OnboardingModel.notNowFromWindow(_:))),
                     ButtonSpec(id: "onboarding-set-default", title: "Set as Default", primary: true, action: #selector(OnboardingModel.setDefaultFromWindow(_:)))]
-        case .checkingImport, .progress:
+        case .confirmImport:
+            return [ButtonSpec(id: "onboarding-import-anyway", title: "Import Anyway", primary: false, action: #selector(OnboardingModel.importAnywayFromWindow(_:))),
+                    ButtonSpec(id: "onboarding-later", title: "Later", primary: true, action: #selector(OnboardingModel.startFreshFromWindow(_:)))]
+        case .checkingImport, .receiving, .progress:
             return []
         case .importUnavailable:
             return [ButtonSpec(id: "onboarding-copy-details", title: "Copy Details", primary: false, action: #selector(OnboardingModel.copyDetailsFromWindow(_:))),
@@ -672,6 +681,7 @@ final class OnboardingButton: NSButton {
 /// exist only to give NSButton its action; they forward to the model's public methods.
 extension OnboardingModel {
     @objc public func next(_ sender: Any?) { advance() }
+    @objc func importAnywayFromWindow(_ sender: Any?) { importAnyway() }
     @objc public func startFreshFromWindow(_ sender: Any?) { startFresh() }
     @objc public func setDefaultFromWindow(_ sender: Any?) { setAsDefault() }
     @objc public func notNowFromWindow(_ sender: Any?) { notNow() }

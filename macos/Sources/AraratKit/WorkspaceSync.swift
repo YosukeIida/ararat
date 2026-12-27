@@ -1502,7 +1502,27 @@ public final class WorkspaceSync: @unchecked Sendable {
         return true
     }
 
-    func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now) {
+    package func receiveBeforeImport(until deadline: ContinuousClock.Instant,
+                                     completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        queue.async {
+            guard ContinuousClock.now < deadline else { return }
+            var progress: SyncReplicaProgress?
+            self.tick(force: true) { progress = $0 }
+            let retry = progress == nil ? self.pace.retryAfter : self.scheduledSend
+            if let retry, retry > .now, retry < deadline {
+                Task {
+                    try await Task.sleep(until: retry, clock: .continuous)
+                    self.receiveBeforeImport(until: deadline, completion: completion)
+                }
+                return
+            }
+            let current = progress == .current && ContinuousClock.now < deadline
+            DispatchQueue.main.async { completion(current) }
+        }
+    }
+
+    func tick(flush: Bool = false, force: Bool = false, edited: Bool = false, now: ContinuousClock.Instant = .now,
+              afterPoll: (SyncReplicaProgress) -> Void = { _ in }) {
         defer { announceInstalls() }
         defer { readArchiveClock(at: max(now, .now)) }
         guard !recoveryTick(), status.damage == nil else { return }
@@ -1601,7 +1621,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                     }
                 }
                 guard receive || sendDue() || (flush && scheduledSend != nil) else { return }
-                try tickReplica(at: now, flush: flush, periodic: !flush && !force && now >= pace.poll)
+                afterPoll(try tickReplica(at: now, flush: flush, periodic: !flush && !force && now >= pace.poll))
                 emit(.status(status))
             } catch {
                 guard replicaFailure(error) != nil else {
@@ -1771,7 +1791,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         return error
     }
 
-    private func tickReplica(at now: ContinuousClock.Instant, flush: Bool, periodic: Bool) throws {
+    @discardableResult
+    private func tickReplica(at now: ContinuousClock.Instant, flush: Bool, periodic: Bool) throws -> SyncReplicaProgress {
         status.membershipAvailable = false
         status.active = true
         status.setupAvailable = false
@@ -1877,8 +1898,9 @@ public final class WorkspaceSync: @unchecked Sendable {
             scheduledSend = nil
             status.resetReview = review
         case .rotated:
-            return
+            break
         }
+        return cycle.progress
     }
 
     private static func replicaPending(_ count: UInt64, items: UInt64, sealed: UInt64) -> SyncPending {
