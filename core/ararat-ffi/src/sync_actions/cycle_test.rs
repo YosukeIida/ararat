@@ -9269,7 +9269,8 @@ fn moved_workspace(case: &str) {
         let joined = admit(&target, &sponsor, &now, &copy, &mac, backup("new"));
         kc = joined.1.credential_bytes().unwrap();
         assert!(copy.replica_retired().unwrap());
-        assert!(copy.store.replica_removed().unwrap());
+        assert_eq!(copy.store.replica_removed().unwrap(), case == "removed");
+        assert_eq!(copy.moved_pairing().unwrap(), case != "removed");
         if other {
             let record = proof(&path).unwrap();
             assert_eq!(record.last(), Some(&0x80));
@@ -9281,6 +9282,7 @@ fn moved_workspace(case: &str) {
             *mac.pins.lock().unwrap() = old.pins.lock().unwrap().clone();
             assert!(!copy.replica_retired().unwrap_or(false));
             assert!(install(&joined, &mac).is_err());
+            copy.cancel_replica_pairing(None, Some(kc)).unwrap();
             settle_copy(&copy, &mac, &mut kb);
             assert!(tabs(&copy).contains(&edit));
             return;

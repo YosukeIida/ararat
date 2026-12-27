@@ -1179,6 +1179,95 @@ fn review_roster_change_while_away_offers_reset_or_review() -> Result<()> {
     Ok(())
 }
 
+fn moved_pairing(keys_return: bool) -> Result<()> {
+    for other_group in [false, true] {
+        let file = tempfile::NamedTempFile::new()?;
+        drop(crate::storage::Store::open(file.path()).unwrap());
+        let db = Connection::open(file.path())?;
+        let pins = std::sync::Arc::new(Pins::default());
+        let original = Admissions::new(1)?;
+        original.install(&db, &pins)?;
+        let local = digest(&public_key(&original.genesis.keys.signing));
+        let target = if other_group { Admissions::new(1)? } else { original };
+        let candidate = digest(&public_key(&target.peers[0].signing));
+        let old = pins.0.lock().unwrap().take().unwrap();
+        let (store, _) = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap();
+        db.execute("INSERT INTO sync_pair_anchor VALUES (X'01', ?1, X'02')", [candidate])?;
+        if keys_return {
+            pins.compare_and_set(None, &old)?;
+            assert!(store.cancel_replica_pairing(local).is_err());
+            store.cancel_replica_pairing(candidate)?;
+            assert_eq!(pins.read()?.as_ref(), Some(&old));
+            *pins.0.lock().unwrap() = None;
+            db.execute("INSERT INTO sync_pair_anchor VALUES (X'02', ?1, X'02')", [candidate])?;
+        }
+        store.remember_missing_keys(target.epoch.roster(), &target.history)?;
+        assert!(store.replica_retired()?);
+        assert!(store.moved_pairing()?);
+        if keys_return {
+            let (hash, mut pin, state): (Digest, crate::sync::pins::StoredPin, Option<Value>) = unpack(&old)?;
+            pin.local = candidate;
+            let changed = pack(&(hash, pin, state))?;
+            pins.compare_and_set(None, &changed)?;
+            assert!(store.cancel_replica_pairing(candidate).is_err());
+            assert!(store.cancel_replica_pairing(local).is_err());
+            pins.compare_and_set(Some(&changed), &old)?;
+            assert!(!store.replica_retired()?);
+            assert!(creator::retired(&db, &*pins, None).is_err());
+        }
+        assert!(store.cancel_replica_pairing(local).is_err());
+        store.cancel_replica_pairing(candidate)?;
+        store.cancel_replica_pairing(candidate)?;
+        assert_eq!(db.query_row("SELECT count(*) FROM sync_pair_anchor", [], |r| r.get::<_, i64>(0))?, 0);
+        if !keys_return {
+            assert!(!store.replica_removed()?);
+            pins.compare_and_set(None, &old)?;
+        }
+        assert!(store.replica_installed(local)?);
+        assert_eq!(Replica::open(&db, &*pins)?.pending(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_moved_pairing_does_not_report_removal() -> Result<()> {
+    moved_pairing(false)
+}
+
+#[test]
+fn cancelling_a_moved_pairing_after_keys_return_keeps_unsent_edits() -> Result<()> {
+    moved_pairing(true)
+}
+
+#[test]
+fn cancelling_a_moved_pairing_preserves_a_newer_pin() -> Result<()> {
+    let a = Admissions::new(2)?;
+    let file = tempfile::NamedTempFile::new()?;
+    drop(crate::storage::Store::open(file.path()).unwrap());
+    let db = Connection::open(file.path())?;
+    let pins = std::sync::Arc::new(Pins::default());
+    a.install(&db, &pins)?;
+    *pins.0.lock().unwrap() = None;
+    let (store, _) = crate::storage::Store::open_pinned(file.path(), None, pins.clone()).unwrap();
+    let entries = &a.history[..2];
+    let roster = Roster::verify(entries, a.epoch.group(), a.epoch.generation(), public_key(&a.genesis.keys.signing))?;
+    store.remember_missing_keys(&roster, entries)?;
+    let (later, latest) = a.setup()?;
+    let mut mac = Replica::open(&later, &latest)?;
+    mac.set_reset_roster(a.epoch.roster())?;
+    let mut relay = pages(a.epoch.revision(), a.heads[2].clone());
+    relay.base = a.epoch.base();
+    relay.time.set(sample(31).relay);
+    assert_eq!(a.run(&mut mac, &relay, 31)?, Progress::Current);
+    *pins.0.lock().unwrap() = latest.read()?;
+    assert!(store.moved_pairing()?);
+    assert!(creator::retired(&db, &*pins, None).is_err());
+    store.cancel_replica_pairing(a.peers[0].candidate()?.id)?;
+    assert_eq!(pins.read()?, latest.read()?);
+    assert_eq!(Replica::load_writer(&db, &*pins, true, None)?.pending(), 1);
+    Ok(())
+}
+
 #[test]
 fn wrong_roster_or_unsigned_extension_cannot_reset() -> Result<()> {
     let mut a = Admissions::new(2)?;

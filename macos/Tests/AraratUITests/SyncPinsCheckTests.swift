@@ -129,7 +129,7 @@ private final class GroupSlot: SyncCredentialSlot {
     func remove(_ item: SyncCredentialItem) throws { data = nil }
 }
 
-@Test(arguments: [8, 9])
+@Test(arguments: [8, 9, 12])
 @MainActor func restoredBeforeSetupKeepsCredentialsWithoutReplacement(version: Int) async throws {
     let root = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -171,6 +171,7 @@ private final class GroupSlot: SyncCredentialSlot {
             sync.perform({ $0.retry() }) { _ in done.resume() }
         }
         #expect(model.status.restoredWriter == nil)
+        #expect(model.status.damage == .state)
         #expect(!model.status.setupAvailable)
         #expect(try pins.pinRead() == before)
         #expect(slot.data == saved)
