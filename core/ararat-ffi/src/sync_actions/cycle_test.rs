@@ -9320,6 +9320,124 @@ fn moved_workspace(case: &str) {
 
 #[test]
 #[ignore]
+fn moved_cancel_after_approval_leaves_a_removable_mac() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, old) = second(&dir, "original");
+    let original = admit(&a, &owner, &group, &b, &old, dir.join("before-original").display().to_string());
+    install(&original, &old).unwrap();
+    let mut kb = original.1.credential_bytes().unwrap();
+    settle_copy(&b, &old, &mut kb);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    b.store.flush().unwrap();
+    let path = dir.join("moved.sqlite");
+    rusqlite::Connection::open(dir.join("original.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let mac = Arc::new(Mac::default());
+    let copy = open(&path, mac.clone());
+    settle_copy(&a, &owner, &mut ka);
+    let now = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let joined = admit(&a, &owner, &now, &copy, &mac, dir.join("before-new").display().to_string());
+    let kc = joined.1.credential_bytes().unwrap();
+    let extra = sync_credential_device(kc.clone()).unwrap();
+    drop(b);
+    *mac.pins.lock().unwrap() = old.pins.lock().unwrap().clone();
+    copy.cancel_replica_pairing(None, Some(kc)).unwrap();
+    settle_copy(&copy, &mac, &mut kb);
+    let devices = |keys: &Vec<u8>| restore_replica_group(keys.clone(), mac.clone()).unwrap().replica_devices().unwrap();
+    assert!(devices(&kb).iter().any(|d| d.id == extra));
+    let current = restore_replica_group(kb.clone(), mac.clone()).unwrap();
+    remove_and_switch(&copy, &mac, &current, &[sync_fixed(extra.clone()).unwrap()]);
+    settle_copy(&copy, &mac, &mut kb);
+    settle_copy(&a, &owner, &mut ka);
+    assert!(!devices(&kb).iter().any(|d| d.id == extra));
+    split_test::same_contents(&a, &copy);
+}
+
+#[test]
+#[ignore]
+fn moved_install_interrupted_before_keys_return() {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, old) = second(&dir, "original");
+    let original = admit(&a, &owner, &group, &b, &old, dir.join("before-original").display().to_string());
+    install(&original, &old).unwrap();
+    let mut kb = original.1.credential_bytes().unwrap();
+    settle_copy(&b, &old, &mut kb);
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    b.store.flush().unwrap();
+    let path = dir.join("moved.sqlite");
+    rusqlite::Connection::open(dir.join("original.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    settle_copy(&a, &owner, &mut ka);
+    let now = restore_replica_group(ka, owner.clone()).unwrap();
+    let mac = Arc::new(Mac::default());
+    let copy = open(&path, mac.clone());
+    let before = tabs(&copy);
+    let joined = admit(&a, &owner, &now, &copy, &mac, dir.join("before-new").display().to_string());
+    let kc = joined.1.credential_bytes().unwrap();
+    mac.refuse_pin.store(true, SeqCst);
+    assert!(install(&joined, &mac).is_err());
+    mac.refuse_pin.store(false, SeqCst);
+    drop(joined);
+    drop(copy);
+    *mac.pins.lock().unwrap() = old.pins.lock().unwrap().clone();
+    let reopen = || WorkspaceStore::open_pinned_browser(path.display().to_string(), false, mac.clone()).unwrap();
+    let copy = reopen();
+    assert_eq!(copy.replica_damage(Some(kc.clone())).unwrap(), Some(SyncLocalDamage::State));
+    assert!(copy.cancel_replica_pairing(None, Some(kc.clone())).is_err());
+    assert!(before.iter().all(|id| tabs(&copy).contains(id)));
+    drop(copy);
+    mac.pins.lock().unwrap().take();
+    let copy = reopen();
+    assert!(copy.replica_installed(kc).unwrap() && !copy.replica_retired().unwrap());
+    assert!(before.iter().all(|id| tabs(&copy).contains(id)));
+}
+
+#[test]
+#[ignore]
+fn moved_removed_after_both_keys_return() { moved_removed_after_cancelling("both"); }
+
+#[test]
+#[ignore]
+fn moved_removed_after_group_returns() { moved_removed_after_cancelling("group"); }
+
+fn moved_removed_after_cancelling(returned: &str) {
+    let (a, owner, dir, group) = creator();
+    let mut ka = group.credential_bytes().unwrap();
+    let (b, old) = second(&dir, "original");
+    let original = admit(&a, &owner, &group, &b, &old, dir.join("before-original").display().to_string());
+    install(&original, &old).unwrap();
+    let mut kb = original.1.credential_bytes().unwrap();
+    settle_copy(&b, &old, &mut kb);
+    let prior = sync_credential_device(kb.clone()).unwrap();
+    b.create_tab("w".into(), "https://unsent.test".into()).unwrap();
+    b.store.flush().unwrap();
+    let path = dir.join("moved.sqlite");
+    rusqlite::Connection::open(dir.join("original.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let mac = Arc::new(Mac::default());
+    let copy = open(&path, mac.clone());
+    settle_copy(&a, &owner, &mut ka);
+    let now = restore_replica_group(ka.clone(), owner.clone()).unwrap();
+    let joined = admit(&a, &owner, &now, &copy, &mac, dir.join("before-new").display().to_string());
+    let kc = joined.1.credential_bytes().unwrap();
+    if returned == "both" { *mac.pins.lock().unwrap() = old.pins.lock().unwrap().clone(); }
+    copy.cancel_replica_pairing(None, Some(kc)).unwrap();
+    assert!(copy.moved_pairing().unwrap());
+    remove_and_switch(&a, &owner, &restore_replica_group(ka.clone(), owner.clone()).unwrap(), &[sync_fixed(prior).unwrap()]);
+    settle_copy(&a, &owner, &mut ka);
+    advance(61_000);
+    let commits = || mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/commit")).count();
+    let error = if returned == "both" { copy.run_replica_sync(kb.clone(), mac.clone(), true, true).err() }
+        else { copy.review_replica_replacement(kb.clone(), mac.clone()).err() };
+    assert!(error.unwrap().to_string().ends_with("Signed roster no longer admits this device"));
+    assert!(copy.replica_retired().unwrap() && copy.store.replica_removed().unwrap() && !copy.moved_pairing().unwrap());
+    assert_eq!(commits(), 0);
+}
+
+#[test]
+#[ignore]
 fn recovery_after_base_collection() { recovery_after_collection(false); }
 
 #[test]

@@ -521,6 +521,103 @@ private func cancelPairingAfterKeysReturn(_ returned: String) async throws {
     }
 }
 
+private extension RepairMac {
+    func joinNewGroup() throws {
+        var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
+        var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
+        keys["signing"] = [Int](repeating: 9, count: 32)
+        keys["generation"] = [Int](repeating: 44, count: 16)
+        joining.credentials = try JSONSerialization.data(withJSONObject: keys)
+        joining.backup = path + ".backup"
+        try slot.save(JSONEncoder().encode(joining), as: .rejoin)
+    }
+}
+
+private extension RepairMac {
+    func approvedPair() throws -> Data {
+        let joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: slot.read(.rejoin) ?? group)
+        let device = Data(repeating: 9, count: 32) + Data(repeating: 44, count: 32)
+        return try WorkspaceSync.approvedPair(
+            deployment: syncCredentialDeployment(bytes: joining.credentials), rendezvous: Data(count: 16),
+            device: SyncDeviceAction.restorePairingCredential(bytes: device),
+            reservation: SyncReservedPairing(slot: Data(count: 16), expires: 400, now: 100),
+            message: Data([1]), backup: path + ".backup")
+    }
+}
+
+private enum JoinStage: String, CaseIterable, Sendable { case waiting, admitted, saving, reviewing }
+
+@Test(arguments: JoinStage.allCases, ["both", "group", "pin"]) @MainActor
+private func cancellingAnyStageKeepsWhatReturned(_ stage: JoinStage, _ returned: String) async throws {
+    for interruption in [nil, "rejoin", "pairing"] {
+        let mac = try RepairMac()
+        defer { mac.model.detach() }
+        if stage != .waiting { try mac.recordMovedPairing() }
+        if stage == .saving || stage == .reviewing { try mac.joinNewGroup() }
+        if stage != .reviewing { try mac.slot.save(mac.approvedPair(), as: .pairing) }
+        if returned == "pin" { try mac.slot.remove(.group) }
+        if returned == "group" { try mac.platform.removePins() }
+        let pin = try mac.platform.pinRead()
+        let original = try mac.slot.read()
+        await mac.tick()
+        #expect(mac.shown("sync-cancel-pairing") != nil)
+        #expect(mac.shown("sync-error")?.contains("Cancel Pairing") == true)
+        if let interruption { mac.log.interrupt(at: interruption) }
+        let first = await mac.perform { try $0.cancelPairing() }
+        if first != nil {
+            try mac.reopen()
+            await mac.tick()
+        }
+        #expect(!mac.slot.contains(.rejoin) && !mac.slot.contains(.pairing))
+        #expect(try mac.slot.read() == original && mac.platform.pinRead() == pin)
+        await mac.tick()
+        #expect(mac.store.snapshot(windowId: "w").spaces.map(\.id) == mac.tabs)
+        switch returned {
+        case "group": #expect(mac.model.status.restoredWriter != nil && !mac.model.status.canRejoin)
+        case "pin": #expect(mac.model.status.damage == .membership)
+        default: #expect(try mac.model.status.active && mac.store.replicaPending().edits == mac.edits)
+        }
+    }
+}
+
+@Test(arguments: [8, 12]) @MainActor
+private func restoringADatabaseFromBeforeSyncCanSetUpAgain(version: Int) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    let pin = try mac.platform.pinRead()
+    let path = try testTemporaryDirectory().appendingPathComponent("restored.sqlite").path
+    let platform = MemorySlot(path)
+    do {
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+        _ = try store.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
+    }
+    try SyncPinsCheck.execute(path, "PRAGMA user_version = \(version)")
+    try platform.pinAdvance(expected: nil, next: #require(pin))
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: mac.slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    func perform(_ action: @escaping @Sendable (WorkspaceSync) throws -> Void) async -> Error? {
+        await withCheckedContinuation { done in
+            sync.perform(action) { result in
+                if case .failure(let error) = result { done.resume(returning: error) } else { done.resume(returning: nil) }
+            }
+        }
+    }
+    _ = await perform { $0.tick(force: true) }
+    #expect(model.status.damage == .state)
+    #expect(try mac.slot.read() == group && platform.pinRead() == pin)
+    #expect(await perform { try $0.repairSync(.state) } == nil)
+    #expect(try mac.slot.read() == nil && platform.pinRead() == nil)
+    #expect(model.status.canSetUp && model.status.connectionStatus == "Sync is off")
+    let deployment = try syncCredentialDeployment(bytes: JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group).credentials)
+    #expect(await perform { _ = try $0.prepareCreate(deployment: deployment, choices: "{}") } == nil)
+    let join = await perform { try $0.joinPair(link: "", code: "") } as? CoreError
+    #expect(join != nil && join?.storeMessage?.contains("already has sync credentials") == false)
+    #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
+}
+
 @Test @MainActor
 private func rejoiningWithoutAPinSkipsTheCheck() async throws {
     let mac = try RepairMac(.outbox) { mac in
