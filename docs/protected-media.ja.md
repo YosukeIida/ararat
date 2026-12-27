@@ -1,6 +1,6 @@
 # 保護されたメディアをAraratのタブの中で再生する設計
 
-2026-12-27時点の設計である．同じ日に反証と再確認を受け，指摘を原本のコードと手元の確認で検証して改訂した．実装はこの文書の後の単位で行う．
+2026-12-27時点の設計である．同じ日に反証と再確認を受け，指摘を原本のコードと手元の確認で検証して改訂した．段階0と段階1は実装済みで，実装で変えた所は3.10節にまとめ，該当する節も直した．
 
 - 読み手は，方式と残る危険を判断するownerと，エンジンとSwiftの両方を実装するworkerである．Chromiumのmedia pipelineとEMEの用語は説明しない．
 - ownerは末尾の「ownerが決める事」を決める．workerは7節の順に実装し，各段階の合格条件と止める条件で進退を判断する．
@@ -267,7 +267,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | `ararat_protected_media_audio_renderer.{h,cc}` | `media::Renderer`．時刻の外挿（上限あり），シーク，buffering state | `media/webkit/renderer/webkit_renderer.{h,cc}` | 300行 |
 | `ararat_safari_page.inc` | Safariの層．5.2節の表のとおり．既存の`ararat_translation_script.inc`と同じく，C++の文字列として読み込む | `media/webkit/renderer/safari_page.js` | 420行 |
 
-目標の合計は約4,000行である．試験は別に約700行を見込む（demuxer，対象の判定，プレイリストの検査，世代とsessionの状態，上限）．改訂の前の目標の約3,500行から増えた分は，プレイリストの再構成，区間の取得，data storeの所有の記録である．
+段階1で作成した物（mojom，`_sites`，`_user_agent`，`_host`，`_player`，`_cdm`，`_page.h`，`_renderer`，`_demuxer`，`_audio_renderer`，`ararat_safari_page.inc`）は，数えると2,622行，試験は1,795行である．目標の合計は約4,000行である．試験は別に約700行を見込む（demuxer，対象の判定，プレイリストの検査，世代とsessionの状態，上限）．改訂の前の目標の約3,500行から増えた分は，プレイリストの再構成，区間の取得，data storeの所有の記録である．
 
 ### 3.3 Compassから写す物，書き直す物，捨てる物
 
@@ -531,10 +531,11 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 | 最初のsessionの作成でも，再生ページを作成する | 読み込みだけで作成する | 決まり8により，読み込みの前と，再生ページが無くなった後のsessionは必ず失敗する |
 | 再生ページがsessionのidを付ける | browserが付ける | 再生ページが返すidの長さと重なりを検査せずに済み，返事の前に届いた通知も，どのsessionの物か分かる |
 | 再生ページのエラーの文字列を固定の番号に変え，操作の名前や番号を記録する | 番号も渡さず，記録も出さない | rendererの動作は番号で変わらない．記録は，段階2で必要になった項目だけを加える |
+| 検査を`--ararat-check`に加える | エンジンのunit testとbrowser test | 8.1節 |
 
 ### 3.11 再生ページとの約束
 
-`ararat_protected_media_page.h`のinterfaceと，その上を流れるJSONの形である．段階2の本物の再生ページは，この形に合わせる．
+`ararat_protected_media_page.h`のinterfaceと，その上を流れるJSONの形である．段階2の本物の再生ページは，この形に合わせる．試験用の再生ページ（`ararat_protected_media_fake_page.cc`）も同じ形である．
 
 - 再生ページは，factoryと`Post`の中から`Client`を同期で呼ばない．`Client`のどの呼び出しの中でも，再生ページは破棄される場合がある．
 - `OnPageReady`を呼ぶまで，browserはメッセージを待たせる．`OnPageGone`は，WebKitのprocessの終了と，ページの読み込みの失敗で呼ぶ．
@@ -867,7 +868,17 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 
 ### 検査の時の接続先
 
-段階1と段階2の検査では，実際のSpotifyに接続しない．`--ararat-check`か`--ararat-screen`の時だけ有効な切り替えで，一覧のホストを手元のサーバーに向け，許可するメディアのホストに手元のアドレスを加える．この時だけ，接続先が公開のアドレスである事の確認（4.1節の6）を，手元のアドレスに対して外す．確認そのものの検査（段階2の「手元のアドレスとプロキシ」）では，外さない．検査以外の起動では，この切り替えを拒否する（`engine/ararat/ararat_privacy.mm:46-51`と同じ決まり）．
+段階1の検査は，エンジンのbrowser test（`//ararat/core:protected_media_browser_tests`）で行い，`--host-resolver-rules`で全部のホストの443番を手元のサーバーに向ける．製品に，一覧のホストの向き先を替える切り替えは加えていない．`src`で次を実行する．
+
+```sh
+autoninja -C out/Ararat ararat/core:protected_media_unittests ararat/core:protected_media_browser_tests
+out/Ararat/protected_media_unittests
+out/Ararat/protected_media_browser_tests
+```
+
+「設定が無効の時と同じ」は，`PRE_`の付いた検査が，機能を無効にしたbrowserで同じページの値を記録し，次の検査が，有効にしたbrowserの値と比べる形で確認する．検査のbrowserは，GPUの処理を同じprocessで動かす（`--in-process-gpu`）．検査用のバイナリでは別processのGPUが応答せず，AACの対応の問い合わせがrendererを止めるためである．
+
+段階2の検査では，実際のSpotifyに接続しない．`--ararat-check`か`--ararat-screen`の時だけ有効な切り替えで，一覧のホストを手元のサーバーに向け，許可するメディアのホストに手元のアドレスを加える．この時だけ，接続先が公開のアドレスである事の確認（4.1節の6）を，手元のアドレスに対して外す．確認そのものの検査（段階2の「手元のアドレスとプロキシ」）では，外さない．検査以外の起動では，この切り替えを拒否する（`engine/ararat/ararat_privacy.mm:46-51`と同じ決まり）．
 
 ## 8. 検査と保守
 
@@ -875,8 +886,8 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 
 | 対象 | 自動の検査 | ownerの手 |
 | --- | --- | --- |
-| 対象の判定，プレイリストの検査と再構成，上限，demuxerの初期化，世代とsessionの状態 | エンジンのunit test | 不要 |
-| User-Agent，Safariの層，一覧の外で変わらない事，転送の扱い | `--ararat-check`の新しい検査（手元のサーバー，偽の再生ページ） | 不要 |
+| 対象の判定，プレイリストの検査と再構成，上限，demuxerの初期化，世代とsessionの状態 | エンジンのunit test（`//ararat/core:protected_media_unittests`） | 不要 |
+| User-Agent，Safariの層，一覧の外で変わらない事，転送の扱い | エンジンのbrowser test（`//ararat/core:protected_media_browser_tests`．手元のサーバー，偽の再生ページ）．`--ararat-check`にしない理由は，偽の再生ページと，検査用のWidevineの登録を，製品のバイナリに入れないためである | 不要 |
 | 暗号化していないHLSの再生，シーク，消音，media card，WebKitの終了からの回復，WebKitからの接続が0件である事 | `--ararat-screen`の新しい検査．判定は，再生ページの時刻と，手元のサーバーの記録で行う．Chromiumの要素の時刻だけでは判定しない（3.8節） | VMで再生できない時は，ホストのMacで1回 |
 | 閲覧データの消去，プロファイルの削除 | 既存のProfile deletionの検査（`docs/vm-checks.md`）に，3.7節の場合を加える．閲覧データの消去は，新しい検査で確認する | 不要 |
 | 通知の文と設定の画面 | 既存の検査（`macos/Sources/Ararat/ToastsCheck.swift`，`SiteControlsCheck.swift`，`SettingsScreenCheck.swift`）に加える | 不要 |

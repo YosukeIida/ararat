@@ -1,0 +1,688 @@
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "ararat/core/ararat_hooks.h"
+#include "ararat/core/ararat_protected_media_fake_page.h"
+#include "ararat/core/ararat_protected_media_host.h"
+#include "ararat/core/ararat_protected_media_sites.h"
+#include "ararat/core/ararat_protected_media_user_agent.h"
+#include "base/files/file_util.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/path_service.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/synchronization/lock.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/threading/thread_restrictions.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_paths.h"
+#include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/ui_test_utils.h"
+#include "content/public/browser/cdm_registry.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/common/cdm_info.h"
+#include "content/public/common/content_features.h"
+#include "content/public/common/content_switches.h"
+#include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "content/public/test/no_renderer_crashes_assertion.h"
+#include "content/public/test/test_launcher.h"
+#include "content/public/test/test_navigation_observer.h"
+#include "media/base/cdm_capability.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
+#include "services/network/public/cpp/network_switches.h"
+#include "third_party/widevine/cdm/widevine_cdm_common.h"
+#include "url/gurl.h"
+
+namespace ararat {
+namespace {
+
+constexpr char kPlayer[] = "https://open.spotify.com/player";
+constexpr char kLogin[] = "https://accounts.spotify.com/login";
+constexpr char kElsewhere[] = "https://elsewhere.example/page";
+
+constexpr char kPage[] = R"HTML(<!doctype html><title>page</title><body><script>
+const PLAYLIST = 'data:application/vnd.apple.mpegurl;base64,' + btoa(
+    '#EXTM3U\n#EXT-X-VERSION:5\n#EXT-X-TARGETDURATION:10\n' +
+    '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x",' +
+    'KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"\n' +
+    '#EXTINF:10,\nhttps://open.spotify.com/1.mp4\n#EXT-X-ENDLIST\n');
+const next = (target, type) => new Promise(
+    (resolve) => target.addEventListener(type, resolve, {once: true}));
+const text = (bytes) => String.fromCharCode(...new Uint8Array(bytes));
+const bytes = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+const video = (inDocument) => {
+  const element = document.createElement('video');
+  if (inDocument) document.body.append(element);
+  return element;
+};
+const load = async (element) => {
+  const key = next(element, 'webkitneedkey');
+  element.src = PLAYLIST;
+  return text((await key).initData);
+};
+const start = (keys, request) => {
+  const session = keys.createSession('video/mp4', bytes(request));
+  session.seen = [];
+  for (const type of ['message', 'added', 'error']) {
+    session.addEventListener('webkitkey' + type, (e) => session.seen.push(
+        e.message ? type + ':' + text(e.message) : type));
+  }
+  return session;
+};
+</script>)HTML";
+
+constexpr char kFingerprint[] = R"JS((async () => {
+  const out = {
+    userAgent: navigator.userAgent, appVersion: navigator.appVersion,
+    vendor: navigator.vendor,
+    brands: JSON.stringify(navigator.userAgentData),
+    details: JSON.stringify(await navigator.userAgentData?.getHighEntropyValues(
+        ['fullVersionList', 'platformVersion', 'architecture'])),
+    window: Object.getOwnPropertyNames(window).sort(),
+    navigator: Object.getOwnPropertyNames(Navigator.prototype).sort(),
+    media: Object.getOwnPropertyNames(HTMLMediaElement.prototype).sort(),
+    addEventListener: String(HTMLMediaElement.prototype.addEventListener),
+    chrome: Object.getOwnPropertyNames(window.chrome || {}).sort(),
+  };
+  for (const system of ['com.widevine.alpha', 'org.w3.clearkey',
+                        'com.apple.fps', 'com.apple.fps.1_0']) {
+    for (const type of ['cenc', 'keyids', 'webm', 'skd']) {
+      out[system + ' ' + type] = await navigator
+          .requestMediaKeySystemAccess(system, [{
+            initDataTypes: [type],
+            audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}],
+          }])
+          .then((access) => JSON.stringify(access.getConfiguration()),
+                (error) => error.name + ': ' + error.message);
+    }
+  }
+  const access = await navigator.requestMediaKeySystemAccess(
+      'org.w3.clearkey',
+      [{audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}]}]);
+  const keys = await access.createMediaKeys();
+  out.skdRequest = await keys.createSession()
+      .generateRequest('skd', new Uint8Array(16))
+      .then(() => 'accepted', (error) => error.name);
+  return JSON.stringify(out);
+})())JS";
+
+struct Request {
+  std::string host;
+  std::string path;
+  std::string method;
+  std::string user_agent;
+  std::string brands;
+};
+
+class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
+ public:
+  explicit ProtectedMediaBrowserTestBase(
+      std::vector<base::test::FeatureRef> disabled = {})
+      : enabled_(!content::IsPreTest()) {
+    std::vector<base::test::FeatureRef> enabled;
+    (enabled_ ? enabled : disabled).push_back(kProtectedMedia);
+    features_.InitWithFeatures(enabled, disabled);
+    server_.SetCertHostnames({"open.spotify.com", "accounts.spotify.com",
+                              "elsewhere.example"});
+    server_.RegisterRequestMonitor(base::BindRepeating(
+        &ProtectedMediaBrowserTestBase::Record, base::Unretained(this)));
+    server_.RegisterRequestHandler(base::BindRepeating(&Respond));
+  }
+
+  void SetUp() override {
+    ASSERT_TRUE(server_.InitializeAndListen());
+    if (enabled_) {
+      g_ararat_attach_web_contents_observers = &AttachProtectedMediaUserAgent;
+      g_ararat_populate_frame_binders = &PopulateProtectedMediaBinders;
+      g_ararat_add_passwords_navigation_throttle =
+          &AddProtectedMediaNavigationThrottle;
+      pages_.Install();
+    }
+    InProcessBrowserTest::SetUp();
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    InProcessBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitchASCII(
+        network::switches::kHostResolverRules,
+        base::StrCat({"MAP *:443 ", server_.host_port_pair().ToString(),
+                      ",EXCLUDE 127.0.0.1"}));
+    command_line->AppendSwitch(switches::kInProcessGPU);
+    command_line->AppendSwitchASCII("autoplay-policy",
+                                    "no-user-gesture-required");
+  }
+
+  void SetUpOnMainThread() override {
+    InProcessBrowserTest::SetUpOnMainThread();
+    content::CdmRegistry::GetInstance()->RegisterCdm(content::CdmInfo(
+        kWidevineKeySystem, content::CdmInfo::Robustness::kSoftwareSecure,
+        media::CdmCapability(
+            {media::AudioCodec::kAAC},
+            {{media::VideoCodec::kH264, media::VideoCodecInfo()}},
+            {media::EncryptionScheme::kCenc},
+            {media::CdmSessionType::kTemporary}, base::Version("1.0")),
+        kWidevineCdmType));
+    server_.StartAcceptingConnections();
+  }
+
+  void TearDownOnMainThread() override {
+    EXPECT_TRUE(server_.ShutdownAndWaitUntilComplete());
+    InProcessBrowserTest::TearDownOnMainThread();
+  }
+
+ protected:
+  content::WebContents* tab(BrowserWindowInterface* in = nullptr) {
+    return (in ? in : browser())->GetTabStripModel()->GetActiveWebContents();
+  }
+
+  void Open(std::string_view url, BrowserWindowInterface* in = nullptr) {
+    ui_test_utils::NavigateToURLWithDisposition(
+        in ? in : browser(), GURL(url), WindowOpenDisposition::kCurrentTab,
+        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  }
+
+  content::EvalJsResult Run(std::string_view script) {
+    return content::EvalJs(tab(), base::StrCat({"(async () => {", script,
+                                                "})()"}));
+  }
+
+  bool IsProtected() {
+    return ProtectedMediaDocument::GetForCurrentDocument(
+        tab()->GetPrimaryMainFrame());
+  }
+
+  bool WaitForUrl(std::string_view url) {
+    return base::test::RunUntil([&] {
+      return tab()->GetLastCommittedURL() == GURL(url) && !tab()->IsLoading();
+    });
+  }
+
+  std::vector<Request> To(std::string_view url) {
+    const GURL parsed(url);
+    base::AutoLock lock(lock_);
+    std::vector<Request> found;
+    std::ranges::copy_if(requests_, std::back_inserter(found),
+                         [&](const Request& request) {
+                           return request.host == parsed.host() &&
+                                  request.path == parsed.path();
+                         });
+    return found;
+  }
+
+  void ExpectNoSafariOutside() {
+    base::AutoLock lock(lock_);
+    for (const Request& request : requests_) {
+      if (request.host != "open.spotify.com") {
+        EXPECT_NE(request.user_agent, kSafariUserAgent)
+            << request.host << request.path;
+      }
+    }
+  }
+
+  static std::string Redirect(std::string_view from,
+                              int code,
+                              std::string_view to) {
+    return base::StrCat({GURL(from).GetWithEmptyPath().spec(), "to?",
+                         base::NumberToString(code), "&", to});
+  }
+
+  void SubmitPost(std::string_view url) {
+    EXPECT_TRUE(content::ExecJs(tab(), content::JsReplace(R"(
+      const form = document.createElement('form');
+      form.method = 'post';
+      form.action = $1;
+      document.body.append(form);
+      form.submit();
+    )", url)));
+  }
+
+  const bool enabled_;
+  FakeProtectedMediaPages pages_;
+
+ private:
+  void Record(const net::test_server::HttpRequest& request) {
+    auto header = [&request](const char* name) {
+      auto it = request.headers.find(name);
+      return it == request.headers.end() ? std::string() : it->second;
+    };
+    base::AutoLock lock(lock_);
+    const GURL url = request.GetURL();
+    requests_.push_back(
+        {GURL("https://" + header("Host")).GetHost(), std::string(url.path()),
+         request.method_string, header("User-Agent"), header("sec-ch-ua")});
+  }
+
+  static std::unique_ptr<net::test_server::HttpResponse> Respond(
+      const net::test_server::HttpRequest& request) {
+    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+    const GURL url = request.GetURL();
+    if (url.path() == "/to") {
+      const std::string query(url.query());
+      const size_t split = query.find('&');
+      int code = 0;
+      base::StringToInt(query.substr(0, split), &code);
+      response->set_code(static_cast<net::HttpStatusCode>(code));
+      response->AddCustomHeader("Location", query.substr(split + 1));
+      return response;
+    }
+    response->set_content_type("text/html");
+    response->AddCustomHeader("Cache-Control", "no-store");
+    response->AddCustomHeader("Access-Control-Allow-Origin", "*");
+    response->set_content(kPage);
+    return response;
+  }
+
+  base::test::ScopedFeatureList features_;
+  net::EmbeddedTestServer server_{net::EmbeddedTestServer::TYPE_HTTPS};
+  base::Lock lock_;
+  std::vector<Request> requests_ GUARDED_BY(lock_);
+};
+
+using ProtectedMediaPlaybackTest = ProtectedMediaBrowserTestBase;
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, SaysSafariAndMakesACdm) {
+  Open(kPlayer);
+  ASSERT_TRUE(IsProtected());
+  EXPECT_EQ(Run("return navigator.userAgent"), kSafariUserAgent);
+  ASSERT_EQ(To(kPlayer).size(), 1u);
+  EXPECT_EQ(To(kPlayer)[0].user_agent, kSafariUserAgent);
+  EXPECT_EQ(To(kPlayer)[0].brands, "");
+
+  constexpr char kMakeKeys[] = R"(
+    const access = await navigator.requestMediaKeySystemAccess('com.apple.fps', [{
+      initDataTypes: ['skd'],
+      audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}],
+    }]);
+    return access.createMediaKeys().then((keys) => keys.constructor.name,
+                                         (error) => error.name);
+  )";
+  EXPECT_EQ(Run(kMakeKeys), "MediaKeys");
+  EXPECT_EQ(Run(R"(
+    return navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}],
+    }]).then(() => 'yes', (error) => error.name);
+  )"), "NotSupportedError");
+
+  pages_.Uninstall();
+  EXPECT_NE(Run(kMakeKeys), "MediaKeys");
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeyRequestsArriveOnce) {
+  Open(kPlayer);
+  EXPECT_EQ(Run(R"(
+    const seen = [];
+    for (const inDocument of [true, false]) {
+      const element = video(inDocument);
+      const requests = [];
+      element.addEventListener('webkitneedkey',
+                               (e) => requests.push(text(e.initData)));
+      element.onwebkitneedkey = (e) => requests.push('on ' + text(e.initData));
+      element.addEventListener('encrypted', (e) => {
+        if (e.isTrusted) {
+          element.dispatchEvent(new MediaEncryptedEvent('encrypted', {
+            initDataType: 'skd', initData: new Uint8Array([1]).buffer}));
+        }
+      });
+      await load(element);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      seen.push(requests.join());
+    }
+    return seen.join(' | ');
+  )"), "skd://key-1,on skd://key-1 | skd://key-2,on skd://key-2");
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaPlaybackTest, KeysGoThereAndBack) {
+  Open(kPlayer);
+  EXPECT_EQ(Run(R"(
+    window.element = video(false);
+    const request = await load(element);
+    window.keys = new WebKitMediaKeys('com.apple.fps.1_0');
+    element.webkitSetMediaKeys(keys);
+    window.first = start(keys, request + ' certificate');
+    await next(first, 'webkitkeymessage');
+    first.update(bytes('ckc'));
+    await next(first, 'webkitkeyadded');
+    await element.play();
+    return [...first.seen, first.keySystem, first.sessionId !== '',
+            element.webkitKeys === keys, element.mediaKeys].join();
+  )"), "message:spc-1,added,com.apple.fps.1_0,true,true,");
+  EXPECT_EQ(pages_.Count("create"), 1);
+  EXPECT_EQ(pages_.Count("update"), 1);
+  EXPECT_EQ(pages_.Last("rate").FindDouble("rate"), 1);
+  EXPECT_TRUE(base::test::RunUntil([&] { return tab()->IsCurrentlyAudible(); }));
+}
+
+class ProtectedMediaEventsTest : public ProtectedMediaBrowserTestBase {
+ public:
+  void SetUpOnMainThread() override {
+    ProtectedMediaBrowserTestBase::SetUpOnMainThread();
+    Open(kPlayer);
+    ASSERT_EQ(Run(R"(
+      window.element = video(false);
+      window.keys = new WebKitMediaKeys('com.apple.fps.1_0');
+      element.webkitSetMediaKeys(keys);
+      window.first = start(keys, await load(element));
+      await next(first, 'webkitkeymessage');
+      return first.seen.join();
+    )"), "message:spc-1");
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, TheNextTrackInTheSameElement) {
+  EXPECT_EQ(Run(R"(
+    const request = await load(element);
+    first.update(bytes('late'));
+    await next(first, 'webkitkeyerror');
+    const second = start(keys, request);
+    await next(second, 'webkitkeymessage');
+    second.update(bytes('ckc'));
+    await next(second, 'webkitkeyadded');
+    return [request, ...first.seen, ...second.seen, element.error].join();
+  )"), "skd://key-2,message:spc-1,error,message:spc-2,added,");
+  EXPECT_EQ(pages_.Count("update"), 1);
+  EXPECT_EQ(pages_.created(), 1);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, AnotherElementTakesOver) {
+  EXPECT_EQ(Run(R"(
+    const other = video(true);
+    const failed = next(element, 'error');
+    const request = await load(other);
+    await failed;
+    await other.play();
+    return [request, element.error.code > 0, other.error].join();
+  )"), "skd://key-2,true,");
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest,
+                       ASessionMadeWhileTheTrackChangesIsRefused) {
+  const int before = pages_.Count("create");
+  EXPECT_EQ(Run(R"(
+    let release;
+    const gate = new Promise((resolve) => release = resolve);
+    const create = MediaKeySystemAccess.prototype.createMediaKeys;
+    MediaKeySystemAccess.prototype.createMediaKeys = async function() {
+      await gate;
+      return create.call(this);
+    };
+    const slow = new WebKitMediaKeys('com.apple.fps.1_0');
+    const old = await load(element);
+    const late = start(slow, old);
+    const request = await load(element);
+    release();
+    await next(late, 'webkitkeyerror');
+    const current = start(slow, request);
+    await next(current, 'webkitkeymessage');
+    return [request, ...late.seen, ...current.seen].join();
+  )"), "skd://key-3,error,message:spc-2");
+  EXPECT_EQ(pages_.Count("create"), before + 1);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, KeysAreRemovedAndExchanged) {
+  const std::string first_keys = *pages_.Last("create").FindString("cdm");
+  EXPECT_EQ(Run(R"(
+    element.webkitSetMediaKeys(null);
+    const removed = element.webkitKeys;
+    window.otherKeys = new WebKitMediaKeys('com.apple.fps.1_0');
+    element.webkitSetMediaKeys(otherKeys);
+    const exchanged = element.webkitKeys === otherKeys;
+    first.update(bytes('ckc'));
+    await next(first, 'webkitkeyadded');
+    const second = start(otherKeys, await load(element));
+    await next(second, 'webkitkeymessage');
+    return [removed, exchanged, ...second.seen, element.error].join();
+  )"), ",true,message:spc-2,");
+  EXPECT_NE(*pages_.Last("create").FindString("cdm"), first_keys);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, WebKitEndsAndTheTrackReloads) {
+  pages_.Crash();
+  EXPECT_EQ(Run(R"(
+    if (!element.error) await next(element, 'error');
+    first.update(bytes('late'));
+    await next(first, 'webkitkeyerror');
+    const again = start(keys, await load(element));
+    await next(again, 'webkitkeymessage');
+    return [...first.seen, ...again.seen, element.error].join();
+  )"), "message:spc-1,error,message:spc-2,");
+  EXPECT_EQ(pages_.created(), 2);
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, ACrashedTabHasNoPage) {
+  content::ScopedAllowRendererCrashes allow(
+      tab()->GetPrimaryMainFrame()->GetProcess());
+  content::CrashTab(tab());
+  EXPECT_FALSE(pages_.alive());
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaEventsTest, OnePageForTheDocument) {
+  EXPECT_EQ(Run(R"(
+    for (let i = 0; i < 5; ++i) await load(i % 2 ? element : video(false));
+    return 'done';
+  )"), "done");
+  EXPECT_EQ(pages_.created(), 1);
+  Open(kElsewhere);
+  EXPECT_TRUE(base::test::RunUntil([&] { return !pages_.alive(); }));
+}
+
+using ProtectedMediaRedirectTest = ProtectedMediaBrowserTestBase;
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, IntoThePlayerLoadsItAgain) {
+  const int entries = tab()->GetController().GetEntryCount();
+  Open(Redirect(kElsewhere, 302, kPlayer));
+  ASSERT_TRUE(base::test::RunUntil([&] { return IsProtected(); }));
+  EXPECT_EQ(Run("return navigator.userAgent"), kSafariUserAgent);
+  ASSERT_EQ(To(kPlayer).size(), 2u);
+  EXPECT_NE(To(kPlayer)[0].user_agent, kSafariUserAgent);
+  EXPECT_EQ(To(kPlayer)[1].user_agent, kSafariUserAgent);
+  EXPECT_EQ(tab()->GetController().GetEntryCount(), entries + 1);
+  ExpectNoSafariOutside();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByGet) {
+  Open(kPlayer);
+  ASSERT_TRUE(content::ExecJs(
+      tab(), content::JsReplace("location.href = $1",
+                                Redirect(kPlayer, 302, kLogin))));
+  ASSERT_TRUE(WaitForUrl(kLogin));
+  EXPECT_FALSE(IsProtected());
+  EXPECT_NE(Run("return navigator.userAgent"), kSafariUserAgent);
+  EXPECT_EQ(To(kLogin).size(), 1u);
+  ExpectNoSafariOutside();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByPost302) {
+  Open(kPlayer);
+  SubmitPost(Redirect(kPlayer, 302, kLogin));
+  ASSERT_TRUE(WaitForUrl(kLogin));
+  ASSERT_EQ(To(kLogin).size(), 1u);
+  EXPECT_EQ(To(kLogin)[0].method, "GET");
+  ExpectNoSafariOutside();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByPost307) {
+  Open(kPlayer);
+  SubmitPost(Redirect(kPlayer, 307, kLogin));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !To("https://open.spotify.com/to").empty() && !tab()->IsLoading();
+  }));
+  EXPECT_EQ(Run("return location.href"), kPlayer);
+  EXPECT_TRUE(IsProtected());
+  EXPECT_TRUE(To(kLogin).empty());
+  ExpectNoSafariOutside();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, IntoThePlayerByPost) {
+  Open(kLogin);
+  SubmitPost(Redirect(kLogin, 302, kPlayer));
+  ASSERT_TRUE(base::test::RunUntil([&] { return IsProtected(); }));
+  EXPECT_EQ(To(kPlayer).size(), 2u);
+
+  Open(kLogin);
+  SubmitPost(Redirect(kLogin, 307, kPlayer));
+  ASSERT_TRUE(WaitForUrl(kPlayer));
+  EXPECT_FALSE(IsProtected());
+  ASSERT_EQ(To(kPlayer).size(), 3u);
+  EXPECT_EQ(To(kPlayer)[2].method, "POST");
+  EXPECT_NE(Run("return navigator.userAgent"), kSafariUserAgent);
+  ExpectNoSafariOutside();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, ToTheLoginPageAndBack) {
+  Open(Redirect(kPlayer, 302, Redirect(kLogin, 302, kPlayer)));
+  ASSERT_TRUE(base::test::RunUntil([&] { return IsProtected(); }));
+  EXPECT_EQ(tab()->GetLastCommittedURL(), GURL(kPlayer));
+  ExpectNoSafariOutside();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, FramesOfThePlayer) {
+  Open(kPlayer);
+  EXPECT_EQ(Run(content::JsReplace(R"(
+    for (const url of [$1, $2, $3]) {
+      const frame = document.createElement('iframe');
+      frame.src = url;
+      document.body.append(frame);
+      await next(frame, 'load');
+    }
+    return 'done';
+  )", Redirect(kPlayer, 302, "https://elsewhere.example/redirected"),
+      "https://elsewhere.example/direct", "https://open.spotify.com/frame")),
+      "done");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !To("https://elsewhere.example/redirected").empty();
+  }));
+  EXPECT_EQ(To("https://elsewhere.example/direct").size(), 1u);
+  ASSERT_EQ(To("https://open.spotify.com/frame").size(), 1u);
+  EXPECT_EQ(To("https://open.spotify.com/frame")[0].user_agent,
+            kSafariUserAgent);
+  EXPECT_TRUE(IsProtected());
+  ExpectNoSafariOutside();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, BackForwardAndReload) {
+  Open(kElsewhere);
+  Open(kPlayer);
+  Open(kLogin);
+  content::TestNavigationObserver back(tab());
+  tab()->GetController().GoBack();
+  back.Wait();
+  EXPECT_TRUE(IsProtected());
+  EXPECT_EQ(Run("return navigator.userAgent"), kSafariUserAgent);
+  content::TestNavigationObserver reload(tab());
+  tab()->GetController().Reload(content::ReloadType::NORMAL, false);
+  reload.Wait();
+  EXPECT_TRUE(IsProtected());
+  content::TestNavigationObserver again(tab());
+  tab()->GetController().GoBack();
+  again.Wait();
+  EXPECT_FALSE(IsProtected());
+  EXPECT_NE(Run("return navigator.userAgent"), kSafariUserAgent);
+  ExpectNoSafariOutside();
+}
+
+class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
+ public:
+  ProtectedMediaElsewhereTest()
+      : ProtectedMediaBrowserTestBase(
+            {features::kRenderDocument, features::kBackForwardCache,
+             features::kOriginKeyedProcessesByDefault}) {}
+
+  base::DictValue Look(const content::ToRenderFrameHost& frame,
+                       std::string_view url) {
+    const content::EvalJsResult result = content::EvalJs(frame, kFingerprint);
+    EXPECT_TRUE(result.is_ok()) << result;
+    std::optional<base::DictValue> found = base::JSONReader::ReadDict(
+        result.ExtractString(), base::JSON_PARSE_RFC);
+    const std::vector<Request> requests = To(url);
+    EXPECT_FALSE(requests.empty()) << url;
+    if (!found || requests.empty()) {
+      return {};
+    }
+    found->Set("User-Agent header", requests.back().user_agent);
+    found->Set("sec-ch-ua header", requests.back().brands);
+    return std::move(*found);
+  }
+
+  base::DictValue LookEverywhere() {
+    base::DictValue places;
+    Open(kElsewhere);
+    places.Set("another site", Look(tab(), kElsewhere));
+
+    Open(kPlayer);
+    EXPECT_EQ(IsProtected(), enabled_);
+    EXPECT_TRUE(content::ExecJs(tab(), content::JsReplace(R"((async () => {
+      const frame = document.createElement('iframe');
+      frame.allow = 'encrypted-media';
+      frame.src = $1;
+      document.body.append(frame);
+      await next(frame, 'load');
+    })())", "https://elsewhere.example/frame")));
+    places.Set("another site's frame in the player",
+               Look(content::ChildFrameAt(tab(), 0),
+                    "https://elsewhere.example/frame"));
+
+    const content::GlobalRenderFrameHostId player =
+        tab()->GetPrimaryMainFrame()->GetGlobalId();
+    EXPECT_TRUE(
+        content::ExecJs(tab(), content::JsReplace("location.href = $1", kLogin)));
+    EXPECT_TRUE(WaitForUrl(kLogin));
+    EXPECT_EQ(tab()->GetPrimaryMainFrame()->GetGlobalId(), player);
+    places.Set("the player's frame after it", Look(tab(), kLogin));
+
+    BrowserWindowInterface* private_window = CreateIncognitoBrowser();
+    Open(kPlayer, private_window);
+    places.Set("the player in a private window",
+               Look(tab(private_window), kPlayer));
+    return places;
+  }
+
+  static base::FilePath File() {
+    return base::PathService::CheckedGet(chrome::DIR_USER_DATA)
+        .AppendASCII("elsewhere.json");
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaElsewhereTest, PRE_IsTheSameAsWithoutIt) {
+  base::ScopedAllowBlockingForTesting allow;
+  ASSERT_TRUE(base::WriteFile(File(), base::WriteJson(LookEverywhere()).value()));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaElsewhereTest, IsTheSameAsWithoutIt) {
+  const base::DictValue with = LookEverywhere();
+  base::ScopedAllowBlockingForTesting allow;
+  std::string json;
+  ASSERT_TRUE(base::ReadFileToString(File(), &json));
+  const std::optional<base::DictValue> without =
+      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(without);
+  ASSERT_EQ(without->size(), 4u);
+  for (const auto [place, value] : *without) {
+    SCOPED_TRACE(place);
+    const base::DictValue* seen = with.FindDict(place);
+    ASSERT_TRUE(seen);
+    ASSERT_EQ(seen->size(), value.GetDict().size());
+    EXPECT_NE(value.GetDict()
+                  .FindString("com.widevine.alpha cenc")
+                  ->find("mp4a.40.2"),
+              std::string::npos);
+    for (const auto [name, expected] : value.GetDict()) {
+      EXPECT_EQ(*seen->Find(name), expected) << name;
+    }
+  }
+}
+
+}  // namespace
+}  // namespace ararat

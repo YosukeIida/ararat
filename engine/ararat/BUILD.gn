@@ -140,6 +140,82 @@ source_set("protected_media_renderer") {
   ]
 }
 
+source_set("protected_media_test_support") {
+  testonly = true
+  sources = [
+    "ararat_protected_media_fake_page.cc",
+    "ararat_protected_media_fake_page.h",
+  ]
+  public_deps = [ ":protected_media_browser" ]
+  deps = [ "//base" ]
+}
+
+test("protected_media_unittests") {
+  sources = [
+    "ararat_protected_media_browser_unittest.cc",
+    "ararat_protected_media_renderer_unittest.cc",
+  ]
+  deps = [
+    ":protected_media_browser",
+    ":protected_media_mojom",
+    ":protected_media_renderer",
+    ":protected_media_sites",
+    ":protected_media_test_support",
+    "//base",
+    "//base/test:test_support",
+    "//content/public/browser",
+    "//content/test:run_all_unittests",
+    "//content/test:test_support",
+    "//media:test_support",
+    "//media/mojo/mojom",
+    "//mojo/public/cpp/bindings",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//url",
+  ]
+  data_deps = [ "//content/shell:pak" ]
+}
+
+test("protected_media_browser_tests") {
+  sources = [ "ararat_protected_media_browsertest.cc" ]
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  deps = [
+    ":hooks",
+    ":protected_media_browser",
+    ":protected_media_sites",
+    ":protected_media_tab",
+    ":protected_media_test_support",
+    "//base",
+    "//base/test:test_support",
+    "//chrome:packed_resources",
+    "//chrome:resources",
+    "//chrome:strings",
+    "//chrome/browser",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/common:constants",
+    "//chrome/renderer",
+    "//chrome/test:test_support",
+    "//chrome/test:test_support_ui",
+    "//chrome/test/base:browser_tests_runner",
+    "//content/public/browser",
+    "//content/public/common",
+    "//content/test:test_support",
+    "//media",
+    "//net:test_support",
+    "//services/network/public/cpp",
+    "//testing/gtest",
+    "//third_party/blink/public/common",
+    "//third_party/widevine/cdm:headers",
+    "//url",
+  ]
+  data_deps = [
+    "//chrome",
+    "//chrome:browser_tests_pak",
+    "//chrome:chrome_framework",
+  ]
+}
+
 source_set("arc_database") {
   sources = [ "ararat_arc_database.cc", "ararat_arc_database.h" ]
   deps = [ "//base", "//sql" ]
