@@ -7,6 +7,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::model::{Id, Item, ItemKind, Lifecycle, Membership, Op, Profile, Record, Workspace};
 
+#[cfg(feature = "test-counts")]
+thread_local! {
+    pub static CLOSE_UNDO_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A command the engine must carry out. The fresh id doubles as the live tab's id in the
 /// map, so an opened tab comes to life under the id the command already carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -563,6 +568,7 @@ impl Live {
     }
 
     fn close_archived(&mut self, workspace: &Workspace, before: &Workspace, ops: &[Op]) -> Vec<(Id, Command)> {
+        let tree = std::cell::LazyCell::new(|| crate::model::SidebarTree::new(before));
         let mut seen = HashSet::new();
         let mut items = Vec::new();
         for op in ops {
@@ -571,7 +577,7 @@ impl Live {
                 Op::Delete(crate::model::Kind::Item, id) if workspace.is_private() => id,
                 _ => continue,
             };
-            items.extend(std::iter::once(id).chain(before.outline_entries(id).into_iter().map(|(_, item, _)| &item.id))
+            items.extend(std::iter::once(id).chain(tree.outline_entries(id).into_iter().map(|(_, item, _)| &item.id))
                 .filter(|id| self.map.contains_key(*id) && !before.is_archived(id)
                     && (!workspace.items.contains_key(*id) || workspace.is_archived(id)) && seen.insert((*id).clone())).cloned());
         }
@@ -580,29 +586,38 @@ impl Live {
 
     fn close_targets(&mut self, workspace: &Workspace, before: &Workspace, ops: &[Op], items: Vec<Id>) -> Vec<(Id, Command)> {
         let mut targets = Vec::new();
+        let closing: HashSet<_> = items.iter().filter(|id| self.map.contains_key(*id)).collect();
+        self.pending.retain(|_, (kind, item)| *kind != CommandKind::Activate || !closing.contains(item));
+        self.selection_intents.retain(|id, _| self.pending.contains_key(id));
+        if closing.is_empty() { return targets; }
         let inverse = Self::close_inverse(&before.to_ops(), &workspace.to_ops(), ops);
+        let mut rows = HashMap::new();
+        let mut local: HashMap<_, Vec<usize>> = HashMap::new();
+        let mut windows = Vec::new();
+        for (index, (expected, _)) in inverse.iter().enumerate() {
+            #[cfg(feature = "test-counts")]
+            CLOSE_UNDO_PROBES.set(CLOSE_UNDO_PROBES.get() + 1);
+            match expected {
+                Op::Put(Record::Item(row)) => { rows.insert(&row.id, index); }
+                Op::Delete(crate::model::Kind::Item, id) => { rows.insert(id, index); }
+                Op::Put(Record::HistoryPurge { item, .. } | Record::HistoryProfile { item, .. } | Record::LastSelected { item, .. })
+                | Op::Delete(crate::model::Kind::LastSelected, item) => local.entry(item).or_default().push(index),
+                Op::Put(Record::Window(_)) => windows.push(index),
+                _ => {}
+            }
+        }
         for item in items {
             let Some(live) = self.map.remove(&item) else { continue };
             self.reverse.remove(&live);
             let window = self.windows.remove(&live);
-            // A row that leaves the map cannot answer an Activate any more.
-            self.pending.retain(|_, (kind, pending)| !(*kind == CommandKind::Activate && pending == &item));
             let command = Command { id: self.fresh_command_id(workspace), kind: CommandKind::Close, item: item.clone(), url: None, target_window: None };
-            let mut ancestors = HashSet::from([item.clone()]);
-            let mut parent = before.items[&item].membership.parent.as_ref();
-            while let Some(ancestor) = parent.and_then(|id| before.items.get(id)) {
-                if matches!(ancestor.kind, ItemKind::Split { .. }) { ancestors.insert(ancestor.id.clone()); }
-                parent = ancestor.membership.parent.as_ref();
-            }
-            let mut undo: Vec<_> = inverse.iter().filter(|(expected, _)| match expected {
-                Op::Put(Record::Item(row)) => ancestors.contains(&row.id),
-                Op::Delete(crate::model::Kind::Item, row) => ancestors.contains(row),
-                Op::Put(Record::HistoryPurge { item: row, .. } | Record::HistoryProfile { item: row, .. }) => row == &item,
-                Op::Put(Record::Window(_)) => true,
-                Op::Put(Record::LastSelected { item: row, .. }) => row == &item,
-                Op::Delete(crate::model::Kind::LastSelected, row) => row == &item,
-                _ => false,
-            }).cloned().collect();
+            let mut indices = local.remove(&item).unwrap_or_default();
+            indices.extend(&windows);
+            indices.extend(before.ancestors(&item)
+                .filter(|row| row.id == item || matches!(row.kind, ItemKind::Split { .. }))
+                .filter_map(|row| rows.get(&row.id)));
+            indices.sort_unstable();
+            let mut undo: Vec<_> = indices.into_iter().map(|index| inverse[index].clone()).collect();
             let space = before.space_of(&item).map(|space| space.id.clone());
             if space.as_ref().is_some_and(|id| !workspace.spaces.iter().any(|space| &space.id == id))
                 && !undo.iter().any(|(expected, _)| matches!(expected, Op::Put(Record::Item(row)) if row.id == item)) {
@@ -612,7 +627,6 @@ impl Live {
             self.pending.insert(command.id.clone(), (CommandKind::Close, item));
             targets.push((live, command));
         }
-        self.selection_intents.retain(|id, _| self.pending.contains_key(id));
         targets
     }
 

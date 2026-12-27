@@ -85,7 +85,7 @@ fn inactive_only_folders_are_removed_without_rearchiving_their_tabs() {
 #[test]
 #[cfg(feature = "test-counts")]
 fn deleting_a_folder_lists_the_tree_once_even_as_selection_advances() {
-    use ararat_core::model::CHILDREN_SCANS;
+    use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
     let mut ws = workspace();
     for n in 0..100 {
         let mut tab = ws.items["tab-spec"].clone();
@@ -93,8 +93,10 @@ fn deleting_a_folder_lists_the_tree_once_even_as_selection_advances() {
         ws.items.insert(tab.id.clone(), tab);
     }
     ws.select_item("one", "tab-000").unwrap();
-    CHILDREN_SCANS.with(|count| count.set(0));
+    CHILDREN_SCANS.set(0);
+    CHILDREN_BY_PARENT_SCANS.set(0);
     ws.delete_folder("folder-docs").unwrap();
     assert_eq!(ws.history_purges.len(), 101);
-    assert!(CHILDREN_SCANS.with(|count| count.get()) < 2 * ws.items.len());
+    assert_eq!(CHILDREN_SCANS.get(), 0);
+    assert_eq!(CHILDREN_BY_PARENT_SCANS.get(), 1);
 }
