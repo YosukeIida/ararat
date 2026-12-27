@@ -4,9 +4,10 @@ title: 公開前の VM で，分割を閉じる検査がまれに phase 60 で�
 status: To Do
 assignee: []
 created_date: '2026-12-27T08:00:13Z'
+updated_date: '2026-12-27T13:00:22Z'
 labels: []
 dependencies: []
-priority: low
+priority: medium
 ordinal: 282000
 ---
 
@@ -20,3 +21,9 @@ ordinal: 282000
 <!-- AC:BEGIN -->
 - [ ] #1 原因が分かり，アプリの問題なら直っている
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: ownerの指示でMediumに上げた（designが選んだ）．公開前の検査が不定期に止まり，アプリの問題かどうかが未確認．VMが空いてから調べる
+<!-- SECTION:NOTES:END -->

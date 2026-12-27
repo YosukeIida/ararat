@@ -4,9 +4,10 @@ title: 初回同期で項目を共有しない選択を，範囲が分かり，�
 status: To Do
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-25T17:07:30Z'
+updated_date: '2026-12-27T13:00:21Z'
 labels: []
 dependencies: []
+priority: medium
 type: enhancement
 ordinal: 54000
 ---
@@ -39,4 +40,6 @@ design が，フォルダと分割もこの task に入れると決めた（sync
 TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開いたタブは，共有の Today に置かれて送られる見込みである．その space への道を開く前に直す（syncstall-design-4.md）．
 
 2026-12-26 の見直し（reports/open-task-audit.txt，調査は DeepSeek．★は親がコードで確認）: 症状は残る．共有しないと決めた Space やフォルダに後からタブを作ると，そのタブは除外されず，親が共有側に無いので保留になる．原因の場所は replica.rs の capture（キーの完全一致だけ）と initial.rs の dependents
+
+2026-12-27: ownerの指示でMediumに上げた（designが選んだ）．0.0.11で同期が使えるようになり，共有しないと決めたSpaceに後からタブを作ると保留になる症状に，利用者が当たりうる．先に#4（送信が止まらない）を直す
 <!-- SECTION:NOTES:END -->

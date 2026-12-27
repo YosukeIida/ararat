@@ -4,9 +4,10 @@ title: 危険なサイトとダウンロードの確認方法を決める
 status: To Do
 assignee: []
 created_date: '2026-12-24T02:03:41Z'
+updated_date: '2026-12-27T13:00:22Z'
 labels: []
 dependencies: []
-priority: low
+priority: medium
 ordinal: 177000
 ---
 
@@ -21,3 +22,9 @@ docs/architecture.md:154,316,389 は，URL とダウンロードの評判の確�
 - [ ] #1 使える情報源を，費用，利用の条件，送る情報で比べ，owner が選んでいる
 - [ ] #2 選んだ方法で，危険なサイトとダウンロードに警告が出ることを確かめている．使わないと決めた場合は，設計書の条件を直している
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: ownerの指示でMediumに上げた（designが選んだ）．Stableの前に扱う決定だったが，Stableは公開済み．先に#1の比較だけを進め，情報源はownerが選ぶ
+<!-- SECTION:NOTES:END -->
