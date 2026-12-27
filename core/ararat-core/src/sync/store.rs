@@ -576,6 +576,7 @@ pub(super) fn cleanup_removed_items(
     before: &Workspace,
     state: &super::merge::State,
     pending: &BTreeSet<Key>,
+    collected: BTreeSet<String>,
     after: &mut Workspace,
 ) -> Result<()> {
     let mut removed: Vec<_> = before.items.values()
@@ -584,7 +585,8 @@ pub(super) fn cleanup_removed_items(
         .map(|item| item.id.clone()).collect();
     if removed.is_empty() { return Ok(()); }
     let deleted = deleted_items(state);
-    removed.retain(|id| deleted.contains(id) && !pending.contains(&Key::v1("item", id)));
+    removed.retain(|id| !pending.contains(&Key::v1("item", id))
+        && (deleted.contains(id) || collected.contains(id) && matches!(before.items[id].kind, ItemKind::Tab { .. })));
     let ops: Vec<_> = before.archive_delete_ops(&removed).into_iter().filter(|op| match op {
         Op::Put(Record::HistoryPurge { .. }) => true,
         Op::Delete(Kind::HistoryProfile, id) => after.history_profiles.contains_key(id),
@@ -664,7 +666,7 @@ mod purge_tests {
                 assert!(!deleted_items(&state).contains(id));
             }
             let mut result = after.clone();
-            cleanup_removed_items(&tx, &before, &state, &local_keys(&tx).unwrap(), &mut result).unwrap();
+            cleanup_removed_items(&tx, &before, &state, &local_keys(&tx).unwrap(), BTreeSet::new(), &mut result).unwrap();
             assert!(result.history_purges.is_empty());
         }
     }

@@ -7189,6 +7189,8 @@ fn collected_copy(rotate: bool, pinned: bool, delayed: bool) {
     assert_eq!(result.pending, 0);
     assert!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/ack") && row.3 == 200).count() >= 2);
     assert!(!tabs(&restored).contains(&gone));
+    assert_eq!(restored.store.replica_local().unwrap().history_purges.values()
+        .filter(|(_, id, _)| id == &gone).count(), 1);
     assert_eq!(tabs(&restored).into_iter().collect::<std::collections::BTreeSet<_>>(),
                tabs(&a).into_iter().collect());
     assert_eq!(copy.log.lock().unwrap().iter().filter(|row| row.2.ends_with("/membership") && row.3 == 200).count(), 1);

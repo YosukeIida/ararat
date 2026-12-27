@@ -221,8 +221,8 @@ struct Image {
     contact: Contacts,
     recovery: Recovery,
     notices: Vec<Notice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    open_pages: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(rename = "open_pages", default, skip_serializing_if = "Option::is_none")]
+    removed_pages: Option<BTreeMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     page_notice_start: Option<usize>,
     #[serde(default)]
@@ -557,10 +557,10 @@ fn activate_locked(
         if !matches!(refresh, journal::Refresh::None) {
             let incoming = captured(&tx, image.imported)?;
             let mut pending = pending_keys(&tx, image, &incoming)?;
-            if let Some(pages) = &image.open_pages {
-                for id in pages.keys() {
-                    pending.remove(&Key::v1("item", id));
-                }
+            let mut collected = BTreeSet::new();
+            for (id, windows) in image.removed_pages.iter().flatten() {
+                if windows.is_empty() { collected.insert(id.clone()); }
+                else { pending.remove(&Key::v1("item", id)); }
             }
             let mut local = crate::storage::load(&tx)?;
             let (missing, existing) = super::store::sync_profiles(&image.state, &local, &pending)?;
@@ -593,8 +593,8 @@ fn activate_locked(
             let protected = workspace.protect_repaired_today(&repairs, relay_now);
             repairs.extend(protected);
             crate::storage::write_ops(&tx, &repairs, false)?;
-            super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, &mut workspace)?;
-            if let Some(pages) = &image.open_pages {
+            super::store::cleanup_removed_items(&tx, &local, &image.state, &pending, collected, &mut workspace)?;
+            if let Some(pages) = &image.removed_pages && image.page_notice_start.is_some() {
                 let edits = image.keep_open_pages(pages, &local, &mut workspace, now)?;
                 if !edits.is_empty() {
                     super::store::write(&tx, &edits, Some(pins))?;
@@ -805,7 +805,7 @@ impl<'a> Replica<'a> {
             contact: Contacts::default(),
             recovery: Recovery::Normal,
             notices: vec![],
-            open_pages: None,
+            removed_pages: None,
             page_notice_start: None,
             restore_offset: 0,
             review_generation: None,
@@ -1023,12 +1023,12 @@ impl<'a> Replica<'a> {
         }
         let refresh = change.refresh(&self.image.state);
         self.image.page_notice_start = None;
-        self.image.open_pages = if preserve_pages && !matches!(refresh, journal::Refresh::None) && tx.table_exists(None, "records")? {
+        if !matches!(change, Change::Reset) { self.image.removed_pages = None; }
+        if preserve_pages && !matches!(refresh, journal::Refresh::None) && tx.table_exists(None, "records")? {
             self.image.page_notice_start = Some(self.saved_notice_count);
-            Some(self.image.prepare_open_pages(&tx, &refresh, &reset_changes)?)
-        } else {
-            None
-        };
+            let pages = self.image.prepare_open_pages(&tx, &refresh, &reset_changes)?;
+            self.image.removed_pages.get_or_insert_with(BTreeMap::new).extend(pages);
+        }
         let raw = self.rows.stage(&tx, &mut self.image, change, &refresh)?;
         let anchor = self.image.anchor(&raw)?;
         tx.execute(
@@ -1046,7 +1046,7 @@ impl<'a> Replica<'a> {
         let staged = publish.as_ref().map(|_| crate::storage::load(&tx)).transpose()?;
         tx.commit()?;
         #[cfg(feature = "test-counts")]
-        if self.image.open_pages.is_some() && let Some(edit) = AFTER_PAGE_STAGE.take() {
+        if self.image.page_notice_start.is_some() && let Some(edit) = AFTER_PAGE_STAGE.take() {
             edit();
         }
         if let (Some(publish), Some(staged)) = (publish, staged) {

@@ -49,6 +49,25 @@ fn deleting_a_space_records_its_unloaded_tabs_with_the_old_profile() {
 }
 
 #[test]
+fn deletion_on_a_slow_mac_purges_history_from_before_the_received_archive() {
+    let mut ws = ararat_core::model::Workspace::default();
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://slow.test/").unwrap();
+    let id = ws.selected("w").unwrap().to_owned();
+    ws.archive_item(&id).unwrap();
+    ws.history_purges.clear();
+    let archived_at = 4_000_000_000_000;
+    ws.items.get_mut(&id).unwrap().lifecycle_changed_at = archived_at;
+    let archived = ws.items[&id].clone();
+    ws.delete_archive_item(&id).unwrap();
+    let cutoff = ws.history_purges.values().find(|(_, item, _)| item == &id).unwrap().2;
+    assert!(cutoff > archived_at);
+    ws.items.insert(id.clone(), archived);
+    ws.restore_item("w", &id).unwrap();
+    assert!(ws.items[&id].lifecycle_changed_at > cutoff);
+}
+
+#[test]
 fn deleting_a_folder_queues_each_tab_including_unloaded_split_members() {
     let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     ws.move_item("split-1", "folder-docs", 1, false).unwrap();
