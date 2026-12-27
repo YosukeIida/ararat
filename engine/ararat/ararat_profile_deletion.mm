@@ -195,17 +195,20 @@ bool DownloadsPending(Profile* profile) {
   }
   return false;
 }
-}  // namespace
 
-void AraratScheduleStartupCompletionForPendingDeletion() {
-  if (!resume_deletion) return;
+void ScheduleStartupCompletionForDeletion() {
   base::SequencedTaskRunner::GetCurrentDefault()->PostNonNestableDelayedTask(
       FROM_HERE, base::BindOnce([] {
         if (AfterStartupTaskUtils::IsBrowserStartupComplete()) return;
         if (SessionRestore::IsAnySessionCurrentlyRestoring())
-          return AraratScheduleStartupCompletionForPendingDeletion();
+          return ScheduleStartupCompletionForDeletion();
         AfterStartupTaskUtils::SetBrowserStartupIsCompleteForTesting();
       }), base::Seconds(1));
+}
+}  // namespace
+
+void AraratScheduleStartupCompletionForPendingDeletion() {
+  if (resume_deletion) ScheduleStartupCompletionForDeletion();
 }
 
 bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
@@ -228,7 +231,6 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   NSString* blocked_directory_;
   BOOL cancelling_;
   BOOL committed_;
-  BOOL resuming_;
   std::shared_ptr<std::atomic_bool> removing_;
   BOOL closing_;
   BOOL helper_started_;
@@ -481,7 +483,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     [self finishUnverifiedDirectory];
     return;
   }
-  if (resuming_ && disk == Disk::kDirectory) {
+  if (disk == Disk::kDirectory) {
     [self setPhase:ARProfileDeletionPhaseDeleting];
     target_keep_alive_.reset();
     const auto now = base::TimeTicks::Now();
@@ -494,7 +496,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     return;
   }
   const auto* saved = record ? record->FindString("identity") : nullptr;
-  if (!saved || (disk != Disk::kAbsent && !MatchesIdentity(record, identity))) {
+  if (!saved || disk != Disk::kAbsent) {
     [self finish:@"The unregistered profile directory changed." result:ARProfileDeletionResultFailed]; return;
   }
   const auto expected = *saved;
@@ -622,6 +624,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
       [self finish:@"Chromium is unloading the profile. Retry to continue." result:ARProfileDeletionResultFailed]; return;
     }
     if (!begin_()) { [self finish:@"The profile deletion could not begin." result:ARProfileDeletionResultFailed]; return; }
+    if (!committed_) ScheduleStartupCompletionForDeletion();
     committed_ = YES;
     if (same_directory && !IsAraratProfileRemoval(target_)) removing_ = TrackRemoval(target_, identity);
     closing_ = YES;
@@ -687,7 +690,6 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   }
   committed_ = resume;
   if (!resume) removing_.reset();
-  resuming_ = resume;
   registration_saved_ = history_drained_ = closing_ = helper_started_ = NO;
   checking = Key(directory);
   begin_ = [begin copy];

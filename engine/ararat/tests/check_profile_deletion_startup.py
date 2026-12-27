@@ -8,7 +8,11 @@ deletion = (root / "ararat_profile_deletion.mm").read_text()
 assert "ImprovedStartupBestEffortDelay" not in main, "Ordinary launches must keep Chromium's startup delay"
 assert "AraratScheduleStartupCompletionForPendingDeletion();" in main.split("void PreMainMessageLoopRun() override {")[1].split("}")[0]
 assert "resume_deletion = pending != nil;" in deletion
-start = deletion.index("void AraratScheduleStartupCompletionForPendingDeletion() {")
+finish = deletion.split("- (void)finishUnregistered {")[1].split("- (void)advance {")[0]
+assert "if (disk == Disk::kDirectory)" in finish, "A new deletion must wait until the directory is gone"
+commit = deletion.split("if (!begin_())")[1].split("closing_ = YES;")[0]
+assert "if (!committed_) ScheduleStartupCompletionForDeletion();" in commit
+start = deletion.index("void ScheduleStartupCompletionForDeletion() {")
 end = deletion.index("\n}", start) + 2
 probe = """
 #include <cassert>
@@ -34,7 +38,7 @@ namespace AfterStartupTaskUtils {
 bool IsBrowserStartupComplete() { return complete; }
 void SetBrowserStartupIsCompleteForTesting() { assert(!complete); complete = true; }
 }
-""" + deletion[start:end] + """
+""" + deletion[start:end] + deletion.split("}  // namespace")[1].split("bool AraratProfileDeletionCommitted")[0] + """
 int main() {
   AraratScheduleStartupCompletionForPendingDeletion();
   assert(!scheduled && !complete);
@@ -49,6 +53,13 @@ int main() {
   scheduled();
   assert(complete);
   tick();
+  complete = false;
+  resume_deletion = false;
+  scheduled = nullptr;
+  ScheduleStartupCompletionForDeletion();
+  assert(scheduled);
+  scheduled();
+  assert(complete);
 }
 """
 with tempfile.TemporaryDirectory() as directory:

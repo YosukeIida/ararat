@@ -203,7 +203,6 @@ final class ProfileDeleteCheck {
         }
         try await confirm(uncreated)
         try await outcome(.deleted(uncreated, label))
-        try await wait("uncreated profile directory removed", timeout: 38) { !profileExists(uncreated) }
         try record("uncreated_deleted", !snapshot.profiles.contains { $0.directory == uncreated })
         window?.close()
         host.window().makeKeyAndOrderFront(nil)
@@ -772,6 +771,9 @@ final class ProfileDeleteCheck {
             default: break
             }
             guard deletion.state == expected else { return false }
+            if case .deleted(let directory, _) = expected, profileExists(directory) {
+                throw ProfileDeleteFixture.Failure("Profile deleted while its directory still exists")
+            }
             switch expected {
             case .cancelled(let directory), .deleted(let directory, _):
                 let marker = probe?.profileMarker("profile-deletion-status-" + directory)
