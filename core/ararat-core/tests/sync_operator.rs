@@ -295,3 +295,41 @@ fn pairing_link_carries_the_server_and_invitation_without_the_code() {
         assert!(PairingLink::parse(&unsafe_link.link()).is_err());
     }
 }
+
+#[test]
+fn pairing_links_reject_origins_that_can_hide_their_server() {
+    let link = |origin: &str| {
+        PairingLink {
+            origin: origin.into(),
+            generation: [9; 16],
+            operator: decode_text(DEFAULT_OPERATOR).unwrap().try_into().unwrap(),
+            rendezvous: [1; 16],
+        }
+        .link()
+    };
+    for origin in [
+        "http://ararat-sync.iodine2.net",
+        "https://ararat-sync.iodine2.net@evil.example",
+        "https://user:word@evil.example",
+        "https://evil.example/",
+        "https://evil.example?q",
+        "https://evil.example#q",
+        "https://evil.example:443",
+        "https://EVIL.example",
+        "https://例え.example",
+        "https://evil.example\n",
+        "https://evil\t.example",
+        "https://evil\u{202e}.example",
+        "https://evil\0.example",
+        "https://evil .example",
+        " https://evil.example",
+        "file:///etc/passwd",
+        "",
+    ] {
+        assert!(PairingLink::parse(&link(origin)).is_err(), "{origin:?}");
+    }
+    let long = format!("https://{}.example", "a".repeat(5000));
+    assert!(PairingLink::parse(&link(&long)).is_err());
+    let valid = link(ORIGIN);
+    assert!(PairingLink::parse(&format!("{}\n{}", &valid[..40], &valid[40..])).is_err());
+}

@@ -1421,6 +1421,53 @@ fn create_with_pasted_proof_then_pair_by_link_and_code() {
     assert!(tabs(&a).iter().all(|id| received.contains(id)));
 }
 
+#[test]
+fn copied_approval_command_reaches_the_tool_unchanged_in_every_shell() {
+    let (a, _, dir) = populated_workspace(1);
+    for (index, origin) in ["https://a'b.example", "https://a'$(id)'.example", "https://a`id`;$home&b.example",
+        "https://a!b*\"().example", "https://other.example.test:8443"].into_iter().enumerate() {
+        let action = a.prepare_replica_genesis(origin.into(), GENERATION.to_vec(),
+            dir.join(format!("backup-{index}")).display().to_string(), "{}".into()).unwrap();
+        let command = action.provision_approval().command;
+        let request = ararat_core::sync::transport::base64url(&action.provision_request());
+        let generation = ararat_core::sync::transport::base64url(&GENERATION);
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+            let script = command.replacen("sync-operator", "printf '%s\\n'", 1);
+            let output = std::process::Command::new(shell).args(["-c", &script]).output().unwrap();
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("approve\n{request}\n{origin}\n{generation}\n"));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn creation_with_lost_replies_finishes_only_with_the_same_request() {
+    FIXED_TIME.store(true, SeqCst);
+    let (a, mac, dir) = populated_workspace(1);
+    let request = |name: &str| a.prepare_replica_genesis(loopback().into(), GENERATION.to_vec(),
+        dir.join(name).display().to_string(), "{}".into()).unwrap();
+    let approve = |g: &SyncGenesisAction| {
+        let request = &g.genesis.request;
+        encode(&array([request.value(), bytes(request.sign(&OPERATOR))]))
+    };
+    let confirm = |g: &SyncGenesisAction, proof: Vec<u8>|
+        g.confirm_replica_provision(public_key(&OPERATOR).to_vec(), proof, mac.clone());
+    let unused = request("unused");
+    let first = request("first");
+    assert!(confirm(&first, approve(&unused)).is_err());
+    assert!(mac.log.lock().unwrap().is_empty());
+    mac.lose_reply.lock().unwrap().replace("/v2/groups".into());
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.contains("/bootstrap?")));
+    assert!(confirm(&first, approve(&first)).is_err());
+    assert!(mac.lose_reply.lock().unwrap().is_none());
+    *mac.before.lock().unwrap() = None;
+    let second = request("second");
+    let refused = confirm(&second, approve(&second)).err().unwrap().to_string();
+    assert!(refused.contains("HTTP 409"), "{refused}");
+    advance(61_000);
+    confirm(&first, approve(&first)).unwrap();
+}
+
 fn prepare_creator_with_tabs(tabs: usize) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, String) {
     FIXED_TIME.store(true, SeqCst);
     let (a, mac, dir) = populated_workspace(tabs);
