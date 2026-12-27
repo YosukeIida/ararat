@@ -102,6 +102,12 @@
 #include "components/blocked_content/popup_tracker.h"
 #include "components/crx_file/crx_verifier.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
+#include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
+#include "components/password_manager/core/browser/password_form.h"
+#include "base/metrics/statistics_recorder.h"
+#include "base/metrics/histogram_samples.h"
+#include "base/metrics/histogram_base.h"
 #include "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
@@ -228,6 +234,8 @@
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view.h"
 #import "ui/base/cocoa/find_pasteboard.h"
+#include "ui/base/models/menu_model.h"
+#import "ui/menus/cocoa/menu_controller.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/frame_view.h"
@@ -3305,6 +3313,45 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
         completion(result.is_string() ? [NSString stringWithUTF8String:result.GetString().c_str()] : @"");
       }));
 }
+- (BOOL)checkAutoSignInToast {
+  if (!browser_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "copy-menu")
+    return NO;
+  auto* active = browser_->GetTabStripModel()->GetActiveWebContents();
+  auto* controller = ToastController::MaybeGetForWebContents(active);
+  if (!controller) return NO;
+  auto* passwords = ManagePasswordsUIController::FromWebContents(active);
+  if (!passwords) return NO;
+  auto count = [](const char* name) {
+    auto* histogram = base::StatisticsRecorder::FindHistogram(name);
+    return histogram ? histogram->SnapshotSamples()->TotalCount() : 0;
+  };
+  const auto triggered = count("Toast.TriggeredToShow");
+  const auto failed = count("Toast.FailedToShow");
+  std::vector<std::unique_ptr<password_manager::PasswordForm>> forms;
+  auto& form = forms.emplace_back(std::make_unique<password_manager::PasswordForm>());
+  form->url = active->GetLastCommittedURL();
+  form->username_value = u"Ararat";
+  passwords->OnAutoSignin(std::move(forms), active->GetPrimaryMainFrame()->GetLastCommittedOrigin());
+  return !controller->IsShowingToast() && !controller->GetToastCloseTimerForTesting()->IsRunning() &&
+         triggered == count("Toast.TriggeredToShow") && failed == count("Toast.FailedToShow");
+}
+
+- (BOOL)checkCopyCommand:(NSString*)command menu:(NSMenu*)menu {
+  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "copy-menu" ||
+      ![menu.delegate isKindOfClass:MenuControllerCocoa.class]) return NO;
+  NSNumber* identifier = @{@"image": @(IDC_CONTENT_CONTEXT_COPYIMAGE),
+                           @"link": @(IDC_CONTENT_CONTEXT_COPYLINKLOCATION),
+                           @"frame": @(IDC_CONTENT_CONTEXT_COPYVIDEOFRAME),
+                           @"highlight": @(IDC_CONTENT_CONTEXT_COPYLINKTOTEXT)}[command];
+  ui::MenuModel* model = [(MenuControllerCocoa*)menu.delegate model];
+  size_t index;
+  if (!identifier || !model ||
+      !ui::MenuModel::GetModelAndIndexForCommandId(identifier.intValue, &model, &index) ||
+      !model->IsVisibleAt(index) || !model->IsEnabledAt(index)) return NO;
+  model->ActivatedAt(index, 0);
+  return YES;
+}
+
 - (BOOL)checkInspectElement {
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "devtools" || !browser_) return NO;
   auto* active = browser_->GetTabStripModel()->GetActiveWebContents();

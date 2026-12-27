@@ -110,6 +110,10 @@ final class PeekCheck {
             let port = try await withCheckedThrowingContinuation { continuation in
                 fixture.start { continuation.resume(with: $0) }
             }
+            if runtime.browserCheckMode == "copy-menu" {
+                try await checkCopyMenu(runtime, url: "http://127.0.0.1:\(port)/copy-menu", conditions: &conditions)
+                return
+            }
             let base = "http://127.0.0.1:\(port)/peek/"
             let remote = "http://localhost:\(port)/peek/"
             let sourceURL = base + "source"
@@ -1685,5 +1689,91 @@ final class PeekCheck {
         traceDispatch?("before", event)
         NSApp.sendEvent(event)
         traceDispatch?("after", event)
+    }
+}
+
+extension PeekCheck {
+    private func checkCopyMenu(_ runtime: Runtime, url: String, conditions: inout [String: Bool]) async throws {
+        let board = NSPasteboard.general
+        runtime.savedCopyItems = try (board.pasteboardItems ?? []).map { item in
+            let snapshot = NSPasteboardItem()
+            for type in item.types {
+                guard let data = item.data(forType: type), snapshot.setData(data, forType: type) else {
+                    throw CheckError(description: "Cannot preserve clipboard type \(type.rawValue)")
+                }
+            }
+            return snapshot
+        }
+
+        func matches(_ command: String, pageURL: String) -> Bool {
+            switch command {
+            case "link": return board.string(forType: .string) == url + "?target"
+            case "highlight": return board.string(forType: .string) == pageURL + "#:~:text=AraratHighlight"
+            default:
+                guard let image = NSImage(pasteboard: board), let data = image.tiffRepresentation,
+                      let bitmap = NSBitmapImageRep(data: data), bitmap.pixelsHigh == (command == "image" ? 32 : 48),
+                      bitmap.pixelsWide == (command == "image" ? 64 : 200),
+                      let color = bitmap.colorAt(x: 16, y: 16)?.usingColorSpace(.sRGB) else { return false }
+                return command == "image" ? color.redComponent > 0.9 && color.blueComponent < 0.1
+                                          : color.blueComponent > 0.9 && color.redComponent < 0.1
+            }
+        }
+
+        func exercise(_ page: any ARCheckPageAPI, _ window: String) async throws {
+            let pageURL = (page as? any ARPeekAPI)?.url ?? url
+            let targets: [(String, CGFloat)] = [("image", 24), ("link", 72), ("frame", 120), ("highlight", 168)]
+            for (command, y) in targets {
+                for attempt in 1...2 {
+                    let step = "\(window)_\(command)_\(attempt)"
+                    try await waitForHit(page, y: y, step: step)
+                    if command == "highlight" { try click(page, y: y, trace: step + " select") }
+                    board.clearContents()
+                    runtime.watchLinkMenu(copyCommand: command)
+                    defer { runtime.stopWatchingLinkMenu() }
+                    try click(page, y: y, right: true, trace: step)
+                    try await wait(step) { runtime.linkMenuConfirmedTitle == command && matches(command, pageURL: pageURL) }
+                    conditions[step] = true
+                }
+            }
+        }
+
+        let item = try await create(url, in: runtime)
+        let tab = try await select(item, url: url, in: runtime)
+        try await wait("regular video") { tab.title == "Copy ready" }
+        try await exercise(tab, "regular")
+        conditions["auto_sign_in"] = host.checkAutoSignInToast()
+        try await setPreferences(true, for: tab, pinned: false)
+        try click(tab, y: 72, flags: .shift, trace: "open copy fixture in Peek")
+        try await wait("Peek video") { runtime.peek.checkPresented?.title == "Copy ready" }
+        guard let peek = runtime.peek.checkPresented else { throw CheckError(description: "Peek closed") }
+        try await exercise(peek, "peek")
+        runtime.peek.dismiss()
+        try await wait("Peek dismissed") { runtime.peek.checkPresented == nil }
+
+        try key("n", code: 45, flags: [.command, .shift], charactersIgnoringModifiers: "N",
+                in: host.window(), trace: "open private window")
+        try await wait("private tab") {
+            guard let child = runtime.children.first(where: { $0.isPrivateWindow }),
+                  let host = child.host, host.isPrivateWindow(), host.window().isKeyWindow,
+                  let item = host.activeItemId(), child.snapshot.selectedId == item else { return false }
+            return tabs(host).contains { $0.itemId == item && !$0.isLoading }
+        }
+        guard let child = runtime.children.first(where: { $0.isPrivateWindow }) else {
+            throw CheckError(description: "Private window closed")
+        }
+        let privateItem = try await create(url, in: child)
+        let privateTab = try await select(privateItem, url: url, in: child)
+        try await wait("private video") { privateTab.title == "Copy ready" }
+        try await exercise(privateTab, "private")
+
+        runtime.openLittleWindow(url: url)
+        var little: (any ARTabAPI)?
+        try await wait("Little Window video") {
+            guard let host = runtime.popups.first(where: { $0.littleWindow != nil })?.host else { return false }
+            little = tabs(host).first
+            return little?.title == "Copy ready"
+        }
+        guard let little else { throw CheckError(description: "Little Window closed") }
+        try await exercise(little, "little")
     }
 }

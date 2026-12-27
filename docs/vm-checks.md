@@ -536,6 +536,24 @@ After Clear closes the last private window, Chromium opens a link in a new priva
 `private_link_target` checks that the only tab retains the original URL and
 the title `ararat-otr-navigation`, and that its Today row is selected.
 
+## Context menu copy
+
+Run `--ararat-check=copy-menu` from the guest console on C1 and C2 with
+`--use-mock-keychain` and fresh `--user-data-dir` and `--ararat-db` paths
+under the guest temporary directory. Disable clipboard sharing with the host.
+The check saves all pasteboard items and restores them on completion, including
+a failed check. A process crash prevents restoration.
+
+Expect 33 true entries in `conditions`. In a regular window, Peek, a private
+window and Little Window, the check right-clicks each target twice and runs
+the enabled Chromium command by ID. Each attempt starts with an empty
+pasteboard. Copy Image and Copy Video Frame must produce the red 64 × 32 image
+and the blue 200 × 48 frame respectively. Copy Link and Copy Link to Highlight
+must produce the fixture URL with `?target` and the selected page URL with
+`#:~:text=AraratHighlight` respectively. The regular window also invokes the
+password controller’s `OnAutoSignin` with a synthetic form. No toast or
+dismiss timer may remain and neither toast histogram may advance.
+
 ## Link Peek
 
 Run `--ararat-screen=peek` from the guest console with a fresh scratch

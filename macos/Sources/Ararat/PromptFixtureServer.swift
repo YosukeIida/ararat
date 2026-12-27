@@ -447,6 +447,30 @@ final class PromptFixtureServer {
         }
         let (status, headers, body): (String, String, String)
         switch path {
+        case "/copy-menu":
+          status = "200 OK"; headers = ""; body = """
+          <!doctype html><style>
+          body{margin:0;font:20px/48px sans-serif}img,a,video,div{display:block;width:200px;height:48px}
+          video{object-fit:fill}
+          </style><img id="picture"><a href="/copy-menu?target">Copy this link</a>
+          <video muted autoplay playsinline></video><div>AraratHighlight</div>
+          <script>
+          const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')
+          canvas.width = 64; canvas.height = 32
+          ctx.fillStyle = 'red'; ctx.fillRect(0,0,64,32)
+          picture.src = canvas.toDataURL()
+          const video = document.querySelector('video')
+          canvas.width = 200; canvas.height = 48
+          video.srcObject = canvas.captureStream(10)
+          ctx.fillStyle = 'blue'
+          setInterval(() => ctx.fillRect(0,0,200,48), 100)
+          video.requestVideoFrameCallback(async () => {
+            await picture.decode()
+            document.title = 'Copy ready'
+          })
+          document.querySelector('div').onclick = e => getSelection().selectAllChildren(e.target)
+          </script>
+          """
         case "/peek/source":
           status = "200 OK"; headers = ""; body = Self.peekSourcePage
         case "/peek/route":

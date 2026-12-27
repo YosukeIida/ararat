@@ -85,7 +85,7 @@
    // This is a method to manually trigger user interaction notifications. This
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -555,6 +555,26 @@
+@@ -555,6 +555,27 @@
    return RenderWidgetHostImpl::FromID(process_id, routing_id);
  }
  
@@ -94,7 +94,8 @@
 +                                                             bool& ignoring) {
 +  const auto* args = base::CommandLine::ForCurrentProcess();
 +  if (args->GetSwitchValueASCII("ararat-screen") != "peek" &&
-+      args->GetSwitchValueASCII("ararat-check") != "peek") {
++      args->GetSwitchValueASCII("ararat-check") != "peek" &&
++      args->GetSwitchValueASCII("ararat-check") != "copy-menu") {
 +    return false;
 +  }
 +  auto* widget = RenderWidgetHostImpl::From(this);

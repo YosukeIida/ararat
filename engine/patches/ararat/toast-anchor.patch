@@ -1,0 +1,28 @@
+diff --git a/chrome/browser/ui/toasts/toast_controller.cc b/chrome/browser/ui/toasts/toast_controller.cc
+--- a/chrome/browser/ui/toasts/toast_controller.cc
++++ b/chrome/browser/ui/toasts/toast_controller.cc
+@@ -139,6 +139,11 @@
+ }
+ 
+ bool ToastController::MaybeShowToast(ToastParams params) {
++  if (browser_window_interface_ &&
++      !GetAnchorView(toast_registry_->GetToastSpecification(params.toast_id)
++                         ->is_global_scope())) {
++    return false;
++  }
+   if (!CanShowToast(params.toast_id)) {
+     RecordToastFailedToShow(params.toast_id);
+     return false;
+@@ -207,7 +212,11 @@
+   }
+ 
+   if (next_toast_params_.has_value()) {
+-    ShowToast(std::move(next_toast_params_.value()));
++    const auto* spec =
++        toast_registry_->GetToastSpecification(next_toast_params_->toast_id);
++    if (!browser_window_interface_ || GetAnchorView(spec->is_global_scope())) {
++      ShowToast(std::move(next_toast_params_.value()));
++    }
+     next_toast_params_ = std::nullopt;
+   }
+ }

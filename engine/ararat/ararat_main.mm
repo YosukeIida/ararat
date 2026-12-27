@@ -525,7 +525,7 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "safe-storage-seed" ||
                       name == "safe-storage-denied" || name == "safe-storage-verify";
       browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
-      browser_check = browser_check || name == "profiledelete";
+      browser_check = browser_check || name == "profiledelete" || name == "copy-menu";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
