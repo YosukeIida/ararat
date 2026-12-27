@@ -4930,7 +4930,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "screen-dialogs" {
       timeoutValues["conditions"] = dialogsScreenChecks
       timeoutValues["steps"] = dialogsScreenSteps
-      timeoutValues["failed_conditions"] = ["permission_position", "return_keeps_prompt", "sidebar_click", "escape_dismisses", "long_origin_wrapped", "javascript_before_permission", "permission_after_javascript", "split_pane_after_activation", "transfer_dim"].filter { dialogsScreenChecks[$0] != true }
+      timeoutValues["failed_conditions"] = ["http_back", "http_continue", "permission_position", "return_keeps_prompt", "sidebar_click", "escape_dismisses", "long_origin_wrapped", "javascript_before_permission", "permission_after_javascript", "split_pane_after_activation", "transfer_dim"].filter { dialogsScreenChecks[$0] != true }
     }
     if mode == "protocol" {
       let tab = (host?.tabs() as? [any ARTabAPI])?.first
@@ -8542,6 +8542,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 1:
       guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow), tab.url.contains("/permissions"), !tab.isLoading else { return }
       dialogsScreenFirstLive = tab.liveId
+      browserCheckPhase = 101
+    case 101...106:
+      guard checkHttpWarning(host, tab: tab) else { return }
       tab.checkRequestPermission(2)
       browserCheckPhase = 2
     case 2:
@@ -8635,7 +8638,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 11:
       guard !tab.checkPermissionPending() else { return }
       if CommandLine.arguments.contains("--ararat-compositor=c2") {
-        let names = ["permission_position", "return_keeps_prompt", "sidebar_click", "escape_dismisses", "long_origin_wrapped", "javascript_before_permission", "permission_after_javascript"]
+        let names = ["http_back", "http_continue", "permission_position", "return_keeps_prompt", "sidebar_click", "escape_dismisses", "long_origin_wrapped", "javascript_before_permission", "permission_after_javascript"]
         let values = Dictionary(uniqueKeysWithValues: names.map { ($0, dialogsScreenChecks[$0] == true) })
         let failed = names.filter { values[$0] != true }
         finishBrowserCheck(ok: failed.isEmpty, values: ["conditions": values, "failed_conditions": failed,
@@ -8776,7 +8779,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard let transferImage else { return }
       dialogsScreenChecks["transfer_dim"] = true
       dialogsScreenSteps["transfer"] = ["screenshot": transferImage]
-      let names = ["permission_position", "return_keeps_prompt", "sidebar_click", "escape_dismisses", "long_origin_wrapped", "javascript_before_permission", "permission_after_javascript", "split_inactive_hidden", "split_pane_after_activation", "transfer_dim"]
+      let names = ["http_back", "http_continue", "permission_position", "return_keeps_prompt", "sidebar_click", "escape_dismisses", "long_origin_wrapped", "javascript_before_permission", "permission_after_javascript", "split_inactive_hidden", "split_pane_after_activation", "transfer_dim"]
       let values = Dictionary(uniqueKeysWithValues: names.map { ($0, dialogsScreenChecks[$0] == true) })
       let failed = names.filter { values[$0] != true }
       let compositor = CommandLine.arguments.contains("--ararat-compositor=c2") ? "c2" : "c1"
