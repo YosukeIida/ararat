@@ -53,6 +53,14 @@ func privateLightsDoNotRestartTheWaitForAMisalignedButton() {
 }
 
 @Test @MainActor
+func presenterWaitsForTheSlidesToBeSelectedAfterClosingThePlainTab() {
+    #expect(!WindowDragCheckState.slidesSelected("slides", selected: "plain", active: "slides"))
+    #expect(!WindowDragCheckState.slidesSelected("slides", selected: "slides", active: "plain"))
+    #expect(!WindowDragCheckState.slidesSelected(nil, selected: nil, active: nil))
+    #expect(WindowDragCheckState.slidesSelected("slides", selected: "slides", active: "slides"))
+}
+
+@Test @MainActor
 func windowDragCheckPresentersHaveSeparateEndpoints() {
     let frame = CGRect(x: 180, y: 552, width: 640, height: 408)
     let popup = WindowDragCheckState.Step.presenter(nested: false).delta

@@ -4,7 +4,7 @@ title: '同期: 長く使わなかった Mac と時計が遅れた Mac で，削
 status: To Do
 assignee: []
 created_date: '2026-12-25T00:32:26Z'
-updated_date: '2026-12-26T07:40:55Z'
+updated_date: '2026-12-27T06:35:55Z'
 labels: []
 dependencies:
   - TASK-181
@@ -35,4 +35,6 @@ TASK-181 の後も，次の 2 つでは，別の Mac で完全に削除したタ
 2026-12-25: 旧版が残した，持ち主のタブが無い履歴ファイル（TASK-181 の #3）も，#1 で一緒に決める
 
 2026-12-26: 回収後の写しを置換した時も，別の Mac で消したタブの「戻る」「進む」の履歴を消す記録が作られない（reports/copy-replace-review-2-final.txt の (b)．試験は data/task133/review2-staged.rs）
+
+2026-12-27: 181 の #3 を含める．案: 置き換えの前後の検証済みの状態から削除を証明できる時だけ，履歴も消す．一律には消さない．139 の統合の後に出す．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->

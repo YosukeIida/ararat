@@ -1741,7 +1741,7 @@ extension PeekCheck {
         func matches(_ command: String, pageURL: String) -> Bool {
             switch command {
             case "link": return board.string(forType: .string) == url + "?target"
-            case "highlight": return board.string(forType: .string) == pageURL + "#:~:text=AraratHighlight"
+            case "highlight": return board.string(forType: .string) == pageURL + "#:~:text=" + PromptFixtureServer.copyHighlight
             default:
                 guard let image = NSImage(pasteboard: board), let data = image.tiffRepresentation,
                       let bitmap = NSBitmapImageRep(data: data), bitmap.pixelsHigh == (command == "image" ? 32 : 48),

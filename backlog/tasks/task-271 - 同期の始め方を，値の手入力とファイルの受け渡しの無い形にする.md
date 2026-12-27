@@ -1,9 +1,10 @@
 ---
 id: TASK-271
 title: 同期の始め方を，値の手入力とファイルの受け渡しの無い形にする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T05:07:06Z'
+updated_date: '2026-12-27T06:30:30Z'
 labels: []
 dependencies: []
 priority: high
@@ -23,3 +24,9 @@ ordinal: 277000
 - [ ] #3 別の中継を使う人は，今までどおり値を変えられる
 - [ ] #4 24 語のフレーズを控える画面が残る
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: 実装とレビューが済み，止める指摘 3 件（違うサーバーに気付けない，新しい世代に参加できない，作り直すと行き止まり）を直した．実際の画面で Copy，承認，Paste を通す確認は，owner の最初の設定が初めてになる．最終候補（pstack/easy-sync-review/work）に入っている．Swift 1,629 件合格．中継の全件と VM の確認中で，合格したら 0.0.11-preview.7 と 0.0.11 に入る
+<!-- SECTION:NOTES:END -->

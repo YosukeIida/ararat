@@ -4,7 +4,7 @@ title: HTTP でしか開けないサイトの警告など，タブに付くダ�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T02:53:36Z'
-updated_date: '2026-12-27T04:10:59Z'
+updated_date: '2026-12-27T06:30:31Z'
 labels: []
 dependencies: []
 priority: high
@@ -34,4 +34,6 @@ design の調査: https_only_mode_tab_helper.cc の DidFinishNavigation → ask_
 2026-12-27: 直しの準備は Codex（tab-dialog）．今の版での再現は，preview.6 の全 VM の後に VM で行う．再現したら 265，267 と同じエンジンの build に入れる
 
 2026-12-27: preview.6 の候補（205d4bfc）で再現した（data/crash-repro/result.md）．通常，プライベート，Little Window，Peek の全部で，リンクでも直接入力でも落ちる．直接入力した通常の窓は，起動のたびにタブが戻って落ち続ける（4 回中 4 回）．サイトに届かない状態なら起動できる．直しは a19fb7a0．次の Preview に必ず入れる
+
+2026-12-27: VM で，通常，プライベート，Little Window，Peek，分割の全部で落ちず，戻ると続行が動いた．FedCM の位置も合格．最終候補（pstack/easy-sync-review/work）に入っている．Swift 1,629 件合格．中継の全件と VM の確認中で，合格したら 0.0.11-preview.7 と 0.0.11 に入る
 <!-- SECTION:NOTES:END -->

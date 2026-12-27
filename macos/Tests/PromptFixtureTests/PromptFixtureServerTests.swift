@@ -81,6 +81,12 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(data == PromptFixtureServer.readmeZip)
     }
 
+    let (_, copyPage) = try await response("/copy-menu")
+    let highlight = PromptFixtureServer.copyHighlight
+    #expect((20...300).contains(highlight.utf16.count))
+    #expect(copyPage.contains("<div>\(highlight)</div>"))
+    #expect(copyPage.components(separatedBy: highlight).count == 2)
+
     for (path, marker) in [
         ("/permissions", "requestNotifications"),
         ("/dialogs", "runAlert"),

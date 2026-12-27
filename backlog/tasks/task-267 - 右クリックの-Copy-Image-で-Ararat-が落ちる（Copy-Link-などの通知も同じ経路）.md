@@ -4,7 +4,7 @@ title: 右クリックの Copy Image で Ararat が落ちる（Copy Link など�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T02:49:03Z'
-updated_date: '2026-12-27T04:11:00Z'
+updated_date: '2026-12-27T06:30:31Z'
 labels: []
 dependencies: []
 priority: high
@@ -36,4 +36,6 @@ design の調査: 落ちた場所は RenderViewContextMenu::ExecCopyImageAt（re
 2026-12-27: 自動サインインの通知（OnAutoSignin → ShowAutoSignInToast → MaybeShowToast）も範囲に加えた
 
 2026-12-27: preview.6 の候補で再現した（data/crash-repro/result.md）．通常，プライベート，Peek で 4 つのコピーが全部落ちる．Little Window では落ちない．直しは 6db167fa
+
+2026-12-27: VM で 4 種 × 4 窓 × 2 回とも落ちず，貼り付けできた（data/gate035-hand/result.md の 2）．最終候補（pstack/easy-sync-review/work）に入っている．Swift 1,629 件合格．中継の全件と VM の確認中で，合格したら 0.0.11-preview.7 と 0.0.11 に入る
 <!-- SECTION:NOTES:END -->

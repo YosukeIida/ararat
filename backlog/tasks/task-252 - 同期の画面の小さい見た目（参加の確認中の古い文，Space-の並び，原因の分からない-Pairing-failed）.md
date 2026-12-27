@@ -4,7 +4,7 @@ title: 同期の画面の小さい見た目（参加の確認中の古い文，S
 status: In Progress
 assignee: []
 created_date: '2026-12-26T06:29:06Z'
-updated_date: '2026-12-26T21:05:20Z'
+updated_date: '2026-12-27T06:35:54Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-164 の VM の確認で気になった点．1. フレーズでの参加の�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 1 で，確認中は今の状態の文だけが出る
+- [x] #1 1 で，確認中は今の状態の文だけが出る
 - [ ] #2 2 が決まりどおりかが分かっている
 <!-- AC:END -->
 
@@ -27,4 +27,6 @@ TASK-164 の VM の確認で気になった点．1. フレーズでの参加の�
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
+
+2026-12-27: 残りは #2（再参加で Work の Space が最後へ移る．align_orders と再参加の試験）．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->
