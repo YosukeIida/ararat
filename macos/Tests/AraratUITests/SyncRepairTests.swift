@@ -521,7 +521,25 @@ private func cancelPairingAfterKeysReturn(_ returned: String) async throws {
     }
 }
 
+private let retirementNotice = Data(hex: "8285756172617261742d73796e632f76312f7265746972657268747470733a2f2f72656c61792e74657374502b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b502a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2af6584041a20a235435720eba6f62e68c488e44556fc40cfcf1a6781c5f586c25f147f0149c928bd30dea6be787e7d542f2e9b0d341e36262d813129a886b8ccfbecf07")
+
+private extension Data {
+    init(hex: String) {
+        self.init(stride(from: 0, to: hex.count, by: 2).map { at in
+            let start = hex.index(hex.startIndex, offsetBy: at)
+            return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)!
+        })
+    }
+}
+
 private extension RepairMac {
+    func retireGroup() {
+        platform.relay = { request in
+            guard request.url.contains("/v1/retired/") else { throw CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork) }
+            return SyncHttpResponse(retryAfter: nil, status: 200, body: retirementNotice)
+        }
+    }
+
     func joinNewGroup() throws {
         var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: group)
         var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
@@ -531,6 +549,35 @@ private extension RepairMac {
         joining.backup = path + ".backup"
         try slot.save(JSONEncoder().encode(joining), as: .rejoin)
     }
+}
+
+@Test(arguments: ["none", "replaced", "cancelled"], [false, true]) @MainActor
+private func rejoiningAfterTheGroupRetiredContinuesOnRelaunch(_ history: String, cancel: Bool) async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    if history == "replaced" { try mac.edit("INSERT INTO sync_retirement VALUES(1, zeroblob(32), X'80')") }
+    if history == "cancelled" { try mac.recordMovedPairing() }
+    mac.retireGroup()
+    try mac.joinNewGroup()
+    try mac.reopen()
+    if cancel {
+        let error = await mac.perform { try $0.cancelPairing() }
+        #expect(error == nil && !mac.slot.contains(.rejoin))
+        return
+    }
+    await mac.tick()
+    #expect(mac.model.status.setupAvailable && mac.shown("sync-error") == nil)
+}
+
+@Test @MainActor
+private func pairingWithANewGroupRetriesWhileOffline() async throws {
+    let mac = try RepairMac()
+    defer { mac.model.detach() }
+    try mac.slot.save(mac.approvedPair(), as: .pairing)
+    mac.platform.relay = { _ in throw CoreError.Sync(message: "Relay request failed", kind: .temporaryNetwork) }
+    try mac.reopen()
+    await mac.tick()
+    #expect(mac.shown("sync-error") == "Can’t reach the sync server. Check your internet connection and try syncing again.")
 }
 
 private extension RepairMac {

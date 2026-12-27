@@ -9320,6 +9320,30 @@ fn moved_workspace(case: &str) {
 
 #[test]
 #[ignore]
+fn moved_check_works_after_a_replacement() {
+    let (a, owner, dir, group) = creator();
+    let keys = group.credential_bytes().unwrap();
+    settle_copy(&a, &owner, &mut keys.clone());
+    let path = dir.join("replaced.sqlite");
+    rusqlite::Connection::open(dir.join("a.sqlite")).unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let mac = Arc::new(Mac::default());
+    let copy = open(&path, mac.clone());
+    advance(61_000);
+    let review = copy.review_replica_replacement(keys.clone(), mac.clone()).unwrap();
+    let mut keys = copy.replace_replica_writer(keys, review, mac.clone()).unwrap();
+    settle_copy(&copy, &mac, &mut keys);
+    drop(copy);
+    let copy = open(&path, mac.clone());
+    assert!(!copy.replica_retired().unwrap());
+    let rows: i64 = rusqlite::Connection::open(&path).unwrap()
+        .query_row("SELECT count(*) FROM sync_retirement", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 1);
+    assert!(!copy.moved_pairing().unwrap());
+}
+
+#[test]
+#[ignore]
 fn moved_cancel_after_approval_leaves_a_removable_mac() {
     let (a, owner, dir, group) = creator();
     let mut ka = group.credential_bytes().unwrap();
