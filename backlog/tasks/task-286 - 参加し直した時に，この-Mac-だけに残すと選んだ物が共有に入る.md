@@ -4,7 +4,9 @@ title: 参加し直した時に，この Mac だけに残すと選んだ物が�
 status: To Do
 assignee: []
 created_date: '2026-12-27T14:30:36Z'
-labels: []
+updated_date: '2026-12-27T14:36:57Z'
+labels:
+  - hold:keep-local-fix
 dependencies: []
 priority: medium
 ordinal: 292000
@@ -21,3 +23,9 @@ TASK-048 のレビューで見つかった，前からある問題．creator.rs:
 - [ ] #1 参加し直しの確認で，前に除外した物が分かり，選び直せる
 - [ ] #2 聞かれずに共有に入らない
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: 保留．keep-local-fix（TASK-048）が，同じ除外の記録（sync_local_key）と initial.rs の dependents を書き換えている．その結果の上で直す
+<!-- SECTION:NOTES:END -->
