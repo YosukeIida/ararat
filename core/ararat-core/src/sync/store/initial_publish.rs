@@ -191,6 +191,7 @@ pub(in crate::sync) fn apply_mapping(
         }
     }
     let projected = records::project(&local)?;
+    let mut collected = Vec::new();
     for (key, body) in &projected {
         let (placed, owned) = mapping.record(key, body)?;
         let owned = reviewed.get(&placed).unwrap_or(&owned);
@@ -200,6 +201,9 @@ pub(in crate::sync) fn apply_mapping(
                 && !pending.contains(&placed))
             && key.kind != "profile_name";
         if removed {
+            if key == &placed && key.kind == "item" && preview.rejoin.removed.contains(key) {
+                collected.push(key.id.clone());
+            }
             ops.extend(records::deletion(local, key));
         }
         if (pending.contains(&placed) || !preview.choices.kept.is_empty() && reviewed.contains_key(&placed))
@@ -209,6 +213,8 @@ pub(in crate::sync) fn apply_mapping(
             ops.extend(records::materialize(local, &bindings, &placed, body, now)?);
         }
     }
+    ops.extend(local.archive_delete_ops(&collected).into_iter()
+        .filter(|op| matches!(op, Op::Put(Record::HistoryPurge { .. }))));
     for op in local.to_ops() {
         let Op::Put(record) = op else {
             continue;

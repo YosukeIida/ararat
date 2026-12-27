@@ -1911,6 +1911,92 @@ fn install_rejoin(
 }
 
 #[test]
+fn rejoin_purges_a_deleted_tab_before_collection() -> Result<()> {
+    rejoin_deleted_tab(false, false)
+}
+
+#[test]
+fn rejoin_purges_a_deleted_tab_after_collection() -> Result<()> {
+    rejoin_deleted_tab(true, false)
+}
+
+#[test]
+fn interrupted_rejoin_keeps_the_purge_after_collection() -> Result<()> {
+    rejoin_deleted_tab(true, true)
+}
+
+fn rejoin_deleted_tab(collected: bool, interrupt: bool) -> Result<()> {
+    let mut base = rejoin_workspace();
+    let gone = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://edited.test/").unwrap();
+    let edited = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://archived.test/").unwrap();
+    let archived = base.selected("w").unwrap().to_owned();
+    base.create_tab("w", "https://recreated.test/").unwrap();
+    let recreated = base.selected("w").unwrap().to_owned();
+    let mut state = State::default();
+    publish_rejoin(&mut state, &Workspace::default(), &base, 1, None)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(base.to_ops())?;
+    let db = Connection::open(&path)?;
+    let (_, directory, pin) = initial();
+    Replica::install(&db, &*pins, pin, directory, Map::default(), state.clone())?;
+    let (store, mut local) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    store.write_confirmed(local.rename_tab(&edited, "Unsent").unwrap())?;
+    store.write_confirmed(local.create_tab("w", "https://local.test/").unwrap())?;
+    let excluded = local.selected("w").unwrap().to_owned();
+    let mut choices = crate::sync::initial::Choices::default();
+    choices.keep_local.insert(Key::v1("item", &excluded));
+    store.with_replica(|mac| {
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    let mut shared = base.clone();
+    for id in [&gone, &edited, &archived, &recreated] {
+        shared.archive_item(id).unwrap();
+    }
+    shared.delete_archive_item(&gone).unwrap();
+    shared.delete_archive_item(&edited).unwrap();
+    shared.delete_archive_item(&recreated).unwrap();
+    publish_rejoin(&mut state, &base, &shared, 2, None)?;
+    state.replace_verified(vec![], "item", &recreated)?;
+    let before = shared.clone();
+    shared.items.insert(recreated.clone(), base.items[&recreated].clone());
+    publish_rejoin(&mut state, &before, &shared, 3, None)?;
+    if collected {
+        for id in [&gone, &edited] { state.replace_verified(vec![], "item", id)?; }
+    }
+    if interrupt {
+        db.execute_batch("CREATE TRIGGER interrupt BEFORE UPDATE OF slot ON sync_replica
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END")?;
+    }
+    let result = install_rejoin(&store, dir.path(), Map::default(), state, choices);
+    if interrupt {
+        assert!(result.err().unwrap().0.contains("interrupted"));
+        db.execute_batch("DROP TRIGGER interrupt")?;
+    } else {
+        result?;
+    }
+    drop(store);
+    let view = Replica::open(&db, &*pins)?.local_workspace()?;
+    assert!(!view.items.contains_key(&gone));
+    assert!(view.items.values().any(|item| item.title.as_deref() == Some("Unsent")));
+    assert!(view.is_archived(&archived));
+    assert!(view.items.contains_key(&recreated));
+    let local_only = view.selected("w").unwrap();
+    assert_ne!(local_only, excluded);
+    assert!(super::super::store::local_keys(&db)?.contains(&Key::v1("item", local_only)));
+    assert_eq!(view.history_purges.len(), 1);
+    let (profile, id, cutoff) = view.history_purges.values().next().unwrap();
+    assert_eq!(profile, &crate::model::Profile::Default);
+    assert_eq!(id, &gone);
+    assert!(*cutoff > base.items[&gone].lifecycle_changed_at);
+    Ok(())
+}
+
+#[test]
 fn rejoin_keeps_the_active_pane_when_its_neighbor_closes() -> Result<()> {
     rejoin_selection(true)
 }
@@ -1957,6 +2043,7 @@ fn rejoin_selection(split: bool) -> Result<()> {
     install_rejoin(&store, dir.path(), Map::default(), state, Default::default())?;
     let view = store.replica_local()?;
     assert_eq!(view.selected("w"), Some(active.as_str()));
+    assert!(view.history_purges.is_empty());
     assert_eq!(view.last_selected.get(&active), Some(&at));
     assert_eq!(view.windows["w"].shown_space.as_deref(), Some(if split { "extra" } else { "home" }));
     Ok(())
