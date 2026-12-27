@@ -4,7 +4,7 @@ title: 参加し直した時に，この Mac だけに残すと選んだ物が�
 status: In Progress
 assignee: []
 created_date: '2026-12-27T14:30:36Z'
-updated_date: '2026-12-27T17:31:34Z'
+updated_date: '2026-12-27T18:44:26Z'
 labels: []
 dependencies: []
 priority: medium
@@ -37,4 +37,6 @@ TASK-048 のレビューで見つかった，前からある問題．creator.rs:
 2026-12-28: 3 回目のレビューで止める 2 件（参加し直すと，この Mac だけのペインと組んだ共有のタブが同期から外れる．Include … Again の選択が確認中に戻る）．rejoin-splits（Codex）が直している．前からの問題は TASK-289
 
 2026-12-28: 止める 2 件を直した（038f9f5a．core 1,356 合格）．直した所だけの最後のレビュー中（keep-local-review-4）
+
+2026-12-28: 最後のレビューは止める指摘なし．大きさの検査の直しも入れ，core の全試験が合格．0.0.14 の束 = pstack/keep-local-review-4/work．残り: Swift と中継の全件，VM
 <!-- SECTION:NOTES:END -->
