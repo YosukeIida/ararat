@@ -37,6 +37,7 @@
 #include "third_party/blink/public/web/web_script_source.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "v8/include/v8.h"
 
 extern void (*g_ararat_add_media_renderer_factory)(
     content::RenderFrame*,
@@ -45,7 +46,7 @@ extern void (*g_ararat_add_media_renderer_factory)(
 extern std::unique_ptr<media::CdmFactory> (*g_ararat_wrap_cdm_factory)(
     content::RenderFrame*,
     std::unique_ptr<media::CdmFactory>);
-extern bool (*g_ararat_accepts_skd)();
+extern bool (*g_ararat_accepts_skd)(v8::Local<v8::Context> session);
 
 namespace ararat {
 namespace {
@@ -325,12 +326,14 @@ std::unique_ptr<media::CdmFactory> WrapCdmFactory(
       ProtectedMediaFrame::For(frame)->GetWeakPtr(), std::move(factory));
 }
 
-bool AcceptsSkd() {
+bool AcceptsSkd(v8::Local<v8::Context> session) {
   blink::WebLocalFrame* web_frame =
-      blink::WebLocalFrame::FrameForCurrentContext();
+      blink::WebLocalFrame::FrameForContext(session);
   content::RenderFrame* frame =
       web_frame ? content::RenderFrame::FromWebFrame(web_frame) : nullptr;
-  return frame && ProtectedMediaFrame::For(frame)->Host();
+  return frame && session == web_frame->MainWorldScriptContext() &&
+         session == v8::Isolate::GetCurrent()->GetIncumbentContext() &&
+         ProtectedMediaFrame::For(frame)->Host();
 }
 
 }  // namespace

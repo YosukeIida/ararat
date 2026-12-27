@@ -25,8 +25,6 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 
-extern bool (*g_ararat_accepts_skd)();
-
 namespace ararat {
 namespace {
 
@@ -223,14 +221,7 @@ TEST_F(ProtectedMediaRendererTest, NoCdmIsEverAttached) {
 
 TEST(ProtectedMediaTypesTest, SkdGoesThroughTheTypeString) {
   EXPECT_EQ(media::EmeInitDataTypeToString(media::EmeInitDataType::SKD), "skd");
-  EXPECT_EQ(media::StringToEmeInitDataType("skd"),
-            media::EmeInitDataType::UNKNOWN);
-  g_ararat_accepts_skd = [] { return false; };
-  EXPECT_EQ(media::StringToEmeInitDataType("skd"),
-            media::EmeInitDataType::UNKNOWN);
-  g_ararat_accepts_skd = [] { return true; };
   EXPECT_EQ(media::StringToEmeInitDataType("skd"), media::EmeInitDataType::SKD);
-  g_ararat_accepts_skd = nullptr;
 }
 
 TEST(ProtectedMediaTypesTest, OnlyHlsDataUrls) {

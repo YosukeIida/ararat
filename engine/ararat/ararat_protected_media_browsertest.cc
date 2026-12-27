@@ -18,6 +18,7 @@
 #include "base/path_service.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
@@ -148,6 +149,35 @@ constexpr char kFingerprint[] = R"JS((async () => {
       '{"kids":["LwVHf8JLtPrv2GUXFW2v_A"]}'));
   return JSON.stringify(out);
 })())JS";
+
+constexpr char kKeyRequests[] = R"JS(
+  const keysOf = async (view) => {
+    for (const system of ['com.apple.fps', 'org.w3.clearkey']) {
+      try {
+        const access = await view.navigator.requestMediaKeySystemAccess(
+            system, [{audioCapabilities: [
+                {contentType: 'audio/mp4; codecs="mp4a.40.2"'}]}]);
+        return await access.createMediaKeys();
+      } catch (e) {}
+    }
+  };
+  const answers = async (call) => {
+    const seen = [];
+    for (const type of ['skd', 'unheard-of']) {
+      const order = [];
+      const request = call(type).then(() => 'accepted', (error) => {
+        order.push('refused');
+        return error.name + ': ' + error.message;
+      });
+      const next = Promise.resolve().then(() => order.push('next'));
+      const answer = await request;
+      await next;
+      seen.push(answer.replace(type, 'TYPE') + ' ' + order.join());
+    }
+    return seen;
+  };
+  const data = new Uint8Array(16);
+)JS";
 
 struct Request {
   std::string host;
@@ -1050,6 +1080,89 @@ class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {
  private:
   std::unique_ptr<ukm::TestAutoSetUkmRecorder> recorder_;
 };
+
+class ProtectedMediaCallersTest : public ProtectedMediaBrowserTestBase {
+ public:
+  void OpenWithChild() {
+    Open(kPlayer);
+    ASSERT_TRUE(content::ExecJs(tab(), R"((async () => {
+      const frame = document.createElement('iframe');
+      frame.allow = 'encrypted-media';
+      frame.src = 'https://open.spotify.com/frame';
+      document.body.append(frame);
+      await next(frame, 'load');
+    })())"));
+  }
+
+  std::string Ask(const content::ToRenderFrameHost& frame,
+                  std::string_view owner,
+                  int32_t world = content::ISOLATED_WORLD_ID_GLOBAL) {
+    return content::EvalJs(
+               frame,
+               base::StrCat({"(async () => {", kKeyRequests,
+                             "const keys = await keysOf(", owner, R"();
+      const seen = [];
+      for (const call of [
+          (type) => keys.createSession().generateRequest(type, data),
+          (type) => Promise.resolve().then(
+              () => keys.createSession().generateRequest(type, data)),
+          (type) => MediaKeySession.prototype.generateRequest.call(
+              keys.createSession(), type, data)]) {
+        seen.push((await answers(call)).join(' | '));
+      }
+      return seen.join('\n');
+    })())"}),
+               content::EXECUTE_SCRIPT_DEFAULT_OPTIONS, world)
+        .ExtractString();
+  }
+
+  std::string AskAsOthers() {
+    content::RenderFrameHost* child = content::ChildFrameAt(tab(), 0);
+    return base::JoinString(
+        {Ask(child, "window"), Ask(child, "parent"),
+         Ask(tab(), "frames[0]"),
+         Ask(tab(), "window", content::ISOLATED_WORLD_ID_CONTENT_END)},
+        "\n");
+  }
+
+  static base::FilePath File() {
+    return base::PathService::CheckedGet(chrome::DIR_USER_DATA)
+        .AppendASCII("callers.txt");
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaCallersTest,
+                       PRE_OnlyThePlayersOwnScriptNamesSkd) {
+  OpenWithChild();
+  base::ScopedAllowBlockingForTesting allow;
+  ASSERT_TRUE(base::WriteFile(
+      File(), base::StrCat({Ask(tab(), "window"), "\n", AskAsOthers()})));
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaCallersTest,
+                       OnlyThePlayersOwnScriptNamesSkd) {
+  OpenWithChild();
+  const std::string player = Ask(tab(), "window");
+  const std::string others = AskAsOthers();
+  base::ScopedAllowBlockingForTesting allow;
+  std::string without;
+  ASSERT_TRUE(base::ReadFileToString(File(), &without));
+  const std::vector<std::string> lines = base::SplitString(
+      without, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  ASSERT_EQ(lines.size(), 15u);
+  for (const std::string& line : lines) {
+    const std::vector<std::string> answers = base::SplitStringUsingSubstr(
+        line, " | ", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+    ASSERT_EQ(answers.size(), 2u);
+    EXPECT_EQ(answers[0], answers[1]);
+  }
+  EXPECT_EQ(others, base::JoinString(base::span(lines).subspan(3u), "\n"));
+  for (const std::string& line : base::SplitString(
+           player, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
+    EXPECT_FALSE(line.starts_with(lines[0].substr(0, lines[0].find(" | "))))
+        << line;
+  }
+}
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaElsewhereTest, PRE_IsTheSameAsWithoutIt) {
   base::ScopedAllowBlockingForTesting allow;

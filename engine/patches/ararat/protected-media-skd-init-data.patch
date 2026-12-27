@@ -3,8 +3,8 @@ patches/media-base-eme_constants.{h,cc}.patch, media-cdm-cdm_type_conversion.cc.
 components-cdm-renderer-external_clear_key_key_system_info.cc.patch and
 third_party-blink-renderer-platform-media-web_content_decryption_module_session_impl.cc.patch.
 Copyright 2026 The Compass Authors.
-Changes: only "skd" is added, not "sinf", and its name is known only where the hook
-says so.
+Changes: only "skd" is added, not "sinf"; media_key_session.cc is Ararat's own and
+refuses "skd" unless the hook accepts the session's context.
 
 diff --git a/media/base/eme_constants.h b/media/base/eme_constants.h
 --- a/media/base/eme_constants.h
@@ -22,16 +22,7 @@ diff --git a/media/base/eme_constants.h b/media/base/eme_constants.h
 diff --git a/media/base/eme_constants.cc b/media/base/eme_constants.cc
 --- a/media/base/eme_constants.cc
 +++ b/media/base/eme_constants.cc
-@@ -6,6 +6,8 @@
- 
- #include "base/notreached.h"
- 
-+bool (*g_ararat_accepts_skd)() = nullptr;
-+
- namespace media {
- 
- const char* EmeInitDataTypeToString(EmeInitDataType init_data_type) {
-@@ -16,6 +18,8 @@
+@@ -16,6 +16,8 @@
        return "cenc";
      case EmeInitDataType::KEYIDS:
        return "keyids";
@@ -40,12 +31,11 @@ diff --git a/media/base/eme_constants.cc b/media/base/eme_constants.cc
      case EmeInitDataType::UNKNOWN:
        return "unknown";
    }
-@@ -33,6 +37,10 @@
+@@ -33,6 +35,9 @@
    if (init_data_type == "webm") {
      return EmeInitDataType::WEBM;
    }
-+  if (init_data_type == "skd" && g_ararat_accepts_skd &&
-+      g_ararat_accepts_skd()) {
++  if (init_data_type == "skd") {
 +    return EmeInitDataType::SKD;
 +  }
  
@@ -87,3 +77,27 @@ diff --git a/third_party/blink/renderer/platform/media/web_content_decryption_mo
        sanitized_init_data->assign(init_data.begin(), init_data.end());
        return true;
  
+diff --git a/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc b/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc
+--- a/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc
++++ b/third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc
+@@ -69,6 +69,8 @@
+ 
+ #define MEDIA_KEY_SESSION_LOG_LEVEL 3
+ 
++bool (*g_ararat_accepts_skd)(v8::Local<v8::Context> session) = nullptr;
++
+ namespace {
+ 
+ // Minimum and maximum length for session ids.
+@@ -541,7 +543,10 @@
+   //     |initDataType| is one of the registered values.)
+   media::EmeInitDataType init_data_type =
+       EncryptedMediaUtils::ConvertToInitDataType(init_data_type_string);
+-  if (init_data_type == media::EmeInitDataType::UNKNOWN) {
++  if (init_data_type == media::EmeInitDataType::UNKNOWN ||
++      (init_data_type == media::EmeInitDataType::SKD &&
++       !(g_ararat_accepts_skd &&
++         g_ararat_accepts_skd(script_state->GetContext())))) {
+     exception_state.ThrowDOMException(
+         DOMExceptionCode::kNotSupportedError,
+         StrCat({"The initialization data type '", init_data_type_string,

@@ -295,7 +295,7 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 
 | patch | 触るファイル | 目的 | 追加の目標 | 159での適用 |
 | --- | --- | --- | --- | --- |
-| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，hookが対象の文書と答えた時だけ認識する（5.1節） | 13行 | Compassの5個は適用できた．158と159でファイルは一致する |
+| `protected-media-skd-init-data.patch` | `media/base/eme_constants.{h,cc}`，`media/cdm/cdm_type_conversion.cc`，`components/cdm/renderer/external_clear_key_key_system_info.cc`，`third_party/blink/renderer/platform/media/web_content_decryption_module_session_impl.cc`，`third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc` | 初期化データの種類に`skd`を加える．ページに届く`encrypted`イベントの種類を，Compassと同じ`skd`にするためである．ページが渡す文字列の`skd`は，`generateRequest`で，hookが受け入れた時だけ認識する（5.1節） | 19行 | Compassの5個は適用できた．158と159でファイルは一致する．`media_key_session.cc`はCompassが触らないファイルで，Araratのhunkを159で書いた |
 | `protected-media-hls-demuxer-hook.patch` | `media/filters/demuxer_manager.{h,cc}` | Chromium自身のHLS demuxerの前に，埋め込み側のdemuxerを試す | 35行 | Compassの2個は適用できた．158と159でファイルは一致する |
 | `protected-media-renderer-hooks.patch` | `content/renderer/media/media_factory.cc`，`chrome/renderer/chrome_content_renderer_client.cc`，`chrome/renderer/BUILD.gn`，`media/mojo/clients/BUILD.gn` | rendererとCDMのfactoryを差し込むhook，鍵の方式の差し替え，Safariの層の実行 | 26行 | Compassの4個は適用できた．Araratのhunkは書き直すので，実装の時に確認する |
 | `protected-media-browser-hooks.patch` | `chrome/browser/chrome_browser_interface_binders.cc`，`chrome/browser/universal_web_contents_observers.cc`．段階4で`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`を加える | frameのMojoの窓口の登録，WebContentsの作成の通知．段階4で，メディアのライセンスの消去への参加 | 12行 | 1個目はCompassのpatchが適用できた．残りの2個はCompassが触らないファイルで，未確認である |
@@ -306,8 +306,8 @@ Compassのうち，Spotifyが実際に通る経路だけを持つ．MSEの中継
 | --- | --- | --- |
 | Compassが同じ経路のために変更するChromiumのファイル | 21個 | 数えた |
 | その追加の行 | 空白行を除いて289行，空白行を含めて314行．削除は2行 | 数えた．`git apply --numstat`の値は314と2である |
-| Araratが触るファイル | 13個（Compassの21個から9個を外し，1個を加える）．段階4で1個を加えて14個になる | 段階1の実装で数えた |
-| Araratの追加の行 | 95行（削除は3行） | 段階1の実装で数えた（`git apply --numstat`） |
+| Araratが触るファイル | 14個（Compassの21個から9個を外し，2個を加える）．段階4で1個を加えて15個になる | 段階2の実装で数えた |
+| Araratの追加の行 | 98行（削除は4行） | 段階2の実装で数えた（`git apply --numstat`） |
 | 下の「戻し方」を全部使った時のファイル | 20個 | 上限の見込み |
 
 Compassの21個から外す9個は次のとおりである．
@@ -320,7 +320,7 @@ Compassの21個から外す9個は次のとおりである．
 | `content/renderer/BUILD.gn` | 1 | `media_factory.cc`は関数ポインタのhookを定義するだけで，Araratのヘッダーを読まない |
 | `chrome/browser/ui/tabs/BUILD.gn`，`tab_features.cc` | 2 | User-Agentの観察者を，全WebContentsが通る`AttachUniversalWebContentsObservers`で付ける（3.5節） |
 
-加える2個（段階1と段階4で1個ずつ）は，`chrome/browser/universal_web_contents_observers.cc`と`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`である．後者のhookは関数ポインタをそのファイルに定義するので，`chrome/browser/browsing_data/BUILD.gn`は触らない見込みである．Swiftから呼ぶ関数を加える時は，Araratの既存の`link-ararat-layer.patch`の`chrome/app/framework.order`に名前を加える．
+加える3個は，`chrome/browser/universal_web_contents_observers.cc`，`third_party/blink/renderer/modules/encryptedmedia/media_key_session.cc`（3.10節の`skd`の行），段階4の`chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc`である．最後の物のhookは関数ポインタをそのファイルに定義するので，`chrome/browser/browsing_data/BUILD.gn`は触らない見込みである．Swiftから呼ぶ関数を加える時は，Araratの既存の`link-ararat-layer.patch`の`chrome/app/framework.order`に名前を加える．
 
 条件付きのfactoryが成り立つ条件は，Chromiumの呼び出しの順から次のとおりである（158と159で同じ）．
 
@@ -538,7 +538,7 @@ Compassには，WebKitが自分で止まった時の処理が無い．メディ�
 | 再生ページのエラーの文字列を固定の番号に変え，操作の名前や番号を記録する | 番号も渡さず，記録も出さない | rendererの動作は番号で変わらない．記録は，段階2で必要になった項目だけを加える |
 | 検査を`--ararat-check`に加える | エンジンのunit testとbrowser test | 8.1節 |
 | 鍵の要求を，初期化データの照合だけでsessionに結び付ける | browserが付けた番号と，初期化データの両方で結び付ける | 同じ曲の読み込み直しでは，前後の初期化データが同じである（3.6節） |
-| `skd`の文字列を，どの文書でも初期化データの種類として認識する | 対象の文書のスクリプトから呼ばれた時だけ認識する．`media/base/eme_constants.cc`のhookを，rendererが設定する | `generateRequest('skd', …)`の，拒否する場所，文言，Promiseの順，入力のコピー，利用の記録を，変更前と同じにするため．Blinkの`media_key_session.cc`で鍵の方式を見る形は，触るファイルが1個増えるので採らない |
+| `skd`の文字列を，どの文書でも初期化データの種類として認識する | `generateRequest`が，対象の文書のmain worldのスクリプトから，同じ文書のsessionに対して呼ばれた時だけ認識する．Blinkの`media_key_session.cc`のhookを，rendererが設定する．最初は`media/base/eme_constants.cc`の文字列の変換にhookを置いた．そこから分かるのは，呼び出し元ではなく，呼び出された関数の文書である．同じoriginの子のframeや，拡張機能のisolated worldが，対象の文書のsessionを呼ぶ場合を区別できなかったので，触るファイルを1個増やして移した | `generateRequest('skd', …)`の，拒否する場所，文言，Promiseの順，入力のコピー，利用の記録を，変更前と同じにするため |
 
 ### 3.11 再生ページとの約束
 
@@ -732,7 +732,7 @@ User-Agentの上書きが届く範囲は，場面ごとに違う．
 
 ログインのページを外す設計は，Compassが確認した構成と違う．Spotifyが，別のブラウザとして来たsessionを拒否する場合は，段階3で分かる．その時は`spotify.com`全部に広げるかを，ownerが決める．段階1の検査用のホストと段階3で，次の場合を分けて確認する．ログイン済み，初回のログイン，外部のリンクからの到着，両方向の転送，Service Workerの登録済み，設定を有効にする前のキャッシュ，戻ると進むである．
 
-鍵の方式の差し替えは，Compassと違い，使う時ごとに文書の判定を見る．Chromiumは，鍵の方式の一覧を持つ`KeySystemsImpl`をRenderFrameごとに1つ作成して保持し（`content/renderer/media/media_factory.cc` 159:804-812），登録したcallbackで更新を受け続ける（`media/base/key_systems_impl.cc` 159:249-255，`:333-345`）．Araratは，このcallbackに渡る鍵の方式を1つずつ包み，`IsSupportedKeySystem`だけを変える．Chromiumの鍵の方式（Widevine）は対象の文書の中で偽を返し，加えた`com.apple.fps`は対象の文書の中だけで真を返す．判定は文書のtokenごとに1回だけbrowserに尋ねて覚えるので，1つの文書の中では変わらない．同じRenderFrameが一覧の外の文書に使われると，次の問い合わせから元に戻る．ページが初期化データの種類として渡す`skd`も，呼んだスクリプトの文書を見て，対象の文書だけで認識する．ほかの文書では，Chromiumが知らない種類と同じ所で，同じ文で拒否される．commitのたびに更新をもう一度流す形（改訂の前の設計）にしなかったのは，流す時刻とページの最初の問い合わせの順に依存し，流すために最後の更新を複製して保持する必要があるためである．
+鍵の方式の差し替えは，Compassと違い，使う時ごとに文書の判定を見る．Chromiumは，鍵の方式の一覧を持つ`KeySystemsImpl`をRenderFrameごとに1つ作成して保持し（`content/renderer/media/media_factory.cc` 159:804-812），登録したcallbackで更新を受け続ける（`media/base/key_systems_impl.cc` 159:249-255，`:333-345`）．Araratは，このcallbackに渡る鍵の方式を1つずつ包み，`IsSupportedKeySystem`だけを変える．Chromiumの鍵の方式（Widevine）は対象の文書の中で偽を返し，加えた`com.apple.fps`は対象の文書の中だけで真を返す．判定は文書のtokenごとに1回だけbrowserに尋ねて覚えるので，1つの文書の中では変わらない．同じRenderFrameが一覧の外の文書に使われると，次の問い合わせから元に戻る．ページが初期化データの種類として渡す`skd`は，呼んだスクリプトのcontext（V8のincumbent context．Promiseのcallbackの中でも，callbackを登録したスクリプトの物になる）と，sessionのcontextが，どちらも対象の文書のmain worldである時だけ認識する．ほかの文書，同じoriginの親子のframeの間の呼び出し，拡張機能のisolated worldでは，Chromiumが知らない種類と同じ所で，同じ文で拒否される．commitのたびに更新をもう一度流す形（改訂の前の設計）にしなかったのは，流す時刻とページの最初の問い合わせの順に依存し，流すために最後の更新を複製して保持する必要があるためである．
 
 Compassは，Safariのページで，Blinkの`AudioVideoTracks`をprocess全体で有効にする（`media/webkit/renderer/safari_page.cc:42-48`）．同じprocessには，同じサイトのほかのホスト（`accounts.spotify.com`など）の文書も入るので，一覧の外の文書の動作が変わる．Araratは有効にしない．Spotifyの再生に必要と分かった時は，ownerがSafariを名乗る範囲を決める時に，合わせて扱う．
 
@@ -798,7 +798,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 
 | 段階 | 内容 | 合格条件 | アカウント | 止める条件 |
 | --- | --- | --- | --- | --- |
-| 0 | Chromium 159への更新が済んだエンジンで，4つのpatchの枠だけを入れる．hookは未設定のままにする | buildが通る．hookが未設定の時，既存の検査の結果が変わらない | 不要 | vizに触る必要が出る．patchのファイルが14個を超えた時は，止めずに，増えた理由と範囲を報告する |
+| 0 | Chromium 159への更新が済んだエンジンで，4つのpatchの枠だけを入れる．hookは未設定のままにする | buildが通る．hookが未設定の時，既存の検査の結果が変わらない | 不要 | vizに触る必要が出る．patchのファイルが15個を超えた時は，止めずに，増えた理由と範囲を報告する |
 | 1 | Chromiumの側の全部．User-Agent，Safariの層，鍵の方式，URL用のdemuxer，renderer，Mojoの窓口，CDM，世代，上限，記録の制限．再生ページは，検査の時だけ使う偽の物（WKWebViewを使わず，通知と応答を検査が指示する）にする | 下の「段階1の合格条件」 | 不要 | 一覧の外の文書に変化が出て，1日で直らない |
 | 2 | 本物の再生ページ（非永続のdata store），プレイリストの再構成，区間の取得，content rule list．手元のサーバーの，暗号化していないHLSと，`skd`の鍵のタグを持つHLSを再生する | 下の「段階2の合格条件」 | 不要 | 画面に出さない窓でも，画面の外の窓でも，`_setWindowOcclusionDetectionEnabled:`を使っても音が続かない．WebKitからのhttpかhttpsの接続を0件にできない．手元のアドレスかプロキシ経由の接続に，HTTPの要求が届くのを止められない |
 | 3 | ownerが，Developer IDで署名したbuildと，普段使いでないアカウントで行う．この確認のためだけに作成したユーザーデータのディレクトリ（`--user-data-dir`と`--ararat-db`）を使い，プロキシは使わない．確認の後に，ディレクトリごと消す．前半は記録だけで，2.2節の形（タグの名前，範囲の書き方，区間の数，URLのホスト名，`createSession`のデータの先頭）と，同時のプレイヤーの数を記録し，WebKitには渡さない．後半は，構文と許可するホストを確定したbuildで，1曲を再生する | 同じ曲を，シークせず，曲送りせずに30秒再生する．鍵が使える状態の通知が届き，10秒を過ぎても実際の音が続く | 必要 | ライセンスサーバーが鍵の要求を拒否する．ログインで追加の確認か制限が出る．どちらの場合も，同じアカウントで再試行しない |
@@ -928,7 +928,7 @@ out/Ararat/protected_media_browser_tests
 
 | 時 | 確認する物 |
 | --- | --- |
-| Chromiumの更新のたび | 4つのpatch（目標は14ファイル）が適用できるか．unit testと2つの検査．先行のレビューの計数では，同じ経路のCompassのpatch 21ファイルのうち，156から157で6ファイル，157から158で9ファイルに上流の変更があった．変更があったファイルの数であり，適用できなかった数ではない |
+| Chromiumの更新のたび | 4つのpatch（目標は15ファイル）が適用できるか．unit testと2つの検査．先行のレビューの計数では，同じ経路のCompassのpatch 21ファイルのうち，156から157で6ファイル，157から158で9ファイルに上流の変更があった．変更があったファイルの数であり，適用できなかった数ではない |
 | Chromiumの更新のたび（検査） | 初期化データの種類を並べる`switch`が増えていないか．Araratは警告をエラーにしない（`engine/args.gn:14`）ので，buildでは分からない．`skd`を，`encrypted`の種類の文字列，CDMへの変換，sessionの作成の3か所で往復させるunit testを持つ |
 | Chromiumの更新のたび（手） | `DemuxerManager`のHLSの分岐，`MediaFactory`のfactoryの作成，`RunScriptsAtDocumentStart`の位置，3.4節の呼び出しの順 |
 | macOSの更新のたび | 暗号化していないHLSの検査．`loadSimulatedRequest`の安全なcontext，画面に出さない窓での再生，独自のschemeでの区間の受け渡し，content rule listでの遮断 |
