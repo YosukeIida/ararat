@@ -2901,6 +2901,74 @@ func firstGroupKeepsTheApprovedRequestAcrossRelaunchBeforeReview() async throws 
     #expect(retry.command == first.command && retry.number == first.number)
 }
 
+private func serveCreation(_ provision: SyncProvision, on platform: MemorySlot, generation: Data, status: UInt16) throws {
+    let statement = try decodeSyncProof(proof: String(provision.command.split(separator: " ")[2]))
+    platform.relay = { request in
+        if request.url.hasSuffix("/v1/time") {
+            return SyncHttpResponse(retryAfter: nil, status: 200, body: Data([0x82, 0x19, 0x03, 0xe8, 0x50]) + generation)
+        }
+        guard request.url.hasSuffix("/v2/groups") else { throw CoreError.Store(message: "offline") }
+        return SyncHttpResponse(retryAfter: nil, status: status, body: Data([0x82]) + statement.suffix(51))
+    }
+}
+
+@Test @MainActor
+func leavingARefusedCreationAllowsAnotherServerOrPairingAndComingBack() throws {
+    let path = try statusDatabasePath()
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let slot = StatusSlot([:])
+    let key = Curve25519.Signing.PrivateKey()
+    var deployment = defaultSyncDeployment()
+    deployment.operator = key.publicKey.rawRepresentation
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let first = try sync.prepareCreate(deployment: deployment, choices: "{}")
+    try serveCreation(first, on: platform, generation: deployment.generation, status: 409)
+    #expect(throws: CoreError.self) { try sync.importProof(creationProof(first, key: key), choices: "{}") }
+    #expect(!slot.activated)
+    var other = deployment
+    other.generation = Data(repeating: 9, count: 16)
+    let restarted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    #expect(try restarted.prepareCreate(deployment: other, choices: "{}").number != first.number)
+    #expect(try restarted.prepareCreate(deployment: deployment, choices: "{}").command == first.command)
+    platform.relay = nil
+    var requested = false
+    platform.onRequest = { requested = true }
+    let link = try syncPairingLink(deployment: deployment, rendezvous: Data(count: 16))
+    #expect(throws: (any Error).self) { try restarted.joinPair(link: link, code: "12345678") }
+    #expect(requested)
+}
+
+@Test @MainActor
+func creationInterruptedAfterSavingTheGroupResumesAtTheReview() async throws {
+    let path = try statusDatabasePath()
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let slot = StatusSlot([:])
+    let key = Curve25519.Signing.PrivateKey()
+    var deployment = defaultSyncDeployment()
+    deployment.operator = key.publicKey.rawRepresentation
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let first = try sync.prepareCreate(deployment: deployment, choices: "{}")
+    try serveCreation(first, on: platform, generation: deployment.generation, status: 200)
+    slot.interruptRemoval = true
+    #expect(throws: CoreError.Store(message: "Interrupted")) {
+        try sync.importProof(creationProof(first, key: key), choices: "{}")
+    }
+    #expect(slot.contains(.group) && slot.contains(.recoveryCandidate))
+    slot.interruptRemoval = false
+    let restarted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: restarted)
+    model.attach()
+    defer { model.detach() }
+    restarted.tick()
+    try await waitUntil { model.status.setupAvailable }
+    #expect(!model.status.canSetUp && !model.status.resumingPairing && !store.replicaActive())
+    let group = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.group)))
+    let staged = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.recoveryCandidate)))
+    #expect(group.creator && group.credentials == staged.credentials)
+}
+
 @Test(arguments: [true, false]) @MainActor
 func pairingAgainNamesTheEarlierEntryInDevices(listed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
