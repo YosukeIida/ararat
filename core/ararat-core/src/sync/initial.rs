@@ -246,6 +246,8 @@ pub struct Preview {
     pub(super) batches: Vec<Vec<Operation>>,
     pub(super) remote: Vec<(Key, Vec<u8>)>,
     pub(super) original_exclusions: BTreeSet<Key>,
+    #[serde(skip)]
+    pub(super) saved_local: BTreeSet<Key>,
 }
 
 impl Preview {
@@ -354,7 +356,7 @@ pub(super) fn preview_with_mapping(
     previous: Option<&Preview>,
     held: &HeldKeys,
 ) -> Result<Preview> {
-    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None)
+    preview_state(group, local, remote, choices, previous, held, Some(remote.heads()), None, BTreeSet::new())
 }
 
 #[derive(Default)]
@@ -487,6 +489,7 @@ fn preview_state(
     held: &HeldKeys,
     heads: Option<Vec<Head>>,
     previous_state: Option<&State>,
+    saved_local: BTreeSet<Key>,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
@@ -532,6 +535,10 @@ fn preview_state(
         Some(p) => p.source.iter().cloned().collect(),
         None => records::project(local)?,
     };
+    choices.keep_local.retain(|key| source.contains_key(key));
+    let defaults: BTreeSet<_> = saved_local.iter()
+        .filter(|key| key.kind != "last_selected" && source.contains_key(*key))
+        .cloned().collect();
     let mut deleted: BTreeSet<_> = remote
         .winning()
         .iter()
@@ -638,10 +645,6 @@ fn preview_state(
         .profiles
         .retain(|from, to| source.contains_key(&Key::v1("profile_name", from)) && live(to));
     choices.directories.retain(|id, _| live(id));
-    if pair_count != choices.profiles.len() + choices.directories.len() {
-        choices.values.clear();
-        choices.keep_local.clear();
-    }
     let mut inputs = BTreeMap::new();
     if !choices.kept.is_empty() {
         let spaces = spaces(&source)?;
@@ -655,9 +658,21 @@ fn preview_state(
         ))?);
         inputs.insert("kept".into(), wire::hex(&context));
     }
-    if choices.inputs.get("kept") != inputs.get("kept") {
+    if pair_count != choices.profiles.len() + choices.directories.len()
+        || choices.inputs.get("kept") != inputs.get("kept")
+    {
         choices.values.clear();
         choices.keep_local.clear();
+        choices.inputs.remove("keep_local");
+    }
+    if !saved_local.is_empty() {
+        let context = wire::hex(&digest(&serde_json::to_vec(&(
+            group, &saved_local, &choices.profiles, &choices.directories, review_version(&source, None)?,
+        ))?));
+        if choices.inputs.get("keep_local") != Some(&context) {
+            choices.keep_local.extend(defaults);
+        }
+        inputs.insert("keep_local".into(), context);
     }
     let input = |key: &Key, field: &str| -> Result<(String, String)> {
         Ok((
@@ -1371,6 +1386,7 @@ fn preview_state(
         .cloned()
         .collect();
     Ok(Preview {
+        saved_local,
         rejoin,
         kept_profiles,
         held,
@@ -2151,6 +2167,13 @@ pub(super) fn replica_preview(
     state: &super::merge::State,
     previous_state: Option<&State>,
 ) -> Result<Preview> {
+    review_workspace(group, local, choices, state, previous_state, BTreeSet::new())
+}
+
+pub(super) fn review_workspace(
+    group: wire::Group, local: &Workspace, choices: &Choices, state: &State,
+    previous_state: Option<&State>, saved: BTreeSet<Key>,
+) -> Result<Preview> {
     let mut repaired = local.clone();
     repaired.repair_tree();
     preview_state(
@@ -2162,6 +2185,7 @@ pub(super) fn replica_preview(
         &HeldKeys::default(),
         None,
         previous_state,
+        saved,
     )
 }
 

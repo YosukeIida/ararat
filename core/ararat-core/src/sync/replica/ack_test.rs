@@ -1911,6 +1911,78 @@ fn install_rejoin(
 }
 
 #[test]
+fn rejoin_keeps_private_rows_until_included_again() -> Result<()> {
+    use crate::sync::store::local_keys;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    store.write_confirmed(first_join_workspace().to_ops())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let make = |group| {
+        let (_, directory, pin) = initial();
+        Creator { pairing: None, pin, directory, map: Map::default(), state: State::default(), group, client: &client }
+    };
+    let mut choices = crate::sync::initial::Choices::default();
+    choices.keep_local.extend([Key::v1("space", "home"), Key::v1("item", "folder"), Key::v1("item", "one")]);
+    let first = dir.path().join("first.sqlite");
+    store.sync_backup(first.clone())?;
+    let preview = make([42; 16]).preview(&first, &choices)?;
+    make([42; 16]).install(&store, &first, &choices, preview.approved_content)?;
+    drop(store);
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    store.with_replica(|mac| {
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    let db = Connection::open(&path)?;
+    db.execute("INSERT INTO sync_local_key VALUES ('item','gone')", [])?;
+    let backup = dir.path().join("review.sqlite");
+    store.sync_backup(backup.clone())?;
+    let tab = Key::v1("item", &preview.mapping.id("one"));
+    for group in [[42; 16], [99; 16]] {
+        let creator = make(group);
+        let review = creator.preview(&backup, &Default::default())?;
+        assert!(review.ready());
+        assert_eq!(review.choices.keep_local, preview.local_only);
+        let info = review.review()?;
+        assert!(info["summary"].to_string().contains("Keep on This Mac"));
+        assert_eq!(info["saved_local"].as_array().unwrap().len(), 3);
+        assert!(info["saved_local"].as_array().unwrap().iter().any(|r| r["key"]["id"] == tab.id));
+        assert!(review.added.contains(&Key::v1("item", "two")));
+        assert_eq!(review.added.iter().filter(|k| k.kind == "item").count(), 1);
+        assert!(!review.added.contains(&tab));
+        assert_eq!(creator.preview(&backup, &review.choices)?.approved_content, review.approved_content);
+    }
+    let mut choices = make([42; 16]).preview(&backup, &Default::default())?.choices;
+    let mut folder = choices.clone();
+    assert!(folder.keep_local.remove(&Key::v1("item", &preview.mapping.id("folder"))));
+    let review = make([42; 16]).preview(&backup, &folder)?;
+    assert!(review.added.contains(&Key::v1("item", &preview.mapping.id("folder"))));
+    assert!(!review.added.contains(&Key::v1("item", &preview.mapping.id("spec"))));
+    assert_eq!(review.review()?["saved_local"].as_array().unwrap().len(), 4);
+    assert!(choices.keep_local.remove(&tab));
+    let shared = make([42; 16]).preview(&backup, &choices)?;
+    assert!(shared.added.contains(&tab));
+    assert!(!make([99; 16]).preview(&backup, &choices)?.added.contains(&tab));
+    store.cancel_replica_pairing([8; 32])?;
+    assert!(local_keys(&db)?.contains(&tab));
+    assert!(store.replica_backup_matches(&backup)?);
+    db.execute("INSERT INTO sync_local_key VALUES ('item','two')", [])?;
+    assert!(!store.replica_backup_matches(&backup)?);
+    let refreshed = dir.path().join("refreshed.sqlite");
+    store.sync_backup(refreshed.clone())?;
+    let mut retry = make([42; 16]).preview(&refreshed, &choices)?;
+    assert!(!retry.added.iter().any(|k| k.kind == "item"));
+    assert!(retry.choices.keep_local.remove(&tab));
+    let installed = install_rejoin(&store, dir.path(), Map::default(), State::default(), retry.choices)?;
+    assert!(installed.added.contains(&tab));
+    assert_eq!(local_keys(&db)?, installed.local_only);
+    assert_eq!(installed.local_only.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn rejoin_purges_a_deleted_tab_before_collection() -> Result<()> {
     rejoin_deleted_tab(false, false)
 }
@@ -1948,7 +2020,11 @@ fn rejoin_deleted_tab(collected: bool, interrupt: bool) -> Result<()> {
     store.write_confirmed(local.create_tab("w", "https://local.test/").unwrap())?;
     let excluded = local.selected("w").unwrap().to_owned();
     let mut choices = crate::sync::initial::Choices::default();
-    choices.keep_local.insert(Key::v1("item", &excluded));
+    if interrupt {
+        db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&excluded])?;
+    } else {
+        choices.keep_local.insert(Key::v1("item", &excluded));
+    }
     store.with_replica(|mac| {
         mac.image.removed = true;
         mac.save()
@@ -1998,7 +2074,7 @@ fn rejoin_deleted_tab(collected: bool, interrupt: bool) -> Result<()> {
 
 #[test]
 fn rejoin_keeps_the_history_of_a_deleted_tab_that_stays_on_this_mac() -> Result<()> {
-    for collected in [false, true] {
+    for (collected, saved) in [(false, false), (true, false), (false, true), (true, true)] {
         let base = rejoin_workspace();
         let tab = base.selected("w").unwrap();
         let mut state = State::default();
@@ -2020,7 +2096,11 @@ fn rejoin_keeps_the_history_of_a_deleted_tab_that_stays_on_this_mac() -> Result<
         publish_rejoin(&mut state, &base, &shared, 2, None)?;
         if collected { state.replace_verified(vec![], "item", tab)?; }
         let mut choices = crate::sync::initial::Choices::default();
-        choices.keep_local.insert(Key::v1("item", tab));
+        if saved {
+            Connection::open(&path)?.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [tab])?;
+        } else {
+            choices.keep_local.insert(Key::v1("item", tab));
+        }
         let preview = install_rejoin(&store, dir.path(), Map::default(), state, choices)?;
         let view = store.replica_local()?;
         let kept = preview.mapping.id(tab);
@@ -3221,6 +3301,15 @@ fn applying_a_tab_edit_reads_the_workspace_once() -> Result<()> {
 
 #[test]
 fn new_group_includes_unsent_edits_after_keys_are_lost() -> Result<()> {
+    new_group_after_key_loss(false)
+}
+
+#[test]
+fn new_group_keeps_private_tabs_after_an_interrupted_restart() -> Result<()> {
+    new_group_after_key_loss(true)
+}
+
+fn new_group_after_key_loss(private: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("a.sqlite");
     let pins = std::sync::Arc::new(Pins::default());
@@ -3238,6 +3327,11 @@ fn new_group_includes_unsent_edits_after_keys_are_lost() -> Result<()> {
     local.retired_profiles.insert(crate::model::ProfileId([5; 16]));
     local.create_space("w", "Home", "home").unwrap();
     local.create_tab("w", "https://unsent.test/").unwrap();
+    let db = Connection::open(&path)?;
+    if private {
+        local.create_tab("w", "https://private.test/").unwrap();
+        db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [local.selected("w").unwrap()])?;
+    }
     store.write_confirmed(local.to_ops())?;
     let backup = dir.path().join("backup.sqlite");
     let before = store.sync_backup(backup.clone())?;
@@ -3255,24 +3349,34 @@ fn new_group_includes_unsent_edits_after_keys_are_lost() -> Result<()> {
     let choices = Default::default();
     let preview = creator.preview(&backup, &choices)?;
     assert!(creator.install(&store, &backup, &choices, preview.approved_content).is_err());
-    let db = Connection::open(&path)?;
     db.execute("INSERT INTO sync_profile_removals(message) VALUES('old group')", [])?;
     db.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON sync_replica BEGIN SELECT RAISE(ABORT, 'interrupted'); END;")?;
     assert!(make().start_new_group(&store, &backup, None).is_err());
     assert_eq!(store.missing_key_writer()?, Some(head.signer));
     assert_eq!(store.profile_removals()?.len(), 1);
     assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
+    if private {
+        assert!(super::super::store::local_keys(&db)?.contains(&Key::v1("item", before.selected("w").unwrap())));
+    }
     db.execute_batch("DROP TRIGGER interrupt")?;
     make().start_new_group(&store, &backup, None)?;
     assert_eq!(store.saved_group_id()?, [42; 16]);
     assert!(store.profile_removals()?.is_empty());
-    assert!(records::project(&before)? == records::project(&store.replica_local()?)?);
+    let after = store.replica_local()?;
+    if private {
+        let id = after.selected("w").unwrap();
+        assert_eq!(after.items[id].kind, before.items[before.selected("w").unwrap()].kind);
+        assert!(super::super::store::local_keys(&db)?.contains(&Key::v1("item", id)));
+    } else {
+        assert!(records::project(&before)? == records::project(&after)?);
+    }
     store.with_replica(|r| {
         assert_eq!(r.image.pin.stored.local, digest(&public_key(&A)));
         assert!(r.image.notices.is_empty() && r.image.receipt.is_none() && r.image.handoff.is_none());
         let queued: BTreeSet<_> = r.image.queue.iter().flat_map(|i| i.ops.iter().map(|op| op.key.clone())).collect();
         assert!(queued.iter().any(|k| k.kind == "profile_deletion"));
-        assert!(queued.iter().any(|k| k.kind == "item"));
+        assert_eq!(queued.iter().filter(|k| k.kind == "item").count(), 1);
+        if private { assert!(!queued.contains(&Key::v1("item", after.selected("w").unwrap()))); }
         Ok(())
     })
 }

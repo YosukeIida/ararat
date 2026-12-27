@@ -11680,6 +11680,11 @@ fn new_group_rechecks_large_items_before_resuming() {
     let retry = |name| store.prepare_new_group(deployment.clone(), None, path(name),
         Some(staged.credentials.clone()), Some(staged.creation.clone()));
     assert!(retry("blocked").is_err());
+    let db = rusqlite::Connection::open(path("local")).unwrap();
+    db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&tab]).unwrap();
+    assert!(!store.initial_sync_preflight().unwrap().contains("Large report"));
+    assert_eq!(retry("kept").unwrap().provision_request(), g.provision_request());
+    db.execute("DELETE FROM sync_local_key WHERE id=?1", [&tab]).unwrap();
     store.set_tab_url("main".into(), tab, "https://report.test".into()).unwrap();
     assert!(retry("fixed").unwrap().provision_request() == g.provision_request());
 }

@@ -1011,7 +1011,7 @@ struct SyncSettingsPane: View {
         }
         if let (provision, server) = model.provision {
             serverLine(server)
-            if restart { Text("Pasting the signed proof starts the new group with this Mac’s workspace.") }
+            if restart { Text("Pasting the signed proof starts the new group with this Mac’s workspace. Items you kept on this Mac stay on this Mac.") }
             Text("Run this command on the operator’s Mac. Check that the numbers match before typing y.")
             HStack {
                 ScrollView(.horizontal) {

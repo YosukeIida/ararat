@@ -20,9 +20,9 @@ impl Publish {
     }
 }
 
-pub(in crate::sync) fn read_backup(path: &std::path::Path) -> Result<Workspace> {
+pub(in crate::sync) fn read_backup(path: &std::path::Path) -> Result<(Workspace, BTreeSet<Key>)> {
     let read = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    storage::load(&read)
+    Ok((storage::load(&read)?, local_keys(&read)?))
 }
 
 impl Store {

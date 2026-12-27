@@ -4,7 +4,7 @@ use crate::{
     sync::{
         crypto::Epoch,
         initial::{self, Choices, Preview},
-        store::read_backup,
+        store::{local_keys, read_backup},
     },
 };
 use std::{path::Path, sync::atomic::Ordering};
@@ -127,7 +127,9 @@ impl<'a> Creator<'a> {
             None
         };
         let baseline = version(&local)?;
-        let mut preview = initial::replica_preview(self.group, current.unwrap_or(&local), choices, &self.state, previous.as_ref())?;
+        let mut preview = initial::review_workspace(
+            self.group, current.unwrap_or(&local), choices, &self.state, previous.as_ref(), local_keys(&db)?,
+        )?;
         preview.approved_content = digest(&pack(&(
             head,
             self.pairing.map(|(anchor, _)| anchor),
@@ -269,7 +271,7 @@ impl<'a> Creator<'a> {
         let result = replica.persist_anchored(change, independent.clone(), |tx| {
             let local = storage::load(tx)?;
             if installed(tx)? != prior || store.sync_enabled() || local.profile_bindings != current.profile_bindings
-                || records::project(&local)? != records::project(&current)?
+                || records::project(&local)? != records::project(&current)? || local_keys(tx)? != preview.saved_local
             {
                 return Err(changed());
             }
@@ -653,7 +655,21 @@ impl Store {
     }
 
     pub fn replica_backup_matches(&self, path: &Path) -> Result<bool> {
-        Ok(version(&read_backup(path)?)? == version(&self.replica_local()?)?)
+        let (backup, saved) = read_backup(path)?;
+        let (current, keys) = self.review_local()?;
+        Ok(saved == keys && version(&backup)? == version(&current)?)
+    }
+
+    fn review_local(&self) -> Result<(Workspace, BTreeSet<Key>)> {
+        self.sync_transaction(|tx| Ok((storage::load(tx)?, local_keys(tx)?)))
+    }
+
+    pub fn creation_preflight(&self, backup: Option<&Path>, choices: &Choices) -> Result<Preview> {
+        let (local, saved) = match backup {
+            Some(path) => read_backup(path)?,
+            None => self.review_local()?,
+        };
+        initial::review_workspace([0; 16], &local, choices, &State::default(), None, saved)
     }
 
     pub fn replica_local(&self) -> Result<Workspace> {

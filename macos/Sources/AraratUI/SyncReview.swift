@@ -9,6 +9,11 @@ struct OversizedRecord: Decodable, Sendable {
 }
 
 struct SyncReview: Decodable {
+    struct SavedLocal: Decodable {
+        let key: SyncRecordKey
+        let name: String
+    }
+
     struct Option: Decodable, Identifiable {
         let id: String
         let label: String
@@ -70,6 +75,7 @@ struct SyncReview: Decodable {
     let oversized: [OversizedRecord]
     let blockers: [String]
     var kept_profiles: [String: KeptProfile]?
+    var saved_local: [SavedLocal]?
 
     var deletedProfiles: [(id: String, profile: KeptProfile)] {
         (kept_profiles ?? [:]).map { (id: $0.key, profile: $0.value) }
@@ -133,6 +139,13 @@ struct SyncReviewCard: View {
                     }
                     ForEach(data.oversized, id: \.key) { record in
                         OversizedNotice(record: record) { change { $0.exclude(record) } }
+                    }
+                    ForEach(data.saved_local ?? [], id: \.key) { record in
+                        if choices.keepLocal.contains(record.key) {
+                            Button("Include \(record.name) Again") { change { $0.keepLocal.remove(record.key) } }
+                        } else {
+                            Button("Keep \(record.name) on This Mac") { change { $0.keepLocal.insert(record.key) } }
+                        }
                     }
                     if !data.mapping_options.shared.profiles.isEmpty {
                         profiles(data)
