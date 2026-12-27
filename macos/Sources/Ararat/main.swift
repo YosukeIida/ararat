@@ -1284,6 +1284,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var quitOriginal: [[String]]?
   var quitDuringProfileSwitch: [[String]]?
   var quitCancelPrevious: [[String]]?
+  var quitPromptLiveID: String?
   var quitPhase = 0
   var quitAttempts = 0
   var quitTimer: Timer?
@@ -11315,7 +11316,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if quitPhase == 12, let row = snapshot.spaces.first(where: { $0.id == "named" })?.today.first {
         guard let defaultID = snapshot.spaces.first(where: { $0.id == "default" })?.today.first?.id else { return }
         let promptID = sameProfileEmpty ? defaultID : row.id
-        guard (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == promptID })?.checkHasBeforeUnload() == true else { return }
+        guard let prompt = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == promptID }),
+              prompt.checkHasBeforeUnload() else { return }
+        quitPromptLiveID = prompt.liveId
         splitCloseExpected = ["Default": defaultID, "Profile 1": row.id]
         if CommandLine.arguments.contains("--ararat-multiple-quit-check"), let adapter {
           let child = Runtime(windowID: UUID().uuidString)
@@ -11368,7 +11371,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         multiCloseChildSpace = child.snapshot.shownSpaceId ?? ""
         multiCloseChildWindowID = child.windowID
         multiCloseDefaultItems = Set(items)
-        for tab in tabs { tab.prepareCheckBeforeUnload() }
+        for tab in tabs where tab.liveId != quitPromptLiveID { tab.prepareCheckBeforeUnload() }
         quitPhase = 17
         return
       }
@@ -11635,7 +11638,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         ? !host.hasActiveTab() && checkWindowSelection(rows, windowID: windowID) == nil
         : activeItem != nil && snapshot.selectedId == activeItem && checkWindowSelection(rows, windowID: windowID) == activeItem
       if mode == "quit-cancel" {
-        guard selectedMatches else { quitCancelPrevious = nil; return }
+        guard selectedMatches, let quitPromptLiveID,
+              (host.tabs() as? [any ARTabAPI])?.contains(where: {
+                $0.liveId == quitPromptLiveID && $0.itemId == splitCloseExpected[quitPromptProfile] && $0.checkHasBeforeUnload()
+              }) == true else { quitCancelPrevious = nil; return }
         guard quitCancelPrevious == rows else { quitCancelPrevious = rows; return }
       }
       let cancelDiff = checkRecordDiff(quitBefore, rows)

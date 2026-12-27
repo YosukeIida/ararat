@@ -1478,6 +1478,25 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
 - (void)prepareCheckBeforeUnload {
   if (!contents_) return;
   if (!AraratCheckRegisterBeforeUnload(base::SysNSStringToUTF8(live_id_), contents_)) return;
+  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "quit-cancel") {
+    contents_->GetPrimaryMainFrame()->ExecuteJavaScriptWithUserGestureForTests(
+        uR"JS((() => {
+          const draft = document.body.appendChild(document.createElement('textarea'));
+          draft.value = 'unsaved';
+          let first = true;
+          window.addEventListener('beforeunload', e => {
+            if (first) {
+              first = false;
+              const until = performance.now() + 750;
+              while (performance.now() < until) {}
+            }
+            if (!draft.isConnected || draft.value !== 'unsaved') return;
+            e.preventDefault();
+            e.returnValue = '';
+          });
+        })())JS", base::NullCallback(), content::ISOLATED_WORLD_ID_GLOBAL);
+    return;
+  }
   contents_->GetPrimaryMainFrame()->ExecuteJavaScriptWithUserGestureForTests(
       u"window.addEventListener('beforeunload', e => { e.preventDefault(); e.returnValue = ''; });",
       base::NullCallback(), content::ISOLATED_WORLD_ID_GLOBAL);
