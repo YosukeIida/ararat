@@ -5387,6 +5387,9 @@ fn collected_tab_history(review: bool, replace: bool) -> Result<()> {
         ops.extend(records::expand(&Operation { key, verb: Verb::Create, body: Some(body) }, None)?);
     }
     local.create_tab("w", "https://local.test/").unwrap();
+    local.create_tab("w", "https://private.test/").unwrap();
+    let private = Key::v1("item", local.selected("w").unwrap());
+    db.execute("INSERT INTO sync_local_key VALUES ('item',?1)", [&private.id])?;
     let tx = db.unchecked_transaction()?;
     crate::storage::write_ops(&tx, &local.to_ops(), false)?;
     tx.commit()?;
@@ -5431,6 +5434,8 @@ fn collected_tab_history(review: bool, replace: bool) -> Result<()> {
         assert_eq!(poll(&mut mac, &relay, if review { 1 } else { 30 })?, Progress::Current);
     }
     let saved = Replica::open(&db, &pins)?.local_workspace()?;
+    assert!(saved.items.contains_key(&private.id));
+    assert!(crate::sync::store::local_keys(&db)?.contains(&private));
     assert!(!saved.items.contains_key(&gone));
     assert_eq!(saved.items.contains_key(&late), replace);
     let expected = if replace { BTreeSet::from([&gone]) } else { BTreeSet::from([&gone, &late]) };

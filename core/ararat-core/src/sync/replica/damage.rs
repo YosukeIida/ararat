@@ -100,10 +100,11 @@ impl Store {
             let saved = pins.read()?;
             let found = inspect(tx, saved.as_deref(), credential, &verified)?.filter(|found| found.damage == approved)
                 .ok_or_else(|| super::super::Error("The sync data changed.".into(), StoreFailure::SyncReview))?;
+            super::super::store::repair_local_keys(tx)?;
             if found.damage == LocalDamage::State {
                 schema(tx)?;
                 tx.execute_batch("DELETE FROM sync_replica; DELETE FROM sync_rows; DELETE FROM sync_pages;
-                    DELETE FROM sync_pace; DELETE FROM sync_local_key; DELETE FROM sync_outbox WHERE status='state';
+                    DELETE FROM sync_pace; DELETE FROM sync_outbox WHERE status='state';
                     DELETE FROM sync_restored_copy; DELETE FROM sync_retirement; DELETE FROM sync_removals;
                     DELETE FROM sync_rotation; DELETE FROM sync_rotation_notice; DELETE FROM sync_pair_anchor;")?;
             }

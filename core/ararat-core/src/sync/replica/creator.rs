@@ -287,7 +287,7 @@ impl<'a> Creator<'a> {
                 if independent != Some(pins.read()?) { return Err(changed()); }
                 tx.execute("DELETE FROM sync_retirement", [])?;
                 tx.execute_batch("DELETE FROM sync_rows; DELETE FROM sync_removals; DELETE FROM sync_pages;
-                    DELETE FROM sync_pace; DELETE FROM sync_local_key; DELETE FROM sync_outbox WHERE status='state';
+                    DELETE FROM sync_pace; DELETE FROM sync_outbox WHERE status='state';
                     DELETE FROM sync_rotation_notice; DELETE FROM sync_pair_anchor;")?;
                 if recovering {
                     tx.execute_batch("DELETE FROM sync_rotation WHERE slot>=-1; UPDATE sync_rotation SET slot=-3-slot;")?;
@@ -642,7 +642,7 @@ impl Store {
                 }
                 tx.execute_batch("DELETE FROM sync_replica; DELETE FROM sync_rows;
                     DELETE FROM sync_pages; DELETE FROM sync_pace;
-                    DELETE FROM sync_local_key; DELETE FROM sync_outbox WHERE status='state';")?;
+                    DELETE FROM sync_outbox WHERE status='state';")?;
             } else if installed(tx)? && (saved_image(tx)?.0.pin.stored.local == device
                 || tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_replica WHERE slot=1)", [], |r| r.get::<_, bool>(0))?) {
                 return Err(invalid("Cannot cancel installed device"));

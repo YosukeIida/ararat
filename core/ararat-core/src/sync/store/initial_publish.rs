@@ -107,15 +107,48 @@ impl Store {
     }
 }
 
-pub(in crate::sync) fn local_keys(tx: &Connection) -> Result<BTreeSet<Key>> {
+pub(in crate::sync) fn local_keys(tx: &Connection) -> rusqlite::Result<BTreeSet<Key>> {
     let mut rows = tx.prepare_cached("SELECT kind, id FROM sync_local_key")?;
-    let keys = rows
-        .query_map([], |row| {
-            let (kind, id): (String, String) = (row.get(0)?, row.get(1)?);
-            Ok(Key::v1(&kind, &id))
-        })?
-        .collect::<std::result::Result<_, _>>()?;
-    Ok(keys)
+    rows.query_map([], |row| {
+        Ok(Key { kind: row.get(0)?, schema: 1, id: row.get(1)? })
+    })?.collect()
+}
+
+pub(in crate::sync) fn repair_local_keys(tx: &Transaction<'_>) -> Result<()> {
+    use rusqlite::Error::{InvalidColumnType, Utf8Error};
+    let exists = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='sync_local_key')", [], |r| r.get(0))?;
+    let saved = if exists {
+        match local_keys(tx) {
+            Ok(keys) if keys.is_empty() => return Ok(()),
+            Ok(keys) if keys.iter().all(|k| records::known(&k.kind) && records::validate_key(k).is_ok()) => Some(keys),
+            Ok(_) | Err(InvalidColumnType(..) | Utf8Error(..)) => None,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        tx.execute_batch(SCHEMA)?;
+        None
+    };
+    let local = records::project(&storage::load(tx)?)?;
+    let keys = match saved {
+        Some(mut keys) => {
+            let count = keys.len();
+            keys.retain(|key| local.contains_key(key));
+            if keys.len() == count { return Ok(()); }
+            keys
+        }
+        None => local.into_keys().filter(|key| records::entity(&key.kind)
+            || matches!(key.kind.as_str(), "last_selected" | "routing_default" | "settings" | "archive_after")).collect(),
+    };
+    replace_local_keys(tx, &keys)
+}
+
+fn replace_local_keys(tx: &Transaction<'_>, keys: &BTreeSet<Key>) -> Result<()> {
+    tx.execute("DELETE FROM sync_local_key", [])?;
+    let mut insert = tx.prepare_cached("INSERT INTO sync_local_key VALUES (?1, ?2)")?;
+    for key in keys {
+        insert.execute(params![key.kind, key.id])?;
+    }
+    Ok(())
 }
 
 pub(in crate::sync) fn apply_mapping(
@@ -129,12 +162,7 @@ pub(in crate::sync) fn apply_mapping(
 ) -> Result<()> {
     use crate::model::{Kind, ProfileId};
     let mapping = &preview.mapping;
-    for key in &preview.local_only {
-        tx.execute(
-            "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
-            params![key.kind, key.id],
-        )?;
-    }
+    replace_local_keys(tx, &preview.local_only)?;
     let mut ops = Vec::new();
     for directory in local
         .profile_bindings
