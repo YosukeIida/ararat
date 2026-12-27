@@ -4,7 +4,7 @@ title: C2 の描画方式で Peek を開くと，アクセシビリティの一�
 status: In Progress
 assignee: []
 created_date: '2026-12-25T04:00:42Z'
-updated_date: '2026-12-27T06:35:56Z'
+updated_date: '2026-12-27T06:47:58Z'
 labels:
   - unit:peek-c2-accessibility
 dependencies: []
@@ -35,4 +35,6 @@ TASK-215 の VM の確認（reports/verify-vm-after-sync-3.txt の手順 6）で
 - DeepSeek の実績（10 件目，調査）: 1 回で完了
 
 2026-12-27: Codex（peek-c2-ax）に出した．0.0.12 向け
+
+2026-12-27: 直しが届いた（pstack/peek-c2-ax/work，cbc14f53）．Swift の試験と VM の確認が残る．0.0.12 向け
 <!-- SECTION:NOTES:END -->
