@@ -1,0 +1,47 @@
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -134,2 +134,4 @@
+ namespace content {
++const GURL* g_ararat_requested_tab_url = nullptr;
++bool (*g_ararat_use_blank_tab)(const GURL&) = nullptr;
+ namespace {
+@@ -462,2 +464,6 @@
+       url_to_load, browser_context, reverse_on_redirect);
++  if (g_ararat_use_blank_tab && g_ararat_use_blank_tab(*url_to_load) &&
++      (!g_ararat_requested_tab_url || *g_ararat_requested_tab_url != original_url)) {
++    *url_to_load = *virtual_url = GURL(url::kAboutBlankURL);
++  }
+ }
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -6,2 +6,3 @@
+ 
++#include "base/auto_reset.h"
+ #include "base/memory/weak_ptr.h"
+@@ -111,2 +112,4 @@
+ 
++namespace content { extern const GURL* g_ararat_requested_tab_url; }
++
+ namespace extensions {
+@@ -1154,4 +1157,8 @@
+ 
+-  base::expected<content::WebContents*, std::string> result =
+-      OpenTabHelper::OpenTab(validated_url_, browser, *this, options);
++  base::expected<content::WebContents*, std::string> result;
++  {
++    base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url,
++                                         original_url_ ? &validated_url_ : nullptr);
++    result = OpenTabHelper::OpenTab(validated_url_, browser, *this, options);
++  }
+   if (!result.has_value()) {
+@@ -1759,4 +1766,8 @@
+ 
+-  base::WeakPtr<content::NavigationHandle> navigation_handle =
+-      web_contents->GetController().LoadURLWithParams(load_params);
++  base::WeakPtr<content::NavigationHandle> navigation_handle;
++  {
++    base::AutoReset<const GURL*> request(&content::g_ararat_requested_tab_url,
++                                         &load_params.url);
++    navigation_handle = web_contents->GetController().LoadURLWithParams(load_params);
++  }
+   // Navigation can fail for any number of reasons at the content layer.

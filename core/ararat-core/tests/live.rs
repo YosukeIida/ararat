@@ -1186,6 +1186,39 @@ fn queries_answer_both_directions_and_missing_names() {
     assert_eq!(live.item_for(&command.id), Some("a".into()));
 }
 
+fn retry_adoption_after_missed_reply(window: &str) {
+    let mut ws = workspace();
+    let mut live = Live::new();
+    live.apply(&mut ws, snapshot_tx(vec![]));
+    let report = |rev, window: &str| Transaction {
+        off_the_record: false, epoch: 1, rev, cause: Cause::Chrome,
+        strips: vec![Strip {
+            window: window.into(), active: Some("link".into()),
+            tabs: vec![LiveTab { off_the_record: false, profile: Default::default(), opener: None,
+                navigated: true, url: Some("https://example.org/".into()), title: None,
+                live_id: "link".into(), item: None }],
+        }],
+    };
+    let (_, first) = live.apply(&mut ws, report(1, "one"));
+    let item = &first.adopted[0].1;
+    let count = ws.items.len();
+    let (_, retry) = live.apply(&mut ws, report(2, window));
+    assert_eq!(retry.adopted, first.adopted);
+    assert_eq!(ws.items.len(), count);
+    assert_eq!(ws.selected(window), Some(item.as_str()));
+    assert_eq!(live.live_window(item).as_deref(), Some(window));
+}
+
+#[test]
+fn cancelled_window_close_recovers_the_link_tab_row() {
+    retry_adoption_after_missed_reply("one");
+}
+
+#[test]
+fn moving_before_registration_recovers_the_link_tab_row_in_the_new_window() {
+    retry_adoption_after_missed_reply("two");
+}
+
 #[test]
 fn an_itemless_tab_inside_the_epoch_is_adopted_in_that_transaction() {
     let mut ws = workspace();

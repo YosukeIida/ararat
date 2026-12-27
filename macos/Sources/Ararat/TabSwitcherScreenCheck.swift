@@ -894,12 +894,12 @@ final class TabSwitcherScreenCheck {
 
             await attempt("private_unpainted_globe", onFailure: privateContext) {
                 defer { child.tabSwitcher?.cancel() }
-                try await wait("private initial NTP selected", keyWindowReady: { privateHost.window().isKeyWindow }, observed: {
+                try await wait("private initial blank tab selected", keyWindowReady: { privateHost.window().isKeyWindow }, observed: {
                     child.checkSelectionDiagnostics(item: child.snapshot.selectedId)
                 }) {
                     guard let item = child.snapshot.selectedId,
                           privateHost.activeItemId() == item, let initial = tab(child, item),
-                          initial.url.hasPrefix("chrome://newtab/"), let adapter = child.adapter else { return false }
+                          initial.url == "about:blank", let adapter = child.adapter else { return false }
                     return adapter.session.queue.sync { adapter.session.store?.liveTab(item: item) } == initial.liveId
                 }
                 let blank = try await open(child, url: "about:blank")

@@ -25,11 +25,32 @@ let otherId = null;
 let popupResult = null;
 let probeError = null;
 chrome.windows.onFocusChanged.addListener(id => { focusEvents.push(id); report(); });
+async function expectPage(tab, url = 'about:blank') {
+  if (!tab?.id) throw new Error('missing tab');
+  for (let i = 0; i < 100; i++) {
+    const current = await chrome.tabs.get(tab.id);
+    if (current.status === 'complete' && current.url === url && !current.pendingUrl) return current;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error('tab did not finish the requested navigation');
+}
 window.addEventListener('hashchange', async () => {
   try {
     if (location.hash === '#prepare-hidden') {
       targetId = (await chrome.windows.getCurrent()).id;
-      const other = await chrome.windows.create({url: 'about:blank', focused: false});
+      const other = await chrome.windows.create({focused: false});
+      await expectPage(other.tabs[0]);
+      const added = await chrome.tabs.create({windowId: other.id, active: false});
+      if ((await expectPage(added)).active) throw new Error('background tab activated');
+      const url = chrome.runtime.getURL('probe.html');
+      const updated = await chrome.tabs.update(added.id, {url});
+      if (updated.id !== added.id || (await expectPage(added, url)).active) throw new Error('background tab changed');
+      const newTab = 'chrome://newtab/';
+      await expectPage(await chrome.tabs.update(added.id, {url: newTab}), newTab);
+      await chrome.tabs.remove(added.id);
+      const explicit = await chrome.tabs.create({windowId: other.id, active: false, url: newTab});
+      await expectPage(explicit, newTab);
+      await chrome.tabs.remove(explicit.id);
       otherId = other.id;
       await chrome.windows.update(otherId, {focused: true});
       focusBefore = (await chrome.windows.getLastFocused()).id;

@@ -934,14 +934,17 @@ impl Live {
         for strip in &transaction.strips {
             for tab in &strip.tabs {
                 let Some(item) = &tab.item else {
-                    if next_reverse.contains_key(&tab.live_id) { continue; }
-                    if let Some((mut adopt_ops, id)) = Self::adopt(&mut next, &strip.window, &tab.profile, strip.active.is_none() && strip.tabs.len() == 1) {
+                    let id = if let Some(id) = next_reverse.get(&tab.live_id) {
+                        id.clone()
+                    } else {
+                        let Some((mut adopt_ops, id)) = Self::adopt(&mut next, &strip.window, &tab.profile, strip.active.is_none() && strip.tabs.len() == 1) else { continue; };
                         ops.append(&mut adopt_ops);
                         next_map.insert(id.clone(), tab.live_id.clone());
                         next_reverse.insert(tab.live_id.clone(), id.clone());
-                        next_windows.insert(tab.live_id.clone(), strip.window.clone());
-                        outcome.adopted.push((tab.live_id.clone(), id));
-                    }
+                        id
+                    };
+                    next_windows.insert(tab.live_id.clone(), strip.window.clone());
+                    outcome.adopted.push((tab.live_id.clone(), id));
                     continue;
                 };
                 // A pending close is in flight for the item: no re-map, no re-selection,

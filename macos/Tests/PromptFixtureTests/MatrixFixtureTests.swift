@@ -65,6 +65,7 @@ private final class MatrixFakeHost: NSObject {
     var activated: [String] = []
     var closed: [String] = []
     var opened: [String] = []
+    var lastOpenedURL: String?
     var backgroundOpened: [String] = []
     var refuseBackground = false
     var splitFrames: [String: NSValue] = [:]
@@ -137,6 +138,7 @@ private final class MatrixFakeHost: NSObject {
     func open(_ url: String, command: String, item: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
         openAttempts += 1
         if refuseOpen { return false }
+        lastOpenedURL = url
         if deferOpen {
             pendingOpens[command] = item
             opened.append(command)
@@ -2020,6 +2022,35 @@ func splitCommandsCreatesAndSelectsItsKeyTabOnceWithoutAnEngineSnapshot() async 
     #expect(runtime.snapshot.selectedId == item && fake.active == item)
     #expect(runtime.snapshot.spaces.flatMap(\.today).contains { $0.id == item })
     #expect(session.queue.sync { session.store!.snapshot(windowId: "setup").spaces.flatMap(\.today).count } == before + 1)
+}
+
+@Test @MainActor
+func standaloneNewTabReopensWhenSelectedAtRelaunch() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "restore", card: NSView(), session: session)
+    let (fake, host) = matrixFake()
+    let url = "chrome://newtab/"
+    let saved = try session.queue.sync { try #require(session.store?.createTab(windowId: "restore", url: url)) }
+    let item = try #require(saved.selectedId)
+    let rows = saved.spaces.flatMap(\.today)
+    #expect(rows.contains { $0.id == item && $0.url == url })
+    #expect(session.queue.sync { session.store?.restorationCandidate(windowId: "restore")?.id } == item)
+    var completed = false
+    session.restoringWindows = ["restore"]
+    session.finishCrashRecovery = { completed = true }
+    engine.attach(host)
+    engine.restoreSelection()
+    try await matrixWait { fake.opened.count == 1 }
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "restore", epoch: 1, rev: 0, command: fake.opened[0]))
+    try await matrixWait { completed }
+    #expect(fake.active == item)
+    #expect(fake.lastOpenedURL == url)
+    fake.active = "link"
+    #expect(engine.pageMatchesSyncSelection(item, rows: rows))
+    engine.shutdown()
 }
 
 @Test @MainActor
