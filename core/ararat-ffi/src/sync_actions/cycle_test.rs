@@ -11410,3 +11410,29 @@ fn new_group_after_a_relaunch_requires_the_old_groups_signed_retirement() {
     notice.generation = [44; 16];
     assert!(!check(&notice, [45; 32]));
 }
+
+#[test]
+fn new_group_sends_the_same_request_after_the_origin_is_mistyped_and_restored() {
+    let dir = test_folder::create();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mac = Arc::new(Mac::default());
+    let store = WorkspaceStore::open_replica_fixture(path("local"), mac.clone()).unwrap();
+    mac.pins.lock().unwrap().take();
+    let deployment = |origin: &str| SyncDeployment {
+        origin: origin.into(), generation: vec![44; 16], operator: public_key(&OPERATOR).to_vec(),
+    };
+    let (right, typo) = (deployment("https://relay.test"), deployment("https://typo.test"));
+    let sign = |g: &SyncGenesisAction| encode(&array([g.genesis.request.value(), bytes(g.genesis.request.sign(&OPERATOR))]));
+    let first = store.prepare_new_group(right.clone(), None, path("first"), None, None).unwrap();
+    let sent = first.approve_new_group(right.clone(), sign(&first)).unwrap();
+    let wrong = store.prepare_new_group(typo.clone(), None, path("wrong"),
+        Some(sent.credentials.clone()), Some(sent.creation.clone())).unwrap();
+    let mistyped = wrong.approve_new_group(typo, sign(&wrong)).unwrap();
+    for credentials in [&sent.credentials, &mistyped.credentials] {
+        let again = store.prepare_new_group(right.clone(), None, path("again"),
+            Some(credentials.clone()), Some(mistyped.creation.clone())).unwrap();
+        let retried = again.approve_new_group(right.clone(), sign(&first)).unwrap();
+        assert!(retried.creation == sent.creation && retried.credentials == sent.credentials);
+        std::fs::remove_file(path("again")).unwrap();
+    }
+}

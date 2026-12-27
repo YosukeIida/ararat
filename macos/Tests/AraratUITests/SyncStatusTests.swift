@@ -5267,3 +5267,16 @@ func newGroupResumesAfterCredentialWriteFailure(_ afterSave: Bool) async throws 
     try await waitUntil { !model.status.canStartNewGroup }
     #expect(throws: CoreError.self) { try sync.prepareNewGroup(deployment: deployment) }
 }
+
+@Test(arguments: [false, true]) @MainActor func syncStartsWithAnUnusedNewGroupInTheKeychain(_ readable: Bool) throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    let group = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: fixtureGroup())
+    var keys = try #require(JSONSerialization.jsonObject(with: group.credentials) as? [String: Any])
+    keys["signing"] = [Int](repeating: 9, count: 32)
+    let unused = WorkspaceSync.SavedGroup(credentials: try JSONSerialization.data(withJSONObject: keys), backup: "", creator: true, replica: true)
+    try slot.save(readable ? JSONEncoder().encode(unused) : Data([1]), as: .recoveryCandidate)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    #expect(!store.polls.isEmpty)
+}
