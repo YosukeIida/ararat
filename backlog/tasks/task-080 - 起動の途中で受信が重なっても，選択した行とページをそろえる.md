@@ -1,10 +1,10 @@
 ---
 id: TASK-080
 title: 起動の途中で受信が重なっても，選択した行とページをそろえる
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-17T14:38:40Z'
-updated_date: '2026-12-25T10:20:27Z'
+updated_date: '2026-12-27T06:35:53Z'
 labels:
   - unit:startup-receive-core
 dependencies: []
@@ -24,7 +24,7 @@ TASK-063 の直しの審査で見つかった小さい 2 点（pacepush-review-1
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 起動の途中でアーカイブと削除をまとめて受信しても，見ていた行が 1 回だけ残る
-- [ ] #2 起動時の復元中に行が置き換わっても，復元の後に新しい行のページが読み込まれる
+- [x] #2 起動時の復元中に行が置き換わっても，復元の後に新しい行のページが読み込まれる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,4 +38,6 @@ TASK-063 の直しの審査で見つかった小さい 2 点（pacepush-review-1
 - 残る問題: 復元の途中に受信が重なると，行は残って選ばれるが，クリックするまでページが空のことがある．また，復元中に別のタブを押すと，復元が終わらない道がある（前からある．コードからの判断）
 
 ��るのは #2: 復元の途中に行が置き換わると，クリックするまでページが空のことがある
+
+2026-12-27: 閉じる．残りの #2 は TASK-260（e409caf0）で直り，VM で 3 回合格した．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->

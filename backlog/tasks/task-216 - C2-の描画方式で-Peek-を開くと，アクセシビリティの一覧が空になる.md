@@ -1,10 +1,10 @@
 ---
 id: TASK-216
 title: C2 の描画方式で Peek を開くと，アクセシビリティの一覧が空になる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T04:00:42Z'
-updated_date: '2026-12-25T10:50:57Z'
+updated_date: '2026-12-27T06:35:56Z'
 labels:
   - unit:peek-c2-accessibility
 dependencies: []
@@ -33,4 +33,6 @@ TASK-215 の VM の確認（reports/verify-vm-after-sync-3.txt の手順 6）で
 - 一番ありそうな原因: C2 では Peek のカードとサイドバーを window.contentView の直下に移す（SidebarContainerView.swift:64-83）．Chromium の root が，直下の AppKit の view を一覧に出していない見込み．root の実装は Chromium の本体なので，VM で root の class と子を見るまで断定できない
 - 別に分かったこと: C2 で隠しているのは枠だけで，後ろの実際のページは一覧から隠れていない（PeekController.swift:136）
 - DeepSeek の実績（10 件目，調査）: 1 回で完了
+
+2026-12-27: Codex（peek-c2-ax）に出した．0.0.12 向け
 <!-- SECTION:NOTES:END -->

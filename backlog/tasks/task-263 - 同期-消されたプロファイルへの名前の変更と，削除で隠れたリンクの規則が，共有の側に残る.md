@@ -4,7 +4,7 @@ title: 同期-消されたプロファイルへの名前の変更と，削除で
 status: In Progress
 assignee: []
 created_date: '2026-12-26T17:28:47Z'
-updated_date: '2026-12-26T21:05:21Z'
+updated_date: '2026-12-27T06:35:55Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-256 のレビュー（reports/deleted-elsewhere-review-final.txt の「task
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 消されたプロファイルの名前の変更が送られない
+- [x] #1 消されたプロファイルの名前の変更が送られない
 - [ ] #2 削除で隠れた規則が，共有の側から消えるか，残す理由が仕様にある
 <!-- AC:END -->
 
@@ -27,4 +27,6 @@ TASK-256 のレビュー（reports/deleted-elsewhere-review-final.txt の「task
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
+
+2026-12-27: 残りは #2（返事を待つ間，隠れた規則が共有側に残る理由と期間を規約に書く）．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->

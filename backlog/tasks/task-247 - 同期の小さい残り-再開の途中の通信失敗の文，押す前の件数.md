@@ -4,7 +4,7 @@ title: '同期の小さい残り: 再開の途中の通信失敗の文，押す�
 status: In Progress
 assignee: []
 created_date: '2026-12-26T06:27:11Z'
-updated_date: '2026-12-26T21:05:20Z'
+updated_date: '2026-12-27T06:35:54Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ ordinal: 253000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 1 で，通信の失敗は通信の失敗として出て，自動でやり直す
-- [ ] #2 2 で，押す前と後の件数が同じ
+- [x] #1 1 で，通信の失敗は通信の失敗として出て，自動でやり直す
+- [x] #2 2 で，押す前と後の件数が同じ
 - [ ] #3 3 で，送信が止まらない，または待っている理由が出る
 <!-- AC:END -->
 
@@ -28,4 +28,6 @@ ordinal: 253000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: develop に統合した．合わせた形でコア 1,297，ffi 204，中継 1,108，Swift 1,617 件が合格
+
+2026-12-27: 残りは #3（回収前の同じ ID の取り込み直しで，理由の分からないまま送信が止まる）．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->

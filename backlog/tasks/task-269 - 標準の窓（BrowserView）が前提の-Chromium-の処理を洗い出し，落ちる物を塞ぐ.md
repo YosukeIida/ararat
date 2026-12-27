@@ -1,10 +1,10 @@
 ---
 id: TASK-269
 title: 標準の窓（BrowserView）が前提の Chromium の処理を洗い出し，落ちる物を塞ぐ
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T02:53:38Z'
-updated_date: '2026-12-27T04:11:00Z'
+updated_date: '2026-12-27T06:30:31Z'
 labels: []
 dependencies: []
 priority: medium
@@ -33,4 +33,6 @@ ordinal: 275000
 design の調査（読んだだけで，再現は未確認）: storage_pressure_bubble_view.cc:47，media_remoting_dialog_view.cc:49，extension_dialog_utils_views.cc:107，browser_commands.cc:1526，memory_saver_bubble_controller.cc:51，browser_commands.cc:2193（リーディングリストへの追加）．落ちないと確かめた物: Cast のダイアログ，QR コード，スポイト，downloads.setUiOptions（どれも null の確認か代わりの経路がある）．企業の管理の設定，Google へのログイン，AI の機能だけが使う箇所は，深く追っていない．
 
 2026-12-27: #1 は VM で試したが未確定（残り約 1.6% で保存は失敗し，落ちなかった．通知の経路に着いた証拠が無い）．copy-toast の調査で見つけた，一覧に無い候補は reports/copy-toast-final.txt の表
+
+2026-12-27: Codex（browserview-gaps）に出した．0.0.12 向け
 <!-- SECTION:NOTES:END -->

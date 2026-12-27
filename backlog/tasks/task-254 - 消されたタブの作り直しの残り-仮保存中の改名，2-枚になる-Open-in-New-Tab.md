@@ -4,7 +4,7 @@ title: '消されたタブの作り直しの残り: 仮保存中の改名，2 �
 status: In Progress
 assignee: []
 created_date: '2026-12-26T07:27:13Z'
-updated_date: '2026-12-26T19:06:30Z'
+updated_date: '2026-12-27T06:35:55Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,7 +19,7 @@ TASK-250 のレビュー（reports/open-window-review-final.txt の (b)1，2，4
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 1 で，ページが開いたまま 1 枚残る
+- [x] #1 1 で，ページが開いたまま 1 枚残る
 - [ ] #2 3 で，既に作り直した時は，2 枚目を作らずそのタブへ移る
 <!-- AC:END -->
 
@@ -27,4 +27,6 @@ TASK-250 のレビュー（reports/open-window-review-final.txt の (b)1，2，4
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: develop に統合した．仮保存中に改名や移動をしてもページが残る．同じ URL が開いている通知には Open in New Tab を出さない．次の候補の VM で見てから Done にする
+
+2026-12-27: 残りは #2（知らせから，もう開いているページへ移る操作）．根拠: reports/board-triage-final.txt
 <!-- SECTION:NOTES:END -->
