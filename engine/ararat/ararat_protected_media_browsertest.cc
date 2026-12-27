@@ -20,6 +20,8 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/synchronization/lock.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
@@ -36,6 +38,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/cdm_info.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -59,6 +62,7 @@ namespace {
 constexpr char kPlayer[] = "https://open.spotify.com/player";
 constexpr char kLogin[] = "https://accounts.spotify.com/login";
 constexpr char kElsewhere[] = "https://elsewhere.example/page";
+constexpr char kKept[] = "https://open.spotify.com/kept";
 
 constexpr char kPage[] = R"HTML(<!doctype html><title>page</title><body><script>
 const PLAYLIST = 'data:application/vnd.apple.mpegurl;base64,' + btoa(
@@ -144,6 +148,7 @@ struct Request {
   std::string method;
   std::string user_agent;
   std::string brands;
+  std::string mode;
 };
 
 class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
@@ -241,10 +246,11 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
     return found;
   }
 
-  void ExpectNoSafariOutside() {
+  void ExpectNoNavigationOutsideSaysSafari() {
     base::AutoLock lock(lock_);
     for (const Request& request : requests_) {
-      if (request.host != "open.spotify.com") {
+      if (request.host != "open.spotify.com" &&
+          (request.mode == "navigate" || request.mode.empty())) {
         EXPECT_NE(request.user_agent, kSafariUserAgent)
             << request.host << request.path;
       }
@@ -289,7 +295,8 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
     const GURL url = request.GetURL();
     requests_.push_back(
         {GURL("https://" + header("Host")).GetHost(), std::string(url.path()),
-         request.method_string, header("User-Agent"), header("sec-ch-ua")});
+         request.method_string, header("User-Agent"), header("sec-ch-ua"),
+         header("Sec-Fetch-Mode")});
   }
 
   static std::unique_ptr<net::test_server::HttpResponse> Respond(
@@ -306,7 +313,9 @@ class ProtectedMediaBrowserTestBase : public InProcessBrowserTest {
       return response;
     }
     response->set_content_type("text/html");
-    response->AddCustomHeader("Cache-Control", "no-store");
+    if (url.path() != GURL(kKept).path()) {
+      response->AddCustomHeader("Cache-Control", "no-store");
+    }
     response->AddCustomHeader("Access-Control-Allow-Origin", "*");
     response->set_content(kPage);
     return response;
@@ -566,7 +575,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, IntoThePlayerLoadsItAgain) {
   EXPECT_NE(To(kPlayer)[0].user_agent, kSafariUserAgent);
   EXPECT_EQ(To(kPlayer)[1].user_agent, kSafariUserAgent);
   EXPECT_EQ(tab()->GetController().GetEntryCount(), entries + 1);
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByGet) {
@@ -578,7 +587,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByGet) {
   EXPECT_FALSE(IsProtected());
   EXPECT_NE(Run("return navigator.userAgent"), kSafariUserAgent);
   EXPECT_EQ(To(kLogin).size(), 1u);
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByPost302) {
@@ -587,7 +596,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByPost302) {
   ASSERT_TRUE(WaitForUrl(kLogin));
   ASSERT_EQ(To(kLogin).size(), 1u);
   EXPECT_EQ(To(kLogin)[0].method, "GET");
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByPost307) {
@@ -599,7 +608,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, OutOfThePlayerByPost307) {
   EXPECT_EQ(Run("return location.href"), kPlayer);
   EXPECT_TRUE(IsProtected());
   EXPECT_TRUE(To(kLogin).empty());
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, IntoThePlayerByPost) {
@@ -614,15 +623,16 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, IntoThePlayerByPost) {
   EXPECT_FALSE(IsProtected());
   ASSERT_EQ(To(kPlayer).size(), 3u);
   EXPECT_EQ(To(kPlayer)[2].method, "POST");
+  EXPECT_NE(To(kPlayer)[2].user_agent, kSafariUserAgent);
   EXPECT_NE(Run("return navigator.userAgent"), kSafariUserAgent);
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, ToTheLoginPageAndBack) {
   Open(Redirect(kPlayer, 302, Redirect(kLogin, 302, kPlayer)));
   ASSERT_TRUE(base::test::RunUntil([&] { return IsProtected(); }));
   EXPECT_EQ(tab()->GetLastCommittedURL(), GURL(kPlayer));
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, FramesOfThePlayer) {
@@ -646,7 +656,7 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, FramesOfThePlayer) {
   EXPECT_EQ(To("https://open.spotify.com/frame")[0].user_agent,
             kSafariUserAgent);
   EXPECT_TRUE(IsProtected());
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
 }
 
 IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, BackForwardAndReload) {
@@ -667,7 +677,118 @@ IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest, BackForwardAndReload) {
   again.Wait();
   EXPECT_FALSE(IsProtected());
   EXPECT_NE(Run("return navigator.userAgent"), kSafariUserAgent);
-  ExpectNoSafariOutside();
+  ExpectNoNavigationOutsideSaysSafari();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
+                       WhatThePlayerFetchesSaysSafariAndItsFramesDoNot) {
+  Open(kPlayer);
+  EXPECT_EQ(Run(R"(
+    await fetch('https://elsewhere.example/fetch');
+    const image = new Image();
+    image.src = 'https://elsewhere.example/image';
+    await next(image, 'error');
+    const worker = new Worker(URL.createObjectURL(new Blob([
+        `fetch('https://elsewhere.example/worker').then(() => postMessage(1));`])));
+    await next(worker, 'message');
+    for (const url of ['https://elsewhere.example/frame',
+                       'https://accounts.spotify.com/frame']) {
+      const frame = document.createElement('iframe');
+      frame.src = url;
+      document.body.append(frame);
+      await next(frame, 'load');
+    }
+    return 'done';
+  )"), "done");
+  ASSERT_TRUE(content::ExecJs(content::ChildFrameAt(tab(), 0),
+                              "fetch('https://elsewhere.example/from-frame')"));
+  for (const char* url :
+       {"https://elsewhere.example/fetch", "https://elsewhere.example/image",
+        "https://elsewhere.example/worker"}) {
+    ASSERT_EQ(To(url).size(), 1u) << url;
+    EXPECT_NE(To(url)[0].mode, "navigate") << url;
+    EXPECT_EQ(To(url)[0].user_agent, kSafariUserAgent) << url;
+  }
+  for (const char* url : {"https://elsewhere.example/frame",
+                          "https://accounts.spotify.com/frame"}) {
+    ASSERT_EQ(To(url).size(), 1u) << url;
+    EXPECT_EQ(To(url)[0].mode, "navigate") << url;
+    EXPECT_NE(To(url)[0].user_agent, kSafariUserAgent) << url;
+  }
+  ASSERT_EQ(To("https://elsewhere.example/from-frame").size(), 1u);
+  EXPECT_NE(To("https://elsewhere.example/from-frame")[0].user_agent,
+            kSafariUserAgent);
+  ExpectNoNavigationOutsideSaysSafari();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
+                       TheBackForwardCacheKeepsThePlayer) {
+  Open(kKept);
+  ASSERT_TRUE(IsProtected());
+  ASSERT_TRUE(content::ExecJs(tab(), "window.mark = 'the same document'"));
+  Open(kElsewhere);
+  content::TestNavigationObserver back(tab());
+  tab()->GetController().GoBack();
+  back.Wait();
+  ASSERT_TRUE(content::WaitForLoadStop(tab()));
+  EXPECT_EQ(Run("return window.mark ?? 'another document'"),
+            "the same document");
+  EXPECT_EQ(Run("return navigator.userAgent"), kSafariUserAgent);
+  EXPECT_TRUE(IsProtected());
+  EXPECT_EQ(To(kKept).size(), 1u);
+  ExpectNoNavigationOutsideSaysSafari();
+}
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
+                       ABlobOfThePlayerIsNotLoadedAgain) {
+  Open(kPlayer);
+  content::TestNavigationObserver opened(tab());
+  ASSERT_TRUE(content::ExecJs(tab(), R"(
+    location.href = URL.createObjectURL(
+        new Blob(['<title>a blob</title>'], {type: 'text/html'}));
+  )"));
+  opened.Wait();
+  EXPECT_TRUE(content::WaitForLoadStop(tab()));
+  EXPECT_TRUE(tab()->GetLastCommittedURL().SchemeIsBlob());
+  EXPECT_EQ(tab()->GetTitle(), u"a blob");
+  EXPECT_FALSE(IsProtected());
+}
+
+class GoesOnAtCommit : public content::WebContentsObserver {
+ public:
+  GoesOnAtCommit(content::WebContents* contents, GURL to)
+      : content::WebContentsObserver(contents), to_(std::move(to)) {}
+
+  void RenderFrameHostChanged(content::RenderFrameHost* old_frame,
+                              content::RenderFrameHost* new_frame) override {
+    if (!gone_ && !new_frame->GetParent()) {
+      gone_ = true;
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindLambdaForTesting([this] {
+            web_contents()->GetController().LoadURL(
+                to_, content::Referrer(), ui::PAGE_TRANSITION_TYPED, "");
+          }));
+    }
+  }
+
+  bool gone() const { return gone_; }
+
+ private:
+  const GURL to_;
+  bool gone_ = false;
+};
+
+IN_PROC_BROWSER_TEST_F(ProtectedMediaRedirectTest,
+                       TheUsersNextNavigationIsNotReplacedByTheReload) {
+  Open(kElsewhere);
+  GoesOnAtCommit user(tab(), GURL(kLogin));
+  ASSERT_TRUE(content::ExecJs(
+      tab(), content::JsReplace("location.href = $1",
+                                Redirect(kElsewhere, 302, kPlayer))));
+  ASSERT_TRUE(base::test::RunUntil([&] { return user.gone(); }));
+  EXPECT_TRUE(WaitForUrl(kLogin));
+  EXPECT_EQ(To(kPlayer).size(), 1u);
+  EXPECT_EQ(To(kLogin).size(), 1u);
 }
 
 class ProtectedMediaElsewhereTest : public ProtectedMediaBrowserTestBase {

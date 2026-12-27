@@ -704,18 +704,22 @@ Compassにはこれらの上限が無い．CDMの数の32と，sessionの数の6
 
 対象は，`https://open.spotify.com`をcommitしたトップレベルの文書である．browserが，現在の文書のorigin，設定，プロファイル，再生ページを作成できるかで判定する．User-Agentの文字列は，権限の判定に使わない．CDMとプレイヤーの作成，Safariの層の実行，鍵の方式の差し替え，`skd`の認識は，同じ判定を使う．
 
+「一覧の外に，SafariのUser-Agentを送らない」は，トップレベルとiframeのnavigationの要求に適用する．対象の文書が出すsubresourceと`fetch`，その文書のdedicated workerの要求は，宛先が一覧の外でも，文書と同じ値（Safari）で送る．文書が名乗る値と，その文書の通信が名乗る値を食い違わせないためである．
+
 User-Agentの上書きが届く範囲は，場面ごとに違う．
 
 | 場面 | ソースから分かる事 | 設計 |
 | --- | --- | --- |
 | 一覧のホストへの，アドレスバーやリンクからのnavigation | 開始時に上書きを設定でき，最初の要求からSafariのヘッダーが付く（`content/browser/renderer_host/navigation_request.cc` 159:11544-11573） | 開始時に上書きを付ける |
-| 一覧の外から，転送で一覧のホストに着く | 最初の要求は通常のUser-Agentで送られている．上書きは開始時にしか設定できない（`content/public/browser/navigation_handle.h:732-734`） | commitしたURLが一覧のホストで，上書きが付いていなければ，上書きを付けて1回読み込み直す．GETのnavigationだけで行い，POSTは再送しない |
+| 一覧の外から，転送で一覧のホストに着く | 最初の要求は通常のUser-Agentで送られている．上書きは開始時にしか設定できない（`content/public/browser/navigation_handle.h:732-734`） | commitしたURLが一覧のホストで，上書きが付いていなければ，上書きを付けて1回読み込み直す．GETのnavigationだけで行い，POSTは再送しない．POSTのままの転送（307，308）は，通常のUser-AgentのPOSTとして1回だけ届き，その文書は対象にならない．読み込み直しと，下の行の新しいnavigationは，始める前に同じframeが別のnavigationを始めていたら，行わない |
 | 一覧のホストから，転送でログインのホストなど一覧の外に着く | 開始時の上書きが，転送先への要求にも使われる（`navigation_request.cc` 159:6974-6980） | 転送先が一覧の外の時は，その転送を止め，上書きなしで，転送先へのnavigationを新しく開始する．転送の後の要求がGETになる場合（GETの転送と，POSTの301，302，303）だけで行う．POSTのままの転送（307，308．`net/url_request/redirect_info.cc` 159:29-34）は，止めるだけで，再送しない．転送の途中で上書きを外す事はできないためである（`content/public/browser/navigation_handle.h` 159:732-734）．利用者には，その移動が起きなかったように見える |
-| ページから別のoriginへの`fetch` | 発行元のframeのUser-Agentが使われる（`third_party/blink/renderer/core/loader/frame_fetch_context.cc` 159:420，`:1258`） | 変えない．Spotifyのページの通信は，全部Safariを名乗る |
-| 同じサイトのiframe | 同じprocessのframeは，main frameと同じくSafariを名乗る（`content/renderer/render_frame_impl.cc:5068-5084`） | Safariの層は入れない．対象はトップレベルの文書だけである．navigationのヘッダーは，一覧のホストのiframeだけSafariにする |
+| ページから別のoriginへの`fetch`とsubresource | 発行元のframeのUser-Agentが使われる（`third_party/blink/renderer/core/loader/frame_fetch_context.cc` 159:420，`:1258`） | 変えない．Spotifyのページの通信は，全部Safariを名乗る |
+| 同じサイトのiframe | 同じprocessのframeは，main frameと同じくSafariを名乗る（`content/renderer/render_frame_impl.cc:5068-5084`） | Safariの層は入れない．対象はトップレベルの文書だけである．navigationのヘッダーは，一覧のホストのiframeだけSafariにする．JavaScriptから見える値と，そのframeのsubresourceは，main frameの値のままである |
 | 別サイトのiframe | JavaScriptから見えるUser-Agentは変わらない．navigationのHTTPのヘッダーは，何もしなければ，main frameの値（Safari）を引き継ぐ（`content/browser/renderer_host/navigator.cc` 159:1387） | Safariの層は入れない．鍵の方式も変えない．navigationの開始の時に上書きを外し，Chromiumのヘッダーで送る．iframeの転送も，main frameと同じthrottleで止めて新しく開始する |
 | Dedicated Worker | 作成元のUser-Agentを引き継ぐ（`third_party/blink/renderer/core/workers/dedicated_worker.cc` 159:551-552） | 変えない |
 | Shared WorkerとService Worker | workerの作成の時に，browserの通常のUser-Agentが渡される（`content/browser/worker_host/shared_worker_host.cc` 159:483-488，`content/browser/service_worker/service_worker_version.cc` 159:2895-2897） | 変えない．ページはSafari，workerはChromiumを名乗る食い違いが残る．Compassも同じである |
+| back/forward cacheからの復帰 | 文書は作り直されず，要求も出ない | 上書きを変えず，読み込み直さない．対象の文書は，対象のまま戻る |
+| 対象の文書が作成した`blob:`の文書 | originは対象の文書と同じだが，サーバーへの要求は無い | 対象にしない．判定はcommitしたURLとoriginの両方で行う．読み込み直すと，元の文書と一緒に`blob:`が消えていて，エラーになる |
 | HTTPのキャッシュ，Cache Storage | User-Agentを変えても，前の応答が無効になるとは限らない | 自動では消さない．段階3で，Spotifyを使った事があるプロファイルでも確認する |
 | ほかのサイトに埋め込まれたSpotify | main frameが一覧のホストでない | 変えない |
 
@@ -822,7 +826,7 @@ Araratの描画（C1，タブのviewをページのカードに置く方式．`d
 | 接続先 | WebKitは通信しない．browserが取得するのは，許可するホストのhttpsのURLだけで，要求は4.1節の6の値に固定する．手元のアドレスとプロキシ経由の接続には，HTTPの要求を送らない | 2 |
 | 区間の受け渡し | 範囲はbrowserが決め，応答の範囲と長さを検査する．取り消されたtaskには何も返さない（4.1節の4と5） | 2 |
 | 鍵の要求の対応 | 現在の世代の鍵の要求に，番号と初期化データの両方で当てはまらないsessionを作成しない（3.6節の決まり8） | 1 |
-| User-Agent | 一覧の外のホストに，SafariのUser-Agentを送らない．POSTのままの転送は止める（5.1節） | 1 |
+| User-Agent | 一覧の外のホストへの，トップレベルとiframeのnavigationで，SafariのUser-Agentを送らない．一覧の中から外への，POSTのままの転送は止める（5.1節） | 1 |
 | ディスクに残さない | WebKitは非永続のdata storeだけを使い，アプリを終了すると消える．区間は，ChromiumのHTTPキャッシュに入れない．段階3は，専用のユーザーデータのディレクトリで行う | 2，3 |
 | 記録 | 内容を記録に出さない（4.4節） | 1 |
 | 上限 | 4.5節の表 | 1 |

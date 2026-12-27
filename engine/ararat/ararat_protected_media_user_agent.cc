@@ -5,6 +5,7 @@
 #include "ararat/core/ararat_protected_media_user_agent.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <set>
 #include <utility>
@@ -40,14 +41,18 @@ class ProtectedMediaTab
   }
 
   void Restart(content::NavigationHandle& handle) {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&ProtectedMediaTab::Load, weak_factory_.GetWeakPtr(),
+    UnlessTheFrameGoesOn(
+        handle,
+        base::BindOnce(&ProtectedMediaTab::Load, base::Unretained(this),
                        content::OpenURLParams::FromNavigationHandle(&handle)));
   }
 
   void DidStartNavigation(content::NavigationHandle* handle) override {
-    if (handle->IsSameDocument() || handle->IsServedFromBackForwardCache()) {
+    if (handle->IsSameDocument()) {
+      return;
+    }
+    latest_[handle->GetFrameTreeNodeId()] = handle->GetNavigationId();
+    if (handle->IsServedFromBackForwardCache()) {
       return;
     }
     const bool protect = Protects(handle);
@@ -66,23 +71,27 @@ class ProtectedMediaTab
   void DidFinishNavigation(content::NavigationHandle* handle) override {
     const bool overridden = overridden_.erase(handle->GetNavigationId());
     if (!handle->HasCommitted() || handle->IsSameDocument() ||
+        handle->IsServedFromBackForwardCache() ||
         !handle->IsInPrimaryMainFrame()) {
       return;
     }
     content::RenderFrameHost* frame = handle->GetRenderFrameHost();
     const bool reload = !std::exchange(reloaded_, false);
     if (handle->IsErrorPage() || !Allowed() ||
+        !IsProtectedMediaUrl(handle->GetURL()) ||
         !IsProtectedMediaOrigin(frame->GetLastCommittedOrigin())) {
       return;
     }
     if (overridden) {
       ProtectedMediaDocument::CreateForCurrentDocument(frame);
     } else if (reload && !handle->IsPost()) {
-      reloaded_ = true;
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&ProtectedMediaTab::Reload,
-                                    weak_factory_.GetWeakPtr()));
+      UnlessTheFrameGoesOn(*handle, base::BindOnce(&ProtectedMediaTab::Reload,
+                                                   base::Unretained(this)));
     }
+  }
+
+  void FrameDeleted(content::FrameTreeNodeId frame) override {
+    latest_.erase(frame);
   }
 
  private:
@@ -109,19 +118,37 @@ class ProtectedMediaTab
                   : handle->IsInPrimaryMainFrame();
   }
 
+  void UnlessTheFrameGoesOn(content::NavigationHandle& handle,
+                            base::OnceClosure action) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<ProtectedMediaTab> tab,
+               content::FrameTreeNodeId frame, int64_t navigation,
+               base::OnceClosure action) {
+              if (tab) {
+                auto it = tab->latest_.find(frame);
+                if (it != tab->latest_.end() && it->second == navigation) {
+                  std::move(action).Run();
+                }
+              }
+            },
+            weak_factory_.GetWeakPtr(), handle.GetFrameTreeNodeId(),
+            handle.GetNavigationId(), std::move(action)));
+  }
+
   void Load(content::OpenURLParams params) {
-    if (web_contents()->UnsafeFindFrameByFrameTreeNodeId(
-            params.frame_tree_node_id)) {
-      web_contents()->GetController().LoadURLWithParams(
-          content::NavigationController::LoadURLParams(params));
-    }
+    web_contents()->GetController().LoadURLWithParams(
+        content::NavigationController::LoadURLParams(params));
   }
 
   void Reload() {
+    reloaded_ = true;
     web_contents()->GetController().Reload(content::ReloadType::NORMAL,
                                            /*check_for_repost=*/false);
   }
 
+  std::map<content::FrameTreeNodeId, int64_t> latest_;
   std::set<int64_t> overridden_;
   bool reloaded_ = false;
   base::WeakPtrFactory<ProtectedMediaTab> weak_factory_{this};
