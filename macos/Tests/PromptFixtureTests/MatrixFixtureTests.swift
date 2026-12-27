@@ -2036,7 +2036,7 @@ func standaloneNewTabReopensWhenSelectedAtRelaunch() async throws {
     let engine = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "restore", card: NSView(), session: session)
     let (fake, host) = matrixFake()
     let url = "chrome://newtab/"
-    let saved = try session.queue.sync { try #require(session.store?.createTab(windowId: "restore", url: url)) }
+    let saved = try session.queue.sync { try #require(try session.store?.createTab(windowId: "restore", url: url)) }
     let item = try #require(saved.selectedId)
     let rows = saved.spaces.flatMap(\.today)
     #expect(rows.contains { $0.id == item && $0.url == url })
