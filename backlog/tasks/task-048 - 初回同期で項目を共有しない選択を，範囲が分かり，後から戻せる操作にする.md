@@ -4,9 +4,8 @@ title: 初回同期で項目を共有しない選択を，範囲が分かり，�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-27T15:49:17Z'
-labels:
-  - hold:vm
+updated_date: '2026-12-27T16:17:53Z'
+labels: []
 dependencies: []
 priority: medium
 type: enhancement
@@ -55,4 +54,6 @@ TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開
 2026-12-27: 止める 2 件を直した（87864313，94f11732．core 1,339 合格）．2 回目のレビュー中（keep-local-review-2）
 
 2026-12-28: 2 回目のレビューで止める 1 件（この Mac だけのペインの幅が同期で 50% に戻る．公開済みの版には無い）．286 と 1 つの branch（pstack/rejoin-keep-local/work）にまとめた．指示書は envelopes/pstack/private-pane-width.md．保留: 0.0.12 の VM の全検査（時間を測る項目がある）が終わるまで出さない
+
+2026-12-28: Codex（private-pane-width）に幅とアーカイブの直しを出した．TASK-286 と同じ branch
 <!-- SECTION:NOTES:END -->
