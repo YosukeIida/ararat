@@ -1,10 +1,10 @@
 ---
 id: TASK-171
 title: 危険なサイトとダウンロードの確認方法を決める
-status: In Progress
+status: Blocked
 assignee: []
 created_date: '2026-12-24T02:03:41Z'
-updated_date: '2026-12-27T13:20:03Z'
+updated_date: '2026-12-27T13:30:29Z'
 labels: []
 dependencies: []
 priority: medium
@@ -29,4 +29,6 @@ docs/architecture.md:154,316,389 は，URL とダウンロードの評判の確�
 2026-12-27: ownerの指示でMediumに上げた（designが選んだ）．Stableの前に扱う決定だったが，Stableは公開済み．先に#1の比較だけを進め，情報源はownerが選ぶ
 
 2026-12-27: #1 の比較だけを Claude（safe-browsing-options）に出した．情報源は owner が選ぶ
+
+2026-12-27: #1 の比較ができた（docs/reviews/2026-12-27-safe-browsing-options.ja.md）．勧め: Google Safe Browsing v5 の，端末に一覧を置く方式．API キーを使わないという 2026-12-05 の決定を変えることになる．owner の決定待ち
 <!-- SECTION:NOTES:END -->
