@@ -4,7 +4,7 @@ title: ほかの Mac も復旧フレーズも無い Mac で，同期を始め直
 status: In Progress
 assignee: []
 created_date: '2026-12-23T00:31:40Z'
-updated_date: '2026-12-27T04:52:08Z'
+updated_date: '2026-12-27T07:09:29Z'
 labels: []
 dependencies: []
 priority: medium
@@ -37,4 +37,6 @@ Stable の条件（決定 252）．別の Mac へデータを移して同期の�
 2026-12-27: owner の決定: 運用者が中継の世代を変え，アプリの「新しい同期グループを始める」で，この Mac に見えているタブを全部引き継ぐ．古い交代の証明を隠された写しの偽の題名は，利用者の確認の上で通ることを許す（#4 の後半はこの場面だけ緩める）．本番の中継の世代の変更は，使う時に owner の承認を別に取る
 
 2026-12-27: 実装とレビュー 3 回が済んだ（pstack/new-group-review-3/work）．Swift 1,636，中継 1,120，Rust の全件が合格．0.0.12 に入れる．develop にはまだ入れていない．残り: 統合の後の VM の確認
+
+2026-12-27: 271（簡単な始め方）と統合し，レビュー合格．はじめての作成でも，送る前に申請と鍵を保存する．0.0.12 の束（pstack/new-group-merge-review/work）に入った．残り: 束の全試験，VM
 <!-- SECTION:NOTES:END -->

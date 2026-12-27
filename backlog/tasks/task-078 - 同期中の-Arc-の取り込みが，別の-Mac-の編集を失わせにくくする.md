@@ -4,7 +4,7 @@ title: 同期中の Arc の取り込みが，別の Mac の編集を失わせに
 status: In Progress
 assignee: []
 created_date: '2026-12-17T12:53:50Z'
-updated_date: '2026-12-27T06:35:56Z'
+updated_date: '2026-12-27T07:09:29Z'
 labels: []
 dependencies: []
 priority: low
@@ -27,4 +27,6 @@ ordinal: 84000
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: Codex（import-race）に出した．0.0.12 向け
+
+2026-12-27: 直しが届いた（3b91da12．docs/reviews/2026-12-27-import-race.ja.md）．0.0.12 の束に入った．残り: Swift の試験，VM
 <!-- SECTION:NOTES:END -->
