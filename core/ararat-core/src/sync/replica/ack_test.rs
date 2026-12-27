@@ -1911,6 +1911,136 @@ fn install_rejoin(
 }
 
 #[test]
+fn repair_keeps_private_rows_through_retry_and_rejoin() -> Result<()> {
+    use crate::storage::Store;
+    use crate::sync::store::local_keys;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    store.write_confirmed(first_join_workspace().to_ops())?;
+    let mut choices = crate::sync::initial::Choices::default();
+    choices.keep_local.extend([Key::v1("space", "home"), Key::v1("item", "folder"), Key::v1("item", "one")]);
+    let first = install_rejoin(&store, dir.path(), Map::default(), State::default(), choices)?;
+    let tab = Key::v1("item", &first.mapping.id("one"));
+    drop(store);
+    let db = Connection::open(&path)?;
+    db.execute_batch("UPDATE sync_replica SET image=x'ff';
+        INSERT INTO sync_local_key VALUES ('item','gone');
+        CREATE TRIGGER interrupt BEFORE DELETE ON sync_pair_anchor BEGIN SELECT RAISE(ABORT,'stop'); END;
+        INSERT INTO sync_pair_anchor VALUES (x'01',x'02',x'03');")?;
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    assert_eq!(store.replica_damage(None)?, Some(LocalDamage::State));
+    assert!(store.repair_replica(None, LocalDamage::State).is_err());
+    assert!(local_keys(&db)?.contains(&tab));
+    db.execute_batch("DROP TRIGGER interrupt")?;
+    assert!(store.repair_replica(None, LocalDamage::State)?);
+    drop(store);
+    let (store, _) = Store::open_pinned(&path, None, pins.clone()).unwrap();
+    assert_eq!(local_keys(&db)?, first.local_only);
+    assert!(store.repair_replica(None, LocalDamage::State)?);
+    *pins.0.lock().unwrap() = None;
+    let preflight = store.creation_preflight(None, &Default::default())?;
+    assert_eq!(preflight.choices.keep_local, first.local_only);
+    let backup = dir.path().join("review.sqlite");
+    store.sync_backup(backup.clone())?;
+    let client = Client::new(&Clocked, "https://relay.example", [42; 16], [43; 16], Zeroizing::new(A))?;
+    let (_, directory, pin) = initial();
+    let creator = Creator { pairing: None, pin, directory, map: Map::default(), state: State::default(), group: [42; 16], client: &client };
+    let review = creator.preview(&backup, &Default::default())?;
+    assert_eq!(review.choices.keep_local, first.local_only);
+    assert_eq!(review.review()?["saved_local"].as_array().unwrap().len(), 3);
+    assert_eq!(review.added.iter().filter(|key| key.kind == "item").count(), 1);
+    let mut choices = review.choices;
+    assert!(choices.keep_local.remove(&tab));
+    let shared = creator.preview(&backup, &choices)?;
+    assert!(shared.added.contains(&tab));
+    creator.install(&store, &backup, &choices, shared.approved_content)?;
+    assert_eq!(local_keys(&db)?, shared.local_only);
+    Ok(())
+}
+
+#[test]
+fn repair_keeps_the_private_tab_when_the_replica_survives() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+    store.write_confirmed(first_join_workspace().to_ops())?;
+    let mut choices = crate::sync::initial::Choices::default();
+    choices.keep_local.insert(Key::v1("item", "one"));
+    let first = install_rejoin(&store, dir.path(), Map::default(), State::default(), choices)?;
+    let writer = store.with_replica(|mac| Ok(mac.image.pin.stored.local))?;
+    drop(store);
+    let db = Connection::open(&path)?;
+    db.execute("UPDATE sync_replica SET anchor=x'ff'", [])?;
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    db.execute("INSERT INTO sync_local_key VALUES ('item','gone')", [])?;
+    for (damage, credential) in [(LocalDamage::Position, Some(writer)), (LocalDamage::Membership, None)] {
+        assert_eq!(store.replica_damage(credential)?, Some(damage));
+        store.repair_replica(credential, damage)?;
+        assert!(store.replica_active());
+        let mut expected = first.local_only.clone();
+        if damage == LocalDamage::Position { expected.insert(Key::v1("item", "gone")); }
+        assert_eq!(super::super::store::local_keys(&db)?, expected);
+        assert_eq!(store.creation_preflight(None, &Default::default())?.choices.keep_local, first.local_only);
+    }
+    Ok(())
+}
+
+#[test]
+fn repair_keeps_exclusions_when_an_interrupted_pairing_is_cancelled() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("a.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    store.write_confirmed(first_join_workspace().to_ops())?;
+    let db = Connection::open(&path)?;
+    db.execute_batch("INSERT INTO sync_local_key VALUES ('item','one');
+        INSERT INTO legacy_sync_notice VALUES (1);
+        CREATE TRIGGER interrupt BEFORE DELETE ON legacy_sync_notice BEGIN SELECT RAISE(ABORT,'stop'); END;")?;
+    assert!(install_rejoin(&store, dir.path(), Map::default(), State::default(), Default::default()).is_err());
+    let device = store.pending_replica_installation()?.unwrap();
+    store.cancel_replica_pairing(device)?;
+    store.cancel_replica_pairing(device)?;
+    let review = store.creation_preflight(None, &Default::default())?;
+    assert_eq!(review.choices.keep_local.len(), 1);
+    assert_eq!(review.added.iter().filter(|key| key.kind == "item").count(), 3);
+    Ok(())
+}
+
+#[test]
+fn repair_shows_private_choices_when_exclusions_are_unreadable() -> Result<()> {
+    for corruption in [
+        "INSERT INTO sync_local_key VALUES ('item',x'ff')",
+        "INSERT INTO sync_local_key VALUES (CAST(x'ff' AS TEXT),'one')",
+        "INSERT INTO sync_local_key VALUES ('unknown','one')",
+        "INSERT INTO sync_local_key VALUES ('item','')",
+        "DROP TABLE sync_local_key",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a.sqlite");
+        let pins = std::sync::Arc::new(Pins::default());
+        let (store, _) = crate::storage::Store::open_pinned(&path, None, pins.clone()).unwrap();
+        store.write_confirmed(first_join_workspace().to_ops())?;
+        *pins.0.lock().unwrap() = Some(vec![1]);
+        Connection::open(&path)?.execute(corruption, [])?;
+        assert!(store.repair_replica(None, LocalDamage::State)?);
+        assert!(store.repair_replica(None, LocalDamage::State)?);
+        *pins.0.lock().unwrap() = None;
+        let review = store.creation_preflight(None, &Default::default())?;
+        assert!(!review.added.iter().any(|key| matches!(key.kind.as_str(), "item" | "space")));
+        assert!(review.review()?["saved_local"].as_array().unwrap().iter().any(|row| row["key"]["id"] == "extra"));
+        let mut choices = review.choices;
+        assert!(choices.keep_local.remove(&Key::v1("space", "extra")));
+        let next = store.creation_preflight(None, &choices)?;
+        assert!(next.review()?["saved_local"].as_array().unwrap().iter().any(|row| row["key"]["id"] == "one"));
+        assert!(!next.added.iter().any(|key| key.kind == "item"));
+    }
+    Ok(())
+}
+
+#[test]
 fn rejoin_keeps_private_rows_until_included_again() -> Result<()> {
     use crate::sync::store::local_keys;
     let dir = tempfile::tempdir()?;
@@ -3392,6 +3522,7 @@ fn first_join_keeps_the_tree_when_one_split_pane_is_archived() -> Result<()> {
 
 mod kept_profile;
 mod rejoin_splits;
+mod repair;
 
 #[test]
 fn rejoin_restored_split_after_one_pane_moved_and_space_disappeared() -> Result<()> {

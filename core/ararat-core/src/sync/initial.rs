@@ -541,8 +541,10 @@ fn preview_state(
         None => records::project(local)?,
     };
     choices.keep_local.retain(|key| source.contains_key(key));
+    let is_split = |key: &Key| key.kind == "item"
+        && local.items.get(&key.id).is_some_and(|item| matches!(item.kind, ItemKind::Split { .. }));
     let defaults: BTreeSet<_> = saved_local.iter()
-        .filter(|key| key.kind != "last_selected" && source.contains_key(*key))
+        .filter(|key| key.kind != "last_selected" && !is_split(key) && source.contains_key(*key))
         .cloned().collect();
     let mut deleted: BTreeSet<_> = remote
         .winning()

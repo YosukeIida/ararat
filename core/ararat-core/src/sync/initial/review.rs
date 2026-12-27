@@ -568,7 +568,10 @@ impl Preview {
                 && row["kind"]["type"] != "split"
                 && !row["profile"].as_str().is_some_and(|id| self.original_exclusions.contains(&Key::v1("profile_name", id)))
                 && !local.owner.get(&key.id).is_some_and(|id| self.original_exclusions.contains(&Key::v1("space", id)))
-                && !row["membership"]["parent"].as_str().is_some_and(|id| self.original_exclusions.contains(&Key::v1("item", id)))
+                && !row["membership"]["parent"].as_str().and_then(|id| {
+                    let parent = local.get("item", id);
+                    if parent["kind"]["type"] == "split" { parent["membership"]["parent"].as_str() } else { Some(id) }
+                }).is_some_and(|id| self.original_exclusions.contains(&Key::v1("item", id)))
             {
                 saved_local.push(json!({"key":key, "name":local.addition(key)}));
             }
