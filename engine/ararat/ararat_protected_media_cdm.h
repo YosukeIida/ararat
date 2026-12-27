@@ -1,14 +1,14 @@
 // Copyright 2026 The Compass Authors. BSD-3-Clause; see third_party/compass/LICENSE.
 // Derived from Compass 647cb87e, media/webkit/browser/webkit_cdm.{h,cc}.
 // Changes: the CDM never holds the page; the browser names the sessions; a session
-// needs a key request of the current load; only "skd", and no server certificate;
-// sizes and counts have limits.
+// names the key request it answers, which must be of the current load; only "skd", and
+// no server certificate; sizes, counts and the order of calls are checked.
 
 #ifndef ARARAT_ARARAT_PROTECTED_MEDIA_CDM_H_
 #define ARARAT_ARARAT_PROTECTED_MEDIA_CDM_H_
 
 #include <cstdint>
-#include <set>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,11 +62,13 @@ class ProtectedMediaCdm : public media::mojom::ContentDecryptionModule {
                      RemoveSessionCallback callback) override;
 
  private:
+  enum class Session { kCreating, kUsable };
+
   const raw_ref<ProtectedMediaDocument> document_;
   const base::UnguessableToken id_;
   mojo::Receiver<media::mojom::ContentDecryptionModule> receiver_;
   mojo::AssociatedRemote<media::mojom::ContentDecryptionModuleClient> client_;
-  std::set<std::string> sessions_;
+  std::map<std::string, Session> sessions_;
 };
 
 }  // namespace ararat

@@ -92,24 +92,20 @@ ProtectedMediaCdm::ProtectedMediaCdm(
 ProtectedMediaCdm::~ProtectedMediaCdm() = default;
 
 bool ProtectedMediaCdm::HasSession(const std::string& session) const {
-  return sessions_.contains(session);
+  auto it = sessions_.find(session);
+  return it != sessions_.end() && it->second == Session::kUsable;
 }
 
 void ProtectedMediaCdm::CloseSessions() {
-  for (const std::string& session : std::exchange(sessions_, {})) {
-    if (client_) {
-      client_->OnSessionClosed(session,
-                               media::CdmSessionClosedReason::kInternalError);
-    }
+  for (const auto& [session, state] : std::exchange(sessions_, {})) {
+    client_->OnSessionClosed(session,
+                             media::CdmSessionClosedReason::kInternalError);
   }
 }
 
 void ProtectedMediaCdm::OnPageMessage(std::string_view op,
                                       const std::string& session,
                                       const base::DictValue& message) {
-  if (!client_) {
-    return;
-  }
   if (op == "message") {
     const std::string* data = message.FindString("data");
     if (std::optional<std::vector<uint8_t>> bytes =
@@ -127,17 +123,17 @@ void ProtectedMediaCdm::OnPageMessage(std::string_view op,
         0));
     client_->OnSessionKeysChange(session, usable, std::move(keys));
   } else if (op == "closed") {
-    const std::string closed = session;
-    sessions_.erase(closed);
-    client_->OnSessionClosed(closed, media::CdmSessionClosedReason::kClose);
+    sessions_.erase(session);
+    client_->OnSessionClosed(session, media::CdmSessionClosedReason::kClose);
   }
 }
 
 void ProtectedMediaCdm::SetClient(
     mojo::PendingAssociatedRemote<media::mojom::ContentDecryptionModuleClient>
         client) {
-  client_.reset();
-  client_.Bind(std::move(client));
+  if (!client_) {
+    client_.Bind(std::move(client));
+  }
 }
 
 void ProtectedMediaCdm::SetServerCertificate(
@@ -171,6 +167,10 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
     std::move(callback).Run(Failure(Exception::TYPE_ERROR), "");
     return;
   }
+  if (!client_) {
+    std::move(callback).Run(Failure(Exception::INVALID_STATE_ERROR), "");
+    return;
+  }
   if (sessions_.size() >= kMaxSessions ||
       !document_->HasRoomFor(init_data.size())) {
     std::move(callback).Run(Failure(Exception::QUOTA_EXCEEDED_ERROR), "");
@@ -181,7 +181,7 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
     return;
   }
   const std::string session = document_->NextSessionId();
-  sessions_.insert(session);
+  sessions_.emplace(session, Session::kCreating);
   document_->Request(
       base::DictValue()
           .Set("op", "create")
@@ -195,6 +195,7 @@ void ProtectedMediaCdm::CreateSessionAndGenerateRequest(
           [](ProtectedMediaCdm* cdm, std::string session,
              CreateSessionAndGenerateRequestCallback callback, bool done) {
             if (done) {
+              cdm->sessions_[session] = Session::kUsable;
               std::move(callback).Run(Success(), session);
               return;
             }
@@ -241,13 +242,12 @@ void ProtectedMediaCdm::UpdateSession(const std::string& session_id,
 
 void ProtectedMediaCdm::CloseSession(const std::string& session_id,
                                      CloseSessionCallback callback) {
-  if (sessions_.erase(session_id)) {
+  if (HasSession(session_id)) {
+    sessions_.erase(session_id);
     document_->Post(
         base::DictValue().Set("op", "close").Set("session", session_id));
-    if (client_) {
-      client_->OnSessionClosed(session_id,
-                               media::CdmSessionClosedReason::kClose);
-    }
+    client_->OnSessionClosed(session_id,
+                             media::CdmSessionClosedReason::kClose);
   }
   std::move(callback).Run(Success());
 }

@@ -19,6 +19,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/test_renderer_host.h"
 #include "media/base/cdm_promise.h"
@@ -367,6 +368,117 @@ TEST_F(ProtectedMediaBrowserTest, ALostCdmClosesItsSessionsAndFailsItsRequests) 
   EXPECT_EQ(answers, 1);
 }
 
+TEST_F(ProtectedMediaBrowserTest, ALostPlayerGivesItsWaitingRequestsBack) {
+  pages_.silent = {"seek"};
+  auto cdm = CreateCdm();
+  auto player = Load();
+  for (int i = 0; i < 64; ++i) {
+    player->remote->Seek(base::Seconds(i), base::DoNothing());
+  }
+  Settle();
+  EXPECT_EQ(cdm->Create(SessionData("skd://key-1")).first->exception,
+            Exception::QUOTA_EXCEEDED_ERROR);
+  player.reset();
+  Settle();
+  EXPECT_TRUE(cdm->Create(SessionData("skd://key-1")).first->success);
+}
+
+TEST_F(ProtectedMediaBrowserTest, AReplacedPlayerHearsThatItsSeekFailed) {
+  pages_.silent = {"seek"};
+  auto first = Load();
+  std::vector<bool> answers;
+  first->remote->Seek(base::Seconds(5),
+                      base::BindLambdaForTesting(
+                          [&](bool done) { answers.push_back(done); }));
+  Settle();
+  auto second = Load();
+  EXPECT_EQ(answers, std::vector<bool>{false});
+  EXPECT_EQ(first->errors, 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, ACdmListensToItsFirstClientOnly) {
+  base::test::TestFuture<
+      mojo::PendingRemote<media::mojom::ContentDecryptionModule>,
+      media::mojom::CdmContextPtr>
+      future;
+  host_->CreateCdm(future.GetCallback());
+  mojo::Remote<media::mojom::ContentDecryptionModule> silent(
+      std::move(std::get<0>(future.Take())));
+  auto player = Load();
+  base::test::TestFuture<CdmPromiseResultPtr, const std::string&> created;
+  silent->CreateSessionAndGenerateRequest(
+      media::CdmSessionType::kTemporary, media::EmeInitDataType::SKD,
+      SessionData("skd://key-1"), created.GetCallback());
+  EXPECT_EQ(created.Get<0>()->exception, Exception::INVALID_STATE_ERROR);
+  EXPECT_FALSE(created.Get<0>()->success);
+  EXPECT_EQ(pages_.Count("create"), 0);
+
+  auto cdm = CreateCdm();
+  auto late = CreateCdm();
+  late->client.reset();
+  cdm->remote->SetClient(late->client.BindNewEndpointAndPassRemote());
+  EXPECT_TRUE(cdm->Create(SessionData("skd://key-1")).first->success);
+  Settle();
+  EXPECT_EQ(cdm->messages.size(), 1u);
+  EXPECT_TRUE(late->messages.empty());
+}
+
+TEST_F(ProtectedMediaBrowserTest, ASessionIsUsableOnceItsRequestIsAnswered) {
+  pages_.silent = {"create"};
+  auto cdm = CreateCdm();
+  auto player = Load();
+  base::test::TestFuture<CdmPromiseResultPtr, const std::string&> created;
+  cdm->remote->CreateSessionAndGenerateRequest(
+      media::CdmSessionType::kTemporary, media::EmeInitDataType::SKD,
+      SessionData("skd://key-1"), created.GetCallback());
+  Settle();
+  const base::DictValue request = pages_.Last("create").Clone();
+  const std::string session = *request.FindString("session");
+  EXPECT_FALSE(cdm->Update(session, Bytes("early"))->success);
+  EXPECT_TRUE(cdm->Close(session)->success);
+  pages_.Send(base::DictValue().Set("op", "message").Set("session", session).Set(
+      "data", base::Base64Encode("early")));
+  pages_.Send(base::DictValue().Set("op", "closed").Set("session", session));
+  Settle();
+  EXPECT_EQ(pages_.Count("update"), 0);
+  EXPECT_EQ(pages_.Count("close"), 0);
+  EXPECT_TRUE(cdm->messages.empty());
+  EXPECT_TRUE(cdm->closed.empty());
+
+  pages_.Send(base::DictValue()
+                  .Set("op", "reply")
+                  .Set("seq", request.FindInt("seq").value())
+                  .Set("ok", true));
+  EXPECT_TRUE(created.Get<0>()->success);
+  EXPECT_EQ(created.Get<1>(), session);
+  EXPECT_TRUE(cdm->Update(session, Bytes("ckc"))->success);
+}
+
+class ProtectedMediaHiddenDocumentTest : public ProtectedMediaBrowserTest {
+ public:
+  ProtectedMediaHiddenDocumentTest() {
+    cache_.InitWithFeaturesAndParameters(
+        content::GetDefaultEnabledBackForwardCacheFeaturesForTesting(),
+        content::GetDefaultDisabledBackForwardCacheFeaturesForTesting());
+  }
+
+ private:
+  base::test::ScopedFeatureList cache_;
+};
+
+TEST_F(ProtectedMediaHiddenDocumentTest, GetsNoPlayerAndNoKeys) {
+  content::RenderFrameHost* hidden = main_rfh();
+  NavigateAndCommit(GURL("https://elsewhere.example/"));
+  ASSERT_NE(main_rfh(), hidden);
+  ASSERT_TRUE(host_.is_connected());
+  base::test::TestFuture<bool> is_protected;
+  host_->IsProtectedDocument(is_protected.GetCallback());
+  EXPECT_FALSE(is_protected.Get());
+  EXPECT_FALSE(CreateCdm());
+  EXPECT_FALSE(Load()->remote.is_connected());
+  EXPECT_EQ(pages_.created(), 0);
+}
+
 TEST_F(ProtectedMediaBrowserTest, TheEndOfWebKitFailsEverythingOnceAndReloads) {
   auto cdm = CreateCdm();
   auto player = Load();
@@ -630,13 +742,76 @@ TEST_F(ProtectedMediaBrowserTest, APageThatIsNotReadyQueues64Messages) {
 TEST_F(ProtectedMediaBrowserTest, APageThatIsNotReadyQueuesTwoMegabytes) {
   pages_.ready_at_once = false;
   const std::string prefix = kPlaylist;
-  const std::string url = prefix + std::string(1024 * 1024 - prefix.size(), 'a');
-  auto first = Load(url);
-  auto second = Load(url);
+  auto cdm = CreateCdm();
+  auto player =
+      Load(prefix + std::string(1024 * 1024 - prefix.size(), 'a'));
+  const std::string request = "skd://more";
+  const std::string padding(64 * 1024 - SessionData(request).size(), 'a');
+  auto create = [&](uint32_t number) {
+    pages_.Send(base::DictValue()
+                    .Set("op", "needkey")
+                    .Set("generation", 1)
+                    .Set("data", base::Base64Encode(request)));
+    Settle();
+    cdm->remote->CreateSessionAndGenerateRequest(
+        media::CdmSessionType::kTemporary, media::EmeInitDataType::SKD,
+        SessionData(request + padding, number), base::DoNothing());
+    Settle();
+  };
+  for (uint32_t number = 1; number <= 16; ++number) {
+    create(number);
+  }
   EXPECT_TRUE(pages_.alive());
-  auto third = Load();
+  create(17);
   EXPECT_FALSE(pages_.alive());
-  EXPECT_EQ(third->errors, 1);
+  EXPECT_EQ(player->errors, 1);
+}
+
+TEST_F(ProtectedMediaBrowserTest, OnlyTheLastLoadReachesAPageThatWasNotReady) {
+  pages_.ready_at_once = false;
+  const std::string prefix = kPlaylist;
+  std::unique_ptr<Player> player;
+  for (int i = 0; i < 65; ++i) {
+    player = Load(prefix + std::string(1024 * 1024 - prefix.size(), 'a'));
+    player->remote->SetRate(1);
+    player->remote->Seek(base::Seconds(1), base::DoNothing());
+    Settle();
+  }
+  auto last = Load(prefix + "last");
+  ASSERT_TRUE(pages_.alive());
+  EXPECT_EQ(pages_.created(), 1);
+  EXPECT_EQ(last->errors, 0);
+
+  pages_.MakeReady();
+  Settle();
+  EXPECT_EQ(pages_.Count("load"), 1);
+  EXPECT_EQ(*pages_.Last("load").FindString("url"), prefix + "last");
+  EXPECT_EQ(pages_.Count("rate"), 0);
+  EXPECT_EQ(pages_.Count("seek"), 0);
+  EXPECT_EQ(last->key_requests.size(), 1u);
+}
+
+TEST_F(ProtectedMediaBrowserTest, AnUnansweredSessionEndsWithItsOwnLoad) {
+  pages_.silent = {"create"};
+  auto cdm = CreateCdm();
+  auto first = Load();
+  int refused = 0;
+  cdm->remote->CreateSessionAndGenerateRequest(
+      media::CdmSessionType::kTemporary, media::EmeInitDataType::SKD,
+      SessionData("skd://key-1"),
+      base::BindLambdaForTesting(
+          [&](CdmPromiseResultPtr result, const std::string& session) {
+            EXPECT_FALSE(result->success);
+            ++refused;
+          }));
+  Settle();
+  auto second = Load();
+  EXPECT_EQ(refused, 1);
+  EXPECT_EQ(pages_.Count("close"), 1);
+  EXPECT_EQ(*pages_.Last("close").FindString("session"),
+            *pages_.Last("create").FindString("session"));
+  EXPECT_EQ(pages_.Last("close").FindInt("generation"),
+            pages_.Last("create").FindInt("generation"));
 }
 
 TEST_F(ProtectedMediaBrowserTest, AMessageOver256KiBTakesThePage) {

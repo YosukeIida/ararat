@@ -166,7 +166,8 @@ std::string ProtectedMediaDocument::NextSessionId() {
   return "ararat-" + base::NumberToString(++next_session_);
 }
 
-void ProtectedMediaDocument::PlayerGone() {
+void ProtectedMediaDocument::PlayerGone(const base::UnguessableToken& id) {
+  FailRequests(&id);
   player_.reset();
   Post(base::DictValue().Set("op", "rate").Set("rate", 0.0));
 }
@@ -179,21 +180,22 @@ void ProtectedMediaDocument::RemoveCdm(const base::UnguessableToken& id) {
 
 void ProtectedMediaDocument::IsProtectedDocument(
     IsProtectedDocumentCallback callback) {
-  std::move(callback).Run(true);
+  std::move(callback).Run(IsUsable());
 }
 
 void ProtectedMediaDocument::CreatePlayer(
     mojo::PendingReceiver<mojom::ProtectedMediaPlayer> player,
     mojo::PendingRemote<mojom::ProtectedMediaPlayerClient> client,
     const GURL& playlist) {
-  if (!IsHlsDataUrl(playlist) || playlist.spec().size() > kMaxPlaylistUrl) {
+  if (!IsUsable() || !IsHlsDataUrl(playlist) ||
+      playlist.spec().size() > kMaxPlaylistUrl) {
     return;
   }
   if (player_) {
     player_->Fail();
-    player_.reset();
   }
   EndGeneration();
+  player_.reset();
   if (!EnsurePage()) {
     return;
   }
@@ -207,7 +209,7 @@ void ProtectedMediaDocument::CreatePlayer(
 }
 
 void ProtectedMediaDocument::CreateCdm(CreateCdmCallback callback) {
-  if (!IsProtectedMediaAvailable() || cdms_.size() >= kMaxCdms) {
+  if (!IsUsable() || cdms_.size() >= kMaxCdms) {
     std::move(callback).Run({}, nullptr);
     return;
   }
@@ -221,11 +223,16 @@ void ProtectedMediaDocument::CreateCdm(CreateCdmCallback callback) {
   std::move(callback).Run(std::move(remote), std::move(context));
 }
 
+bool ProtectedMediaDocument::IsUsable() {
+  return IsProtectedMediaAvailable() &&
+         render_frame_host().IsInPrimaryMainFrame();
+}
+
 bool ProtectedMediaDocument::EnsurePage() {
   if (page_) {
     return true;
   }
-  if (page_refused_ || !IsProtectedMediaAvailable()) {
+  if (page_refused_) {
     return false;
   }
   if (page_started_) {
@@ -248,8 +255,6 @@ bool ProtectedMediaDocument::EnsurePage() {
 
 void ProtectedMediaDocument::DestroyPage() {
   page_ready_ = false;
-  queue_.clear();
-  queue_payload_ = 0;
   page_.reset();
   EndGeneration();
   if (player_) {
@@ -258,12 +263,15 @@ void ProtectedMediaDocument::DestroyPage() {
 }
 
 void ProtectedMediaDocument::EndGeneration() {
-  ++generation_;
-  key_requests_.clear();
+  queue_.clear();
   FailRequests(nullptr);
   for (auto& [id, cdm] : cdms_) {
     cdm->CloseSessions();
   }
+  queue_.clear();
+  queue_payload_ = 0;
+  key_requests_.clear();
+  ++generation_;
 }
 
 void ProtectedMediaDocument::OnPageReady() {

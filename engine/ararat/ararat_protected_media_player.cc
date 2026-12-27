@@ -29,8 +29,9 @@ ProtectedMediaPlayer::ProtectedMediaPlayer(
       contents_(contents),
       receiver_(this, std::move(receiver)),
       client_(std::move(client)) {
-  receiver_.set_disconnect_handler(base::BindOnce(
-      &ProtectedMediaDocument::PlayerGone, base::Unretained(&document)));
+  receiver_.set_disconnect_handler(
+      base::BindOnce(&ProtectedMediaDocument::PlayerGone,
+                     base::Unretained(&document), id_));
 }
 
 ProtectedMediaPlayer::~ProtectedMediaPlayer() = default;

@@ -53,7 +53,7 @@ class ProtectedMediaDocument
                ReplyCallback callback);
   bool TakeKeyRequest(uint32_t number, base::span<const uint8_t> session_data);
   std::string NextSessionId();
-  void PlayerGone();
+  void PlayerGone(const base::UnguessableToken& id);
   void RemoveCdm(const base::UnguessableToken& id);
 
   void IsProtectedDocument(IsProtectedDocumentCallback callback) override;
@@ -84,6 +84,7 @@ class ProtectedMediaDocument
 
   explicit ProtectedMediaDocument(content::RenderFrameHost* rfh);
 
+  bool IsUsable();
   bool EnsurePage();
   void DestroyPage();
   void EndGeneration();
