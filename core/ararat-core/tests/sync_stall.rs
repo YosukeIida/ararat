@@ -92,6 +92,31 @@ fn removing_a_tab_from_a_private_folder_leaves_it_open_on_the_other_mac() {
 }
 
 #[test]
+fn a_shared_tab_split_with_a_private_tab_keeps_syncing() {
+    let (mut world, shared) = World::with_shared_tab();
+    let mac = &mut world.macs[0];
+    let ops = mac.workspace.create_tab("w", "https://private.test/").unwrap();
+    let private = mac.workspace.selected("w").unwrap().to_owned();
+    rusqlite::Connection::open(&mac.path).unwrap()
+        .execute("INSERT INTO sync_local_key VALUES ('item', ?1)", [&private]).unwrap();
+    mac.store().write_confirmed(ops).unwrap();
+    mac.edit(|w| w.make_split(&shared, &private, SplitSide::Right).unwrap().0);
+    mac.edit(|w| w.rename_tab(&shared, "In the split").unwrap());
+    world.settle().unwrap();
+    let title = |world: &World, mac: usize| world.macs[mac].workspace.items[&shared].title.clone();
+    assert!(!world.macs[1].workspace.items.contains_key(&private));
+    assert_eq!(title(&world, 1).as_deref(), Some("In the split"));
+    world.macs[0].edit(|w| w.separate_pane(&shared).unwrap());
+    world.macs[0].edit(|w| w.rename_tab(&shared, "Separated").unwrap());
+    world.settle().unwrap();
+    assert_eq!(title(&world, 1).as_deref(), Some("Separated"));
+    world.macs[1].edit(|w| w.rename_tab(&shared, "From the other Mac").unwrap());
+    world.settle().unwrap();
+    assert_eq!(title(&world, 0).as_deref(), Some("From the other Mac"));
+    assert!(!world.macs[1].workspace.items.contains_key(&private));
+}
+
+#[test]
 fn a_tab_moved_into_a_space_deleted_on_the_other_mac_still_arrives() {
     let mut world = World::with_shared_spaces(&["trip"]);
     world.macs[0].edit(|workspace| workspace.delete_space("trip").unwrap());
