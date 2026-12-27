@@ -171,7 +171,7 @@ struct PeekModelTests {
 }
 
 @Test func peekClickRequiresCompleteReadyRouterState() {
-    let ready = ["widget_present": true, "active": true, "blocked": false, "ignoring": false]
+    let ready = ["widget_present": true, "active": true, "blocked": false, "ignoring": false, "context_menu_open": false]
     #expect(PeekCheck.mouseRouterReady(ready))
     for key in ready.keys {
         var state = ready

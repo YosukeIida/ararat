@@ -67,8 +67,8 @@ final class WindowDragCheckState {
         var delta: NSPoint
         var movesWindow: Bool
 
-        static func presenter(nested: Bool) -> Step {
-            let name = nested ? "nested" : "popup"
+        static func presenter(nested: Bool, fullscreen: Bool = false) -> Step {
+            let name = nested ? "nested" : (fullscreen ? "fullscreen_popup" : "popup")
             let delta = nested ? NSPoint(x: -80, y: -120) : NSPoint(x: 60, y: -40)
             return Step(name: "\(name)_drag", point: name, delta: delta, movesWindow: true)
         }
@@ -91,6 +91,7 @@ final class WindowDragCheckState {
     static let probes = ["popup=1", "toolbar=no", "plain"]
     static let screens = probes + ["capture_sidebar", "capture_scroller", "capture_scroller_later",
                           "capture_scroller_horizontal", "little_window_only",
+                          "fullscreen_popup", "fullscreen_popup_drag", "capture_fullscreen_popup",
                           "popup", "popup_drag", "capture_popup", "nested", "nested_drag", "capture_nested",
                           "nested_drag_room", "sibling_keeps_frame",
                           "private_popup", "private_drag", "capture_private", "private_no_frame_save",
@@ -146,6 +147,10 @@ final class WindowDragCheckState {
         names + (screen ? screens : [])
     }
 
+    static func slidesSelected(_ item: String?, selected: String?, active: String?) -> Bool {
+        item != nil && selected == item && active == item
+    }
+
     static func mouseEvent(_ type: CGEventType, at point: CGPoint, from previous: CGPoint? = nil) -> CGEvent? {
         guard let source = CGEventSource(stateID: .hidSystemState),
               let event = CGEvent(mouseEventSource: source, mouseType: type,
@@ -176,7 +181,7 @@ extension Runtime {
         let child = children.first { $0.isPrivateWindow }
         let target: (any ARWindowHostAPI)?
         switch browserCheckPhase {
-        case 6...8, 11...15: target = popups.last?.host
+        case 6...8, 11...15, 17, 18: target = popups.last?.host
         case 4, 5: target = child?.host
         default: target = host
         }
@@ -351,7 +356,7 @@ extension Runtime {
             ]
             start(check.steps[0])
             browserCheckPhase = 1
-        case 1, 7, 12, 15:
+        case 1, 7, 12, 15, 18:
             guard ProcessInfo.processInfo.systemUptime >= check.dragDeadline else { wait("drag \(check.stepIndex)"); return }
             let step = check.steps[check.stepIndex]
             let after = window.frame
@@ -391,6 +396,11 @@ extension Runtime {
             if browserCheckPhase != 1 {
                 let name = step.point
                 check.mark("capture_\(name)", capture(name))
+                if browserCheckPhase == 18 {
+                    littleWindows.last?.close()
+                    browserCheckPhase = 19
+                    return
+                }
                 check.opener = nil
                 if browserCheckPhase == 7 {
                     browserCheckPhase = 8
@@ -532,12 +542,12 @@ extension Runtime {
             let probe = WindowDragCheckState.probes.first { check.conditions[$0] == nil }
             if let probe, let opener = check.opener {
                 if probe == "plain" {
-                    guard let tab = tabs.first(where: { $0.title == probe && $0.itemId != nil }),
-                          tab.view?.window === window else {
+                    guard let adapter, let tab = tabs.first(where: { $0.title == probe }), let item = tab.itemId,
+                          snapshot.selectedId == item, host?.activeItemId() == item, tab.view?.window === window else {
                         wait("unfeatured window.open tab"); return
                     }
                     check.mark(probe, popups.isEmpty && tab.liveId != opener.liveId)
-                    tab.close(withCommandId: UUID().uuidString)
+                    adapter.close(id: item)
                 } else {
                     guard popups.count == 1, let controller = popups.first?.littleWindow, controller.window?.isVisible == true,
                           controller.checkPasswordTab?.title == probe,
@@ -549,8 +559,27 @@ extension Runtime {
                 return
             }
             guard popups.isEmpty, let tab = tabs.first(where: { $0.title == "Slides ready" }),
-                  !tab.isLoading, openPresenter(tab) else { wait("slides"); return }
-            if probe == nil { browserCheckPhase = 11 }
+                  WindowDragCheckState.slidesSelected(tab.itemId, selected: snapshot.selectedId, active: host?.activeItemId()),
+                  !tab.isLoading, tab.view?.window === window, window.isKeyWindow else { wait("slides"); return }
+            if let probe {
+                if !openPresenter(tab) { wait(probe) }
+            } else {
+                tab.focusCheckPage()
+                tab.checkFullscreenRequest(true)
+                browserCheckPhase = 16
+            }
+        case 16:
+            guard let state = host?.checkFullscreenState(), state["tab"] as? Bool == true,
+                  state["transitioning"] as? Bool == false, window.styleMask.contains(.fullScreen),
+                  let tab = (host?.tabs() as? [any ARTabAPI])?.first(where: { $0.title == "Slides ready" }),
+                  openPresenter(tab) else { wait("fullscreen slides"); return }
+            browserCheckPhase = 17
+        case 19:
+            guard popups.isEmpty, littleWindows.isEmpty, !window.styleMask.contains(.fullScreen),
+                  let tab = check.opener,
+                  WindowDragCheckState.slidesSelected(tab.itemId, selected: snapshot.selectedId, active: host?.activeItemId()),
+                  openPresenter(tab) else { wait("windowed slides"); return }
+            browserCheckPhase = 11
         case 13:
             guard host == nil, children.isEmpty, popups.count == 1,
                   let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
@@ -560,15 +589,18 @@ extension Runtime {
             }
             check.mark("little_window_only")
             browserCheckPhase = 14
-        case 11, 14:
+        case 11, 14, 17:
             let nested = browserCheckPhase == 14
-            let step = WindowDragCheckState.Step.presenter(nested: nested)
+            let fullscreen = browserCheckPhase == 17
+            let width: CGFloat = fullscreen ? 1400 : 640
+            let height: CGFloat = fullscreen ? 820 : 360
+            let step = WindowDragCheckState.Step.presenter(nested: nested, fullscreen: fullscreen)
             let name = step.point
             guard littleWindows.count == (nested ? 2 : 1), popups.count == littleWindows.count,
                   let controller = littleWindows.last, controller.window === window, window.isKeyWindow,
                   let tab = controller.checkPasswordTab, !tab.isLoading,
                   let opener = check.opener, opener.title == "Presenter acknowledged",
-                  tab.title == "Slide 7 640x360", controller.bar.checkAddressText == "127.0.0.1" else {
+                  tab.title == "Slide 7 \(Int(width))x\(Int(height))", controller.bar.checkAddressText == "127.0.0.1" else {
                 wait("\(name) opener=\(check.opener?.title ?? "-") page=\(littleWindows.last?.checkPasswordTab?.title ?? "-")")
                 return
             }
@@ -582,8 +614,11 @@ extension Runtime {
             check.mark(name, opener.liveId != tab.liveId && opener.view?.window !== window &&
                        controller.profileName == check.openerProfile && popup.host?.profileDirectory() == check.openerProfile &&
                        popup.host?.checkStockBrowsers() == 0 && (!nested || host == nil && children.isEmpty) &&
-                       card == NSRect(x: 0, y: 0, width: 640, height: 360) &&
-                       bar.frame == NSRect(x: 0, y: 360, width: 640, height: 48))
+                       !window.styleMask.contains(.fullScreen) &&
+                       window.frame.size == NSSize(width: width, height: height + 48) &&
+                       card == NSRect(x: 0, y: 0, width: width, height: height) &&
+                       bar.frame == NSRect(x: 0, y: height, width: width, height: 48))
+            if fullscreen { window.center() }
             check.baseFrame = window.frame
             if nested {
                 guard let sibling = littleWindows.first?.window, let visible = window.screen?.visibleFrame else {

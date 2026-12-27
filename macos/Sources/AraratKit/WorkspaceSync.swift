@@ -728,7 +728,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var activity: SyncActivity?
     private var backup: String?
     private var creator = false
-    private var genesis: SyncGenesisAction?
+    private var genesis: (action: SyncGenesisAction, deployment: SyncDeployment)?
     private var group: SyncGroupAction?
     private var pendingPreview: WorkspaceSyncEvent?
     private enum JoinStep {
@@ -1911,24 +1911,30 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func preflight() throws -> String { try store.initialSyncPreflight() }
 
-    public func prepareCreate(deployment: SyncDeployment, choices: String) throws -> Data {
+    private func requireNewGroup() throws {
         try requireNoRecovery()
         _ = try slot.read()
         guard !store.replicaActive() && !slot.activated && !slot.hasSaved(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
+    }
+
+    public func prepareCreate(deployment: SyncDeployment, choices: String) throws -> SyncProvision {
+        try requireNewGroup()
+        creator = true
+        if let genesis, genesis.deployment == deployment { return genesis.action.provisionApproval() }
         let path = try nextBackup()
         let action = try store.prepareReplicaGenesis(origin: deployment.origin, generation: deployment.generation,
                                                   backup: path, choices: choices)
         backup = path
-        creator = true
-        genesis = action
-        return action.provisionRequest()
+        genesis = (action, deployment)
+        return action.provisionApproval()
     }
 
-    public func importProof(_ proof: Data, deployment: SyncDeployment, choices: String) throws -> SyncInitialPreview {
-        try requireNoRecovery()
-        guard let genesis else { throw invalid("Prepare a provisioning request first.") }
-        return try preparePreview(genesis.confirmReplicaProvision(operatorKey: deployment.operator, proof: proof, platform: platform),
-                                  choices: choices)
+    public func importProof(_ proof: String, choices: String) throws -> SyncInitialPreview {
+        try requireNewGroup()
+        guard let genesis else { throw invalid("Create a new request first.") }
+        let group = try genesis.action.confirmReplicaProvision(operatorKey: genesis.deployment.operator,
+            proof: decodeSyncProof(proof: proof), platform: platform)
+        return try preparePreview(group, choices: choices)
     }
 
     private func preparePreview(_ action: SyncGroupAction, choices: String) throws -> SyncInitialPreview {
@@ -2231,6 +2237,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func markRetired() {
+        status.deployment = try? syncCredentialDeployment(bytes: savedGroup.credentials)
         status.earlierDevice = earlierEntry()
         status.resumingPairing = false
         status.setupAvailable = false
@@ -2577,12 +2584,13 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard status.devices.count < 8 else { throw invalid("Sync group is full") }
         let deadline = ContinuousClock.now.advanced(by: invitationLifetime)
         let invite = try group.createInvitation(platform: platform)
+        let link = try syncPairingLink(deployment: group.deployment(), rendezvous: invite.rendezvous)
         pair = .sponsorWait(group, invite)
         pairDeadline = deadline
         status.invitationFailure = nil
         status.invitationNotice = nil
         emit(.status(status))
-        return WorkspaceSyncInvite(link: "ararat-sync:" + Self.base64url(invite.rendezvous),
+        return WorkspaceSyncInvite(link: link,
                                    code: invite.code, expires: Date(timeIntervalSince1970: Double(invite.expires)))
     }
 
@@ -2600,14 +2608,18 @@ public final class WorkspaceSync: @unchecked Sendable {
         return data
     }
 
-    public func joinPair(deployment: SyncDeployment, link: String, code: String) throws {
+    public func joinPair(link: String, code: String) throws {
         try requireNoRecovery()
         _ = try slot.read()
         let retired = try canRejoinGroup()
         guard (retired || (!store.replicaActive() && !slot.activated)), !slot.hasSaved(.pairing),
               !slot.hasSaved(.rejoin), !slot.hasSaved(.replicaRecovery) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
-        let id = link.hasPrefix("ararat-sync:") ? String(link.dropFirst("ararat-sync:".count)) : link
-        guard let rendezvous = Self.decodeBase64url(id, count: 16) else { throw invalid("Enter a valid pairing link or rendezvous ID.") }
+        let invitation = try parseSyncPairingLink(link: link)
+        let deployment = invitation.deployment
+        let rendezvous = invitation.rendezvous
+        if retired, slot.activated, try syncCredentialDeployment(bytes: savedGroup.credentials).operator != deployment.operator {
+            throw invalid("Use a link from another Mac on your sync server.")
+        }
         guard code.utf8.count == 8, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
             throw invalid("Invalid invitation or eight-digit code")
         }

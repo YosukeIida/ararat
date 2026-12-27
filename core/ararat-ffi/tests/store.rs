@@ -363,6 +363,12 @@ fn profile_deletion_resumes_after_reopen_and_keeps_the_workspace_items_and_journ
     drop(db);
 
     let db = open();
+    for _ in 0..2 {
+        let snapshot = open().snapshot("w".into());
+        let deleting = snapshot.deleting_profile.unwrap();
+        assert_eq!((deleting.directory.as_str(), deleting.name.as_str()), ("Default", "Same name"));
+        assert!(snapshot.profiles.iter().all(|p| p.directory != "Default"));
+    }
     let intent = db.pending_profile_deletion().unwrap();
     assert_eq!((intent.directory.as_str(), intent.fallback.as_str()), ("Default", "Profile 1"));
     assert_eq!(db.snapshot("w".into()).profiles.len(), 1);

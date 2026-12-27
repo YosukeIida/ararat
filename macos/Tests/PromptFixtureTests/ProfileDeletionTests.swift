@@ -15,7 +15,7 @@ final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var begin: (@MainActor () -> Bool)?
     var progress: (@MainActor (ARProfileDeletionPhase) -> Void)?
     var finish: (@MainActor (ARProfileDeletionResult, String?) -> Void)?
-    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, crashAfterDrainForCheck: Bool) {
+    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, checkpointForCheck: String?) {
         blocked = directories
         self.fallback = fallback
     }
@@ -308,6 +308,33 @@ func profileDeletionStoppedByQuittingDuringRegistrationDoesNotResume() throws {
     #expect(reopened.pending == nil && reopened.state == .idle && profile.engine.requested == nil)
     #expect(try profile.syncAllocates())
     #expect(try reopened.preview(directory: profile.name).directory == profile.name)
+}
+
+@Test @MainActor
+func profileDeletionResumesAcrossRestartsAndRetriesAnInaccessibleDirectory() throws {
+    let profile = try UnopenedProfile()
+    try profile.confirm()
+    try profile.register()
+    #expect(profile.engine.begin?() == true)
+    profile.engine.directories = ["Default"]
+    for _ in 0..<2 {
+        let resumed = try profile.restart()
+        #expect(profile.engine.resuming && profile.engine.begin?() == true)
+        profile.engine.progress?(.deleting)
+        #expect(resumed.state == .running(profile.name, .deleting))
+        #expect(resumed.session.queue.sync { resumed.session.store?.snapshot(windowId: "w").deletingProfile?.name } == "Work")
+    }
+    let resumed = try profile.restart()
+    profile.engine.finish?(.failed, "Permission denied")
+    guard case .failed(profile.name, let reason) = resumed.state else {
+        Issue.record("Expected a deletion failure")
+        return
+    }
+    #expect(reason.contains("Permission denied") && resumed.pending?.directory == profile.name)
+    try resumed.retry()
+    try FileManager.default.removeItem(at: profile.folder)
+    profile.engine.finish?(.completed, nil)
+    #expect(resumed.pending == nil && resumed.state == .deleted(profile.name, "Work"))
 }
 
 @Test @MainActor

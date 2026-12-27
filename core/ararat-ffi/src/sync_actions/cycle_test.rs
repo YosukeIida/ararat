@@ -890,7 +890,7 @@ fn pair_replicas(collection: Collection) {
         .unwrap();
     let backup = dir.join("before-b").display().to_string();
     b.initial_sync_backup(backup.clone()).unwrap();
-    let (channel, proof, device, id) = pair_offer(&a, &mac, &group, &b, &other);
+    let (channel, proof, device, link) = pair_offer(&a, &mac, &group, &b, &other);
     drop(b);
     if matches!(collection, Collection::Deleted | Collection::Unchanged) {
         collect();
@@ -981,10 +981,10 @@ fn pair_replicas(collection: Collection) {
     let paired = device
         .finish_pairing(
             b.clone(),
-            loopback().into(),
-            GENERATION.to_vec(),
-            public_key(&OPERATOR).to_vec(),
-            id,
+            link.deployment.origin,
+            link.deployment.generation,
+            link.deployment.operator,
+            link.rendezvous,
             other.clone(),
         )
         .unwrap();
@@ -1164,7 +1164,7 @@ fn pair_replicas(collection: Collection) {
         c.initial_sync_backup(backup.clone()).unwrap();
         let sponsor =
             restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
-        let (channel, proof, device, id) = pair_offer(&a, &mac, &sponsor, &c, &third);
+        let (channel, proof, device, link) = pair_offer(&a, &mac, &sponsor, &c, &third);
         let page = post("page", array([uint(1), uint(1), Value::Bool(false)]));
         let head = &tuple::<6>(&page).unwrap()[0];
         let revision = &tuple::<7>(&tuple::<2>(head).unwrap()[0]).unwrap()[1];
@@ -1196,10 +1196,10 @@ fn pair_replicas(collection: Collection) {
         let joined = device
             .finish_pairing(
                 c.clone(),
-                loopback().into(),
-                GENERATION.to_vec(),
-                public_key(&OPERATOR).to_vec(),
-                id,
+                link.deployment.origin,
+                link.deployment.generation,
+                link.deployment.operator,
+                link.rendezvous,
                 third.clone(),
             )
             .unwrap();
@@ -1273,19 +1273,20 @@ fn pair_offer(
     Arc<SyncSponsorChannel>,
     Vec<u8>,
     Arc<SyncDeviceAction>,
-    Vec<u8>,
+    SyncPairingLink,
 ) {
     let invite = group.create_invitation(mac.clone()).unwrap();
-    let id = invite.rendezvous;
+    let link = sync_pairing_link(group.deployment(), invite.rendezvous).unwrap();
+    let SyncPairingLink { deployment, rendezvous: id } = parse_sync_pairing_link(link).unwrap();
     let device = SyncDeviceAction::generate().unwrap();
     let r = device
-        .reserve_invitation(group.deployment(), id.clone(), other.clone())
+        .reserve_invitation(deployment.clone(), id.clone(), other.clone())
         .unwrap();
     let now = r.now;
     let start = start_sync_pairing(id.clone(), invite.code, r.expires, now).unwrap();
     device
         .send_pairing_start(
-            group.deployment(),
+            deployment.clone(),
             id.clone(),
             r.slot.clone(),
             start.ke1,
@@ -1304,7 +1305,7 @@ fn pair_offer(
             .unwrap();
         device
             .pairing_inbox(
-                group.deployment(),
+                deployment.clone(),
                 id.clone(),
                 r.slot.clone(),
                 n,
@@ -1316,7 +1317,7 @@ fn pair_offer(
     let send = |n, data| {
         device
             .pairing_send(
-                group.deployment(),
+                deployment.clone(),
                 id.clone(),
                 r.slot.clone(),
                 n,
@@ -1343,7 +1344,7 @@ fn pair_offer(
             .confirm(b.clone(), device.clone(), target, now)
             .unwrap(),
     );
-    (channel, incoming(4), device, id)
+    (channel, incoming(4), device, SyncPairingLink { deployment, rendezvous: id })
 }
 
 const DEFAULT_PROFILE: ProfileId = ProfileId([4; 16]);
@@ -1374,6 +1375,97 @@ fn map_profile_to(first: &SyncInitialPreview, target: ProfileId) -> String {
 
 fn prepare_creator() -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, String) {
     prepare_creator_with_tabs(3)
+}
+
+#[test]
+fn pasted_proof_must_match_the_current_request_before_contacting_the_relay() {
+    let (a, mac, dir) = populated_workspace(1);
+    let deployment = default_sync_deployment();
+    let g = a.prepare_replica_genesis(deployment.origin, deployment.generation,
+        dir.join("backup").display().to_string(), "{}".into()).unwrap();
+    let approval = g.provision_approval();
+    assert_eq!(approval.command.split_whitespace().count(), 3);
+    let old = Genesis::generate(loopback().into(), GENERATION).unwrap().request;
+    let proof = ararat_core::sync::transport::base64url(&encode(&array([old.value(), bytes(old.sign(&OPERATOR))])));
+    assert!(decode_sync_proof("not a proof".into()).is_err());
+    assert!(g.confirm_replica_provision(public_key(&OPERATOR).to_vec(), decode_sync_proof(proof).unwrap(), mac.clone()).is_err());
+    assert!(mac.log.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore]
+fn create_with_pasted_proof_then_pair_by_link_and_code() {
+    use ararat_core::sync::{membership::OperatorStatement, transport::base64url};
+    FIXED_TIME.store(true, SeqCst);
+    let (a, mac, dir) = populated_workspace(3);
+    let backup = dir.join("before").display().to_string();
+    let g = a.prepare_replica_genesis(loopback().into(), GENERATION.to_vec(), backup.clone(), "{}".into()).unwrap();
+    let approval = g.provision_approval();
+    let command = approval.command.strip_prefix("sync-operator approve ").unwrap();
+    let (text, server) = command.split_once(' ').unwrap();
+    assert_eq!(server, format!("'{}' {}", loopback(), base64url(&GENERATION)));
+    let request = OperatorStatement::provision_request(text, loopback(), GENERATION).unwrap();
+    assert_eq!(approval.number, request.approval_number());
+    let proof = base64url(&encode(&array([request.value(), bytes(request.sign(&OPERATOR))])));
+    let group = g.confirm_replica_provision(public_key(&OPERATOR).to_vec(),
+        decode_sync_proof(format!("{proof}\n")).unwrap(), mac.clone()).unwrap();
+    let preview = group.replica_preview(backup.clone(), "{}".into(), mac.clone()).unwrap();
+    group.install_replica(a.clone(), backup, preview.approval, "{}".into(), mac.clone()).unwrap();
+    assert_eq!(a.run_replica_sync(group.credential_bytes().unwrap(), mac.clone(), false, false).unwrap().pending, 0);
+    let (b, other) = second(&dir, "b");
+    let peer = admit(&a, &mac, &group, &b, &other, dir.join("before-b").display().to_string());
+    assert!(!b.replica_active());
+    install(&peer, &other).unwrap();
+    assert!(b.replica_active());
+    let received = tabs(&b);
+    assert!(tabs(&a).iter().all(|id| received.contains(id)));
+}
+
+#[test]
+fn copied_approval_command_reaches_the_tool_unchanged_in_every_shell() {
+    let (a, _, dir) = populated_workspace(1);
+    for (index, origin) in ["https://a'b.example", "https://a'$(id)'.example", "https://a`id`;$home&b.example",
+        "https://a!b*\"().example", "https://other.example.test:8443"].into_iter().enumerate() {
+        let action = a.prepare_replica_genesis(origin.into(), GENERATION.to_vec(),
+            dir.join(format!("backup-{index}")).display().to_string(), "{}".into()).unwrap();
+        let command = action.provision_approval().command;
+        let request = ararat_core::sync::transport::base64url(&action.provision_request());
+        let generation = ararat_core::sync::transport::base64url(&GENERATION);
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+            let script = command.replacen("sync-operator", "printf '%s\\n'", 1);
+            let output = std::process::Command::new(shell).args(["-c", &script]).output().unwrap();
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("approve\n{request}\n{origin}\n{generation}\n"));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn creation_with_lost_replies_finishes_only_with_the_same_request() {
+    FIXED_TIME.store(true, SeqCst);
+    let (a, mac, dir) = populated_workspace(1);
+    let request = |name: &str| a.prepare_replica_genesis(loopback().into(), GENERATION.to_vec(),
+        dir.join(name).display().to_string(), "{}".into()).unwrap();
+    let approve = |g: &SyncGenesisAction| {
+        let request = &g.genesis.request;
+        encode(&array([request.value(), bytes(request.sign(&OPERATOR))]))
+    };
+    let confirm = |g: &SyncGenesisAction, proof: Vec<u8>|
+        g.confirm_replica_provision(public_key(&OPERATOR).to_vec(), proof, mac.clone());
+    let unused = request("unused");
+    let first = request("first");
+    assert!(confirm(&first, approve(&unused)).is_err());
+    assert!(mac.log.lock().unwrap().is_empty());
+    mac.lose_reply.lock().unwrap().replace("/v2/groups".into());
+    *mac.before.lock().unwrap() = Some(Box::new(|_, url| url.contains("/bootstrap?")));
+    assert!(confirm(&first, approve(&first)).is_err());
+    assert!(mac.lose_reply.lock().unwrap().is_none());
+    *mac.before.lock().unwrap() = None;
+    let second = request("second");
+    let refused = confirm(&second, approve(&second)).err().unwrap().to_string();
+    assert!(refused.contains("HTTP 409"), "{refused}");
+    advance(61_000);
+    confirm(&first, approve(&first)).unwrap();
 }
 
 fn prepare_creator_with_tabs(tabs: usize) -> (Arc<WorkspaceStore>, Arc<Mac>, PathBuf, Arc<SyncGroupAction>, String) {
@@ -1510,9 +1602,10 @@ fn admit(a: &Arc<WorkspaceStore>, mac: &Arc<Mac>, group: &Arc<SyncGroupAction>, 
     advance(61_000);
     if !std::path::Path::new(&backup).exists() { b.initial_sync_backup(backup.clone()).unwrap(); }
     let sponsor = restore_replica_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
-    let (channel, proof, device, id) = pair_offer(a, mac, &sponsor, b, other);
+    let (channel, proof, device, link) = pair_offer(a, mac, &sponsor, b, other);
     channel.admit_replica(a.clone(), proof, sponsor, mac.clone()).unwrap();
-    let paired = device.finish_pairing(b.clone(), loopback().into(), GENERATION.to_vec(), public_key(&OPERATOR).to_vec(), id, other.clone()).unwrap();
+    let server = link.deployment;
+    let paired = device.finish_pairing(b.clone(), server.origin, server.generation, server.operator, link.rendezvous, other.clone()).unwrap();
     (b.clone(), paired, backup)
 }
 
@@ -2891,9 +2984,10 @@ fn waiting_for_sponsor(rounds: usize) {
     let (b, other) = second(&dir, "b");
     let backup = dir.join("before-b").display().to_string();
     b.initial_sync_backup(backup.clone()).unwrap();
-    let (channel, proof, device, id) = pair_offer(&a, &mac, &group, &b, &other);
-    let finish = || device.finish_pairing(b.clone(), loopback().into(), GENERATION.to_vec(),
-        public_key(&OPERATOR).to_vec(), id.clone(), other.clone());
+    let (channel, proof, device, link) = pair_offer(&a, &mac, &group, &b, &other);
+    let server = link.deployment;
+    let finish = || device.finish_pairing(b.clone(), server.origin.clone(), server.generation.clone(),
+        server.operator.clone(), link.rendezvous.clone(), other.clone());
     let start = other.log.lock().unwrap().len();
     for _ in 0..rounds {
         advance(5_000);
@@ -4514,7 +4608,7 @@ fn pairing_after_two_rotations_with_deletion() {
     let backup = dir.join("backup-b").display().to_string();
     b.initial_sync_backup(backup.clone()).unwrap();
     advance(61_000);
-    let (channel, proof, device, id) = pair_offer(&a, &mac, &group, &b, &other);
+    let (channel, proof, device, link) = pair_offer(&a, &mac, &group, &b, &other);
     channel.admit_replica(a.clone(), proof, group.clone(), mac.clone()).unwrap();
     switch_epoch(&a, &mac, &group);
     let SyncReplicaProgress::Rotated { credentials } = sync(keys).progress else { panic!() };
@@ -4524,7 +4618,8 @@ fn pairing_after_two_rotations_with_deletion() {
     let SyncReplicaProgress::Rotated { credentials } = sync(credentials).progress else { panic!() };
     a.create_tab("w".into(), "https://later.test".into()).unwrap();
     assert_eq!(sync(credentials).pending, 0);
-    let paired = device.finish_pairing(b.clone(), loopback().into(), GENERATION.to_vec(), public_key(&OPERATOR).to_vec(), id, other.clone()).unwrap();
+    let server = link.deployment;
+    let paired = device.finish_pairing(b.clone(), server.origin, server.generation, server.operator, link.rendezvous, other.clone()).unwrap();
     assert_eq!(paired.epoch_number(), 3);
     assert_eq!(paired.epoch.roster().active_devices().len(), 2);
     install(&(b.clone(), paired, backup), &other).unwrap();

@@ -12,6 +12,7 @@ pub mod pins;
 pub mod records;
 pub mod replica;
 pub mod roster;
+pub mod setup;
 pub mod snapshot;
 pub mod transport;
 pub mod wire;

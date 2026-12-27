@@ -2,6 +2,7 @@ import Foundation
 import Network
 
 final class PromptFixtureServer {
+  static let copyHighlight = "AraratHighlightSample"
   static let readmeZip = Data(base64Encoded: "UEsDBAoAAAAAAM5GjV1c4htOFgAAABYAAAAKAAAAcmVhZG1lLnR4dEFyYXJhdCBkb3dubG9hZCBjaGVjawpQSwECHgMKAAAAAADORo1dXOIbThYAAAAWAAAACgAAAAAAAAAAAAAApIEAAAAAcmVhZG1lLnR4dFBLBQYAAAAAAQABADgAAAA+AAAAAAA=")!
   private let listener: NWListener
   private let tracePasswordPrompt: Bool
@@ -347,6 +348,11 @@ final class PromptFixtureServer {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { chunk, _, complete, error in
       var request = data
       if let chunk { request.append(chunk) }
+      if request.first == 0x16 {
+        connection.send(content: Data("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".utf8),
+                        completion: .contentProcessed { _ in connection.cancel() })
+        return
+      }
       if let headerEnd = request.range(of: Data("\r\n\r\n".utf8)) {
         let headerLines = String(decoding: request[..<headerEnd.lowerBound], as: UTF8.self)
           .components(separatedBy: "\r\n")
@@ -447,6 +453,30 @@ final class PromptFixtureServer {
         }
         let (status, headers, body): (String, String, String)
         switch path {
+        case "/copy-menu":
+          status = "200 OK"; headers = ""; body = """
+          <!doctype html><style>
+          body{margin:0;font:20px/48px sans-serif}img,a,video,div{display:block;width:200px;height:48px}
+          video{object-fit:fill}
+          </style><img id="picture"><a href="/copy-menu?target">Copy this link</a>
+          <video muted autoplay playsinline></video><div>\(Self.copyHighlight)</div>
+          <script>
+          const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')
+          canvas.width = 64; canvas.height = 32
+          ctx.fillStyle = 'red'; ctx.fillRect(0,0,64,32)
+          picture.src = canvas.toDataURL()
+          const video = document.querySelector('video')
+          canvas.width = 200; canvas.height = 48
+          video.srcObject = canvas.captureStream(10)
+          ctx.fillStyle = 'blue'
+          setInterval(() => ctx.fillRect(0,0,200,48), 100)
+          video.requestVideoFrameCallback(async () => {
+            await picture.decode()
+            document.title = 'Copy ready'
+          })
+          document.querySelector('div').onclick = e => getSelection().selectAllChildren(e.target)
+          </script>
+          """
         case "/peek/source":
           status = "200 OK"; headers = ""; body = Self.peekSourcePage
         case "/peek/route":
@@ -571,7 +601,10 @@ final class PromptFixtureServer {
               const feature = probes.shift()
               if (feature === 'plain') return window.open('/popup-probe?plain', '_blank')
               if (feature) return window.open('/popup-probe?' + feature, '_blank', feature)
-              presenter = window.open('/presenter', '_blank', 'popup,width=640,height=360,left=180,top=120')
+              document.title = 'Opening presenter'
+              presenter = document.fullscreenElement
+                ? window.open('/presenter', 'deck-presenter', 'width=1400,height=820')
+                : window.open('/presenter', '_blank', 'popup,width=640,height=360,left=180,top=120')
             }
             onmessage = event => {
               if (event.origin !== location.origin) return
@@ -592,6 +625,9 @@ final class PromptFixtureServer {
             """
         case "/keyboard":
           status = "200 OK"; headers = ""; body = Self.keyboardPage
+        case "/Home1", "/Home2", "/Left", "/Right":
+          let name = path.dropFirst()
+          status = "200 OK"; headers = ""; body = "<!doctype html><title>\(name)</title><h1>\(name)</h1>"
         case "/split-keyboard":
           status = "200 OK"; headers = ""; body = """
             <!doctype html><title>Split keyboard fixture</title>

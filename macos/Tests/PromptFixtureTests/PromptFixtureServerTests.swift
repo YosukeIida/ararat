@@ -81,6 +81,12 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(data == PromptFixtureServer.readmeZip)
     }
 
+    let (_, copyPage) = try await response("/copy-menu")
+    let highlight = PromptFixtureServer.copyHighlight
+    #expect((20...300).contains(highlight.utf16.count))
+    #expect(copyPage.contains("<div>\(highlight)</div>"))
+    #expect(copyPage.components(separatedBy: highlight).count == 2)
+
     for (path, marker) in [
         ("/permissions", "requestNotifications"),
         ("/dialogs", "runAlert"),
@@ -90,6 +96,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/profiledelete-cookie-read?external", "Profile deletion cookie missing"),
         ("/keyboard", "registerFixtureProtocol"),
         ("/slides", "window.open('/presenter', '_blank', 'popup,width=640,height=360"),
+        ("/slides", "window.open('/presenter', 'deck-presenter', 'width=1400,height=820')"),
         ("/slides", "['popup=1', 'toolbar=no', 'plain']"),
         ("/slides", "window.open('/popup-probe?plain', '_blank')"),
         ("/popup-probe?toolbar=no", "document.title = location.search.slice(1)"),

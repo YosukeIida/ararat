@@ -173,6 +173,7 @@ typedef struct {
 - (void)checkExtensionPopupWindow:(BOOL)remove;
 - (void)checkOpenActionPopup;
 - (void)checkStartWebStoreFixture:(void (^)(BOOL started))completion;
+- (NSDictionary<NSString*, id>*)checkHttpWarningButton:(BOOL)proceed;
 - (BOOL)checkIsDialogActive;
 - (BOOL)checkDialogHostIsOurs;
 - (BOOL)checkAcceptJavaScriptDialog:(NSString*)text;
@@ -281,7 +282,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 
 @protocol ARProfileDeletionAPI <NSObject>
 - (void)configureBlocked:(NSArray<NSString*>*)directories pending:(nullable NSString*)pending fallback:(nullable NSString*)fallback
-  crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck;
+  checkpointForCheck:(nullable NSString*)checkpoint;
 - (void)cancelBlockedDirectory:(NSString*)directory
                      keepState:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(BOOL registered))keepState
                     completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSString* _Nullable error))completion;
@@ -387,6 +388,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (NSDictionary<NSString*, id>*)checkDevToolsTabState:(NSString*)liveId;
 - (BOOL)checkSetDevToolsDocked:(BOOL)docked;
 - (NSUInteger)checkDevToolsHostCount;
+- (BOOL)checkAutoSignInToast;
+- (BOOL)checkCopyCommand:(NSString*)command menu:(NSMenu*)menu;
 - (BOOL)checkInspectElement;
 - (BOOL)checkFocusDevTools;
 - (void)checkDevToolsFrontend:(void (^)(NSString*))completion;

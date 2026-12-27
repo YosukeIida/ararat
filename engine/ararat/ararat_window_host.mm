@@ -71,6 +71,7 @@
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ssl/https_upgrades_interceptor.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_backend.h"
@@ -102,6 +103,12 @@
 #include "components/blocked_content/popup_tracker.h"
 #include "components/crx_file/crx_verifier.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
+#include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
+#include "components/password_manager/core/browser/password_form.h"
+#include "base/metrics/statistics_recorder.h"
+#include "base/metrics/histogram_samples.h"
+#include "base/metrics/histogram_base.h"
 #include "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
@@ -141,6 +148,8 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
+#include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -228,6 +237,8 @@
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view.h"
 #import "ui/base/cocoa/find_pasteboard.h"
+#include "ui/base/models/menu_model.h"
+#import "ui/menus/cocoa/menu_controller.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/frame_view.h"
@@ -1240,6 +1251,7 @@ web_modal::WebContentsModalDialogHost* AraratWindowHostCore::modal_dialog_host_f
 
 AraratWindowHostCore::~AraratWindowHostCore() {
   AraratHosts().erase(this);
+  ShowPendingPopups();
   CHECK(windows_.empty());
   if (g_pending_window_host == this) {
     AraratSetPendingWindowHost(nullptr);
@@ -1334,8 +1346,31 @@ void AraratWindowHostCore::FullscreenStateChanged() {
   manager = window() ? ExclusiveAccessManager::From(window()->browser()) : nullptr;
   SetPageFullscreen(manager && manager->fullscreen_controller()->IsWindowFullscreenForTabOrPending());
   if (weak) SynchronizeFullscreenForCheck();
-  if (weak && generation == fullscreen_transition_generation_)
+  if (weak && generation == fullscreen_transition_generation_) {
     fullscreen_transitioning_ = false;
+    ShowPendingPopups();
+  }
+}
+
+bool AraratWindowHostCore::DeferPopupShow() {
+  if (!popup_ || widget()->IsVisible() || !window()) return false;
+  auto* page = window()->browser()->GetTabStripModel()->GetActiveWebContents();
+  if (!page) return false;
+  auto* opener = page->GetFirstWebContentsInLiveOriginalOpenerChain();
+  auto* source = [AraratActiveHostFor(opener) hostCore];
+  if (!source || !source->IsFullscreenTransitioning() || source->IsFullscreen()) return false;
+  auto& pending = source->pending_popups_;
+  if (pending.empty() || pending.back().get() != this)
+    pending.push_back(weak_factory_.GetWeakPtr());
+  return true;
+}
+
+void AraratWindowHostCore::ShowPendingPopups() {
+  for (auto& popup : std::exchange(pending_popups_, {})) {
+    if (popup && !popup->closed() && !popup->closing() && popup->window() &&
+        !popup->widget()->IsVisible())
+      popup->window()->Show();
+  }
 }
 
 void AraratWindowHostCore::SynchronizeFullscreenForCheck() {
@@ -2035,7 +2070,8 @@ class PeekObserver : public content::WebContentsObserver {
   auto* contents = self.contents;
   if (!contents) return NO;
   auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(contents);
-  return manager && manager->IsDialogActive();
+  return (manager && manager->IsDialogActive()) ||
+      tab_->GetTabFeatures()->tab_dialog_manager()->IsBlockingInput();
 }
 
 - (BOOL)showsOpenAsTabHint { return shows_open_as_tab_hint_; }
@@ -2165,6 +2201,7 @@ class PeekObserver : public content::WebContentsObserver {
 }
 
 - (void)invalidate {
+  if (tab_) tab_->GetTabFeatures()->tab_dialog_manager()->CloseDialog();
   [self takeTab];
   [self finishClose:NO];
 }
@@ -3121,6 +3158,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (NSDictionary<NSString*, id>*)checkFullscreenState {
   auto* command = base::CommandLine::ForCurrentProcess();
   if (!core_->window() || (command->GetSwitchValueASCII("ararat-check") != "fullscreen" &&
+                          command->GetSwitchValueASCII("ararat-screen") != "window-drag" &&
                           command->GetSwitchValueASCII("ararat-screen") != "fullscreen" &&
                           command->GetSwitchValueASCII("ararat-check") != "keyboard" &&
                           command->GetSwitchValueASCII("ararat-screen") != "keyboard")) return @{};
@@ -3305,6 +3343,45 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
         completion(result.is_string() ? [NSString stringWithUTF8String:result.GetString().c_str()] : @"");
       }));
 }
+- (BOOL)checkAutoSignInToast {
+  if (!browser_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "copy-menu")
+    return NO;
+  auto* active = browser_->GetTabStripModel()->GetActiveWebContents();
+  auto* controller = ToastController::MaybeGetForWebContents(active);
+  if (!controller) return NO;
+  auto* passwords = ManagePasswordsUIController::FromWebContents(active);
+  if (!passwords) return NO;
+  auto count = [](const char* name) {
+    auto* histogram = base::StatisticsRecorder::FindHistogram(name);
+    return histogram ? histogram->SnapshotSamples()->TotalCount() : 0;
+  };
+  const auto triggered = count("Toast.TriggeredToShow");
+  const auto failed = count("Toast.FailedToShow");
+  std::vector<std::unique_ptr<password_manager::PasswordForm>> forms;
+  auto& form = forms.emplace_back(std::make_unique<password_manager::PasswordForm>());
+  form->url = active->GetLastCommittedURL();
+  form->username_value = u"Ararat";
+  passwords->OnAutoSignin(std::move(forms), active->GetPrimaryMainFrame()->GetLastCommittedOrigin());
+  return !controller->IsShowingToast() && !controller->GetToastCloseTimerForTesting()->IsRunning() &&
+         triggered == count("Toast.TriggeredToShow") && failed == count("Toast.FailedToShow");
+}
+
+- (BOOL)checkCopyCommand:(NSString*)command menu:(NSMenu*)menu {
+  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "copy-menu" ||
+      ![menu.delegate isKindOfClass:MenuControllerCocoa.class]) return NO;
+  NSNumber* identifier = @{@"image": @(IDC_CONTENT_CONTEXT_COPYIMAGE),
+                           @"link": @(IDC_CONTENT_CONTEXT_COPYLINKLOCATION),
+                           @"frame": @(IDC_CONTENT_CONTEXT_COPYVIDEOFRAME),
+                           @"highlight": @(IDC_CONTENT_CONTEXT_COPYLINKTOTEXT)}[command];
+  ui::MenuModel* model = [(MenuControllerCocoa*)menu.delegate model];
+  size_t index;
+  if (!identifier || !model ||
+      !ui::MenuModel::GetModelAndIndexForCommandId(identifier.intValue, &model, &index) ||
+      !model->IsVisibleAt(index) || !model->IsEnabledAt(index)) return NO;
+  model->ActivatedAt(index, 0);
+  return YES;
+}
+
 - (BOOL)checkInspectElement {
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "devtools" || !browser_) return NO;
   auto* active = browser_->GetTabStripModel()->GetActiveWebContents();
@@ -3371,6 +3448,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     return;
   }
   NavigateParams params(browser_, GURL(url.UTF8String), ui::PAGE_TRANSITION_LINK);
+  if ([screen isEqualToString:@"dialogs"]) {
+    HttpsUpgradesInterceptor::SetHttpPortForTesting(
+        params.url.host() == "ararat-http.example.com" ? params.url.IntPort() : 0);
+  }
   params.source_contents = browser_->GetTabStripModel()->GetActiveWebContents();
   if ([disposition isEqualToString:@"current"]) params.disposition = WindowOpenDisposition::kCurrentTab;
   else if ([disposition isEqualToString:@"foreground"]) params.disposition = WindowOpenDisposition::kNewForegroundTab;

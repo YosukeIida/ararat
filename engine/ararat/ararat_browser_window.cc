@@ -614,7 +614,7 @@ void AraratBrowserWindow::Show() {
   if (host_->closed() || host_->closing()) return;
   host_->ShowBrowserProfile(browser_);
   if (base::CommandLine::ForCurrentProcess()->HasSwitch("ararat-check")) return;
-  if (host_->window() == this) host_->widget()->Show();
+  if (host_->window() == this && !host_->DeferPopupShow()) host_->widget()->Show();
 }
 
 void AraratBrowserWindow::ShowInactive() {
@@ -639,7 +639,7 @@ void AraratBrowserWindow::Close() {
 }
 
 void AraratBrowserWindow::Activate() {
-  if (host_->closed() || host_->closing() || browser_->IsDeleteScheduled()) return;
+  if (host_->closed() || host_->closing() || browser_->IsDeleteScheduled() || host_->DeferPopupShow()) return;
   host_->ShowBrowserProfile(browser_);
   if (host_->closed() || host_->closing() || browser_->IsDeleteScheduled()) return;
   if (host_->window() == this) {

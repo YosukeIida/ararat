@@ -206,7 +206,6 @@ public enum SyncSettingsCheck {
         let credentials = TestCredentials()
         try credentials.save(JSONEncoder().encode(WorkspaceSync.SavedGroup(
             credentials: group.credentialBytes(), backup: first.backup, creator: true, replica: true)), as: .group)
-        let deployment = group.deployment()
         let inviter = Peer(first, credentials: credentials, lifetime: .seconds(lifetime))
         let second = Peer(try profile(root: root, name: "second"))
         let local = try profile(root: root, name: "third")
@@ -225,7 +224,7 @@ public enum SyncSettingsCheck {
         } catch CoreError.Store("Membership changes require an active verified writer.") {}
         let refused = try inviter.call { try $0.invite() }
         let wrongCode = refused.code == "00000000" ? "00000001" : "00000000"
-        try second.call { try $0.joinPair(deployment: deployment, link: refused.link, code: wrongCode) }
+        try second.call { try $0.joinPair(link: refused.link, code: wrongCode) }
         try wait("The joining workspace did not explain the failed pairing.") { second.status.error == pairingFailed }
         try expect(inviter.status.invitationNotice == nil, "The notice appeared before the invitation expired.")
         try wait("The inviting workspace did not report the expiry.") { inviter.status.invitationNotice == notice }
@@ -242,7 +241,7 @@ public enum SyncSettingsCheck {
         pump(seconds: lifetime + 10)
         try expect(inviter.status.invitationNotice == nil, "A cancelled invitation was reported as expired.")
         let interrupted = try inviter.call { try $0.invite() }
-        try third.call { try $0.joinPair(deployment: deployment, link: interrupted.link, code: interrupted.code) }
+        try third.call { try $0.joinPair(link: interrupted.link, code: interrupted.code) }
         try wait("Missing sponsor approval before interruption.") { inviter.approval != nil }
         try inviter.call { try $0.approvePairing() }
         try wait("Missing joiner approval before interruption.") { third.approval != nil }
@@ -278,11 +277,11 @@ public enum SyncSettingsCheck {
         let used = try inviter.call { try $0.invite() }
         for code in [String(used.code.dropLast()), used.code + "0", "1234567a", "１２３４５６７８"] {
             do {
-                try third.call { try $0.joinPair(deployment: deployment, link: used.link, code: code) }
+                try third.call { try $0.joinPair(link: used.link, code: code) }
                 throw CoreError.Store(message: "A malformed pairing code was accepted.")
             } catch CoreError.Store("Invalid invitation or eight-digit code") {}
         }
-        try third.call { try $0.joinPair(deployment: deployment, link: used.link, code: used.code) }
+        try third.call { try $0.joinPair(link: used.link, code: used.code) }
         try wait("The inviting workspace did not ask for approval.") { inviter.approval != nil }
         let candidate = inviter.approval
         try inviter.call { sync in
@@ -316,7 +315,7 @@ public enum SyncSettingsCheck {
         pending.limitNextPreview(local.slot)
         FileHandle.standardError.write(Data("syncinvitation reinvite\n".utf8))
         let retry = try inviter.call { try $0.invite() }
-        try third.call { try $0.joinPair(deployment: deployment, link: retry.link, code: retry.code) }
+        try third.call { try $0.joinPair(link: retry.link, code: retry.code) }
         try wait("Missing sponsor retry approval.") { inviter.approval != nil }
         let retryCandidate = inviter.approval
         try inviter.call { sync in

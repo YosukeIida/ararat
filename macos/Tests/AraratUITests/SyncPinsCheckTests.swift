@@ -163,7 +163,7 @@ private final class GroupSlot: SyncCredentialSlot {
             }
         }
         try refusesOverwrite { _ = try sync.prepareCreate(deployment: deployment, choices: "{}") }
-        try refusesOverwrite { try sync.joinPair(deployment: deployment, link: "", code: "") }
+        try refusesOverwrite { try sync.joinPair(link: "", code: "") }
         let model = SyncSettingsModel(sync: sync)
         model.attach()
         defer { model.detach() }

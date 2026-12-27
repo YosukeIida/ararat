@@ -55,6 +55,16 @@ public enum SettingsProfileDeletionState: Equatable {
         }
     }
 
+    @MainActor @ViewBuilder
+    func deletionNotice(for profile: String) -> some View {
+        if blocksDeletion && directory != profile {
+            let reason = "Ararat can delete only one profile at a time."
+            Text(reason)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .background(SettingsMarker(id: "profile-delete-wait-" + profile, text: reason))
+        }
+    }
+
     var directory: String? {
         switch self {
         case .idle: nil
@@ -67,6 +77,7 @@ public enum SettingsProfileDeletionState: Equatable {
 extension SettingsModel {
     func profileDeletionLabel(_ directory: String) -> String {
         if case .deleted(_, let name) = profileDeletionState { return name }
+        if let profile = snapshot.deletingProfile, profile.directory == directory { return profile.name }
         return profileLabel(directory)
     }
 
@@ -189,6 +200,7 @@ struct SettingsProfilesSection: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     SettingsCardRow {
+                        model.profileDeletionState.deletionNotice(for: profile.directory)
                         Spacer()
                         Button("Delete Data…", role: .destructive) { model.requestProfileDeletion?(profile) }
                             .background(SettingsMarker(id: "profile-delete-" + profile.directory))
@@ -196,7 +208,7 @@ struct SettingsProfilesSection: View {
                             .accessibilityLabel("Delete Data… \(model.profileLabel(profile.directory))")
                         Button("Keep as New Profile") { model.keepAsNewProfile(profile.directory) }
                             .background(SettingsMarker(id: "profile-keep-" + profile.directory))
-                            .disabled(model.profileDeletionState.blocksDeletion)
+                            .disabled(model.profileDeletionState.blocksDeletion && model.profileDeletionState.directory == profile.directory)
                             .accessibilityLabel("Keep as New Profile \(model.profileLabel(profile.directory))")
                     }
                 }
@@ -284,6 +296,7 @@ private struct SettingsProfileCard: View {
         let spaces = model.spacesInProfile(profile.directory)
         return SettingsCardRow {
             VStack(alignment: .leading, spacing: 5) {
+                model.profileDeletionState.deletionNotice(for: profile.directory)
                 if model.snapshot.profiles.count == 1 {
                     Text("This is the last regular profile.")
                         .font(.caption).foregroundStyle(.secondary)

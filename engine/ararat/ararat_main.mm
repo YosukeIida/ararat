@@ -213,6 +213,10 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
     RunCheck();
   }
 
+  void PreMainMessageLoopRun() override {
+    AraratScheduleStartupCompletionForPendingDeletion();
+  }
+
   void PostMainMessageLoopRun() override {
     if (TraceTeardown()) std::fprintf(stderr, "ararat-teardown: main message loop returned\n");
     AraratClearDetachedTransfers();
@@ -521,7 +525,7 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "safe-storage-seed" ||
                       name == "safe-storage-denied" || name == "safe-storage-verify";
       browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
-      browser_check = browser_check || name == "profiledelete";
+      browser_check = browser_check || name == "profiledelete" || name == "copy-menu";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -727,6 +731,11 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // denied with NO_HARDWARE before any prompt then, so it gets a fake capture device. Why not
   // --use-fake-ui-for-media-stream: that auto-accepts and would hide the prompt the check reads.
   for (int i = 1; i < argc; ++i) {
+    if (argv[i] && strcmp(argv[i], "--ararat-screen=dialogs") == 0) {
+      browser_args.push_back("--host-resolver-rules=MAP ararat-http.example.com 127.0.0.1");
+      browser_args.push_back("--no-proxy-server");
+      break;
+    }
     if (argv[i] && (strcmp(argv[i], "--ararat-check=peek") == 0 ||
                     strcmp(argv[i], "--ararat-screen=peek") == 0)) {
       browser_args.push_back("--use-fake-device-for-media-stream");

@@ -42,6 +42,9 @@
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ssl/ask_before_http_dialog_controller.h"
+#include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/autofill/content/browser/content_autofill_driver_factory.h"
@@ -113,6 +116,7 @@ NSDictionary* AraratCheckMouseInputRouter(content::WebContents* contents) {
     return @{@"widget_present": @NO};
   return @{@"widget_present": @YES, @"routing_id": @(widget->GetRoutingID()),
            @"process_id": @(widget->GetProcess()->GetDeprecatedID()),
+           @"context_menu_open": @(contents->IsShowingContextMenu()),
            @"active": @(active), @"blocked": @(blocked), @"ignoring": @(ignoring)};
 }
 
@@ -1027,6 +1031,7 @@ static NSString* TranslationArguments(NSArray<NSString*>* arguments) {
 - (void)checkFullscreenRequest:(BOOL)enter {
   auto* command = base::CommandLine::ForCurrentProcess();
   if (!contents_ || (command->GetSwitchValueASCII("ararat-check") != "fullscreen" &&
+                     command->GetSwitchValueASCII("ararat-screen") != "window-drag" &&
                      command->GetSwitchValueASCII("ararat-screen") != "fullscreen" &&
                      command->GetSwitchValueASCII("ararat-check") != "keyboard" &&
                      command->GetSwitchValueASCII("ararat-screen") != "keyboard")) return;
@@ -1256,6 +1261,29 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
   NSRect screen = NSMakeRect(bounds.x(), top - bounds.y() - bounds.height(), bounds.width(), bounds.height());
   return @{ @"window": window, @"frame": [NSValue valueWithRect:[window convertRectFromScreen:screen]],
             @"origin_wrapped": @(AraratCheckPermissionOriginWrapped(contents_)) };
+}
+
+- (NSDictionary<NSString*, id>*)checkHttpWarningButton:(BOOL)proceed {
+  if (!contents_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") != "dialogs")
+    return @{};
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents_);
+  auto* warning = tab ? AskBeforeHttpDialogController::From(tab) : nullptr;
+  if (!warning || !warning->HasOpenDialog()) return @{};
+  auto* manager = tab->GetTabFeatures()->tab_dialog_manager();
+  auto* host = manager->GetHostWidget();
+  if (!host) return @{};
+  for (views::Widget* widget : views::Widget::GetAllOwnedWidgets(host->GetNativeView())) {
+    if (!manager->IsDialogManaged(widget) || !widget->IsVisible()) continue;
+    auto* dialog = widget->widget_delegate() ? widget->widget_delegate()->AsDialogDelegate() : nullptr;
+    if (!dialog) continue;
+    views::View* button = proceed ? dialog->GetExtraView() : dialog->GetOkButton();
+    if (!button || !button->IsDrawn() || !button->GetEnabled()) continue;
+    auto point = button->GetBoundsInScreen().CenterPoint();
+    NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+    NSPoint screen = NSMakePoint(point.x(), NSMaxY(NSScreen.screens.firstObject.frame) - point.y());
+    return @{ @"window": window, @"point": [NSValue valueWithPoint:[window convertPointFromScreen:screen]] };
+  }
+  return @{};
 }
 
 - (BOOL)checkPermissionWidgetVisible {

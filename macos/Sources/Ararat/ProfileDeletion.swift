@@ -62,7 +62,7 @@ final class ProfileDeletion: ObservableObject {
                 try Self.verifyNames([fallback], store: store)
             }
         }
-        engine.configureBlocked(blocked, pending: pending?.directory, fallback: fallback, crashAfterDrainForCheck: checkScenario == .drained)
+        engine.configureBlocked(blocked, pending: pending?.directory, fallback: fallback, checkpointForCheck: checkScenario?.rawValue)
     }
 
     private static func verifyNames(_ names: [String], store: WorkspaceStore) throws {

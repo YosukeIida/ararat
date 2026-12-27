@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "ararat/core/public/AraratEngine.h"
 #include "base/callback_list.h"
@@ -84,6 +85,7 @@ class AraratWindowHostCore {
   void SetWindowFullscreen(bool fullscreen);
   bool IsFullscreen() const;
   bool IsFullscreenTransitioning() const { return fullscreen_transitioning_; }
+  bool DeferPopupShow();
   void SetFullscreen(bool fullscreen, int64_t display_id);
   void FullscreenStateChanged();
   void FullscreenStateChanging();
@@ -122,6 +124,8 @@ class AraratWindowHostCore {
   void CloseConfirmed(bool proceed);
 
  private:
+  void ShowPendingPopups();
+  std::vector<base::WeakPtr<AraratWindowHostCore>> pending_popups_;
   std::unique_ptr<views::WidgetDelegate> delegate_;
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<views::NativeViewHost> page_host_ = nullptr;

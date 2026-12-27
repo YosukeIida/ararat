@@ -536,6 +536,72 @@ After Clear closes the last private window, Chromium opens a link in a new priva
 `private_link_target` checks that the only tab retains the original URL and
 the title `ararat-otr-navigation`, and that its Today row is selected.
 
+## Context menu copy
+
+Run `--ararat-check=copy-menu` from the guest console on C1 and C2 with
+`--use-mock-keychain` and fresh `--user-data-dir` and `--ararat-db` paths
+under the guest temporary directory. Disable clipboard sharing with the host.
+The check saves all pasteboard items and restores them on completion, including
+a failed check. A process crash prevents restoration.
+
+Expect 33 true entries in `conditions`. In a regular window, Peek, a private
+window and Little Window, the check right-clicks each target twice and runs
+the enabled Chromium command by ID. Each attempt starts with an empty
+pasteboard. Copy Image and Copy Video Frame must produce the red 64 × 32 image
+and the blue 200 × 48 frame respectively. Copy Link and Copy Link to Highlight
+must produce the fixture URL with `?target` and the selected page URL with
+`#:~:text=AraratHighlightSample` respectively. Chromium adds context to selections
+shorter than 20 characters even when the selected text is unique.
+The regular window also invokes the
+password controller’s `OnAutoSignin` with a synthetic form. No toast or
+dismiss timer may remain and neither toast histogram may advance.
+
+## Tab dialogs on an HTTP-only site
+
+Run the screen check from the guest console with a fresh profile for each
+compositor. Use the dev app built with the matching engine.
+
+```sh
+run=$(mktemp -d "${TMPDIR%/}/ararat-dialogs.XXXXXX")
+"$HOME/Ararat.app/Contents/MacOS/Ararat" --ararat-screen=dialogs \
+  --use-mock-keychain --user-data-dir="$run/profile" \
+  --ararat-db="$run/workspace.sqlite" --disable-features=SystemNotifications
+```
+
+Repeat with `--ararat-compositor=c2`. Require `ok`, `conditions.http_back`
+and `conditions.http_continue` to be true. The check maps
+`ararat-http.example.com` to loopback, skips proxies and designates the
+fixture's ephemeral HTTP port as the default for Chromium's upgrade check.
+The server answers a TLS handshake with a plain HTTP error. The check waits
+for a visible warning attached to the page's window and horizontally centered
+over the page. It clicks **Go back**, verifies the permissions page, visits
+the same URL again, clicks **Continue to site** and verifies the HTTP page
+title. Continuing first would exempt the host on the second visit.
+
+To reproduce on an older engine, serve a page with a link to
+`http://a.ararat-http.example.com/` on a plain HTTP listener at
+`127.0.0.1:8765`. Return a plain HTTP error immediately for a TLS ClientHello.
+Use a new scratch profile and database, the mock keychain and these switches
+without a check or screen mode.
+
+```sh
+--no-proxy-server '--host-resolver-rules=MAP *.ararat-http.example.com 127.0.0.1:8765'
+```
+
+Open the link from `http://127.0.0.1:8765/`. Leave the destination port
+implicit so the resolver routes both 80 and 443 to the listener. Use a new
+subdomain after each **Continue**. Repeat in a private window, a Little
+Window, a Shift-click Peek and each pane of a split. Switch Space and profile
+while the warning is open, move the tab to a second window, then close the
+first. The warning must follow only the displayed page, including a visible
+unfocused pane. Closing the owner must leave no dialog or blocked input.
+
+On a FedCM test page, exercise the passive account picker and the
+user-initiated modal. Check the top right of the page in left-to-right
+layout and the page center, respectively, after resizing and changing panes.
+Moving the tab dismisses the FedCM picker. Chromium keeps the HTTP warning
+across the same move.
+
 ## Link Peek
 
 Run `--ararat-screen=peek` from the guest console with a fresh scratch
@@ -1008,7 +1074,7 @@ after clicking Not Now.
 
 Four more launches stop with SIGKILL after the intent is saved, after
 Chromium windows and history writes have drained, after Chromium
-unregisters the target, and after the workspace commits deletion. The runner
+unregisters the target (before its directory is gone when possible), and after the workspace commits deletion. The runner
 requires the expected checkpoint and signal status before relaunching
 the same fixture. It checks the resulting workspace, `archive_preserved`,
 Chromium registry, and directory cleanup after every relaunch.
@@ -1300,6 +1366,14 @@ The Favorite steps use no audio or mute commands.
 closing the active tab. The check waits for focus before requesting fullscreen.
 `screen-split-focus` checks that typing reaches the newly selected pane after a
 sidebar selection and after closing a command panel that stayed key during the switch.
+
+In `split-focus` and `screen-split-focus`, require `sidebar_leaves_split`.
+The check opens Home1, Home2 and Left in order, resizes the window to 1200 × 800,
+chooses **Tabs → Add Split View** and opens Right in the new pane. It presses
+Home2 in the sidebar and releases the mouse after activation completes. One click
+must show the Home2 page and remove the divider and focus ring.
+The earlier `single_after_split` check calls `workspace.select` directly, so it
+skips the interval when the sidebar holds page updates for a possible drag.
 
 For the interactive check, open two pages with autofocus inputs. Switch tabs
 and type without clicking the page. Return to the first tab and verify that
