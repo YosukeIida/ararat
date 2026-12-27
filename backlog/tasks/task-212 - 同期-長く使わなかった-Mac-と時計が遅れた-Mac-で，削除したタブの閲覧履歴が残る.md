@@ -4,7 +4,7 @@ title: '同期: 長く使わなかった Mac と時計が遅れた Mac で，削
 status: In Progress
 assignee: []
 created_date: '2026-12-25T00:32:26Z'
-updated_date: '2026-12-27T08:45:48Z'
+updated_date: '2026-12-27T09:21:13Z'
 labels: []
 dependencies:
   - TASK-181
@@ -39,4 +39,6 @@ TASK-181 の後も，次の 2 つでは，別の Mac で完全に削除したタ
 2026-12-27: 181 の #3 を含める．案: 置き換えの前後の検証済みの状態から削除を証明できる時だけ，履歴も消す．一律には消さない．139 の統合の後に出す．根拠: reports/board-triage-final.txt
 
 2026-12-27: Codex（history-purge）に出した．181 の #3 を含む
+
+2026-12-27: 直しが届いた（pstack/history-purge/work，3f59621a．181 の #3 を含む）．親が差分を読み，sync-leftovers と合わせて（11242c19）レビュー中．残り: 中継と Swift の試験，VM の history-purge
 <!-- SECTION:NOTES:END -->
