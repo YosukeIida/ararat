@@ -1,10 +1,10 @@
 ---
 id: TASK-168
 title: DRM のサイトの再生だけを WebKit に任せ，ページの描画は Chromium のままにする
-status: Blocked
+status: In Progress
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-27T12:42:35Z'
+updated_date: '2026-12-27T12:46:26Z'
 labels: []
 dependencies: []
 priority: medium
@@ -52,4 +52,6 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 2026-12-27: owner が Ararat で Spotify を試した．widevine-license/v1/audio/license が 403 を繰り返し，再生できない．ライセンスの要求は送れているが，Spotify のサーバーが断っている（VMP 署名が無いことが原因の見込み．ほかの理由は未確認）．どの版で試したかは聞いていない
 
 2026-12-27: 方式を比べた（docs/reviews/2026-12-27-drm-approach.ja.md．3 つのレビューは reports/drm-codex-final.txt，drm-fable-final.txt，drm-gemini2-final.txt）．共通: 映像（A2）は今は作らない，VMP 署名は問い合わせる価値がある．音だけの試作（A1）は意見が分かれた．owner の決定待ち
+
+2026-12-27: owner の決定: 使い捨ての試作は作らない．Compass を読み切って設計を固めてから，専用の worktree で直接組み込む．設計を protected-media-design（Claude）に出した．書いた後，別の系統にレビューさせる．実装は Chromium 159 の後
 <!-- SECTION:NOTES:END -->
