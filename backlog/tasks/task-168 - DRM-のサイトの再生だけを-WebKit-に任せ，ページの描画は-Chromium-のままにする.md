@@ -1,10 +1,10 @@
 ---
 id: TASK-168
 title: DRM のサイトの再生だけを WebKit に任せ，ページの描画は Chromium のままにする
-status: To Do
+status: Blocked
 assignee: []
 created_date: '2026-12-23T23:57:49Z'
-updated_date: '2026-12-23T23:58:36Z'
+updated_date: '2026-12-27T12:15:53Z'
 labels: []
 dependencies: []
 priority: medium
@@ -45,4 +45,5 @@ Ararat の Chromium には Widevine の VMP 署名が無く，Spotify や Netfli
 - 音楽では画が無いので，WebKit の担当は復号と音声の出力だけになる．
 - TASK-169 と，Cra などの方式は，ページの描画ごと WebKit に替える別の仕組みである．この task では作らない．
 
+2026-12-27 保留: owner の判断待ち．Preview で再生できるようになった後も，この別方式が要るか．試作に使うアカウントはどれか
 <!-- SECTION:NOTES:END -->
