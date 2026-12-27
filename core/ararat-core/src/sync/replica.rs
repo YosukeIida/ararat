@@ -1399,6 +1399,19 @@ impl Session<'_> {
 pub(super) fn family(key: &Key) -> &str {
     merge::dependent_owner(key).unwrap_or(&key.kind)
 }
+
+fn row_deleted<'a>(kind: &str, entries: impl Iterator<Item = &'a merge::Entry>) -> bool {
+    let mut deleted = false;
+    for entry in entries {
+        let op = &entry.operation;
+        if op.key.schema != 1 {
+            return false;
+        }
+        deleted |= op.key.kind == kind && op.verb == Verb::Delete;
+    }
+    deleted
+}
+
 fn dots(epoch: u64, positions: &Value) -> Result<Vec<merge::Dot>> {
     list(positions)?
         .iter()

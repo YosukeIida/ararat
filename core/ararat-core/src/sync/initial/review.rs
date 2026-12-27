@@ -369,6 +369,18 @@ impl Preview {
         if self.rejoin.remove_or_archive > 0 {
             summary.push(format!("Remove or archive on this Mac · {}", self.rejoin.remove_or_archive));
         }
+        for (id, profile) in &self.kept_profiles {
+            if self.rejoin.verified.iter().any(|tab| {
+                let row = local.get("item", tab);
+                row["kind"]["type"] == "tab" && row["profile"] == *id
+                    && shared.get("item", tab)["profile"] == *id && self.mapping.id(tab) == *tab
+            }) {
+                summary.push(format!(
+                    "If you also share “{}” from another Mac, tabs the two Macs have in common may move to the other Mac’s new profile. Settings → Profiles lists the spaces in each profile. Your sign-ins stay in the original profile on this Mac.",
+                    profile.label
+                ));
+            }
+        }
         let mut questions = vec![];
         let mut blockers = vec![];
         let mut missing = vec![];

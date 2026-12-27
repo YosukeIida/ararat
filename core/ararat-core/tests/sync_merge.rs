@@ -337,18 +337,28 @@ fn incomplete_groups_are_atomic() {
         let mut duplicate = fields.clone();
         duplicate.push(field.clone());
         check(duplicate, false, &format!("{} twice", field.key.kind));
-        if field.verb != Verb::Create
-            || matches!(field.key.kind.as_str(), "space" | "item" | "routing_rule")
-        {
+        if field.verb != Verb::Create {
             continue;
         }
         let mut missing = fields.clone();
         missing.remove(i);
         check(missing, false, &format!("{} missing", field.key.kind));
+        let mut mixed = fields.clone();
+        mixed[i].verb = Verb::Put;
+        check(mixed, false, &format!("{} mixed verb", field.key.kind));
         let mut newer = fields.clone();
         newer[i].key.schema = 2;
         check(newer, false, &format!("{} in schema 2", field.key.kind));
     }
+}
+
+#[test]
+fn a_field_alone_cannot_rename_a_missing_tab() {
+    let mut state = State::default();
+    let mut rename = commit(&state, &A, 1, &[], 10, vec![]);
+    rename.operations.push(put(Key::v1("item_title", "missing"), Verb::Put, "New name"));
+    assert!(state.merge_verified(rename.dot, &[], rename.clock, rename.operations).is_err());
+    assert_eq!(state, State::default());
 }
 
 #[test]
