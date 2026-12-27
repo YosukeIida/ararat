@@ -4,7 +4,7 @@ title: タブの無い別プロファイルの Space を前に出すと，⌘Q �
 status: In Progress
 assignee: []
 created_date: '2026-12-27T10:23:13Z'
-updated_date: '2026-12-27T10:23:20Z'
+updated_date: '2026-12-27T10:26:28Z'
 labels: []
 dependencies: []
 priority: medium
@@ -22,3 +22,9 @@ ordinal: 283000
 - [ ] #1 その場面で ⌘Q が，ほかの場面と同じに動く
 - [ ] #2 同じ理由で効かないほかのショートカットが無い
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-27: 原因: empty-browser-menu-commands.patch の，タブの無い時に許すコマンドの一覧に IDC_EXIT が無く，⌘Q のキーだけが消費される（メニューは terminate: を直接呼ぶので動く）．1 行の直しと検査を quit-empty-space（Codex）が作っている．エンジンの build が要る
+<!-- SECTION:NOTES:END -->
