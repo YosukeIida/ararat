@@ -1,0 +1,24 @@
+---
+id: TASK-277
+title: タブの無い別プロファイルの Space を前に出すと，⌘Q で終了できない
+status: In Progress
+assignee: []
+created_date: '2026-12-27T10:23:13Z'
+updated_date: '2026-12-27T10:23:20Z'
+labels: []
+dependencies: []
+priority: medium
+ordinal: 283000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+0.0.11 からある（それより前は未確認）．窓 2 つで，タブの無い別のプロファイルの Space を前に出して ⌘Q を押すと，終了の確認が出ず，終わらない．⌘T は動き，メニューの Quit Ararat では終わる．再現の順と記録は data/gate038-hand/result.md の 115 行，7-emptyq-*，db/keep/U1-emptyq
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 その場面で ⌘Q が，ほかの場面と同じに動く
+- [ ] #2 同じ理由で効かないほかのショートカットが無い
+<!-- AC:END -->

@@ -4,7 +4,7 @@ title: '終了の確認: 遅れて出た確認で「とどまる」を選んで�
 status: In Progress
 assignee: []
 created_date: '2026-12-24T20:28:48Z'
-updated_date: '2026-12-27T01:57:34Z'
+updated_date: '2026-12-27T10:23:20Z'
 labels: []
 dependencies: []
 priority: low
@@ -33,4 +33,6 @@ CPU が忙しくてページの最初の返事が 500 ms より遅れると，Ch
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-27: 直しが届いた（pstack/quit-stay/work，72944abb）．閉じる時の最初の返事を 2 秒まで待ち，決定の後に届いた確認は出さない．エンジンの作り直しと VM の確認が残る．preview.6 の後に行う
+
+2026-12-27: 0.0.12 の候補の VM（data/gate038-hand/result.md）で合格．残り: 公開前の全 VM
 <!-- SECTION:NOTES:END -->
