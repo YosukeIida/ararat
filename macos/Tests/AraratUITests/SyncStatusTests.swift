@@ -90,8 +90,24 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     var completeReplacement = false
     var replacementError: CoreError?
     var reviewError: CoreError?
+    var failNextFinish: MemorySlot?
+    override func finishNewGroup(credentials: Data) throws -> Bool {
+        let platform = failNextFinish
+        failNextFinish = nil
+        platform?.pinFailure = .Store(message: "Could not read sync pins (-25308).")
+        defer { platform?.pinFailure = nil }
+        return try super.finishNewGroup(credentials: credentials)
+    }
+    override func verifyGroupRetirement(credentials: Data, platform: SyncPlatform) throws {
+        try super.verifyGroupRetirement(credentials: credentials, platform: platform)
+        retired = try super.replicaRetired()
+    }
     override func reviewReplicaReplacement(credentials: Data, platform: SyncPlatform) throws -> SyncReplacementReview {
         if let reviewError { throw reviewError }
+        if let newReset {
+            return SyncReplacementReview(oldDevice: try syncCredentialDevice(bytes: credentials), newDevice: Data(repeating: 7, count: 32),
+                candidate: Data([2]), predecessor: Data(repeating: 3, count: 32), reset: newReset)
+        }
         return try super.reviewReplicaReplacement(credentials: credentials, platform: platform)
     }
     var newReset: SyncCopyReset?
@@ -258,7 +274,7 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
                 unsent = 0
             }
             let counts = try replicaPending()
-            return SyncReplicaCycle(group: Data(), devices: deviceIDs, pending: counts.edits, pendingItems: counts.items,
+            return SyncReplicaCycle(group: Data(repeating: 42, count: 16), devices: deviceIDs, pending: counts.edits, pendingItems: counts.items,
                                     sealed: counts.sealed, limit: limit, installed: false, matched: matched, nextSendSeconds: nextSend, progress: progress)
         }
         if !waits { return try super.runReplicaSync(bytes: bytes, platform: platform, periodic: periodic, flush: flush) }
@@ -291,14 +307,14 @@ private final class StatusStore: WorkspaceStore, @unchecked Sendable {
     }
 }
 
-func fixtureGroup() throws -> Data {
+func fixtureGroup(epoch: Int = 1) throws -> Data {
     let seed = Data(repeating: 45, count: 32)
     let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation
     let content = [Int](repeating: 44, count: 32)
     let values: [String: Any] = [
         "origin": "https://relay.test", "group": [Int](repeating: 42, count: 16),
         "generation": [Int](repeating: 43, count: 16), "genesis": Array(key), "operator": Array(key),
-        "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": 1
+        "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": epoch
     ]
     let credentials = try JSONSerialization.data(withJSONObject: values)
     return try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: false, replica: true))
@@ -2844,6 +2860,47 @@ func returningToGroupCreationKeepsTheRequestWaitingForItsProof() throws {
     #expect(other.command != first.command)
 }
 
+private func creationProof(_ provision: SyncProvision, key: Curve25519.Signing.PrivateKey) throws -> String {
+    let fields = provision.command.split(separator: " ")
+    try #require(fields.count >= 3 && fields[0] == "sync-operator" && fields[1] == "approve")
+    let statement = try decodeSyncProof(proof: String(fields[2]))
+    let proof = Data([0x82]) + statement + Data([0x58, 0x40]) + (try key.signature(for: statement))
+    return WorkspaceSync.base64url(proof)
+}
+
+@Test @MainActor
+func firstGroupKeepsTheApprovedRequestAcrossRelaunchBeforeReview() async throws {
+    let path = try statusDatabasePath()
+    let platform = MemorySlot(path)
+    let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
+    let slot = StatusSlot([:])
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let key = Curve25519.Signing.PrivateKey()
+    var deployment = defaultSyncDeployment()
+    deployment.operator = key.publicKey.rawRepresentation
+    let first = try sync.prepareCreate(deployment: deployment, choices: "{}")
+    let proof = try creationProof(first, key: key)
+    var requested = false
+    platform.onRequest = {
+        requested = true
+        #expect(slot.contains(.replacement) && slot.contains(.recoveryCandidate))
+    }
+    slot.interruptSave = true
+    #expect(throws: CoreError.self) { try sync.importProof(proof, choices: "{}") }
+    #expect(!requested)
+    slot.interruptSave = false
+    #expect(throws: CoreError.self) { try sync.importProof(proof, choices: "{}") }
+    #expect(requested && !slot.activated)
+    let restarted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: restarted)
+    model.attach()
+    defer { model.detach() }
+    restarted.tick()
+    try await waitUntil { model.status.canSetUp }
+    let retry = try restarted.prepareCreate(deployment: deployment, choices: "{}")
+    #expect(retry.command == first.command && retry.number == first.number)
+}
+
 @Test(arguments: [true, false]) @MainActor
 func pairingAgainNamesTheEarlierEntryInDevices(listed: Bool) async throws {
     let (path, platform, store, slot) = try statusParts()
@@ -3016,10 +3073,12 @@ func failedReplacementChecksExplainHowToSyncAgain() async throws {
         #expect(throws: CoreError.self) { try sync.confirmReplacement(review) }
         try await waitUntil { model.status.replacing && model.status.error != nil }
         #expect(model.status.error == expected && model.status.replacing)
+        #expect(model.status.canStartNewGroup == (expected == phrase || expected == changing))
         store.retired = true
         #expect(throws: CoreError.self) { try sync.resumeReplacement() }
         try await waitUntil { model.status.canRejoin }
         #expect(!model.status.replacing && model.status.restoredWriter == nil)
+        #expect(model.status.canStartNewGroup)
     }
 }
 
@@ -3123,6 +3182,7 @@ func recoveryPrecedesRejoinAndReplacement() async throws {
     try slot.remove(.replicaRecovery)
     sync.tick(force: true)
     try await waitUntil { model.status.resumingPairing }
+    #expect(!model.status.canStartNewGroup)
     #expect(store.polls.isEmpty)
     try slot.remove(.rejoin)
     sync.tick(force: true)
@@ -3210,6 +3270,7 @@ func confirmedRecoveryBlocksCancellation() async throws {
     sync.tick()
     try await waitUntil { model.status.recovery == .review }
     #expect(!model.status.canCancelRecovery)
+    #expect(!model.status.canStartNewGroup)
     await #expect(throws: CoreError.self) { try await sync.cancelRecovery() }
     try sync.resumeRecovery()
     try await waitUntil { model.status.recovery == .installed }
@@ -4468,6 +4529,7 @@ func cancelRecoveryWithChangedPhrase() async throws {
     #expect(model.status.damage == (state == "pins" ? .membership : nil))
     let offered = state == "absent" || state.hasSuffix("After")
     #expect(model.status.canRejoin == offered)
+    #expect(model.status.canStartNewGroup == offered)
     #expect((model.status.error == WorkspaceSyncStatus.keysMissing) == offered)
     #expect(model.status.movedNotice == nil)
     switch state {
@@ -4482,6 +4544,8 @@ func cancelRecoveryWithChangedPhrase() async throws {
         #expect(shown("sync-error", in: host) == WorkspaceSyncStatus.keysMissing)
         #expect(shown("sync-join", in: host) != nil && shown("sync-phrase", in: host) != nil)
         #expect(shown("sync-create", in: host) == nil)
+        #expect(shown("sync-new-group", in: host) == SyncSettingsPane.newGroupConfirmation)
+        #expect(shown("sync-group-id", in: host) == WorkspaceSync.base64url(Data(repeating: 42, count: 16)))
     case "lockAfter": slot.readFailure = locked
     case "pinAfter": try platform.pinAdvance(expected: nil, next: pin)
     case "groupAfter": try slot.save(original)
@@ -4837,6 +4901,7 @@ func connectionHeadingAfterRelaunch(_ state: String) async throws {
         sync.tick()
         try await waitUntil { model.status.canSetUp || model.status.restoredWriter != nil || model.status.error != nil }
         #expect(model.status.connectionStatus == expected)
+        #expect(model.status.groupID == (state == "off" ? nil : Data(repeating: 42, count: 16)))
         #expect(model.status.canRetry == (state == "fork"))
         #expect(!model.status.retriesAutomatically)
         if state == "removed" || state == "replaced" {
@@ -5188,4 +5253,355 @@ func syncLoadsTheTabThatReplacedTheSelectedOne(_ scene: SelectedPage) async thro
     #expect(store.snapshot(windowId: "w").selectedId == new)
     #expect(host.active == new && host.pages.count == 1 && host.pending.isEmpty)
     #expect(!engine.hasPendingSelectionForCheck)
+}
+
+@Test @MainActor func newGroupNeedsConfirmationAndKeepsTheOldWorkspaceOnFailure() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    try store.registerRegularProfiles(directories: ["Default"])
+    _ = try store.createSpaceInProfile(windowId: "w", name: "Home", spaceId: "home", directory: "Default")
+    try platform.removePins()
+    try slot.remove(.group)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.canStartNewGroup }
+    let message = SyncSettingsPane.newGroupConfirmation
+    #expect(message.hasPrefix("If you have another Mac in the group or your recovery phrase"))
+    #expect(message.contains("Review Replacement…") && message.contains("Match Sync Group…"))
+    #expect(message.contains("can’t go back") && message.contains("unsent edits") && message.contains("Pair each other Mac again"))
+    let before = store.snapshot(windowId: "w").spaces.map(\.id)
+    let deployment = SyncDeployment(origin: "https://relay.example", generation: Data(repeating: 12, count: 16), operator: Data(count: 32))
+    let snapshot = try store.createTab(windowId: "w", url: "data:text/html," + String(repeating: "x", count: 1_100_000))
+    let tab = try #require(snapshot.selectedId)
+    _ = try store.renameTab(windowId: "w", id: tab, title: "Large report")
+    model.beginCreation(.restart)
+    try await waitUntil { !model.busy }
+    for title in ["Sync server origin", "Deployment generation", "Operator public key"] {
+        #expect(markerText("sync-field-\(title)", model) == title)
+    }
+    #expect(model.oversized.first?.name.contains("Large report") == true)
+    #expect(!model.canRequestApproval)
+    _ = try store.setTabUrl(windowId: "w", id: tab, url: "https://report.test")
+    model.beginCreation(.restart)
+    try await waitUntil { !model.busy }
+    #expect(model.oversized.isEmpty && model.canRequestApproval)
+    model.createRequest(deployment)
+    try await waitUntil { !model.busy }
+    try #require(model.provision != nil)
+    model.run { try $0.startNewGroup(proof: "") }
+    try await waitUntil { !model.busy }
+    #expect(model.error != nil && model.status.canStartNewGroup && model.rootMode == .restart)
+    #expect(model.operationMessage("Relay returned HTTP 409").contains("operator must set up a new generation"))
+    #expect(try platform.pinRead() == nil)
+    #expect(!slot.contains(.group) && !slot.contains(.recoveryCandidate))
+    #expect(store.snapshot(windowId: "w").spaces.map(\.id) == before)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "After failure", spaceId: "after", directory: "Default")
+    #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "after" })
+}
+
+@Test(arguments: [false, true]) @MainActor
+func newGroupResumesAfterCredentialWriteFailure(_ afterSave: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let previous = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: fixtureGroup())
+    let creator = WorkspaceSync.SavedGroup(credentials: previous.credentials, backup: path, creator: true, replica: true)
+    try slot.remove(.group)
+    try slot.save(JSONEncoder().encode(creator), as: .recoveryCandidate)
+    try slot.save(Data([1]), as: .replacement)
+    slot.interruptSave = !afterSave
+    slot.interruptRemoval = afterSave
+    let interrupted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    interrupted.tick()
+    #expect(slot.contains(.group) == afterSave)
+    #expect(slot.contains(.recoveryCandidate))
+    slot.interruptSave = false
+    slot.interruptRemoval = false
+    let restarted = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: restarted)
+    model.attach()
+    defer { model.detach() }
+    restarted.tick()
+    try await waitUntil { model.status.active }
+    #expect(!model.status.canStartNewGroup && model.status.damage == nil)
+    #expect(slot.contains(.group) && !slot.contains(.recoveryCandidate) && !slot.contains(.replacement))
+}
+
+@Test @MainActor func syncStartsAfterTheKeychainWasLockedAtLaunch() throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    platform.failRecoveryRead = true
+    slot.readFailure = .Store(message: "Could not read sync credentials (-25308).")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    #expect(store.polls.isEmpty)
+    platform.failRecoveryRead = false
+    slot.readFailure = nil
+    for second in 1...3 { sync.tick(now: .now + .seconds(second * 60)) }
+    #expect(!store.polls.isEmpty)
+}
+
+@Test @MainActor func aCopyThatCanMatchTheGroupCannotStartANewOne() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    try platform.removePins()
+    try slot.save(fixtureGroup(epoch: 2))
+    store.recordPolls = true
+    store.pollError = .Store(message: "Restored sync writer")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.restoredWriter != nil }
+    let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 44, count: 16),
+        operator: try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 45, count: 32)).publicKey.rawRepresentation)
+    #expect(!model.status.canStartNewGroup)
+    #expect(throws: CoreError.self) { try sync.prepareNewGroup(deployment: deployment) }
+    store.reviewError = .Store(message: "Relay generation changed")
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.error?.contains("couldn’t verify") == true }
+    #expect(!model.status.canStartNewGroup)
+    store.reviewError = .Store(message: "Invalid prior content key")
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.error?.contains("before the recovery phrase changed") == true }
+    #expect(model.status.canStartNewGroup)
+    _ = try sync.prepareNewGroup(deployment: deployment)
+    store.reviewError = nil
+    store.newReset = SyncCopyReset(revision: 4, edits: 0, pinPresent: false)
+    let review = try sync.reviewReplacement()
+    #expect(review.reset != nil)
+    try await waitUntil { !model.status.canStartNewGroup }
+    #expect(throws: CoreError.self) { try sync.prepareNewGroup(deployment: deployment) }
+    store.reviewError = .Store(message: "Relay generation changed")
+    try serveRetirement(on: platform)
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    try await waitUntil { model.status.canStartNewGroup && model.status.canRejoin }
+    _ = try sync.prepareNewGroup(deployment: deployment)
+}
+
+private func serveRetirement(on platform: MemorySlot) throws {
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 45, count: 32))
+    var statement = Data([0x85, 0x75]) + Data("ararat-sync/v1/retire".utf8)
+    statement += Data([0x72]) + Data("https://relay.test".utf8)
+    statement += Data([0x50]) + Data(repeating: 43, count: 16)
+    statement += Data([0x50]) + Data(repeating: 42, count: 16) + Data([0xf6])
+    let proof = Data([0x82]) + statement + Data([0x58, 0x40]) + (try key.signature(for: statement))
+    platform.relay = { request in
+        guard request.url.contains("/v1/retired/") else { throw CoreError.Store(message: "offline") }
+        return SyncHttpResponse(retryAfter: nil, status: 200, body: proof)
+    }
+}
+
+@Test(arguments: ["other", "corrupt", "undecodable"]) @MainActor
+func syncStartsWithAnUnusedNewGroupInTheKeychain(_ kind: String) throws {
+    let (path, platform, store, slot) = try statusParts()
+    store.recordPolls = true
+    let group = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: fixtureGroup())
+    var keys = try #require(JSONSerialization.jsonObject(with: group.credentials) as? [String: Any])
+    keys["signing"] = [Int](repeating: 9, count: 32)
+    let credentials = kind == "corrupt" ? Data([1]) : try JSONSerialization.data(withJSONObject: keys)
+    let unused = WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: true, replica: true)
+    try slot.save(kind == "undecodable" ? Data([1]) : JSONEncoder().encode(unused), as: .recoveryCandidate)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    sync.tick()
+    #expect(!store.polls.isEmpty)
+}
+
+@Test(arguments: [false, true]) @MainActor func newGroupRetriesAfterOneFailedPinRead(_ hadKeys: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let previous = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: fixtureGroup())
+    let creator = WorkspaceSync.SavedGroup(credentials: previous.credentials, backup: path, creator: true, replica: true)
+    if hadKeys {
+        var json = try #require(try JSONSerialization.jsonObject(with: previous.credentials) as? [String: Any])
+        json["signing"] = [Int](repeating: 9, count: 32)
+        let old = WorkspaceSync.SavedGroup(credentials: try JSONSerialization.data(withJSONObject: json), backup: "", creator: true, replica: true)
+        try slot.save(JSONEncoder().encode(old))
+    } else { try slot.remove(.group) }
+    try slot.save(JSONEncoder().encode(creator), as: .recoveryCandidate)
+    try slot.save(Data([1]), as: .replacement)
+    store.failNextFinish = platform
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    for second in 1...3 { sync.tick(now: .now + .seconds(second * 60)) }
+    try await waitUntil { model.status.damage != nil || model.status.active }
+    #expect(model.status.damage == nil)
+    #expect(slot.contains(.group) && !slot.contains(.recoveryCandidate))
+    let installed = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.group)))
+    #expect(installed.credentials == creator.credentials)
+}
+
+@Test @MainActor func unlockingTheKeychainRestoresTheNewGroupOffer() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    try platform.removePins()
+    try slot.save(fixtureGroup(epoch: 2))
+    store.recordPolls = true
+    store.pollError = .Store(message: "Restored sync writer")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.restoredWriter != nil }
+    store.reviewError = .Store(message: "Invalid prior content key")
+    #expect(throws: CoreError.self) { try sync.reviewReplacement() }
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 45, count: 32))
+    let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 44, count: 16), operator: key.publicKey.rawRepresentation)
+    let first = try sync.prepareNewGroup(deployment: deployment)
+    let again = try sync.prepareNewGroup(deployment: deployment)
+    #expect(first.command == again.command && first.number == again.number)
+    let proof = try creationProof(first, key: key)
+    #expect(throws: CoreError.self) { try sync.startNewGroup(proof: proof) }
+    #expect(slot.contains(.recoveryCandidate))
+    let locked = CoreError.Store(message: "Could not read sync credentials (-25308).")
+    slot.readFailure = locked
+    sync.tick(now: .now + .seconds(60))
+    try await waitUntil { model.status.error == locked.storeMessage }
+    slot.readFailure = nil
+    for second in 2...4 { sync.tick(now: .now + .seconds(second * 60)) }
+    try await waitUntil { model.status.error != locked.storeMessage }
+    #expect(model.status.canStartNewGroup)
+}
+
+@Test(arguments: ["Relay returned HTTP 403", "Relay generation changed"]) @MainActor
+func signedRetirementLetsAnExistingMemberPairAgain(_ refusal: String) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let old = try slot.read(.group)
+    let pin = try platform.pinRead()
+    store.recordPolls = true
+    store.pollError = .Store(message: refusal)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error == refusal }
+    #expect(!model.status.canRejoin && model.status.active)
+    var requested = false
+    platform.onRequest = { requested = true }
+    var deployment = try syncCredentialDeployment(bytes: JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(old)).credentials)
+    deployment.generation = Data(repeating: 44, count: 16)
+    let link = try syncPairingLink(deployment: deployment, rendezvous: Data(count: 16))
+    func tryPair() {
+        #expect(throws: CoreError.self) {
+            try sync.joinPair(link: link, code: "00000000")
+        }
+    }
+    tryPair()
+    #expect(!requested)
+    try serveRetirement(on: platform)
+    sync.tick(force: true, now: .now + .seconds(60))
+    platform.relay = nil
+    requested = false
+    tryPair()
+    #expect(requested)
+    try await waitUntil { model.status.canRejoin }
+    #expect(model.status.error?.contains("operator retired") == true)
+    #expect(model.status.error?.contains("Pair with another Mac") == true)
+    #expect(try slot.read(.group) == old)
+    #expect(try platform.pinRead() == pin)
+}
+
+@Test @MainActor func interruptedRejoinWaitsForTheSignedRetirementBeforeReview() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let original = try #require(try slot.read(.group))
+    var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: original)
+    var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
+    keys["signing"] = [Int](repeating: 9, count: 32)
+    joining.credentials = try JSONSerialization.data(withJSONObject: keys)
+    joining.backup = path + ".backup"
+    try store.initialSyncBackup(path: joining.backup)
+    try slot.save(JSONEncoder().encode(joining), as: .rejoin)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    try await waitUntil { model.status.error != nil }
+    #expect(!model.status.setupAvailable && model.status.damage == nil)
+    #expect(slot.contains(.rejoin))
+    try serveRetirement(on: platform)
+    sync.tick(force: true, now: .now + .seconds(600))
+    try await waitUntil { model.status.setupAvailable && model.status.resumingPairing }
+    #expect(model.status.error == nil)
+    #expect(try slot.read(.group) == original)
+    #expect(slot.contains(.rejoin))
+}
+
+private func joiningCredentials(_ slot: StatusSlot, store: StatusStore, path: String) throws -> Data {
+    var joining = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: #require(try slot.read(.group)))
+    var keys = try #require(JSONSerialization.jsonObject(with: joining.credentials) as? [String: Any])
+    keys["signing"] = [Int](repeating: 9, count: 32)
+    joining.credentials = try JSONSerialization.data(withJSONObject: keys)
+    joining.backup = path + ".backup"
+    try store.initialSyncBackup(path: joining.backup)
+    return try JSONEncoder().encode(joining)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func anUnsignedRetirementNeitherRetiresNorDamagesThisMac(_ rejoining: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let old = try slot.read(.group)
+    let pin = try platform.pinRead()
+    if rejoining { try slot.save(joiningCredentials(slot, store: store, path: path), as: .rejoin) }
+    store.recordPolls = true
+    store.pollError = .Store(message: "Relay returned HTTP 403")
+    try serveRetirement(on: platform)
+    let signed = try #require(platform.relay)
+    var checks = 0
+    platform.relay = { request in
+        let reply = try signed(request)
+        checks += 1
+        var body = reply.body
+        body[body.count - 1] ^= 1
+        return SyncHttpResponse(retryAfter: nil, status: 200, body: body)
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    for second in 0..<60 { sync.tick(edited: true, now: .now + .seconds(second * 10)) }
+    try await waitUntil { model.status.error != nil }
+    #expect(!model.status.canRejoin && !model.status.canStartNewGroup && model.status.damage == nil)
+    #expect(try slot.read(.group) == old)
+    #expect(try platform.pinRead() == pin)
+    #expect(slot.contains(.rejoin) == rejoining)
+    if rejoining { #expect(checks > 0) } else { #expect(checks == 1) }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func interruptedRejoinWaitsBetweenRetirementChecks(_ missing: Bool) async throws {
+    let (path, platform, store, slot) = try statusParts()
+    try slot.save(joiningCredentials(slot, store: store, path: path), as: .rejoin)
+    var checks = 0
+    platform.relay = { request in
+        guard request.url.contains("/v1/retired/") else { throw CoreError.Store(message: "offline") }
+        checks += 1
+        return SyncHttpResponse(retryAfter: nil, status: missing ? 404 : 200, body: Data([0x80]))
+    }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let start = ContinuousClock.now
+    for second in 0..<12 { sync.tick(now: start + .seconds(second * 5)) }
+    #expect(checks == 1, "\(checks)")
+}
+
+@Test @MainActor func aRelaunchedMacCanCancelAnInterruptedRejoin() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    let old = try slot.read(.group)
+    try slot.save(joiningCredentials(slot, store: store, path: path), as: .rejoin)
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    sync.tick()
+    #expect { try sync.cancelPairing() } throws: { ($0 as? CoreError)?.storeMessage == "Relay request failed" }
+    #expect(slot.contains(.rejoin))
+    try serveRetirement(on: platform)
+    try sync.cancelPairing()
+    #expect(!slot.contains(.rejoin) && !slot.contains(.pairing))
+    #expect(try slot.read(.group) == old)
+    sync.tick(force: true, now: .now + .seconds(600))
+    try await waitUntil { model.status.canRejoin }
+    #expect(model.status.error?.contains("operator retired") == true, "\(model.status.error ?? "nil")")
 }

@@ -96,13 +96,13 @@ struct SyncReview: Decodable {
 
 struct OversizedNotice: View {
     let record: OversizedRecord
-    let keep: () -> Void
+    let keep: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("\(record.name) is too large to sync.").fontWeight(.medium)
             Text(record.advice).foregroundStyle(.secondary)
-            if record.allowed { Button("Keep on This Mac", action: keep) }
+            if record.allowed, let keep { Button("Keep on This Mac", action: keep) }
         }
     }
 }

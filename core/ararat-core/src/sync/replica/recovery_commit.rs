@@ -36,12 +36,12 @@ pub struct Recovered {
     approval: Option<Digest>,
 }
 
-struct Pending<'a>(&'a Connection, &'a dyn PinStorage);
+struct Pending<'a>(&'a Connection, &'a dyn PinStorage, Option<creator::Retirement>);
 
 impl saved::Writer for Pending<'_> {
     fn transaction(&self) -> Result<Transaction<'_>> {
         let tx = Transaction::new_unchecked(self.0, TransactionBehavior::Immediate)?;
-        creator::retired(&tx, self.1)?;
+        creator::retired(&tx, self.1, self.2)?;
         Ok(tx)
     }
 }
@@ -168,8 +168,8 @@ impl RecoveryCandidate<'_> {
         if missing_plan { store.remember_missing_keys(epoch.roster(), &self.entries)?; }
         store.with_replica_connection(|db, pins| {
             schema(db)?;
-            let pending = Pending(db, pins);
-            let old = creator::retired(db, pins)?;
+            let pending = Pending(db, pins, store.retirement());
+            let old = creator::retired(db, pins, store.retirement())?;
             if let Some(prior) = &old {
                 if pins.read()?.is_none() { prior.check_previous_group(epoch.roster())?; }
                 prior.check_rejoin(epoch.group(), parent.revision, plan.parent, plan.device)?;
@@ -502,12 +502,12 @@ impl RecoveryPlan {
     pub fn finish_removal(&self, store: &Store, keys: &DeviceKeys, expected: Digest) -> Result<()> {
         store.with_replica_connection(|db, pins| {
             schema(db)?;
-            let record = Record::recovery(db, creator::retired(db, pins)?.is_some())?;
+            let record = Record::recovery(db, creator::retired(db, pins, store.retirement())?.is_some())?;
             if let Some(current) = record.fingerprint() {
                 if current != expected || keys.candidate()?.id != self.device {
                     return Err(invalid("Recovery confirmation changed"));
                 }
-                record.clear(&Pending(db, pins), RotationStep::Review)?;
+                record.clear(&Pending(db, pins, store.retirement()), RotationStep::Review)?;
             }
             Ok(())
         })
@@ -545,7 +545,7 @@ impl RecoveryPlan {
     fn check_cancel(&self, store: &Store, keys: &DeviceKeys) -> Result<Cancellation> {
         store.with_replica_connection(|db, pins| {
             schema(db)?;
-            let record = Record::recovery(db, creator::retired(db, pins)?.is_some())?;
+            let record = Record::recovery(db, creator::retired(db, pins, store.retirement())?.is_some())?;
             let candidate = keys.candidate()?;
             if candidate.id != self.device { return Err(invalid("Wrong recovery candidate")); }
             if record.pending() {
@@ -586,8 +586,8 @@ impl RecoveryPlan {
         self.check(client, keys)?;
         store.with_replica_connection(|db, pins| {
             schema(db)?;
-            let pending = Pending(db, pins);
-            let rejoin = installed(db)? && creator::retired(db, pins).is_ok_and(|r| r.is_some());
+            let pending = Pending(db, pins, store.retirement());
+            let rejoin = installed(db)? && creator::retired(db, pins, store.retirement()).is_ok_and(|r| r.is_some());
             let mut record = Record::recovery(db, rejoin)?;
             if !record.pending() {
                 saved::Writer::transaction(&pending)?.rollback()?;
@@ -958,13 +958,13 @@ fn recovery_requires_both_empty_before_install() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let pins = Pins::default();
     schema(&db)?;
-    Pending(&db, &pins).transaction()?.rollback()?;
+    Pending(&db, &pins, None).transaction()?.rollback()?;
     install(&db, &pins)?;
     let empty = Pins::default();
-    assert!(Pending(&db, &empty).transaction().is_err());
+    assert!(Pending(&db, &empty, None).transaction().is_err());
     assert!(Replica::open(&db, &empty).is_err());
     db.execute("DELETE FROM sync_replica", [])?;
-    assert!(Pending(&db, &pins).transaction().is_err());
+    assert!(Pending(&db, &pins, None).transaction().is_err());
     assert!(Replica::open(&db, &pins).is_err());
     Ok(())
 }
@@ -1083,7 +1083,7 @@ fn recovery_restart(case: &str) -> Result<()> {
     let open = || Store::open_pinned(&dir.path().join("w.sqlite"), None, pins.clone());
     open().unwrap().0.with_replica_connection(|db, pins| {
         schema(db)?;
-        Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+        Record::recovery(db, false)?.save(&Pending(db, pins, None), &keys.signing, &job, true)
     })?;
     if case != "plan" {
         let owner = g.keys.candidate()?.id;
@@ -1095,7 +1095,7 @@ fn recovery_restart(case: &str) -> Result<()> {
             job.body = array([bytes(other.roster), Value::Null, Value::Null, Value::Null, Value::Null,
                 array([text("replacement")]), Value::Null]);
             open().unwrap().0.with_replica_connection(|db, pins| {
-                Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+                Record::recovery(db, false)?.save(&Pending(db, pins, None), &keys.signing, &job, true)
             })?;
             struct Offline(bool);
             impl Transport for Offline {
@@ -1126,7 +1126,7 @@ fn recovery_restart(case: &str) -> Result<()> {
             job.body = array([bytes(plan.parent), uint(42)]);
             job.expires = 1_796_001_800;
             open().unwrap().0.with_replica_connection(|db, pins| {
-                Record::recovery(db, false)?.save(&Pending(db, pins), &keys.signing, &job, true)
+                Record::recovery(db, false)?.save(&Pending(db, pins, None), &keys.signing, &job, true)
             })?;
             let other = DeviceKeys::generate()?;
             let first = Proposal::add(&epoch, &g.secrets, other.admit(&AdmissionTarget::current(&epoch), None)?, None)?;
@@ -1181,7 +1181,7 @@ fn recovery_restart(case: &str) -> Result<()> {
                 Value::Null, Value::Null]);
             open().unwrap().0.with_replica_connection(|db, pins| {
                 let mut record = Record::recovery(db, false)?;
-                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                record.save(&Pending(db, pins, None), &keys.signing, &job, true)?;
                 let error = record.verify_orphan(epoch.roster(), 0, &[]).unwrap_err();
                 assert_eq!(error.0, "Finish the pending recovery first");
                 Ok(())
@@ -1205,7 +1205,7 @@ fn recovery_restart(case: &str) -> Result<()> {
         }
         open().unwrap().0.with_replica_connection(|db, pins| {
             let mut record = Record::recovery(db, false)?;
-            record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+            record.save(&Pending(db, pins, None), &keys.signing, &job, true)?;
             if case == "orphan" {
                 assert!(record.verify_orphan(epoch.roster(), job.expires - 1, &[]).is_err());
                 assert!(!record.verify_orphan(epoch.roster(), job.expires, &[])?);
@@ -1213,11 +1213,11 @@ fn recovery_restart(case: &str) -> Result<()> {
                 assert!(record.verify_orphan(&joined, job.expires, &[]).is_err());
                 assert!(record.verify_orphan(&joined, job.expires, &[candidate.id])?);
                 job.phase = Phase::Committed;
-                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                record.save(&Pending(db, pins, None), &keys.signing, &job, true)?;
                 assert!(record.verify_orphan(&joined, job.expires, &[candidate.id])?);
                 assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
                 job.phase = Phase::Check;
-                record.save(&Pending(db, pins), &keys.signing, &job, true)?;
+                record.save(&Pending(db, pins, None), &keys.signing, &job, true)?;
                 assert!(record.verify_orphan(epoch.roster(), job.expires, &[]).is_err());
             }
             Ok(())
