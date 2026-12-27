@@ -52,6 +52,36 @@ fn states(base: &Workspace, shared: &Workspace) -> Result<(State, State)> {
 }
 
 #[test]
+fn rejoining_keeps_work_first_when_its_space_gets_a_new_id() -> Result<()> {
+    let mut base = workspace();
+    base.delete_space("home").unwrap();
+    base.rename_space("extra", "Work").unwrap();
+    base.spaces[1].order = base.spaces[0].order.clone();
+    let mut shared = base.clone();
+    shared.delete_space("extra").unwrap();
+    shared.profile_names.remove("Default");
+    shared.profile_bindings.remove("Default");
+    shared.retired_profiles.insert(ProfileId([4; 16]));
+    let (prior, remote) = states(&base, &shared)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("share.sqlite");
+    let pins = std::sync::Arc::new(Pins::default());
+    crate::storage::Store::open(&path).unwrap().0.write_confirmed(base.to_ops())?;
+    let (_, directory, pin) = initial();
+    Replica::install(&Connection::open(&path)?, &*pins, pin, directory, Map::default(), prior)?;
+    let (store, _) = crate::storage::Store::open_pinned(&path, None, pins).unwrap();
+    store.with_replica(|mac| {
+        mac.image.removed = true;
+        mac.save()
+    })?;
+    assert_eq!(store.replica_local()?.spaces[0].title, "Work");
+    install_rejoin(&store, dir.path(), Map::default(), remote, answer(7))?;
+    let joined = store.replica_local()?;
+    assert_eq!(joined.spaces.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Work", "Live"]);
+    Ok(())
+}
+
+#[test]
 fn archive_reuses_the_entire_split_and_keeps_distinct_space_roots() -> Result<()> {
     let mut base = workspace();
     let tab = base.selected("w").unwrap().to_owned();

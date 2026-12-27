@@ -1119,7 +1119,10 @@ fn preview_state(
             local_only.insert(Key::v1("item", &mapping.id(&key.id)));
         }
     }
-    align_orders(&mut remapped, &comparison)?;
+    let original_spaces = local_spaces.keys().filter_map(|id| {
+        mapping.ids.get(id).filter(|new| *new != id).map(|new| (new.as_str(), id.as_str()))
+    }).collect();
+    align_orders(&mut remapped, &comparison, &original_spaces)?;
     let mut additions: Projection = changed_remote
         .keys()
         .map(|key| (key.clone(), comparison[key].clone()))
@@ -1548,7 +1551,7 @@ fn spaces(records: &Projection) -> Result<BTreeMap<String, records::SpaceBody>> 
         .collect()
 }
 
-fn align_orders(local: &mut Projection, remote: &Projection) -> Result<()> {
+fn align_orders(local: &mut Projection, remote: &Projection, original_spaces: &BTreeMap<&str, &str>) -> Result<()> {
     type Groups = BTreeMap<(String, Option<String>), Vec<(String, Key)>>;
     fn groups(records: &Projection) -> Result<Groups> {
         let mut groups = Groups::new();
@@ -1572,16 +1575,25 @@ fn align_orders(local: &mut Projection, remote: &Projection) -> Result<()> {
     }
     let shared = groups(remote)?;
     for (parent, mut rows) in groups(local)? {
-        let Some(others) = shared.get(&parent) else { continue };
+        let remapped = parent.0 == "space" && !original_spaces.is_empty();
+        if !remapped && !shared.contains_key(&parent) { continue; }
+        let others = shared.get(&parent).map(Vec::as_slice).unwrap_or_default();
         let keys: BTreeMap<_, _> = others.iter().map(|(order, key)| (key, order.as_str())).collect();
-        rows.sort();
+        if remapped {
+            rows.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| {
+                let original = |id| original_spaces.get(id).copied().unwrap_or(id);
+                original(x.id.as_str()).cmp(original(y.id.as_str()))
+            }));
+        } else {
+            rows.sort();
+        }
         let anchors: Vec<_> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, (_, key))| keys.get(key).map(|&order| (i, order, key)))
             .collect();
         if !anchors.windows(2).all(|w| (w[0].1, w[0].2) < (w[1].1, w[1].2))
-            || anchors.iter().all(|&(i, order, _)| rows[i].0 == order)
+            || (!remapped || rows.is_sorted()) && anchors.iter().all(|&(i, order, _)| rows[i].0 == order)
         {
             continue;
         }
@@ -2297,7 +2309,7 @@ fn initial_order_preserves_both_lists_between_common_rows() {
     let original = list("xabyzcw", "ABCDEFG");
     for remote in [list("arbc", "UVWX"), list("ambnc", "12345")] {
         let mut local = original.clone();
-        align_orders(&mut local, &remote).unwrap();
+        align_orders(&mut local, &remote, &BTreeMap::new()).unwrap();
         for (key, value) in &remote {
             if let Some(raw) = local.get(key) {
                 assert_eq!(raw, value);
@@ -2338,7 +2350,7 @@ fn initial_order_preserves_both_lists_between_common_rows() {
     }
     let tied = list("acefg", "VVVWX");
     let mut local = list("abczeg", "123456");
-    align_orders(&mut local, &tied).unwrap();
+    align_orders(&mut local, &tied, &BTreeMap::new()).unwrap();
     let order = |id| {
         serde_json::from_slice::<Value>(&local[&Key::v1("space", id)]).unwrap()["order"]
             .as_str()
@@ -2352,7 +2364,7 @@ fn initial_order_preserves_both_lists_between_common_rows() {
         assert_eq!(local[&k], tied[&k]);
     }
     let mut changed = original.clone();
-    align_orders(&mut changed, &list("cba", "UVX")).unwrap();
+    align_orders(&mut changed, &list("cba", "UVX"), &BTreeMap::new()).unwrap();
     assert_eq!(changed, original);
 }
 
