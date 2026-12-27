@@ -3792,6 +3792,7 @@ extension SidebarView {
             endDragEvents()
             drag = nil
             refreshPointer()
+            notifyAutoArchiveReady()
             return state.row.kind != .folder
         }
         moveDrag(to: position)
